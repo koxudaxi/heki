@@ -8574,13 +8574,14 @@ fn class_body_names(
 /// What one binding of a class-body name makes of the members of an enumeration
 /// ([`ClassDecl::body_value_kinds`]).
 enum MemberValue {
-    /// The name is no member: a function the body defines, or a name the enumeration reserves.
+    /// The name is no member: a function the body defines, undecorated or made a descriptor by
+    /// its decorator, or a name the enumeration reserves.
     NoMember,
     /// A member whose value is an instance of the builtin class.
     Of(BuiltinKind),
     /// A member whose value heki gives no builtin class (a call, a name of another scope,
-    /// `None`), also one a nested class, a `type` statement or a function decorated `member`
-    /// makes.
+    /// `None`), also one a nested class, a `type` statement or a function under any other
+    /// decorator makes.
     Unknown,
 }
 
@@ -8597,13 +8598,11 @@ fn member_value(
         Some(InstKind::Const { literal, .. }) => literal.builtin_kind(),
         Some(InstKind::AllocBuiltin { kind, .. }) => Some(*kind),
         Some(InstKind::DictLiteral { .. }) => Some(BuiltinKind::Dict),
-        // A function is a descriptor, which the enumeration leaves as it is.
         Some(InstKind::MakeClosure {
             func_id: Some(id), ..
         }) => {
             let child = input.ir.function(*id);
-            let member = |d: &String| decls.decorator_is(d, &["member"]);
-            if !child.is_class_body && !child.decorators.iter().any(member) {
+            if !child.is_class_body && def_binds_descriptor(decls, &child.decorators) {
                 return MemberValue::NoMember;
             }
             None
@@ -8611,6 +8610,34 @@ fn member_value(
         _ => None,
     };
     kind.map_or(MemberValue::Unknown, MemberValue::Of)
+}
+
+/// The decorators whose result is a descriptor, or a `nonmember` the enumeration unwraps,
+/// whatever they wrap ([`def_binds_descriptor`]).
+const DESCRIPTOR_DECORATORS: &[&str] = &[
+    "builtins.staticmethod",
+    "builtins.classmethod",
+    "builtins.property",
+    "functools.cached_property",
+    "enum.property",
+    "types.DynamicClassAttribute",
+    "enum.nonmember",
+];
+
+/// Whether a `def` of a class body with these decorators (outermost first) binds its name to a
+/// descriptor, which an enumeration leaves as it is instead of making it a member: no
+/// decorator, or an outermost one of [`DESCRIPTOR_DECORATORS`] by the symbol it is bound to
+/// ([`ModuleDecls::decorator_symbol`]). Any other decorator may return an object that is no
+/// descriptor (`def numeric(fn): return 42`), which becomes a member; `member` makes one on
+/// purpose.
+fn def_binds_descriptor(decls: &ModuleDecls, decorators: &[String]) -> bool {
+    let Some(outermost) = decorators.first() else {
+        return true;
+    };
+    !outermost.contains('(')
+        && decls
+            .decorator_symbol(outermost)
+            .is_some_and(|s| DESCRIPTOR_DECORATORS.contains(&s.as_str()))
 }
 
 /// Whether the enumeration machinery reserves the class-body name `name`, which then makes no

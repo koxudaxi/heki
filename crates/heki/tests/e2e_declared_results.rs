@@ -31,7 +31,7 @@ unresolved = "report"
 /// `asyncio.Future`), an enumeration's member and its value of the mixed-in type, the value
 /// of an enumeration that mixes in no type, of the class of the constants its body binds the
 /// members to (an alias of a member, a negative number, a tuple or dict display, beside a
-/// property and methods), and a class pattern narrowing its subject.
+/// property, a static method and methods), and a class pattern narrowing its subject.
 const SHAPES: &str = r#"import asyncio
 import collections
 import datetime
@@ -66,6 +66,10 @@ class Channel(Enum):
 class Level(Enum):
     LOW = 1
     HIGH = -2
+
+    @staticmethod
+    def parse(text: str) -> int:
+        return int(text)
 
 
 class Shape(Enum):
@@ -165,9 +169,11 @@ def run_base_by_public_name(task: asyncio.Task[int]) -> int:
 /// enumeration whose `__new__` may give the value another class, the value of an enumeration
 /// that mixes in no type when a member is bound to a call (`auto()`), the members' classes have
 /// no method in common, a member may hold a class or a function (a nested class before Python
-/// 3.13, a function decorated `member`), `_missing_` may make a member of any value, `__init__`
-/// stores `self._value_`, a library class may be the data type (`Decimal`), or the body hands its
-/// namespace to other code (`vars()`), and the subject past a class pattern that failed.
+/// 3.13, a function decorated `member`), a decorator may make a method a member (a function of
+/// the module returning a number, a library's), `_missing_` may make a member of any value,
+/// `__init__` stores `self._value_`, a library class may be the data type (`Decimal`), or the
+/// body hands its namespace to other code (`vars()`), and the subject past a class pattern that
+/// failed.
 const LIMITS: &str = r#"import json
 import os.path
 from decimal import Decimal
@@ -205,6 +211,26 @@ class Steps(Enum):
     A = "a"
 
     @member
+    def run(self) -> None:
+        return None
+
+
+def numeric(fn):
+    return 42
+
+
+class Replaced(Enum):
+    A = "a"
+
+    @numeric
+    def size(self) -> int:
+        return 0
+
+
+class Wrapped(Enum):
+    A = "a"
+
+    @vendor.wrap
     def run(self) -> None:
         return None
 
@@ -269,6 +295,14 @@ def enum_nested() -> str:
 
 def enum_function_member() -> str:
     return Steps.A.value.upper()  # unresolved
+
+
+def enum_decorated_method() -> str:
+    return Replaced.A.value.upper()  # unresolved
+
+
+def enum_library_decorator() -> str:
+    return Wrapped.A.value.upper()  # unresolved
 
 
 def enum_missing() -> str:
