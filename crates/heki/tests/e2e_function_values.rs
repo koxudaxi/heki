@@ -1107,6 +1107,112 @@ fn a_position_binds_only_the_fields_that_are_not_keyword_only() {
     );
 }
 
+const OVERLOADED_TRANSFORM_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, dataclass_transform, overload
+
+from pkg.model import Field, noop
+
+
+@dataclass_transform()
+def model(cls: Any) -> Any:
+    return cls
+
+
+@dataclass_transform(kw_only_default=True)
+def keyword_model(cls: Any) -> Any:
+    return cls
+
+
+@overload
+@dataclass_transform(kw_only_default=True)
+def agreeing_model(cls: Any) -> Any: ...
+
+
+@overload
+@dataclass_transform(kw_only_default=True)
+def agreeing_model(*, frozen: bool = False) -> Any: ...
+
+
+@dataclass_transform(kw_only_default=True)
+def agreeing_model(cls: Any = None, **options: Any) -> Any:
+    return cls
+
+
+@overload
+@dataclass_transform(kw_only_default=True)
+def disagreeing_model(cls: Any) -> Any: ...
+
+
+@overload
+@dataclass_transform()
+def disagreeing_model(*, frozen: bool = False) -> Any: ...
+
+
+def disagreeing_model(cls: Any = None, **options: Any) -> Any:
+    return cls
+
+
+@agreeing_model
+class _AgreeingBase:
+    hook: Callable[[Field], bool] = noop
+
+
+@model
+class _AgreeingChild(_AgreeingBase):
+    run: Callable[[Field], bool] = noop
+
+
+@disagreeing_model
+class _DisagreeingBase:
+    hook: Callable[[Field], bool] = noop
+
+
+@model
+class _DisagreeingChild(_DisagreeingBase):
+    run: Callable[[Field], bool] = noop
+
+
+@keyword_model
+@model
+class _BuiltTwice:
+    run: Callable[[Field], bool] = noop
+"#;
+
+const OVERLOADED_TRANSFORM_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _AgreeingChild, _BuiltTwice, _DisagreeingChild
+from pkg.model import Field, require
+
+
+def overloads_agree(field: Field) -> None:
+    item = _AgreeingChild(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def overloads_disagree(field: Field) -> None:
+    _DisagreeingChild(require).run(field)  # unresolved
+
+
+def built_with_two_settings(field: Field) -> None:
+    _BuiltTwice(require).run(field)  # unresolved
+"#;
+
+/// The overloads and the implementation of a decorator each carry `dataclass_transform`: where
+/// their `kw_only_default` agree, the fields of the classes it builds are keyword-only by it;
+/// where they differ, heki cannot tell. A class built by two decorators that set keyword-only
+/// differently has no known setting either.
+#[test]
+fn a_transform_with_overloads_or_two_decorators_that_disagree_leaves_the_fields_unknown() {
+    check_marks(
+        "function_values_overloaded_transform",
+        OVERLOADED_TRANSFORM_DEFS,
+        OVERLOADED_TRANSFORM_CALLS,
+    );
+}
+
 const OPEN_GENERATED_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable
