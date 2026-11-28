@@ -2291,7 +2291,8 @@ impl<'e, 'a> Engine<'e, 'a> {
                 return None;
             };
             let recv = Ty::Inst(o.clone());
-            stub_types::method_result(cx.kb.stubs(), symbol, &recv, true, index)
+            let view = cx.project.library_view(&o.class, cx.kb);
+            stub_types::method_result(cx.kb.stubs(), symbol, &recv, view.as_ref(), true, index)
         })
     }
 
@@ -3470,7 +3471,28 @@ impl<'e, 'a> Engine<'e, 'a> {
                         return None;
                     };
                     let on_instance = matches!(recv, Ty::Inst(_) | Ty::Super(_));
-                    stub_types::method_result(cx.kb.stubs(), symbol, &self_ty, on_instance, None)
+                    // An instance of a project class deriving from a library container: the
+                    // library method gives what it gives on the instance the class is.
+                    let view = (on_instance)
+                        .then(|| cx.project.library_view(class, cx.kb))
+                        .flatten();
+                    if let Some(item) = view
+                        .as_ref()
+                        .and_then(|v| self.container_method(v, method, call.args))
+                    {
+                        return match item {
+                            Elem::Of(t) => Some(t),
+                            Elem::Empty | Elem::Unknown => None,
+                        };
+                    }
+                    stub_types::method_result(
+                        cx.kb.stubs(),
+                        symbol,
+                        &self_ty,
+                        view.as_ref(),
+                        on_instance,
+                        None,
+                    )
                 }),
         }
     }

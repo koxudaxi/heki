@@ -3598,8 +3598,14 @@ instance of a project class keeps the project's facts; only instances of library
 the table. Two facts sit beside it: a member of a project enumeration read on the class is an
 instance of it, and its `value` has the class of the data type the enumeration mixes in
 (`class Version(str, Enum)`, `IntEnum`), unless a project class along the MRO binds `__new__`;
-and a `match` class pattern narrows its subject as `isinstance` does
-(`IrFunction::class_patterns`).
+a `match` class pattern narrows its subject as `isinstance` does
+(`IrFunction::class_patterns`); and an instance of a project class deriving from a generic
+container class with arguments is, for the library methods it inherits, an instance of that
+class with those arguments (`ClassDecl::container_base`, the type the base's text names as an
+annotation; `ProjectDecls::library_view`), unless a project class of its family defines
+`__getitem__`, `__missing__` or `__iter__`. A standard-library class defines the members its
+stubs find at a builtin type along its MRO (`external_defines`: `collections.defaultdict.get`),
+as a builtin type defines its public members.
 
 ### 4.3 Line-number-independent Ratchet baseline (`heki_diagnostics`)
 - **Key**: `BaselineKey = (relative_posix_path, qualname, rule_id, normalized_target)` → `count`

@@ -161,6 +161,196 @@ def past_a_failed_pattern(value: object) -> object:
             return value.items()  # unresolved
 "#;
 
+/// The items of a project class deriving from a generic container class with arguments: a
+/// subscript, iteration, and the methods it inherits give the base's arguments, also on a
+/// `defaultdict` or an `OrderedDict`, whose `items` and `get` are `dict`'s, and on a project
+/// subclass of such a class.
+const SUBCLASS_ITEMS: &str = r#"from collections import OrderedDict, defaultdict
+
+
+class Imports(defaultdict[str | None, set[str]]):
+    def add_from(self, module: str, name: str) -> None:
+        self[module].add(name)
+
+
+class Own(Imports):
+    pass
+
+
+class Table(dict[str, int]):
+    pass
+
+
+class Names(list[str]):
+    pass
+
+
+class Tags(set[bytes]):
+    pass
+
+
+class Ordered(OrderedDict[str, bytes]):
+    pass
+
+
+def run_subscript(imports: Imports) -> object:
+    return imports["typing"].union(set())
+
+
+def run_entries(imports: Imports) -> None:
+    for module, names in imports.items():
+        names.union(set())
+    for names in imports.values():
+        names.union(set())
+    for module in imports:
+        module.upper()
+
+
+def run_get(imports: Imports) -> object:
+    return imports.get("os", set()).union(set())
+
+
+def run_subclass(own: Own) -> object:
+    return own["typing"].union(set())
+
+
+def run_dict(table: Table) -> int:
+    for key in table.keys():
+        key.upper()
+    for key in table:
+        key.upper()
+    return table.pop("k").bit_length() + table.setdefault("k", 0).bit_length()
+
+
+def run_list(names: Names) -> str:
+    for name in names:
+        name.upper()
+    return names[0].upper() + names.pop().upper()
+
+
+def run_set(tags: Tags) -> None:
+    for tag in tags:
+        tag.decode()
+
+
+def run_ordered(ordered: Ordered) -> str:
+    return ordered["k"].decode() + ordered.get("k", b"").decode()
+"#;
+
+/// What keeps the items of a container subclass untyped: a class of the family reading items
+/// itself (its own `__getitem__`, its own `__iter__`, also for a subscript, a subclass's
+/// `__missing__`), its own method of the name called, a base without arguments, arguments
+/// naming no class (`Any`, a type variable), and a class two statements make. A method a
+/// standard-library base declares itself, or one its stubs give the builtin type no result
+/// for, stays a call heki cannot resolve, as before.
+const SUBCLASS_LIMITS: &str = r#"import json
+import sys
+from collections import OrderedDict, defaultdict
+from typing import Any, Generic, TypeVar
+
+V = TypeVar("V")
+
+
+class Read(dict[str, set[str]]):
+    def __getitem__(self, key: str) -> Any:
+        return super().__getitem__(key)
+
+
+class Missing(dict[str, set[str]]):
+    pass
+
+
+class Defaulted(Missing):
+    def __missing__(self, key: str) -> Any:
+        return None
+
+
+class Iterated(list[str]):
+    def __iter__(self) -> Any:
+        return iter(json.loads("[]"))
+
+
+class OwnGet(dict[str, set[str]]):
+    def get(self, key: str, default: Any = None) -> Any:
+        return default
+
+
+class Bare(dict):
+    pass
+
+
+class Open(dict[str, Any]):
+    pass
+
+
+class Param(dict[str, V], Generic[V]):
+    pass
+
+
+class Ordered(OrderedDict[str, bytes]):
+    pass
+
+
+class Imports(defaultdict[str, set[str]]):
+    pass
+
+
+if len(sys.argv) > 1:
+
+    class Twice(dict[str, set[str]]):
+        pass
+
+else:
+
+    class Twice(dict[str, Any]):
+        pass
+
+
+def overridden(r: Read) -> object:
+    return r["k"].union(set())  # unresolved
+
+
+def missing_in_a_subclass(m: Missing) -> object:
+    return m["k"].union(set())  # unresolved
+
+
+def own_iteration(i: Iterated) -> None:
+    for x in i:
+        x.upper()  # unresolved
+
+
+def own_iteration_subscript(i: Iterated) -> str:
+    return i[0].upper()  # unresolved
+
+
+def own_get(o: OwnGet) -> object:
+    return o.get("k", set()).union(set())  # unresolved
+
+
+def no_arguments(b: Bare) -> object:
+    return b["k"].union(set())  # unresolved
+
+
+def any_arguments(o: Open) -> object:
+    return o["k"].union(set())  # unresolved
+
+
+def type_variable(p: Param[set[str]]) -> object:
+    return p["k"].union(set())  # unresolved
+
+
+def declared_by_the_library_class(o: Ordered) -> object:
+    return o.popitem()  # unresolved
+
+
+def no_builtin_result(imports: Imports) -> object:
+    return imports.setdefault("os", set())  # unresolved
+
+
+def made_by_two_statements(t: Twice) -> object:
+    return t["k"].union(set())  # unresolved
+"#;
+
 /// The lines of `pkg/m.py` with a call the boundary reports heki cannot resolve.
 fn unresolved_lines(source: &str, name: &str) -> Vec<u64> {
     let p = Project::new(name);
@@ -201,4 +391,20 @@ fn a_call_on_a_declared_result_resolves() {
 #[test]
 fn results_the_declarations_leave_open_stay_unresolved() {
     assert_eq!(unresolved_lines(LIMITS, "declared_limits"), marked(LIMITS));
+}
+
+#[test]
+fn the_items_of_a_container_subclass_have_the_base_arguments() {
+    assert_eq!(
+        unresolved_lines(SUBCLASS_ITEMS, "declared_subclass_items"),
+        Vec::<u64>::new()
+    );
+}
+
+#[test]
+fn container_subclasses_reading_their_own_items_stay_unresolved() {
+    assert_eq!(
+        unresolved_lines(SUBCLASS_LIMITS, "declared_subclass_limits"),
+        marked(SUBCLASS_LIMITS)
+    );
 }

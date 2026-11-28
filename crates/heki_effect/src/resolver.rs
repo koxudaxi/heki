@@ -771,6 +771,13 @@ pub struct ClassDecl {
     /// argument there ([`ProjectDecls::type_argument`]). Only classes of the module body.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub param_attrs: Box<[(Box<str>, u8)]>,
+    /// The first base that subscripts a generic container class with types (`class
+    /// Imports(defaultdict[str, set[str]])`), as the annotation of its text reads: an instance
+    /// of that class with the arguments, which type the items the instances hold
+    /// ([`ProjectDecls::library_view`]). Only classes of the module body, and none for a class
+    /// the module body makes with other arguments on another path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_base: Option<Box<crate::types::Obj>>,
     /// What the module's code stores in the attributes of the class's instances it does not
     /// annotate or annotates with a bare container class (`list`), through `self` or another
     /// receiver of the class, sorted by attribute
@@ -5448,6 +5455,38 @@ impl ProjectDecls {
             && (self.mro(class).iter()).any(|c| ContainerFamily::of(c).is_some_and(holder))
     }
 
+    /// The instance of a library container class an instance of the project class `class` is,
+    /// for the library methods it inherits: the container base of the first class along its MRO
+    /// that subscripts one ([`ClassDecl::container_base`], `class Imports(defaultdict[str,
+    /// set[str]])`). `None` without one, and when a project class of the family, along the MRO
+    /// or a subclass, defines how an item is read or iterated (`__getitem__`, `__missing__`,
+    /// `__iter__`): its items may then be other objects than the arguments name. A method the
+    /// family defines itself is what CHA finds instead of the library's.
+    pub(crate) fn library_view(
+        &self,
+        class: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> Option<crate::types::Obj> {
+        let class = self.canonical(class);
+        if !self.is_project_class(&class) {
+            return None;
+        }
+        let mro = self.declared_mro(&class);
+        let base = (mro.iter()).find_map(|c| self.class(c)?.container_base.as_deref())?;
+        let reads_items = ["__getitem__", "__missing__", "__iter__"]
+            .iter()
+            .any(|name| {
+                matches!(
+                    self.method_targets(&class, name, false, kb),
+                    Callee::Project(..) | Callee::TooMany
+                )
+            });
+        if reads_items {
+            return None;
+        }
+        self.declared_ty(&Ty::Inst(base.clone()))?.obj().cloned()
+    }
+
     /// Whether `class` is a nominal container ABC ([`ContainerFamily::nominal_abc`]) whose
     /// family the project leaves closed: a value of it is an instance of a builtin of the
     /// family, of another class outside the project that implements it, or of a project
@@ -7814,6 +7853,58 @@ fn class_type_params<'c>(class: &'c ClassInfo, bases: &[String]) -> Option<&'c [
         .or_else(|| passed_to(PROTOCOL_BASES))
 }
 
+/// [`ClassDecl::container_base`] of the classes the module body makes, into `decls`, once their
+/// bases are resolved: a class one statement of the source makes (a statement the body runs on
+/// several ways out of a `try` is lowered once per way, with the same bases).
+fn container_bases(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
+    let (ir, semantic) = (input.ir, input.semantic);
+    let mut statements: FxHashMap<&str, usize> = FxHashMap::default();
+    for class in (semantic.classes.iter()).filter(|c| statement_in_module_body(semantic, c)) {
+        *statements.entry(class.qualname.as_str()).or_default() += 1;
+    }
+    let shape = FnShape::new(ir.function(ir.module_fn));
+    // Each lowered statement, by the class object it makes: the class and its first container
+    // base.
+    let mut made: Vec<(VarId, &str, Option<crate::types::Obj>)> = Vec::new();
+    for base in ir.class_base_values(&shape) {
+        if let InstKind::MakeClosure {
+            func_id: Some(id), ..
+        } = &base.statement.kind
+        {
+            if made.last().is_none_or(|(class, ..)| *class != base.class) {
+                made.push((base.class, ir.function(*id).qualname.as_str(), None));
+            }
+            if let Some((_, qualname, first @ None)) = made.last_mut() {
+                *first = container_base(decls, qualname, &shape, base.value);
+            }
+        }
+    }
+    for (_, qualname, first) in made {
+        if statements.get(qualname) == Some(&1)
+            && let Some(c) = decls.classes.get_mut(qualname)
+            && c.container_base.is_none()
+        {
+            c.container_base = first.map(Box::new);
+        }
+    }
+}
+
+/// The instance of a generic container class with arguments the base `value` of the class
+/// `qualname` spells (`defaultdict[str, set[str]]`), read as an annotation of the same text: one
+/// of the class the base resolves to.
+fn container_base(
+    decls: &ModuleDecls,
+    qualname: &str,
+    shape: &FnShape<'_>,
+    value: VarId,
+) -> Option<crate::types::Obj> {
+    let text = type_names::type_expression_text(shape, value)?;
+    let o = decls.resolve_annotation_ty(&text)?.obj()?.clone();
+    let resolved = &decls.classes.get(qualname)?.bases;
+    (o.args != Args::None && generic(&o.class).is_some() && resolved.contains(&o.class))
+        .then_some(o)
+}
+
 /// Whether the module body runs the `class` statement `class` itself: the nearest block around
 /// it, past a PEP 695 type-parameter scope, is the module's. A class named as a module-level one
 /// may be made by a function declaring its name `global` ([`ModuleDecls::made_in`]).
@@ -8090,6 +8181,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 .collect();
         }
     }
+    container_bases(input, &mut decls);
     class_properties(input, &mut decls);
     // PEP 681 `dataclass_transform` on a decorator function: any definition (an overload or the
     // implementation) carries it; `Some(true)` (`frozen_default`) wins.
@@ -8823,15 +8915,29 @@ fn literal_constants(
 
 /// Whether heki takes `name` to be defined by `base`, a class outside the project: a special
 /// method (`__init__`, `__copy__`, ...), whose meaning the protocol fixes; a public method of a
-/// builtin type other than `object` (`dict.update`); or a member the ecosystem knowledge base
-/// lists (`pydantic.BaseModel.model_copy`). Any other member (`abc.ABC._copy_model_type`,
+/// builtin type other than `object` (`dict.update`), also one a standard-library class takes
+/// from a builtin type without declaring it in its stubs (`collections.defaultdict.get` is
+/// `dict.get`); or a member the ecosystem knowledge base lists
+/// (`pydantic.BaseModel.model_copy`). Any other member (`abc.ABC._copy_model_type`,
 /// `typing.Generic.result_type`) is not known to be there.
 fn external_defines(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> bool {
     let special = name.len() > 4 && name.starts_with("__") && name.ends_with("__");
-    let builtin_method = base
-        .strip_prefix("builtins.")
-        .is_some_and(|t| t != "object" && !name.starts_with('_'));
-    special || builtin_method || kb.lookup(&format!("{base}.{name}")).is_some()
+    let builtin_member = |class: &str| {
+        class
+            .strip_prefix("builtins.")
+            .is_some_and(|t| t != "object" && !name.starts_with('_'))
+    };
+    // The MRO entry of `base` its stubs find the member at (`builtins.dict[~0, ~1]`).
+    let inherited_from_builtin = || {
+        let stubs = kb.stubs();
+        let found = (stubs.method(base, name).and_then(|m| m.base))
+            .or_else(|| stubs.attribute(base, name).and_then(|m| m.base));
+        found.is_some_and(|entry| builtin_member(entry.split_once('[').map_or(entry, |(c, _)| c)))
+    };
+    special
+        || builtin_member(base)
+        || kb.lookup(&format!("{base}.{name}")).is_some()
+        || inherited_from_builtin()
 }
 
 /// What every `return` of one definition hands back of its parameters ([`handed_back`]).
