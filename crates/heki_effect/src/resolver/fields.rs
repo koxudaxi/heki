@@ -1598,31 +1598,46 @@ impl Values<'_, '_> {
     /// Whether every read of `v`, through copies, is as the callee of a call that does not
     /// also pass it, or binds a name (whose loads are read in turn).
     fn called_only(&self, v: VarId) -> bool {
-        let mut stack = vec![v];
-        let mut seen: FxHashSet<VarId> = FxHashSet::default();
-        while let Some(x) = stack.pop() {
-            for u in self.shape.readers(x) {
-                let heki_ir::walk::Use::Inst(block, i) = u else {
-                    return false;
-                };
-                match &self.f.block(*block).insts[*i as usize].kind {
-                    InstKind::Call {
+        let reader = |u: &heki_ir::walk::Use| match u {
+            heki_ir::walk::Use::Inst(block, i) => {
+                Some(&self.f.block(*block).insts[*i as usize].kind)
+            }
+            _ => None,
+        };
+        let budget = Budget::of_function(OWNER, self.f);
+        let walked = reach(
+            &budget,
+            [v],
+            |x, out| {
+                for kind in self.shape.readers(x).iter().filter_map(reader) {
+                    if let InstKind::Copy { dst, .. } = kind {
+                        out.push(*dst);
+                    }
+                }
+            },
+            |x| {
+                let handed_on = self.shape.readers(x).iter().any(|u| match reader(u) {
+                    Some(InstKind::Call {
                         callee_var: Some(c),
                         args,
                         kwargs,
                         ..
-                    } if *c == x && !args.contains(&x) && kwargs.iter().all(|(_, a)| *a != x) => {}
-                    InstKind::Copy { dst, .. } => {
-                        if seen.insert(*dst) {
-                            stack.push(*dst);
-                        }
-                    }
-                    InstKind::StoreGlobal { .. } | InstKind::StoreDeref { .. } => {}
-                    _ => return false,
+                    }) => *c != x || args.contains(&x) || kwargs.iter().any(|(_, a)| *a == x),
+                    Some(
+                        InstKind::Copy { .. }
+                        | InstKind::StoreGlobal { .. }
+                        | InstKind::StoreDeref { .. },
+                    ) => false,
+                    _ => true,
+                });
+                if handed_on {
+                    Visit::Stop(())
+                } else {
+                    Visit::Expand
                 }
-            }
-        }
-        true
+            },
+        );
+        matches!(walked, Answer::Known(None))
     }
 
     /// What `call` passes for the parameters of `fqn` whose calls the join reads: the value of
