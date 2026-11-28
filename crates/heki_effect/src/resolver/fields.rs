@@ -18,7 +18,7 @@ use crate::infer::Inferred;
 use crate::readonly::ContainerFamily;
 use crate::types::Ty;
 use heki_ir::walk::FnShape;
-use heki_ir::{ConstLiteral, GlobalStores, InstKind, IrFunction, VarId};
+use heki_ir::{ConstLiteral, GlobalStores, InstKind, IrFunction, LastBindings, VarId};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
@@ -98,7 +98,7 @@ pub(super) fn init_fields(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
 
 /// [`super::ClassDecl::init_params`] of the module's classes: each store through `self` in a
 /// method of the class, by attribute; an attribute counts when its one such store is in
-/// `__init__` and binds a parameter's value as passed.
+/// `__init__`, runs on every path that returns, and binds a parameter's value as passed.
 fn init_params(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let mut found: BTreeMap<&str, BTreeMap<&str, Option<u8>>> = BTreeMap::new();
     let methods = (input.ir.functions.iter())
@@ -110,9 +110,11 @@ fn init_params(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             continue;
         };
         let shape = FnShape::new(f);
+        let last = LastBindings::of(&shape);
         let receivers = super::self_aliases(f, receiver.var);
         let stores = found.entry(class).or_default();
-        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        let insts = (f.blocks.iter()).flat_map(|b| b.insts.iter().map(move |i| (b.id, i)));
+        for (block, inst) in insts {
             let InstKind::AttrStore { obj, attr, value } = &inst.kind else {
                 continue;
             };
@@ -120,7 +122,8 @@ fn init_params(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 continue;
             }
             let root = shape.copy_root(*value);
-            let param = (f.name == "__init__")
+            // A store on one branch leaves the attribute to the class or a base on the others.
+            let param = (f.name == "__init__" && last.always_runs(&shape, block))
                 .then(|| (f.params.iter().skip(1)).position(|p| p.var == root))
                 .flatten()
                 .filter(|&i| !f.params[i + 1].is_vararg && !f.params[i + 1].is_kwarg);
@@ -611,6 +614,12 @@ pub(super) fn field_values(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Option<
                     };
                     values.replaced(&replaced, &mut tracked, &mut out);
                 }
+                // `C.__init__(obj, ...)` reads as the function `C.__init__` below.
+                InstKind::MethodCall { recv, method, .. }
+                    if method == "__init__" && !matches!(types.ty(*recv), Some(Ty::Ref(_))) =>
+                {
+                    values.init_called_on(types.ty(*recv), &mut tracked, &mut out);
+                }
                 InstKind::MethodCall {
                     recv,
                     method,
@@ -724,6 +733,9 @@ struct Tracked {
     readonly: Vec<Box<str>>,
     /// The parameters binding attributes of a private class ([`held_params`]).
     held: Vec<HeldParam>,
+    /// The classes an instance of the class may be of with such parameters
+    /// ([`held_instance_classes`]), once asked.
+    held_instances: Option<Box<[String]>>,
 }
 
 impl Tracked {
@@ -751,6 +763,7 @@ fn tracked_fields<'t>(
         Tracked {
             readonly,
             held: held_params(project, class),
+            held_instances: None,
         }
     })
 }
@@ -814,6 +827,30 @@ fn held_params(project: &ProjectDecls, class: &str) -> Vec<HeldParam> {
         .collect()
 }
 
+/// The classes an instance of the class `class` may be of (a value of `type[class]`, an object
+/// typed `class`), it and its project subclasses, that have [`HeldParam`]s; kept by class, since
+/// a class object of a common base may stand for many.
+fn held_instance_classes(
+    project: &ProjectDecls,
+    class: &str,
+    tracked: &mut FxHashMap<String, Tracked>,
+) -> Box<[String]> {
+    if let Some(kept) = tracked_fields(project, class, tracked)
+        .held_instances
+        .clone()
+    {
+        return kept;
+    }
+    let mut classes = project.subclasses_of(class);
+    classes.push(project.canonical(class));
+    classes.retain(|c| !tracked_fields(project, c, tracked).held.is_empty());
+    let classes: Box<[String]> = classes.into();
+    if let Some(t) = tracked.get_mut(class) {
+        t.held_instances = Some(classes.clone());
+    }
+    classes
+}
+
 /// What a field defaulting to `default` holds when a call binds nothing to it.
 fn unbound_field(project: &ProjectDecls, default: &FieldDefault) -> BoundObjects {
     match default {
@@ -874,17 +911,26 @@ impl Values<'_, '_> {
             && let Some(class) = fqn.strip_suffix(".__init__")
             && project.is_project_class(class)
         {
-            // `C.__init__(obj, ...)` stores into an object no construction of `C` makes here.
-            for p in &tracked_fields(project, class, tracked).held {
-                out.hold(class, &p.attr, BoundObjects::Open);
-            }
+            self.reinitialized(class, tracked, out);
             return;
         }
         match target {
-            Target::Named(fqn) | Target::Class(fqn) if project.is_project_class(&fqn) => {
+            Target::Named(fqn) if project.is_project_class(&fqn) => {
                 let fields = tracked_fields(project, &fqn, tracked);
                 self.constructed(&fqn, &fields.readonly, args, kwargs, star_from, out);
                 self.held_bound(&fqn, &fields.held, args, kwargs, star_from, out);
+            }
+            Target::Class(fqn) => {
+                if project.is_project_class(&fqn) {
+                    let fields = tracked_fields(project, &fqn, tracked);
+                    self.constructed(&fqn, &fields.readonly, args, kwargs, star_from, out);
+                }
+                // Each class the class object may be binds the arguments by its own
+                // constructor.
+                for class in held_instance_classes(project, &fqn, tracked) {
+                    let fields = tracked_fields(project, &class, tracked);
+                    self.held_bound(&class, &fields.held, args, kwargs, star_from, out);
+                }
             }
             Target::Named(fqn)
                 if !args.is_empty()
@@ -902,6 +948,49 @@ impl Values<'_, '_> {
             }
             Target::Unknown => self.unreadable(kwargs, star_from, out),
             _ => {}
+        }
+    }
+
+    /// `obj.__init__(...)` on an object of type `ty`: it stores into an existing instance of its
+    /// class what no construction binds. `super().__init__(...)` runs within a construction,
+    /// whose class's own `__init__` decides what it binds
+    /// ([`ProjectDecls::binds_from_constructor`]); an object of no class heki knows may be of
+    /// any class.
+    fn init_called_on(
+        &self,
+        ty: Option<&Ty>,
+        tracked: &mut FxHashMap<String, Tracked>,
+        out: &mut FieldValues,
+    ) {
+        let classes: Vec<String> = match ty {
+            Some(Ty::Super(_)) => return,
+            Some(Ty::Class(class)) => vec![class.clone()],
+            Some(t) if !t.members().is_empty() => {
+                t.members().iter().map(|o| o.class.clone()).collect()
+            }
+            _ => {
+                out.hold(ANY_CLASS, ANY_FIELD, BoundObjects::Open);
+                return;
+            }
+        };
+        for class in classes {
+            self.reinitialized(&class, tracked, out);
+        }
+    }
+
+    /// `__init__` of the class `class` run again on an existing object, which may be of a
+    /// subclass: what it stores there is no construction's.
+    fn reinitialized(
+        &self,
+        class: &str,
+        tracked: &mut FxHashMap<String, Tracked>,
+        out: &mut FieldValues,
+    ) {
+        let project = self.cx.project;
+        for c in held_instance_classes(project, class, tracked) {
+            for p in &tracked_fields(project, &c, tracked).held {
+                out.hold(&c, &p.attr, BoundObjects::Open);
+            }
         }
     }
 
@@ -1058,19 +1147,24 @@ impl Values<'_, '_> {
             }
             return;
         };
+        let project = self.cx.project;
         for o in original.members() {
-            let class = self.cx.project.canonical(&o.class);
-            let fields = tracked_fields(self.cx.project, &class, tracked);
-            for p in fields.held.iter().filter(|p| p.keyword.is_some()) {
-                let named = (r.kwargs.iter())
-                    .find_map(|(k, v)| (k.as_deref() == p.keyword.as_deref()).then_some(*v));
-                match named {
-                    _ if unpacked => out.hold(&class, &p.attr, BoundObjects::Open),
-                    Some(v) => out.hold(&class, &p.attr, self.held(v)),
-                    // The copy holds the original's value.
-                    None => {}
+            let class = project.canonical(&o.class);
+            // The original may be of a subclass, whose copy is of that subclass.
+            for copied in held_instance_classes(project, &class, tracked) {
+                let fields = tracked_fields(project, &copied, tracked);
+                for p in fields.held.iter().filter(|p| p.keyword.is_some()) {
+                    let named = (r.kwargs.iter())
+                        .find_map(|(k, v)| (k.as_deref() == p.keyword.as_deref()).then_some(*v));
+                    match named {
+                        _ if unpacked => out.hold(&copied, &p.attr, BoundObjects::Open),
+                        Some(v) => out.hold(&copied, &p.attr, self.held(v)),
+                        // The copy holds the original's value.
+                        None => {}
+                    }
                 }
             }
+            let fields = tracked_fields(project, &class, tracked);
             for field in &fields.readonly {
                 let named = r
                     .kwargs
@@ -1166,12 +1260,12 @@ impl ProjectDecls {
     /// What the attribute `attr` of an instance of the project class `class` holds where the
     /// call constructing the instance is not in view (a parameter, `self`): the join of what
     /// every construction of the project binds there ([`FieldValues::held`]), which are all of
-    /// them when the class is private under R5 and each class of its family binds the attribute
-    /// from its constructor and nowhere else ([`Self::binds_from_constructor`]). Copies with
-    /// the field replaced and calls through a class object of a base class join in, as does
-    /// what a callee of unknown value is passed under the attribute's name. `None` when a value
-    /// is no named object or heki does not see it, or no construction binds one; too many past
-    /// [`CHA_CANDIDATE_LIMIT`] objects.
+    /// them when the class and each of its subclasses are private under R5 and bind the
+    /// attribute from their constructors and nowhere else ([`Self::binds_from_constructor`]).
+    /// Copies with the field replaced and calls through a class object join in under each class
+    /// they may make, as does what a callee of unknown value is passed under the attribute's
+    /// name. `None` when a value is no named object or heki does not see it, or no construction
+    /// binds one; too many past [`CHA_CANDIDATE_LIMIT`] objects.
     pub(crate) fn constructed_value(&self, class: &str, attr: &str) -> Option<ConstructedValue> {
         let class = self.canonical(class);
         if !is_private_class(&class) {
@@ -1181,20 +1275,22 @@ impl ProjectDecls {
         self.kept(&self.constructed_values, key, || {
             let mut family = self.subclasses_of(&class);
             family.push(class.clone());
-            if !family.iter().all(|c| self.binds_from_constructor(c, attr)) {
+            // A public subclass may be constructed by code heki does not check.
+            let closed = (family.iter())
+                .all(|c| is_private_class(c) && self.binds_from_constructor(c, attr));
+            if !closed {
                 return None;
             }
-            let bases = self.ancestors_of(&class);
             let mut named: BTreeSet<Box<str>> = BTreeSet::new();
             let mut made = false;
-            let classes = family.iter().chain(&bases).map(|c| (c.as_str(), attr));
+            let classes = family.iter().map(|c| (c.as_str(), attr));
             let unknown = [(ANY_CLASS, attr), (ANY_CLASS, ANY_FIELD)];
             for (i, (c, a)) in classes.chain(unknown).enumerate() {
                 self.read(|k| note(&mut k.class_facts, &held_key(c, a)));
                 match self.held_values.get(&(c.to_owned(), a.to_owned())) {
                     Some(BoundObjects::Open) => return None,
                     Some(BoundObjects::Named(names)) => {
-                        made |= i < family.len() + bases.len();
+                        made |= i < family.len();
                         named.extend(names.iter().cloned());
                     }
                     None => {}
@@ -1231,29 +1327,40 @@ impl ProjectDecls {
     }
 
     /// The project class whose `__init__` constructing an instance of exactly `class` runs, its
-    /// declaration, and that method: the first along the MRO defining one, past no `__new__`,
-    /// metaclass, or base outside the project (`object` among them), which may make the
-    /// instance otherwise.
+    /// declaration, and that method: the first along the MRO defining one, past no base outside
+    /// the project (`object` among them), where no project class along the MRO defines
+    /// `__new__` or a metaclass, which may make the instance otherwise or run `__init__` with
+    /// other arguments.
     pub(super) fn constructor_init(
         &self,
         class: &str,
     ) -> Option<(String, &super::ClassDecl, &FunctionDecl)> {
         let makes = |d: &super::ClassDecl| d.custom_metaclass || d.members.contains("__new__");
         let mro = self.mro(class);
-        let c = mro.iter().find(|c| {
+        let decls = mro.iter().map(|c| {
             self.read(|k| note(&mut k.class_facts, c));
-            (self.class(c)).is_none_or(|d| makes(d) || d.members.contains("__init__"))
-        })?;
-        let d = self.class(c).filter(|d| !makes(d))?;
+            (c, self.class(c))
+        });
+        let mut init = None;
+        for (c, d) in decls {
+            match d {
+                Some(d) if makes(d) => return None,
+                Some(d) if init.is_none() && d.members.contains("__init__") => init = Some((c, d)),
+                Some(_) => {}
+                None if init.is_none() => return None,
+                None => {}
+            }
+        }
+        let (c, d) = init?;
         let key = self.own_method(c, "__init__")?;
         Some((c.clone(), d, self.function_decl(&key)?))
     }
 
     /// Whether the only store of `attr` into an instance of exactly `class` is the one the
     /// `__init__` of `owner` makes through `self`: no property or attribute hook of the name;
-    /// no class whose code may store into the instance ([`Self::instance_family`]) defines a
-    /// method of the name or binds it to a name in its body, stores it otherwise than through
-    /// `self` in its own methods
+    /// no class whose code may store into the instance ([`Self::instance_family`]) defines
+    /// `__setattr__` (which decides what a store keeps) or a method of the name, binds the name
+    /// in its body, stores it otherwise than through `self` in its own methods
     /// ([`super::ClassDecl::unowned_attrs`]), or, past `owner`, stores or annotates it at all;
     /// no other module stores it through a receiver of such a class; and no store of it, or of
     /// a name heki cannot read, goes through a receiver of no class heki knows.
@@ -1274,6 +1381,7 @@ impl ProjectDecls {
                     && (self.attr_store(c, d, attr).is_some() || d.attr_types.contains_key(attr));
                 !unowned
                     && !stored_here
+                    && !d.members.contains("__setattr__")
                     && self.own_method(c, attr).is_none()
                     && self.class_aliases(c, attr).is_none()
                     && !self.attr_stored_elsewhere(c, attr)

@@ -5,10 +5,11 @@
 //! attribute or a global every store of which binds such an instance, and over a module-level
 //! table of instances bound once (one of the values its items hold). A function every `return`
 //! of which gives a function it defines, or a function or class a name binds, returns that
-//! object. A class attribute bound to a `functools.partial` object of a function, read through
-//! the class or wrapped in `staticmethod`, calls the function with the call's arguments and
-//! gives what it returns; a class held either way is constructed, and the object it gives is
-//! new.
+//! object, and one every `return` of which gives the same tuple of them returns them by
+//! position. A class attribute bound to a `functools.partial` object of a function, read through
+//! the class or wrapped in `staticmethod`, and a module global bound to one, call the function
+//! with the call's arguments and give what it returns; a class held either way is constructed,
+//! and the object it gives is new.
 //!
 //! Each premise changed leaves the call unresolved: a dataclass with a `__post_init__`, a field
 //! a method stores through `object.__setattr__`, a field of a class nothing guards that some code
@@ -382,6 +383,13 @@ class _Picked(object):
         self.hook = hook
 
 
+class _Checked:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        if not callable(hook):
+            raise TypeError("hook")
+        self.hook = hook
+
+
 @dataclass(frozen=True)
 class Spec:
     run: Callable[[Field], bool]
@@ -400,12 +408,13 @@ PICKED = _Picked(HOOK)
 SPECS = (_Spec("a", require), _Spec(name="b", run=noop), Spec(require))
 VIEWS = (_View(), _View(noop))
 STORE = _Store(require, other=noop)
-LOUD = _Loud(noop, other=noop)
+LOUD = _Loud(require, other=noop)
+CHECKED = _Checked(require)
 "#;
 
 const PRIVATE_CALLS: &str = r#"from __future__ import annotations
 
-from pkg.defs import Spec, _Loud, _Picked, _Spec, _Store, _View
+from pkg.defs import Spec, _Checked, _Loud, _Picked, _Spec, _Store, _View
 from pkg.model import Field
 
 
@@ -440,13 +449,17 @@ def either_of_two(picked: _Picked, field: Field) -> None:
 
 def public_class(spec: Spec, field: Field) -> None:
     spec.run(field)  # unresolved
+
+
+def checked_first(checked: _Checked, field: Field) -> None:
+    checked.hook(field)  # writes
 "#;
 
 /// A field or attribute of a private class holds what every construction of the project
 /// passed for it, where the construction is not in view: a frozen dataclass field, a named
 /// tuple field with its default, and a parameter `__init__` stores, also on a subclass, by
-/// keyword, on a class naming `object` as its base, and from a name bound to either of two
-/// functions; a copy replacing another field
+/// keyword, on a class naming `object` as its base, from a name bound to either of two
+/// functions, and by a store every path that returns runs; a copy replacing another field
 /// keeps it. A public class may be constructed by code heki does not check.
 #[test]
 fn a_private_class_holds_what_its_constructions_pass() {
@@ -543,6 +556,61 @@ class _Error(Exception):
         self.hook = hook
 
 
+class _Shared:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class Shared(_Shared):
+    pass
+
+
+class _Maybe:
+    def __init__(self, hook: Callable[[Field], bool], enabled: bool) -> None:
+        if enabled:
+            self.hook = hook
+
+
+class Base:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Child(Base):
+    pass
+
+
+class _Reset:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Allocated:
+    def __new__(cls, *args: object) -> "_Allocated":
+        return super().__new__(cls)
+
+
+class _Late(_Allocated):
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Guarded:
+    def __setattr__(self, name: str, value: object) -> None:
+        pass
+
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+def through_base(cls: type[Base], hook) -> Base:
+    return cls(hook)
+
+
+def reset(item: _Reset) -> None:
+    item.__init__(noop)
+
+
 def reinit(item: _Direct, spread: _Spread, options: dict[str, Any]) -> None:
     _Direct.__init__(item, noop)
     replace(spread, **options)
@@ -573,6 +641,13 @@ ITEMS = (
     _Twice(require, hook=noop),
     _Spread(require),
     _Error(require),
+    _Shared(require),
+    Shared(require),
+    _Maybe(require, True),
+    _Child(require),
+    _Reset(require),
+    _Late(require),
+    _Guarded(require),
 )
 "#;
 
@@ -580,14 +655,20 @@ const OPEN_PRIVATE_CALLS: &str = r#"from __future__ import annotations
 
 from pkg.defs import (
     _Again,
+    _Child,
     _Defaulted,
     _Direct,
     _Error,
     _Factory,
     _Given,
+    _Guarded,
+    _Late,
     _Made,
+    _Maybe,
     _Own,
     _Replaced,
+    _Reset,
+    _Shared,
     _Spread,
     _Twice,
     _Unpacked,
@@ -651,6 +732,30 @@ def replaced_unpacking(item: _Spread, field: Field) -> None:
 
 def library_base(item: _Error, field: Field) -> None:
     item.hook(field)  # unresolved
+
+
+def public_subclass(item: _Shared, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def stored_on_one_branch(item: _Maybe, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def through_public_base(item: _Child, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def init_called_again(item: _Reset, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def base_allocator(item: _Late, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def own_setattr(item: _Guarded, field: Field) -> None:
+    item.hook(field)  # unresolved
 "#;
 
 /// Each completeness premise broken leaves the call unresolved: a construction passing a value
@@ -658,8 +763,11 @@ def library_base(item: _Error, field: Field) -> None:
 /// value or with `**` keywords, another store through `self`, a store of a value other than
 /// the parameter, a store through a receiver of unknown class, a subclass with its own
 /// `__init__`, a `__new__`, a parameter default or a default factory the construction leaves
-/// to bind, `__init__` called on an existing object, a construction binding the parameter twice
-/// (which raises), and a base outside the project.
+/// to bind, `__init__` called on an existing object (also as a bound method), a construction
+/// binding the parameter twice (which raises), a base outside the project, a public subclass
+/// (which code heki does not check may construct), a store on one branch, a call through a class
+/// object of a public base that may be the private class, a `__new__` of a base after the
+/// class's own `__init__`, and a `__setattr__`.
 #[test]
 fn a_private_class_attribute_stays_unknown_where_a_store_is_not_seen() {
     check_marks(
@@ -1258,6 +1366,140 @@ fn a_partial_class_attribute_calls_its_callable() {
         held.iter()
             .any(|l| l.contains("writes `required` on an object of unknown class")),
         "{stdout}"
+    );
+}
+
+const LATER_NAME_DEFS: &str = r#"from __future__ import annotations
+
+from functools import partial
+
+from pkg.model import Field, require
+
+FLAG = True
+
+
+def copy_field(field: Field, *, deep: bool = True) -> Field:
+    return Field()
+
+
+def copy_other(field: Field, *, deep: bool = True) -> Field:
+    return Field()
+
+
+def mark(field: Field, *, deep: bool) -> Field:
+    field.required = True
+    return field
+
+
+def make_copier():
+    return copy_field
+
+
+def rebound(field: Field, *, deep: bool = True) -> Field:
+    return Field()
+
+
+rebound = make_copier()
+
+
+class Holder:
+    copy_field = staticmethod(partial(copy_field, deep=False))
+    other = staticmethod(partial(copy_other, deep=False))
+    mark = staticmethod(partial(mark, deep=True))
+    require = staticmethod(require)
+
+    def copies(self, field: Field) -> Field:
+        copied = self.copy_field(field)
+        copied.required = True
+        return copied
+
+    def copies_other(self, field: Field) -> Field:
+        copied = self.other(field)
+        copied.required = True
+        return copied
+
+    def marks(self, field: Field) -> Field:
+        return self.mark(field)
+
+    def requires(self, field: Field) -> bool:
+        return self.require(field)
+
+
+class Prior:
+    copy_field = make_copier()
+    copy_field = staticmethod(partial(copy_field, deep=False))
+
+    def copies(self, field: Field) -> Field:
+        copied = self.copy_field(field)
+        copied.required = True
+        return copied
+
+
+class Conditional:
+    if FLAG:
+        copy_field = make_copier()
+    copy_field = staticmethod(partial(copy_field, deep=False))
+
+    def copies(self, field: Field) -> Field:
+        copied = self.copy_field(field)
+        copied.required = True
+        return copied
+
+
+class Rebound:
+    rebound = staticmethod(partial(rebound, deep=False))
+
+    def copies(self, field: Field) -> Field:
+        copied = self.rebound(field)
+        copied.required = True
+        return copied
+"#;
+
+/// A class body reads a name it binds only later from the module: in `copy_field =
+/// staticmethod(partial(copy_field, deep=False))` the inner `copy_field` is the module's
+/// function (or the import), so a call through the attribute calls it and gives what it
+/// returns, here a new `Field`. After a binding of the name in the body, on every path or on
+/// some, the read is that value; a name the module binds twice holds no function heki knows.
+const LATER_NAME_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import Conditional, Holder, Prior, Rebound
+from pkg.model import Field
+
+
+def copies(field: Field) -> Field:
+    return Holder().copies(field)
+
+
+def copies_other(field: Field) -> Field:
+    return Holder().copies_other(field)
+
+
+def marks(field: Field) -> Field:
+    return Holder().marks(field)  # writes
+
+
+def requires(field: Field) -> bool:
+    return Holder().requires(field)  # writes
+
+
+def after_a_binding(field: Field) -> Field:
+    return Prior().copies(field)  # unresolved, unknown class
+
+
+def after_a_conditional_binding(field: Field) -> Field:
+    return Conditional().copies(field)  # unresolved, unknown class
+
+
+def bound_twice_in_the_module(field: Field) -> Field:
+    return Rebound().copies(field)  # unresolved, unknown class
+"#;
+
+#[test]
+fn a_class_body_reads_a_name_it_binds_later_from_the_module() {
+    check_marks(
+        "function_values_later_names",
+        LATER_NAME_DEFS,
+        LATER_NAME_CALLS,
     );
 }
 
@@ -1865,4 +2107,236 @@ def a_class_attribute_a_method_call_gives(field: Field) -> bool:
 #[test]
 fn a_global_and_a_class_attribute_keep_what_they_are_bound_to() {
     check_marks("function_values_globals", GLOBAL_DEFS, GLOBAL_CALLS);
+}
+
+const PARTIAL_GLOBAL_DEFS: &str = r#"from __future__ import annotations
+
+import os
+from functools import partial
+from typing import Final
+
+from pkg.model import Field, noop, require
+from pkg.more import REQUIRE
+
+
+def mark(field: Field, *, deep: bool = False) -> None:
+    field.required = True
+
+
+class Fresh(Field):
+    def __init__(self) -> None:
+        super().__init__()
+        self.required = True
+
+
+MARK: Final = partial(mark, deep=True)
+PLAIN = partial(mark)
+HELD = partial(mark, Field())
+CHOSEN = partial(require) if os.environ.get("STRICT") else partial(noop)
+MAKE = partial(Fresh)
+REBOUND = partial(mark)
+SWAPPED = partial(mark)
+AGAIN = partial(REQUIRE)
+
+
+def rebind(value) -> None:
+    global REBOUND
+    REBOUND = value
+
+
+def run_here(field: Field) -> None:
+    MARK(field)
+"#;
+
+const PARTIAL_GLOBAL_CALLS: &str = r#"from __future__ import annotations
+
+from pkg import defs
+from pkg.defs import AGAIN, CHOSEN, HELD, MAKE, MARK, PLAIN, REBOUND, SWAPPED
+from pkg.model import Field
+
+
+def through_the_name(fields: list[Field]) -> None:
+    for field in fields:
+        MARK(field)  # writes
+
+
+def through_the_module(field: Field) -> None:
+    defs.MARK(field)  # writes
+
+
+def holding_nothing(field: Field) -> None:
+    PLAIN(field)  # writes
+
+
+def holding_a_position() -> None:
+    HELD()  # unresolved
+
+
+def holding_a_position_on_the_module() -> None:
+    defs.HELD()  # unresolved
+
+
+def of_another_partial(field: Field) -> None:
+    AGAIN(field)  # writes
+
+
+def of_another_partial_on_the_module(field: Field) -> None:
+    defs.AGAIN(field)  # unresolved
+
+
+def either(field: Field) -> None:
+    CHOSEN(field)  # writes
+
+
+def constructs() -> Field:
+    made = MAKE()
+    made.required = True
+    other = defs.MAKE()
+    other.required = True
+    return made
+
+
+def rebound_in_a_function(field: Field) -> None:
+    REBOUND(field)  # unresolved
+
+
+def rebound_in_another_module(field: Field) -> None:
+    SWAPPED(field)  # unresolved
+"#;
+
+/// A module global bound to a `functools.partial` object calls its function with the call's
+/// arguments, read by name in its module or through an import, or on the module: a partial of
+/// a class constructs it, and one of either of two functions calls either. The call stays
+/// unresolved when the object holds a position, or when the module (`global` in a function) or
+/// another module binds the global to a value heki does not know, and on the module for a partial
+/// object of another module's partial object, whose names are not followed from there.
+#[test]
+fn a_module_constant_holding_a_partial_calls_its_function() {
+    let p = Project::new("function_values_partial_globals");
+    p.write("pyproject.toml", CONFIG);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/model.py", MODEL);
+    p.write("pkg/defs.py", PARTIAL_GLOBAL_DEFS);
+    p.write(
+        "pkg/more.py",
+        "from functools import partial\n\nfrom pkg.model import require\n\nREQUIRE = partial(require)\n",
+    );
+    p.write(
+        "pkg/swaps.py",
+        "import mystery\n\nfrom pkg import defs\n\n\ndef swap() -> None:\n    defs.SWAPPED = mystery.make()\n",
+    );
+    p.write("pkg/passes.py", PARTIAL_GLOBAL_CALLS);
+    assert_eq!(reported(&p), marked(PARTIAL_GLOBAL_CALLS));
+}
+
+const FACTORY_TUPLE_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop, require
+
+
+def pair():
+    def first(field: Field) -> None:
+        field.required = True
+
+    def second(field: Field) -> None:
+        pass
+
+    return first, second
+
+
+def typed_pair() -> tuple[Callable[[Field], None], Callable[[Field], bool]]:
+    def first(field: Field) -> None:
+        field.required = True
+
+    return first, noop
+
+
+def named_pair():
+    return (require, noop)
+
+
+def bare_pair() -> tuple:
+    return noop, require
+
+
+def captured(strict: bool):
+    def first(field: Field) -> None:
+        if strict:
+            field.required = True
+
+    return first, noop
+
+
+def either_order(flag: bool):
+    if flag:
+        return require, noop
+    return noop, require
+
+
+def spread(fns: list):
+    return (*fns,)
+"#;
+
+const FACTORY_TUPLE_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import bare_pair, captured, either_order, named_pair, pair, spread, typed_pair
+from pkg.model import Field
+
+
+def unpacks(field: Field) -> None:
+    first, second = pair()
+    first(field)  # writes
+    second(field)
+
+
+def indexes(field: Field) -> None:
+    pair()[0](field)  # writes
+    fns = pair()
+    fns[1](field)
+
+
+def annotated(field: Field) -> None:
+    first, other = typed_pair()
+    first(field)  # writes
+    other(field)
+
+
+def module_functions(field: Field) -> None:
+    write, _ = named_pair()
+    write(field)  # writes
+
+
+def bare_annotation(field: Field) -> None:
+    _, other = bare_pair()
+    other(field)  # writes
+
+
+def closure(field: Field) -> None:
+    first, _ = captured(True)
+    first(field)  # writes
+
+
+def differs_by_return(field: Field, flag: bool) -> None:
+    a, _ = either_order(flag)
+    a(field)  # unresolved
+
+
+def unpacked_display(field: Field) -> None:
+    (a,) = spread([])
+    a(field)  # unresolved
+"#;
+
+/// A factory returning a tuple of functions it defines or names (`return first, second`, also
+/// under an annotation naming no class for the items) gives them by position: unpacking the
+/// result or indexing it calls the one at that place. Returns giving different tuples, and a
+/// display with `*`, give nothing known.
+#[test]
+fn a_tuple_of_functions_a_factory_returns_calls_each_by_position() {
+    check_marks(
+        "function_values_factory_tuples",
+        FACTORY_TUPLE_DEFS,
+        FACTORY_TUPLE_CALLS,
+    );
 }
