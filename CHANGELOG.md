@@ -180,12 +180,13 @@ CORPUS_PARAGRAPH
   private factory constructs from its parameter, are now resolved to the functions the calls of that
   method or factory pass, so rules that follow calls can report through them and an effect boundary
   with `unresolved = "report"` no longer reports them as calls heki cannot resolve (#756).
-- An instance attribute that code deletes through a receiver other than `self` in the class's own
-  methods (`del obj.attr`, `delattr(obj, "attr")`, `del vars(obj)["attr"]`, also through a receiver
-  of unknown class) is no longer given the class its own methods store there, since a read after the
-  deletion finds the class's value or raises; a deletion under a name heki cannot read
-  (`delattr(obj, name)`) leaves every attribute of the instance untyped, as a store under such a
-  name does. Calls through such attributes may now be unresolved (#756).
+- An instance attribute that code deletes anywhere (`del obj.attr`, `delattr(obj, "attr")`, also
+  through `self`, under a computed name, or through a receiver of unknown class) is no longer given
+  the class its own methods store there where a class an instance may be of binds the name at class
+  level (`client = None` in the class body, a method of that name), since a read after the deletion
+  finds that binding. A deletion under a name heki cannot read through a class with a base outside
+  the project leaves every attribute of the instance untyped, as a store under such a name does.
+  Calls through such attributes may now be unresolved (#756).
 
 ### Added
 
@@ -369,18 +370,24 @@ CORPUS_PARAGRAPH
   typed with the class in any module, a global holding an instance, and `setattr` or
   `object.__setattr__` with a constant name. A store of `None` adds nothing. A store of a value of
   no named object, through a receiver of unknown class or of a `Protocol`, under a name heki cannot
-  read, through the instance's `vars()` or `__dict__`, or a deletion in any module (`del obj.attr`,
-  `delattr` or `object.__delattr__`, a key of the instance's namespace removed), leaves the
-  attribute unknown, as does a subclass binding the name to a method or a base's `__init__` storing
-  its own parameter there (#756).
+  read, or through the instance's `vars()` or `__dict__` leaves the attribute unknown, as does a
+  subclass binding the name to a method or a base's `__init__` storing its own parameter there. A
+  deletion in any module (`del obj.attr`, `delattr` or `object.__delattr__`, also under a computed
+  name or through a receiver of unknown class) joins what the class binds at class level, which a
+  read after it finds: a class or a `staticmethod` of a function joins, no class-level binding adds
+  nothing, and any other binding (a function, which an instance reads as a bound method), a base
+  outside the project, or a key of the instance's namespace removed leaves the attribute unknown
+  (#756).
 - A value such a store or construction binds that is a parameter of the function making it (`def
   use(self, fn): self.run = fn`, a private factory `_make(fn)`) now holds what every call of that
-  function passes there, also through private functions that hand their own parameter on, where heki
-  sees every call: a private function or a method of a private class, not a dunder method, not
-  replaced by a decorator, not a static or class method. A call passing a value of no named object,
-  `*` or `**` unpacking, a default other than `None` left out, the function used as a value (`keep =
-  store.use`), a call of a method of that name through a receiver of unknown class, `getattr` with a
-  computed name, or a public function passing its own parameter keeps the attribute unknown (#756).
+  function passes there, also through private functions that hand their own parameter on and under
+  another name an import or a re-export gives, where heki sees every call: a private function or a
+  method of a private class, not a dunder method, not replaced by a decorator, not a static or class
+  method. A call passing a value of no named object, `*` or `**` unpacking, a default other than
+  `None` left out, the function used as a value (`keep = store.use`), a call of a method of that
+  name through a receiver of unknown class, `getattr` with a computed name (also
+  `builtins.getattr`), or a public function passing its own parameter keeps the attribute unknown
+  (#756).
 
 ### Changed
 
