@@ -693,10 +693,11 @@ pub(super) fn field_values(
     (!out.is_empty()).then(|| Box::new(out))
 }
 
-/// The attributes the module's code stores through a receiver other than `self` of a class
-/// whose instances may hold them from a construction ([`tracks`]), as the store pass found the
-/// stores ([`super::ClassDecl::unowned_attrs`], [`super::ModuleDecls::stores_elsewhere`]):
-/// a function storing one of them through such a receiver is inferred ([`StoreScope::of`]).
+/// The attributes the module's code stores or deletes through a receiver other than `self` of a
+/// class whose instances may hold them from a construction ([`tracks`]), as the store pass found
+/// them ([`super::ClassDecl::unowned_attrs`], [`super::ModuleDecls::stores_elsewhere`]): a
+/// function storing or deleting one of them through such a receiver is inferred
+/// ([`StoreScope::of`]).
 fn held_names_stored_elsewhere<'d>(
     cx: &TypeCtx<'_>,
     decls: &'d ModuleDecls,
@@ -771,19 +772,10 @@ impl<'f> StoreScope<'f> {
         let mut names = held_names.clone();
         let mut held_by_self = false;
         let mut stores_named = false;
-        let mut deletes_by_call = false;
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
             let (obj, attr) = match &inst.kind {
                 InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr } => {
                     (obj, attr)
-                }
-                InstKind::Call { callee, .. } => {
-                    deletes_by_call |= callee.ends_with("delattr");
-                    continue;
-                }
-                InstKind::MethodCall { method, .. } => {
-                    deletes_by_call |= method == "__delattr__";
-                    continue;
                 }
                 _ => continue,
             };
@@ -800,8 +792,8 @@ impl<'f> StoreScope<'f> {
         let self_holds = selfs.as_ref().is_some_and(|(class, _)| {
             !held_instance_classes(cx.project, class, tracked).is_empty()
         });
-        let otherwise = (self_holds || !held_names.is_empty())
-            && (deletes_by_call || super::stores::may_store_otherwise(cx, f));
+        let otherwise =
+            (self_holds || !held_names.is_empty()) && super::stores::may_store_otherwise(cx, f);
         if !(held_by_self || stores_named || otherwise) {
             return None;
         }
