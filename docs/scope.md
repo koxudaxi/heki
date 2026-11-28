@@ -187,8 +187,9 @@ heki infers:
   `shutil.disk_usage(path).free`), and a method a base class declares (`bool.bit_length`, from
   `int`; `asyncio.Task.done`, from `asyncio.Future`);
 - `bytes[0]` as an `int`, a member of a project enumeration as an instance of it, and its `value`
-  as the data type the enumeration mixes in (`class Version(str, Enum)`), unless a class along
-  its MRO binds `__new__`;
+  as the data type the enumeration mixes in (`class Version(str, Enum)`), or, without one, as the
+  classes of the constants and displays its body binds the members to (`A = "3.12"`, `B = 1`),
+  unless a class along its MRO binds `__new__`, `_missing_`, `value` or `_value_`;
 - the subject of a `match` class pattern as that class inside the case;
 - the items of a project class deriving from a container class with arguments (`class
   Imports(defaultdict[str, set[str]])`): a subscript, iteration, `get`, `items`, `values`,
@@ -205,6 +206,12 @@ library. An instance of a project class keeps the project's own facts; only libr
 the stubs, and the container base of a project class. A method a standard-library class declares
 itself (`OrderedDict.popitem`) stays unresolved on a project subclass, as does one the stubs give
 the builtin type no result for (`dict.setdefault` on a `defaultdict` subclass).
+
+Of the methods a call may run through the class hierarchy, a union, or a `Protocol`, heki
+follows only those whose parameters can bind the call's arguments: Python raises `TypeError`
+instead of running the others. A call that unpacks with `*`, or with `**` a mapping heki does
+not build, keeps every method its arguments might bind, and a call none of them can take keeps
+them all.
 
 ## When heki cannot tell
 

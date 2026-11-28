@@ -1033,7 +1033,7 @@ impl EcosystemEntry {
     pub fn return_type_in<'e>(&'e self, case: Option<&'e ArgCase>) -> Option<&'e str> {
         self.declared_return_in(case)
             .filter(|t| *t != SELF_RETURN_TYPE)
-            .map(|t| split_receiver_items(t).0)
+            .map(|t| split_items(t).0)
     }
 
     /// The class of what a call passing `arg` (as for [`Self::case_for`]) returns: its
@@ -1050,7 +1050,7 @@ impl EcosystemEntry {
     /// ([`SELF_ITEMS_SUFFIX`]).
     pub fn returns_receiver_items_in(&self, case: Option<&ArgCase>) -> bool {
         self.declared_return_in(case)
-            .is_some_and(|t| split_receiver_items(t).1)
+            .is_some_and(|t| split_items(t).1 == RowItems::Receiver)
     }
 
     /// Whether the method returns an instance of its receiver's class ([`SELF_RETURN_TYPE`]).
@@ -1074,12 +1074,36 @@ pub const SELF_RETURN_TYPE: &str = "Self";
 /// `typing.Sequence[Self]` (`Path.parents`).
 pub const SELF_ITEMS_SUFFIX: &str = "[Self]";
 
-/// The class a `return_type` or an attribute `type` names, and whether its items are instances
-/// of the receiver's class ([`SELF_ITEMS_SUFFIX`]).
-pub fn split_receiver_items(class: &str) -> (&str, bool) {
-    match class.strip_suffix(SELF_ITEMS_SUFFIX) {
-        Some(container) => (container, true),
-        None => (class, false),
+/// What the items of the value a `return_type` or an attribute `type` names are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowItems<'a> {
+    /// The row does not say.
+    Untracked,
+    /// Instances of the receiver's class ([`SELF_ITEMS_SUFFIX`]).
+    Receiver,
+    /// Instances of the class in the brackets (`builtins.tuple[builtins.str]`); only an
+    /// attribute `type` names one.
+    Of(&'a str),
+}
+
+impl<'a> RowItems<'a> {
+    /// The class the row names for the items ([`RowItems::Of`]).
+    pub fn named(self) -> Option<&'a str> {
+        match self {
+            Self::Of(class) => Some(class),
+            Self::Untracked | Self::Receiver => None,
+        }
+    }
+}
+
+/// The class a `return_type` or an attribute `type` names, and what its items are.
+pub fn split_items(class: &str) -> (&str, RowItems<'_>) {
+    if let Some(container) = class.strip_suffix(SELF_ITEMS_SUFFIX) {
+        return (container, RowItems::Receiver);
+    }
+    match class.strip_suffix(']').and_then(|c| c.split_once('[')) {
+        Some((container, item)) => (container, RowItems::Of(item)),
+        None => (class, RowItems::Untracked),
     }
 }
 
@@ -4471,6 +4495,13 @@ mod tests {
                 copy_sanitizer(CopyDepth::Shallow),
             ),
             (
+                s(&["typing.NamedTuple"]),
+                EcosystemEntry {
+                    aliases: vec!["typing_extensions.NamedTuple".to_owned()],
+                    ..entry(&[])
+                },
+            ),
+            (
                 s(&["typing.NamedTuple._make"]),
                 returning(SELF_RETURN_TYPE, entry(&[])),
             ),
@@ -6772,6 +6803,11 @@ mod tests {
                 let name = symbol.rsplit('.').next().unwrap_or(symbol);
                 assert!(!name.starts_with(char::is_uppercase), "{symbol}");
             }
+            // Only an attribute `type` names the class of its items: no call reads one.
+            let cases = e.cases.iter().flat_map(|c| &c.return_type);
+            for t in e.return_type.iter().chain(cases) {
+                assert_eq!(split_items(t).1.named(), None, "{symbol} -> {t}");
+            }
         }
     }
 
@@ -7406,17 +7442,18 @@ mod tests {
                 .strip_prefix(package)
                 .is_some_and(|rest| rest.starts_with('.'))
         };
-        for (symbol, class) in &kb.attributes {
-            let (class, _) = split_receiver_items(class);
-            let members = format!("{class}.");
-            assert!(
+        for (symbol, t) in &kb.attributes {
+            let (class, items) = split_items(t);
+            let known = |class: &str| {
+                let members = format!("{class}.");
                 class == SELF_RETURN_TYPE
                     || kb.entries.keys().any(|k| k.starts_with(&members))
                     || kb.attributes.keys().any(|k| k.starts_with(&members))
                     || class.starts_with("builtins.")
-                    || class.starts_with("typing."),
-                "{symbol} -> {class}"
-            );
+                    || class.starts_with("typing.")
+            };
+            assert!(known(class), "{symbol} -> {class}");
+            assert!(items.named().is_none_or(known), "{symbol} -> {t}");
             assert_eq!(kb.lookup(symbol), None, "{symbol}");
             let package = symbol.split('.').next().unwrap_or(symbol);
             assert!(
@@ -7464,7 +7501,8 @@ mod tests {
                 if !symbol.starts_with(&members) {
                     break;
                 }
-                reached.push(split_receiver_items(t).0.to_owned());
+                let (class, items) = split_items(t);
+                reached.extend([class].into_iter().chain(items.named()).map(str::to_owned));
             }
         }
     }
