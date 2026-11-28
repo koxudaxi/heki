@@ -851,6 +851,14 @@ const HELD_DEFS_POSITIONED_TABLE: &str = "import time\nfrom collections.abc impo
 const HELD_DEFS_QUIET_FACTORY: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    return rest\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 const HELD_DEFS_PLAIN_VIEW: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View:\n    def __init__(self, run: Callable[[], None]) -> None:\n        self.run = run\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 const HELD_DEFS_QUIET_PARTIAL: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(rest))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
+// A module constant bound to a `functools.partial` object (`ModuleDecls::global_types`) and a
+// factory returning a pair of functions it defines (`ReturnFact::ty`), called in other modules.
+const HELD_CONSTS: &str = "import time\nfrom functools import partial\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\ndef rest(seconds: float = 1.0) -> None:\n    pass\n\n\ndef pair():\n    def waiter() -> None:\n        time.sleep(1)\n\n    def idle() -> None:\n        pass\n\n    return waiter, idle\n\n\nDOZE = partial(doze, seconds=2.0)\n";
+const HELD_CONSTS_QUIET: &str = "import time\nfrom functools import partial\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\ndef rest(seconds: float = 1.0) -> None:\n    pass\n\n\ndef pair():\n    def waiter() -> None:\n        time.sleep(1)\n\n    def idle() -> None:\n        pass\n\n    return waiter, idle\n\n\nDOZE = partial(rest, seconds=2.0)\n";
+const HELD_CONSTS_SWAPPED: &str = "import time\nfrom functools import partial\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\ndef rest(seconds: float = 1.0) -> None:\n    pass\n\n\ndef pair():\n    def waiter() -> None:\n        time.sleep(1)\n\n    def idle() -> None:\n        pass\n\n    return idle, waiter\n\n\nDOZE = partial(doze, seconds=2.0)\n";
+const HELD_CONST_USE: &str =
+    "from pkg.held_consts import DOZE\n\n\nasync def through_constant() -> None:\n    DOZE()\n";
+const HELD_PAIR_USE: &str = "from pkg.held_consts import pair\n\n\nasync def through_pair() -> None:\n    first, _ = pair()\n    first()\n";
 const HELD_FACTORY: &str = "from pkg.held_defs import make_waiter\n\n\nasync def through_factory() -> None:\n    make_waiter()()\n";
 const JOINED_DEFS: &str = "import time\nfrom collections.abc import Callable\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\nclass _Store:\n    def __init__(self, hook: Callable[[], None]) -> None:\n        self.hook = hook\n\n    def fire(self) -> None:\n        self.hook()\n\n\nQUIET = _Store(rest)\n";
 const JOINED_USE: &str = "from pkg.joined_defs import _Store\n\n\nasync def through_store(store: _Store) -> None:\n    store.fire()\n";
@@ -1438,6 +1446,9 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/joined_make.py", JOINED_MAKE_QUIET),
         ("pkg/held_partial.py", HELD_PARTIAL),
         ("pkg/held_table.py", HELD_TABLE),
+        ("pkg/held_consts.py", HELD_CONSTS),
+        ("pkg/held_const_use.py", HELD_CONST_USE),
+        ("pkg/held_pair_use.py", HELD_PAIR_USE),
         ("pkg/st_client.py", ST_CLIENT),
         ("pkg/st_use.py", ST_USE),
         ("pkg/st_rebind.py", ST_REBIND),
@@ -2198,17 +2209,23 @@ fn steps_declared_types() -> Vec<Step> {
 
 /// The function a value holds, decided in the module defining it: a factory returning a function
 /// that does not wait, a class that is no named tuple (whose attribute holds what a parameter
-/// declares), and a partial class attribute of a function that does not wait each take the wait
-/// away from their callers in other modules, and the definitions written back bring it back.
-/// An attribute of a private class holds what every construction passes: a construction in
-/// another module adds a function that waits, and a store there through a receiver of unknown
-/// class leaves the attribute unknown.
+/// declares), a partial class attribute or module constant of a function that does not wait, and
+/// a factory's pair whose items swap each take the wait away from their callers in other
+/// modules, and the definitions written back bring it back. An attribute of a private class
+/// holds what every construction passes: a construction in another module adds a function that
+/// waits, and a store there through a receiver of unknown class leaves the attribute unknown.
 fn steps_held_functions() -> Vec<Step> {
     const FACTORY: &[(&str, &str)] = &[("pkg/held_factory.py", "EFF101")];
     const FIELD: &[(&str, &str)] = &[("pkg/held_field.py", "EFF101 [heuristic]")];
     const PARTIAL: &[(&str, &str)] = &[("pkg/held_partial.py", "EFF101")];
     const TABLE: &[(&str, &str)] = &[("pkg/held_table.py", "EFF101")];
     const JOINED: &[(&str, &str)] = &[("pkg/joined_use.py", "EFF101 [heuristic]")];
+    const CONSTANT: &[(&str, &str)] = &[("pkg/held_const_use.py", "EFF101 [heuristic]")];
+    const PAIR: &[(&str, &str)] = &[("pkg/held_pair_use.py", "EFF101")];
+    const CONSTANT_AND_PAIR: &[(&str, &str)] = &[
+        ("pkg/held_const_use.py", "EFF101 [heuristic]"),
+        ("pkg/held_pair_use.py", "EFF101"),
+    ];
     const ALL: &[(&str, &str)] = &[
         ("pkg/held_factory.py", "EFF101"),
         ("pkg/held_field.py", "EFF101 [heuristic]"),
@@ -2268,6 +2285,90 @@ fn steps_held_functions() -> Vec<Step> {
             vec![save("pkg/held_defs.py", HELD_DEFS)],
         )
         .present(TABLE),
+        Step::new(
+            "the constant's partial object holds a function that does not wait",
+            vec![save("pkg/held_consts.py", HELD_CONSTS_QUIET)],
+        )
+        .absent(CONSTANT)
+        .present(PAIR),
+        Step::new(
+            "the factory's pair swaps its functions",
+            vec![save("pkg/held_consts.py", HELD_CONSTS_SWAPPED)],
+        )
+        .absent(PAIR)
+        .present(CONSTANT),
+        Step::new(
+            "the constant and the pair wait again",
+            vec![save("pkg/held_consts.py", HELD_CONSTS)],
+        )
+        .present(CONSTANT_AND_PAIR),
+    ]
+}
+
+const HAND_DEFS: &str =
+    "import time\n\n\ndef blocking():\n    time.sleep(1)\n\n\ndef quiet():\n    pass\n";
+const HAND_HELPERS: &str = "def call(fn):\n    return fn()\n";
+const HAND_USE: &str = "from pkg.hand_defs import blocking\nfrom pkg.hand_helpers import call\n\n\nasync def use():\n    call(blocking)\n";
+
+/// A helper of another module calls the function it is handed (`FunctionDecl::calls_params`),
+/// so the caller passing a function that waits runs it there (`EFF101`, heuristic: whether the
+/// helper calls it on every path is the helper's); the helper stores the function instead, then
+/// calls it in a nested function it calls; the caller passes a function that does not wait, then
+/// the waiting one again, which then becomes a generator (calling it runs nothing) and back.
+fn steps_handed_callables() -> Vec<Step> {
+    const USE: &[(&str, &str)] = &[("pkg/hand_use.py", "EFF101 [heuristic]")];
+    vec![
+        Step::new(
+            "a helper of another module calls the function it is handed",
+            vec![
+                Action::Create("pkg/hand_defs.py", HAND_DEFS.to_owned()),
+                Action::Create("pkg/hand_helpers.py", HAND_HELPERS.to_owned()),
+                Action::Create("pkg/hand_use.py", HAND_USE.to_owned()),
+            ],
+        )
+        .present(USE),
+        Step::new(
+            "the helper keeps the function instead of calling it",
+            vec![save(
+                "pkg/hand_helpers.py",
+                "KEPT = []\n\n\ndef call(fn):\n    KEPT.append(fn)\n",
+            )],
+        )
+        .absent(USE),
+        Step::new(
+            "the helper calls the function in a nested function it calls",
+            vec![save(
+                "pkg/hand_helpers.py",
+                "def call(fn):\n    def once():\n        fn()\n\n    once()\n",
+            )],
+        )
+        .present(USE),
+        Step::new(
+            "the caller passes a function that does not wait",
+            vec![save(
+                "pkg/hand_use.py",
+                &HAND_USE.replace("blocking", "quiet"),
+            )],
+        )
+        .absent(USE),
+        Step::new(
+            "the caller passes the waiting function again",
+            vec![save("pkg/hand_use.py", HAND_USE)],
+        )
+        .present(USE),
+        Step::new(
+            "the function the caller passes becomes a generator",
+            vec![save(
+                "pkg/hand_defs.py",
+                &HAND_DEFS.replace("time.sleep(1)\n", "time.sleep(1)\n    yield\n"),
+            )],
+        )
+        .absent(USE),
+        Step::new(
+            "the function waits without yielding again",
+            vec![save("pkg/hand_defs.py", HAND_DEFS)],
+        )
+        .present(USE),
     ]
 }
 
@@ -3205,6 +3306,69 @@ fn steps_module_members() -> Vec<Step> {
             ],
         )
         .absent(&[("pkg/rexp_use.py", "MUT204")]),
+    ]
+}
+
+/// The facts of a project enumeration that callers in other modules read: its members, the data
+/// type it mixes in (the class of `value`), and a `__new__` that may give the value another
+/// class. A call on `Version.B.value` is unresolved while the enumeration has no member `B`, and
+/// both calls are while it mixes in no `str` or binds `__new__`; the unresolved calls of the
+/// boundary are what the step compares between the server and `heki check`.
+fn steps_enum_facts() -> Vec<Step> {
+    const KINDS: &str = "from enum import Enum\n\n\nclass Version(str, Enum):\n    A = \"3.12\"\n";
+    const USE: &str = "from pkg.enum_kinds import Version\n\n\ndef first():\n    return Version.A.value.split(\".\")\n\n\ndef second():\n    return Version.B.value.split(\".\")\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"enum-calls\"\nscopes = [\"pkg.enum_use.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
+    );
+    let with_member = KINDS.replace("\"3.12\"\n", "\"3.12\"\n    B = \"3.13\"\n");
+    let without_mixin = with_member.replace("(str, Enum)", "(Enum)");
+    let with_new = format!(
+        "{with_member}\n    def __new__(cls, value):\n        member = str.__new__(cls, value)\n        member._value_ = len(value)\n        return member\n"
+    );
+    let both: Reported = &[(5, "EFF201"), (9, "EFF201")];
+    vec![
+        Step::new(
+            "a function calls a method on the value of a member the enumeration lacks",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/enum_kinds.py", KINDS.to_owned()),
+                Action::Create("pkg/enum_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/enum_use.py", &[(9, "EFF201")]),
+        Step::new(
+            "the enumeration gains the member",
+            vec![save("pkg/enum_kinds.py", &with_member)],
+        )
+        .reported("pkg/enum_use.py", &[]),
+        Step::new(
+            "it mixes in no data type",
+            vec![save("pkg/enum_kinds.py", &without_mixin)],
+        )
+        .reported("pkg/enum_use.py", both),
+        Step::new(
+            "it mixes in `str` again",
+            vec![save("pkg/enum_kinds.py", &with_member)],
+        )
+        .reported("pkg/enum_use.py", &[]),
+        Step::new(
+            "it binds `__new__`",
+            vec![save("pkg/enum_kinds.py", &with_new)],
+        )
+        .reported("pkg/enum_use.py", both),
+        Step::new(
+            "it binds no `__new__` again",
+            vec![save("pkg/enum_kinds.py", &with_member)],
+        )
+        .reported("pkg/enum_use.py", &[]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/enum_use.py"),
+                Action::Delete("pkg/enum_kinds.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
     ]
 }
 
@@ -6493,17 +6657,28 @@ fn steps_attribute_types() -> Vec<Step> {
 
 /// The receivers whose class the language or the standard library fixes: an instance's
 /// namespace is a dict while reading it runs no code of its class, a `NamedTuple` instance has
-/// `_replace`, and a `ContextVar[T]` gives a `T`, each decided by declarations in another module.
+/// `_replace`, and a `ContextVar[T]` gives a `T`, each decided by declarations in another module;
+/// a value typed with a protocol keeps its namespace open, and a compatibility module
+/// re-exporting `typing.Protocol` or defining a class of that name decides whether its class is
+/// one.
 fn steps_builtin_receivers() -> Vec<Step> {
     const MODEL: &str = "from contextvars import ContextVar\nfrom typing import NamedTuple\n\n\nclass Holder:\n    def __init__(self) -> None:\n        self.required = False\n\n\nclass Memo:\n    def bump(self, h: Holder) -> None:\n        pass\n\n\nclass Spot(NamedTuple):\n    module: str\n\n\nMEMO: ContextVar[Memo] = ContextVar(\"memo\")\n";
     const PEEK: &str = "from pkg.rcv_model import Holder\n\n\ndef peek(h: Holder) -> object:\n    return h.__dict__.get(\"x\")\n";
     const MOVED: &str = "from pkg.rcv_model import Spot\n\n\ndef moved(s: Spot) -> Spot:\n    return s._replace(module=\"m\")\n";
     const BUMPED: &str = "from pkg.rcv_model import MEMO, Holder\n\n\ndef bumped(h: Holder) -> None:\n    MEMO.get().bump(h)\n";
+    // A base named `Protocol` that a compatibility module may define or re-export.
+    const OWN_PROTOCOL: &str = "class Protocol:\n    pass\n";
     const ALL: &[(&str, &str)] = &[
         ("pkg/rcv_peek.py", "EFF201"),
         ("pkg/rcv_moved.py", "EFF201"),
         ("pkg/rcv_bumped.py", "EFF201"),
     ];
+    let through_compat = MODEL
+        .replace(
+            "from typing import NamedTuple\n",
+            "from typing import NamedTuple\n\nfrom pkg.rcv_compat import Protocol\n",
+        )
+        .replace("class Holder:", "class Holder(Protocol):");
     let boundary = format!(
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"receivers\"\nscopes = [\"pkg.rcv_peek\", \"pkg.rcv_moved\", \"pkg.rcv_bumped\"]\nwrite-universe = [\"Holder.required\"]\nallow-writes = []\nunresolved = \"report\"\n"
     );
@@ -6551,6 +6726,25 @@ fn steps_builtin_receivers() -> Vec<Step> {
         .present(&[("pkg/rcv_bumped.py", "EFF201")])
         .absent(&[("pkg/rcv_peek.py", "EFF201"), ("pkg/rcv_moved.py", "EFF201")]),
         Step::new(
+            "the class names a base a compatibility module defines",
+            vec![
+                Action::Create("pkg/rcv_compat.py", OWN_PROTOCOL.to_owned()),
+                save("pkg/rcv_model.py", &through_compat),
+            ],
+        )
+        .absent(ALL),
+        Step::new(
+            "the compatibility module re-exports `typing.Protocol`: the class is a protocol",
+            vec![save("pkg/rcv_compat.py", "from typing import Protocol\n")],
+        )
+        .present(&[("pkg/rcv_peek.py", "EFF201")])
+        .absent(&[("pkg/rcv_moved.py", "EFF201"), ("pkg/rcv_bumped.py", "EFF201")]),
+        Step::new(
+            "the compatibility module defines the base again: the class is no protocol",
+            vec![save("pkg/rcv_compat.py", OWN_PROTOCOL)],
+        )
+        .absent(ALL),
+        Step::new(
             "the declarations are as before",
             vec![save("pkg/rcv_model.py", MODEL)],
         )
@@ -6558,6 +6752,7 @@ fn steps_builtin_receivers() -> Vec<Step> {
         Step::new(
             "the files and the boundary are removed",
             vec![
+                Action::Delete("pkg/rcv_compat.py"),
                 Action::Delete("pkg/rcv_peek.py"),
                 Action::Delete("pkg/rcv_moved.py"),
                 Action::Delete("pkg/rcv_bumped.py"),
@@ -8550,6 +8745,7 @@ sessions!(editing, Session::start, {
     returned_types: steps_returned_types,
     declared_types: steps_declared_types,
     held_functions: steps_held_functions,
+    handed_callables: steps_handed_callables,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     helper_witnesses: steps_helper_witnesses,
@@ -8569,6 +8765,7 @@ sessions!(editing, Session::start, {
     callee_globs: steps_callee_globs,
     unbound_helpers: steps_unbound_helpers,
     module_members: steps_module_members,
+    enum_facts: steps_enum_facts,
     environment: steps_environment,
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
@@ -9103,18 +9300,60 @@ fn lsp_diagnostics_equal_a_full_check_below_a_git_working_tree() {
     run_steps(s, &steps);
 }
 
+// ------------------------------------------------------------- a queue's extend argument
+
+// `list.extend` asks its argument for its length and a `deque` does not, so `OPT120` offers its
+// fix for a display and not for an instance of a class with `__len__`: the oracle compares the
+// help, which carries that verdict. A project of its own: the main one patches `builtins`, which
+// keeps the Soundness lane out of every module.
+const QUEUE_CONFIG: &str =
+    "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"OPT120\", \"OPT121\"]\n";
+
+fn queue_drain(extended_by: &str) -> String {
+    format!(
+        "class Sized:\n    def __iter__(self):\n        return iter([1])\n\n    def __len__(self):\n        return 1\n\n\ndef drain(items):\n    q = list(items)\n    out = []\n    while q:\n        out.append(q.pop(0))\n        if not out[-1]:\n            q.extend({extended_by})\n    return out\n"
+    )
+}
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_as_a_queue_changes_its_extend_argument() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/drain_queue.py", queue_drain("[1, 2]")),
+    ];
+    let s = Session::start_with("lsp_oracle_queue_extend", QUEUE_CONFIG, files, false);
+    let drained: &[(&str, &str)] = &[("pkg/drain_queue.py", "OPT120")];
+    let steps = [
+        Step::new("initial index", Vec::new()).present(drained),
+        Step::new(
+            "the queue is extended by an object whose class defines __len__",
+            vec![save("pkg/drain_queue.py", &queue_drain("Sized()"))],
+        )
+        .present(drained)
+        .cutoff(),
+        Step::new(
+            "the queue is extended by a list display again",
+            vec![save("pkg/drain_queue.py", &queue_drain("[1, 2]"))],
+        )
+        .present(drained)
+        .cutoff(),
+    ];
+    run_steps(s, &steps);
+}
+
 // ------------------------------------------------ calls through bound values across modules
 
 // What a call through a value one module binds runs, decided from that module's declarations:
 // a table of functions (`ModuleDecls::tables`, what other modules change in place in
 // `ModuleDecls::stores_elsewhere`), a class attribute bound to a `staticmethod`
 // (`ClassDecl::named_attrs`, a subclass binding the name to a method), a function returning a
-// module it imports (`FunctionDecl::returned_import`), and the type a `TypeVar`'s bound or a
-// type alias names (`ModuleDecls::type_names`), also through a module re-exporting the alias.
+// module it imports (`FunctionDecl::returned_import`), the type a `TypeVar`'s bound or a type
+// alias names (`ModuleDecls::type_names`, a union of up to eight classes), also through a module
+// re-exporting the alias, and the keys of a `TypedDict` (`ProjectDecls::typed_dict_keys`).
 const BOUND_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"uses\"\nscopes = [\"pkg.use_*.*\"]\nwrite-universe = [\"Field.required\"]\nallow-writes = []\n";
 const BOUND_MODEL: &str = "class Field:\n    def __init__(self):\n        self.required = False\n";
 const BOUND_HELPERS: &str = "from pkg.model import Field\n\n\ndef require(field: Field):\n    field.required = True\n\n\ndef skip(field: Field):\n    pass\n";
-const BOUND_DEFS: &str = "from typing import Protocol, TypeAlias, TypeVar\n\nfrom pkg.helpers import require, skip\nfrom pkg.model import Field\n\nTABLE = {\"run\": require, \"skip\": skip}\n\n\nclass Holder:\n    RUN = staticmethod(require)\n\n\ndef ops():\n    from pkg import helpers\n\n    return helpers\n\n\nclass View(Protocol):\n    @property\n    def fields(self) -> list[Field]: ...\n\n\nclass Other:\n    pass\n\n\nV = TypeVar(\"V\", bound=View)\n\n\nclass Writer:\n    def touch(self, field: Field):\n        field.required = True\n\n\nclass Reader:\n    def touch(self, field: Field):\n        pass\n\n\nTouching: TypeAlias = Writer | Reader\nTouchers = list[Writer]\n";
+const BOUND_DEFS: &str = "from typing import Protocol, TypeAlias, TypedDict, TypeVar\n\nfrom pkg.helpers import require, skip\nfrom pkg.model import Field\n\nTABLE = {\"run\": require, \"skip\": skip}\n\n\nclass Holder:\n    RUN = staticmethod(require)\n\n\ndef ops():\n    from pkg import helpers\n\n    return helpers\n\n\nclass View(Protocol):\n    @property\n    def fields(self) -> list[Field]: ...\n\n\nclass Other:\n    pass\n\n\nV = TypeVar(\"V\", bound=View)\n\n\nclass Writer:\n    def touch(self, field: Field):\n        field.required = True\n\n\nclass Reader:\n    def touch(self, field: Field):\n        pass\n\n\nTouching: TypeAlias = Writer | Reader\nTouchers = list[Writer]\n\n\nclass Identity(TypedDict, closed=True):\n    name: str\n";
 const BOUND_TABLE_USE: &str =
     "from pkg.defs import TABLE\n\n\ndef use(field):\n    TABLE[\"run\"](field)\n";
 const BOUND_ALIAS_USE: &str =
@@ -9134,6 +9373,12 @@ const BOUND_LISTED: &str = "from pkg.model import Field\n\n\nclass Model:\n    d
 const BOUND_LIST_USE: &str = "from pkg.listed import Model\n\n\ndef use(model: Model):\n    for field in model.fields:\n        field.required = True\n";
 const BOUND_APPENDING: &str = "from pkg.listed import Model\nfrom pkg.model import Field\n\n\ndef add(model: Model, field: Field):\n    model.fields.append(field)\n";
 const BOUND_REGISTERING: &str = "from pkg.defs import TABLE\nfrom pkg.helpers import require\n\n\ndef register():\n    TABLE[\"other\"] = require\n";
+// Subclasses of `Reader` that define no `touch` of their own, for a union alias of more classes
+// than a join of stores keeps (`Ty::of_declared`).
+const BOUND_READERS: &str = "class R0(Reader):\n    pass\n\n\nclass R1(Reader):\n    pass\n\n\nclass R2(Reader):\n    pass\n\n\nclass R3(Reader):\n    pass\n\n\nclass R4(Reader):\n    pass\n\n\nclass R5(Reader):\n    pass\n\n\nclass R6(Reader):\n    pass\n\n\n";
+// The keys of a `TypedDict` another module declares name what a loop over it sets
+// (`ProjectDecls::typed_dict_keys`).
+const BOUND_TYPED_DICT_USE: &str = "from pkg.defs import Identity\nfrom pkg.model import Field\n\n\ndef use(field: Field, identity: Identity):\n    for name in identity:\n        setattr(field, name, identity[name])\n";
 
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_bound_values_across_modules() {
@@ -9326,6 +9571,67 @@ fn lsp_diagnostics_equal_a_full_check_through_bound_values_across_modules() {
             vec![save("pkg/register.py", BOUND_REGISTERING)],
         )
         .present(&[("pkg/use_table.py", "EFF201")]),
+        Step::new(
+            "the type alias names four classes, the writer among them",
+            vec![save(
+                "pkg/defs.py",
+                &BOUND_DEFS.replace(
+                    "Touching: TypeAlias = Writer | Reader",
+                    &format!("{BOUND_READERS}Touching: TypeAlias = Writer | Reader | R0 | R1"),
+                ),
+            )],
+        )
+        .present(&[("pkg/use_type_alias.py", "EFF201")]),
+        Step::new(
+            "it names nine classes",
+            vec![save(
+                "pkg/defs.py",
+                &BOUND_DEFS.replace(
+                    "Touching: TypeAlias = Writer | Reader",
+                    &format!(
+                        "{BOUND_READERS}Touching: TypeAlias = Writer | Reader | R0 | R1 | R2 | R3 | R4 | R5 | R6"
+                    ),
+                ),
+            )],
+        )
+        .absent(&[("pkg/use_type_alias.py", "EFF201")]),
+        Step::new(
+            "a module sets the keys of a TypedDict the other module declares",
+            vec![
+                save("pkg/defs.py", BOUND_DEFS),
+                Action::Create("pkg/use_typed_dict.py", BOUND_TYPED_DICT_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/use_type_alias.py", "EFF201")])
+        .absent(&[("pkg/use_typed_dict.py", "EFF201")]),
+        Step::new(
+            "the TypedDict declares the key the boundary forbids",
+            vec![save(
+                "pkg/defs.py",
+                &BOUND_DEFS.replace("    name: str\n", "    name: str\n    required: bool\n"),
+            )],
+        )
+        .present(&[("pkg/use_typed_dict.py", "EFF201")]),
+        Step::new(
+            "it is no longer closed, so a value may hold any key",
+            vec![save(
+                "pkg/defs.py",
+                &BOUND_DEFS
+                    .replace("    name: str\n", "    name: str\n    required: bool\n")
+                    .replace("(TypedDict, closed=True)", "(TypedDict)"),
+            )],
+        )
+        .absent(&[("pkg/use_typed_dict.py", "EFF201")]),
+        Step::new(
+            "it declares the key again",
+            vec![save(
+                "pkg/defs.py",
+                &BOUND_DEFS.replace("    name: str\n", "    name: str\n    required: bool\n"),
+            )],
+        )
+        .present(&[("pkg/use_typed_dict.py", "EFF201")]),
+        Step::new("it drops the key", vec![save("pkg/defs.py", BOUND_DEFS)])
+            .absent(&[("pkg/use_typed_dict.py", "EFF201")]),
     ];
     run_steps(s, &steps);
 }

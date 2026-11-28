@@ -337,7 +337,7 @@ getters' and methods' return annotations along the MRO, as a type checker reads 
 constants (`str`, `bytes`, `int`, `float`, `bool`), displays, and f-strings, each an instance
 of its builtin class; copies; `functools.partial`; `typing.cast`, its type read as an annotation
 (`cast(list[Model], x)`); a builtin container class subscripted and called (`frozenset[str]()`);
-unions of up to three classes; `isinstance`
+unions of up to eight classes an annotation declares and up to three that stores join; `isinstance`
 narrowing; the closure cells of enclosing functions, which hold every value the function binds
 to them unless a nested scope rebinds them; `type(obj)` and a `type[C]` / `typing.Type[C]`
 annotation, a class object that may be a subclass as `cls` is; and the structural
@@ -350,6 +350,23 @@ setter or deleter is not modeled, because the setter shares the getter's qualnam
 `FunctionDecl.is_property` is a declaration fact, so `ProjectIndex` stays IR-free. Calling a
 property's value, `obj.attr(...)`, is that read and a call of what the getter returns, typed by
 its return annotation (`FunctionDecl.property_type`, also for a property with a setter).
+
+A function handed to a call runs where the callee calls it. A library API's callable
+(`asyncio.to_thread(f)`, `map(f, xs)`) is a call site of `f` at the call, on the runner the
+catalog names. A project function's declaration says which parameters it calls
+(`FunctionDecl::calls_params`, `awaits_params`): itself, through copies or a choice of
+parameters, in a nested function it calls or hands to a builtin calling it per item, or through a
+function of the project it hands the parameter to by name, which completing the declarations
+decides across modules (a union fixpoint charged to the module's budget). A call binding such a
+parameter to a project function, nested function, lambda, bound method, or `functools.partial`
+of one gets a call site of it there (`Runner::Helper`), so the call graph, every rule, and the
+effect boundaries see the call. Whether and on which paths the callee calls it are the callee's,
+so the site is never taken to run on every path of the caller; a callee an API runs on a worker
+runs it there too, and a generator function or an `async def` the callee does not await gets no
+site, since calling it runs no body. In a boundary's reach, a call of a parameter is judged when every followed call binds it
+to such functions, to `None`, or to a parameter of the caller that is itself bound so; the scope
+function's own parameters, `*` unpacking, and a nested function called away from its definer
+stay unresolved.
 
 #### One `EffectSummary`, propagated bottom-up over Tarjan SCCs
 For the project's functions, a worklist fixpoint in reverse topological order of the call
@@ -757,7 +774,7 @@ heki/
 
 ## 9. CLI, configuration, and Ratchet baseline (one interface with Ruff and `t-linter`)
 
-### 9.1 Commands (exit codes: `0` clean, or only warnings and heuristic reports / `1` exact errors, any report with `--fail-on warning`, the reports of a contract with `fail = true`, and the reports of the rules `lint.fail` lists / `2` configuration, I/O, or syntax errors)
+### 9.1 Commands (exit codes: `0` clean, or only warnings and heuristic reports / `1` exact errors, any report with `--fail-on warning`, the reports of a contract with `fail = true`, and the reports of the rules `lint.fail` lists / `2` configuration, path, I/O, or syntax errors)
 ```bash
 heki check [PATHS...]                         # semantic diagnostics (MUT, EFF / DATA, OPT)
 heki check FILE...                            # the project of the files, showing what touches them (as ROOT --touched FILE...)
@@ -772,6 +789,7 @@ heki check --color auto|always|never          # colored full / concise / --diff 
 heki check --baseline heki-baseline.toml      # Ratchet: more findings fail, fewer ask to shrink the file
 heki check --update-baseline                  # record a new baseline or shrink an existing one (growth is refused; entries of files PATHS leave out stay)
 heki check [PATHS...] --touched FILE...       # analyze PATHS, show and fail on the reports in FILEs or whose call chain reaches one (every Ratchet regression; every report for a configuration file)
+heki check --touched FILE... --unmatched-paths error   # a FILE (or file PATH) that names no analyzed file stops the run with 2 (lint.unmatched-paths = "error"); default: a warning
 heki check --watch [PATHS...]                 # re-check on file changes
 
 heki server                                   # incremental LSP server (alias: heki lsp)
@@ -797,6 +815,7 @@ ignore = []
 heuristic = true                     # prefixes and the defaults also select the heuristic rules
 fail-on = "warning"                  # warnings and heuristic reports fail heki check too (default: "error")
 fail = ["IMP101"]                    # the reports of these rules fail heki check whatever their tier (default: none)
+unmatched-paths = "error"            # a --touched path or file PATH that names no analyzed file stops heki check (default: "warning")
 
 [tool.heki.lint.severity]
 MUT101 = "warning"

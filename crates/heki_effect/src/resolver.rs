@@ -18,7 +18,7 @@ use crate::decorators;
 use crate::only_read::{LiteralAnnotation, ParamAnnotation};
 use crate::ownership;
 use crate::readonly::{ContainerFamily, ContainerKind, FamilyLevel, FamilyRole};
-use crate::types::{Added, Args, Elem, Generic, Ty, generic, typing_generic};
+use crate::types::{Added, Args, Elem, Held, Ty, generic, typing_generic};
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
 use heki_env::HekiConfig;
@@ -48,6 +48,7 @@ mod chained_methods;
 mod fields;
 mod forwarded;
 mod getattr_exports;
+mod handed;
 mod init_containers;
 mod package_paths;
 mod returns;
@@ -58,6 +59,7 @@ mod workspace;
 
 pub use fields::{BoundObjects, Changeable, FieldDefault, FieldValues, InitField, InitFields};
 pub use forwarded::{ForwardedReturn, ForwardingCall};
+pub use handed::HandingCall;
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
 pub(crate) use type_names::type_expression_text;
@@ -71,6 +73,7 @@ struct Indexes {
     frozen: FxHashSet<String>,
     built: FxHashSet<String>,
     typed_dicts: FxHashSet<String>,
+    protocol_classes: FxHashSet<String>,
     protocols: FxHashMap<String, Option<Vec<String>>>,
     grown_elsewhere: FxHashSet<String>,
     rebound_elsewhere: FxHashSet<String>,
@@ -128,6 +131,28 @@ const IMPLICIT_MEMBERS: &[&str] = &[
     "__qualname__",
     "__slots__",
     "__static_attributes__",
+];
+
+/// The enumeration classes of the standard library.
+const ENUMS: &[&str] = &[
+    "enum.Enum",
+    "enum.IntEnum",
+    "enum.StrEnum",
+    "enum.Flag",
+    "enum.IntFlag",
+    "enum.ReprEnum",
+];
+
+/// The data types an enumeration's members' values may be instances of, by a class along its
+/// MRO that mixes it in: the builtin type itself, or a standard enumeration deriving from it.
+const ENUM_MIXINS: &[(&str, &str)] = &[
+    ("builtins.str", "builtins.str"),
+    ("builtins.int", "builtins.int"),
+    ("builtins.float", "builtins.float"),
+    ("builtins.bytes", "builtins.bytes"),
+    ("enum.StrEnum", "builtins.str"),
+    ("enum.IntEnum", "builtins.int"),
+    ("enum.IntFlag", "builtins.int"),
 ];
 
 /// CHA fan-out limit: more candidates than this leave the call unresolved (`unknown_calls`).
@@ -817,6 +842,14 @@ pub struct ClassDecl {
     /// the metaclass makes of the class ([`ProjectDecls::attr_write_stores_value`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passes_keywords: bool,
+    /// The `closed=` keyword of the class statement (PEP 728): `Some(true)` only for the literal
+    /// `True`; any other value, one heki cannot read included, is `Some(false)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_keyword: Option<bool>,
+    /// The class statement passes a keyword other than `metaclass=`, `closed=`, and `total=`
+    /// (`extra_items=`, an unpacked mapping): a `TypedDict` it builds may hold other keys.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opens_typed_dict_keys: bool,
     /// `@dataclass_transform(...)` on this class (as a base class or metaclass of the classes it
     /// builds): `Some(frozen_default)`.
     pub transform: Option<bool>,
@@ -855,9 +888,6 @@ pub struct ClassDecl {
     /// any other `__init__`, and without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_init: Option<Box<PlainInit>>,
-    /// `typing.Protocol` is one of the bases (PEP 544: the class is a protocol, not an
-    /// implementation of one).
-    pub is_protocol: bool,
     /// The names the class defines: class-body names (methods, annotations, assignments) and
     /// the attributes its methods set or annotate on `self` (structural typing, `Protocol`).
     pub members: BTreeSet<String>,
@@ -963,10 +993,10 @@ pub struct PartialAttr {
 
 impl PartialAttr {
     /// What the object holds for its callable: keywords or nothing.
-    pub(crate) fn held(&self) -> crate::types::Held {
+    pub(crate) fn held(&self) -> Held {
         match self.keywords {
-            true => crate::types::Held::Keywords,
-            false => crate::types::Held::Nothing,
+            true => Held::Keywords,
+            false => Held::Nothing,
         }
     }
 }
@@ -1124,6 +1154,23 @@ pub struct FunctionDecl {
     /// The parameters of enclosing functions a nested scope reads through its closure cells.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured_params: Option<Box<CapturedParams>>,
+    /// The parameters (bit `i`; a nested scope's captured ones at their positions) whose value
+    /// the function calls on its own thread, itself, in a nested function it calls, or through
+    /// a function it hands the value to ([`handed::complete`]): a call binding one to a known
+    /// function runs that function there.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub calls_params: u64,
+    /// Those of [`Self::calls_params`] whose call is awaited, which runs an `async def`'s body.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub awaits_params: u64,
+    /// The calls that may hand a parameter on, from which completing the declarations decides
+    /// [`Self::calls_params`] ([`handed::record`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handing: Option<Box<[HandingCall]>>,
+}
+
+fn is_zero(mask: &u64) -> bool {
+    *mask == 0
 }
 
 /// The parameters of the functions enclosing a nested scope (a comprehension or generator
@@ -1340,8 +1387,9 @@ pub struct ModuleDecls {
     /// another spelling ([`Self::definition_path`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private_members: bool,
-    /// Module global `name -> type` of the instance it holds (`client = httpx.Client()`): the
-    /// join of every store of the module (`stores::record`).
+    /// Module global `name -> type` of the instance or the `functools.partial` object it holds
+    /// (`client = httpx.Client()`, `MARK = partial(mark, deep=True)`): the join of every store
+    /// of the module (`stores::record`, [`kept_in_declarations`]).
     pub global_types: BTreeMap<String, Ty>,
     /// Module globals bound once, by the module body, to a dict display whose keys are string
     /// literals and some of whose values are functions, classes, or instances whose fields hold
@@ -1965,12 +2013,6 @@ impl ModuleDecls {
             return None;
         }
         let args = split_top_level(inner, ',');
-        let elem = |i: usize| {
-            Elem::of(
-                args.get(i)
-                    .and_then(|a| self.resolve_annotation_ty_in(a, locals)),
-            )
-        };
         let args = match generic(&class) {
             // Whether the class is a project class with type parameters is decided across the
             // project (`ProjectDecls::declared_ty`).
@@ -1982,28 +2024,17 @@ impl ModuleDecls {
                     })
                     .collect(),
             ),
-            Some(Generic::Items) => Args::items(elem(0)),
-            Some(Generic::Map) => Args::map(elem(0), elem(1)),
-            Some(Generic::Pairs) => Args::items(Elem::Of(Ty::container(
-                "builtins.tuple",
-                Args::Tuple(vec![elem(0), elem(1)]),
-            ))),
-            Some(Generic::Counter) => Args::map(elem(0), Elem::Of(Ty::inst("builtins.int"))),
-            // `tuple[()]` is the empty tuple, `tuple[T, ...]` a tuple of any length.
-            Some(Generic::Tuple) => match args.as_slice() {
-                ["()"] => Args::Tuple(Vec::new()),
-                [_, "..."] => Args::items(elem(0)),
-                _ => Args::Tuple((0..args.len()).map(elem).collect()),
-            },
-            Some(Generic::Held) => Args::result(elem(0)),
-            // `Callable[[A, B], T]`, `Callable[..., T]`: a result that may be `None` is no
-            // instance of a class, though the annotation reads `T | None` as `T`.
-            Some(Generic::Returns) => match args.as_slice() {
-                [_, result] if !self.admits_none_in(result, locals) => {
-                    Args::returns(self.resolve_annotation_ty_in(result, locals))
-                }
-                _ => Args::None,
-            },
+            Some(kind) => crate::types::generic_args(
+                kind,
+                &args,
+                |a| Elem::of(self.resolve_annotation_ty_in(a, locals)),
+                // A result that may be `None` is no instance of a class, though the annotation
+                // reads `T | None` as `T`.
+                |result| match self.admits_none_in(result, locals) {
+                    true => Args::None,
+                    false => Args::returns(self.resolve_annotation_ty_in(result, locals)),
+                },
+            ),
         };
         Some(Ty::container(&class, args))
     }
@@ -2050,7 +2081,7 @@ impl ModuleDecls {
     }
 
     /// The members of a union annotation other than `None`: one type, or instances of at most
-    /// [`crate::types::MAX_UNION`] classes.
+    /// [`crate::types::MAX_DECLARED_UNION`] classes.
     fn union_annotation(&self, members: &[&str], locals: &LocalNames) -> Option<Ty> {
         if let [one] = members {
             return self.resolve_annotation_ty_in(one, locals);
@@ -2063,7 +2094,7 @@ impl ModuleDecls {
             }
             objs.extend(t.members().iter().cloned());
         }
-        Ty::of_members(objs)
+        Ty::of_declared(objs)
     }
 
     /// Whether the subscripted head `head` is `type` or `typing.Type` (an unresolved `Type`
@@ -2138,7 +2169,7 @@ fn special_form(class: &str) -> bool {
 }
 
 /// Split at `sep` outside brackets / parentheses, trimming parts.
-fn split_top_level(text: &str, sep: char) -> Vec<&str> {
+pub(crate) fn split_top_level(text: &str, sep: char) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut start = 0;
@@ -2182,7 +2213,7 @@ fn annotation_allows_none(text: &str) -> bool {
 }
 
 /// `Head[inner]` -> `(Head, inner)`.
-fn subscript(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn subscript(text: &str) -> Option<(&str, &str)> {
     let open = text.find('[')?;
     let inner = text.strip_suffix(']')?.get(open + 1..)?;
     Some((text[..open].trim(), inner))
@@ -2584,6 +2615,15 @@ pub(crate) fn transform_decorator(
 const NAMED_TUPLE_BASES: &[&str] = &["typing.NamedTuple", "typing_extensions.NamedTuple"];
 const TYPED_DICT_BASES: &[&str] = &["typing.TypedDict", "typing_extensions.TypedDict"];
 
+/// The bases outside the project a `TypedDict` may list: they declare no key
+/// ([`ProjectDecls::typed_dict_keys`]).
+const TYPED_DICT_KEYLESS_BASES: &[&str] = &[
+    "typing.TypedDict",
+    "typing_extensions.TypedDict",
+    "typing.Generic",
+    "typing_extensions.Generic",
+];
+
 /// Keys into the project declarations: what one analysis read of them
 /// ([`ProjectDecls::record`]), or what an update changed in them ([`DeclPasses`]). An analysis
 /// that read a key an update changed may come out differently: incremental re-analysis goes by
@@ -2607,7 +2647,8 @@ pub struct DeclKeys {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub alias_names: BTreeSet<String>,
     /// Classes whose project-wide derived facts were looked up: whether they are frozen (a
-    /// `dataclass_transform` or a base in another module can make them so) or a `TypedDict`.
+    /// `dataclass_transform` or a base in another module can make them so), a `TypedDict`, or a
+    /// protocol (a module re-exporting `Protocol` can make them one).
     pub class_facts: BTreeSet<String>,
     /// Protocols whose structural implementations were listed (a class in any module can start
     /// or stop satisfying one).
@@ -2797,6 +2838,8 @@ pub struct ProjectDecls {
     frozen: FxHashSet<String>,
     /// Every project class a PEP 681 `dataclass_transform` builds (`Self::transform_builds`).
     built: FxHashSet<String>,
+    /// Every project protocol ([`Self::is_protocol`]).
+    protocol_classes: FxHashSet<String>,
     /// Every project protocol with the project classes implementing it structurally
     /// (`Self::protocol_implementations`), `None` past `CHA_CANDIDATE_LIMIT`.
     protocols: FxHashMap<String, Option<Vec<String>>>,
@@ -2909,9 +2952,10 @@ pub struct ReadOnlyAttr {
     pub typed_read_only: bool,
 }
 
-/// The bases outside the project a read-only view may have: they define no attribute of its
-/// instances ([`ProjectDecls::is_readonly_view`]).
-const VIEW_BASES: &[&str] = &[
+/// The bases outside the project that define no attribute of their subclasses' instances: a
+/// read-only view may have them ([`ProjectDecls::is_readonly_view`]), and reading an attribute
+/// every object has finds it past them ([`ProjectDecls::object_attr_read_runs_no_code`]).
+const NO_ATTRIBUTE_BASES: &[&str] = &[
     "object",
     "builtins.object",
     "abc.ABC",
@@ -2920,6 +2964,9 @@ const VIEW_BASES: &[&str] = &[
     "typing.Protocol",
     "typing_extensions.Protocol",
 ];
+
+/// The bases that make a class a protocol (PEP 544, [`ProjectDecls::is_protocol`]).
+const PROTOCOL_BASES: &[&str] = &["typing.Protocol", "typing_extensions.Protocol"];
 
 /// Where an import looks for the modules under a package ([`ProjectDecls::search_under`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -3181,8 +3228,8 @@ impl ProjectDecls {
 
     /// What differs in the derived indexes between `before` (an earlier version,
     /// [`Self::indexes`]) and now: the classes whose direct subclasses changed, the property
-    /// names that appeared or disappeared, and the classes that became or stopped being frozen
-    /// or a `TypedDict`.
+    /// names that appeared or disappeared, and the classes that became or stopped being frozen,
+    /// a `TypedDict`, or a protocol.
     fn index_changes(&self, before: &Indexes) -> DeclKeys {
         let mut out = DeclKeys::default();
         for class in before.subclasses.keys().chain(self.subclasses.keys()) {
@@ -3200,6 +3247,8 @@ impl ProjectDecls {
         out.class_facts.extend(differ(&before.built, &self.built));
         out.class_facts
             .extend(differ(&before.typed_dicts, &self.typed_dicts));
+        out.class_facts
+            .extend(differ(&before.protocol_classes, &self.protocol_classes));
         for p in before.protocols.keys().chain(self.protocols.keys()) {
             if before.protocols.get(p) != self.protocols.get(p) {
                 out.protocols.insert(p.clone());
@@ -3253,6 +3302,7 @@ impl ProjectDecls {
             frozen: self.frozen.clone(),
             built: self.built.clone(),
             typed_dicts: self.typed_dicts.clone(),
+            protocol_classes: self.protocol_classes.clone(),
             protocols: self.protocols.clone(),
             grown_elsewhere: self.grown_elsewhere.clone(),
             rebound_elsewhere: self.rebound_elsewhere.clone(),
@@ -3354,6 +3404,7 @@ impl ProjectDecls {
             .flat_map(|b| self.subclasses_of(b))
             .collect();
         (self.frozen, self.built) = self.transform_builds();
+        self.protocol_classes = self.declared_protocols();
         self.protocols = self.protocol_implementations();
         self.grown_elsewhere = self.globals_changed_elsewhere(|m| &m.grown_globals);
         self.rebound_elsewhere = self.globals_changed_elsewhere(|m| &m.rebound_globals);
@@ -3647,9 +3698,9 @@ impl ProjectDecls {
         let mut protocols = Vec::new();
         let mut classes = Vec::new();
         for m in self.modules.values() {
-            for (q, c) in &m.classes {
+            for q in m.classes.keys() {
                 let fqn = format!("{}.{q}", m.module_name);
-                if c.is_protocol {
+                if self.protocol_classes.contains(&fqn) {
                     protocols.push(fqn);
                 } else {
                     classes.push(fqn);
@@ -3665,7 +3716,7 @@ impl ProjectDecls {
             let mut names = FxHashSet::default();
             for c in self.mro(fqn) {
                 if let Some(d) = self.class(&c)
-                    && (!only_protocols || d.is_protocol)
+                    && (!only_protocols || self.protocol_classes.contains(&c))
                 {
                     names.extend(d.members.iter().map(String::as_str));
                 }
@@ -3711,13 +3762,38 @@ impl ProjectDecls {
     /// its protocol bases: an access through a value typed with it is an access of the
     /// protocol's member, whatever class implements it.
     pub fn protocol_declares(&self, class: &str, name: &str) -> bool {
-        // The class's own declaration tells whether it is a protocol: its implementations,
-        // which any module can change, do not matter here.
-        self.class(class).is_some_and(|d| d.is_protocol)
+        // Whether the class is a protocol decides, not its implementations, which any module
+        // can change (`Self::protocol`).
+        self.is_protocol(class)
             && self.mro(class).iter().any(|c| {
-                self.class(c)
-                    .is_some_and(|d| d.is_protocol && d.members.contains(name))
+                self.class(c).is_some_and(|d| d.members.contains(name)) && self.is_protocol(c)
             })
+    }
+
+    /// Whether the canonical project class `class` is a protocol (PEP 544): one of its bases
+    /// is `typing.Protocol` or `typing_extensions.Protocol` (also `Protocol[T]`), through
+    /// re-exports. A project module re-exporting it (a compatibility module importing it from
+    /// `typing` or `typing_extensions`) decides, so the answer is a class fact of the class.
+    pub fn is_protocol(&self, class: &str) -> bool {
+        self.read(|k| note(&mut k.class_facts, class));
+        self.protocol_classes.contains(class)
+    }
+
+    /// [`Self::protocol_classes`]: the classes with a base [`PROTOCOL_BASES`] lists, through
+    /// re-exports.
+    fn declared_protocols(&self) -> FxHashSet<String> {
+        let mut out = FxHashSet::default();
+        for m in self.modules.values() {
+            for (q, c) in &m.classes {
+                if c.bases
+                    .iter()
+                    .any(|b| PROTOCOL_BASES.contains(&self.canonical(b).as_str()))
+                {
+                    out.insert(format!("{}.{q}", m.module_name));
+                }
+            }
+        }
+        out
     }
 
     /// `Some` when the project class `class` is a protocol: with the project classes
@@ -4861,6 +4937,40 @@ impl ProjectDecls {
         self.typed_dicts.contains(class)
     }
 
+    /// The keys a value of the project `TypedDict` `class` holds, sorted: the names the class
+    /// bodies along its MRO declare ([`ClassDecl::members`]; a `TypedDict` body declares its keys
+    /// and nothing else). `None` when such a value may hold keys none of them names or heki
+    /// cannot list them: the class is open (a value of a `TypedDict` with more keys, such as a
+    /// subclass, is a value of it), which only PEP 728's `closed=True` on the class or the first
+    /// base that sets `closed=` prevents; a class along the MRO passes `extra_items=` or another
+    /// keyword, names a metaclass, binds a name of its body to code (a method, a call:
+    /// [`ClassDecl::code_attrs`]), or is no project `TypedDict` (besides `TypedDict` and
+    /// `Generic` themselves).
+    pub(crate) fn typed_dict_keys(&self, class: &str) -> Option<Vec<String>> {
+        if !self.is_typed_dict(class) {
+            return None;
+        }
+        let mro = self.mro(class);
+        // The first `closed=` class keyword along the MRO decides.
+        let closed = mro.iter().find_map(|c| self.class(c)?.closed_keyword);
+        if !closed.unwrap_or(false) {
+            return None;
+        }
+        let mut keys = BTreeSet::new();
+        for c in mro {
+            if TYPED_DICT_KEYLESS_BASES.contains(&c.as_str()) {
+                continue;
+            }
+            let decl = self.class(&c).filter(|_| self.is_typed_dict(&c))?;
+            let binds_code = decl.members.iter().any(|m| decl.code_attrs.contains(m));
+            if decl.opens_typed_dict_keys || decl.custom_metaclass || binds_code {
+                return None;
+            }
+            keys.extend(decl.members.iter().cloned());
+        }
+        Some(keys.into_iter().collect())
+    }
+
     /// The small display the module global `fqn` of a project module holds
     /// (`ModuleDecls::small_globals`), through re-exports ([`Self::canonical_value`]), when no
     /// other module changes it
@@ -4952,13 +5062,14 @@ impl ProjectDecls {
     /// not, that defines, with every project class along its MRO, nothing but properties without
     /// a setter or deleter (`@property` getters), at least one; no plain attribute, method, or
     /// `__setattr__`, no metaclass heki does not know, and no other base than those defining no
-    /// attribute ([`VIEW_BASES`]). Code holding a value through such a class can only read it.
+    /// attribute ([`NO_ATTRIBUTE_BASES`]). Code holding a value through such a class can only
+    /// read it.
     fn is_readonly_view(&self, mro: &[String]) -> bool {
         let mut getters = false;
         let views = mro.iter().all(|c| {
             self.read(|k| note(&mut k.class_facts, c));
             let Some(decl) = self.class(c) else {
-                return VIEW_BASES.contains(&c.as_str());
+                return NO_ATTRIBUTE_BASES.contains(&c.as_str());
             };
             getters |= decl.only_getters;
             !decl.custom_metaclass && (decl.only_getters || decl.members.is_empty())
@@ -5492,10 +5603,13 @@ impl ProjectDecls {
     /// Whether reading `attr`, an attribute every object has (`__class__`, `__dict__`), on a
     /// value of the project class `class` runs no code but finding it, on every class the value
     /// may be under R2: none binds the name, defines `__getattribute__`, or has a metaclass heki
-    /// does not know, and every base outside the project is a plain base or one
-    /// `catalog_stores` accepts (a base whose `__setattr__` the catalog says stores on the
-    /// instance, R3). Kept per class and name for the life of the indexes, so the reads of one
-    /// class's namespace walk its subclasses once; the catalog is fixed while the indexes are.
+    /// does not know, and every base outside the project is a plain base, one defining no
+    /// attribute of its instances ([`NO_ATTRIBUTE_BASES`]: the `Protocol` of a protocol along
+    /// the MRO), or one `catalog_stores` accepts (a base whose `__setattr__` the catalog says
+    /// stores on the instance, R3). A value of a protocol may be of any class that has its
+    /// members, which R2 does not cover. Kept per class and name for the life of the indexes,
+    /// so the reads of one class's namespace walk its subclasses once; the catalog is fixed
+    /// while the indexes are.
     pub(crate) fn object_attr_read_runs_no_code(
         &self,
         class: &str,
@@ -5506,10 +5620,12 @@ impl ProjectDecls {
         self.object_attr_reads
             .ask(self, (class.clone(), attr.to_owned()), || {
                 let read = self.attr_read(&class, attr);
-                read.binders.is_empty()
+                let known_base = |b: &str| NO_ATTRIBUTE_BASES.contains(&b) || catalog_stores(b);
+                !self.is_protocol(&class)
+                    && read.binders.is_empty()
                     && !read.runs_hook(false)
                     && !self.bound_after_body(&["__getattribute__"])
-                    && (read.bases_known || self.binds_none_of(&class, &[], catalog_stores))
+                    && (read.bases_known || self.binds_none_of(&class, &[], known_base))
             })
     }
 
@@ -6103,14 +6219,6 @@ impl ProjectDecls {
     /// decorator's or an `__init_subclass__`'s store on the class it is handed), or it is an
     /// enumeration (`Color("red")` returns a member).
     pub fn may_reuse_instances(&self, class: &str) -> bool {
-        const ENUMS: &[&str] = &[
-            "enum.Enum",
-            "enum.IntEnum",
-            "enum.StrEnum",
-            "enum.Flag",
-            "enum.IntFlag",
-            "enum.ReprEnum",
-        ];
         let mro = self.mro(class);
         mro.iter().any(|c| {
             self.read(|k| note(&mut k.class_facts, c));
@@ -6119,6 +6227,43 @@ impl ProjectDecls {
                 || (self.class(c)).is_some_and(|decl| decl.members.contains("__new__"))
         }) || self.lookup_rebound(&mro, "__new__")
             || self.bound_after_body(&["__new__"])
+    }
+
+    /// The class of the value of a member of the project enumeration `class` (`value`,
+    /// `_value_`): the data type the enumeration mixes in (`class Version(str, Enum)`, an
+    /// `IntEnum`), which the members' values are instances of. `None` without such a mixin, and
+    /// when a project class along the MRO binds `__new__`, which may give the value another
+    /// class.
+    pub(crate) fn enum_value_class(&self, class: &str) -> Option<&'static str> {
+        let mro = self.mro(class);
+        let mut is_enum = false;
+        let mut mixin = None;
+        for c in &mro {
+            self.read(|k| note(&mut k.class_facts, c));
+            if (self.class(c)).is_some_and(|decl| decl.members.contains("__new__")) {
+                return None;
+            }
+            is_enum |= ENUMS.contains(&c.as_str());
+            mixin = mixin.or_else(|| ENUM_MIXINS.iter().find(|(m, _)| m == c).map(|(_, t)| *t));
+        }
+        is_enum.then_some(mixin).flatten()
+    }
+
+    /// Whether reading `attr` on the class object of the project enumeration `class` gives one
+    /// of its members, an instance of `class`: its own body binds the name to a value, not to a
+    /// function, a nested class, or a `__dunder__` or `_sunder_` name, which stay what they are.
+    pub(crate) fn enum_member(&self, class: &str, attr: &str) -> bool {
+        let reserved = attr.starts_with('_') && attr.ends_with('_');
+        if reserved || !(self.class(class)).is_some_and(|decl| decl.members.contains(attr)) {
+            return false;
+        }
+        let mro = self.mro(class);
+        for c in &mro {
+            self.read(|k| note(&mut k.class_facts, c));
+        }
+        mro.iter().any(|c| ENUMS.contains(&c.as_str()))
+            && self.own_method(class, attr).is_none()
+            && self.class(&format!("{class}.{attr}")).is_none()
     }
 
     /// The MRO of `class` as a [`crate::ClassLine`], one copy shared by every site and fact
@@ -6407,7 +6552,7 @@ impl ProjectDecls {
                 None => objs.push(canonical(o)?),
             }
         }
-        Ty::of_members(objs)
+        Ty::of_declared(objs)
     }
 
     /// The type the project name `fqn` names ([`ModuleDecls::type_names`]): that of the first
@@ -7682,7 +7827,7 @@ fn class_type_params<'c>(class: &'c ClassInfo, bases: &[String]) -> Option<&'c [
             .map(|(_, args)| args.as_slice())
     };
     passed_to(&["typing.Generic", "typing_extensions.Generic"])
-        .or_else(|| passed_to(&["typing.Protocol", "typing_extensions.Protocol"]))
+        .or_else(|| passed_to(PROTOCOL_BASES))
 }
 
 /// Whether the module body runs the `class` statement `class` itself: the nearest block around
@@ -7859,9 +8004,11 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             });
         let frozen_keyword = keyword("frozen").and_then(bool_literal);
         let passes_keywords = class.keywords.iter().any(|(k, _)| k != "metaclass");
-        let is_protocol = bases
+        let closed_keyword = keyword("closed").map(|v| bool_literal(v) == Some(true));
+        let opens_typed_dict_keys = class
+            .keywords
             .iter()
-            .any(|b| matches!(b.as_str(), "typing.Protocol" | "typing_extensions.Protocol"));
+            .any(|(k, _)| !matches!(k.as_str(), "metaclass" | "closed" | "total"));
         if in_module_body && let Some(params) = class_type_params(class, &bases) {
             type_params.insert(&class.qualname, params);
         }
@@ -7885,7 +8032,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.custom_metaclass = custom_metaclass;
             c.frozen_keyword = frozen_keyword;
             c.passes_keywords = passes_keywords;
-            c.is_protocol = is_protocol;
+            c.closed_keyword = closed_keyword;
+            c.opens_typed_dict_keys = opens_typed_dict_keys;
             c.members = members;
         }
     }
@@ -8090,9 +8238,13 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             captured_params: captured_params
                 .get(f.qualname.as_str())
                 .map(|c| Box::new(c.clone())),
+            calls_params: 0,
+            awaits_params: 0,
+            handing: None,
         };
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
     }
+    handed::record(input.ir, &mut decls, &captured_params);
     readonly_metadata(input, &mut decls);
     decls.small_globals = input.ir.constants.displays.clone();
     decls.calls_setstate = stores::calls_setstate(input);
@@ -10235,16 +10387,20 @@ fn complete_decls(
     crate::capacity::record(input, &cx, &mut decls);
     decls.field_values = fields::field_values(input, &cx);
     forwarded::complete(input, &mut decls, project);
+    handed::complete(input, &mut decls, project);
     decls
 }
 
 /// Whether the declarations keep an inferred type of a global or a `self` attribute: an
 /// instance, a union of instances, a class object (`FACTORY: type[Model] = Model`,
 /// `self.kind = kind` of a `kind: type[Model]`), or a coroutine of one (`self.ready =
-/// self.setup()`, awaited in another method).
+/// self.setup()`, awaited in another method), or a `functools.partial` object of named objects
+/// (`MARK: Final = partial(mark, deep=True)`), which a call through the name calls
+/// ([`Ty::Partial`]). A name bound to a named object itself is an alias ([`module_aliases`]).
 fn kept_in_declarations(t: &Ty) -> bool {
     match t {
         Ty::Inst(_) | Ty::Union(_) | Ty::Class(_) => true,
+        Ty::Partial(callable, _) => !Ty::named(callable).is_empty(),
         Ty::Coroutine(result) => kept_in_declarations(result),
         _ => false,
     }
@@ -10774,7 +10930,7 @@ pub enum Val {
     Class(String),
     /// `super()` inside a method of class `fqn`.
     Super(String),
-    /// An instance of one of two or three classes (sorted).
+    /// An instance of one of the classes of a [`Ty::Union`] (sorted).
     Union(Vec<String>),
     /// One of several named objects ([`Ty::OneOf`]).
     OneOf(Vec<String>),
@@ -11373,6 +11529,20 @@ impl<'a> TypeCtx<'a> {
         mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<Ty> {
         let symbol = self.called_symbol(fqn);
+        // A partial object calls its callable, past the arguments it holds, which shift the
+        // call's: what the callable gives, its arguments not followed.
+        if let Symbol::Global(_) = symbol
+            && let Some((callable, _)) = self.global_partial(fqn)
+        {
+            let unknown: fn(Option<u8>, Option<&str>) -> Option<ArgFact> = |_, _| None;
+            let mut results = Ty::named(&callable).iter().map(|c| {
+                (self.project.name_holds(c) == NameHolds::Definition)
+                    .then(|| self.symbol_result(c, self.called_symbol(c), unknown))
+                    .flatten()
+            });
+            let first = results.next()??;
+            return results.try_fold(first, |acc, t| acc.join(&t?));
+        }
         if through == CalledThrough::Name
             && matches!(symbol, Symbol::Class(_) | Symbol::Function(..))
         {
@@ -11420,14 +11590,20 @@ impl<'a> TypeCtx<'a> {
             ));
         }
         // Layer 2 factory or constructor registered with a lowercase name (`sqlite3.connect`,
-        // `boto3.client`, `open`).
-        let entry = self.catalog(fqn)?;
+        // `boto3.client`, `open`), else what the standard library's stubs declare.
+        let declared = || crate::stub_types::function_result(self.kb.stubs(), fqn);
+        let Some(entry) = self.catalog(fqn) else {
+            return declared();
+        };
         if let Some(rt) = entry.result_class(arg) {
             return Some(Ty::inst(rt));
         }
-        (entry.effects.contains(&ExecEffectKind::UnpooledClientAlloc)
-            && !entry.effects.contains(&ExecEffectKind::BlockingNet))
-        .then(|| Ty::inst(fqn))
+        if entry.effects.contains(&ExecEffectKind::UnpooledClientAlloc)
+            && !entry.effects.contains(&ExecEffectKind::BlockingNet)
+        {
+            return Some(Ty::inst(fqn));
+        }
+        declared()
     }
 
     /// Resolve calling a value (`f(...)`).
@@ -11456,21 +11632,64 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// What calling a `functools.partial` object holding `held` runs, `target` being what calling
+    /// its callable runs: that, with the call's own positions. Held positions shift them past ones
+    /// heki does not know, and held keywords may decide what a library call does, which the
+    /// catalog reads from the arguments the call shows: such calls stay unresolved.
+    pub(crate) fn through_partial(held: Held, target: Callee) -> Callee {
+        match (held, target) {
+            (Held::Positions, _) | (Held::Keywords, Callee::External(_)) => Callee::Unresolved,
+            (_, target) => target,
+        }
+    }
+
+    /// The callable a call of the name `fqn` calls, and what the object holds, when the name is
+    /// a module global holding a `functools.partial` object of functions or classes
+    /// ([`ModuleDecls::global_types`]). A partial object of another global, which pass 1 types
+    /// by its name (`partial(other.MARK)`), is not followed: the names may lead back to it.
+    pub(crate) fn global_partial(&self, fqn: &str) -> Option<(Ty, Held)> {
+        match self.called_symbol(fqn) {
+            Symbol::Global(Ty::Partial(callable, held))
+                if (Ty::named(&callable).iter())
+                    .all(|c| !matches!(self.called_symbol(c), Symbol::Global(_))) =>
+            {
+                Some((*callable, held))
+            }
+            _ => None,
+        }
+    }
+
+    /// What calling the name `fqn`, which is `symbol`, runs: a function, the `__init__` a class's
+    /// MRO finds, or a library symbol.
+    fn definition_targets(&self, fqn: &str, symbol: Symbol<'_>) -> Callee {
+        match symbol {
+            Symbol::Function(key, _) => Callee::Project(vec![key], false),
+            Symbol::Class(_) => constructor(
+                self.project,
+                fqn,
+                self.project.class_targets(fqn, "__init__", self.kb),
+            ),
+            Symbol::Module | Symbol::Global(_) | Symbol::Unknown | Symbol::Unread => {
+                Callee::Unresolved
+            }
+            Symbol::External => Callee::External(fqn.to_owned()),
+        }
+    }
+
     /// Calling a named class constructs exactly that class: its `__init__` is the one its MRO
     /// finds. A class object that may be a subclass (`cls(...)`) runs any of theirs.
     pub(crate) fn call_targets(&self, callee: Option<Recv<'_>>) -> Callee {
         match callee.filter(|c| !c.says_nothing()) {
             Some(Recv::Ref(fqn)) => match self.called_symbol(fqn) {
-                Symbol::Function(key, _) => Callee::Project(vec![key], false),
-                Symbol::Class(_) => constructor(
-                    self.project,
-                    fqn,
-                    self.project.class_targets(fqn, "__init__", self.kb),
-                ),
-                Symbol::Module | Symbol::Global(_) | Symbol::Unknown | Symbol::Unread => {
-                    Callee::Unresolved
+                // `helpers.MARK(f)` of a module global `MARK = partial(mark, deep=True)`, whose
+                // callables are no globals ([`Self::global_partial`]).
+                Symbol::Global(_) if let Some((callable, held)) = self.global_partial(fqn) => {
+                    let target = named_targets(Ty::named(&callable), |c| {
+                        self.definition_targets(c, self.called_symbol(c))
+                    });
+                    Self::through_partial(held, target)
                 }
-                Symbol::External => Callee::External(fqn.to_owned()),
+                symbol => self.definition_targets(fqn, symbol),
             },
             Some(Recv::Class(class)) => constructor(
                 self.project,
@@ -11565,9 +11784,9 @@ impl<'a> TypeCtx<'a> {
             Recv::Ref(owner) if self.project.is_project_class(owner) => !self
                 .project
                 .call_rebound(&format!("{}.{method}", self.project.canonical(owner))),
-            Recv::Ref(owner) => !self
-                .project
-                .call_rebound(&self.project.object_named(&format!("{owner}.{method}"))),
+            Recv::Ref(owner) => {
+                self.name_targets_complete(&self.project.object_named(&format!("{owner}.{method}")))
+            }
             // The library method `super()` finds looks names up on the instance, of any class
             // the value may be (R2).
             Recv::Super(owner) => {
@@ -11635,13 +11854,24 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the
+    /// project does not bind the name to another object ([`ProjectDecls::call_rebound`]), and
+    /// when it holds a `functools.partial` object ([`Self::global_partial`]), its callable is
+    /// one name the project does not bind again either.
+    fn name_targets_complete(&self, fqn: &str) -> bool {
+        !self.project.call_rebound(fqn)
+            && self.global_partial(fqn).is_none_or(
+                |(callable, _)| matches!(callable, Ty::Ref(c) if !self.project.call_rebound(&c)),
+            )
+    }
+
     /// Whether `callee`, what [`Self::resolve_call`] resolves calling `value` to, is every
     /// implementation the call can run: a function or class named exactly, unless the project
     /// binds the name to another object ([`ProjectDecls::call_rebound`]), or an instance's
     /// `__call__` as for a method.
     pub fn call_targets_complete(&self, value: Option<&Val>, callee: &Callee) -> bool {
         match value {
-            Some(Val::Ref(fqn)) => !self.project.call_rebound(fqn),
+            Some(Val::Ref(fqn)) => self.name_targets_complete(fqn),
             Some(Val::Inst(class, false)) => self
                 .project
                 .instance_targets_complete(class, "__call__", callee, self.kb),
@@ -11852,8 +12082,9 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// Whether `recv.method(...)` calls a `functools.partial` object of a class attribute that
-    /// holds keywords ([`PartialAttr::keywords`]) on some class `recv` may be: the call passes
-    /// the callable keywords it does not show, which may bind any parameter.
+    /// holds keywords ([`PartialAttr::keywords`]) on some class `recv` may be, or of a global of
+    /// the module `recv` ([`Self::global_partial`]): the call passes the callable keywords it
+    /// does not show, which may bind any parameter.
     pub(crate) fn calls_partial_with_keywords(&self, recv: Option<&Val>, method: &str) -> bool {
         let holds_keywords = |recv: Recv<'_>| {
             // Past the limit the call has too many targets to bind (`alias_call_targets`).
@@ -11868,9 +12099,20 @@ impl<'a> TypeCtx<'a> {
                     })
                 })
         };
+        // A module global holding one (`helpers.MARK(f)`).
+        let global_holds_keywords = |owner: &str| {
+            let member = self.project.object_named(&format!("{owner}.{method}"));
+            self.global_partial(&member)
+                .is_some_and(|(_, held)| held == Held::Keywords)
+        };
         match self.dispatch_classes(recv) {
             Some(classes) => classes.iter().any(|c| holds_keywords(Recv::Inst(c))),
-            None => recv.and_then(Val::recv).is_some_and(holds_keywords),
+            None => match recv {
+                Some(Val::Ref(owner)) if !self.project.is_project_class(owner) => {
+                    global_holds_keywords(owner)
+                }
+                _ => recv.and_then(Val::recv).is_some_and(holds_keywords),
+            },
         }
     }
 

@@ -57,7 +57,8 @@ use heki_ir::{
     Progress, Terminator, UnaryOpKind, VarId,
 };
 use heki_kb::{
-    EffectiveEcosystemKb, EffectiveSoundnessKb, EnvironmentAccess, ExecEffectKind, LiteralValue,
+    EcosystemEntry, EffectiveEcosystemKb, EffectiveSoundnessKb, EnvironmentAccess, ExecEffectKind,
+    LiteralValue, OffloadsTo,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -89,20 +90,56 @@ const MIN_ORIGIN_STEPS: usize = 4096;
 /// Execution effects `EFF101` treats as blocking the event loop.
 pub const BLOCKING_EFFECTS: &[ExecEffectKind] = ExecEffectKind::BLOCKING;
 
-/// The callable an offloading API runs on a worker thread at a call of `symbol`, and where the
-/// positional arguments it passes start: `asyncio.to_thread(f, a, b)` runs `f(a, b)`. `None`
-/// when `*` unpacking may move the callable.
-pub fn offloaded_callable(
+/// What an offloading API runs on a worker ([`offloaded_callable`]).
+enum Offloaded {
+    /// The callable, with the positional arguments from this index on: `asyncio.to_thread(f, a,
+    /// b)` runs `f(a, b)`.
+    Call(VarId, usize),
+    /// The callable once per item of the arguments after it: `ex.map(f, xs)` runs `f(x)` for
+    /// each `x`.
+    PerItem(PerItemCall),
+}
+
+/// What an offloading API runs on a worker at a call of `symbol`. `None` when `*` unpacking may
+/// move the callable.
+fn offloaded_callable(
     kb: &EffectiveEcosystemKb,
     symbol: &str,
     args: &[VarId],
     star_from: Option<u8>,
-) -> Option<(VarId, usize)> {
-    let k = usize::from(kb.lookup(symbol)?.offloads_blocking_arg?);
+) -> Option<Offloaded> {
+    let entry = kb.lookup(symbol)?;
+    let k = usize::from(entry.offloads_blocking_arg?);
     if star_from.is_some_and(|s| usize::from(s) <= k) {
         return None;
     }
-    Some((*args.get(k)?, k + 1))
+    let callable = *args.get(k)?;
+    Some(if entry.offloads_per_item {
+        Offloaded::PerItem(crate::consumption::per_item_of_args_from(
+            callable,
+            k + 1,
+            args,
+            star_from,
+        ))
+    } else {
+        Offloaded::Call(callable, k + 1)
+    })
+}
+
+/// A worker in another process ([`CallSite::passes_copies`]) gets copies of the arguments made
+/// by pickling, the receiver of a bound method among them, and hands back a copy of what it
+/// returns: nothing it changes or returns is an object of the caller.
+fn bind_pickled_copies(site: &mut CallSite) {
+    if !site.passes_copies() {
+        return;
+    }
+    site.recv_is_self = false;
+    site.returned = None;
+    for bc in site.project_callees_mut().into_iter().flatten() {
+        for param in &mut bc.params {
+            *param = param.pickled();
+        }
+    }
 }
 
 /// Summarize every function of one module (local facts only; see `ProjectIndex::build`).
@@ -1292,9 +1329,6 @@ impl<'x> CallObjects<'x> {
         }
     }
 }
-
-/// The executor class that runs what it is handed in other processes.
-const PROCESS_POOL: &str = "concurrent.futures.ProcessPoolExecutor";
 
 /// Whether a decorator of `f` is one of `names` ([`ModuleDecls::decorator_is`]).
 /// The builtin and standard library containers whose own methods and item stores change them in
@@ -3005,6 +3039,7 @@ impl<'a> Extractor<'a> {
             binding: None,
             new_object: NewArg::Old,
             origins: None,
+            handed: false,
         };
         let instances: Vec<&String> = origin.instance_classes().collect();
         origin.targets = self.arg_targets(origin.typed_field.as_ref(), &instances);
@@ -3142,8 +3177,9 @@ impl<'a> Extractor<'a> {
     }
 
     /// The project class `recv.method(...)` constructs when `method` holds it: an attribute of
-    /// an instance holding the class ([`TypeCtx::field_held`]), or a class attribute bound to a
-    /// `functools.partial` object of it (`ClassAlias::partial`).
+    /// an instance holding the class ([`TypeCtx::field_held`]), or a class attribute or a module
+    /// global bound to a `functools.partial` object of it (`ClassAlias::partial`,
+    /// [`TypeCtx::global_partial`]).
     fn held_class(&self, recv: VarId, method: &str) -> Option<String> {
         use crate::resolver::FieldHeld;
         let project = self.cx.project;
@@ -3158,6 +3194,11 @@ impl<'a> Extractor<'a> {
             Some(FieldHeld::Joined(crate::types::Ty::Ref(fqn))) => fqn,
             Some(_) => return None,
             None => match self.val(recv)? {
+                Val::Ref(owner) if !project.is_project_class(owner) => {
+                    let member = project.object_named(&format!("{owner}.{method}"));
+                    let (callable, _) = self.cx.global_partial(&member)?;
+                    callable.val()?.class_object(project)?.to_owned()
+                }
                 Val::Ref(owner) | Val::Inst(owner, _) | Val::Class(owner) => {
                     let partial = project.class_aliases(owner, method)?.partial?;
                     project.object_named(&partial.callable)
@@ -4237,6 +4278,7 @@ impl<'a> Extractor<'a> {
             once_per: None,
             once_loops: 0,
             runner: Runner::Caller,
+            offloads_to: OffloadsTo::Thread,
             binds_recv: false,
             handed_callable: None,
             per_item: None,
@@ -5861,22 +5903,14 @@ impl<'a> Extractor<'a> {
                     _ => None,
                 };
                 let callable = callee_val.or(partial.as_ref().map(|(c, _)| c));
-                let target = match callee_var {
-                    Some(_) => match self.cx.resolve_call(callable) {
-                        // The keywords the object holds may decide what a library call does,
-                        // which the catalog reads from the arguments the call shows.
-                        Callee::External(_)
-                            if partial
-                                .as_ref()
-                                .is_some_and(|(_, held)| *held == Held::Keywords) =>
-                        {
-                            Callee::Unresolved
-                        }
-                        target => target,
-                    },
+                let target = match (callee_var, &partial) {
+                    (Some(_), Some((c, held))) => {
+                        TypeCtx::through_partial(*held, self.cx.resolve_call(Some(c)))
+                    }
+                    (Some(_), None) => self.cx.resolve_call(callable),
                     // Non-inlined comprehension (Python 3.11, `__comp_<function id>`) runs
                     // immediately.
-                    None => callee
+                    (None, _) => callee
                         .strip_prefix("__comp_")
                         .and_then(|n| n.parse::<u32>().ok())
                         .map_or(Callee::Unresolved, |id| self.child_callee(FunctionId(id))),
@@ -7443,12 +7477,30 @@ impl<'a> Extractor<'a> {
                     }),
             },
         };
+        let params =
+            (call.value.filter(|_| call.recv_var.is_none())).map_or(0, |v| self.one_of_params(v));
         self.blind.push(BlindCall {
             span: call.span,
             loop_depth: self.shape.loop_depth(bb),
             is_awaited: call.is_awaited,
             blind,
+            params,
         });
+    }
+
+    /// The parameters `var` is one of on every path ([`Self::exact_param`]), itself or as a
+    /// choice of them (`fn = key if node_of is None else node_of`); `0` when it may be another
+    /// value.
+    fn one_of_params(&self, var: VarId) -> u64 {
+        let exact = self.exact_param(var);
+        if exact != 0 {
+            return exact;
+        }
+        let root = self.shape.copy_root(var);
+        let phi = (self.f.blocks.iter().flat_map(|b| &b.phis)).find(|p| p.dst == root);
+        let each = |(_, v): &(BlockId, VarId)| Some(self.exact_param(*v)).filter(|m| *m != 0);
+        let params = phi.and_then(|p| p.incoming.iter().map(each).try_fold(0, |m, b| Some(m | b?)));
+        params.unwrap_or(0)
     }
 
     /// Why heki resolves a call on `subject` (its receiver, or the value it calls) to no
@@ -7600,6 +7652,7 @@ impl<'a> Extractor<'a> {
                         once_per: None,
                         once_loops: 0,
                         runner: Runner::Caller,
+                        offloads_to: OffloadsTo::Thread,
                         binds_recv: false,
                         handed_callable: None,
                         per_item: None,
@@ -7623,7 +7676,7 @@ impl<'a> Extractor<'a> {
                 if self.opt_in.unawaited_handoffs {
                     self.unawaited_handoff(symbol, call);
                 }
-                self.handed_callable(bb, symbol, call);
+                self.handed_callable(bb, Handing::Api(symbol), call);
                 None
             }
             Callee::Project(keys, binds_recv) => {
@@ -7656,6 +7709,9 @@ impl<'a> Extractor<'a> {
                     .map(|_| self.keyword_ways(call))
                     .filter(|ways| ways.len() > 1);
                 let mut handed_state: Vec<HandedState> = Vec::new();
+                // `(callee index, parameter, argument, awaited)` of the callables the callees run
+                // of what the call hands them.
+                let mut run_handed: Vec<(usize, u8, VarId, bool)> = Vec::new();
                 // A constructor call binds the object it creates, unless the class may return
                 // an existing instance.
                 let new_recv = call
@@ -7793,6 +7849,23 @@ impl<'a> Extractor<'a> {
                     while params.last().is_some_and(ArgOrigin::is_empty) {
                         params.pop();
                     }
+                    // The callables the callee calls of what it is handed run at the call, when
+                    // its body does (`Self::handed_callable`).
+                    let calls_handed = decl.calls_params | decl.awaits_params;
+                    if calls_handed != 0
+                        && !offloaded
+                        && !decl.is_generator
+                        && (!decl.is_async || call.is_awaited)
+                    {
+                        let awaits = |slot: u8| decl.awaits_params & (1u64 << slot) != 0;
+                        run_handed.extend(
+                            (bound.iter())
+                                .filter(|(slot, _)| {
+                                    *slot < 64 && calls_handed & (1u64 << slot) != 0
+                                })
+                                .map(|&(slot, a)| (callees.len(), slot, a, awaits(slot))),
+                        );
+                    }
                     self.bind_captured(key, decl, &mut params);
                     if self.ownership && !offloaded {
                         handovers.push((decl, callees.len(), handed_args));
@@ -7928,6 +8001,17 @@ impl<'a> Extractor<'a> {
                 });
                 let at = self.sites.len() - 1;
                 self.worker_site(bb, on_worker, call);
+                for (ci, slot, value, awaited) in run_handed {
+                    let ran = self.handed_callable(bb, Handing::Param { value, awaited }, call);
+                    if ran.is_some_and(|(_, complete)| complete)
+                        && let Some(arg) =
+                            (self.sites[at].project_callees_mut()).and_then(|callees| {
+                                callees.get_mut(ci)?.params.get_mut(usize::from(slot))
+                            })
+                    {
+                        arg.handed = true;
+                    }
+                }
                 Some((at, bindings))
             }
             Callee::TooMany | Callee::Unresolved => {
@@ -8074,62 +8158,95 @@ impl<'a> Extractor<'a> {
         });
     }
 
-    /// A callable a library API runs at the call, when it is a project function (or, but for an
-    /// offloading API, a `functools.partial` of one, which passes the arguments it holds
-    /// first): an offloading
-    /// API's (`asyncio.to_thread(f, *args)`, `loop.run_in_executor(None, f, *args)`) on a worker
-    /// thread, with the positional arguments after it (keyword arguments are left unbound: some
-    /// APIs forward them, others take their own); a sync-facade API's
-    /// (`AsyncSession.run_sync(f, *args)`) on the caller's thread, with the facade first and
-    /// the arguments left unbound; and the one a builtin calls once per item (`map(f, xs)`,
-    /// `sorted(xs, key=f)`) on the caller's thread, with the items as its arguments
-    /// (`Self::passed_items`).
-    fn handed_callable(&mut self, bb: BlockId, symbol: &str, call: &Call<'_>) {
-        let facade = || {
-            let k = usize::from(self.cx.catalog(symbol)?.sync_facade_arg?);
-            if call.star_from.is_some_and(|s| usize::from(s) <= k) {
-                return None;
+    /// A callable the callees of `call` run at the call ([`Handing`]), when it is a project
+    /// function, a bound method, a nested function or lambda of a name of its own, or (but for an
+    /// offloading API that passes it the call's own arguments) a `functools.partial` of one, which
+    /// passes the arguments it holds first: an offloading API's (`asyncio.to_thread(f, *args)`,
+    /// `loop.run_in_executor(None, f, *args)`, `ex.submit(f, *args)`) on a worker, with the
+    /// positional arguments after it (keyword arguments are left unbound: some APIs forward them,
+    /// others take their own), or once per item of them (`ex.map(f, xs)`); a sync-facade API's
+    /// (`AsyncSession.run_sync(f, *args)`) on the caller's thread, with the facade first and the
+    /// arguments left unbound; the one a builtin calls once per item (`map(f, xs)`, `sorted(xs,
+    /// key=f)`) on the caller's thread; and the one a project callee calls through the parameter
+    /// it binds (`Runner::Helper`), with its arguments unknown, awaited when the callee awaits it,
+    /// when calling it runs its bodies (no generator function, no `async def` the callee does not
+    /// await). A callable run per item takes the items as its arguments (`Self::passed_items`). A
+    /// class run per item or handed to a project function constructs objects there, which is not
+    /// modeled. Returns the site and whether it names every function the value can be.
+    fn handed_callable(
+        &mut self,
+        bb: BlockId,
+        handing: Handing<'_>,
+        call: &Call<'_>,
+    ) -> Option<(usize, bool)> {
+        let (callable, passed, runner, per_item, api, awaited) = match handing {
+            Handing::Param { value, awaited } => {
+                (value, &[][..], Runner::Helper, None, "", awaited)
             }
-            Some(*call.args.get(k)?)
+            Handing::Api(symbol) => {
+                let facade = || {
+                    let k = usize::from(self.cx.catalog(symbol)?.sync_facade_arg?);
+                    if call.star_from.is_some_and(|s| usize::from(s) <= k) {
+                        return None;
+                    }
+                    Some(*call.args.get(k)?)
+                };
+                let per_item_call = || {
+                    let (args, kwargs) = (call.args, call.kwargs);
+                    crate::consumption::per_item_callable(symbol, args, kwargs, call.star_from)
+                };
+                let (callable, passed, runner, per_item) =
+                    match offloaded_callable(self.cx.kb, symbol, call.args, call.star_from) {
+                        Some(Offloaded::Call(callable, first)) => {
+                            (callable, &call.args[first..], Runner::Worker, None)
+                        }
+                        Some(Offloaded::PerItem(p)) => {
+                            (p.callable, &[][..], Runner::Worker, Some(p))
+                        }
+                        None => match facade() {
+                            Some(callable) => (callable, &[][..], Runner::SyncFacade, None),
+                            None => {
+                                let p = per_item_call()?;
+                                (p.callable, &[][..], Runner::PerItem, Some(p))
+                            }
+                        },
+                    };
+                (callable, passed, runner, per_item, symbol, false)
+            }
         };
-        let per_item_call = || {
-            crate::consumption::per_item_callable(symbol, call.args, call.kwargs, call.star_from)
-        };
-        let (callable, passed, runner, per_item) =
-            match offloaded_callable(self.cx.kb, symbol, call.args, call.star_from) {
-                Some((callable, first)) => (callable, &call.args[first..], Runner::Worker, None),
-                None => match facade() {
-                    Some(callable) => (callable, &[][..], Runner::SyncFacade, None),
-                    None => match per_item_call() {
-                        Some(p) => (p.callable, &[][..], Runner::PerItem, Some(p)),
-                        None => return,
-                    },
-                },
-            };
-        let position = call
-            .args
-            .iter()
-            .position(|a| *a == callable)
+        // An API's callable is one of the call's arguments.
+        let position = (runner != Runner::Helper)
+            .then(|| call.args.iter().position(|a| *a == callable))
+            .flatten()
             .and_then(|i| u8::try_from(i).ok());
-        // A worker's site is matched again to the call's own arguments after the callable
-        // (`MUT202`, `heki_rules::mut_rules::site_call`), which the arguments a partial object
-        // holds would shift: a partial is followed for the other APIs only.
-        let partial = (runner != Runner::Worker)
-            .then(|| self.partial(callable))
-            .flatten();
+        // The site of a worker that takes the call's own arguments after the callable is matched
+        // again to them (`MUT202`, `heki_rules::mut_rules::site_call`), which the arguments a
+        // partial object holds would shift: a partial is followed for the other APIs only.
+        let takes_call_args = runner == Runner::Worker && per_item.is_none();
+        let partial = (!takes_call_args).then(|| self.partial(callable)).flatten();
         let target = partial.as_ref().map_or(callable, |p| p.callable);
-        // A class a builtin is handed is constructed once per item: what the builtin returns
-        // is not the new object, and that construction is not modeled. The facts of a lambda
-        // that shares its name are those of every lambda of the name.
-        if runner == Runner::PerItem
+        // A class run per item, or handed to a project function, constructs objects there: what
+        // the call returns is not the new object, and that construction is not modeled. The
+        // facts of a lambda that shares its name are those of every lambda of the name.
+        if (per_item.is_some() || runner == Runner::Helper)
             && (self.class_called(target).is_some() || self.shares_its_name(target))
         {
-            return;
+            return None;
         }
         let (callee, recv_var) = self.callable_callee(target);
-        let Callee::Project(..) = &callee else {
-            return;
+        let Callee::Project(targets, _) = &callee else {
+            return None;
         };
+        // A generator function's body runs where what it returns is iterated, and an `async
+        // def`'s where its coroutine is awaited: a callee calling it without awaiting runs neither.
+        let body_runs = |key: &FuncKey| {
+            (self.cx.project.function_decl(key))
+                .is_some_and(|d| !d.is_generator && (!d.is_async || awaited))
+        };
+        if runner == Runner::Helper && !targets.iter().all(body_runs) {
+            return None;
+        }
+        let complete = self.callable_targets_complete(target, &callee);
         let (recv, recv_is_self) = match recv_var {
             Some(r) => {
                 let (origin, is_self) = self.receiver(r, bb);
@@ -8156,12 +8273,12 @@ impl<'a> Extractor<'a> {
         // the API passes the facade or items of a size not known.
         let star_from = match runner {
             _ if open => Some(held.len()),
-            Runner::Worker => call
+            _ if takes_call_args => call
                 .star_from
                 .filter(|_| !passed.is_empty())
                 .map(|s| usize::from(s) - after + held.len()),
             Runner::SyncFacade if held.is_empty() => None,
-            Runner::PerItem if items.as_ref().is_some_and(|i| i.positions.is_some()) => None,
+            _ if items.as_ref().is_some_and(|i| i.positions.is_some()) => None,
             _ => Some(held.len()),
         }
         .map(|s| u8::try_from(s).unwrap_or(u8::MAX));
@@ -8180,8 +8297,8 @@ impl<'a> Extractor<'a> {
             star_from,
             // A worker's arguments are the call's own after the callable; the others are the
             // arguments a partial holds.
-            args_at: (runner == Runner::Worker).then_some(after),
-            is_awaited: false,
+            args_at: takes_call_args.then_some(after),
+            is_awaited: awaited,
             recv_is_self,
             constructs: None,
             per_item: items.as_ref(),
@@ -8190,15 +8307,33 @@ impl<'a> Extractor<'a> {
         };
         let per_item = per_item.map(|p| {
             Box::new(PerItem {
-                api: symbol.to_owned(),
+                api: api.to_owned(),
                 items: p.items,
             })
         });
-        if let Some((site, _)) = self.call(bb, &callee, &handed) {
-            self.sites[site].runner = runner;
-            self.sites[site].handed_callable = position;
-            self.sites[site].per_item = per_item;
+        let offloads_to = match runner {
+            Runner::Worker => (self.cx.kb.lookup(api))
+                .map_or(OffloadsTo::Thread, |entry| self.offload_target(entry, call)),
+            _ => OffloadsTo::Thread,
+        };
+        let (site, _) = self.call(bb, &callee, &handed)?;
+        let handed_site = &mut self.sites[site];
+        handed_site.runner = runner;
+        handed_site.handed_callable = position;
+        handed_site.per_item = per_item;
+        handed_site.offloads_to = offloads_to;
+        bind_pickled_copies(handed_site);
+        // The callables the callees call of what they are handed run where the callees run.
+        if runner == Runner::Worker {
+            for run_by_callee in &mut self.sites[site + 1..] {
+                if run_by_callee.runner == Runner::Helper {
+                    run_by_callee.runner = Runner::Worker;
+                    run_by_callee.offloads_to = offloads_to;
+                    bind_pickled_copies(run_by_callee);
+                }
+            }
         }
+        Some((site, complete))
     }
 
     /// A project function handed to the library call `call` of `symbol` that calls it without
@@ -8233,37 +8368,59 @@ impl<'a> Extractor<'a> {
             callees,
             tests_result: slot.tests_result,
             hands_back: slot.hands_back,
-            runs_on: slot
-                .runs_on
-                .filter(|_| !self.runs_in_process_pool(call, &slot)),
+            runs_on: slot.runs_on.filter(|_| {
+                catalog.is_none_or(|entry| self.offload_target(entry, call) != OffloadsTo::Process)
+            }),
             complete,
         });
     }
 
-    /// Whether the executor the call `call` names (`UnawaitedCall::executor_arg`) is a process
-    /// pool: it runs the callable in another process, not on a thread of this one.
-    fn runs_in_process_pool(&self, call: &Call<'_>, slot: &heki_kb::UnawaitedCall) -> bool {
-        let Some(executor) = slot.executor_arg.and_then(|arg| {
-            resolver::passed_var(call.args, call.kwargs, call.star_from, (Some(arg), None))
-        }) else {
-            return false;
+    /// Where the worker of the offloading API `entry` runs the callable it is handed at `call`:
+    /// where the entry says, or, for an API naming its executor, where that executor runs it
+    /// ([`Self::executor_target`]).
+    fn offload_target(&self, entry: &EcosystemEntry, call: &Call<'_>) -> OffloadsTo {
+        let Some(arg) = entry.offloads_executor_arg else {
+            return entry.offloads_to;
         };
-        match self.val(executor) {
-            Some(Val::Inst(class, _)) => {
-                class == PROCESS_POOL
-                    || self
-                        .cx
-                        .project
-                        .mro_of(class)
-                        .iter()
-                        .any(|c| c == PROCESS_POOL)
-            }
-            _ => false,
-        }
+        let executor =
+            resolver::passed_var(call.args, call.kwargs, call.star_from, (Some(arg), None));
+        executor.map_or(OffloadsTo::ThreadOrProcess, |e| self.executor_target(e))
     }
 
-    /// What a builtin passes the callable it calls once per item (`Runner::PerItem`): items
-    /// of the iterables, which it does not construct. After a partial object's `*` unpacking,
+    /// Where the executor `executor` runs what it is handed: `None` is the loop's default
+    /// executor, a thread pool; an executor of a class runs it as [`Self::pool_target`] says, an
+    /// executor that may be of several classes as each of them does, and one of a class heki does
+    /// not know on a thread or in a process.
+    fn executor_target(&self, executor: VarId) -> OffloadsTo {
+        if self.constant(executor) == Some(&ConstLiteral::None) {
+            return OffloadsTo::Thread;
+        }
+        let classes: &[String] = match self.val(executor) {
+            Some(Val::Inst(class, _)) => std::slice::from_ref(class),
+            Some(Val::Union(classes)) => classes,
+            _ => &[],
+        };
+        (classes.iter())
+            .map(|class| self.pool_target(class))
+            .reduce(OffloadsTo::join)
+            .unwrap_or(OffloadsTo::ThreadOrProcess)
+    }
+
+    /// Where an executor of `class` runs what it is handed: `run_in_executor` calls the
+    /// executor's `submit`, so where the `submit` entry of the first class along its MRO with one
+    /// says; on a thread or in a process when no class has one.
+    fn pool_target(&self, class: &str) -> OffloadsTo {
+        let submit = |c: &str| {
+            let entry = self.cx.catalog(&format!("{c}.submit"))?;
+            entry.offloads_blocking_arg.map(|_| entry.offloads_to)
+        };
+        submit(class)
+            .or_else(|| (self.cx.project.mro_of(class).iter()).find_map(|c| submit(c)))
+            .unwrap_or(OffloadsTo::ThreadOrProcess)
+    }
+
+    /// What a builtin or a pool passes the callable it calls once per item (`CallSite::per_item`):
+    /// items of the iterables, which it does not construct. After a partial object's `*` unpacking,
     /// where they land is not known.
     fn passed_items(
         &self,
@@ -8468,6 +8625,7 @@ impl<'a> Extractor<'a> {
             once_per: self.guards.once_per_at(&cx, bb),
             once_loops: self.guards.once_loops_at(&cx, bb, self.loops_around(bb)),
             runner: Runner::Caller,
+            offloads_to: OffloadsTo::Thread,
             binds_recv: false,
             handed_callable: None,
             per_item: None,
@@ -9681,8 +9839,8 @@ struct Call<'c> {
     recv_is_self: bool,
     /// The project class the call constructs (`CallSite::constructs`).
     constructs: Option<String>,
-    /// A builtin calls the callees once per item (`Runner::PerItem`), passing them these
-    /// items: `dst` holds what the builtin returns, never what they return.
+    /// A builtin or a pool calls the callees once per item (`CallSite::per_item`), passing them
+    /// these items: `dst` holds what the API returns, never what they return.
     per_item: Option<&'c PassedItems>,
     /// The call passes keywords the code does not show, which may bind any parameter: those a
     /// `functools.partial` object of a class attribute holds
@@ -9790,9 +9948,10 @@ fn params_without_elements(params: &[ArgOrigin]) -> u64 {
         .fold(0, |mask, (k, _)| mask | 1u64 << k)
 }
 
-/// What a builtin calling a callable once per item passes it ([`Extractor::passed_items`]).
+/// What a builtin or a pool calling a callable once per item passes it
+/// ([`Extractor::passed_items`]).
 struct PassedItems {
-    /// The builtin's loop over the items (`guards::per_item_bit`).
+    /// The API's loop over the items (`guards::per_item_bit`).
     bit: u64,
     passed: ItemArgs,
     /// How many positional arguments each call passes after the held ones, when the builtin
@@ -9882,6 +10041,7 @@ fn role_site(
         once_per: site.once_per,
         once_loops: 0,
         runner: site.runner,
+        offloads_to: site.offloads_to,
         binds_recv: site.binds_recv,
         handed_callable: site.handed_callable,
         per_item: site.per_item.clone(),
@@ -10395,4 +10555,12 @@ fn or_bits(map: &mut FxHashMap<VarId, u64>, var: VarId, bits: u64) -> bool {
     let grown = *slot | bits != *slot;
     *slot |= bits;
     grown
+}
+
+/// What hands a callable to the callees of a call ([`Extractor::handed_callable`]).
+enum Handing<'s> {
+    /// A library API (its symbol) that runs one of the call's arguments.
+    Api(&'s str),
+    /// A project callee calling the parameter the call binds to `value` (and awaiting it).
+    Param { value: VarId, awaited: bool },
 }
