@@ -3293,9 +3293,9 @@ impl<'e, 'a> Engine<'e, 'a> {
             }));
         }
         if matches!(attr, "value" | "_value_")
-            && let Some(data_type) = cx.project.enum_value_class(class)
+            && let Some(value) = cx.project.enum_value_class(class)
         {
-            return Ok(Some(Ty::inst(data_type)));
+            return Ok(Some(value));
         }
         // An instance of a library class: the attribute its stub declares. A project subclass
         // may bind the name itself, which the project's own facts above decide.

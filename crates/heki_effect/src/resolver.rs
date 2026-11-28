@@ -24,8 +24,8 @@ use heki_ast::Span;
 use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Visit, reach};
 use heki_ir::{
-    BinOpKind, BlockId, ConstLiteral, FnIndex, FunctionId, FunctionKind, GlobalStores, Inst,
-    InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator, VarId,
+    BinOpKind, BlockId, BuiltinKind, ConstLiteral, FnIndex, FunctionId, FunctionKind, GlobalStores,
+    Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator, VarId,
 };
 use heki_kb::{
     ArgFact, CopyDepth, EcosystemEntry, EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind,
@@ -917,6 +917,14 @@ pub struct ClassDecl {
     /// call, which may make a descriptor. Reading such a name on an instance may run code.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub code_attrs: BTreeSet<String>,
+    /// The builtin classes of what the class body binds its names to, sorted, each once, when
+    /// every binding is a constant or a display (`A = "x"`, `B = A`, `C = (1, 2)`): each name
+    /// other than a function it defines (none decorated `member`) and its `__dunder__` and
+    /// `_sunder_` names, in a body that hands its namespace to no other code (`vars()`,
+    /// `exec`). Empty otherwise: what the members of an enumeration that mixes in no data type
+    /// hold as their `value` ([`ProjectDecls::enum_value_class`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub body_value_kinds: Box<[BuiltinKind]>,
     /// The attributes the class's own code binds to a module-level name that may be an
     /// `object()` sentinel: one of its module's [`ModuleDecls::object_sentinels`], or a name an
     /// import binds, whose module decides ([`ProjectDecls::held_sentinels`]).
@@ -6223,32 +6231,55 @@ impl ProjectDecls {
             || self.bound_after_body(&["__new__"])
     }
 
-    /// The class of the value of a member of the project enumeration `class` (`value`,
+    /// The type of the value of a member of the project enumeration `class` (`value`,
     /// `_value_`): the data type the enumeration mixes in (`class Version(str, Enum)`, an
-    /// `IntEnum`), which the members' values are instances of. `None` without such a mixin, and
-    /// when a project class along the MRO binds `__new__`, which may give the value another
-    /// class.
-    pub(crate) fn enum_value_class(&self, class: &str) -> Option<&'static str> {
+    /// `IntEnum`), which the members' values are instances of. Without one, the enumeration keeps
+    /// what its class body binds each member to as the value, so the value is one of those
+    /// objects ([`ClassDecl::body_value_kinds`]), provided no class along the MRO may be a data
+    /// type (a library class other than the enumerations, a dataclass) and no project class along
+    /// it names a metaclass. `None` also when a project class along the MRO binds `__new__`,
+    /// which may give the value another class, `_missing_`, which may make a member of any value,
+    /// or `value` or `_value_` (also through `self` in a method, as `__init__` may).
+    pub(crate) fn enum_value_class(&self, class: &str) -> Option<Ty> {
+        const VALUE_HOOKS: &[&str] = &["__new__", "_missing_", "_value_", "value"];
         let mro = self.mro(class);
         let mut is_enum = false;
         let mut mixin = None;
+        let mut keeps_bound_values = true;
         for c in &mro {
             self.read(|k| note(&mut k.class_facts, c));
-            if (self.class(c)).is_some_and(|decl| decl.members.contains("__new__")) {
-                return None;
+            match self.class(c) {
+                Some(decl) if VALUE_HOOKS.iter().any(|m| decl.members.contains(*m)) => return None,
+                Some(decl) => {
+                    keeps_bound_values &= decl.dataclass.is_none() && !decl.custom_metaclass;
+                }
+                None => {
+                    keeps_bound_values &= ENUMS.contains(&c.as_str()) || c == "builtins.object";
+                }
             }
             is_enum |= ENUMS.contains(&c.as_str());
             mixin = mixin.or_else(|| ENUM_MIXINS.iter().find(|(m, _)| m == c).map(|(_, t)| *t));
         }
-        is_enum.then_some(mixin).flatten()
+        if let Some(data_type) = is_enum.then_some(mixin)? {
+            return Some(Ty::inst(data_type));
+        }
+        let kinds = &self.class(class)?.body_value_kinds;
+        let instance = |k: &BuiltinKind| crate::types::Obj {
+            class: format!("builtins.{}", k.name()),
+            args: Args::None,
+        };
+        keeps_bound_values
+            .then(|| Ty::of_members(kinds.iter().map(instance)))
+            .flatten()
     }
 
     /// Whether reading `attr` on the class object of the project enumeration `class` gives one
     /// of its members, an instance of `class`: its own body binds the name to a value, not to a
     /// function, a nested class, or a `__dunder__` or `_sunder_` name, which stay what they are.
     pub(crate) fn enum_member(&self, class: &str, attr: &str) -> bool {
-        let reserved = attr.starts_with('_') && attr.ends_with('_');
-        if reserved || !(self.class(class)).is_some_and(|decl| decl.members.contains(attr)) {
+        if enum_reserved_name(attr)
+            || !(self.class(class)).is_some_and(|decl| decl.members.contains(attr))
+        {
             return false;
         }
         let mro = self.mro(class);
@@ -8251,7 +8282,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     attr_displays(input, &mut decls);
     init_containers::init_containers(input, &mut decls);
     chained_methods::chained_methods(input, &mut decls, kb);
-    code_attrs(input, &mut decls);
+    class_body_facts(input, &mut decls);
     for (class, attr) in class_attrs_rebound(input, &decls, &import_targets) {
         if let Some(c) = decls.classes.get_mut(&class) {
             c.rebound_attrs.insert(attr);
@@ -8561,49 +8592,157 @@ const FIELD_SPECIFIERS: &[&str] = &[
     "attrs.field",
 ];
 
-/// `ClassDecl::code_attrs` of the module's classes, from their bodies.
-fn code_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
+/// `ClassDecl::code_attrs` and `ClassDecl::body_value_kinds` of the module's classes, from
+/// their bodies.
+fn class_body_facts(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     for f in input.ir.functions.iter().filter(|f| f.is_class_body) {
+        let (code_attrs, value_kinds) = class_body_names(input, decls, f);
         // The semantic model declares every class the IR has (one AST).
         if let Some(class) = decls.classes.get_mut(&f.qualname) {
-            class.code_attrs = class_body_code_attrs(f);
+            class.code_attrs = code_attrs;
+            class.body_value_kinds = value_kinds;
         }
     }
 }
 
-/// The names a class body binds to something that may run code when read on an instance.
-fn class_body_code_attrs(f: &IrFunction) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    {
-        let shape = heki_ir::walk::FnShape::new(f);
-        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            let Some(attr) = inst
-                .kind
-                .dst()
-                .and_then(|d| f.var_name(d))
-                .filter(|n| !n.starts_with('.'))
-            else {
-                continue;
-            };
-            let value = match &inst.kind {
-                InstKind::Copy { src, .. } => shape.inst(shape.copy_root(*src)).map(|i| &i.kind),
-                kind => Some(kind),
-            };
-            let plain = match value {
-                Some(
-                    InstKind::Const { .. }
-                    | InstKind::AllocBuiltin { .. }
-                    | InstKind::DictLiteral { .. },
-                ) => true,
-                Some(InstKind::Call { callee, .. }) => FIELD_SPECIFIERS.contains(&callee.as_str()),
-                _ => false,
-            };
-            if !plain {
-                out.insert(attr.to_owned());
+/// The names a class body binds or loads that may run code when read on an instance, and the
+/// builtin classes of what it binds its names to ([`ClassDecl::body_value_kinds`]).
+fn class_body_names(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    f: &IrFunction,
+) -> (BTreeSet<String>, Box<[BuiltinKind]>) {
+    let mut code_attrs = BTreeSet::new();
+    let mut kinds = Vec::new();
+    // `vars()`, `exec` and the other frame introspection may bind any name of the namespace.
+    let mut kinds_known = f.a1_hazards.is_empty();
+    let shape = heki_ir::walk::FnShape::new(f);
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        let Some(name) = inst
+            .kind
+            .dst()
+            .and_then(|d| f.var_name(d))
+            .filter(|n| !n.starts_with('.'))
+        else {
+            continue;
+        };
+        let value = match &inst.kind {
+            InstKind::Copy { src, .. } => shape.inst(shape.copy_root(*src)).map(|i| &i.kind),
+            kind => Some(kind),
+        };
+        let plain = match value {
+            Some(
+                InstKind::Const { .. }
+                | InstKind::AllocBuiltin { .. }
+                | InstKind::DictLiteral { .. },
+            ) => true,
+            Some(InstKind::Call { callee, .. }) => FIELD_SPECIFIERS.contains(&callee.as_str()),
+            _ => false,
+        };
+        if !plain {
+            code_attrs.insert(name.to_owned());
+        }
+        // A load names the variable it defines after the name it reads.
+        let binds = !matches!(
+            inst.kind,
+            InstKind::LoadGlobal { .. } | InstKind::LoadDeref { .. }
+        );
+        if kinds_known && binds {
+            match member_value(input, decls, name, value) {
+                MemberValue::NoMember => {}
+                MemberValue::Of(kind) if kinds.contains(&kind) => {}
+                MemberValue::Of(kind) => kinds.push(kind),
+                MemberValue::Unknown => kinds_known = false,
             }
         }
     }
-    out
+    let kinds = match kinds_known {
+        true => (BuiltinKind::ALL.into_iter())
+            .filter(|k| kinds.contains(k))
+            .collect(),
+        false => Box::default(),
+    };
+    (code_attrs, kinds)
+}
+
+/// What one binding of a class-body name makes of the members of an enumeration
+/// ([`ClassDecl::body_value_kinds`]).
+enum MemberValue {
+    /// The name is no member: a function the body defines, undecorated or made a descriptor by
+    /// its decorator, or a name the enumeration reserves.
+    NoMember,
+    /// A member whose value is an instance of the builtin class.
+    Of(BuiltinKind),
+    /// A member whose value heki gives no builtin class (a call, a name of another scope,
+    /// `None`), also one a nested class, a `type` statement or a function under any other
+    /// decorator makes.
+    Unknown,
+}
+
+fn member_value(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    name: &str,
+    value: Option<&InstKind>,
+) -> MemberValue {
+    if enum_reserved_name(name) {
+        return MemberValue::NoMember;
+    }
+    let kind = match value {
+        Some(InstKind::Const { literal, .. }) => literal.builtin_kind(),
+        Some(InstKind::AllocBuiltin { kind, .. }) => Some(*kind),
+        Some(InstKind::DictLiteral { .. }) => Some(BuiltinKind::Dict),
+        Some(InstKind::MakeClosure {
+            func_id: Some(id), ..
+        }) => {
+            let child = input.ir.function(*id);
+            if !child.is_class_body && def_binds_descriptor(decls, &child.decorators) {
+                return MemberValue::NoMember;
+            }
+            None
+        }
+        _ => None,
+    };
+    kind.map_or(MemberValue::Unknown, MemberValue::Of)
+}
+
+/// The decorators whose result is a descriptor, or a `nonmember` the enumeration unwraps,
+/// whatever they wrap ([`def_binds_descriptor`]).
+const DESCRIPTOR_DECORATORS: &[&str] = &[
+    "builtins.staticmethod",
+    "builtins.classmethod",
+    "builtins.property",
+    "functools.cached_property",
+    "enum.property",
+    "types.DynamicClassAttribute",
+    "enum.nonmember",
+];
+
+/// Whether a `def` of a class body with these decorators (outermost first) binds its name to a
+/// descriptor, which an enumeration leaves as it is instead of making it a member: no
+/// decorator, or an outermost one of [`DESCRIPTOR_DECORATORS`] by the symbol it is bound to
+/// ([`ModuleDecls::decorator_symbol`]). Any other decorator may return an object that is no
+/// descriptor (`def numeric(fn): return 42`), which becomes a member; `member` makes one on
+/// purpose.
+fn def_binds_descriptor(decls: &ModuleDecls, decorators: &[String]) -> bool {
+    let Some(outermost) = decorators.first() else {
+        return true;
+    };
+    !outermost.contains('(')
+        && decls
+            .decorator_symbol(outermost)
+            .is_some_and(|s| DESCRIPTOR_DECORATORS.contains(&s.as_str()))
+}
+
+/// Whether the enumeration machinery reserves the class-body name `name`, which then makes no
+/// member: a `__dunder__` or `_sunder_` name, as the `enum` module tells them.
+fn enum_reserved_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    let n = b.len();
+    let dunder =
+        n > 4 && name.starts_with("__") && name.ends_with("__") && b[2] != b'_' && b[n - 3] != b'_';
+    let sunder = n > 2 && b[0] == b'_' && b[1] != b'_' && b[n - 1] == b'_' && b[n - 2] != b'_';
+    dunder || sunder
 }
 
 /// [`attr_displays`] of one class body or method (`selfs`: the variables holding `self`).
@@ -9948,7 +10087,7 @@ fn tuple_source(
     let f = shape.f;
     let InstKind::AllocBuiltin {
         dst,
-        kind: heki_ir::BuiltinKind::Tuple,
+        kind: BuiltinKind::Tuple,
         elems,
     } = &shape.inst(shape.copy_root(var))?.kind
     else {
