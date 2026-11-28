@@ -534,6 +534,10 @@ class Stored(dict[str, set[str]]):
 Stored.__missing__ = _missing
 
 
+class Defaults(dict[str, set[str]]):
+    pass
+
+
 if len(sys.argv) > 1:
 
     class Twice(dict[str, set[str]]):
@@ -621,6 +625,14 @@ def hook_of_a_subclass_mixin(m: MixedBase) -> object:
 
 def hook_stored_after_the_class(s: Stored) -> object:
     return s["k"].union(set())  # unresolved
+
+
+def any_item_of_a_method(o: Open) -> object:
+    return o.get("k").union(set())  # unresolved
+
+
+def unknown_default_of_a_method(d: Defaults, default) -> object:
+    return d.get("k", default).union(set())  # unresolved
 "#;
 
 /// The lines of `pkg/m.py` with a call the boundary reports heki cannot resolve.

@@ -7979,22 +7979,20 @@ fn container_bases(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let shape = FnShape::new(ir.function(ir.module_fn));
     // Each lowered statement, by the class object it makes: the class and its first container
     // base.
-    let mut made: Vec<(VarId, &str, Option<crate::types::Obj>)> = Vec::new();
+    let mut made: Vec<(VarId, Option<&str>, Option<crate::types::Obj>)> = Vec::new();
     for base in ir.class_base_values(&shape) {
-        if let InstKind::MakeClosure {
-            func_id: Some(id), ..
-        } = &base.statement.kind
-        {
-            if made.last().is_none_or(|(class, ..)| *class != base.class) {
-                made.push((base.class, ir.function(*id).qualname.as_str(), None));
-            }
-            if let Some((_, qualname, first @ None)) = made.last_mut() {
-                *first = container_base(decls, qualname, &shape, base.value);
-            }
+        if made.last().is_none_or(|(class, ..)| *class != base.class) {
+            let body = crate::summary::class_body_made(ir, &base.statement.kind);
+            let qualname = body.map(|id| ir.function(id).qualname.as_str());
+            made.push((base.class, qualname, None));
+        }
+        if let Some((_, Some(qualname), first @ None)) = made.last_mut() {
+            *first = container_base(decls, qualname, &shape, base.value);
         }
     }
     for (_, qualname, first) in made {
-        if statements.get(qualname) == Some(&1)
+        if let Some(qualname) = qualname
+            && statements.get(qualname) == Some(&1)
             && let Some(c) = decls.classes.get_mut(qualname)
             && c.container_base.is_none()
         {

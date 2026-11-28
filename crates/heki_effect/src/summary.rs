@@ -427,7 +427,7 @@ fn may_take_lock(kind: &InstKind) -> bool {
 }
 
 /// The class body the instruction runs, when it is a `class` statement.
-fn class_body_made(ir: &ModuleIr, kind: &InstKind) -> Option<FunctionId> {
+pub(crate) fn class_body_made(ir: &ModuleIr, kind: &InstKind) -> Option<FunctionId> {
     match kind {
         InstKind::MakeClosure {
             func_id: Some(id), ..
