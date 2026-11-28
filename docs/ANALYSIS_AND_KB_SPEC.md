@@ -3574,9 +3574,15 @@ type when one of them is `Any`, `object` or a function's own type variable, or p
 instance of a project class keeps the project's facts; only instances of library classes read
 the table. Two facts sit beside it: a member of a project enumeration read on the class is an
 instance of it, and its `value` has the class of the data type the enumeration mixes in
-(`class Version(str, Enum)`, `IntEnum`), unless a project class along the MRO binds `__new__`;
-and a `match` class pattern narrows its subject as `isinstance` does
-(`IrFunction::class_patterns`).
+(`class Version(str, Enum)`, `IntEnum`). Without one the enumeration keeps the object its body
+binds a member to as the value, so `value` is the join of the builtin classes of those objects
+(`ClassDecl::body_value_kinds`: every name the body binds, other than a function it defines and
+a `__dunder__` or `_sunder_` name, is a constant or a display, and the body calls no `vars()` or
+`exec`), when no class along the MRO may be a data type (a library class other than the
+enumerations, a dataclass) and no project class along it names a metaclass. Neither holds when a
+project class along the MRO binds `__new__`, `_missing_` (a member it makes may hold any value),
+`value` or `_value_` (also through `self`, as `__init__` may); and a `match` class pattern
+narrows its subject as `isinstance` does (`IrFunction::class_patterns`).
 
 ### 4.3 Line-number-independent Ratchet baseline (`heki_diagnostics`)
 - **Key**: `BaselineKey = (relative_posix_path, qualname, rule_id, normalized_target)` → `count`

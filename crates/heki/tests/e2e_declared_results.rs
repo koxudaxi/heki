@@ -28,8 +28,10 @@ unresolved = "report"
 /// attribute (a named tuple's field), a container's type argument (`deque[str].popleft`), the
 /// overload of a subscript by its index (`bytes[0]` is an `int`), a method of a base the stubs
 /// define in a private module and export under another name (`asyncio.Task.done`, from
-/// `asyncio.Future`), an enumeration's member and
-/// its value of the mixed-in type, and a class pattern narrowing its subject.
+/// `asyncio.Future`), an enumeration's member and its value of the mixed-in type, the value
+/// of an enumeration that mixes in no type, of the class of the constants its body binds the
+/// members to (an alias of a member, a negative number, a tuple or dict display, beside a
+/// property and methods), and a class pattern narrowing its subject.
 const SHAPES: &str = r#"import asyncio
 import collections
 import datetime
@@ -44,6 +46,35 @@ class Version(str, Enum):
 
     def label(self) -> str:
         return self.value
+
+
+class Channel(Enum):
+    """Release channels."""
+
+    STABLE = "stable"
+    BETA = "beta"
+    LATEST = STABLE
+
+    @property
+    def label(self) -> str:
+        return self.name
+
+    def describe(self) -> str:
+        return self.value.title()
+
+
+class Level(Enum):
+    LOW = 1
+    HIGH = -2
+
+
+class Shape(Enum):
+    SQUARE = (1, 1)
+    WIDE = (2, 1)
+
+
+class Preset(Enum):
+    DEFAULT = {"debug": False}
 
 
 def run_strip(text: str) -> str:
@@ -68,6 +99,22 @@ def run_enum() -> list[str]:
 
 def run_enum_parameter(v: Version) -> list[str]:
     return v.value.split(".")
+
+
+def run_enum_constants() -> str:
+    return Channel.BETA.value.upper()
+
+
+def run_enum_alias() -> str:
+    return Channel.LATEST.value.upper()
+
+
+def run_enum_numbers(level: Level) -> int:
+    return level.value.bit_length()
+
+
+def run_enum_displays(shape: Shape) -> object:
+    return shape.value.count(1), Preset.DEFAULT.value.keys()
 
 
 def run_match(value: object) -> object:
@@ -115,11 +162,16 @@ def run_base_by_public_name(task: asyncio.Task[int]) -> int:
 
 /// What stays unresolved: a result the stubs leave open (`Any`, a function's own type
 /// variable, an overload of no one type), a library outside the standard library, an
-/// enumeration whose `__new__` may give the value another class, and the subject past a class
-/// pattern that failed.
+/// enumeration whose `__new__` may give the value another class, the value of an enumeration
+/// that mixes in no type when a member is bound to a call (`auto()`), the members' classes have
+/// no method in common, a member may hold a class or a function (a nested class before Python
+/// 3.13, a function decorated `member`), `_missing_` may make a member of any value, `__init__`
+/// stores `self._value_`, a library class may be the data type (`Decimal`), or the body hands its
+/// namespace to other code (`vars()`), and the subject past a class pattern that failed.
 const LIMITS: &str = r#"import json
 import os.path
-from enum import Enum
+from decimal import Decimal
+from enum import Enum, auto, member
 
 import vendor
 
@@ -131,6 +183,56 @@ class Planet(str, Enum):
         member = str.__new__(cls, value)
         member._value_ = len(value)
         return member
+
+
+class Counted(Enum):
+    FIRST = auto()
+
+
+class Mixed(Enum):
+    NAME = "name"
+    SIZE = 3
+
+
+class Nested(Enum):
+    A = "a"
+
+    class Inner:
+        pass
+
+
+class Steps(Enum):
+    A = "a"
+
+    @member
+    def run(self) -> None:
+        return None
+
+
+class Lenient(Enum):
+    A = "a"
+
+    @classmethod
+    def _missing_(cls, value):
+        member = object.__new__(cls)
+        member._value_ = value
+        return member
+
+
+class Encoded(Enum):
+    A = "a"
+
+    def __init__(self, value):
+        self._value_ = len(value)
+
+
+class Money(Decimal, Enum):
+    ONE = "1"
+
+
+class Dynamic(Enum):
+    A = "a"
+    vars()["B"] = 2
 
 
 def any_result(text: str) -> object:
@@ -151,6 +253,38 @@ def outside_the_standard_library() -> object:
 
 def enum_with_new() -> str:
     return Planet.EARTH.value.upper()  # unresolved
+
+
+def enum_auto() -> int:
+    return Counted.FIRST.value.bit_length()  # unresolved
+
+
+def enum_mixed() -> str:
+    return Mixed.NAME.value.upper()  # unresolved
+
+
+def enum_nested() -> str:
+    return Nested.A.value.upper()  # unresolved
+
+
+def enum_function_member() -> str:
+    return Steps.A.value.upper()  # unresolved
+
+
+def enum_missing() -> str:
+    return Lenient.A.value.upper()  # unresolved
+
+
+def enum_init_value() -> str:
+    return Encoded.A.value.upper()  # unresolved
+
+
+def enum_data_type() -> str:
+    return Money.ONE.value.upper()  # unresolved
+
+
+def enum_namespace() -> str:
+    return Dynamic.A.value.upper()  # unresolved
 
 
 def past_a_failed_pattern(value: object) -> object:
