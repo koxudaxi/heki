@@ -71,6 +71,7 @@ struct Indexes {
     subclasses: FxHashMap<String, Vec<String>>,
     property_names: FxHashSet<String>,
     returning_names: FxHashSet<String>,
+    binding_names: FxHashSet<String>,
     alias_names: FxHashSet<String>,
     frozen: FxHashSet<String>,
     built: FxHashMap<String, Option<bool>>,
@@ -1179,10 +1180,38 @@ pub struct FunctionDecl {
     /// [`Self::calls_params`] ([`handed::record`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handing: Option<Box<[HandingCall]>>,
+    /// The parameters (bit `i`, the function's own) whose value the function stores as itself
+    /// in an attribute or passes as itself to a call ([`handed::record`]): where every call of
+    /// the function is seen ([`ProjectDecls::bound_params`]), what the calls pass there is
+    /// what such a store or call of it binds (the private-class join, `fields::Values::held`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub passes_params: u64,
 }
 
 fn is_zero(mask: &u64) -> bool {
     *mask == 0
+}
+
+/// [`FunctionDecl::passes_params`] of the function `qualname` of `module` where heki sees every
+/// call of it with its arguments: code outside the checked files cannot name it (R5: a private
+/// name, of the function, a class, or a module along the path); Python calls no dunder method
+/// itself; every decorator keeps the call; no receiver is bound otherwise (a static or class
+/// method, a property); and it is no nested function, called through a local of its definer.
+/// Otherwise none: a call heki does not see (the function is a scope of outside callers) may
+/// pass anything.
+fn callers_bind_params(module: &str, qualname: &str, decl: &FunctionDecl) -> u64 {
+    let name = qualname.rsplit('.').next().unwrap_or(qualname);
+    let dunder = name.starts_with("__") && name.ends_with("__");
+    let private =
+        (module.split('.').chain(qualname.split('.'))).any(crate::callgraph::is_private_name);
+    let seen = private
+        && !dunder
+        && decl.called_as_defined
+        && !decl.is_staticmethod
+        && !decl.is_classmethod
+        && !decl.reads_as_property()
+        && !qualname.contains("<locals>");
+    if seen { decl.passes_params } else { 0 }
 }
 
 /// The parameters of the functions enclosing a nested scope (a comprehension or generator
@@ -2739,6 +2768,10 @@ pub struct DeclKeys {
     /// (`FunctionDecl::forwards`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub returning_names: BTreeSet<String>,
+    /// Names looked up among the names of the project functions whose calls the private-class
+    /// join reads ([`ProjectDecls::bound_params`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub binding_names: BTreeSet<String>,
     /// Attribute names looked up among the names class bodies bind to a module-level name
     /// (`ClassDecl::named_attrs`, [`ProjectDecls::class_alias`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -2769,6 +2802,7 @@ impl DeclKeys {
             && self.subclasses.is_empty()
             && self.property_names.is_empty()
             && self.returning_names.is_empty()
+            && self.binding_names.is_empty()
             && self.alias_names.is_empty()
             && self.class_facts.is_empty()
             && self.protocols.is_empty()
@@ -2781,6 +2815,7 @@ impl DeclKeys {
         self.subclasses.extend(other.subclasses);
         self.property_names.extend(other.property_names);
         self.returning_names.extend(other.returning_names);
+        self.binding_names.extend(other.binding_names);
         self.alias_names.extend(other.alias_names);
         self.class_facts.extend(other.class_facts);
         self.protocols.extend(other.protocols);
@@ -2795,6 +2830,7 @@ impl DeclKeys {
             || !self.subclasses.is_disjoint(&other.subclasses)
             || !self.property_names.is_disjoint(&other.property_names)
             || !self.returning_names.is_disjoint(&other.returning_names)
+            || !self.binding_names.is_disjoint(&other.binding_names)
             || !self.alias_names.is_disjoint(&other.alias_names)
             || !self.class_facts.is_disjoint(&other.class_facts)
             || !self.protocols.is_disjoint(&other.protocols)
@@ -2925,6 +2961,10 @@ pub struct ProjectDecls {
     /// one (`FunctionDecl::returns_param`), or what calls return (`FunctionDecl::forwards`): a
     /// call or a read with another name hands out no such object, without resolving it.
     returning_names: FxHashSet<String>,
+    /// Names of the functions and methods whose calls the private-class join reads
+    /// ([`Self::bound_params`]): a call, a reference, or a `getattr` with another name passes
+    /// such a function nothing, without resolving it.
+    binding_names: FxHashSet<String>,
     /// Names class bodies bind to a module-level name outside a field
     /// (`ClassDecl::named_attrs`): an attribute with another name is no class alias
     /// ([`Self::class_alias`]), without walking any class hierarchy.
@@ -3343,6 +3383,7 @@ impl ProjectDecls {
         };
         out.property_names = differ(&before.property_names, &self.property_names);
         out.returning_names = differ(&before.returning_names, &self.returning_names);
+        out.binding_names = differ(&before.binding_names, &self.binding_names);
         out.alias_names = differ(&before.alias_names, &self.alias_names);
         out.class_facts = differ(&before.frozen, &self.frozen);
         for class in before.built.keys().chain(self.built.keys()) {
@@ -3403,6 +3444,7 @@ impl ProjectDecls {
             subclasses: self.subclasses.clone(),
             property_names: self.property_names.clone(),
             returning_names: self.returning_names.clone(),
+            binding_names: self.binding_names.clone(),
             alias_names: self.alias_names.clone(),
             frozen: self.frozen.clone(),
             built: self.built.clone(),
@@ -3459,6 +3501,7 @@ impl ProjectDecls {
         let mut subclasses: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut property_names = FxHashSet::default();
         let mut returning_names = FxHashSet::default();
+        let mut binding_names = FxHashSet::default();
         let mut alias_names = FxHashSet::default();
         for m in out.modules.values() {
             for (qualname, class) in &m.classes {
@@ -3491,7 +3534,10 @@ impl ProjectDecls {
                 // completion decides what it returns: a name the completion adds to the index
                 // would change no key pass 1's changes name.
                 if f.returns_param.is_some() || f.forwards.is_some() {
-                    returning_names.insert(name.into_owned());
+                    returning_names.insert(name.clone().into_owned());
+                }
+                if callers_bind_params(&m.module_name, qualname, f) != 0 {
+                    binding_names.insert(name.into_owned());
                 }
             }
         }
@@ -3502,6 +3548,7 @@ impl ProjectDecls {
         self.subclasses = subclasses;
         self.property_names = property_names;
         self.returning_names = returning_names;
+        self.binding_names = binding_names;
         self.alias_names = alias_names;
         // Before the indexes below: `Self::value_classes` of a family's class reads it.
         self.families = self.family_members();
@@ -7602,6 +7649,25 @@ impl ProjectDecls {
         self.returning_names.contains(name)
     }
 
+    /// Whether a project function named `name` (its last name) has parameters whose calls the
+    /// private-class join reads ([`Self::bound_params`]).
+    pub(crate) fn may_bind_params(&self, name: &str) -> bool {
+        self.read(|k| note(&mut k.binding_names, name));
+        self.binding_names.contains(name)
+    }
+
+    /// The parameters (bit `i`) of the project function `fqn` whose value, as every call of
+    /// the project passes it, is what the function stores or passes on of them
+    /// ([`FunctionDecl::passes_params`]), with its declaration: `None` for none, also where
+    /// heki may not see every call ([`callers_bind_params`]).
+    pub(crate) fn bound_params(&self, fqn: &str) -> Option<(u64, &FunctionDecl)> {
+        let fqn = self.canonical(fqn);
+        let (module, qualname) = self.split_module(&fqn)?;
+        let decl = module.functions.get(qualname)?;
+        let mask = callers_bind_params(&module.module_name, qualname, decl);
+        (mask != 0).then_some((mask, decl.as_ref()))
+    }
+
     /// Resolve reading `instance_of(class).attr` as calls of the property getters it may run
     /// (`FunctionDecl::is_property`), found like [`Self::method_targets`]' candidates: the MRO
     /// definition when it is a getter, plus (unless `skip_self` or `exact`, an instance of exactly
@@ -8383,6 +8449,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             calls_params: 0,
             awaits_params: 0,
             handing: None,
+            passes_params: 0,
         };
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
     }
