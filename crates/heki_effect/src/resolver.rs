@@ -3000,6 +3000,8 @@ pub struct ProjectDecls {
     /// The answers of [`Self::constructed_value`] so far, by class and attribute; cleared with
     /// the indexes.
     constructed_values: KeptAnswers<(String, String), Option<fields::ConstructedValue>>,
+    /// The answers of [`Self::copy_of`] so far, by class and depth; cleared with the indexes.
+    copies: KeptAnswers<(String, CopyDepth), CopyMade>,
     /// The answers of [`Self::capacity`] so far; cleared with the indexes.
     capacities: KeptAnswers<CapacityOf, CapacityOf>,
     /// The answers of [`Self::star_binding`] so far, by module and name; cleared with the
@@ -3430,6 +3432,7 @@ impl ProjectDecls {
         self.attr_joins.clear();
         self.held_attrs.clear();
         self.constructed_values.clear();
+        self.copies.clear();
         self.capacities.clear();
         self.star_bindings.clear();
         self.late_star_bindings.clear();
@@ -5978,8 +5981,19 @@ impl ProjectDecls {
     /// `__reduce__`, whose default reads `__getstate__` and makes the copy take the state
     /// through `__setstate__` when the class defines one; with none of them, the copy is a new
     /// instance whose attributes are the original's values, or deep copies of them.
+    ///
+    /// The answer is kept per class and depth for the life of the indexes, so the copies of
+    /// instances of one class walk its subclasses once; the catalog is the project's, fixed while
+    /// the indexes are (a change of the configuration loads the project again).
     pub fn copy_of(&self, class: &str, depth: CopyDepth, kb: &EffectiveEcosystemKb) -> CopyMade {
         let class = self.canonical(class);
+        self.kept(&self.copies, (class.clone(), depth), || {
+            self.find_copy_of(&class, depth, kb)
+        })
+    }
+
+    /// [`Self::copy_of`] of the canonical `class`, decided.
+    fn find_copy_of(&self, class: &str, depth: CopyDepth, kb: &EffectiveEcosystemKb) -> CopyMade {
         let hooks = copy_hooks(depth);
         let hooked = |d: &ClassDecl| hooks.iter().any(|h| d.members.contains(*h));
         // A base outside the project: one known to define none of the hooks, or one whose
@@ -5990,17 +6004,17 @@ impl ProjectDecls {
                     .lookup(&format!("{c}.{}", hooks[0]))
                     .is_some_and(|e| e.copy_sanitizer == Some(depth))
         };
-        if self.copy_decided_by_class(&class, depth) {
+        if self.copy_decided_by_class(class, depth) {
             return CopyMade::Hooked;
         }
-        let mro = self.mro(&class);
+        let mro = self.mro(class);
         let mut answer = CopyMade::Attributes;
         for c in &mro {
             if !self.is_project_class(c) && !known_base(c) {
                 answer = CopyMade::Open;
             }
         }
-        for c in self.value_classes(&class) {
+        for c in self.value_classes(class) {
             self.read(|k| note(&mut k.class_facts, &c));
             let Some(d) = self.class(&c) else { continue };
             let lookup_hooks = ["__getattr__", "__getattribute__"];
