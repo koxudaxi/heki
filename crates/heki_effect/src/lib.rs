@@ -483,9 +483,10 @@ pub struct OnEveryReturn {
     pub called: bool,
     /// The call returned.
     pub returned: bool,
-    /// Some path reaches the call: it is not behind a branch the code decides against
-    /// (`if not _IS_SYNC:` with `_IS_SYNC = False`).
-    pub live: bool,
+    /// No path reaches the call: it is behind a branch the code decides against (`if
+    /// _IS_SYNC:` with `_IS_SYNC = False`, a loop over an empty iterable). Set only where the
+    /// path facts establish it, so a site they do not place counts as reached.
+    pub unreached: bool,
 }
 
 /// The bit of `e` in a mask of execution effects (`CallTarget::Layer2::unconditional`).
@@ -2495,6 +2496,11 @@ pub struct ArgOrigin {
     /// sites of handed callables run them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handed: bool,
+    /// The argument is a module whose members the callee calls through this parameter
+    /// ([`resolver::FunctionDecl::calls_members`]), each a function all known: the call's sites
+    /// of handed callables run them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub members_handed: bool,
 }
 
 /// [`ArgOrigin::targets`]: what the argument's class and field are to the `invalidation`

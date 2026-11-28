@@ -1023,6 +1023,29 @@ makes per item, and `EFF103` a query `f` sends per item. Through a pool both rep
 changes in them does not reach the caller, and rules that follow changes to the caller's objects
 do not follow it there.
 
+A function handed to a project helper runs where the helper calls it. heki follows a helper that
+calls its parameter (`each(items, visit)` calling `visit(item)`), directly, in a nested function,
+or by handing the parameter on to another project function: by name, as an attribute of an import
+(`helpers.each(items, visit)`), or as a method of its own receiver (`self.each(items, visit)`,
+where every project implementation of the method may run). A module handed as an argument is
+followed too: a helper that calls a member of a parameter with no annotation or one annotated
+`types.ModuleType` (`c.save(item)`) runs the module's function of that name when the caller
+passes a project module, also one that a function returns on every path. Whether and on which
+paths the helper calls what it is handed is the helper's, so `EFF101` reports a blocking call
+reached this way as heuristic (with `--heuristic`). Nothing runs on the caller's thread through
+a generator function, an `async def` the call does not await, or a function an offloading
+decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
+helper, a function the helper hands the value on to, or the function handed over.
+
+In an [effect boundary](https://heki.koxudaxi.dev/effects/#contracts-for-execution-effects) (`EFF201`, heuristic, contract), a
+call of such a parameter is judged by what every followed call binds it to: the functions, or
+the modules' functions of the member's name, and their effects. With `unresolved = "report"`,
+the call stays a call heki cannot resolve when the parameter is the scope function's own, an
+argument is unpacked with `*`, the parameter is rebound before the call, a nested function runs
+away from the function that defines it, or the member is a class (constructing it is not
+followed). Only modules are followed for members: an instance passed in place of the module, a
+method's receiver (`self`), and a parameter annotated with a class are not.
+
 The first page of the docs shows [`EFF101` two helpers below an `async def` and `EFF103` one helper below a loop](https://heki.koxudaxi.dev/), with their output.
 
 The chain a blocking-call report shows (`EFF101`, both tiers, and `EFF105`) is one real path to the call, chosen in this order: a path the call's arguments allow (a helper that dispatches on `isinstance(item, Response)` shows the branch an argument of known class takes), then a path on the normal flow before one through cleanup code (an `except` handler or a `finally` body), then the shortest. Which path is shown never decides whether the report exists or its tier. Output folds many reports into one (`(+N more)`) only when they reach the same blocking call through the same helper: sites that call one API directly still fold together, and sites that reach different blocking calls through different helpers stay separate groups.
@@ -6983,8 +7006,9 @@ heki infers:
   `shutil.disk_usage(path).free`), and a method a base class declares (`bool.bit_length`, from
   `int`; `asyncio.Task.done`, from `asyncio.Future`);
 - `bytes[0]` as an `int`, a member of a project enumeration as an instance of it, and its `value`
-  as the data type the enumeration mixes in (`class Version(str, Enum)`), unless a class along
-  its MRO binds `__new__`;
+  as the data type the enumeration mixes in (`class Version(str, Enum)`), or, without one, as the
+  classes of the constants and displays its body binds the members to (`A = "3.12"`, `B = 1`),
+  unless a class along its MRO binds `__new__`, `_missing_`, `value` or `_value_`;
 - the subject of a `match` class pattern as that class inside the case.
 
 Its limits: a method with several overloads gets the join of their results, and no result when
@@ -6993,6 +7017,12 @@ one is `Any`, `object`, or a type variable of the function itself, so `d.get(key
 standard library are not typed yet, and neither is anything from a package outside the standard
 library. An instance of a project class keeps the project's own facts; only library classes read
 the stubs.
+
+Of the methods a call may run through the class hierarchy, a union, or a `Protocol`, heki
+follows only those whose parameters can bind the call's arguments: Python raises `TypeError`
+instead of running the others. A call that unpacks with `*`, or with `**` a mapping heki does
+not build, keeps every method its arguments might bind, and a call none of them can take keeps
+them all.
 
 ## When heki cannot tell
 
@@ -7878,6 +7908,17 @@ $ cargo nextest run --workspace --cargo-profile ci
   [cargo-nextest](https://nexte.st), each test in a process of its own. A test that holds a long
   sequence of steps, such as the language server's editing sessions, is split into independent
   tests, so the shards stay short.
+- `scripts/ci_test_shards.py` splits the tests over the shards by their measured time, from
+  `scripts/ci_test_durations.tsv`: the slow tests go to the shard with the least work so far, the
+  others by the length of their names, and the slowest of a shard start first. A test missing
+  from the table still runs in exactly one shard; a stale table only unbalances them. After a
+  change that adds slow tests, write the table again from the logs of a run (`ci_test_shards.py
+  durations`, one comma-separated list of logs per platform or coverage).
+- A pull request builds the workspace crates on Windows at `opt-level` 0 (the dependencies stay
+  optimized and cached) and leaves `lsp_oracle` out of the Windows shards: it compares the
+  language server with `heki check` on one machine, does not depend on the platform, and would take
+  four times as long at that level. Pushes to main, releases, and manual runs build the optimized
+  tests and run everything on Windows too.
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
 - Coverage runs the same way, in the `ci-coverage` profile (the workspace crates as in `dev`: optimizing them changes
@@ -8634,6 +8675,16 @@ It does not report:
 - private coroutine functions that only run through a synchronous driver without an event loop
   (`.send(None)`, a `run_sync` function); `asyncio.run(...)` runs its coroutine on an event loop,
   where blocking stops the tasks it starts;
+- calls in the `async def` that cannot run: behind a branch the code decides against (a
+  literal, or a module constant: `if _IS_SYNC:` with `_IS_SYNC = False`), in the body of a loop
+  or comprehension over an iterable that yields no item whatever the input (`()`, `""`,
+  `range(0)`, a name bound to an empty tuple, an empty clause of a nested comprehension), and in
+  the `else` of a loop whose every iteration leaves it (`break`, `return`, `raise`) over an
+  iterable that yields an item whatever the input (a tuple display or a string constant with
+  one, such a module constant, `range` of constants that is not empty, or a list, set, or dict
+  display with one that only the loop reads). The `else` of a loop over an empty iterable runs,
+  and so does the `else` of a loop that may finish without leaving: they are reported, and so is
+  a loop over a list or another container that code elsewhere may fill or empty;
 - CLI commands (`@click.command`, `@app.command`), ASGI lifespan handlers, and tests
   (as pytest finds them: `test_*` functions and the functions nested in them, `test_*.py` and
   `*_test.py` files, and files under `test/` or `tests/`; see the option below).
@@ -8841,7 +8892,8 @@ Checks `async def` functions that reach blocking local filesystem I/O: `open(...
 `is_dir` / `resolve`, Starlette's `StaticFiles.lookup_path`), and the pandas file readers
 (`pd.read_csv(path)`; one given a URL literal downloads it and is `EFF101`, one given an
 `io.StringIO` / `io.BytesIO` buffer does no I/O). It follows the same boundary,
-offload, and guard rules as `EFF101`, generators and offloading decorators included: `await
+offload, and guard rules as `EFF101`, generators, offloading decorators, and calls that cannot
+run (in a loop over an empty iterable, say) included: `await
 in_thread(self.open) if isinstance(self._input, PathLike) else self.open()` is not reported
 when `open` only opens a file under `isinstance(self._input, PathLike)`, and neither is
 `save(text, io.StringIO())` when `save` opens its argument only where `hasattr(buf, "write")`

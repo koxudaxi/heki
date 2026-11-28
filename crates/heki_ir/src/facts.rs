@@ -369,6 +369,15 @@ enum ItemStep {
     Zip(Vec<VarId>),
 }
 
+/// Whether the iterable a copy root defines yields an item ([`FnIndex::yields_an_item`]).
+#[derive(Debug, Clone, Copy)]
+struct RootItems {
+    yields: bool,
+    /// A list, set, or dict display: the answer holds only for an iteration that is its one
+    /// reader, so that nothing changes it first.
+    changeable: bool,
+}
+
 /// A display (or several, merged by control flow) that nothing grows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SmallDisplay {
@@ -1689,6 +1698,89 @@ impl<'a> FnIndex<'a> {
         }
     }
 
+    /// Whether the iterable `v` yields an item, when that holds whatever the input, through
+    /// copies: a tuple display or a string constant, a module's string or string-tuple constant,
+    /// `range` of constants, or a list, set, or dict display that nothing reads but the
+    /// iteration, so that nothing changes it first. The answer of each copy root is kept in
+    /// `kept`: loops over one display ask it once, a step per operand of the root's definition
+    /// taken from `budget`.
+    fn yields_an_item(
+        &self,
+        v: VarId,
+        kept: &mut FxHashMap<VarId, Option<RootItems>>,
+        budget: &Budget,
+    ) -> Option<bool> {
+        let root = self.shape.copy_root(v);
+        let items = *kept
+            .entry(root)
+            .or_insert_with(|| self.root_items(root, budget))
+            .as_ref()?;
+        (!items.changeable || root == v && self.shape.readers(root).len() == 1)
+            .then_some(items.yields)
+    }
+
+    /// [`Self::yields_an_item`] of the definition of the copy root `root`. A display yields none
+    /// when it has no item, and an item when one is not unpacked (`*rest`, `**more` may hold
+    /// none). The upper bounds above say neither: a container they bound may be emptied, or
+    /// grown elsewhere.
+    fn root_items(&self, root: VarId, budget: &Budget) -> Option<RootItems> {
+        let inst = self.shape.inst(root)?;
+        budget.take(1 + inst.kind.operands().len()).then_some(())?;
+        let of_display = |items: usize, plain: bool, changeable: bool| {
+            let yields = plain.then_some(true).or((items == 0).then_some(false))?;
+            Some(RootItems { yields, changeable })
+        };
+        let unchanging = |yields: bool| RootItems {
+            yields,
+            changeable: false,
+        };
+        match &inst.kind {
+            InstKind::AllocBuiltin {
+                dst,
+                kind:
+                    kind @ (BuiltinKind::Tuple
+                    | BuiltinKind::List
+                    | BuiltinKind::Set
+                    | BuiltinKind::Dict),
+                elems,
+            } => {
+                let plain = (0..elems.len()).any(|i| !self.shape.is_starred(*dst, i));
+                of_display(elems.len(), plain, *kind != BuiltinKind::Tuple)
+            }
+            InstKind::DictLiteral { entries, .. } => {
+                let plain = entries
+                    .iter()
+                    .any(|e| matches!(e, DictEntry::KeyValue { .. }));
+                of_display(entries.len(), plain, true)
+            }
+            InstKind::Const {
+                literal: ConstLiteral::Str(s),
+                ..
+            } => Some(unchanging(!s.is_empty())),
+            InstKind::LoadGlobal {
+                name,
+                is_lazy_import: false,
+                ..
+            } => self
+                .module
+                .strs
+                .get(name)
+                .map(|s| !s.is_empty())
+                .or_else(|| self.module.str_tuples.get(name).map(|t| !t.is_empty()))
+                .map(unchanging),
+            _ => match self.item_step(inst) {
+                Some((ItemStep::Range(args), _)) => {
+                    let ints: Vec<i64> = args
+                        .iter()
+                        .map(|a| self.fixed_int(*a))
+                        .collect::<Option<_>>()?;
+                    range_len(&ints).map(|n| unchanging(n > 0))
+                }
+                _ => None,
+            },
+        }
+    }
+
     /// The builtin wrapper `inst` calls on iterables, with what it takes of them: the builtin
     /// that the module does not rebind, called in a form whose items the result follows. The
     /// constructor named second builds a new container whose items stay its input's only while
@@ -1704,7 +1796,11 @@ impl<'a> FnIndex<'a> {
                 ..
             } => {
                 let name = self.builtin(*callee_var, callee)?;
-                let plain = |i: usize| args.get(i).copied().filter(|_| !self.f.is_starred(*dst, i));
+                let plain = |i: usize| {
+                    args.get(i)
+                        .copied()
+                        .filter(|_| !self.shape.is_starred(*dst, i))
+                };
                 let keywords = |allowed: &[&str]| {
                     kwargs
                         .iter()
