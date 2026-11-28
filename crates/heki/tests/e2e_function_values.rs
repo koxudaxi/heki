@@ -1013,6 +1013,69 @@ class _Mixed(_Built):
     mixed: Callable[[Field], bool]
 
 
+@dataclass
+class _Shared:
+    hook: Callable[[Field], bool]
+
+
+@dataclass
+class Shared(_Shared):
+    pass
+
+
+@model
+class _SharedModel:
+    run: Callable[[Field], bool]
+
+
+@model
+class SharedModel(_SharedModel):
+    pass
+
+
+@dataclass
+class _Guarded:
+    hook: Callable[[Field], bool]
+
+    def __setattr__(self, name: str, value: object) -> None:
+        pass
+
+
+@model
+class _Watched:
+    run: Callable[[Field], bool]
+
+
+@model
+class _Watching(_Watched):
+    def __setattr__(self, name: str, value: object) -> None:
+        pass
+
+
+@dataclass
+class _Maybe:
+    hook: Callable[[Field], bool]
+
+    def maybe(self, enabled: bool) -> None:
+        if enabled:
+            self.hook = require
+
+
+class _Allocating:
+    def __new__(cls, *args: object, **kwargs: object) -> "_Allocating":
+        return super().__new__(cls)
+
+
+@dataclass
+class _Allocated(_Allocating):
+    hook: Callable[[Field], bool]
+
+
+@model
+class _AllocatedModel(_Allocating):
+    run: Callable[[Field], bool]
+
+
 HERE = _Here(noop)
 HERE.check = require
 ITEMS = (
@@ -1026,6 +1089,16 @@ ITEMS = (
     _Meta(meta=noop),
     _Carried(carried=noop),
     _Mixed(noop, noop),
+    _Shared(noop),
+    Shared(noop),
+    _SharedModel(noop),
+    SharedModel(noop),
+    _Guarded(noop),
+    _Watched(noop),
+    _Watching(noop),
+    _Maybe(noop),
+    _Allocated(noop),
+    _AllocatedModel(noop),
 )
 
 
@@ -1036,17 +1109,24 @@ def untyped_store(item: Any) -> None:
 const OPEN_GENERATED_CALLS: &str = r#"from __future__ import annotations
 
 from pkg.defs import (
+    _Allocated,
+    _AllocatedModel,
     _Carried,
     _Elsewhere,
     _Frozen,
+    _Guarded,
     _Here,
+    _Maybe,
     _Meta,
     _Mixed,
     _NoInit,
     _Set,
+    _Shared,
+    _SharedModel,
     _Specified,
     _Swapped,
     _Untyped,
+    _Watched,
 )
 from pkg.model import Field, require
 
@@ -1101,6 +1181,34 @@ def carried(item: _Carried, field: Field) -> None:
 
 def mixed(item: _Mixed, field: Field) -> None:
     item.mixed(field)  # unresolved
+
+
+def public_subclass(item: _Shared, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def public_built_subclass(item: _SharedModel, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def own_setattr(item: _Guarded, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def subclass_setattr(item: _Watched, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def stored_on_one_branch(item: _Maybe, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def base_allocator(item: _Allocated, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def built_base_allocator(item: _AllocatedModel, field: Field) -> None:
+    item.run(field)  # unresolved
 "#;
 
 /// Where a field nothing guards may hold another value than its constructions pass, or heki
@@ -1108,8 +1216,11 @@ def mixed(item: _Mixed, field: Field) -> None:
 /// class in another module or in the class's module, through a receiver of unknown class, by a
 /// method through `self` or `object.__setattr__`, a field specifier of a transform, a transform
 /// decorator turning `init` off, a class a transform builds frozen (which its decorator does not
-/// guard), a metaclass carrying the transform, a base carrying it that declares fields, and a
-/// dataclass deriving from a class a transform builds (the dataclass reads no fields from it).
+/// guard), a metaclass carrying the transform, a base carrying it that declares fields, a
+/// dataclass deriving from a class a transform builds (the dataclass reads no fields from it),
+/// a public subclass (which code heki does not check may construct), a `__setattr__` of the
+/// class or of a subclass, a method storing the field on one branch, and a base defining
+/// `__new__`.
 #[test]
 fn a_dataclass_or_transform_field_stays_unknown_where_a_store_is_not_seen() {
     check_marks(

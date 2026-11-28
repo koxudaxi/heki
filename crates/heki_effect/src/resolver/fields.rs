@@ -266,10 +266,11 @@ fn class_fields(
 
 /// Whether a `dataclass_transform` may build the class `class` (whose body is `body`): it has
 /// a decorator, a base other than the plain ones, or carries a transform for the classes deriving
-/// from it. A protocol makes no instances.
+/// from it. A protocol, which makes no instances, is told only across modules
+/// ([`ProjectDecls::constructor_fields`]).
 fn may_be_transformed(class: &super::ClassDecl, body: &IrFunction) -> bool {
     let based = (class.bases.iter()).any(|b| !PLAIN_BASES.contains(&b.as_str()));
-    !class.is_protocol && (!body.decorators.is_empty() || based || class.transform.is_some())
+    !body.decorators.is_empty() || based || class.transform.is_some()
 }
 
 /// The literal flag the decorator arguments `args` pass as `name` (false when they pass none);
@@ -369,13 +370,15 @@ impl ProjectDecls {
     /// again keeping the base's place ([`super::ClassDecl::init_fields`]). The class carrying a
     /// transform for the classes deriving from it adds no fields, and has none of its own.
     /// `None` when another constructor runs: a base that is no such class or plain base, or a
-    /// metaclass (one carrying a transform among them).
+    /// metaclass (one carrying a transform among them); and for a protocol, which makes no
+    /// instances.
     pub(crate) fn constructor_fields(&self, class: &str) -> Option<Vec<&InitField>> {
         let class = self.canonical(class);
         self.read(|k| note(&mut k.class_facts, &class));
         let decl = self.class(&class)?;
         let own = decl.init_fields.as_deref()?;
-        if decl.custom_metaclass || own.by == Generated::Transform && !self.built.contains(&class) {
+        let unbuilt = own.by == Generated::Transform && !self.built.contains(&class);
+        if decl.custom_metaclass || unbuilt || self.is_protocol(&class) {
             return None;
         }
         if own.by == Generated::NamedTuple {
