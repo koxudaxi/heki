@@ -1347,6 +1347,18 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
   importers left get no report.
 - Definitions are not import targets: who may use a class or a function is a
   [`call-owners`](#call-owners) or [`read-owners`](#read-owners) contract.
+- To forbid private modules and names and leave dunder ones out, use `[!_]`: a glob keeps its
+  text, so `"pkg._*"` also matches `pkg.__main__`.
+
+  ```toml
+  forbidden-imports = ["pkg._[!_]*", "pkg.*._[!_]*", "pkg.*:_[!_]*"]
+  ```
+
+  These forbid a private module (`pkg._records`), a nested one (`pkg.sub._records`), and a private
+  name of a module (`from pkg.mod import _helper`), and report none of `pkg.__main__`,
+  `pkg.sub.__main__`, or `from pkg.mod import __version__`. A module or name that starts with two
+  underscores and does not end with one (`__private`) is not matched; add `"pkg.__*[!_]"`,
+  `"pkg.*.__*[!_]"`, and `"pkg.*:__*[!_]"` to forbid those too.
 
 Outside a package, only its public entry: every module but the package's own may import
 `app.billing`, and none of the modules under it.
