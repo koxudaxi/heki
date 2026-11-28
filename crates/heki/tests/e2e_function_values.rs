@@ -2520,6 +2520,138 @@ fn a_private_class_attribute_joins_the_calls_its_callee_resolves_to() {
     );
 }
 
+const PASSED_ARGUMENT_DEFS: &str = r#"from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+from pkg.model import Field, noop, require
+
+
+class _Chosen:
+    def __init__(self, chosen: Callable[[Field], bool]) -> None:
+        self.chosen = chosen
+
+    def use(self, fn: Callable[[Field], bool]) -> None:
+        self.chosen = fn
+
+
+class _Dumped:
+    def __init__(self, dumped: Callable[[Field], bool]) -> None:
+        self.dumped = dumped
+
+    def dump(self, fn: Callable[[Field], bool]) -> None:
+        self.dumped = fn
+
+
+class _Sent:
+    def __init__(self, sent: Callable[[Field], bool]) -> None:
+        self.sent = sent
+
+    def send(self, fn: Callable[[Field], bool]) -> None:
+        self.sent = fn
+
+
+class _Hooked:
+    def __init__(self, hooked: Callable[[Field], bool]) -> None:
+        self.hooked = hooked
+
+    def hook(self, fn: Callable[[Field], bool]) -> None:
+        self.hooked = fn
+
+
+class _Twice:
+    def __init__(self, twice: Callable[[Field], bool]) -> None:
+        self.twice = twice
+
+    def bind(self, fn: Callable[[Field], bool]) -> None:
+        self.twice = fn
+
+
+class _Defaulted:
+    def __init__(self, defaulted: Callable[[Field], bool]) -> None:
+        self.defaulted = defaulted
+
+    def reset(self, fn: Callable[[Field], bool] = noop) -> None:
+        self.defaulted = fn
+
+
+async def fetch() -> int:
+    return 1
+
+
+HOOKS: list[Any] = []
+
+
+def wire(
+    chosen: _Chosen,
+    dumped: _Dumped,
+    sent: _Sent,
+    twice: _Twice,
+    defaulted: _Defaulted,
+    key: str,
+    fp: Any,
+    obj: Any,
+) -> None:
+    chosen.use({"a": noop, "b": require}[key])
+    dumped.dump(noop)
+    json.dump({}, fp)
+    sent.send(noop)
+    fetch().send(None)
+    HOOKS.append(obj.hook)
+    twice.bind(noop)
+    twice.bind(require, fn=noop)
+    defaulted.reset()
+
+
+ITEMS = (_Chosen(noop), _Dumped(noop), _Sent(noop), _Hooked(noop), _Twice(noop), _Defaulted(noop))
+"#;
+
+const PASSED_ARGUMENT_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Chosen, _Defaulted, _Dumped, _Hooked, _Sent, _Twice
+from pkg.model import Field
+
+
+def one_of_a_table(item: _Chosen, field: Field) -> None:
+    item.chosen(field)  # writes
+
+
+def a_library_function_of_the_name(item: _Dumped, field: Field) -> None:
+    item.dumped(field)
+
+
+def a_coroutine_method_of_the_name(item: _Sent, field: Field) -> None:
+    item.sent(field)  # unresolved
+
+
+def loaded_through_an_unknown_receiver(item: _Hooked, field: Field) -> None:
+    item.hooked(field)  # unresolved
+
+
+def bound_twice(item: _Twice, field: Field) -> None:
+    item.twice(field)
+
+
+def a_default_left_out(item: _Defaulted, field: Field) -> None:
+    item.defaulted(field)  # unresolved
+"#;
+
+/// What each call of a storing method passes: an item of a table of functions is one of them,
+/// a library module's function of the same name runs no project method, and a call binding the
+/// parameter both by position and by keyword raises `TypeError`. A method of the same name on a
+/// coroutine, the method loaded through a receiver of unknown class, and a default other than
+/// `None` left out may pass anything.
+#[test]
+fn a_private_class_attribute_joins_what_each_call_of_a_storing_method_binds() {
+    check_marks(
+        "function_values_param_arguments",
+        PASSED_ARGUMENT_DEFS,
+        PASSED_ARGUMENT_CALLS,
+    );
+}
+
 const CLASS_LEVEL_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable

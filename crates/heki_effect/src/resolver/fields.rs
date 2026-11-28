@@ -602,6 +602,14 @@ impl BoundObjects {
             }
         }
     }
+
+    /// The parameters whose arguments the value is; `None` for an open value.
+    fn params(&self) -> Option<&Params> {
+        match self {
+            BoundObjects::Named { params, .. } => Some(params),
+            BoundObjects::Open => None,
+        }
+    }
 }
 
 /// Whether the values a module binds to one field may be changed in place.
@@ -1655,13 +1663,15 @@ impl Values<'_, '_> {
     /// `getattr(obj, name, ...)`: with a constant name, as `obj.name`; with a computed one, any
     /// function may be handed on.
     fn got(&self, args: &[VarId], out: &mut FieldValues) {
-        let (Some(obj), Some(name)) = (args.first(), args.get(1)) else {
-            return;
-        };
-        match self.shape.str_const(*name) {
-            Some(name) if self.may_bind(*obj, name) => self.named(*obj, name, out),
-            Some(_) => {}
-            None => out.pass(&any_named(ANY_FIELD), ANY_PARAM, BoundObjects::Open),
+        let name = args.get(1).map(|name| self.shape.str_const(*name));
+        match (args.first(), name) {
+            (Some(obj), Some(Some(name))) if self.may_bind(*obj, name) => {
+                self.named(*obj, name, out);
+            }
+            (Some(_), Some(None)) => out.pass(&any_named(ANY_FIELD), ANY_PARAM, BoundObjects::Open),
+            // A constant name no function whose calls the join reads has, or fewer than two
+            // arguments.
+            _ => {}
         }
     }
 
@@ -2004,17 +2014,11 @@ impl ProjectDecls {
         held: JoinedHeld,
         passed: &FxHashMap<(Box<str>, u8), BoundObjects>,
     ) -> JoinedHeld {
-        if !held
-            .values()
-            .any(|v| matches!(v, BoundObjects::Named { params, .. } if !params.is_empty()))
-        {
+        if !(held.values()).any(|v| v.params().is_some_and(|params| !params.is_empty())) {
             return held;
         }
         let edges: usize = (passed.values())
-            .map(|v| match v {
-                BoundObjects::Named { params, .. } => params.len(),
-                BoundObjects::Open => 0,
-            })
+            .map(|v| v.params().map_or(0, BTreeSet::len))
             .sum();
         let budget = Budget::of_graph(OWNER, passed.len() + edges);
         let unseen = |function: &str, param: u8| {
@@ -2051,11 +2055,10 @@ impl ProjectDecls {
                     &budget,
                     start,
                     |(f, k), out| {
-                        if let Some(BoundObjects::Named { params, .. }) =
-                            passed.get(&(Box::from(f), k))
-                        {
-                            out.extend(params.iter().map(|(f, k)| (&**f, *k)));
-                        }
+                        let params = passed
+                            .get(&(Box::from(f), k))
+                            .and_then(BoundObjects::params);
+                        out.extend(params.into_iter().flatten().map(|(f, k)| (&**f, *k)));
                     },
                     |(f, k)| {
                         if unseen(f, k) {
