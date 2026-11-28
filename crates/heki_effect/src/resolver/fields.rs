@@ -563,7 +563,7 @@ pub enum BoundObjects {
     Named {
         names: BTreeSet<Box<str>>,
         #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-        params: BTreeSet<(Box<str>, u8)>,
+        params: Params,
     },
     /// A value of no named object, or one heki does not see.
     Open,
@@ -1899,7 +1899,7 @@ impl ProjectDecls {
 
     /// `held` with each parameter a value names replaced by what every call of its function
     /// passes there (`passed`, [`FieldValues::passed`]), which may name a parameter of the caller
-    /// in turn: the named objects of every parameter reached, each read once per attribute, or
+    /// in turn: the named objects of every parameter reached, read once per set of parameters, or
     /// `Open` once one is reached whose calls heki may not see all of
     /// ([`Self::bound_params`], [`ANY_PARAM`]) or a call passes a value of no named object.
     /// Past the budget of the graph the attribute is `Open`.
@@ -1934,25 +1934,24 @@ impl ProjectDecls {
                 .is_some_and(|(mask, _)| param < 64 && mask & (1u64 << param) != 0);
             !recorded || open(function) || open(&any_named(last)) || open(&any_named(ANY_FIELD))
         };
-        held.into_iter()
-            .map(|(key, value)| {
-                let BoundObjects::Named { mut names, params } = value else {
-                    return (key, value);
-                };
-                if params.is_empty() {
-                    return (key, BoundObjects::of(names));
+        // Attributes the same parameters bind share their answer.
+        let mut kept: FxHashMap<Params, Option<BTreeSet<Box<str>>>> = FxHashMap::default();
+        let mut passed_to = |params: Params| -> Option<BTreeSet<Box<str>>> {
+            if let Some(answer) = kept.get(&params) {
+                return answer.clone();
+            }
+            let mut names = BTreeSet::new();
+            let mut start: Vec<(&str, u8)> = Vec::new();
+            let mut open = false;
+            for (f, k) in &params {
+                open |= unseen(f, *k);
+                // No call: the function's store or call of it never runs.
+                if let Some(((f, k), _)) = passed.get_key_value(&(f.clone(), *k)) {
+                    start.push((&**f, *k));
                 }
-                let mut start: Vec<(&str, u8)> = Vec::new();
-                for (f, k) in &params {
-                    if unseen(f, *k) {
-                        return (key, BoundObjects::Open);
-                    }
-                    // No call: the function's store or call of it never runs.
-                    if let Some(((f, k), _)) = passed.get_key_value(&(f.clone(), *k)) {
-                        start.push((&**f, *k));
-                    }
-                }
-                let walked = reach(
+            }
+            let walked = (!open).then(|| {
+                reach(
                     &budget,
                     start,
                     |(f, k), out| {
@@ -1975,10 +1974,26 @@ impl ProjectDecls {
                             None => Visit::Prune,
                         }
                     },
-                );
-                let resolved = match walked {
-                    Answer::Known(None) => BoundObjects::of(names),
-                    _ => BoundObjects::Open,
+                )
+            });
+            let answer = matches!(walked, Some(Answer::Known(None))).then_some(names);
+            kept.insert(params, answer.clone());
+            answer
+        };
+        held.into_iter()
+            .map(|(key, value)| {
+                let BoundObjects::Named { mut names, params } = value else {
+                    return (key, value);
+                };
+                if params.is_empty() {
+                    return (key, BoundObjects::of(names));
+                }
+                let resolved = match passed_to(params) {
+                    Some(more) => {
+                        names.extend(more);
+                        BoundObjects::of(names)
+                    }
+                    None => BoundObjects::Open,
                 };
                 (key, resolved)
             })
@@ -2122,6 +2137,10 @@ impl ProjectDecls {
 
 /// [`ProjectDecls::field_values`], by class and field.
 pub(super) type JoinedBound = FxHashMap<(String, String), Changeable>;
+
+/// Parameters of project functions, by the function's fqn and the position
+/// ([`BoundObjects::Named`]).
+type Params = BTreeSet<(Box<str>, u8)>;
 
 /// [`ProjectDecls::held_values`], by class and attribute.
 pub(super) type JoinedHeld = FxHashMap<(String, String), BoundObjects>;

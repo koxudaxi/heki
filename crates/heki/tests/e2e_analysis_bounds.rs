@@ -9256,6 +9256,69 @@ fn a_parameter_handed_down_a_long_chain_of_calls_is_decided_in_linear_time() {
     assert_eq!(unjudged.count(), 1);
 }
 
+/// A private class whose method stores its parameter, called at the end of a chain of `n`
+/// private functions each handing its own parameter on, the first passed a function that waits,
+/// and `n` attributes the method stores the same parameter in.
+fn stored_parameter_chain(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_stored_parameter_chain_{n}"));
+    let attrs: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def quiet():".to_owned(),
+        "    pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class _Store:".to_owned(),
+        format!("    def __init__(self, {}):", attrs.join(", ")),
+    ];
+    lines.extend(attrs.iter().map(|a| format!("        self.{a} = {a}")));
+    lines.extend([String::new(), "    def use(self, fn):".to_owned()]);
+    lines.extend(attrs.iter().map(|a| format!("        self.{a} = fn")));
+    lines.extend([
+        String::new(),
+        String::new(),
+        format!("QUIET = _Store({})", vec!["quiet"; n].join(", ")),
+        String::new(),
+        String::new(),
+        "def _h0(store: _Store, fn):".to_owned(),
+        "    store.use(fn)".to_owned(),
+    ]);
+    for k in 1..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def _h{k}(store: _Store, fn):"),
+            format!("    _h{}(store, fn)", k - 1),
+        ]);
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "def wire(store: _Store):".to_owned(),
+        format!("    _h{}(store, blocking)", n - 1),
+        String::new(),
+        String::new(),
+        "async def run(store: _Store):".to_owned(),
+        "    store.a0()".to_owned(),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Resolving a stored parameter through the calls handing it down a long chain reads each
+/// function once, and the attributes the same parameter binds share the answer.
+#[test]
+fn a_parameter_stored_at_the_end_of_a_long_chain_is_resolved_in_linear_time() {
+    let found = check_linear(2000, stored_parameter_chain);
+    assert_eq!(blocking_callers(&found), ["run"]);
+}
+
 /// `a(fn)` handing `fn` to `branches` functions `g{i}`, each handing it to `h`, which calls it:
 /// `a` is read again each time one of them grows.
 fn handing_fan_out(branches: usize) -> Project {
