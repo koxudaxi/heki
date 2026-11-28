@@ -2246,18 +2246,11 @@ pub(crate) fn indirect_writes<'a>(
         // `EffectSummary::entry_change_params`), each its own write: a helper may leave one to
         // an allowed callee and make the other itself. A helper writing the value's own
         // attributes writes those, as `obj.attr.x = v` does.
-        for (class, attr) in origin.fields() {
+        for (class, attr, obj_params) in origin.fields() {
             let through = if attr == crate::ITEMS_ATTR {
                 Through::Items
             } else {
                 Through::Field
-            };
-            // The object holding the attribute, or the instance holding the items: the argument
-            // itself.
-            let obj_params = match (&origin.param, through) {
-                (Some((p, Some(path))), Through::Field) if path == attr => 1u64 << p,
-                (Some((p, None)), Through::Items) => 1u64 << p,
-                _ => 0,
             };
             // The method's body runs at the call itself (no function iterating its generator
             // in between).

@@ -96,8 +96,8 @@ may write. A computed key, a plain attribute store (`field._cache = v`,
 target can also name one entry of the container an attribute holds, `Class.attr["key"]`: it matches
 the writes of that key (`field.extras["init"] = v`, `field.extras[INIT]` with a string constant,
 `field.extras.pop("init")`, `del field.extras["init"]`, `field.extras["init"].append(v)`, and a
-store operation called with the key, `set_extra(field, "init", v)` writing `field.extras[key]`,
-reported at the call), not a write of the whole container (`field.extras = {}`, `field.extras.update(...)`) or with a computed
+store operation called with the key, `set_extra(field, "init", v)` writing `field.extras[key]`
+or changing it in place, reported at the call), not a write of the whole container (`field.extras = {}`, `field.extras.update(...)`) or with a computed
 key, which are writes of `Class.attr`, as are the entries a loop takes from `values()` or
 `items()` and an entry a helper changes. When a contract names both a container and one of its
 entries, a write of the entry is reported once, under the entry.

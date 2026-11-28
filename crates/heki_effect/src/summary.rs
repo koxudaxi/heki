@@ -798,8 +798,10 @@ struct ItemOf {
     /// The project classes of the object holding the container.
     classes: Vec<String>,
     attr: String,
-    /// The first key below the attribute (`TypedFieldWriteSite::key`).
-    key: Option<String>,
+    /// The first key below the attribute and where it comes from ([`Extractor::entry_key`];
+    /// `TypedFieldWriteSite::key`, `key_from`). An entry is one entry: a key heki cannot tell,
+    /// also one that differs between phi inputs, is [`EntryKey::Unknown`].
+    key: (Option<String>, EntryKey),
     obj_params: u64,
     fresh: bool,
     reach: Reach,
@@ -3031,9 +3033,8 @@ impl<'a> Extractor<'a> {
         // A helper handed an instance holding items changes them (`fill(imports)`), also one an
         // attribute holds (`fill(model.imports)`), which changes the attribute too.
         let items = self.items_of(var);
-        let typed_field = field
-            .filter(|a| a.classes.len() == 1)
-            .map(|a| (a.classes[0].clone(), a.attr.clone()));
+        let typed = field.filter(|a| a.classes.len() == 1);
+        let typed_field = typed.map(|a| (a.classes[0].clone(), a.attr.clone()));
         let typed_items = (items.as_ref())
             .filter(|a| a.classes.len() == 1)
             .map(|a| a.classes[0].clone());
@@ -3057,6 +3058,7 @@ impl<'a> Extractor<'a> {
             self_attr: self.self_attr_alias.get(&var).cloned(),
             targets: None,
             typed_field,
+            typed_field_holder: typed.map_or(0, |a| a.obj_params),
             typed_items,
             typed_instance,
             implementers,
@@ -4146,6 +4148,11 @@ impl<'a> Extractor<'a> {
             });
             let item = joined_item(vars.iter().map(|v| self.item_alias.get(v)));
             let item = item.map(|i| ItemOf {
+                // A parameter of this function is none of the nested scope's.
+                key: match i.key {
+                    (None, EntryKey::Param(_)) => (None, EntryKey::Unknown),
+                    key => key,
+                },
                 obj_params: 0,
                 fresh: false,
                 holder: None,
@@ -7170,7 +7177,7 @@ impl<'a> Extractor<'a> {
             // `obj.attr["k"][name] = v`: an entry of an entry of the attribute's container, and
             // one of the items of an instance the attribute holds.
             let written = i.written();
-            let key = (i.key.clone(), EntryKey::Written);
+            let key = i.key;
             for class in i.classes {
                 self.typed_site(
                     class,
@@ -10329,7 +10336,7 @@ fn joined_item<'m>(inputs: impl IntoIterator<Item = Option<&'m ItemOf>>) -> Opti
                     return None;
                 }
                 if f.key != a.key {
-                    f.key = None;
+                    f.key = (None, EntryKey::Unknown);
                 }
                 f.obj_params |= a.obj_params;
                 f.fresh &= a.fresh;

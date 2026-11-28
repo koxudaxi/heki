@@ -2408,6 +2408,10 @@ pub struct ArgOrigin {
     pub self_attr: Option<String>,
     /// `obj.<attr>` where `obj` has project class type: `(class_fqn, attr)`.
     pub typed_field: Option<(String, String)>,
+    /// The caller parameters the object holding [`Self::typed_field`] may be, as itself (through
+    /// copies and phis): `p` for `p.attr`, both for `(p if flag else q).attr`.
+    #[serde(default, skip_serializing_if = "no_params")]
+    pub typed_field_holder: u64,
     /// The project class holding items ([`ITEMS_ATTR`]) the argument is an instance of: a callee
     /// changing the argument in place changes its items (`fill(imports)`), also when the
     /// argument is the attribute [`Self::typed_field`] (`fill(model.imports)`).
@@ -2477,11 +2481,14 @@ impl ArgOrigin {
         *self == Self::default()
     }
 
-    /// The fields the argument is, as `(class_fqn, attr)`: the attribute [`Self::typed_field`],
-    /// and the items of [`Self::typed_items`].
-    pub fn fields(&self) -> impl Iterator<Item = (&str, &str)> {
-        let attr = (self.typed_field.as_ref()).map(|(class, attr)| (class.as_str(), attr.as_str()));
-        let items = (self.typed_items.as_deref()).map(|class| (class, ITEMS_ATTR));
+    /// The fields the argument is, as `(class_fqn, attr, holder)` with the caller parameters the
+    /// object holding the field may be, as itself: the attribute [`Self::typed_field`], held by
+    /// [`Self::typed_field_holder`], and the items of [`Self::typed_items`], which the argument
+    /// holds itself, as it holds the attributes of [`Self::typed_instance`].
+    pub fn fields(&self) -> impl Iterator<Item = (&str, &str, u64)> {
+        let attr = (self.typed_field.as_ref())
+            .map(|(class, attr)| (class.as_str(), attr.as_str(), self.typed_field_holder));
+        let items = (self.typed_items.as_deref()).map(|class| (class, ITEMS_ATTR, self.may_params));
         attr.into_iter().chain(items)
     }
 

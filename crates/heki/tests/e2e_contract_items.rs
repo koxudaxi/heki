@@ -421,3 +421,140 @@ fn items_entries_are_judged_and_write_targets_only() {
         "{stderr}"
     );
 }
+
+const OWN: &str = r#"from pkg.containers import Imports
+
+
+def fill(target) -> None:
+    target["k"] = {"v"}
+
+
+class Own(Imports):
+    def either(self, other: "Own", flag: bool) -> None:
+        fill(self if flag else other)
+
+    def others(self, one: "Own", two: "Own", flag: bool) -> None:
+        fill(one if flag else two)
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.imports: Imports = Imports(set)
+
+    def either(self, other: "Holder", flag: bool) -> None:
+        fill(self.imports if flag else other.imports)
+
+    def others(self, one: "Holder", two: "Holder", flag: bool) -> None:
+        fill(one.imports if flag else two.imports)
+"#;
+
+/// With `own-receiver = "allow"`, a helper handed what may be the method's own `self` writes
+/// through the receiver, whether the argument is the instance holding the items or the object
+/// holding the attribute (`fill(self if flag else other)`, `fill(self.imports if flag else
+/// other.imports)`), as a change the method makes itself does; an argument that can only be
+/// another object is reported at the call.
+#[test]
+fn a_helper_handed_what_may_be_the_receiver_writes_through_it() {
+    let contracts = "[[tool.heki.write-owners]]\nname = \"own\"\n\
+         targets = [\"pkg.own.Own[*]\"]\nallowed-writers = [\"pkg.containers.*\"]\n\
+         own-receiver = \"allow\"\n\n\
+         [[tool.heki.write-owners]]\nname = \"holder\"\n\
+         targets = [\"pkg.own.Holder.imports\"]\nallowed-writers = [\"pkg.containers.*\"]\n\
+         own-receiver = \"allow\"\n";
+    let p = items_project("items_own_receiver", contracts);
+    p.write("pkg/own.py", OWN);
+    let diags = diagnostics(&p);
+    let o = "pkg/own.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(o, 13, "MUT201", "Own.others", "pkg.own.Own[*]"),
+            d(o, 24, "MUT201", "Holder.others", "pkg.own.Holder.imports"),
+        ]
+    );
+}
+
+const KEYS: &str = r#"from pkg.containers import Imports
+
+
+def either_key(imports: Imports, flag: bool) -> None:
+    names = imports["typing"] if flag else imports["os"]
+    names.add("x")
+
+
+def same_key(imports: Imports, flag: bool) -> None:
+    names = imports["typing"] if flag else imports["typing"]
+    names.add("x")
+
+
+def other_key(imports: Imports, flag: bool) -> None:
+    names = imports["os"] if flag else imports["os"]
+    names.add("x")
+
+
+def every_entry(imports: Imports) -> None:
+    for names in imports.values():
+        names.add("x")
+
+
+def add_to(imports: Imports, module: str) -> None:
+    imports[module].add("x")
+
+
+def adds_typing(imports: Imports) -> None:
+    add_to(imports, "typing")
+
+
+def adds_os(imports: Imports) -> None:
+    add_to(imports, "os")
+
+
+def adds_in_closure(imports: Imports, module: str) -> None:
+    names = imports[module]
+
+    def add(name: str, key: str) -> None:
+        names.add(name)
+
+    add("x", "typing")
+"#;
+
+/// An entry changed in place has the key it was read under: an entry read under one of two
+/// keys, or taken from a view, has a key heki cannot tell, which an effect boundary naming an
+/// entry reports; an entry read under the same key on every path keeps it; an entry read under
+/// a parameter is the one each call passes, as for an item store. A nested function changing
+/// such an entry through a closure cell cannot tell the key: the parameter is the enclosing
+/// function's, not the nested one's at the same position.
+#[test]
+fn an_entry_changed_in_place_has_the_key_it_was_read_under() {
+    let contracts = "[[tool.heki.write-owners]]\nname = \"typing\"\n\
+         targets = ['pkg.containers.Imports[\"typing\"]']\n\
+         allowed-writers = [\"pkg.containers.*\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"typing-fixed\"\n\
+         scopes = [\"pkg.keys.either_key\", \"pkg.keys.same_key\", \"pkg.keys.other_key\", \
+         \"pkg.keys.every_entry\", \"pkg.keys.adds_typing\", \"pkg.keys.adds_os\", \
+         \"pkg.keys.adds_in_closure\"]\n\
+         forbid = [\"writes-targets\"]\nwrite-targets = ['Imports[\"typing\"]']\n";
+    let p = items_project("items_entry_keys", contracts);
+    p.write("pkg/keys.py", KEYS);
+    let diags = diagnostics(&p);
+    let k = "pkg/keys.py";
+    let typing = "pkg.containers.Imports[\"typing\"]";
+    let fixed = "typing-fixed:Imports[\"typing\"]";
+    let unknown = "typing-fixed:Imports[?]";
+    let mut in_keys: Vec<_> = (found(&diags).into_iter())
+        .filter(|(path, ..)| path == k)
+        .collect();
+    in_keys.sort();
+    assert_eq!(
+        in_keys,
+        vec![
+            d(k, 6, "EFF201", "either_key", unknown),
+            d(k, 11, "EFF201", "same_key", fixed),
+            d(k, 11, "MUT201", "same_key", typing),
+            d(k, 21, "EFF201", "every_entry", unknown),
+            d(k, 29, "EFF201", "adds_typing", fixed),
+            d(k, 29, "MUT201", "adds_typing", typing),
+            d(k, 40, "EFF201", "adds_in_closure.<locals>.add", unknown),
+        ]
+    );
+}

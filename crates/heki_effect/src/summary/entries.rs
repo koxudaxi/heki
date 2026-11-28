@@ -4,6 +4,7 @@
 //! the values of a function on its own budget.
 
 use super::{Extractor, ItemOf, ItemStep, ObjAttr, joined_item};
+use crate::EntryKey;
 use heki_ir::walk::{Budget, Facts, Join, Sparse, fixpoint};
 use heki_ir::{InstKind, PhiNode, VarId};
 use rustc_hash::FxHashMap;
@@ -269,14 +270,15 @@ impl<'a> Extractor<'a> {
                 Read::Fact(EntryFact::View(item, EntryView::Pair)) if *second => {
                     EntryFact::Entry(item.clone())
                 }
-                fact => self.entry_below(*container, fact, || self.key_of(*key_const, *index)),
+                fact => self.entry_below(*container, fact, || self.entry_key(*key_const, *index)),
             },
             Made::Access {
                 container,
                 key,
                 view,
             } => {
-                let key = || key.and_then(|k| self.key_of(None, k));
+                // A view hands out the entries under every key.
+                let key = || key.map_or((None, EntryKey::Unknown), |k| self.entry_key(None, k));
                 match (self.entry_below(*container, read(*container)?, key), view) {
                     (EntryFact::Entry(item), Some(view)) => EntryFact::View(item, *view),
                     (fact, _) => fact,
@@ -306,7 +308,7 @@ impl<'a> Extractor<'a> {
         &self,
         container: VarId,
         fact: Read<'_>,
-        key: impl FnOnce() -> Option<String>,
+        key: impl FnOnce() -> (Option<String>, EntryKey),
     ) -> EntryFact {
         match fact {
             Read::Fact(EntryFact::Entry(outer)) => EntryFact::Entry(outer.clone()),
@@ -340,7 +342,7 @@ impl Read<'_> {
 
 /// An entry under `key` of the container the attribute load `a` gives (the instance itself for
 /// its items), whose `items` the container holds when it is an instance holding items.
-fn entry_of_attr(a: &ObjAttr, key: Option<String>, items: Option<ObjAttr>) -> ItemOf {
+fn entry_of_attr(a: &ObjAttr, key: (Option<String>, EntryKey), items: Option<ObjAttr>) -> ItemOf {
     ItemOf {
         classes: a.classes.clone(),
         attr: a.attr.clone(),

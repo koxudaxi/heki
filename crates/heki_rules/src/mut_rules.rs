@@ -2392,7 +2392,7 @@ pub(crate) fn helper_changes_field<'s>(
     bc.params.iter().enumerate().any(|(k, o)| {
         let want = if o
             .fields()
-            .any(|(class, attr)| class == w.class_qualname && attr == w.attr)
+            .any(|(class, attr, _)| class == w.class_qualname && attr == w.attr)
         {
             if w.kind == WriteKind::IndirectItemMut {
                 ParamChange::Entries

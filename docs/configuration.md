@@ -559,8 +559,9 @@ unresolved = "report"
 A container entry (`Class.attr["key"]`):
 
 - matches the writes of that constant key (a literal or a string constant), also by a store
-  operation a call passes the key to (`set_extra(field, "init", v)` writing `field.extras[key]`,
-  reported at the call), not a write of the whole container or with a computed key;
+  operation a call passes the key to (`set_extra(field, "init", v)` writing `field.extras[key]`
+  or changing it in place, reported at the call), not a write of the whole container or with a
+  computed key;
 - is reported once, under the entry, when its container is a target too;
 - in an effect boundary, makes a write of the container under a key heki cannot tell a report of
   its own ("under a key heki cannot tell"), unless the boundary allows the whole container.

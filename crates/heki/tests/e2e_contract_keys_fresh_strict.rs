@@ -2454,9 +2454,11 @@ write-universe = ['DataModel.meta["kw"]']
             d(o, 31, "EFF201", "entries", "pass:DataModel.meta[\"kw\"]"),
             d(o, 31, "MUT201", "entries", meta),
             d(o, 33, "MUT201", "entries", meta),
-            // A phi of two entries of one container: an entry heki cannot name. A phi with a
-            // new dictionary (line 40) or with an entry of another container (line 42) is no
-            // entry of it, as for the containers themselves.
+            // A phi of two entries of one container: an entry under a key heki cannot tell,
+            // which the pass reports as it names an entry of the container. A phi with a new
+            // dictionary (line 40) or with an entry of another container (line 42) is no entry
+            // of it, as for the containers themselves.
+            d(o, 38, "EFF201", "entries", "pass:DataModel.meta[?]"),
             d(o, 38, "MUT201", "entries", meta),
             // An entry of an entry.
             d(o, 46, "MUT201", "deep", "Tree.levels"),

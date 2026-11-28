@@ -3292,8 +3292,9 @@ unresolved = "report"
 A container entry (`Class.attr["key"]`):
 
 - matches the writes of that constant key (a literal or a string constant), also by a store
-  operation a call passes the key to (`set_extra(field, "init", v)` writing `field.extras[key]`,
-  reported at the call), not a write of the whole container or with a computed key;
+  operation a call passes the key to (`set_extra(field, "init", v)` writing `field.extras[key]`
+  or changing it in place, reported at the call), not a write of the whole container or with a
+  computed key;
 - is reported once, under the entry, when its container is a target too;
 - in an effect boundary, makes a write of the container under a key heki cannot tell a report of
   its own ("under a key heki cannot tell"), unless the boundary allows the whole container.
@@ -10621,10 +10622,11 @@ count for a read.
   `Class[?]`.
 - An entry target (`Class.attr["key"]`, in `write-targets`, `write-universe`, or `allow-writes`)
   also matches the writes a store operation makes with the key a call passes it: `set_extra(field,
-  "init", v)`, where `set_extra` writes `field.extras[key]`, writes `Field.extras["init"]`,
-  through any number of functions passing the key on, also as a `Final` constant. An item write
-  whose key heki cannot tell (a key the function computes, a parameter of the scope function, or
-  an argument that is neither) is reported where the boundary names an entry of the attribute and
+  "init", v)`, where `set_extra` writes `field.extras[key]` or changes it in place, writes
+  `Field.extras["init"]`, through any number of functions passing the key on, also as a `Final`
+  constant. An item write whose key heki cannot tell (a key the function computes, an entry read
+  under one of several keys or taken from `values()`, a parameter of the scope function, or an
+  argument that is neither) is reported where the boundary names an entry of the attribute and
   allows no write of the whole container (`allow-writes = ["Field.extras"]`): "writes an entry of
   `Field.extras` under a key heki cannot tell".
 
@@ -15824,8 +15826,8 @@ may write. A computed key, a plain attribute store (`field._cache = v`,
 target can also name one entry of the container an attribute holds, `Class.attr["key"]`: it matches
 the writes of that key (`field.extras["init"] = v`, `field.extras[INIT]` with a string constant,
 `field.extras.pop("init")`, `del field.extras["init"]`, `field.extras["init"].append(v)`, and a
-store operation called with the key, `set_extra(field, "init", v)` writing `field.extras[key]`,
-reported at the call), not a write of the whole container (`field.extras = {}`, `field.extras.update(...)`) or with a computed
+store operation called with the key, `set_extra(field, "init", v)` writing `field.extras[key]`
+or changing it in place, reported at the call), not a write of the whole container (`field.extras = {}`, `field.extras.update(...)`) or with a computed
 key, which are writes of `Class.attr`, as are the entries a loop takes from `values()` or
 `items()` and an entry a helper changes. When a contract names both a container and one of its
 entries, a write of the entry is reported once, under the entry.
