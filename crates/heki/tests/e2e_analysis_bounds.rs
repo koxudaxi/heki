@@ -921,6 +921,56 @@ fn reads_of_cells_a_comprehension_stores_stay_within_its_budget() {
     );
 }
 
+/// A class whose `__init__` stores `attrs` clients, `attrs` subclasses of it, a function deleting
+/// an attribute of one of them under a computed name and then one by name, and a read of the
+/// first client on the event loop.
+fn deletions_through_a_wide_family(attrs: usize) -> String {
+    let mut lines = vec![
+        "import httpx".to_owned(),
+        String::new(),
+        String::new(),
+        "class Wide:".to_owned(),
+        "    def __init__(self) -> None:".to_owned(),
+    ];
+    lines.extend((0..attrs).map(|k| format!("        self.a{k} = httpx.Client()")));
+    for k in 0..attrs {
+        lines.extend([String::new(), String::new(), format!("class Sub{k}(Wide):")]);
+        lines.push("    pass".to_owned());
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "def drop(item: Wide, name: str) -> None:".to_owned(),
+        "    delattr(item, name)".to_owned(),
+        "    del item.a0".to_owned(),
+        String::new(),
+        String::new(),
+        "async def fetch(item: Wide) -> None:".to_owned(),
+        "    item.a0.get(\"https://example.com\")".to_owned(),
+    ]);
+    lines.join("\n") + "\n"
+}
+
+/// A deletion under a computed name deletes each name a class-level binding of the receiver's
+/// classes may give, one step per name and class asked, within the budget of the function: past
+/// it the deletion may delete any attribute, so the client the read finds is unknown.
+#[test]
+fn a_deletion_under_a_computed_name_stays_within_the_budget_of_its_function() {
+    let found = check_past_budgets(64, &["store targets"], |attrs| {
+        let p = Project::new(&format!("bounds_computed_deletions_{attrs}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n",
+        )
+        .write("m.py", &deletions_through_a_wide_family(attrs));
+        p
+    });
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "EFF101"),
+        "{found:?}"
+    );
+}
+
 /// A list comprehension that stores `names` variables with assignment expressions in its
 /// element, and the function reads each one: a single block in the comprehension's scope, so the
 /// walks over its cells grow with the number of cells alone.

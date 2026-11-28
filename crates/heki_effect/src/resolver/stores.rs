@@ -3119,13 +3119,15 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 .extend(attrs.iter().map(|attr| (*attr).to_owned()));
             return;
         }
-        let mut deleted: Vec<(Holder<'c>, Vec<&str>)> = Vec::with_capacity(holders.len());
+        let mut unowned: Vec<StoreTarget> = Vec::new();
+        let mut foreign: Vec<(String, &str)> = Vec::new();
         for holder in holders {
-            let class = match &holder {
+            let (own, class) = match holder {
                 Holder::Own { class, .. } => {
-                    (self.cx.project).canonical(&format!("{}.{class}", self.cx.module_name()))
+                    let fqn = format!("{}.{class}", self.cx.module_name());
+                    (Some(class), self.cx.project.canonical(&fqn))
                 }
-                Holder::Class(class) => class.clone(),
+                Holder::Class(class) => (None, class),
                 Holder::Module(_) => continue,
             };
             let instances = self.instance_classes(&class);
@@ -3136,33 +3138,26 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     None => return self.unnamed(out, obj, None, name, true),
                 },
             };
-            let mut binding = Vec::with_capacity(attrs.len());
             for attr in attrs {
-                match self.class_may_bind(&instances, attr) {
-                    Some(false) => {}
-                    Some(true) => binding.push(attr),
-                    None if named.is_some() => binding.push(attr),
+                let binds = match self.class_may_bind(&instances, attr) {
+                    Some(binds) => binds,
+                    None if named.is_some() => true,
                     None => return self.unnamed(out, obj, None, name, true),
+                };
+                match own {
+                    Some(own) if binds => {
+                        unowned.push(StoreTarget::Attr(own.to_owned(), attr.to_owned()));
+                    }
+                    None if binds => foreign.push((class.clone(), attr)),
+                    _ => {}
                 }
             }
-            deleted.push((holder, binding));
         }
-        for (holder, attrs) in deleted {
-            match holder {
-                Holder::Own { class, .. } => {
-                    let targets = (attrs.iter())
-                        .map(|attr| StoreTarget::Attr(class.to_owned(), (*attr).to_owned()));
-                    out.own.unowned.extend(targets);
-                }
-                Holder::Class(class) => {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        let deleted = foreign.attrs.entry(class).or_default();
-                        for attr in attrs {
-                            deleted.entry(attr.to_owned()).or_default().deleted = true;
-                        }
-                    }
-                }
-                Holder::Module(_) => {}
+        out.own.unowned.extend(unowned);
+        if let Some(out) = out.foreign.as_deref_mut() {
+            for (class, attr) in foreign {
+                let deleted = out.attrs.entry(class).or_default();
+                deleted.entry(attr.to_owned()).or_default().deleted = true;
             }
         }
     }
@@ -3176,13 +3171,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
     }
 
     /// The names [`ProjectDecls::deletable_names`] gives the classes `instances`, `None` for a
-    /// class heki does not know.
+    /// class heki does not know and past the budget, which each name takes a step of.
     fn deletable_names(&self, instances: &[String]) -> Option<Vec<&'c str>> {
-        let mut out: BTreeSet<&'c str> = BTreeSet::new();
-        for class in instances {
-            out.extend(self.cx.project.deletable_names(class)?);
-        }
-        Some(out.into_iter().collect())
+        let names = self.cx.project.deletable_names(instances)?;
+        self.budget
+            .take(names.len())
+            .then(|| names.into_iter().collect())
     }
 
     /// Whether a class-level binding of `attr` may give an instance of one of the classes
