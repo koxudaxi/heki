@@ -953,7 +953,11 @@ one of its values.
 A `functools.partial` object's type keeps what the object holds besides its callable
 (`types::Held`: nothing, keywords only, or positions). A call of a value of such a type, read
 where the function does not make it (an item of a table, `POLICY[kind](x)` of
-`POLICY = {"a": partial(build), "b": partial(other, deep=True)}`, also bound to an attribute),
+`POLICY = {"a": partial(build), "b": partial(other, deep=True)}`, also bound to an attribute,
+or a module global whose stores bind one, `MARK = partial(mark, deep=True)`, which the
+declarations keep as they keep instances: `ModuleDecls::global_types`, read by name, through an
+import, or on the module, `helpers.MARK(f)`, `TypeCtx::global_partial`, which does not follow a
+partial object of another global's partial object, whose names may lead back to it),
 whose callable is one or several named objects and which holds no positions, is a call of those
 objects with the call's arguments as written (`Extractor::typed_partial`): their targets, the
 class it constructs, whether they are every implementation it can run, and what each returns,
@@ -998,8 +1002,12 @@ typing, `result_of`, and the globals and attributes of pass 2. A function whose 
 no class (none, `Any`, `object`, `Callable`) returns the named object every returned value is,
 or one of them (`Ty::OneOf`): a `def` or `lambda` it makes (`make_requirer()` returning the
 `requirer` it defines, whose cells a call away from it binds to nothing), or a function or class
-a name binds; a `return` of anything else, `None` included, gives no fact. Only the functions
-every value of which a definition, a module-level name, or a cell gives are inferred for it.
+a name binds; a tuple display of such objects (`return first, second`, no `*` item) returns the
+tuple of them by position, under no annotation or one naming no class for the items (`tuple`,
+`tuple[Callable[...], ...]`), when every `return` gives the same tuple: unpacking the result
+(`first, _ = helpers()`) or a constant subscript of it calls the object at that position. A
+`return` of anything else, `None` included, gives no fact. Only the functions every value (or
+tuple item) of which a definition, a module-level name, or a cell gives are inferred for it.
 Where the annotation names no class and every returned value is what a call gives, or awaits
 one (`Path(name)`, `Store()`, `Other()` imported from another module, `sqlite3.connect(...)`),
 the function returns the instance of one class those calls give, when they agree: returns of
@@ -1731,7 +1739,13 @@ holds the facts of all of them. A builtin calling a
 callable per item and a sync-facade API resolve a `functools.partial` object to the function it
 calls, the arguments it holds binding the leading parameters (`partial(f, a)` handed to `map`
 calls `f(a, item)`); an offloading API's partial is not followed, since `MUT202` matches a
-worker's site to the arguments after the callable again (`site_call`).
+worker's site to the arguments after the callable again (`site_call`). A callable a project
+callee calls through the parameter the call binds (`FunctionDecl::calls_params`) gets a site with
+`Runner::Helper` at the call: it runs on the caller's thread, but whether and on which paths the
+callee calls it are the callee's, so no fact of the site holds on every path (`EFF101` reports it
+as reached); a callee an API runs on a worker runs it there, so its site takes the worker's
+runner and `offloads_to`; and a generator function, or an `async def` the callee does not await,
+gets no site, since calling it runs no body.
 
 Early Cutoff compares summaries without their source positions, so an edit that only moves code
 changes no caller's facts. The positions callers copy (call chains, write sites) are still
@@ -3568,6 +3582,32 @@ The entries follow the public API of each package, with three conventions:
 
 Lookups are exact, without inheritance or aliases (an entry names the class that a `return_type`,
 an annotation, or a constructor call produces), and the `heki_kb` unit tests pin every entry.
+
+#### Declared results of library calls (`kb/ecosystem/typeshed_stdlib.tsv`)
+
+The type a builtin or standard-library call returns, and the type of an attribute or property of
+a standard-library instance, come from typeshed's stubs. `scripts/build_typeshed_kb.py` reads the
+`stdlib/` stubs at the revision it pins and writes the table, which is checked in: heki has no
+run-time dependency on typeshed, and CI runs the script with `--check`. The rows (`C` MRO, `A`
+spelling, `F` call result, `R` read) and their type text are described in the script's
+docstring. Every `sys.version_info` and `sys.platform` branch is read and joined, so a row holds
+on every Python and platform; a class defined in a private module is spelled by its public
+re-export (`io.TextIOWrapper`).
+
+The Advisory lane reads the table (`heki_kb::StubTable`, reached only through
+`EffectiveEcosystemKb::stubs`; `heki_soundness` never sees it) after the hand catalog, whose
+`return_type`, argument cases and `[[attributes]]` rows answer first. `Self` binds the receiver
+and `~N` the receiver's N-th type argument, tracked for the generic containers as for an
+annotation (`dict[K, V].get`, `deque[T].popleft`). An overload of `__getitem__` is chosen by
+whether the index is a slice; otherwise the result is the join of the overloads' results, of no
+type when one of them is `Any`, `object` or a function's own type variable, or past
+`MAX_UNION` classes. `None` drops from a union as in an annotation. An attribute read on an
+instance of a project class keeps the project's facts; only instances of library classes read
+the table. Two facts sit beside it: a member of a project enumeration read on the class is an
+instance of it, and its `value` has the class of the data type the enumeration mixes in
+(`class Version(str, Enum)`, `IntEnum`), unless a project class along the MRO binds `__new__`;
+and a `match` class pattern narrows its subject as `isinstance` does
+(`IrFunction::class_patterns`).
 
 ### 4.3 Line-number-independent Ratchet baseline (`heki_diagnostics`)
 - **Key**: `BaselineKey = (relative_posix_path, qualname, rule_id, normalized_target)` → `count`

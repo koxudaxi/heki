@@ -851,6 +851,14 @@ const HELD_DEFS_POSITIONED_TABLE: &str = "import time\nfrom collections.abc impo
 const HELD_DEFS_QUIET_FACTORY: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    return rest\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 const HELD_DEFS_PLAIN_VIEW: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View:\n    def __init__(self, run: Callable[[], None]) -> None:\n        self.run = run\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 const HELD_DEFS_QUIET_PARTIAL: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(rest))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
+// A module constant bound to a `functools.partial` object (`ModuleDecls::global_types`) and a
+// factory returning a pair of functions it defines (`ReturnFact::ty`), called in other modules.
+const HELD_CONSTS: &str = "import time\nfrom functools import partial\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\ndef rest(seconds: float = 1.0) -> None:\n    pass\n\n\ndef pair():\n    def waiter() -> None:\n        time.sleep(1)\n\n    def idle() -> None:\n        pass\n\n    return waiter, idle\n\n\nDOZE = partial(doze, seconds=2.0)\n";
+const HELD_CONSTS_QUIET: &str = "import time\nfrom functools import partial\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\ndef rest(seconds: float = 1.0) -> None:\n    pass\n\n\ndef pair():\n    def waiter() -> None:\n        time.sleep(1)\n\n    def idle() -> None:\n        pass\n\n    return waiter, idle\n\n\nDOZE = partial(rest, seconds=2.0)\n";
+const HELD_CONSTS_SWAPPED: &str = "import time\nfrom functools import partial\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\ndef rest(seconds: float = 1.0) -> None:\n    pass\n\n\ndef pair():\n    def waiter() -> None:\n        time.sleep(1)\n\n    def idle() -> None:\n        pass\n\n    return idle, waiter\n\n\nDOZE = partial(doze, seconds=2.0)\n";
+const HELD_CONST_USE: &str =
+    "from pkg.held_consts import DOZE\n\n\nasync def through_constant() -> None:\n    DOZE()\n";
+const HELD_PAIR_USE: &str = "from pkg.held_consts import pair\n\n\nasync def through_pair() -> None:\n    first, _ = pair()\n    first()\n";
 const HELD_FACTORY: &str = "from pkg.held_defs import make_waiter\n\n\nasync def through_factory() -> None:\n    make_waiter()()\n";
 const HELD_FIELD: &str = "from pkg.held_defs import View, nap\n\n\nasync def through_field() -> None:\n    View(nap).run()\n";
 const HELD_PARTIAL: &str = "from pkg.held_defs import Holder\n\n\nasync def through_partial() -> None:\n    Holder().run()\n";
@@ -1429,6 +1437,9 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/held_field.py", HELD_FIELD),
         ("pkg/held_partial.py", HELD_PARTIAL),
         ("pkg/held_table.py", HELD_TABLE),
+        ("pkg/held_consts.py", HELD_CONSTS),
+        ("pkg/held_const_use.py", HELD_CONST_USE),
+        ("pkg/held_pair_use.py", HELD_PAIR_USE),
         ("pkg/st_client.py", ST_CLIENT),
         ("pkg/st_use.py", ST_USE),
         ("pkg/st_rebind.py", ST_REBIND),
@@ -2189,13 +2200,20 @@ fn steps_declared_types() -> Vec<Step> {
 
 /// The function a value holds, decided in the module defining it: a factory returning a function
 /// that does not wait, a class that is no named tuple (whose attribute holds what a parameter
-/// declares), and a partial class attribute of a function that does not wait each take the wait
-/// away from their callers in other modules, and the definitions written back bring it back.
+/// declares), a partial class attribute or module constant of a function that does not wait, and
+/// a factory's pair whose items swap each take the wait away from their callers in other
+/// modules, and the definitions written back bring it back.
 fn steps_held_functions() -> Vec<Step> {
     const FACTORY: &[(&str, &str)] = &[("pkg/held_factory.py", "EFF101")];
     const FIELD: &[(&str, &str)] = &[("pkg/held_field.py", "EFF101 [heuristic]")];
     const PARTIAL: &[(&str, &str)] = &[("pkg/held_partial.py", "EFF101")];
     const TABLE: &[(&str, &str)] = &[("pkg/held_table.py", "EFF101")];
+    const CONSTANT: &[(&str, &str)] = &[("pkg/held_const_use.py", "EFF101 [heuristic]")];
+    const PAIR: &[(&str, &str)] = &[("pkg/held_pair_use.py", "EFF101")];
+    const CONSTANT_AND_PAIR: &[(&str, &str)] = &[
+        ("pkg/held_const_use.py", "EFF101 [heuristic]"),
+        ("pkg/held_pair_use.py", "EFF101"),
+    ];
     const ALL: &[(&str, &str)] = &[
         ("pkg/held_factory.py", "EFF101"),
         ("pkg/held_field.py", "EFF101 [heuristic]"),
@@ -2245,6 +2263,90 @@ fn steps_held_functions() -> Vec<Step> {
             vec![save("pkg/held_defs.py", HELD_DEFS)],
         )
         .present(TABLE),
+        Step::new(
+            "the constant's partial object holds a function that does not wait",
+            vec![save("pkg/held_consts.py", HELD_CONSTS_QUIET)],
+        )
+        .absent(CONSTANT)
+        .present(PAIR),
+        Step::new(
+            "the factory's pair swaps its functions",
+            vec![save("pkg/held_consts.py", HELD_CONSTS_SWAPPED)],
+        )
+        .absent(PAIR)
+        .present(CONSTANT),
+        Step::new(
+            "the constant and the pair wait again",
+            vec![save("pkg/held_consts.py", HELD_CONSTS)],
+        )
+        .present(CONSTANT_AND_PAIR),
+    ]
+}
+
+const HAND_DEFS: &str =
+    "import time\n\n\ndef blocking():\n    time.sleep(1)\n\n\ndef quiet():\n    pass\n";
+const HAND_HELPERS: &str = "def call(fn):\n    return fn()\n";
+const HAND_USE: &str = "from pkg.hand_defs import blocking\nfrom pkg.hand_helpers import call\n\n\nasync def use():\n    call(blocking)\n";
+
+/// A helper of another module calls the function it is handed (`FunctionDecl::calls_params`),
+/// so the caller passing a function that waits runs it there (`EFF101`, heuristic: whether the
+/// helper calls it on every path is the helper's); the helper stores the function instead, then
+/// calls it in a nested function it calls; the caller passes a function that does not wait, then
+/// the waiting one again, which then becomes a generator (calling it runs nothing) and back.
+fn steps_handed_callables() -> Vec<Step> {
+    const USE: &[(&str, &str)] = &[("pkg/hand_use.py", "EFF101 [heuristic]")];
+    vec![
+        Step::new(
+            "a helper of another module calls the function it is handed",
+            vec![
+                Action::Create("pkg/hand_defs.py", HAND_DEFS.to_owned()),
+                Action::Create("pkg/hand_helpers.py", HAND_HELPERS.to_owned()),
+                Action::Create("pkg/hand_use.py", HAND_USE.to_owned()),
+            ],
+        )
+        .present(USE),
+        Step::new(
+            "the helper keeps the function instead of calling it",
+            vec![save(
+                "pkg/hand_helpers.py",
+                "KEPT = []\n\n\ndef call(fn):\n    KEPT.append(fn)\n",
+            )],
+        )
+        .absent(USE),
+        Step::new(
+            "the helper calls the function in a nested function it calls",
+            vec![save(
+                "pkg/hand_helpers.py",
+                "def call(fn):\n    def once():\n        fn()\n\n    once()\n",
+            )],
+        )
+        .present(USE),
+        Step::new(
+            "the caller passes a function that does not wait",
+            vec![save(
+                "pkg/hand_use.py",
+                &HAND_USE.replace("blocking", "quiet"),
+            )],
+        )
+        .absent(USE),
+        Step::new(
+            "the caller passes the waiting function again",
+            vec![save("pkg/hand_use.py", HAND_USE)],
+        )
+        .present(USE),
+        Step::new(
+            "the function the caller passes becomes a generator",
+            vec![save(
+                "pkg/hand_defs.py",
+                &HAND_DEFS.replace("time.sleep(1)\n", "time.sleep(1)\n    yield\n"),
+            )],
+        )
+        .absent(USE),
+        Step::new(
+            "the function waits without yielding again",
+            vec![save("pkg/hand_defs.py", HAND_DEFS)],
+        )
+        .present(USE),
     ]
 }
 
@@ -3182,6 +3284,69 @@ fn steps_module_members() -> Vec<Step> {
             ],
         )
         .absent(&[("pkg/rexp_use.py", "MUT204")]),
+    ]
+}
+
+/// The facts of a project enumeration that callers in other modules read: its members, the data
+/// type it mixes in (the class of `value`), and a `__new__` that may give the value another
+/// class. A call on `Version.B.value` is unresolved while the enumeration has no member `B`, and
+/// both calls are while it mixes in no `str` or binds `__new__`; the unresolved calls of the
+/// boundary are what the step compares between the server and `heki check`.
+fn steps_enum_facts() -> Vec<Step> {
+    const KINDS: &str = "from enum import Enum\n\n\nclass Version(str, Enum):\n    A = \"3.12\"\n";
+    const USE: &str = "from pkg.enum_kinds import Version\n\n\ndef first():\n    return Version.A.value.split(\".\")\n\n\ndef second():\n    return Version.B.value.split(\".\")\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"enum-calls\"\nscopes = [\"pkg.enum_use.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
+    );
+    let with_member = KINDS.replace("\"3.12\"\n", "\"3.12\"\n    B = \"3.13\"\n");
+    let without_mixin = with_member.replace("(str, Enum)", "(Enum)");
+    let with_new = format!(
+        "{with_member}\n    def __new__(cls, value):\n        member = str.__new__(cls, value)\n        member._value_ = len(value)\n        return member\n"
+    );
+    let both: Reported = &[(5, "EFF201"), (9, "EFF201")];
+    vec![
+        Step::new(
+            "a function calls a method on the value of a member the enumeration lacks",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/enum_kinds.py", KINDS.to_owned()),
+                Action::Create("pkg/enum_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/enum_use.py", &[(9, "EFF201")]),
+        Step::new(
+            "the enumeration gains the member",
+            vec![save("pkg/enum_kinds.py", &with_member)],
+        )
+        .reported("pkg/enum_use.py", &[]),
+        Step::new(
+            "it mixes in no data type",
+            vec![save("pkg/enum_kinds.py", &without_mixin)],
+        )
+        .reported("pkg/enum_use.py", both),
+        Step::new(
+            "it mixes in `str` again",
+            vec![save("pkg/enum_kinds.py", &with_member)],
+        )
+        .reported("pkg/enum_use.py", &[]),
+        Step::new(
+            "it binds `__new__`",
+            vec![save("pkg/enum_kinds.py", &with_new)],
+        )
+        .reported("pkg/enum_use.py", both),
+        Step::new(
+            "it binds no `__new__` again",
+            vec![save("pkg/enum_kinds.py", &with_member)],
+        )
+        .reported("pkg/enum_use.py", &[]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/enum_use.py"),
+                Action::Delete("pkg/enum_kinds.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
     ]
 }
 
@@ -8558,6 +8723,7 @@ sessions!(editing, Session::start, {
     returned_types: steps_returned_types,
     declared_types: steps_declared_types,
     held_functions: steps_held_functions,
+    handed_callables: steps_handed_callables,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     helper_witnesses: steps_helper_witnesses,
@@ -8577,6 +8743,7 @@ sessions!(editing, Session::start, {
     callee_globs: steps_callee_globs,
     unbound_helpers: steps_unbound_helpers,
     module_members: steps_module_members,
+    enum_facts: steps_enum_facts,
     environment: steps_environment,
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
