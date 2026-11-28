@@ -7823,7 +7823,8 @@ $ cargo nextest run --workspace --cargo-profile ci
   tests, so the shards stay short.
 - `scripts/ci_test_shards.py` splits the tests over the shards by their measured time, from
   `scripts/ci_test_durations.tsv`: the slow tests go to the shard with the least work so far, the
-  others by the length of their names, and the slowest of a shard start first. A test missing
+  others by the length of their names, and the slowest of a shard start first (a test of 300 s
+  or more runs alone, which is faster than next to three others). A test missing
   from the table still runs in exactly one shard; a stale table only unbalances them. After a
   change that adds slow tests, write the table again from the logs of a run (`ci_test_shards.py
   durations`, one comma-separated list of logs per platform or coverage).
