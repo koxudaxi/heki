@@ -2577,6 +2577,14 @@ class _Defaulted:
         self.defaulted = fn
 
 
+class _Gotten:
+    def __init__(self, gotten: Callable[[Field], bool]) -> None:
+        self.gotten = gotten
+
+    def take(self, fn: Callable[[Field], bool]) -> None:
+        self.gotten = fn
+
+
 async def fetch() -> int:
     return 1
 
@@ -2590,6 +2598,7 @@ def wire(
     sent: _Sent,
     twice: _Twice,
     defaulted: _Defaulted,
+    gotten: _Gotten,
     key: str,
     fp: Any,
     obj: Any,
@@ -2603,14 +2612,23 @@ def wire(
     twice.bind(noop)
     twice.bind(require, fn=noop)
     defaulted.reset()
+    HOOKS.append(getattr(gotten, "take"))
 
 
-ITEMS = (_Chosen(noop), _Dumped(noop), _Sent(noop), _Hooked(noop), _Twice(noop), _Defaulted(noop))
+ITEMS = (
+    _Chosen(noop),
+    _Dumped(noop),
+    _Sent(noop),
+    _Hooked(noop),
+    _Twice(noop),
+    _Defaulted(noop),
+    _Gotten(noop),
+)
 "#;
 
 const PASSED_ARGUMENT_CALLS: &str = r#"from __future__ import annotations
 
-from pkg.defs import _Chosen, _Defaulted, _Dumped, _Hooked, _Sent, _Twice
+from pkg.defs import _Chosen, _Defaulted, _Dumped, _Gotten, _Hooked, _Sent, _Twice
 from pkg.model import Field
 
 
@@ -2636,13 +2654,17 @@ def bound_twice(item: _Twice, field: Field) -> None:
 
 def a_default_left_out(item: _Defaulted, field: Field) -> None:
     item.defaulted(field)  # unresolved
+
+
+def got_under_a_constant_name(item: _Gotten, field: Field) -> None:
+    item.gotten(field)  # unresolved
 "#;
 
 /// What each call of a storing method passes: an item of a table of functions is one of them,
 /// a library module's function of the same name runs no project method, and a call binding the
 /// parameter both by position and by keyword raises `TypeError`. A method of the same name on a
-/// coroutine, the method loaded through a receiver of unknown class, and a default other than
-/// `None` left out may pass anything.
+/// coroutine, the method loaded through a receiver of unknown class or through `getattr` with
+/// a constant name, and a default other than `None` left out may pass anything.
 #[test]
 fn a_private_class_attribute_joins_what_each_call_of_a_storing_method_binds() {
     check_marks(
