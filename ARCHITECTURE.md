@@ -367,8 +367,11 @@ project module defining a function of the member's name (also what a call return
 return gives that module), gets a call site of it there (`Runner::Helper`), so the call graph,
 every rule, and the effect boundaries see the call. Whether and on which paths the callee calls it are the callee's,
 so the site is never taken to run on every path of the caller; a callee an API runs on a worker
-runs it there too, and a generator function or an `async def` the callee does not await gets no
-site, since calling it runs no body. In a boundary's reach, a call of a parameter is judged when
+runs it there too, a function an offloading decorator runs on a worker gets the worker's site,
+and a generator function or an `async def` the callee does not await gets no site, since calling
+it runs no body. A callee of these kinds, generator, un-awaited `async def`, or offloaded, runs
+nothing it is handed on the caller's thread, so a call handing a parameter to it hands nothing
+on. In a boundary's reach, a call of a parameter is judged when
 every followed call binds it to such functions, to `None`, or to a parameter of the caller that
 is itself bound so, and a call of a member of a parameter when every followed call binds it to
 such modules, to `None`, or to a parameter bound so; the scope function's own parameters, `*`

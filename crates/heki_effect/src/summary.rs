@@ -7887,9 +7887,7 @@ impl<'a> Extractor<'a> {
                     let calls_handed = decl.calls_params | decl.awaits_params;
                     let members = decl.calls_members.as_deref().unwrap_or_default();
                     if (calls_handed != 0 || !members.is_empty())
-                        && !offloaded
-                        && !decl.is_generator
-                        && (!decl.is_async || call.is_awaited)
+                        && decl.runs_body_at_call(call.is_awaited)
                     {
                         let mask = |slot: u8| 1u64.checked_shl(u32::from(slot)).unwrap_or(0);
                         for &(slot, value) in &bound {
@@ -8234,9 +8232,10 @@ impl<'a> Extractor<'a> {
     /// key=f)`) on the caller's thread; and the one a project callee calls through the parameter
     /// it binds (`Runner::Helper`), with its arguments unknown, awaited when the callee awaits it,
     /// when calling it runs its bodies (no generator function, no `async def` the callee does not
-    /// await). A callable run per item takes the items as its arguments (`Self::passed_items`). A
-    /// class run per item or handed to a project function constructs objects there, which is not
-    /// modeled. Returns the site and whether it names every function the value can be.
+    /// await; a function an offloading decorator runs on a worker gets the worker's site). A
+    /// callable run per item takes the items as its arguments (`Self::passed_items`). A class run
+    /// per item or handed to a project function constructs objects there, which is not modeled.
+    /// Returns the site and whether it names every function the value can be.
     fn handed_callable(
         &mut self,
         bb: BlockId,
@@ -8312,6 +8311,7 @@ impl<'a> Extractor<'a> {
         };
         // A generator function's body runs where what it returns is iterated, and an `async
         // def`'s where its coroutine is awaited: a callee calling it without awaiting runs neither.
+        // A function an offloading decorator runs on a worker gets the worker's site below.
         let body_runs = |key: &FuncKey| {
             (self.cx.project.function_decl(key))
                 .is_some_and(|d| !d.is_generator && (!d.is_async || awaited))

@@ -1110,8 +1110,15 @@ pub struct FunctionDecl {
     /// definition: a catalog entry with `offloads_blocking_arg = 0`, applied directly or as a
     /// decorator factory (`@sync_to_async`, `@sync_to_async(thread_sensitive=False)`,
     /// `@database_sync_to_async`, `@asyncify`). `@d def f` is `f = d(f)`: calling `f` calls
-    /// `d(f)`, which offloads the body, so the body does not run at the call.
+    /// `d(f)`, which offloads the body, so the body does not run at the call. Completing the
+    /// declarations decides it ([`Self::offloading`]).
     pub offloaded_by: Option<String>,
+    /// The objects the module binds the heads of each definition's decorators to (`sync_to_async`
+    /// of `@sync_to_async(thread_sensitive=False)`), but those of the table keeping the call
+    /// (`decorators::Decorator::keeps_call`), when every definition has one: what
+    /// [`Self::offloading`] reads, so pass 1 tells another module's completion too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decorator_objects: Option<Box<[DecoratorObjects]>>,
     /// An `@abstractmethod`: a call never runs it.
     pub is_abstract: bool,
     /// The return annotation of the getter of a property (`@property` / `cached_property`,
@@ -1167,6 +1174,9 @@ pub struct FunctionDecl {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls_members: Option<Box<[CalledMember]>>,
 }
+
+/// The objects one definition's decorators are bound to ([`FunctionDecl::decorator_objects`]).
+pub type DecoratorObjects = Box<[Box<str>]>;
 
 fn is_zero(mask: &u64) -> bool {
     *mask == 0
@@ -1275,6 +1285,33 @@ impl FunctionDecl {
         let r = self.returns.as_deref()?;
         let rebound = r.ty_globals.iter().any(|g| project.rebound_elsewhere(g));
         r.ty.as_ref().filter(|_| !rebound)
+    }
+
+    /// The catalog symbol of a decorator that offloads every definition
+    /// ([`Self::offloaded_by`]): the first of each definition's [`Self::decorator_objects`]
+    /// that the catalog marks `offloads_blocking_arg = 0` through the project's re-exports, the
+    /// same for all.
+    pub(crate) fn offloading(
+        &self,
+        project: &ProjectDecls,
+        kb: &EffectiveEcosystemKb,
+    ) -> Option<String> {
+        let mut symbols = (self.decorator_objects.iter().flatten()).map(|objects| {
+            objects.iter().find_map(|object| {
+                let symbol = project.canonical(object);
+                let entry = project.catalog(kb, &symbol)?;
+                (entry.offloads_blocking_arg == Some(0)).then_some(symbol)
+            })
+        });
+        let first = symbols.next()??;
+        symbols.all(|s| s.as_ref() == Some(&first)).then_some(first)
+    }
+
+    /// Calling it runs its body there, on the caller's thread: no generator function (its body
+    /// runs where what it returns is iterated), an `async def` only where the call is awaited,
+    /// and nothing an offloading decorator runs on a worker ([`Self::offloaded_by`]).
+    pub fn runs_body_at_call(&self, awaited: bool) -> bool {
+        self.offloaded_by.is_none() && !self.is_generator && (!self.is_async || awaited)
     }
 
     pub(crate) fn call_type(&self, returned: Ty) -> Ty {
@@ -8144,6 +8181,22 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             getter_types.entry(&f.qualname).or_insert(t);
         }
     }
+    // `FunctionDecl::decorator_objects`: every definition of the name must have one.
+    let mut decorator_objects: FxHashMap<&str, Option<Vec<DecoratorObjects>>> =
+        FxHashMap::default();
+    for f in input
+        .ir
+        .functions
+        .iter()
+        .filter(|f| is_summarized_function(f))
+    {
+        let objects = replacing_decorator_objects(f, &decls);
+        let slot = (decorator_objects.entry(&f.qualname)).or_insert_with(|| Some(Vec::new()));
+        match slot {
+            Some(definitions) if !objects.is_empty() => definitions.push(objects),
+            _ => *slot = None,
+        }
+    }
     let captured_params = crate::infer::captured_params(input.ir);
     for f in &input.ir.functions {
         if !is_summarized_function(f) {
@@ -8199,6 +8252,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             mutable_params,
             transform: transforms[f.qualname.as_str()],
             offloaded_by: None,
+            decorator_objects: (decorator_objects[f.qualname.as_str()].clone())
+                .map(Vec::into_boxed_slice),
             is_abstract: crate::is_abstract_method(&f.decorators),
             property_type: getter_types.get(f.qualname.as_str()).cloned(),
             returns_param: match &returned_params[f.qualname.as_str()] {
@@ -10254,19 +10309,14 @@ fn is_called_as_defined(f: &IrFunction, decls: &ModuleDecls) -> bool {
     decorators::all_keep(&f.decorators, decls, |d| d.keeps_call)
 }
 
-/// The catalog symbol of a decorator of `f` that offloads the function it decorates
-/// (`FunctionDecl::offloaded_by`): its head (`sync_to_async` of
-/// `sync_to_async(thread_sensitive=False)`) resolved through the module's runtime imports and
-/// the project's re-exports.
-fn offloading_decorator(cx: &TypeCtx<'_>, f: &IrFunction) -> Option<String> {
-    f.decorators.iter().find_map(|d| {
-        let (head, _) = decorator_parts(d);
-        let symbol = cx
-            .project
-            .canonical(&cx.module.resolve_dotted(head, false)?);
-        let entry = cx.project.catalog(cx.kb, &symbol)?;
-        (entry.offloads_blocking_arg == Some(0)).then_some(symbol)
-    })
+/// The objects the module `decls` binds the heads of `f`'s decorators to through its runtime
+/// imports (`FunctionDecl::decorator_objects`), but the table's decorators that keep the call.
+fn replacing_decorator_objects(f: &IrFunction, decls: &ModuleDecls) -> DecoratorObjects {
+    (f.decorators.iter())
+        .filter(|d| !decorators::is(d, decls, |k| k.keeps_call))
+        .filter_map(|d| decls.resolve_dotted(decorator_parts(d).0, false))
+        .map(Box::from)
+        .collect()
 }
 
 /// Pass 2: Priority 3 class attribute types and module global instance types.
@@ -10277,28 +10327,8 @@ fn complete_decls(
     kb: &EffectiveEcosystemKb,
 ) -> ModuleDecls {
     let cx = TypeCtx::new(input, project, kb);
-    // `FunctionDecl::offloaded_by`: the decorator must offload every definition of the name.
-    let mut offloaded: FxHashMap<&str, Option<String>> = FxHashMap::default();
-    for f in input
-        .ir
-        .functions
-        .iter()
-        .filter(|f| is_summarized_function(f))
-    {
-        let symbol = offloading_decorator(&cx, f);
-        offloaded
-            .entry(&f.qualname)
-            .and_modify(|s| {
-                if *s != symbol {
-                    *s = None;
-                }
-            })
-            .or_insert(symbol);
-    }
-    for (qualname, symbol) in offloaded {
-        if let Some(d) = decls.functions.get_mut(qualname) {
-            d.offloaded_by = symbol;
-        }
+    for d in decls.functions.values_mut() {
+        d.offloaded_by = d.offloading(project, kb);
     }
     // Classes come from the semantic model, IR classes and methods from the IR of the same
     // AST, so every IR class is declared; one that is not gets no attribute types.

@@ -1685,8 +1685,9 @@ run it: a private coroutine that is only scheduled (`asyncio.create_task`) repor
 A function decorated with a catalog entry offloading argument 0, applied directly or as a factory
 (`@sync_to_async`, `@sync_to_async(thread_sensitive=False)`), is `d(f)`: calling it is a call of
 `d` with the function as its offloaded argument (`FunctionDecl::offloaded_by`, resolved through
-imports and re-exports when the declarations are completed; every definition of the name must be
-decorated so), and its body runs at the call on a worker thread: a site of its own, whose
+imports and re-exports when the declarations are completed from the objects pass 1 binds the
+decorators' heads to, `FunctionDecl::decorator_objects`, which another module's completion reads
+the same way; every definition of the name must be decorated so), and its body runs at the call on a worker thread: a site of its own, whose
 `CallSite::runner` is `Runner::Worker`. The callable an offloading API is given runs so too, as a call of the
 project function with the positional arguments after it (`asyncio.to_thread(f, a)` calls `f(a)`,
 `loop.run_in_executor(None, f, a)` and a `concurrent.futures` executor's `ex.submit(f, a)` too;
@@ -1739,8 +1740,12 @@ of a project module the call binds whose member of that name the callee calls
 (`FunctionDecl::calls_members`, `c.name(f)`), gets a site with `Runner::Helper` at the call: it runs on the caller's thread, but whether and on which paths the
 callee calls it are the callee's, so no fact of the site holds on every path (`EFF101` reports it
 as reached); a callee an API runs on a worker runs it there, so its site takes the worker's
-runner and `offloads_to`; and a generator function, or an `async def` the callee does not await,
-gets no site, since calling it runs no body.
+runner and `offloads_to`; a function an offloading decorator runs on a worker gets the worker's
+site, as any call of it does; and a generator function, or an `async def` the callee does not
+await, gets no site, since calling it runs no body. A callee whose body does not run at the call
+on the caller's thread (`FunctionDecl::runs_body_at_call`: a generator function, an `async def`
+the call does not await, or one an offloading decorator runs on a worker) neither runs what it
+is handed there nor hands a parameter on to what it calls (`handed::complete`).
 
 Early Cutoff compares summaries without their source positions, so an edit that only moves code
 changes no caller's facts. The positions callers copy (call chains, write sites) are still

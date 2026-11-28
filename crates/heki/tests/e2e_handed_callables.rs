@@ -423,7 +423,31 @@ def name(field) -> None:
     time.sleep(1)
 "#;
 
-const MEMBERS: &str = r#"from pkg import helpers
+/// Functions a decorator re-exported through the project runs on a worker thread.
+const OFFLOADED: &str = r#"import time
+
+from pkg.compat import sync_to_async
+
+
+@sync_to_async
+def name(field) -> None:
+    time.sleep(1)
+
+
+@sync_to_async
+def each(fields, fn) -> None:
+    for field in fields:
+        fn(field)
+
+
+@sync_to_async
+def apply_members(c, fields) -> None:
+    for f in fields:
+        c.name(f)
+"#;
+
+const MEMBERS: &str = r#"from pkg import helpers, offloaded
+from pkg.compat import sync_to_async
 from pkg.model import Field
 
 REGISTRY = []
@@ -473,6 +497,14 @@ def via_import(fields: list[Field], visit) -> None:
     helpers.each(fields, visit)
 
 
+async def via_offloaded_import(fields: list[Field], visit) -> None:
+    await offloaded.each(fields, visit)
+
+
+async def hand_module_offloaded(c, fields: list[Field]) -> None:
+    await offloaded.apply_members(c, fields)
+
+
 class Walker:
     def each(self, fields: list[Field], fn) -> None:
         for field in fields:
@@ -489,19 +521,28 @@ class Walker:
     def run_static(self, fields: list[Field], fn) -> None:
         self.each_static(fields, fn)
 
+    @sync_to_async
+    def each_offloaded(self, fields: list[Field], fn) -> None:
+        for field in fields:
+            fn(field)
+
+    async def run_offloaded(self, fields: list[Field], fn) -> None:
+        await self.each_offloaded(fields, fn)
+
 
 class Fields(list):
     def ordered(self, fn) -> None:
         self.sort(key=fn)
 "#;
 
-const USES: &str = r#"from pkg import core, slow
+const USES: &str = r#"from pkg import core, offloaded, slow
 from pkg.helpers import mark
 from pkg.members import (
-    Fields, Walker, apply, apply_async, apply_loop, construct, hand_on, keep, load_core, rebinds,
-    via_import,
+    Fields, Walker, apply, apply_async, apply_loop, construct, hand_module_offloaded, hand_on, keep,
+    load_core, rebinds, via_import, via_offloaded_import,
 )
 from pkg.model import Field
+from pkg.slow import name as wait
 
 
 def run_module(fields: list[Field]) -> None:
@@ -563,10 +604,27 @@ def run_escaping(fields: list[Field]) -> None:
 
 async def use_slow(fields: list[Field]) -> None:
     apply_loop(slow, fields)
+
+
+async def use_offloaded_member(fields: list[Field]) -> None:
+    apply_loop(offloaded, fields)
+
+
+async def use_offloaded_module_helper(fields: list[Field]) -> None:
+    await hand_module_offloaded(slow, fields)
+
+
+async def use_offloaded_method(fields: list[Field]) -> None:
+    await Walker().run_offloaded(fields, wait)
+
+
+async def use_offloaded_import(fields: list[Field]) -> None:
+    await via_offloaded_import(fields, wait)
 "#;
 
 /// A helper calling a member of the module it is handed (`c.name(f)`), and a callable handed on
-/// through an import's attribute or a method of the caller's receiver.
+/// through an import's attribute or a method of the caller's receiver, each also to a function
+/// an offloading decorator runs on a worker.
 fn members_project(name: &str) -> Project {
     let p = Project::new(name);
     p.write(
@@ -589,6 +647,8 @@ unresolved = "report"
     .write("pkg/helpers.py", HELPERS)
     .write("pkg/core.py", CORE)
     .write("pkg/slow.py", SLOW)
+    .write("pkg/compat.py", "from asgiref.sync import sync_to_async\n")
+    .write("pkg/offloaded.py", OFFLOADED)
     .write("pkg/members.py", MEMBERS)
     .write("pkg/uses.py", USES);
     p
@@ -621,6 +681,10 @@ fn a_module_handed_to_a_helper_runs_the_functions_the_helper_calls_of_it() {
         r("EFF201", "run_static_method", "write"),
         // `*` unpacking hides which value binds the parameter.
         unresolved("run_unpacked", "name"),
+        // Nothing for `use_offloaded_member`, `use_offloaded_module_helper`,
+        // `use_offloaded_method`, or `use_offloaded_import`: the module's function, the function
+        // the module is handed on to, the receiver's method, and the import's function a
+        // decorator offloads run on a worker thread, and so does what they call.
     ];
     assert_eq!(found(&p), expected);
 }

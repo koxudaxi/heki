@@ -370,9 +370,9 @@ impl Values<'_> {
 
 /// [`FunctionDecl::calls_params`], [`FunctionDecl::awaits_params`], and
 /// [`FunctionDecl::calls_members`] of the module's functions that hand parameters on
-/// ([`FunctionDecl::handing`]), against pass 1 `project`: a callee whose body runs at the call (no
-/// generator; an `async def` only where the call is awaited) calls the caller's parameter the
-/// call binds to one it calls, and its members it calls. A union fixpoint from the own facts,
+/// ([`FunctionDecl::handing`]), against pass 1 `project`: a callee whose body runs at the call on
+/// its thread ([`FunctionDecl::runs_body_at_call`]) calls the caller's parameter the call binds
+/// to one it calls, and its members it calls. A union fixpoint from the own facts,
 /// along the calls through any number of functions and modules; each evaluation of a function is
 /// charged its calls and the members of its callees it reads, and past the module's budget the
 /// facts stay what they are.
@@ -531,8 +531,8 @@ fn hands_on(d: &FunctionDecl) -> bool {
 
 /// The functions `h`, a call in `caller`, runs the body of: a nested function of the caller, a
 /// project function by name, or each project implementation of a method called on the caller's
-/// receiver that binds it (no class method, no property), none a generator nor an `async def`
-/// the call does not await.
+/// receiver that binds it (no class method, no property), each one whose body runs at the call
+/// on its thread ([`FunctionDecl::runs_body_at_call`]).
 fn run_callees<'d>(
     decls: &'d ModuleDecls,
     project: &'d ProjectDecls,
@@ -570,8 +570,12 @@ fn run_callees<'d>(
             .into_iter()
             .collect()
     };
+    // Another module's pass 1 declaration leaves `offloaded_by` to its completion: an offloading
+    // decorator is read off its decorators here.
     (found.into_iter())
-        .filter(|(_, decl)| !decl.is_generator && (!decl.is_async || h.awaited))
+        .filter(|(_, decl)| {
+            decl.runs_body_at_call(h.awaited) && decl.offloading(project, kb).is_none()
+        })
         .collect()
 }
 
