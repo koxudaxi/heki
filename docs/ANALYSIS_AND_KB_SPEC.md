@@ -296,7 +296,8 @@ Compound expressions are flattened into **basic instructions in explicit left-to
     then `report["runs"]`; a `get` default counts when the test rejects its length), with nothing
     on the way storing into the root, deleting from it, or passing it to a call.
     `LoopBound::ConstSmall` stays the view of counts up to `SMALL_MAX`. No claim rests on a size:
-    `Open` only leaves the loop data-sized to the rules that read it so.
+    `Open` only leaves the loop data-sized to the rules that read it so; which code runs does not
+    either (a loop's header is decided by its iterable alone, `Decided` below).
 - **Path facts** (`heki_ir::facts::Paths`, Advisory and Profitability only), computed on demand
   for the rules that read them, over the walk facility's `FnShape` and the owner's `Budget`:
   - `FnIndex::decided` (`Decided`): a branch whose test the code fixes never takes its other
@@ -305,7 +306,14 @@ Compound expressions are flattened into **basic instructions in explicit left-to
     false whenever the code runs; a relative import, `from .typing import TYPE_CHECKING`, names
     the package's own module and fixes nothing), `not`, `==` / `!=` / `is` of two such values, and the phis of
     `and` / `or` along the edges that can run (one pass in reverse postorder: a phi's input along
-    a back edge leaves it undecided).
+    a back edge leaves it undecided). The header of a `for` loop or comprehension clause is
+    decided by its iterable when that yields an item or none whatever the input
+    (`FnIndex::yields_an_item`: a tuple display or a string constant, such a module constant,
+    `range` of constants, a list, set, or dict display only the loop reads; an unpacked item may
+    be none; `FnIndex::loop_header_decisions`): over none it never takes its body, and over one,
+    with no edge back to the header, it never takes its `else` (or exit). The trip counts above
+    are not read: they are upper bounds that a container grown elsewhere (a module's list)
+    escapes, and their walks ask the path facts, which ask `decided`.
   - Exception edges: an instruction raises into its block's handler unless the assumptions every
     exact claim states rule it out (`PathReader::raises`): bindings are static, imports resolve
     as configured, the catalog describes the library, and no asynchronous or resource-exhaustion
@@ -377,6 +385,20 @@ the targets of write and read boundaries.
 | 2 | PEP 484 annotations (parameters, locals, return types, attributes), container item types, and return annotations along the MRO; `isinstance` narrowing and unions (up to eight classes an annotation declares, up to three that stores join) | Typed | `def f(repo: UserRepo, db: Session): db.execute(...)`, `for m in models: m.save()` with `models: list[Model]` |
 | 3 | `self.attr = Cls(...)` in `__init__` or `__post_init__`, and module globals the module body binds, each the join of what every store of it binds | Typed | `self.http = httpx.Client()`, then `self.http.get(...)` in another method |
 | 4 | Same-name methods in the class hierarchy (CHA / RTA); a project `Protocol` (a class with `typing.Protocol` or `typing_extensions.Protocol` among its bases, also through a project module re-exporting it: `ProjectDecls::is_protocol`) dispatches to its structural implementations (a call site keeps the protocol's own declaration of the method, `CallSite::declared`, which the read and call contracts judge it by) | Heuristic | Concrete subclasses of an abstract base (more than 8 candidates: unresolved) |
+
+A call with several candidates (Priority 4, the members of a union, the objects a value may be)
+follows only those its arguments can bind (`Extractor::callable_targets`, before the call's site,
+its blind spots, and the callees the function's own analyses read): a function the call raises
+`TypeError` for instead of running (`Bindings::raises`, section 2.2) runs nothing there. A function
+is judged by its declaration only when it is called as defined (no decorator that may replace it)
+and no other definition of its name, past `typing.overload` signatures, takes other parameters,
+binds the receiver otherwise (a static or class method beside a plain one), or is decorated with a
+decorator that may replace it (`FunctionDecl::definitions_differ`: which one runs depends on the
+path that bound the name). A construction keeps its `__init__` candidates, since a metaclass's
+`__call__` may pass them other arguments, and a call no candidate can take keeps them all. A
+callable handed to a library that calls it (`map`, a worker) keeps every candidate: what the
+library passes is the catalog's model. `CHA_CANDIDATE_LIMIT` and the protocol listing count the
+candidates before the selection.
 
 A module global the module body binds to a value of known type, and an instance attribute
 `__init__` or `__post_init__` binds to one through `self`, have the join of what every store of
@@ -525,9 +547,15 @@ read-only proxy, and a value typed with a protocol may be of any class that has 
 both stay untyped. Its methods are then those of `dict`, and the entries it
 reads, stores, or removes stay reads and writes of the instance's attributes. The members a
 `NamedTuple` class takes from its base, and what the methods of a holder give of the value its
-type argument names (`ContextVar[T]`, kept as `types::Generic::Held` since annotations are read
-without the catalog), are catalog rows (4.2: `_replace`, `_make`, `_asdict`, `_fields`,
-`returns_held`).
+type argument names (`ContextVar[T]`, and a future's `Future[T]` from `heki_kb::FUTURE_CLASSES`,
+kept as `types::Generic::Held` since annotations are read without the catalog), are catalog rows
+(4.2: `_replace`, `_make`, `_asdict`, `_fields`, `returns_held`); `typing_extensions.NamedTuple`
+is the same class (the row's `aliases`). The class statement puts a builtin in place of a `typing`
+base (`resolver::runtime_builtin`): an instance of a `TypedDict` class is a plain `dict`, so its
+methods and special methods are a `dict`'s (`ProjectDecls::inherited_external`,
+`ProjectDecls::special_method_owner`) and `td |= other` gives `td` back
+(`ProjectDecls::operator_changes_in_place`), and an instance of a `NamedTuple` class has a
+`tuple`'s after the rows of its base.
 
 - **What a store stores into.** A store stores into what its receiver holds: `self` in a method
   (a copy of it, the closure cell of a function nested in the method, `super()`), or a value whose
@@ -1442,7 +1470,8 @@ unresolved. A callee the call raises `TypeError` for instead of running
 (`Bindings::raises`: two keywords of one name, a parameter bound twice, a keyword without
 `**kwargs`, a position past the parameters without `*args`, a parameter without a default left
 unbound where no unpacking may bind it, counted from `FunctionDecl::required_positional` and
-`required_keyword_only` in the work of the call's arguments) is passed nothing. The constants are
+`required_keyword_only` in the work of the call's arguments) is passed nothing, and one of several
+candidates is not followed (section 2.1). The constants are
 literals, string constants (`TypeCtx::str_constant_with`), and modules' number and boolean constants
 (`TypeCtx::module_constant`: a module-level name, an import, or a module's attribute,
 `TypeCtx::global_read`, the reads catalog cases follow too). The marked names are looked up for the
@@ -2449,7 +2478,10 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      `heki_effect::with_paths`: the module's bindings, the members of modules, and the context
      managers whose exit never suppresses, `exit_suppresses`) say whether the function has made
      the call whenever it returns normally (`CallSite::on_every_return`: made, returned, or
-     reachable at all). A call of a class body the function runs is made or returned whenever
+     reachable at all: unreached only where the path facts place the site in a block no path
+     reaches, also a site made at an instruction that is no call, a `with` entering a catalogued
+     manager or a generator expression's creation, whose other two stay unestablished, and a
+     site where the object a call returns is used, by the block of the use). A call of a class body the function runs is made or returned whenever
      the function returns only when the body's own paths say so and the function has run the
      `class` statement to its end whenever it returns (a nested class's statement through the
      statements around it; a statement a `finally` body repeats, through one of its copies), and
@@ -2563,6 +2595,9 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      items whatever the steps before it found, as it always did; an explanation (when the run
      records open premises) goes on with a budget the function's explanations share.
 4. **Duplicate aggregation (boundary-only reporting and root-cause grouping)**:
+   - A site no path reaches (`OnEveryReturn::unreached`: behind a branch the code decides against,
+     in a loop over an empty iterable, in the `else` of a loop that leaves on its first item) is
+     no boundary: it never runs, and neither tier claims anything about it.
    - In `async A → await async B → sync C → blocking D`, only the first crossing into the
      synchronous world (`async B`) is reported; when more than a threshold (10) of the reports
      shown reach the same root cause (the same blocking call: the API, its effect, and, for a
@@ -3481,10 +3516,12 @@ attribute on an instance of a library class gives (`symbol = "openai.OpenAI.chat
 `type = "openai.resources.chat.Chat"`), read as section 2.1 says. A row states that in every
 release its distribution's verified range admits, the value read has the catalogued members of
 that class; it says nothing of its identity or of what the read runs, so a plain attribute, a
-property, and a cached property are alike to it. It is a table of its own because an attribute is
-no method a class takes from its base (`external_defines`). A row's `type` may be `"Self"`, the
-class of the receiver (`pathlib.Path.parent`), or `"C[Self]"`, a `C` of instances of the
-receiver's class (`pathlib.Path.parents`). A row of the standard library
+property, and a cached property are alike to it. It is a table of its own because reading an
+attribute is no call: the base defines the name (`external_defines`), but no `[[entries]]` row
+describes a call of it. A row's `type` may be `"Self"`, the class of the receiver
+(`pathlib.Path.parent`), `"C[Self]"`, a `C` of instances of the receiver's class
+(`pathlib.Path.parents`), or `"C[X]"`, a `C` of instances of `X` (`typing.NamedTuple._fields`, a
+tuple of strings; a `return_type` names no such class). A row of the standard library
 (`typing.NamedTuple._fields`, `contextvars.Token.var`, `pathlib.Path.parent`) holds on every interpreter heki supports,
 which `tests/sentinel/verify_stdlib_kb.py` checks on CPython 3.11 to 3.15, with the other rows of
 the standard library that type a value (a method's `return_type`, a copy of its receiver,
@@ -3603,9 +3640,17 @@ type when one of them is `Any`, `object` or a function's own type variable, or p
 instance of a project class keeps the project's facts; only instances of library classes read
 the table. Two facts sit beside it: a member of a project enumeration read on the class is an
 instance of it, and its `value` has the class of the data type the enumeration mixes in
-(`class Version(str, Enum)`, `IntEnum`), unless a project class along the MRO binds `__new__`;
-and a `match` class pattern narrows its subject as `isinstance` does
-(`IrFunction::class_patterns`).
+(`class Version(str, Enum)`, `IntEnum`). Without one the enumeration keeps the object its body
+binds a member to as the value, so `value` is the join of the builtin classes of those objects
+(`ClassDecl::body_value_kinds`: every name the body binds, other than a function it defines
+undecorated or under a decorator that makes a descriptor of it (`staticmethod`, `classmethod`,
+`property`, `functools.cached_property`, `enum.property`, `enum.nonmember`; any other one may
+return a member) and a `__dunder__` or `_sunder_` name, is a constant or a display, and the body
+calls no `vars()` or `exec`), when no class along the MRO may be a data type (a library class other than the
+enumerations, a dataclass) and no project class along it names a metaclass. Neither holds when a
+project class along the MRO binds `__new__`, `_missing_` (a member it makes may hold any value),
+`value` or `_value_` (also through `self`, as `__init__` may); and a `match` class pattern
+narrows its subject as `isinstance` does (`IrFunction::class_patterns`).
 
 ### 4.3 Line-number-independent Ratchet baseline (`heki_diagnostics`)
 - **Key**: `BaselineKey = (relative_posix_path, qualname, rule_id, normalized_target)` → `count`

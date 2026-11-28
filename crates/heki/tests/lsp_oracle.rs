@@ -3395,10 +3395,12 @@ fn steps_module_members() -> Vec<Step> {
 }
 
 /// The facts of a project enumeration that callers in other modules read: its members, the data
-/// type it mixes in (the class of `value`), and a `__new__` that may give the value another
-/// class. A call on `Version.B.value` is unresolved while the enumeration has no member `B`, and
-/// both calls are while it mixes in no `str` or binds `__new__`; the unresolved calls of the
-/// boundary are what the step compares between the server and `heki check`.
+/// type it mixes in (the class of `value`), without one the classes of the constants its body
+/// binds the members to (`ClassDecl::body_value_kinds`), and a `__new__` that may give the
+/// value another class. A call on `Version.B.value` is unresolved while the enumeration has no
+/// member `B`, and both calls are while it mixes in no `str` and binds a member to a call, or
+/// binds `__new__`; the unresolved calls of the boundary are what the step compares between the
+/// server and `heki check`.
 fn steps_enum_facts() -> Vec<Step> {
     const KINDS: &str = "from enum import Enum\n\n\nclass Version(str, Enum):\n    A = \"3.12\"\n";
     const USE: &str = "from pkg.enum_kinds import Version\n\n\ndef first():\n    return Version.A.value.split(\".\")\n\n\ndef second():\n    return Version.B.value.split(\".\")\n";
@@ -3407,6 +3409,8 @@ fn steps_enum_facts() -> Vec<Step> {
     );
     let with_member = KINDS.replace("\"3.12\"\n", "\"3.12\"\n    B = \"3.13\"\n");
     let without_mixin = with_member.replace("(str, Enum)", "(Enum)");
+    let made = without_mixin.replace("\"3.13\"", "str(3.13)");
+    let made_with_mixin = made.replace("(Enum)", "(str, Enum)");
     let with_new = format!(
         "{with_member}\n    def __new__(cls, value):\n        member = str.__new__(cls, value)\n        member._value_ = len(value)\n        return member\n"
     );
@@ -3427,13 +3431,18 @@ fn steps_enum_facts() -> Vec<Step> {
         )
         .reported("pkg/enum_use.py", &[]),
         Step::new(
-            "it mixes in no data type",
+            "it mixes in no data type: its members are bound to strings",
             vec![save("pkg/enum_kinds.py", &without_mixin)],
+        )
+        .reported("pkg/enum_use.py", &[]),
+        Step::new(
+            "a member is bound to what a call returns",
+            vec![save("pkg/enum_kinds.py", &made)],
         )
         .reported("pkg/enum_use.py", both),
         Step::new(
             "it mixes in `str` again",
-            vec![save("pkg/enum_kinds.py", &with_member)],
+            vec![save("pkg/enum_kinds.py", &made_with_mixin)],
         )
         .reported("pkg/enum_use.py", &[]),
         Step::new(
@@ -3683,6 +3692,70 @@ fn steps_receiver_typing() -> Vec<Step> {
         Step::new(
             "the module is deleted",
             vec![Action::Delete("pkg/seal_type.py")],
+        ),
+    ]
+}
+
+// A protocol in one module, the class implementing it structurally in a second, and a call
+// through the protocol in a third under a boundary forbidding what the implementation writes.
+const CAND_MODEL: &str = "from typing import Protocol\n\n\nclass Switch:\n    def __init__(self) -> None:\n        self.on = False\n\n\nCURRENT = Switch()\n\n\nclass Step(Protocol):\n    def execute(self, state: dict) -> None: ...\n\n\nclass LocalStep:\n    def execute(self, state: dict) -> None:\n        state[\"n\"] = 1\n";
+const CAND_CALLS: &str = "from pkg.cand_model import Step\n\n\ndef run(step: Step, state: dict) -> None:\n    step.execute(state)\n";
+
+/// The candidates of a call through a protocol that its arguments can bind
+/// (`Extractor::callable_targets`): an implementation in another module runs at the call only
+/// while its parameters can bind it, so the caller's boundary report comes and goes as the
+/// implementation gains or loses parameters, and stays while the module defines the method a
+/// second time, on another path, with other parameters (`FunctionDecl::definitions_differ`).
+fn steps_call_candidates() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-switch\"\nscopes = [\"pkg.cand_calls\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Switch.on\"]\n"
+    );
+    let client =
+        |body: &str| format!("from pkg.cand_model import CURRENT\n\n\nclass Client:\n{body}");
+    let execute = |params: &str| {
+        format!("    def execute(self, {params}) -> None:\n        CURRENT.on = True\n")
+    };
+    let two_paths = format!(
+        "    if len(CURRENT.__dict__) > 1:\n\n        def execute(self, state) -> None:\n            pass\n\n    else:\n\n    {}",
+        execute("state, extra").replace("\n        ", "\n            ")
+    );
+    vec![
+        Step::new(
+            "a call through a protocol whose implementation in another module takes three arguments",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/cand_model.py", CAND_MODEL.to_owned()),
+                Action::Create(
+                    "pkg/cand_client.py",
+                    client(&execute("operation, arguments, body")),
+                ),
+                Action::Create("pkg/cand_calls.py", CAND_CALLS.to_owned()),
+            ],
+        )
+        .reported("pkg/cand_calls.py", &[]),
+        Step::new(
+            "the implementation takes the one argument the call passes",
+            vec![save("pkg/cand_client.py", &client(&execute("state")))],
+        )
+        .reported("pkg/cand_calls.py", &[(5, "EFF201")]),
+        Step::new(
+            "it needs another argument",
+            vec![save("pkg/cand_client.py", &client(&execute("state, extra")))],
+        )
+        .reported("pkg/cand_calls.py", &[]),
+        Step::new(
+            "the module defines it again on another path, taking the call there",
+            vec![save("pkg/cand_client.py", &client(&two_paths))],
+        )
+        .reported("pkg/cand_calls.py", &[(5, "EFF201")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/cand_calls.py"),
+                Action::Delete("pkg/cand_client.py"),
+                Action::Delete("pkg/cand_model.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
         ),
     ]
 }
@@ -8824,6 +8897,7 @@ sessions!(editing, Session::start, {
     attribute_types: steps_attribute_types,
     builtin_receivers: steps_builtin_receivers,
     receiver_typing: steps_receiver_typing,
+    call_candidates: steps_call_candidates,
     effect_index: steps_effect_index,
     exact_effects: steps_exact_effects,
     returned_rows: steps_returned_rows,
@@ -10743,6 +10817,121 @@ fn lsp_diagnostics_equal_a_full_check_for_keys_another_contract_names() {
             vec![save("pkg/model.py", LISTED_KEYS_MODEL)],
         )
         .absent(reported),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+/// `unlisted-attributes`, as for keys: an attribute another contract's target names on a base
+/// class in another module is listed while the written object's class derives from it.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_attributes_another_contract_names() {
+    let config = LISTED_KEYS_CONFIG.replace(
+        "unlisted-dict-keys = \"report\"",
+        "unlisted-attributes = \"report\"",
+    );
+    let parser = "from pkg.model import Field\n\n\ndef cache(field: Field) -> None:\n    field._type_cache = 1\n";
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/base.py", LISTED_KEYS_BASE.to_owned()),
+        ("pkg/model.py", LISTED_KEYS_MODEL.to_owned()),
+        ("pkg/parser.py", parser.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_listed_attrs", &config, files, false);
+    let reported: &[(&str, &str)] = &[("pkg/parser.py", "MUT201")];
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(reported),
+        Step::new(
+            "the class stops deriving from the base the other contract names",
+            vec![save(
+                "pkg/model.py",
+                &LISTED_KEYS_MODEL.replace("class Field(Base):", "class Field:"),
+            )],
+        )
+        .present(reported),
+        Step::new(
+            "the class derives from the base again",
+            vec![save("pkg/model.py", LISTED_KEYS_MODEL)],
+        )
+        .absent(reported),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+// ------------------------------------- the items of a class deriving from a builtin container
+
+const ITEMS_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201"]
+
+[[tool.heki.write-owners]]
+name = "table"
+targets = ["pkg.model.Table[*]"]
+allowed-writers = ["pkg.model:*"]
+"#;
+
+const ITEMS_BASE: &str = "class Base(dict[str, int]):\n    pass\n";
+const ITEMS_MODEL: &str = "from pkg.base import Base\n\n\nclass Table(Base):\n    pass\n\n\n\
+                           class Holder:\n    def __init__(self) -> None:\n        self.table: Table = Table()\n";
+const ITEMS_USE: &str =
+    "from pkg.model import Table\n\n\ndef fill(table: Table) -> None:\n    table[\"k\"] = 1\n";
+const ITEMS_HELPER: &str = "def store(target) -> None:\n    target[\"k\"] = 1\n";
+const ITEMS_HAND: &str = "from pkg.helper import store\nfrom pkg.model import Holder\n\n\n\
+                          def hand(holder: Holder) -> None:\n    store(holder.table)\n";
+
+/// An items target (`Table[*]`) whose class holds items through a base in another module: the
+/// item store is a write of the target while the base derives from `dict`, and none once it
+/// derives from `object`; so is the store of a helper in a third module handed an attribute
+/// holding an instance, while the helper stores.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_the_items_of_a_container_subclass() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/base.py", ITEMS_BASE.to_owned()),
+        ("pkg/model.py", ITEMS_MODEL.to_owned()),
+        ("pkg/use.py", ITEMS_USE.to_owned()),
+        ("pkg/helper.py", ITEMS_HELPER.to_owned()),
+        ("pkg/hand.py", ITEMS_HAND.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_items", ITEMS_CONFIG, files, false);
+    let reported: &[(&str, &str)] = &[("pkg/use.py", "MUT201"), ("pkg/hand.py", "MUT201")];
+    let handed: &[(&str, &str)] = &[("pkg/hand.py", "MUT201")];
+    let steps = [
+        Step::new("initial index", Vec::new()).present(reported),
+        Step::new(
+            "the base derives from object",
+            vec![save("pkg/base.py", "class Base:\n    pass\n")],
+        )
+        .absent(reported),
+        Step::new(
+            "the base derives from dict again",
+            vec![save("pkg/base.py", ITEMS_BASE)],
+        )
+        .present(reported),
+        Step::new(
+            "the helper stops storing an item",
+            vec![save(
+                "pkg/helper.py",
+                "def store(target) -> None:\n    pass\n",
+            )],
+        )
+        .absent(handed),
+        Step::new(
+            "the helper stores an item again",
+            vec![save("pkg/helper.py", ITEMS_HELPER)],
+        )
+        .present(handed),
     ];
     let mut failures = Vec::new();
     for step in &steps {

@@ -35,7 +35,7 @@ use crate::readonly::{
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
     self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, TypeCtx, Val, func_qualname,
-    is_generator_function, self_aliases,
+    is_generator_function, is_overload, self_aliases,
 };
 use crate::types::{Held, Ty};
 use crate::witness;
@@ -445,7 +445,7 @@ fn run_through(point: OnEveryReturn, body: OnEveryReturn) -> OnEveryReturn {
     OnEveryReturn {
         called: point.called && body.returned,
         returned: point.returned && body.returned,
-        live: point.live && body.live,
+        unreached: point.unreached || body.unreached,
     }
 }
 
@@ -531,11 +531,6 @@ fn add_state_changes(into: &mut EffectSummary, other: Option<&SharedStateFacts>)
         f.changed.extend(other.changed.iter().cloned());
         f.handed.extend(other.handed.iter().cloned());
     });
-}
-
-/// A `@typing.overload` signature.
-fn is_overload(f: &IrFunction) -> bool {
-    f.has_decorator(&["overload"])
 }
 
 /// Building by pushes leaves spare capacity in the call-site containers, and a file's summary
@@ -773,7 +768,7 @@ impl Adds<'_> {
 }
 
 /// `obj.<attr>` with project-class `obj` (or `obj["key"]` with a `TypedDict` `obj`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct ObjAttr {
     /// The project classes `obj` may be an instance of.
     classes: Vec<String>,
@@ -798,12 +793,18 @@ struct ItemOf {
     /// The project classes of the object holding the container.
     classes: Vec<String>,
     attr: String,
-    /// The first key below the attribute (`TypedFieldWriteSite::key`).
-    key: Option<String>,
+    /// The first key below the attribute and where it comes from ([`Extractor::entry_key`];
+    /// `TypedFieldWriteSite::key`, `key_from`). An entry is one entry: a key heki cannot tell,
+    /// also one that differs between phi inputs, is [`EntryKey::Unknown`].
+    key: (Option<String>, EntryKey),
     obj_params: u64,
     fresh: bool,
     reach: Reach,
     holder: Option<VarId>,
+    /// The items of the container (`obj.attr`) when it is an instance holding items
+    /// ([`Extractor::items_of`]): the entry is one of them too. Phi inputs may read the
+    /// container through loads of their own, so a join keeps these facts, not the load.
+    items: Option<Box<ObjAttr>>,
 }
 
 /// What every value a function binds to one of its closure cells is, as its alias maps join
@@ -1098,6 +1099,9 @@ struct Extractor<'a> {
     /// Per call instruction, whether the function has made it whenever it returns normally
     /// (filled before the visit when an enabled rule reads [`EffectSummary::must_exec`]).
     must_run: FxHashMap<(BlockId, usize), OnEveryReturn>,
+    /// The blocks no path reaches (filled with [`Self::must_run`]): a site made in one never
+    /// runs ([`OnEveryReturn::unreached`]), whatever instruction it is made at.
+    dead_blocks: FxHashSet<BlockId>,
     /// Per class body a `class` statement of the function runs, [`Self::must_run`] of that
     /// statement as a call of the body (filled with it).
     class_runs: FxHashMap<FunctionId, OnEveryReturn>,
@@ -1508,6 +1512,7 @@ impl<'a> Extractor<'a> {
             ownership: false,
             opt_in,
             must_run: FxHashMap::default(),
+            dead_blocks: FxHashSet::default(),
             class_runs: FxHashMap::default(),
             returned_calls: Vec::new(),
             key_facts: OnceCell::new(),
@@ -2565,6 +2570,25 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// The items of the instance `var` holds, as the container of [`crate::ITEMS_ATTR`]: of the
+    /// project classes it may be that hold items ([`ProjectDecls::holds_items`]). Only with an
+    /// ownership contract, whose targets alone name items.
+    fn items_of(&self, var: VarId) -> Option<ObjAttr> {
+        if !self.ownership {
+            return None;
+        }
+        // `super()` is the method's own `self`, an instance of the method's class.
+        let own = self.f.params.first().map(|p| p.var);
+        let (classes, holder) = match (self.val(var), own) {
+            (Some(Val::Super(owner)), Some(own)) => (vec![owner.clone()], own),
+            _ => (self.project_classes(var), var),
+        };
+        let classes: Vec<String> = (classes.into_iter())
+            .filter(|c| self.cx.project.holds_items(c))
+            .collect();
+        (!classes.is_empty()).then(|| self.obj_attr(classes, holder, crate::ITEMS_ATTR))
+    }
+
     /// The load `obj.<attr>` (`obj["<attr>"]`) of the project-class object `obj`.
     fn obj_attr(&self, classes: Vec<String>, obj: VarId, attr: &str) -> ObjAttr {
         ObjAttr {
@@ -3005,9 +3029,14 @@ impl<'a> Extractor<'a> {
     fn origin(&self, var: VarId) -> ArgOrigin {
         let (class, exact) = self.class_line(var);
         let field = self.obj_attr_alias.get(&var);
-        let typed_field = field
+        // A helper handed an instance holding items changes them (`fill(imports)`), also one an
+        // attribute holds (`fill(model.imports)`), which changes the attribute too.
+        let items = self.items_of(var);
+        let typed = field.filter(|a| a.classes.len() == 1);
+        let typed_field = typed.map(|a| (a.classes[0].clone(), a.attr.clone()));
+        let typed_items = (items.as_ref())
             .filter(|a| a.classes.len() == 1)
-            .map(|a| (a.classes[0].clone(), a.attr.clone()));
+            .map(|a| a.classes[0].clone());
         let typed_instance = self.project_class(var);
         let implementers = typed_instance
             .as_deref()
@@ -3028,11 +3057,13 @@ impl<'a> Extractor<'a> {
             self_attr: self.self_attr_alias.get(&var).cloned(),
             targets: None,
             typed_field,
+            typed_field_holder: typed.map_or(0, |a| a.obj_params),
+            typed_items,
             typed_instance,
             implementers,
             may_params: self.may_params.get(&var).copied().unwrap_or(0),
             retyped: self.retyped.contains(&var),
-            fresh: self.is_fresh(var) || field.is_some_and(|a| a.fresh),
+            fresh: self.is_fresh(var) || field.or(items.as_ref()).is_some_and(|a| a.fresh),
             class,
             exact,
             reach: self.reach_of(var),
@@ -4124,9 +4155,22 @@ impl<'a> Extractor<'a> {
             });
             let item = joined_item(vars.iter().map(|v| self.item_alias.get(v)));
             let item = item.map(|i| ItemOf {
+                // A parameter of this function is none of the nested scope's.
+                key: match i.key {
+                    (None, EntryKey::Param(_)) => (None, EntryKey::Unknown),
+                    key => key,
+                },
                 obj_params: 0,
                 fresh: false,
                 holder: None,
+                items: i.items.map(|a| {
+                    Box::new(ObjAttr {
+                        obj_params: 0,
+                        fresh: false,
+                        holder: None,
+                        ..*a
+                    })
+                }),
                 ..i
             });
             let dict = joined_owner(vars.iter().map(|v| self.dict_of.get(v)));
@@ -4562,7 +4606,10 @@ impl<'a> Extractor<'a> {
             }
         }
         let base = self.sites.len();
-        for (k, (site, at)) in extra.into_iter().enumerate() {
+        for (k, (mut site, at)) in extra.into_iter().enumerate() {
+            // The body runs at `at`, which the call making the object reaches first.
+            site.on_every_return.unreached |=
+                at.is_some_and(|(b, _)| self.dead_blocks.contains(&b));
             if let (Some(events), Some((b, i))) = (self.events.as_mut(), at) {
                 events.calls.push((b, i, base + k));
             }
@@ -5650,7 +5697,7 @@ impl<'a> Extractor<'a> {
                         args: std::slice::from_ref(index),
                         ..Passed::NOTHING
                     };
-                    self.external_call(bb, symbol.clone(), passed, false, span);
+                    self.external_call(bb, symbol.clone(), passed, false, span, true);
                     self.note_returned_realloc(&symbol, Some(*dst), std::slice::from_ref(index));
                 }
             }
@@ -5969,21 +6016,26 @@ impl<'a> Extractor<'a> {
             // iteration starts (`child_iteration`).
             InstKind::MakeIter {
                 iterable, is_async, ..
-            } if self.f.var_name(*iterable) != Some(".0") => {
-                self.protocol_call(bb, *iterable, iteration_protocol(*is_async), false, span)
-            }
+            } if self.f.var_name(*iterable) != Some(".0") => self.protocol_call(
+                bb,
+                *iterable,
+                iteration_protocol(*is_async),
+                false,
+                span,
+                true,
+            ),
             InstKind::EnterWith {
                 mgr,
                 is_async: false,
                 ..
-            } => self.protocol_call(bb, *mgr, "__enter__", false, span),
+            } => self.protocol_call(bb, *mgr, "__enter__", false, span, true),
             // Entering an async context manager awaits its `__aenter__` (a lock's acquisition).
             InstKind::EnterWith {
                 mgr,
                 is_async: true,
                 ..
             } if self.opt_in.checkpoints => {
-                self.protocol_call(bb, *mgr, "__aenter__", true, span);
+                self.protocol_call(bb, *mgr, "__aenter__", true, span, true);
             }
             _ => {}
         }
@@ -6131,7 +6183,8 @@ impl<'a> Extractor<'a> {
     /// The comprehension or generator expression `child` created here iterates `iterable`
     /// (its outermost one) at once, as its first clause does (`__iter__`, or `__aiter__` for an
     /// `async for`): [`Self::protocol_call`]. A later `async for` clause does not change how the
-    /// first one starts.
+    /// first one starts. The creating instruction calls the child, which runs only its own code:
+    /// what it tells of its targets is not of the iterable's `__iter__`.
     fn child_iteration(&mut self, bb: BlockId, child: FunctionId, iterable: VarId, span: Span) {
         let first_is_async = self
             .cx
@@ -6145,7 +6198,14 @@ impl<'a> Extractor<'a> {
                 _ => None,
             });
         if let Some(is_async) = first_is_async {
-            self.protocol_call(bb, iterable, iteration_protocol(is_async), false, span);
+            self.protocol_call(
+                bb,
+                iterable,
+                iteration_protocol(is_async),
+                false,
+                span,
+                false,
+            );
         }
     }
 
@@ -6154,7 +6214,8 @@ impl<'a> Extractor<'a> {
     /// `list(...)` iterates it; `__enter__` when a `with` enters it): the catalog's entry for
     /// it is a call at `span` (`for row in session.query(User):` runs the query,
     /// `with fsspec.open(path):` opens the file; `__aenter__`, awaited, when an `async with`
-    /// enters it). Project classes' special methods are not followed.
+    /// enters it). Project classes' special methods are not followed. `own` as for
+    /// [`Self::external_call`].
     fn protocol_call(
         &mut self,
         bb: BlockId,
@@ -6162,6 +6223,7 @@ impl<'a> Extractor<'a> {
         protocol: &str,
         is_awaited: bool,
         span: Span,
+        own: bool,
     ) {
         let Some(Val::Inst(class, _)) = self.val(value) else {
             return;
@@ -6171,7 +6233,7 @@ impl<'a> Extractor<'a> {
         }
         let symbol = format!("{class}.{protocol}");
         if self.cx.catalog(&symbol).is_some() {
-            self.external_call(bb, symbol, Passed::NOTHING, is_awaited, span);
+            self.external_call(bb, symbol, Passed::NOTHING, is_awaited, span, own);
         }
     }
 
@@ -6767,7 +6829,7 @@ impl<'a> Extractor<'a> {
     /// Whether `lhs op= ...` changes the built-in container `lhs` holds in place, whatever the
     /// result is stored to.
     fn has_in_place_operator(&self, lhs: VarId, op: BinOpKind) -> bool {
-        matches!(self.val(lhs), Some(Val::Inst(class, _)) if crate::types::changes_in_place(class, op))
+        matches!(self.val(lhs), Some(Val::Inst(class, _)) if self.cx.project.operator_changes_in_place(class, op))
     }
 
     /// Whether the checked container of `self` that `obj` holds has the key `key` at instruction
@@ -7147,11 +7209,26 @@ impl<'a> Extractor<'a> {
                 self.typed_site(class, &a.attr, item_key.clone(), kind, span, written);
             }
         } else if let Some(i) = self.item_alias.get(&var).cloned() {
-            // `obj.attr["k"][name] = v`: an entry of an entry of the attribute's container.
+            // `obj.attr["k"][name] = v`: an entry of an entry of the attribute's container, and
+            // one of the items of an instance the attribute holds.
             let written = i.written();
+            let key = i.key;
             for class in i.classes {
-                let key = (i.key.clone(), EntryKey::Written);
-                self.typed_site(class, &i.attr, key, WriteKind::ItemMut, span, written);
+                self.typed_site(
+                    class,
+                    &i.attr,
+                    key.clone(),
+                    WriteKind::ItemMut,
+                    span,
+                    written,
+                );
+            }
+            if let Some(a) = i.items {
+                let written = a.written();
+                for class in a.classes {
+                    let attr = crate::ITEMS_ATTR;
+                    self.typed_site(class, attr, key.clone(), WriteKind::ItemMut, span, written);
+                }
             }
         } else if let Some((attr, obj, nested)) = self.untyped_container(var) {
             let kind = if nested {
@@ -7160,6 +7237,18 @@ impl<'a> Extractor<'a> {
                 WriteKind::ContainerMut
             };
             self.unresolved(Unresolved::Receiver(attr), obj, kind, span);
+        }
+        // The items of an instance, also one an attribute holds: unless a project method along
+        // the class's MRO replaces the implicit item store or deletion, which is that method's
+        // write.
+        if let Some(a) = self.items_of(var) {
+            let written = a.written();
+            for class in a.classes {
+                if by_name || self.cx.project.mro_method(&class, method).is_none() {
+                    let (attr, kind) = (crate::ITEMS_ATTR, WriteKind::ContainerMut);
+                    self.typed_site(class, attr, item_key.clone(), kind, span, written);
+                }
+            }
         }
     }
 
@@ -7180,8 +7269,9 @@ impl<'a> Extractor<'a> {
             self.write_named(owner, &name, is_delete, WriteKind::DictDirect, span);
             return;
         }
-        // The changed entry's key matters only for a typed attribute's container.
-        let item_key = if self.obj_attr_alias.contains_key(&obj) {
+        // The changed entry's key matters only for a typed attribute's container or the items
+        // of an instance.
+        let item_key = if self.obj_attr_alias.contains_key(&obj) || self.items_of(obj).is_some() {
             self.entry_key(key_const, index)
         } else {
             (None, EntryKey::Written)
@@ -7233,8 +7323,9 @@ impl<'a> Extractor<'a> {
         // typed attribute's container.
         let item_key = match args.first() {
             Some(a)
-                if self.obj_attr_alias.contains_key(&recv)
-                    && matches!(method, "pop" | "__delitem__" | "setdefault" | "__setitem__") =>
+                if matches!(method, "pop" | "__delitem__" | "setdefault" | "__setitem__")
+                    && (self.obj_attr_alias.contains_key(&recv)
+                        || self.items_of(recv).is_some()) =>
             {
                 self.entry_key(None, *a)
             }
@@ -7373,8 +7464,9 @@ impl<'a> Extractor<'a> {
 
     /// [`Self::call`] for a `Call` / `MethodCall` instruction at `(bb, index)`, or a property
     /// read, of the method or attribute `name` or the value whose source text `name` is: its
-    /// callee is kept for the iteration flow, and a project call is remembered for the sites of
-    /// the object it returns.
+    /// callee, past the targets the call cannot take ([`Self::callable_targets`]), is kept for
+    /// the iteration flow, and a project call is remembered for the sites of the object it
+    /// returns.
     fn call_inst(
         &mut self,
         (bb, index): (BlockId, usize),
@@ -7382,6 +7474,7 @@ impl<'a> Extractor<'a> {
         callee: Callee,
         call: &Call<'_>,
     ) {
+        let callee = self.callable_targets(callee, call);
         if self.opt_in.blind_spots {
             self.note_blind(bb, name, &callee, call);
         }
@@ -7652,10 +7745,18 @@ impl<'a> Extractor<'a> {
                     call.passed(),
                     call.is_awaited,
                     call.span,
+                    true,
                 );
                 // `list(query)` iterates the query as a `for` loop does.
                 for iterable in crate::consumption::iterated_args(symbol, call.args) {
-                    self.protocol_call(bb, iterable, iteration_protocol(false), false, call.span);
+                    self.protocol_call(
+                        bb,
+                        iterable,
+                        iteration_protocol(false),
+                        false,
+                        call.span,
+                        true,
+                    );
                 }
                 self.note_returned_realloc(symbol, call.dst, call.args);
                 // A project class without a project `__init__` (a dataclass, a pydantic model),
@@ -7976,7 +8077,7 @@ impl<'a> Extractor<'a> {
                         star_from: None,
                         recv: None,
                     };
-                    self.external_call(bb, symbol, passed, call.is_awaited, call.span);
+                    self.external_call(bb, symbol, passed, call.is_awaited, call.span, true);
                 }
                 // The site the hand-overs above name comes first; the worker's follows it.
                 if callees.is_empty() {
@@ -8682,9 +8783,15 @@ impl<'a> Extractor<'a> {
     fn site(&self, bb: BlockId, target: CallTarget, is_awaited: bool, span: Span) -> CallSite {
         let cx = self.guard_inputs();
         let (complete, on_every_return) = if self.opt_in.site_paths() {
+            // A site made at an instruction that is no call (a `with` entering a catalogued
+            // manager, the creation of a generator expression) has only its reachability.
+            let placed = OnEveryReturn {
+                unreached: self.dead_blocks.contains(&self.pos.0),
+                ..OnEveryReturn::default()
+            };
             (
                 self.targets_complete(),
-                self.must_run.get(&self.pos).copied().unwrap_or_default(),
+                self.must_run.get(&self.pos).copied().unwrap_or(placed),
             )
         } else {
             (false, OnEveryReturn::default())
@@ -8805,8 +8912,8 @@ impl<'a> Extractor<'a> {
         self.f.params.iter().any(|p| p.var == v)
     }
 
-    /// [`Self::must_run`], [`Self::class_runs`], [`Self::takes_on_every_return`], and
-    /// [`MustExec::never_returns`], from the path facts of the function with what the catalog
+    /// [`Self::must_run`], [`Self::dead_blocks`], [`Self::class_runs`],
+    /// [`Self::takes_on_every_return`], and [`MustExec::never_returns`], from the path facts of the function with what the catalog
     /// and the project's declarations know: the members of modules and the context managers
     /// whose exit never suppresses an exception.
     fn path_facts(&mut self) {
@@ -8821,8 +8928,19 @@ impl<'a> Extractor<'a> {
         };
         let locks = self.opt_in.locks;
         let mut takes = FxHashSet::default();
-        let (must_run, class_runs, never_returns, must_reads) =
+        let (must_run, dead_blocks, class_runs, never_returns, must_reads) =
             crate::with_paths(self.cx, f, &self.types, owner, |paths, _| {
+                // A point is reached exactly when the head of its block is: the head always
+                // reaches the tail.
+                let dead_blocks: FxHashSet<BlockId> = f
+                    .blocks
+                    .iter()
+                    .filter(|bb| {
+                        paths.on_every_return((bb.id, 0), Progress::Called)
+                            == Answer::Known(Must::Dead)
+                    })
+                    .map(|bb| bb.id)
+                    .collect();
                 let mut must_run = FxHashMap::default();
                 let mut class_runs: FxHashMap<FunctionId, OnEveryReturn> = FxHashMap::default();
                 for bb in &f.blocks {
@@ -8838,20 +8956,23 @@ impl<'a> Extractor<'a> {
                         if class_body.is_none() && !crate::anchors_call_site(&inst.kind) {
                             continue;
                         }
-                        let called = paths.on_every_return(at, Progress::Called);
                         let run = OnEveryReturn {
-                            called: every(called),
+                            called: every(paths.on_every_return(at, Progress::Called)),
                             returned: every(paths.on_every_return(at, Progress::Returned)),
-                            live: called.is_open() || called != Answer::Known(Must::Dead),
+                            unreached: dead_blocks.contains(&bb.id),
                         };
                         match class_body {
                             // A `class` statement in a `finally` body is made once per way out
-                            // of its `try`: the body has run when one of them has.
+                            // of its `try`: the body has run when one of them has, and is
+                            // reached when one of them is.
                             Some(id) => {
-                                let any = class_runs.entry(id).or_default();
+                                let any = class_runs.entry(id).or_insert(OnEveryReturn {
+                                    unreached: true,
+                                    ..OnEveryReturn::default()
+                                });
                                 any.called |= run.called;
                                 any.returned |= run.returned;
-                                any.live |= run.live;
+                                any.unreached &= run.unreached;
                             }
                             None => {
                                 must_run.insert(at, run);
@@ -8887,12 +9008,13 @@ impl<'a> Extractor<'a> {
                         }
                     }
                 }
-                (must_run, class_runs, never_returns, must_reads)
+                (must_run, dead_blocks, class_runs, never_returns, must_reads)
             });
         if !must_reads.is_empty() {
             self.summary.kept_mut().must_read_self_attrs = must_reads;
         }
         self.must_run = must_run;
+        self.dead_blocks = dead_blocks;
         self.class_runs = class_runs;
         self.takes_on_every_return = takes;
         if never_returns && self.opt_in.must_effects {
@@ -9264,6 +9386,9 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// The call of the library's `symbol` at `span`; `own` when the instruction at [`Self::pos`]
+    /// makes it, whose targets are then complete when the instruction's are
+    /// ([`Self::targets_complete`]).
     fn external_call(
         &mut self,
         bb: BlockId,
@@ -9271,6 +9396,7 @@ impl<'a> Extractor<'a> {
         passed: Passed<'_>,
         is_awaited: bool,
         span: Span,
+        own: bool,
     ) {
         let args = passed.args;
         if symbol == "builtins.setattr" || symbol == "builtins.object.__setattr__" {
@@ -9439,7 +9565,8 @@ impl<'a> Extractor<'a> {
         }
         // The catalog describes the library's class: a project subclass may override the
         // method, and then the call runs no catalogued implementation.
-        let unconditional = if self.opt_in.must_effects && self.targets_complete() {
+        let complete = own && self.targets_complete();
+        let unconditional = if self.opt_in.must_effects && complete {
             self.unconditional(entry, case, passed, &effects)
         } else {
             0
@@ -9449,7 +9576,7 @@ impl<'a> Extractor<'a> {
             .copied()
             .filter(|e| unconditional & crate::effect_bit(*e) != 0)
             .collect();
-        let given = if self.opt_in.must_effects && self.targets_complete() && case.is_none() {
+        let given = if self.opt_in.must_effects && complete && case.is_none() {
             self.given_waits(&symbol, entry, passed, &effects, unconditional)
         } else {
             Vec::new()
@@ -9463,7 +9590,8 @@ impl<'a> Extractor<'a> {
             async_safe: entry.async_safe,
             unconditional,
         };
-        let site = self.site(bb, target, is_awaited, span);
+        let mut site = self.site(bb, target, is_awaited, span);
+        site.complete &= own;
         if let Some(hop) = hop {
             for e in must {
                 if site.made_on_every_return(e) {
@@ -10138,7 +10266,10 @@ fn role_site(
         // An iterated generator or an awaited coroutine runs, there, the bodies of the call's
         // targets: the call's targets are theirs.
         complete: runs_bodies_here && site.complete,
-        on_every_return: crate::OnEveryReturn::default(),
+        on_every_return: crate::OnEveryReturn {
+            unreached: site.on_every_return.unreached,
+            ..crate::OnEveryReturn::default()
+        },
         made_by: Some(site.span),
         module_member: None,
         cleanup: site.cleanup,
@@ -10434,7 +10565,7 @@ fn joined_item<'m>(inputs: impl IntoIterator<Item = Option<&'m ItemOf>>) -> Opti
                     return None;
                 }
                 if f.key != a.key {
-                    f.key = None;
+                    f.key = (None, EntryKey::Unknown);
                 }
                 f.obj_params |= a.obj_params;
                 f.fresh &= a.fresh;
@@ -10442,6 +10573,7 @@ fn joined_item<'m>(inputs: impl IntoIterator<Item = Option<&'m ItemOf>>) -> Opti
                 if f.holder != a.holder {
                     f.holder = None;
                 }
+                f.items = joined_obj_attr([f.items.as_deref(), a.items.as_deref()]).map(Box::new);
             }
         }
     }

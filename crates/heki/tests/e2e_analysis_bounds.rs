@@ -3,7 +3,8 @@
 //! cells child scopes read, the entries of a contract target's container through views and aliases,
 //! and through items and attributes a helper handed it reaches, once per narrowing scope, the
 //! stores of the cells a comprehension's assignment expressions bind and the reads seeing them, the
-//! iterables child scopes receive from the functions creating them, the fixpoint joining the stores
+//! iterables child scopes receive from the functions creating them, the displays many loops
+//! iterate, whose items decide the loops' branches, the fixpoint joining the stores
 //! of attributes, the names its functions store and read, the stores through namespaces and
 //! `setattr`, the classes whose code may store into an instance, the size of the Soundness lane's
 //! proof state, the values `EFF107` follows from a task factory, the walk to the callable a builtin
@@ -2576,6 +2577,53 @@ fn names_unpacked_from_one_display_find_its_starred_elements_once() {
     );
 }
 
+/// `loops` loops over one tuple display of `loops` starred elements and a plain one, each
+/// leaving on its first item, with a blocking call in the body and one in the `else`.
+fn loops_over_one_starred_display(loops: usize) -> String {
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "async def scan(xs):".to_owned(),
+        format!("    names = ({}1,)", "*xs, ".repeat(loops)),
+    ];
+    for _ in 0..loops {
+        lines.extend(
+            [
+                "    for _ in names:",
+                "        time.sleep(1)",
+                "        break",
+                "    else:",
+                "        time.sleep(2)",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Many loops over one display with as many starred elements before its plain one: whether it
+/// yields an item is decided once for the display, not once per loop, so every `else` is dead
+/// and only the bodies' calls are reported.
+#[test]
+fn loops_over_one_display_decide_its_items_once() {
+    let found = check_linear(512, |n| {
+        let p = Project::new(&format!("bounds_loops_one_display_{n}"));
+        p.write("m.py", &loops_over_one_starred_display(n));
+        p
+    });
+    // One report for the function, at the first body: the 512 bodies, no `else`.
+    let blocking: Vec<(u64, &str)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| (d["line"].as_u64().unwrap(), d["message"].as_str().unwrap()))
+        .collect();
+    assert!(
+        matches!(blocking[..], [(7, m)] if m.contains("(+511 more async call sites")),
+        "{blocking:#?}"
+    );
+}
+
 /// A string constant of `bytes` bytes and `aliases` names bound one to the next, the last run
 /// as a statement in a loop.
 fn aliased_schema(bytes: usize, aliases: usize) -> String {
@@ -4188,6 +4236,65 @@ fn argument_lists_are_looked_up_from_the_bound_parameters() {
     // Only the forbidden caller's hundred calls passing the constants are reported.
     assert_eq!(diags.len(), 100, "{diags:#?}");
     assert!(diags.iter().all(|d| d["qualname"] == "u0"));
+}
+
+/// A call through a protocol of eight implementations binds its arguments to the parameters of
+/// each to drop those it cannot take (`Extractor::callable_targets`), once besides the call's
+/// own binding of each: thousands of functions, each making four such calls that unpack a
+/// mapping display, take work linear in the calls. The four implementations needing another
+/// argument, which write the field the boundary forbids, run nowhere.
+#[test]
+fn the_candidates_a_call_cannot_take_are_dropped_in_the_work_of_its_arguments() {
+    let mut model = vec![
+        "from typing import Protocol".to_owned(),
+        String::new(),
+        String::new(),
+        "class Field:".to_owned(),
+        "    def __init__(self) -> None:".to_owned(),
+        "        self.required = False".to_owned(),
+        String::new(),
+        String::new(),
+        "CURRENT = Field()".to_owned(),
+        String::new(),
+        String::new(),
+        "class Step(Protocol):".to_owned(),
+        "    def run(self, x, a=0, b=0) -> None: ...".to_owned(),
+    ];
+    for i in 0..4 {
+        model.extend([
+            String::new(),
+            String::new(),
+            format!("class Fits{i}:"),
+            "    def run(self, x, a=0, b=0) -> None:".to_owned(),
+            "        pass".to_owned(),
+            String::new(),
+            String::new(),
+            format!("class Wide{i}:"),
+            "    def run(self, x, y, a=0, b=0) -> None:".to_owned(),
+            "        CURRENT.required = True".to_owned(),
+        ]);
+    }
+    let model = model.join("\n") + "\n";
+    let found = check_linear(2_000, |functions| {
+        let mut calls = vec!["from model import Step".to_owned()];
+        for f in 0..functions {
+            calls.extend([
+                String::new(),
+                String::new(),
+                format!("def call{f}(step: Step, x):"),
+            ]);
+            calls.extend((0..4).map(|_| "    step.run(x, **{\"a\": 1, \"b\": 2})".to_owned()));
+        }
+        let p = Project::new(&format!("bounds_call_candidates_{functions}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-required\"\nscopes = [\"calls\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Field.required\"]\n",
+        )
+        .write("model.py", &model)
+        .write("calls.py", &(calls.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 /// The names offered for a contract entry that matches nothing are found among the names one
