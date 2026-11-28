@@ -1847,7 +1847,7 @@ def namespace(item: _Spaced, field: Field) -> None:
 
 
 def deleted(item: _Deleted, field: Field) -> None:
-    item.gone(field)  # unresolved
+    item.gone(field)
 
 
 def subclass_method(item: _Parent, field: Field) -> None:
@@ -1873,8 +1873,9 @@ def stored_through_another(item: _Copied, field: Field) -> None:
 /// Each store the join cannot read leaves the call unresolved: a value of no named object, a
 /// parameter of a method a public function passes its own parameter to, a store through a receiver of unknown
 /// class (also beside a store through `self`) or of a protocol, `setattr` with a computed name, a store through the namespace of an
-/// instance, a deletion, a subclass binding the name to a method, a base's `__init__` storing
-/// its own parameter through `super().__init__(...)`, and a public class.
+/// instance, a subclass binding the name to a method, a base's `__init__` storing its own
+/// parameter through `super().__init__(...)`, and a public class. A deletion through `self` of
+/// an attribute no class binds at class level keeps the join: a read after it raises.
 #[test]
 fn a_private_class_attribute_stays_unknown_where_another_store_is_not_read() {
     check_marks(
@@ -2077,19 +2078,20 @@ def by_name_on_self(item: _Itself, field: Field) -> None:
 
 
 def untyped(item: _Untyped, field: Field) -> None:
-    item.gone(field)  # unresolved
+    item.gone(field)
 
 
 def another_attribute(item: _Other, field: Field) -> None:
     item.run(field)
 "#;
 
-/// A deletion of the attribute through a receiver other than `self`, which leaves a read to
-/// find the class's default or raise, leaves the call unresolved, however it is spelled:
-/// `del obj.attr` (in another module or the class's own), `delattr` and `object.__delattr__`
-/// with a constant name or one a loop takes from constants, a key of the instance's namespace
-/// removed or the namespace cleared, a computed name (also through `self`), and a receiver of
-/// unknown class. A deletion of another attribute keeps the join.
+/// A deletion of the attribute, which leaves a read to find the class's default (here a
+/// function, which an instance reads as a bound method) or raise, leaves the call unresolved,
+/// however it is spelled: `del obj.attr` (in another module or the class's own), `delattr` and
+/// `object.__delattr__` with a constant name or one a loop takes from constants, a key of the
+/// instance's namespace removed or the namespace cleared, and a computed name (also through
+/// `self`). A deletion through a receiver of unknown class of an attribute no class binds at
+/// class level, and a deletion of another attribute, keep the join.
 #[test]
 fn a_private_class_attribute_stays_unknown_where_another_module_deletes_it() {
     check_marks("function_values_deleted", DELETED_DEFS, DELETED_CALLS);
@@ -2435,6 +2437,166 @@ fn a_private_class_attribute_stays_unknown_where_getattr_may_call_its_method() {
         "function_values_param_getattr",
         COMPUTED_GETATTR_DEFS,
         COMPUTED_GETATTR_CALLS,
+    );
+}
+
+const CLASS_LEVEL_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from somelib import Mixin
+
+from pkg.model import Field, noop, require
+
+
+class _Static:
+    run = staticmethod(require)
+
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+
+class _Computed:
+    run = staticmethod(require)
+
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+
+class _Itself:
+    run = staticmethod(require)
+
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+    def reset(self) -> None:
+        del self.run
+
+
+class _Plain:
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+
+class _Base:
+    def __init__(self, act: Callable[[Field], bool]) -> None:
+        self.act = act
+
+
+class _Library(_Base, Mixin):
+    pass
+
+
+class _Kept:
+    run = staticmethod(require)
+
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+
+class _Untyped:
+    def __init__(self, step: Callable[[Field], bool]) -> None:
+        self.step = step
+
+
+class _UntypedStatic:
+    step = staticmethod(require)
+
+    def __init__(self, step: Callable[[Field], bool]) -> None:
+        self.step = step
+
+
+ITEMS = (
+    _Static(noop),
+    _Computed(noop),
+    _Itself(noop),
+    _Plain(noop),
+    _Library(noop),
+    _Kept(noop),
+    _Untyped(noop),
+    _UntypedStatic(noop),
+)
+"#;
+
+const CLASS_LEVEL_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import (
+    _Computed,
+    _Itself,
+    _Kept,
+    _Library,
+    _Plain,
+    _Static,
+    _Untyped,
+    _UntypedStatic,
+)
+from pkg.model import Field
+
+
+def erase(item: _Static) -> None:
+    del item.run
+
+
+def erase_computed(item: _Computed, name: str) -> None:
+    delattr(item, name)
+
+
+def erase_plain(item: _Plain) -> None:
+    del item.run
+
+
+def erase_library(item: _Library) -> None:
+    del item.act
+
+
+def erase_untyped(item) -> None:
+    del item.step
+
+
+def static(item: _Static, field: Field) -> None:
+    item.run(field)  # writes
+
+
+def computed(item: _Computed, field: Field) -> None:
+    item.run(field)  # writes
+
+
+def itself(item: _Itself, field: Field) -> None:
+    item.run(field)  # writes
+
+
+def plain(item: _Plain, field: Field) -> None:
+    item.run(field)
+
+
+def library(item: _Library, field: Field) -> None:
+    item.act(field)  # unresolved
+
+
+def kept(item: _Kept, field: Field) -> None:
+    item.run(field)
+
+
+def untyped(item: _Untyped, field: Field) -> None:
+    item.step(field)
+
+
+def untyped_static(item: _UntypedStatic, field: Field) -> None:
+    item.step(field)  # writes
+"#;
+
+/// After a deletion of an instance's own attribute, a read finds the class-level binding of the
+/// name along the MRO, or raises: a deletion of a private class's attribute joins what the class
+/// binds there (a `staticmethod` of a function that writes), by name, under a computed name, or
+/// through `self`, and through a receiver of unknown class for each class binding the name. A
+/// class binding nothing there keeps the join, and a base outside the project, whose binding heki
+/// does not know, leaves the call unresolved.
+#[test]
+fn a_deleted_private_class_attribute_joins_what_its_class_binds() {
+    check_marks(
+        "function_values_class_level",
+        CLASS_LEVEL_DEFS,
+        CLASS_LEVEL_CALLS,
     );
 }
 

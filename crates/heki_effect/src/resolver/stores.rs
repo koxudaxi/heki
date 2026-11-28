@@ -9,9 +9,10 @@
 //! joined where the type is read ([`ModuleDecls::stores_elsewhere`], [`Elsewhere`]).
 
 use super::{
-    AttrStore, ClassDecl, ModuleDecls, ProjectDecls, StoreDependency, StoreFallbacks, StoreTarget,
-    StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, aliases_of, is_any_callable,
-    is_summarized_function, kept_in_declarations, note, of_any_class, self_aliases,
+    AttrStore, ClassBinding, ClassDecl, ModuleDecls, ProjectDecls, StoreDependency, StoreFallbacks,
+    StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, aliases_of,
+    is_any_callable, is_summarized_function, kept_in_declarations, note, of_any_class,
+    self_aliases,
 };
 use crate::ModuleInput;
 use crate::infer::Inferred;
@@ -159,6 +160,12 @@ fn untyped_key(attr: &str) -> String {
 /// The same key for the stores under a name heki cannot read through such a receiver
 /// ([`StoresElsewhere::untyped_unnamed`]): no attribute is named `.` after the dot.
 const UNTYPED_UNNAMED_KEY: &str = "..";
+
+/// The key an answer of [`ProjectDecls::attr_deleted_untyped`] notes: the attribute after a
+/// dash, which no fqn starts with.
+fn untyped_deleted_key(attr: &str) -> String {
+    format!("-{attr}")
+}
 
 /// The key an answer of [`ProjectDecls::bound_on_classes`] notes for a store under the constant
 /// name `name` through a receiver that may be a class object: the name after a colon, which no
@@ -692,6 +699,7 @@ struct Foreign {
     unnamed: BTreeSet<String>,
     untyped: BTreeSet<String>,
     untyped_unnamed: bool,
+    untyped_deleted: BTreeSet<String>,
     on_classes: BTreeSet<StoredName>,
 }
 
@@ -761,6 +769,7 @@ impl Foreign {
             unnamed: self.unnamed,
             untyped_attrs: self.untyped,
             untyped_unnamed: self.untyped_unnamed,
+            untyped_deleted: self.untyped_deleted,
             on_classes: self.on_classes,
         };
         let any = !(out.globals.is_empty()
@@ -768,6 +777,7 @@ impl Foreign {
             && out.unnamed.is_empty()
             && out.untyped_attrs.is_empty()
             && !out.untyped_unnamed
+            && out.untyped_deleted.is_empty()
             && out.on_classes.is_empty());
         any.then_some(out)
     }
@@ -3080,36 +3090,66 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
-    /// A deletion of the attribute `name` of what `obj` holds. It binds no value (a read after
-    /// it finds what the class holds, or raises), but the attribute then holds more than the
-    /// stores bind: one through a receiver other than `self` in a method of its class leaves it
-    /// unowned ([`ClassDecl::unowned_attrs`]), one of an instance of another module's class is
-    /// noted there ([`StoredElsewhere::deleted`]), one through a receiver of no class heki
-    /// knows may delete it on an instance of any class ([`StoresElsewhere::untyped_attrs`]),
-    /// and one under a name heki cannot read may delete any attribute ([`Self::unnamed`]). A
-    /// read of a global after its deletion raises, so that binds nothing.
+    /// A deletion of the attribute `name` of what `obj` holds. It binds no value: a read after
+    /// it finds the class-level binding of the name along the MRO of the instance's class, or
+    /// raises ([`ProjectDecls::class_binding`]). So it binds nothing where no class an instance
+    /// of the receiver's class may be of binds the name at class level; one that does leaves
+    /// the attribute holding more than the stores bind: unowned for a class of the module (also
+    /// through `self`, [`ClassDecl::unowned_attrs`]), and noted for one of another module
+    /// ([`StoredElsewhere::deleted`]). A deletion through a receiver of no class heki knows is
+    /// noted by name, for each class to decide when its attribute is read
+    /// ([`StoresElsewhere::untyped_deleted`]). One under a name heki cannot read deletes each
+    /// name the classes may bind ([`ProjectDecls::deletable_names`]), and may delete any
+    /// attribute ([`Self::unnamed`]) past a class heki does not know or the budget, or through
+    /// a receiver of no class heki knows. A read of a global after its deletion raises, so
+    /// that binds nothing.
     fn deleted(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
-        let attrs: Vec<&str> = match name {
-            AttrName::Named(attr) => vec![attr],
-            AttrName::OneOf(attrs) => attrs.iter().map(String::as_str).collect(),
-            AttrName::KeyOf(_) | AttrName::Built { .. } | AttrName::Unknown => {
-                return self.unnamed(out, obj, None, name, true);
-            }
+        let named: Option<Vec<&str>> = match name {
+            AttrName::Named(attr) => Some(vec![attr]),
+            AttrName::OneOf(attrs) => Some(attrs.iter().map(String::as_str).collect()),
+            AttrName::KeyOf(_) | AttrName::Built { .. } | AttrName::Unknown => None,
         };
         let holders = self.holders(obj);
-        if holders.is_empty()
-            && let Some(foreign) = out.foreign.as_deref_mut()
-        {
+        if holders.is_empty() {
+            let (Some(attrs), Some(foreign)) = (&named, out.foreign.as_deref_mut()) else {
+                return self.unnamed(out, obj, None, name, true);
+            };
             foreign
-                .untyped
+                .untyped_deleted
                 .extend(attrs.iter().map(|attr| (*attr).to_owned()));
+            return;
         }
+        let mut deleted: Vec<(Holder<'c>, Vec<&str>)> = Vec::with_capacity(holders.len());
         for holder in holders {
+            let class = match &holder {
+                Holder::Own { class, .. } => {
+                    (self.cx.project).canonical(&format!("{}.{class}", self.cx.module_name()))
+                }
+                Holder::Class(class) => class.clone(),
+                Holder::Module(_) => continue,
+            };
+            let instances = self.instance_classes(&class);
+            let attrs = match &named {
+                Some(attrs) => attrs.clone(),
+                None => match self.deletable_names(&instances) {
+                    Some(names) => names,
+                    None => return self.unnamed(out, obj, None, name, true),
+                },
+            };
+            let mut binding = Vec::with_capacity(attrs.len());
+            for attr in attrs {
+                match self.class_may_bind(&instances, attr) {
+                    Some(false) => {}
+                    Some(true) => binding.push(attr),
+                    None if named.is_some() => binding.push(attr),
+                    None => return self.unnamed(out, obj, None, name, true),
+                }
+            }
+            deleted.push((holder, binding));
+        }
+        for (holder, attrs) in deleted {
             match holder {
-                Holder::Own {
-                    class,
-                    own_self: false,
-                } => {
+                Holder::Own { class, .. } => {
                     let targets = (attrs.iter())
                         .map(|attr| StoreTarget::Attr(class.to_owned(), (*attr).to_owned()));
                     out.own.unowned.extend(targets);
@@ -3117,14 +3157,48 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 Holder::Class(class) => {
                     if let Some(foreign) = out.foreign.as_deref_mut() {
                         let deleted = foreign.attrs.entry(class).or_default();
-                        for &attr in &attrs {
+                        for attr in attrs {
                             deleted.entry(attr.to_owned()).or_default().deleted = true;
                         }
                     }
                 }
-                Holder::Own { own_self: true, .. } | Holder::Module(_) => {}
+                Holder::Module(_) => {}
             }
         }
+    }
+
+    /// The classes an instance a receiver of the canonical project class `class` holds may be
+    /// of: it and its project subclasses.
+    fn instance_classes(&self, class: &str) -> Vec<String> {
+        let mut out = self.cx.project.subclasses_of(class);
+        out.push(class.to_owned());
+        out
+    }
+
+    /// The names [`ProjectDecls::deletable_names`] gives the classes `instances`, `None` for a
+    /// class heki does not know.
+    fn deletable_names(&self, instances: &[String]) -> Option<Vec<&'c str>> {
+        let mut out: BTreeSet<&'c str> = BTreeSet::new();
+        for class in instances {
+            out.extend(self.cx.project.deletable_names(class)?);
+        }
+        Some(out.into_iter().collect())
+    }
+
+    /// Whether a class-level binding of `attr` may give an instance of one of the classes
+    /// `instances` a value once its own attribute is deleted ([`ProjectDecls::class_binding`]);
+    /// `None` past the budget.
+    fn class_may_bind(&self, instances: &[String], attr: &str) -> Option<bool> {
+        let project = self.cx.project;
+        for class in instances {
+            if !self.budget.take(1) {
+                return None;
+            }
+            if project.class_binding(class, attr) != ClassBinding::None {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// A store of an attribute heki cannot name or pair with its value (`name`:
@@ -3585,6 +3659,9 @@ pub(super) struct Elsewhere {
     /// Some module stores under a name heki cannot read through such a receiver
     /// ([`StoresElsewhere::untyped_unnamed`]).
     untyped_unnamed: bool,
+    /// The attributes some module deletes through such a receiver
+    /// ([`StoresElsewhere::untyped_deleted`]).
+    untyped_deleted: FxHashSet<String>,
     /// The constant names some module stores under through a receiver that may be a class
     /// object ([`StoresElsewhere::on_classes`]).
     on_classes: FxHashSet<String>,
@@ -3663,6 +3740,8 @@ impl Elsewhere {
         if self.untyped_unnamed != after.untyped_unnamed {
             out.insert(UNTYPED_UNNAMED_KEY.to_owned());
         }
+        let deleted = (self.untyped_deleted).symmetric_difference(&after.untyped_deleted);
+        out.extend(deleted.map(|attr| untyped_deleted_key(attr)));
         let on_classes = (self.on_classes).symmetric_difference(&after.on_classes);
         out.extend(on_classes.map(|name| on_classes_key(name)));
         if self.on_classes_built != after.on_classes_built {
@@ -3731,6 +3810,8 @@ impl ProjectDecls {
             out.untyped_attrs
                 .extend(stores.untyped_attrs.iter().cloned());
             out.untyped_unnamed |= stores.untyped_unnamed;
+            out.untyped_deleted
+                .extend(stores.untyped_deleted.iter().cloned());
             for name in &stores.on_classes {
                 match name {
                     StoredName::Named(n) => out.on_classes.insert(n.clone()),
@@ -3874,6 +3955,14 @@ impl ProjectDecls {
         self.read(|k| note(&mut k.grown_globals, &untyped_key(attr)));
         self.read(|k| note(&mut k.grown_globals, UNTYPED_UNNAMED_KEY));
         self.elsewhere.untyped_attrs.contains(attr) || self.elsewhere.untyped_unnamed
+    }
+
+    /// Whether some module deletes `attr` through a receiver of no class heki knows
+    /// ([`StoresElsewhere::untyped_deleted`]): a read of it on an instance of any class may
+    /// then find the class-level binding ([`ProjectDecls::class_binding`]).
+    pub(crate) fn attr_deleted_untyped(&self, attr: &str) -> bool {
+        self.read(|k| note(&mut k.grown_globals, &untyped_deleted_key(attr)));
+        self.elsewhere.untyped_deleted.contains(attr)
     }
 
     /// Whether some module may store `name` through a receiver that may be a class object

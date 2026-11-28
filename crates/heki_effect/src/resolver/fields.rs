@@ -10,9 +10,9 @@
 use super::sentinels::{field_default, init_left_on, named_value};
 use super::stores::{AttrName, AttrOp, attr_op};
 use super::{
-    CHA_CANDIDATE_LIMIT, FunctionDecl, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES, PassedFlag,
-    ProjectDecls, ReadOnlyKind, TypeCtx, dataclass_decorator, decorator_parts, note, qualifiers,
-    unquote,
+    CHA_CANDIDATE_LIMIT, ClassBinding, FunctionDecl, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES,
+    PassedFlag, ProjectDecls, ReadOnlyKind, TypeCtx, dataclass_decorator, decorator_parts, note,
+    qualifiers, unquote,
 };
 use crate::ModuleInput;
 use crate::infer::Inferred;
@@ -490,11 +490,15 @@ impl ProjectDecls {
     /// Whether code of the project other than the constructor may store `attr` on an instance
     /// of exactly `class`, beyond the stores of an attribute without a declared type that
     /// [`Self::field_holds_given`] reads from each class along the MRO ([`Self::attr_store`]):
-    /// a store through a receiver of no class heki knows, through a receiver of a class along
-    /// the MRO in another module, or in its module of an attribute it declares a type for
+    /// a store through a receiver of no class heki knows (or a deletion, where the class binds
+    /// the name at class level), through a receiver of a class along the MRO in another module, or in its module of an attribute it declares a type for
     /// (`Callable[...]`, [`super::ClassDecl::annotated_stores`]).
     fn stored_outside_constructor(&self, class: &str, attr: &str) -> bool {
+        let deleted_untyped = || {
+            self.attr_deleted_untyped(attr) && self.class_binding(class, attr) != ClassBinding::None
+        };
         self.attr_stored_untyped(attr)
+            || deleted_untyped()
             || self.mro(class).iter().any(|c| {
                 self.read(|k| note(&mut k.class_facts, c));
                 self.attr_stored_elsewhere(c, attr)
@@ -1284,8 +1288,10 @@ impl Values<'_, '_> {
     /// instance of it may be of; one under a name heki cannot read, or a namespace of such an
     /// instance (`vars(obj)`, `obj.__dict__`), may bind any value to any attribute. A store
     /// through a receiver of no class heki knows may bind any value to the attribute of any
-    /// class. The one store `__init__` makes of a parameter through `self` is the
-    /// construction's ([`super::ClassDecl::init_params`]).
+    /// class. A deletion through such a receiver of a class leaves a read to find what each
+    /// class binds at class level ([`ProjectDecls::deleted_value`]), under a name heki cannot
+    /// read of any attribute. The one store `__init__` makes of a parameter through `self` is
+    /// the construction's ([`super::ClassDecl::init_params`]).
     fn other_stores(
         &self,
         f: &IrFunction,
@@ -1307,11 +1313,11 @@ impl Values<'_, '_> {
             }
             let key_name =
                 |v: VarId| super::stores::key_name(self.cx, f, v, &|x| shape.inst(x), &vals);
-            // A deletion leaves a read to find what the class holds, or raise.
-            let (obj, names, value) = match attr_op(&inst.kind, |v| vals.get(&v), key_name) {
-                Some(AttrOp::Store { obj, name, value }) => (obj, name, Some(value)),
-                Some(AttrOp::Delete { obj, name }) => (obj, name, None),
-                Some(AttrOp::Namespace { obj, .. }) => (obj, AttrName::Unknown, None),
+            let (obj, names, value, deletes) = match attr_op(&inst.kind, |v| vals.get(&v), key_name)
+            {
+                Some(AttrOp::Store { obj, name, value }) => (obj, name, Some(value), false),
+                Some(AttrOp::Delete { obj, name }) => (obj, name, None, true),
+                Some(AttrOp::Namespace { obj, .. }) => (obj, AttrName::Unknown, None, false),
                 None => continue,
             };
             let named: Vec<&str> = match &names {
@@ -1322,12 +1328,32 @@ impl Values<'_, '_> {
             let Some(classes) = self.receiver_classes(obj, selfs) else {
                 // Such a store under a name heki cannot read, or through a namespace, leaves
                 // every attribute open by the store pass's own facts
-                // ([`ProjectDecls::attr_stored_untyped`]).
+                // ([`ProjectDecls::attr_stored_untyped`]), and each class decides what a
+                // deletion leaves ([`ProjectDecls::attr_deleted_untyped`]).
+                if deletes {
+                    continue;
+                }
                 for attr in named.into_iter().filter(|a| scope.names.contains(a)) {
                     out.hold(ANY_CLASS, attr, BoundObjects::Open);
                 }
                 continue;
             };
+            if deletes {
+                for class in classes {
+                    for c in held_instance_classes(project, &class, tracked) {
+                        let fields = tracked_fields(project, &c, tracked);
+                        // A deletion under a name heki cannot read may delete any of them.
+                        let deleted: Vec<Box<str>> = (fields.held.iter())
+                            .map(|p| p.attr.clone())
+                            .filter(|attr| named.is_empty() || named.contains(&&**attr))
+                            .collect();
+                        for attr in deleted {
+                            out.hold(&c, &attr, project.deleted_value(&c, &attr));
+                        }
+                    }
+                }
+                continue;
+            }
             let held = match value {
                 Some(v) if !named.is_empty() => self.stored_value(shape, v),
                 _ => BoundObjects::Open,
@@ -1811,6 +1837,17 @@ impl Values<'_, '_> {
 }
 
 impl ProjectDecls {
+    /// What the attribute `attr` of an instance of exactly the project class `class` holds for
+    /// a call once a deletion removes the instance's own attribute: the class-level binding's
+    /// objects ([`Self::class_binding`]), none where the read raises.
+    fn deleted_value(&self, class: &str, attr: &str) -> BoundObjects {
+        match self.class_binding(class, attr) {
+            ClassBinding::None => BoundObjects::nothing(),
+            ClassBinding::Objects(objects) => BoundObjects::of(objects),
+            ClassBinding::Unknown => BoundObjects::Open,
+        }
+    }
+
     /// Whether the field `attr` of an instance of the project class `class` holds an object
     /// that rejects every in-place change (`MUT108`): `class` and each of its subclasses hold in
     /// it what their constructions bind ([`Self::field_holds_given`]), some module makes an
@@ -2047,6 +2084,16 @@ impl ProjectDecls {
                         named.extend(names.iter().cloned());
                     }
                     None => {}
+                }
+            }
+            // A deletion through a receiver of unknown class leaves a read to find what the
+            // instance's class binds.
+            if self.attr_deleted_untyped(attr) {
+                for c in &family {
+                    match self.deleted_value(c, attr) {
+                        BoundObjects::Open => return None,
+                        BoundObjects::Named { names, .. } => named.extend(names),
+                    }
                 }
             }
             if !made || named.is_empty() {

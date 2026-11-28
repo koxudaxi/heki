@@ -1043,10 +1043,12 @@ return gives the same attribute of its receiver (`return self._db`, also of an `
 `ReturnFact::self_attr`, the walk `FunctionDecl::returns_param` makes) returns what the whole
 project stores there, which pass 2 decides (`ProjectDecls::held_attr`): the attribute's Priority
 3 type when it is an instance of one class and every class whose code may store into the
-instance stores it only through `self` in its own methods. A store or a deletion through
-another receiver of the class, from another module, or through a receiver of no class heki
-knows anywhere in the project (`app.db = v`, `del app.db`, `StoresElsewhere::untyped_attrs`,
-which may be such an instance; a read after a deletion finds what the class holds), a store
+instance stores it only through `self` in its own methods. A store through another receiver of
+the class, from another module, or through a receiver of no class heki knows anywhere in the
+project (`app.db = v`, `StoresElsewhere::untyped_attrs`, which may be such an instance), a
+deletion where a class an instance may be of binds the name at class level, which a read after
+it finds (`del app.db`, any receiver: `ProjectDecls::class_binding`,
+`StoresElsewhere::untyped_deleted`), a store
 of a value the `None` constant reaches (`Database(url) if url else None`), and an annotation of
 the attribute allowing `None` leave it open (`ClassDecl::unowned_attrs`); a value an annotation
 allowing `None` types elsewhere (a parameter `db: Database | None`) is the class it names, as
