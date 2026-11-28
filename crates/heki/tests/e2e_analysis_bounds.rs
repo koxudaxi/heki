@@ -3,7 +3,8 @@
 //! cells child scopes read, the entries of a contract target's container through views and aliases,
 //! and through items and attributes a helper handed it reaches, once per narrowing scope, the
 //! stores of the cells a comprehension's assignment expressions bind and the reads seeing them, the
-//! iterables child scopes receive from the functions creating them, the fixpoint joining the stores
+//! iterables child scopes receive from the functions creating them, the displays many loops
+//! iterate, whose items decide the loops' branches, the fixpoint joining the stores
 //! of attributes, the names its functions store and read, the stores through namespaces and
 //! `setattr`, the classes whose code may store into an instance, the size of the Soundness lane's
 //! proof state, the values `EFF107` follows from a task factory, the walk to the callable a builtin
@@ -2573,6 +2574,53 @@ fn names_unpacked_from_one_display_find_its_starred_elements_once() {
     assert!(
         !found.iter().any(|d| d["rule_code"] == "DATA101"),
         "{found:#?}"
+    );
+}
+
+/// `loops` loops over one tuple display of `loops` starred elements and a plain one, each
+/// leaving on its first item, with a blocking call in the body and one in the `else`.
+fn loops_over_one_starred_display(loops: usize) -> String {
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "async def scan(xs):".to_owned(),
+        format!("    names = ({}1,)", "*xs, ".repeat(loops)),
+    ];
+    for _ in 0..loops {
+        lines.extend(
+            [
+                "    for _ in names:",
+                "        time.sleep(1)",
+                "        break",
+                "    else:",
+                "        time.sleep(2)",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Many loops over one display with as many starred elements before its plain one: whether it
+/// yields an item is decided once for the display, not once per loop, so every `else` is dead
+/// and only the bodies' calls are reported.
+#[test]
+fn loops_over_one_display_decide_its_items_once() {
+    let found = check_linear(512, |n| {
+        let p = Project::new(&format!("bounds_loops_one_display_{n}"));
+        p.write("m.py", &loops_over_one_starred_display(n));
+        p
+    });
+    // One report for the function, at the first body: the 512 bodies, no `else`.
+    let blocking: Vec<(u64, &str)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| (d["line"].as_u64().unwrap(), d["message"].as_str().unwrap()))
+        .collect();
+    assert!(
+        matches!(blocking[..], [(7, m)] if m.contains("(+511 more async call sites")),
+        "{blocking:#?}"
     );
 }
 
