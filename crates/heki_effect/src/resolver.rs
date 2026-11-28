@@ -57,7 +57,9 @@ pub(crate) mod stores;
 mod type_names;
 mod workspace;
 
-pub use fields::{Changeable, FieldDefault, FieldValues, InitField, InitFields};
+pub use fields::{
+    BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
+};
 pub use forwarded::{ForwardedReturn, ForwardingCall};
 pub use handed::{CalledMember, HandingCall};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
@@ -71,7 +73,7 @@ struct Indexes {
     returning_names: FxHashSet<String>,
     alias_names: FxHashSet<String>,
     frozen: FxHashSet<String>,
-    built: FxHashSet<String>,
+    built: FxHashMap<String, Option<bool>>,
     typed_dicts: FxHashSet<String>,
     protocol_classes: FxHashSet<String>,
     protocols: FxHashMap<String, Option<Vec<String>>>,
@@ -801,6 +803,13 @@ pub struct ClassDecl {
     /// is no class the class's own methods alone decide ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub unowned_attrs: Box<[Box<str>]>,
+    /// Of a class with generated-constructor fields (`init_fields`): the attributes the
+    /// module's code stores in its instances that the class declares a type for, sorted, which
+    /// `attr_stores` leaves to the declaration (`Callable[...]`, a class): through `self` or
+    /// another receiver of the class, also through `object.__setattr__`
+    /// ([`ProjectDecls::field_holds_given`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub annotated_stores: Box<[Box<str>]>,
     /// The only stores heki cannot name are those `__setstate__` makes from its state, which
     /// restore what an instance held when pickle or copy took the state
     /// ([`ProjectDecls::restores_hold`]).
@@ -824,9 +833,9 @@ pub struct ClassDecl {
     /// with a container type inside (`MUT108`). Class variables and class-level constants of
     /// other classes are not.
     pub readonly_attrs: BTreeSet<String>,
-    /// The class's decorators (resolved heads) with the `frozen=` each passes: a decorator
-    /// function carrying a `dataclass_transform` builds the class.
-    pub decorators: Vec<(String, Option<bool>)>,
+    /// The class's decorators: a decorator function carrying a `dataclass_transform` builds the
+    /// class.
+    pub decorators: Vec<ClassDecorator>,
     /// The resolved `metaclass=` of the class statement.
     pub metaclass: Option<String>,
     /// The class statement names a metaclass other than `type` and `abc.ABCMeta`, also one heki
@@ -837,6 +846,9 @@ pub struct ClassDecl {
     pub custom_metaclass: bool,
     /// The `frozen=` keyword of the class statement (`class C(Base, frozen=False)`).
     pub frozen_keyword: Option<bool>,
+    /// The `kw_only=` keyword of the class statement (`class C(Base, kw_only=True)`).
+    #[serde(default, skip_serializing_if = "PassedFlag::is_absent")]
+    pub kw_only_keyword: PassedFlag,
     /// The class statement passes a keyword other than `metaclass=`, or unpacks a mapping of
     /// them (`class M(BaseModel, validate_assignment=True)`): a configuration of what a base or
     /// the metaclass makes of the class ([`ProjectDecls::attr_write_stores_value`]).
@@ -851,17 +863,23 @@ pub struct ClassDecl {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opens_typed_dict_keys: bool,
     /// `@dataclass_transform(...)` on this class (as a base class or metaclass of the classes it
-    /// builds): `Some(frozen_default)`.
-    pub transform: Option<bool>,
+    /// builds).
+    pub transform: Option<Transform>,
     /// `@dataclass` / `@dataclasses.dataclass` on the class: its class-body annotations declare
     /// instance fields ([`ProjectDecls::field_defaults`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dataclass: Option<Dataclass>,
-    /// The fields the constructor a `NamedTuple` or a `@dataclass(frozen=True)` generates for
-    /// the class binds, its own in order ([`ProjectDecls::constructor_fields`]): what an
-    /// instance it makes holds in them. Boxed: few classes have one.
+    /// The fields the constructor a `NamedTuple`, a `@dataclass`, or a `dataclass_transform`
+    /// generates for the class binds, its own in order ([`ProjectDecls::constructor_fields`]):
+    /// what an instance it makes holds in them. Boxed: most classes have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub init_fields: Option<Box<InitFields>>,
+    /// The attributes the class's own `__init__` binds to one of its parameters as passed
+    /// (`self._hook = hook`), each with the parameter's position (the receiver counted), sorted:
+    /// no other store through `self` in the class's methods binds them
+    /// ([`ProjectDecls::constructed_value`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub init_params: Box<[(Box<str>, u8)]>,
     /// What the class's own body and methods store in its attributes (`attr = [...]` in the
     /// body, `self.attr = ...` in a method): `Some` when every store is a small display that
     /// none of them grows (`heki_ir::FnIndex::stored_display`), `None` when an attribute is
@@ -1118,8 +1136,8 @@ pub struct FunctionDecl {
     /// checker reports a read-only argument passed there (`MUT108`).
     pub mutable_params: u64,
     /// `@dataclass_transform(...)` on some definition of this decorator function (PEP 681: an
-    /// overload or the implementation): `Some(frozen_default)` (`MUT108`).
-    pub transform: Option<bool>,
+    /// overload or the implementation) (`MUT108`).
+    pub transform: Option<Transform>,
     /// The Layer 2 symbol of a decorator that runs the function on another thread, on every
     /// definition: a catalog entry with `offloads_blocking_arg = 0`, applied directly or as a
     /// decorator factory (`@sync_to_async`, `@sync_to_async(thread_sensitive=False)`,
@@ -2638,6 +2656,88 @@ fn keyword_bool(args: &str, name: &str) -> Option<bool> {
     })
 }
 
+/// What call arguments or class keywords pass as the boolean flag `name` (`kw_only=True`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PassedFlag {
+    /// They pass none.
+    #[default]
+    Absent,
+    /// A `True` / `False` literal.
+    Literal(bool),
+    /// Another value, or a `**` mapping that may hold the flag.
+    Unread,
+}
+
+impl PassedFlag {
+    /// The flag the arguments `args` (the source between the call's parentheses) pass as `name`.
+    pub(crate) fn of_args(args: &str, name: &str) -> PassedFlag {
+        let mut out = PassedFlag::Absent;
+        for arg in split_top_level(args, ',') {
+            let arg = arg.trim();
+            if arg.starts_with("**") {
+                return PassedFlag::Unread;
+            }
+            if let Some((k, v)) = arg.split_once('=')
+                && k.trim() == name
+            {
+                out = bool_literal(v).map_or(PassedFlag::Unread, PassedFlag::Literal);
+            }
+        }
+        out
+    }
+
+    /// The flag, `default` when none is passed; `None` for one heki does not read.
+    pub(crate) fn or(self, default: Option<bool>) -> Option<bool> {
+        match self {
+            PassedFlag::Absent => default,
+            PassedFlag::Literal(flag) => Some(flag),
+            PassedFlag::Unread => None,
+        }
+    }
+
+    fn is_absent(&self) -> bool {
+        *self == PassedFlag::Absent
+    }
+}
+
+/// A decorator of a class.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassDecorator {
+    /// The resolved head (`pkg.models.model` for `@model(frozen=True)`).
+    pub head: String,
+    /// The `frozen=` literal it passes.
+    pub frozen: Option<bool>,
+    /// The `kw_only=` it passes.
+    #[serde(default, skip_serializing_if = "PassedFlag::is_absent")]
+    pub kw_only: PassedFlag,
+}
+
+/// The defaults a PEP 681 `dataclass_transform` sets for the classes it builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transform {
+    pub frozen_default: bool,
+    /// Whether the fields of the classes it builds are keyword-only unless a class passes
+    /// `kw_only=`: `None` for a value that is no literal.
+    pub kw_only_default: Option<bool>,
+}
+
+impl Transform {
+    /// The transform of a definition carrying `a` and one carrying `b` (an overload and the
+    /// implementation of a decorator): a frozen default wins, keyword-only defaults that differ
+    /// are not known.
+    fn join(a: Option<Transform>, b: Option<Transform>) -> Option<Transform> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(Transform {
+                frozen_default: a.frozen_default || b.frozen_default,
+                kw_only_default: (a.kw_only_default == b.kw_only_default)
+                    .then_some(a.kw_only_default)
+                    .flatten(),
+            }),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
 /// Whether the class decorator `text` (its source) is `dataclass` / `dataclasses.dataclass`
 /// (resolved through the module's imports), and then whether it passes `frozen=True`.
 pub(crate) fn dataclass_decorator(
@@ -2649,16 +2749,18 @@ pub(crate) fn dataclass_decorator(
 }
 
 /// Whether the decorator `text` is PEP 681 `typing.dataclass_transform` /
-/// `typing_extensions.dataclass_transform`, and then its `frozen_default`.
+/// `typing_extensions.dataclass_transform`, and then the defaults it sets.
 pub(crate) fn transform_decorator(
     text: &str,
     resolve: &impl Fn(&str) -> Option<String>,
-) -> Option<bool> {
+) -> Option<Transform> {
     let (head, args) = decorator_parts(text);
     let fqn = resolve(head)?;
     let module = fqn.strip_suffix(".dataclass_transform")?;
-    matches!(module, "typing" | "typing_extensions")
-        .then(|| keyword_bool(args, "frozen_default") == Some(true))
+    matches!(module, "typing" | "typing_extensions").then(|| Transform {
+        frozen_default: keyword_bool(args, "frozen_default") == Some(true),
+        kw_only_default: PassedFlag::of_args(args, "kw_only_default").or(Some(false)),
+    })
 }
 
 /// Bases that make a class a `NamedTuple` (frozen) or a `TypedDict`.
@@ -2903,8 +3005,10 @@ pub struct ProjectDecls {
     typed_dicts: FxHashSet<String>,
     /// Every frozen project class (`Self::transform_builds`).
     frozen: FxHashSet<String>,
-    /// Every project class a PEP 681 `dataclass_transform` builds (`Self::transform_builds`).
-    built: FxHashSet<String>,
+    /// Every project class a PEP 681 `dataclass_transform` builds (`Self::transform_builds`),
+    /// with whether the fields it declares itself are keyword-only: `None` when the settings that
+    /// may apply disagree or one is no literal.
+    built: FxHashMap<String, Option<bool>>,
     /// Every project protocol ([`Self::is_protocol`]).
     protocol_classes: FxHashSet<String>,
     /// Every project protocol with the project classes implementing it structurally
@@ -2934,6 +3038,10 @@ pub struct ProjectDecls {
     /// What every project module binds to each read-only container field of a class, by class
     /// and field (`ModuleDecls::field_values`, [`Self::field_rejects_changes`]).
     field_values: FxHashMap<(String, String), Changeable>,
+    /// What every project module's constructions bind to the attributes of the instances of
+    /// private classes, by class and attribute (`FieldValues::held`,
+    /// [`Self::constructed_value`]).
+    held_values: FxHashMap<(String, String), BoundObjects>,
     /// Some project module calls `__setstate__` itself (`ModuleDecls::calls_setstate`).
     setstate_called: bool,
     /// The packages whose `__path__` a project module changes (`ModuleDecls::path_changes`, the
@@ -2962,6 +3070,11 @@ pub struct ProjectDecls {
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
+    /// The answers of [`Self::constructed_value`] so far, by class and attribute; cleared with
+    /// the indexes.
+    constructed_values: KeptAnswers<(String, String), Option<fields::ConstructedValue>>,
+    /// The answers of [`Self::copy_of`] so far, by class and depth; cleared with the indexes.
+    copies: KeptAnswers<(String, CopyDepth), CopyMade>,
     /// The answers of [`Self::capacity`] so far; cleared with the indexes.
     capacities: KeptAnswers<CapacityOf, CapacityOf>,
     /// The answers of [`Self::star_binding`] so far, by module and name; cleared with the
@@ -3304,7 +3417,11 @@ impl ProjectDecls {
         out.returning_names = differ(&before.returning_names, &self.returning_names);
         out.alias_names = differ(&before.alias_names, &self.alias_names);
         out.class_facts = differ(&before.frozen, &self.frozen);
-        out.class_facts.extend(differ(&before.built, &self.built));
+        for class in before.built.keys().chain(self.built.keys()) {
+            if before.built.get(class) != self.built.get(class) {
+                out.class_facts.insert(class.clone());
+            }
+        }
         out.class_facts
             .extend(differ(&before.typed_dicts, &self.typed_dicts));
         out.class_facts
@@ -3346,7 +3463,11 @@ impl ProjectDecls {
     /// The joins only the completed declarations decide, which [`DeclPasses`] compares across
     /// an update.
     fn completed_joins(&self) -> CompletedJoins {
-        (self.elsewhere.clone(), self.field_values.clone())
+        (
+            self.elsewhere.clone(),
+            self.field_values.clone(),
+            self.held_values.clone(),
+        )
     }
 
     fn indexes(&self) -> Indexes {
@@ -3383,6 +3504,8 @@ impl ProjectDecls {
         self.class_constants.clear();
         self.attr_joins.clear();
         self.held_attrs.clear();
+        self.constructed_values.clear();
+        self.copies.clear();
         self.capacities.clear();
         self.star_bindings.clear();
         self.late_star_bindings.clear();
@@ -3477,7 +3600,7 @@ impl ProjectDecls {
             .collect();
         self.setstate_called = self.modules.values().any(|m| m.calls_setstate);
         self.elsewhere = self.stores_elsewhere();
-        self.field_values = self.joined_field_values();
+        (self.field_values, self.held_values) = self.joined_field_values();
         self.getattr_open = self.getattr_hooks_changed();
         self.changed_paths = self.package_path_changes();
         self.copy_registered = self
@@ -3865,27 +3988,38 @@ impl ProjectDecls {
     /// metaclass, and their subclasses). Frozen are `ClassDecl::is_frozen`
     /// (`@dataclass(frozen=True)`, `NamedTuple`), and the classes a
     /// `dataclass_transform(frozen_default=True)` builds unless they pass `frozen=False`.
-    fn transform_builds(&self) -> (FxHashSet<String>, FxHashSet<String>) {
+    ///
+    /// The fields a built class declares itself are keyword-only as the `kw_only=` its
+    /// transform's decorator call or its class statement passes says, or as the transform's
+    /// `kw_only_default` says when it passes none. A class keyword of a base may also apply to a
+    /// class deriving from it (the runtime decides): one other than the default leaves the
+    /// setting unknown.
+    fn transform_builds(&self) -> (FxHashSet<String>, FxHashMap<String, Option<bool>>) {
         let mut frozen = FxHashSet::default();
-        let mut built = FxHashSet::default();
+        let mut built: FxHashMap<String, Option<bool>> = FxHashMap::default();
+        let mut build = |class: String, kw_only: Option<bool>| {
+            let setting = built.entry(class).or_insert(kw_only);
+            if *setting != kw_only {
+                *setting = None;
+            }
+        };
         let mut transforms = Vec::new();
         let mut metaclass_users = Vec::new();
         for m in self.modules.values() {
             for (q, c) in &m.classes {
-                // Whether a decorator function carrying a transform builds the class frozen.
-                let decorated = c
-                    .decorators
-                    .iter()
-                    .filter_map(
-                        |(dec, frozen_arg)| match self.symbol(&self.canonical(dec)) {
-                            Symbol::Function(_, d) => d.transform.map(|t| frozen_arg.unwrap_or(t)),
-                            _ => None,
-                        },
-                    )
-                    .reduce(|a, b| a || b);
                 let fqn = || format!("{}.{q}", m.module_name);
-                if decorated.is_some() {
-                    built.insert(fqn());
+                // Whether a decorator function carrying a transform builds the class frozen.
+                let mut decorated: Option<bool> = None;
+                for dec in &c.decorators {
+                    let Symbol::Function(_, d) = self.symbol(&self.canonical(&dec.head)) else {
+                        continue;
+                    };
+                    let Some(t) = d.transform else {
+                        continue;
+                    };
+                    let frozen = dec.frozen.unwrap_or(t.frozen_default);
+                    decorated = Some(decorated.unwrap_or(false) || frozen);
+                    build(fqn(), dec.kw_only.or(t.kw_only_default));
                 }
                 if c.is_frozen || decorated == Some(true) {
                     frozen.insert(fqn());
@@ -3898,7 +4032,7 @@ impl ProjectDecls {
                 }
             }
         }
-        for (t, default) in transforms {
+        for (t, transform) in transforms {
             let mut built_by = self.subclasses_of(&t);
             let users: Vec<String> = metaclass_users
                 .iter()
@@ -3910,15 +4044,25 @@ impl ProjectDecls {
                 built_by.push(u);
             }
             for b in built_by {
+                let mro = self.mro(&b);
                 // The first `frozen=` class keyword along the MRO decides.
-                let keyword = self
-                    .mro(&b)
-                    .iter()
-                    .find_map(|c| self.class(c)?.frozen_keyword);
-                if keyword.unwrap_or(default) {
+                let keyword = mro.iter().find_map(|c| self.class(c)?.frozen_keyword);
+                if keyword.unwrap_or(transform.frozen_default) {
                     frozen.insert(b.clone());
                 }
-                built.insert(b);
+                let default = transform.kw_only_default;
+                let keyword = |c: &String| {
+                    self.class(c)
+                        .map_or(PassedFlag::Absent, |d| d.kw_only_keyword)
+                };
+                let inherited = (mro.iter().skip(1).map(keyword))
+                    .all(|k| k.is_absent() || k.or(None) == default);
+                let own = mro.first().map_or(PassedFlag::Absent, keyword);
+                let kw_only = match own {
+                    PassedFlag::Absent if !inherited => None,
+                    own => own.or(default),
+                };
+                build(b, kw_only);
             }
         }
         (frozen, built)
@@ -3928,7 +4072,7 @@ impl ProjectDecls {
     /// annotations declare as instance fields.
     fn field_defaults(&self, class: &str) -> FieldDefaults {
         self.read(|k| note(&mut k.class_facts, class));
-        if self.built.contains(class) {
+        if self.built.contains_key(class) {
             return FieldDefaults::Replaced;
         }
         match self.class(class).and_then(|d| d.dataclass) {
@@ -5840,7 +5984,7 @@ impl ProjectDecls {
     fn may_store_defaults(&self, class: &str, decl: &ClassDecl) -> bool {
         self.read(|k| note(&mut k.class_facts, class));
         decl.dataclass.is_some() && self.own_method(class, "__init__").is_some()
-            || self.built.contains(class)
+            || self.built.contains_key(class)
             || self.mro(class).iter().any(|c| {
                 !self.is_project_class(c)
                     && !PLAIN_BASES.contains(&c.as_str())
@@ -5933,8 +6077,19 @@ impl ProjectDecls {
     /// `__reduce__`, whose default reads `__getstate__` and makes the copy take the state
     /// through `__setstate__` when the class defines one; with none of them, the copy is a new
     /// instance whose attributes are the original's values, or deep copies of them.
+    ///
+    /// The answer is kept per class and depth for the life of the indexes, so the copies of
+    /// instances of one class walk its subclasses once; the catalog is the project's, fixed while
+    /// the indexes are (a change of the configuration loads the project again).
     pub fn copy_of(&self, class: &str, depth: CopyDepth, kb: &EffectiveEcosystemKb) -> CopyMade {
         let class = self.canonical(class);
+        self.kept(&self.copies, (class.clone(), depth), || {
+            self.find_copy_of(&class, depth, kb)
+        })
+    }
+
+    /// [`Self::copy_of`] of the canonical `class`, decided.
+    fn find_copy_of(&self, class: &str, depth: CopyDepth, kb: &EffectiveEcosystemKb) -> CopyMade {
         let hooks = copy_hooks(depth);
         let hooked = |d: &ClassDecl| hooks.iter().any(|h| d.members.contains(*h));
         // A base outside the project: one known to define none of the hooks, or one whose
@@ -5945,17 +6100,17 @@ impl ProjectDecls {
                     .lookup(&format!("{c}.{}", hooks[0]))
                     .is_some_and(|e| e.copy_sanitizer == Some(depth))
         };
-        if self.copy_decided_by_class(&class, depth) {
+        if self.copy_decided_by_class(class, depth) {
             return CopyMade::Hooked;
         }
-        let mro = self.mro(&class);
+        let mro = self.mro(class);
         let mut answer = CopyMade::Attributes;
         for c in &mro {
             if !self.is_project_class(c) && !known_base(c) {
                 answer = CopyMade::Open;
             }
         }
-        for c in self.value_classes(&class) {
+        for c in self.value_classes(class) {
             self.read(|k| note(&mut k.class_facts, &c));
             let Some(d) = self.class(&c) else { continue };
             let lookup_hooks = ["__getattr__", "__getattribute__"];
@@ -7035,7 +7190,7 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> Option<FieldItems> {
         let decorated = |d: &ClassDecl| {
-            (d.decorators.iter()).find_map(|(head, _)| kb.decorator_fields(head, attr))
+            (d.decorators.iter()).find_map(|dec| kb.decorator_fields(&dec.head, attr))
         };
         self.row_of_every_value(&self.canonical(class), |mro| {
             self.row_along(mro, attr, |c| kb.base_fields(c, attr), decorated)
@@ -7620,7 +7775,11 @@ pub struct DeclPasses {
 
 /// The joins over every module that only the completed declarations decide
 /// ([`ProjectDecls::completed_joins`]).
-type CompletedJoins = (stores::Elsewhere, FxHashMap<(String, String), Changeable>);
+type CompletedJoins = (
+    stores::Elsewhere,
+    FxHashMap<(String, String), Changeable>,
+    FxHashMap<(String, String), BoundObjects>,
+);
 
 impl DeclPasses {
     /// From the completed declarations of every module (`.py` implementations after `.pyi`
@@ -7674,13 +7833,19 @@ impl DeclPasses {
     ) -> DeclKeys {
         let mut out = before.map_or_else(DeclKeys::default, |b| self.structural.index_changes(b));
         out.modules.insert(module.to_owned());
-        let (elsewhere, field_values) = before_stores;
+        let (elsewhere, field_values, held_values) = before_stores;
         out.grown_globals
             .extend(elsewhere.changes(&self.completed.elsewhere));
         let now = &self.completed.field_values;
         for key in field_values.keys().chain(now.keys()) {
             if field_values.get(key) != now.get(key) {
                 out.class_facts.insert(fields::field_key(&key.0, &key.1));
+            }
+        }
+        let now = &self.completed.held_values;
+        for key in held_values.keys().chain(now.keys()) {
+            if held_values.get(key) != now.get(key) {
+                out.class_facts.insert(fields::held_key(&key.0, &key.1));
             }
         }
         out
@@ -8102,6 +8267,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 )
             });
         let frozen_keyword = keyword("frozen").and_then(bool_literal);
+        let kw_only_keyword = keyword("kw_only").map_or(PassedFlag::Absent, |v| {
+            bool_literal(v).map_or(PassedFlag::Unread, PassedFlag::Literal)
+        });
         let passes_keywords = class.keywords.iter().any(|(k, _)| k != "metaclass");
         let closed_keyword = keyword("closed").map(|v| bool_literal(v) == Some(true));
         let opens_typed_dict_keys = class
@@ -8130,6 +8298,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.metaclass = metaclass;
             c.custom_metaclass = custom_metaclass;
             c.frozen_keyword = frozen_keyword;
+            c.kw_only_keyword = kw_only_keyword;
             c.passes_keywords = passes_keywords;
             c.closed_keyword = closed_keyword;
             c.opens_typed_dict_keys = opens_typed_dict_keys;
@@ -8207,8 +8376,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     }
     class_properties(input, &mut decls);
     // PEP 681 `dataclass_transform` on a decorator function: any definition (an overload or the
-    // implementation) carries it; `Some(true)` (`frozen_default`) wins.
-    let mut transforms: FxHashMap<&str, Option<bool>> = FxHashMap::default();
+    // implementation) carries it ([`Transform::join`]).
+    let mut transforms: FxHashMap<&str, Option<Transform>> = FxHashMap::default();
     for f in input
         .ir
         .functions
@@ -8221,7 +8390,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             .iter()
             .find_map(|d| transform_decorator(d, &resolve));
         let slot = transforms.entry(&f.qualname).or_insert(None);
-        *slot = (*slot).max(t);
+        *slot = Transform::join(*slot, t);
     }
     // Definitions sharing a qualname (a property's setter, conditional definitions) must agree.
     let mut returned_params: FxHashMap<&str, Option<HandedBack>> = FxHashMap::default();
@@ -10250,8 +10419,8 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         dataclass: Option<Dataclass>,
         fields: BTreeSet<String>,
         readonly: BTreeSet<String>,
-        decorators: Vec<(String, Option<bool>)>,
-        transform: Option<bool>,
+        decorators: Vec<ClassDecorator>,
+        transform: Option<Transform>,
     }
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let mut found: Vec<Found> = Vec::new();
@@ -10286,7 +10455,11 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             .iter()
             .filter_map(|d| {
                 let (head, args) = decorator_parts(d);
-                Some((resolve(head)?, keyword_bool(args, "frozen")))
+                Some(ClassDecorator {
+                    head: resolve(head)?,
+                    frozen: keyword_bool(args, "frozen"),
+                    kw_only: PassedFlag::of_args(args, "kw_only"),
+                })
             })
             .collect();
         found.push(Found {
@@ -10344,7 +10517,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             c.container_fields.extend(f.fields);
             c.readonly_attrs.extend(f.readonly);
             c.decorators.extend(f.decorators);
-            c.transform = c.transform.max(f.transform);
+            c.transform = Transform::join(c.transform, f.transform);
         }
     }
     // `MUT120`: the classes defining nothing but property getters.
@@ -10820,6 +10993,18 @@ pub(crate) fn passed_arg(
         BoundArg::Var(v) => Some(fact(v)),
         BoundArg::Unpacked => Some(ArgFact::default()),
         BoundArg::Unbound => None,
+    }
+}
+
+/// How deep a call of the library function `symbol` copies its argument through the copy
+/// protocol, whose hooks the argument's class decides ([`ProjectDecls::copy_of`]): `copy.copy`
+/// shallow, `copy.deepcopy` deep. Other copies make an object of another class (`list(x)`) or
+/// run the constructor (`dataclasses.replace`).
+pub(crate) fn copy_protocol_depth(symbol: &str) -> Option<CopyDepth> {
+    match symbol {
+        "copy.copy" => Some(CopyDepth::Shallow),
+        "copy.deepcopy" => Some(CopyDepth::Deep),
+        _ => None,
     }
 }
 
@@ -12175,33 +12360,39 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// Resolve `recv.method(...)` where `ty` is the type of `recv` with its arguments: an
-    /// instance holding a named object in its field `method` ([`crate::types::Args::Fields`],
-    /// [`ProjectDecls::field_holds_given`]) calls that object, binding no receiver; anything
-    /// else is resolved by its value ([`Self::resolve_method`]).
+    /// instance holding named objects in its field or attribute `method` ([`Self::field_held`])
+    /// calls them, binding no receiver; anything else is resolved by its value
+    /// ([`Self::resolve_method`]).
     pub(crate) fn resolve_method_of(
         &self,
         recv: Option<&Val>,
         ty: Option<&Ty>,
         method: &str,
     ) -> Callee {
-        if let Some(held) = ty.and_then(|t| self.field_held(t, method)) {
-            return match held {
-                Elem::Of(t) => self.resolve_call(t.val().as_ref()),
-                Elem::Empty | Elem::Unknown => Callee::Unresolved,
-            };
+        match ty.and_then(|t| self.field_held(t, method)) {
+            Some(FieldHeld::Built(Elem::Of(t))) => self.resolve_call(t.val().as_ref()),
+            Some(FieldHeld::Joined(t)) => self.resolve_call(t.val().as_ref()),
+            Some(FieldHeld::Built(Elem::Empty | Elem::Unknown)) => Callee::Unresolved,
+            Some(FieldHeld::TooMany) => Callee::TooMany(None),
+            None => self.resolve_method(recv, method),
         }
-        self.resolve_method(recv, method)
     }
 
-    /// What the instance of type `ty` holds in its field `attr`, when it holds what the call
-    /// constructing it bound: the one reading of [`crate::types::Args::Fields`], for typing and
-    /// for call targets.
-    pub(crate) fn field_held<'t>(&self, ty: &'t Ty, attr: &str) -> Option<&'t Elem> {
+    /// What the instance of type `ty` holds in its attribute `attr` while it lives, for typing
+    /// and for call targets: what the call constructing it bound to a field, where the type
+    /// carries that call ([`crate::types::Args::Fields`], [`ProjectDecls::field_holds_given`]);
+    /// otherwise, of a private class, what every construction binds there
+    /// ([`ProjectDecls::constructed_value`]).
+    pub(crate) fn field_held<'t>(&self, ty: &'t Ty, attr: &str) -> Option<FieldHeld<'t>> {
         let o = ty.obj()?;
-        let held = o.args.field(attr)?;
-        self.project
-            .field_holds_given(&o.class, attr)
-            .then_some(held)
+        if let Some(held) = o.args.field(attr) {
+            let given = self.project.field_holds_given(&o.class, attr);
+            return given.then_some(FieldHeld::Built(held));
+        }
+        Some(match self.project.constructed_value(&o.class, attr)? {
+            fields::ConstructedValue::Of(t) => FieldHeld::Joined(t),
+            fields::ConstructedValue::TooMany => FieldHeld::TooMany,
+        })
     }
 
     /// Resolve `recv.method(...)`.
@@ -12880,4 +13071,14 @@ impl<'a> TypeCtx<'a> {
                 .collect(),
         )
     }
+}
+
+/// What [`TypeCtx::field_held`] finds in an attribute.
+pub(crate) enum FieldHeld<'t> {
+    /// What the call constructing the instance bound, as its type carries it.
+    Built(&'t Elem),
+    /// The named objects every construction of the class binds.
+    Joined(Ty),
+    /// More objects than a call through the attribute is resolved to.
+    TooMany,
 }

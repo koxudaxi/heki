@@ -676,8 +676,8 @@ pub(super) fn abc_registrations(
 ) -> BTreeMap<String, BTreeSet<String>> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (qualname, class) in &decls.classes {
-        for (head, _) in &class.decorators {
-            if let Some(receiver) = head.strip_suffix(".register") {
+        for dec in &class.decorators {
+            if let Some(receiver) = dec.head.strip_suffix(".register") {
                 (out.entry(receiver.to_owned()).or_default())
                     .insert(format!("{}.{qualname}", decls.module_name));
             }
