@@ -2623,6 +2623,23 @@ pub(crate) fn transform_decorator(
 const NAMED_TUPLE_BASES: &[&str] = &["typing.NamedTuple", "typing_extensions.NamedTuple"];
 const TYPED_DICT_BASES: &[&str] = &["typing.TypedDict", "typing_extensions.TypedDict"];
 
+/// The class of every instance of a `TypedDict` class: `type(movie) is dict`.
+const TYPED_DICT_INSTANCE: &str = "builtins.dict";
+
+/// The builtin type the class statement puts in place of the `typing` base `base`: a class
+/// deriving from `TypedDict` is a `dict` subclass whose instances are plain dicts, one deriving
+/// from `NamedTuple` a `tuple` subclass that `collections.namedtuple` builds (the methods it adds
+/// are the catalog's `typing.NamedTuple` rows).
+fn runtime_builtin(base: &str) -> Option<&'static str> {
+    if TYPED_DICT_BASES.contains(&base) {
+        Some(TYPED_DICT_INSTANCE)
+    } else if NAMED_TUPLE_BASES.contains(&base) {
+        Some("builtins.tuple")
+    } else {
+        None
+    }
+}
+
 /// The bases outside the project a `TypedDict` may list: they declare no key
 /// ([`ProjectDecls::typed_dict_keys`]).
 const TYPED_DICT_KEYLESS_BASES: &[&str] = &[
@@ -4933,6 +4950,17 @@ impl ProjectDecls {
         self.typed_dicts.contains(class)
     }
 
+    /// Whether `x op= y` changes `x`, an instance of `class`, in place and gives it back
+    /// ([`crate::types::changes_in_place`]): an instance of a project `TypedDict` is a plain
+    /// dict, and its class body binds no method.
+    pub(crate) fn operator_changes_in_place(&self, class: &str, op: BinOpKind) -> bool {
+        let class = match self.is_typed_dict(&self.canonical(class)) {
+            true => TYPED_DICT_INSTANCE,
+            false => class,
+        };
+        crate::types::changes_in_place(class, op)
+    }
+
     /// The keys a value of the project `TypedDict` `class` holds, sorted: the names the class
     /// bodies along its MRO declare ([`ClassDecl::members`]; a `TypedDict` body declares its keys
     /// and nothing else). `None` when such a value may hold keys none of them names or heki
@@ -5969,8 +5997,9 @@ impl ProjectDecls {
     /// `class` comes from, over every class the instance may be under R2 ([`Self::value_classes`]),
     /// the one that may run the most. A class of the project defines it when it binds the name
     /// or has a metaclass heki does not know (which may add it); past them, a builtin type has
-    /// the interpreter's own, `object` or a plain base `object`'s (a `NamedTuple` a tuple's),
-    /// and any other class outside the project may define it, as heki does not read it. Every
+    /// the interpreter's own, `object` or a plain base `object`'s (a `NamedTuple` a tuple's, a
+    /// `TypedDict` a dict's, [`runtime_builtin`]), and any other class outside the project may
+    /// define it, as heki does not read it. Every
     /// base outside the project of a class the instance may be counts, wherever its MRO puts it.
     /// An instance of a nominal container ABC that is no project implementer is taken to run what
     /// the family's builtins run (a `Mapping` a `dict`'s), as R2 takes a `dict` that is a
@@ -5979,10 +6008,10 @@ impl ProjectDecls {
     pub(crate) fn special_method_owner(&self, class: &str, name: &str) -> MethodOwner {
         let outside = |c: &str| {
             if matches!(c, "object" | "builtins.object")
-                || PLAIN_BASES.contains(&c) && !c.ends_with(".NamedTuple")
+                || PLAIN_BASES.contains(&c) && runtime_builtin(c).is_none()
             {
                 MethodOwner::Object
-            } else if c.starts_with("builtins.") || PLAIN_BASES.contains(&c) {
+            } else if c.starts_with("builtins.") || runtime_builtin(c).is_some() {
                 MethodOwner::Builtin
             } else {
                 MethodOwner::Library(c.to_owned())
@@ -6762,8 +6791,10 @@ impl ProjectDecls {
     /// Where a project class with the MRO `mro` takes `name` from, past the class itself with
     /// `skip_self`, when no project class of the MRO defines it: the first base outside the
     /// project that heki knows defines it ([`external_defines`]), else a base heki knows
-    /// nothing of may, else none does. Every class takes `__new__` from `object` when no base
-    /// outside the project but builtin types may define it.
+    /// nothing of may, else none does. A `typing` base with a builtin in its place
+    /// ([`runtime_builtin`]) is followed by that builtin: a `TypedDict` base gives an instance
+    /// nothing of its own, a `NamedTuple` base what the catalog lists of it. Every class takes
+    /// `__new__` from `object` when no base outside the project but builtin types may define it.
     fn inherited_external(
         &self,
         mro: &[String],
@@ -6775,13 +6806,18 @@ impl ProjectDecls {
             if self.is_project_class(c) {
                 continue;
             }
-            // An unknown base names no symbol, special methods included.
-            if !is_unknown_base(c) && external_defines(kb, c, name) {
-                return Inherited::External(format!("{c}.{name}"));
-            }
-            // A base heki knows nothing of may define it, before any later base that does.
-            if !c.starts_with("builtins.") {
-                return Inherited::Unknown;
+            let builtin = runtime_builtin(c);
+            let own = (!TYPED_DICT_BASES.contains(&c.as_str())).then_some(c.as_str());
+            for c in own.into_iter().chain(builtin) {
+                // An unknown base names no symbol, special methods included.
+                if !is_unknown_base(c) && external_defines(kb, c, name) {
+                    return Inherited::External(format!("{c}.{name}"));
+                }
+                // A base heki knows nothing of may define it, before any later base that does.
+                // `collections.namedtuple` adds only special names and the catalogued members.
+                if !c.starts_with("builtins.") && builtin.is_none() {
+                    return Inherited::Unknown;
+                }
             }
         }
         match name {
@@ -8971,14 +9007,18 @@ fn literal_constants(
 /// Whether heki takes `name` to be defined by `base`, a class outside the project: a special
 /// method (`__init__`, `__copy__`, ...), whose meaning the protocol fixes; a public method of a
 /// builtin type other than `object` (`dict.update`); or a member the ecosystem knowledge base
-/// lists (`pydantic.BaseModel.model_copy`). Any other member (`abc.ABC._copy_model_type`,
+/// lists (`pydantic.BaseModel.model_copy`), a method or an attribute it types
+/// (`typing.NamedTuple._fields`). Any other member (`abc.ABC._copy_model_type`,
 /// `typing.Generic.result_type`) is not known to be there.
 fn external_defines(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> bool {
     let special = name.len() > 4 && name.starts_with("__") && name.ends_with("__");
     let builtin_method = base
         .strip_prefix("builtins.")
         .is_some_and(|t| t != "object" && !name.starts_with('_'));
-    special || builtin_method || kb.lookup(&format!("{base}.{name}")).is_some()
+    special
+        || builtin_method
+        || kb.lookup(&format!("{base}.{name}")).is_some()
+        || kb.attribute_type(base, name).is_some()
 }
 
 /// What every `return` of one definition hands back of its parameters ([`handed_back`]).
