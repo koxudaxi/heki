@@ -3707,7 +3707,7 @@ def shadowed(field: Field) -> None:
 /// `vars(obj)` (the builtin) is `obj.__dict__`, and `|=` updates either in place: an entry
 /// stored, deleted, or set by a container method through it is a write of the attribute it
 /// names, and `update` and `|=` write names heki cannot tell (`MUT205`). A read through it is a
-/// read (`MUT203`); a name shadowing the builtin, another class, a plain dict, and an object the
+/// read (`MUT203`), and so is `setdefault`, which returns the entry; a name shadowing the builtin, another class, a plain dict, and an object the
 /// function constructs (nothing holds it: `vars` only reads it) are not writes of a target.
 #[test]
 fn vars_is_the_namespace_and_in_place_or_writes_through_it() {
@@ -3742,6 +3742,7 @@ fn vars_is_the_namespace_and_in_place_or_writes_through_it() {
             d(u, 24, "MUT201", "control_subscript", cache),
             d(u, 28, "MUT205", "control_update", field),
             d(u, 32, "MUT201", "setdefault_vars", required),
+            d(u, 32, "MUT203", "setdefault_vars", required),
             d(u, 36, "MUT201", "delete_vars", required),
             d(u, 41, "MUT201", "alias_vars", required),
             d(u, 42, "MUT205", "alias_vars", field),

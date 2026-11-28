@@ -22,8 +22,9 @@ the allowed readers:
 - through `getattr(ref, "children"[, default])`, `object.__getattribute__(ref, "children")`, or
   `hasattr(ref, "children")` (which evaluates the attribute) with a constant name: a string
   literal or a string constant, as for `MUT201`;
-- through `ref.__dict__["children"]` or `ref.__dict__.get("children")` (also on `vars(ref)`),
-  also with a string constant for the key.
+- through `ref.__dict__["children"]`, `ref.__dict__.get("children")`, or a namespace method that
+  returns the entry (`pop("children")`, `setdefault("children", v)`, `__getitem__("children")`),
+  also on `vars(ref)` and with a string constant for the key.
 
 A target can also name an attribute of a module outside the project by its full dotted name
 (`sys._getframe`), or every private member outside the project (`<external>._*`, which leaves
