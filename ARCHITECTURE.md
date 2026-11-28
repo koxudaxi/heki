@@ -357,17 +357,27 @@ A function handed to a call runs where the callee calls it. A library API's call
 catalog names. A project function's declaration says which parameters it calls
 (`FunctionDecl::calls_params`, `awaits_params`): itself, through copies or a choice of
 parameters, in a nested function it calls or hands to a builtin calling it per item, or through a
-function of the project it hands the parameter to by name, which completing the declarations
-decides across modules (a union fixpoint charged to the module's budget). A call binding such a
-parameter to a project function, nested function, lambda, bound method, or `functools.partial`
-of one gets a call site of it there (`Runner::Helper`), so the call graph, every rule, and the
-effect boundaries see the call. Whether and on which paths the callee calls it are the callee's,
+function of the project it hands the parameter to (by name, as an attribute of an import, or as a
+method of its own receiver, `self.each(xs, fn)`, whose every project implementation may run),
+which completing the declarations decides across modules (a union fixpoint charged to the
+module's budget). It also says which members of a parameter that may hold a module (no
+annotation, or `types.ModuleType`; never a method's receiver) it calls, `c.name(f)`
+(`FunctionDecl::calls_members`), decided the same way. A call binding such a parameter to a
+project function, nested function, lambda, bound method, or `functools.partial` of one, or to a
+project module defining a function of the member's name (also what a call returns when every
+return gives that module), gets a call site of it there (`Runner::Helper`), so the call graph,
+every rule, and the effect boundaries see the call. Whether and on which paths the callee calls it are the callee's,
 so the site is never taken to run on every path of the caller; a callee an API runs on a worker
-runs it there too, and a generator function or an `async def` the callee does not await gets no
-site, since calling it runs no body. In a boundary's reach, a call of a parameter is judged when every followed call binds it
-to such functions, to `None`, or to a parameter of the caller that is itself bound so; the scope
-function's own parameters, `*` unpacking, and a nested function called away from its definer
-stay unresolved.
+runs it there too, a function an offloading decorator runs on a worker gets the worker's site,
+and a generator function or an `async def` the callee does not await gets no site, since calling
+it runs no body. A callee of these kinds, generator, un-awaited `async def`, or offloaded, runs
+nothing it is handed on the caller's thread, so a call handing a parameter to it hands nothing
+on. In a boundary's reach, a call of a parameter is judged when
+every followed call binds it to such functions, to `None`, or to a parameter of the caller that
+is itself bound so, and a call of a member of a parameter when every followed call binds it to
+such modules, to `None`, or to a parameter bound so; the scope function's own parameters, `*`
+unpacking, a parameter rebound before the call, and a nested function called away from its
+definer stay unresolved.
 
 #### One `EffectSummary`, propagated bottom-up over Tarjan SCCs
 For the project's functions, a worklist fixpoint in reverse topological order of the call

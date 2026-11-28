@@ -122,7 +122,6 @@ fn chain_open_premises(
     gaps.iter()
         .map(|g| {
             let (cause, about): (&'static OpenCause, Option<&FuncKey>) = match &g.gap {
-                MustGap::NotReached => (&premises::NEVER_REACHED, None),
                 MustGap::NeverReturns => (&premises::NEVER_RETURNS, None),
                 MustGap::NotOnEveryReturn => (&premises::NOT_MADE_ON_EVERY_RETURN, None),
                 MustGap::IncompleteTargets => (&premises::INCOMPLETE_TARGETS, None),
@@ -1262,6 +1261,7 @@ impl Boundary<'_> {
             .find(|(_, t)| {
                 t.key.is_some() && t.matches(&w.class_qualname, &w.attr) && !own_init(t)
             })?;
+        // `Class.attr` of `Class.attr["key"]`, the class of `Class["key"]`.
         let (container, _) = split_item(&entry.text)?;
         (!allowed).then(|| (container.to_owned(), (key, position)))
     }
@@ -1852,10 +1852,12 @@ impl<'a> Reach<'a> {
         // The calls it cannot judge, once every followed call into each node is known: a call of
         // a parameter runs what they bind there.
         if b.report_unresolved {
-            let bound = reach.bound_callables(cx);
+            let bound = reach.bound_callables(cx, |arg| arg.handed || arg.is_none());
+            // Calling a member of `None` raises before any function runs.
+            let modules = reach.bound_callables(cx, |arg| arg.members_handed || arg.is_none());
             for (i, _) in bodies.iter().enumerate().filter(|(_, body)| **body) {
                 let func = reach.nodes[i].0.clone();
-                reach.collect_unjudged(cx, i, &func, bound[i]);
+                reach.collect_unjudged(cx, i, &func, (bound[i], modules[i]));
             }
         }
         // The writes, once every followed call into each node is known: a write to the object a
@@ -2225,8 +2227,8 @@ impl<'a> Reach<'a> {
                 .find(|(_, t)| !own_init(t))
         {
             let text = match &t.key {
-                Some(_) => t.text.clone(),
-                None => undeclared_text(&t.text, &w.attr),
+                None if !t.names_items() => undeclared_text(&t.text, &w.attr),
+                _ => t.text.clone(),
             };
             buckets.push((WriteBucket::Undeclared(text), Some(("write-universe", ui))));
         }
@@ -2418,13 +2420,18 @@ impl<'a> Reach<'a> {
     }
 
     /// By node: the parameters of its function that every followed call into it binds to
-    /// functions all known (`ArgOrigin::handed`, whose sites the reach follows), to `None`
-    /// (calling it runs nothing), or to a parameter of the caller bound so itself (a cell of one,
-    /// for a nested function). The complement of what reaches the node unbound: every parameter
-    /// of the scope function (its callers are outside the reach), and what a call binds to
-    /// anything else, handed on down the calls passing the caller's parameter; one visit per node
-    /// and parameter.
-    fn bound_callables(&self, cx: &CheckContext<'_>) -> Vec<u64> {
+    /// values whose calls are `known` (`ArgOrigin::handed`: functions all known, whose sites
+    /// the reach follows; `ArgOrigin::members_handed`: a module whose functions the callee calls
+    /// are; `None`, calling which runs nothing), or to a parameter of the caller bound so itself
+    /// (a cell of one, for a nested function). The complement of what reaches the node unbound:
+    /// every parameter of the scope function (its callers are outside the reach), and what a call
+    /// binds to anything else, handed on down the calls passing the caller's parameter; one visit
+    /// per node and parameter.
+    fn bound_callables(
+        &self,
+        cx: &CheckContext<'_>,
+        known: impl Fn(&heki_effect::ArgOrigin) -> bool,
+    ) -> Vec<u64> {
         // By edge: the caller's parameter each callee parameter the call binds holds, or `None`
         // for a binding to known functions or `None`; the others are unbound.
         let bindings: Vec<FxHashMap<u8, Option<u8>>> = (self.edges.iter())
@@ -2443,7 +2450,7 @@ impl<'a> Reach<'a> {
                             }
                             _ => None,
                         };
-                        let known = arg.handed || arg.is_none();
+                        let known = known(arg);
                         let k = u8::try_from(k).ok()?;
                         (known || caller.is_some()).then_some((k, caller.filter(|_| !known)))
                     })
@@ -2481,10 +2488,18 @@ impl<'a> Reach<'a> {
 
     /// The calls the boundary cannot judge in node `i`'s own body (`unresolved = "report"`):
     /// those heki resolves to no function (the blind spots of `heki recommend`), but a call of
-    /// parameters the followed calls bind to known functions (`bound`, [`Self::bound_callables`]),
-    /// and a body it does not model or that only a stub declares (`EffectSummary::unknown_calls`
-    /// without such a call, as `heki inspect`'s `purity.unknown_reach` lists it).
-    fn collect_unjudged(&mut self, cx: &CheckContext<'_>, i: usize, func: &FuncKey, bound: u64) {
+    /// parameters the followed calls bind to known functions, or of a member of parameters they
+    /// bind to modules whose functions of the members are known (`bound`, by
+    /// [`Self::bound_callables`]), and a body it does not model or that only a stub declares
+    /// (`EffectSummary::unknown_calls` without such a call, as `heki inspect`'s
+    /// `purity.unknown_reach` lists it).
+    fn collect_unjudged(
+        &mut self,
+        cx: &CheckContext<'_>,
+        i: usize,
+        func: &FuncKey,
+        (bound, modules): (u64, u64),
+    ) {
         // The node runs its body: the function has a summary, kept with its file.
         let path = cx.index.file_of(func).expect("summarized");
         let summary = cx.index.summary(func);
@@ -2495,7 +2510,8 @@ impl<'a> Reach<'a> {
                 continue;
             };
             unresolved = true;
-            if call.params != 0 && call.params & !bound == 0 {
+            let judged = |params: u64, bound: u64| params != 0 && params & !bound == 0;
+            if judged(call.params, bound) || judged(call.receiver_params, modules) {
                 continue;
             }
             let nodes = &self.nodes;
@@ -2583,13 +2599,7 @@ impl<'a> Reach<'a> {
             }
             let mut named = (b.write_targets.iter().filter(|_| b.writes_targets))
                 .chain(&b.write_universe)
-                .filter(|t| match &w.what {
-                    Unresolved::Receiver(attr) => t.matches_attr(attr),
-                    Unresolved::Name(class) | Unresolved::Existing(class) => {
-                        t.classes.contains(class)
-                    }
-                    Unresolved::Anything => true,
-                })
+                .filter(|t| t.may_write_unresolved(&w.what))
                 .peekable();
             // A class's own initialization (constructing a fresh object) is not a write, as in
             // `collect_writes`, also through the helpers it hands `self` to. Which target the

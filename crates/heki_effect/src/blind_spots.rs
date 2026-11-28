@@ -24,6 +24,12 @@ pub struct BlindCall {
     /// function bind there decides what the call runs.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub params: u64,
+    /// For a call of a member of a value (`c.name(f)`), [`Self::params`] of the value, when the
+    /// function's declaration lists the call among the members it calls of each of them
+    /// (`FunctionDecl::calls_members`): the modules calls of the function bind there decide what
+    /// the call runs.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub receiver_params: u64,
 }
 
 fn is_zero(mask: &u64) -> bool {

@@ -483,9 +483,10 @@ pub struct OnEveryReturn {
     pub called: bool,
     /// The call returned.
     pub returned: bool,
-    /// Some path reaches the call: it is not behind a branch the code decides against
-    /// (`if not _IS_SYNC:` with `_IS_SYNC = False`).
-    pub live: bool,
+    /// No path reaches the call: it is behind a branch the code decides against (`if
+    /// _IS_SYNC:` with `_IS_SYNC = False`, a loop over an empty iterable). Set only where the
+    /// path facts establish it, so a site they do not place counts as reached.
+    pub unreached: bool,
 }
 
 /// The bit of `e` in a mask of execution effects (`CallTarget::Layer2::unconditional`).
@@ -495,6 +496,11 @@ pub struct OnEveryReturn {
 /// `for row in p: row.clear()`), also through a shallow copy of the argument (`dict(p)["k"]`).
 /// No attribute has this name.
 pub const ELEMENTS_PATH: &str = "[]";
+
+/// The [`TypedFieldWriteSite::attr`] of a write of the items of an instance of a project class
+/// deriving from a builtin `dict`, `list`, or `set` (`imports["k"] = v`, `imports.add(x)`): the
+/// instance is the container, and `key` the entry's. No attribute has this name.
+pub const ITEMS_ATTR: &str = "[*]";
 
 pub const fn effect_bit(e: ExecEffectKind) -> u16 {
     1 << (e as u16)
@@ -2403,6 +2409,15 @@ pub struct ArgOrigin {
     pub self_attr: Option<String>,
     /// `obj.<attr>` where `obj` has project class type: `(class_fqn, attr)`.
     pub typed_field: Option<(String, String)>,
+    /// The caller parameters the object holding [`Self::typed_field`] may be, as itself (through
+    /// copies and phis): `p` for `p.attr`, both for `(p if flag else q).attr`.
+    #[serde(default, skip_serializing_if = "no_params")]
+    pub typed_field_holder: u64,
+    /// The project class holding items ([`ITEMS_ATTR`]) the argument is an instance of: a callee
+    /// changing the argument in place changes its items (`fill(imports)`), also when the
+    /// argument is the attribute [`Self::typed_field`] (`fill(model.imports)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_items: Option<String>,
     /// An instance of project class `class_fqn`.
     pub typed_instance: Option<String>,
     /// When `typed_instance` is a project protocol: the classes implementing it, which the
@@ -2452,6 +2467,11 @@ pub struct ArgOrigin {
     /// sites of handed callables run them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handed: bool,
+    /// The argument is a module whose members the callee calls through this parameter
+    /// ([`resolver::FunctionDecl::calls_members`]), each a function all known: the call's sites
+    /// of handed callables run them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub members_handed: bool,
 }
 
 /// [`ArgOrigin::targets`]: what the argument's class and field are to the `invalidation`
@@ -2470,6 +2490,17 @@ pub struct ArgTargets {
 impl ArgOrigin {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The fields the argument is, as `(class_fqn, attr, holder)` with the caller parameters the
+    /// object holding the field may be, as itself: the attribute [`Self::typed_field`], held by
+    /// [`Self::typed_field_holder`], and the items of [`Self::typed_items`], which the argument
+    /// holds itself, as it holds the attributes of [`Self::typed_instance`].
+    pub fn fields(&self) -> impl Iterator<Item = (&str, &str, u64)> {
+        let attr = (self.typed_field.as_ref())
+            .map(|(class, attr)| (class.as_str(), attr.as_str(), self.typed_field_holder));
+        let items = (self.typed_items.as_deref()).map(|class| (class, ITEMS_ATTR, self.may_params));
+        attr.into_iter().chain(items)
     }
 
     /// The argument is the constant `None` (passed, or a default the call leaves): calling it
