@@ -872,6 +872,8 @@ const JOINED_SUB_PRIVATE: &str =
     "from pkg.joined_defs import _Store\n\n\nclass _Loud(_Store):\n    pass\n";
 const JOINED_STORE: &str = "from pkg.joined_defs import _Store, nap\n\n\ndef arm(store: _Store) -> None:\n    store.hook = nap\n";
 const JOINED_DELETE: &str = "from pkg.joined_defs import _Store\n\n\ndef drop(store: _Store) -> None:\n    del store.hook\n";
+const JOINED_DELETE_UNTYPED: &str = "def drop(store) -> None:\n    del store.hook\n";
+const JOINED_DEFS_DEFAULT: &str = "import time\nfrom collections.abc import Callable\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\nclass _Store:\n    hook = staticmethod(nap)\n\n    def __init__(self, hook: Callable[[], None]) -> None:\n        self.hook = hook\n\n    def fire(self) -> None:\n        self.hook()\n\n\nQUIET = _Store(rest)\n";
 const JOINED_DELETE_OTHER: &str = "from pkg.joined_defs import _Store\n\n\ndef drop(store: _Store) -> None:\n    del store.other\n";
 const JOINED_STORE_QUIET: &str = "from pkg.joined_defs import _Store, rest\n\n\ndef arm(store: _Store) -> None:\n    store.hook = rest\n";
 const JOINED_MAKE_REBINDS: &str = "from pkg.joined_defs import _Store, nap, rest\n\nWAITING = _Store(nap)\n\n\ndef rebind(target) -> None:\n    target.hook = rest\n";
@@ -2240,9 +2242,9 @@ fn steps_declared_types() -> Vec<Step> {
 /// holds what every construction passes: a construction in another module adds a function that
 /// waits, a public subclass defined there leaves the attribute unknown and a private one does
 /// not; a store through a receiver of the class in another module joins what it binds (a
-/// function that waits, then one that does not), a deletion of it there leaves it unknown and
-/// one of another attribute does not, and a store through a receiver of unknown class leaves
-/// it unknown. A field of a dataclass
+/// function that waits, then one that does not), a deletion of it there or through a receiver
+/// of unknown class joins what the class binds at class level (nothing, then a static function
+/// that waits), and a store through a receiver of unknown class leaves it unknown. A field of a dataclass
 /// that is not frozen and of a class a `dataclass_transform` in a third module builds holds it
 /// the same way, until the decorator no longer carries the transform; a position binds nothing
 /// to the built class's field while the transform makes its fields keyword-only.
@@ -2331,13 +2333,14 @@ fn steps_held_functions() -> Vec<Step> {
         )
         .present(JOINED),
         Step::new(
-            "a fourth module deletes the attribute through a receiver of the class",
+            "a fourth module deletes the attribute through a receiver of the class, which binds \
+             none at class level",
             vec![Action::Create(
                 "pkg/joined_delete.py",
                 JOINED_DELETE.to_owned(),
             )],
         )
-        .absent(JOINED),
+        .present(JOINED),
         Step::new(
             "the deletion is of another attribute",
             vec![save("pkg/joined_delete.py", JOINED_DELETE_OTHER)],
@@ -2346,6 +2349,26 @@ fn steps_held_functions() -> Vec<Step> {
         Step::new(
             "the store binds a function that does not wait",
             vec![save("pkg/joined_store.py", JOINED_STORE_QUIET)],
+        )
+        .absent(JOINED),
+        Step::new(
+            "the fourth module deletes the attribute again",
+            vec![save("pkg/joined_delete.py", JOINED_DELETE)],
+        )
+        .absent(JOINED),
+        Step::new(
+            "the class binds a static function that waits, which a read after the deletion finds",
+            vec![save("pkg/joined_defs.py", JOINED_DEFS_DEFAULT)],
+        )
+        .present(JOINED),
+        Step::new(
+            "the deletion goes through a receiver of unknown class",
+            vec![save("pkg/joined_delete.py", JOINED_DELETE_UNTYPED)],
+        )
+        .present(JOINED),
+        Step::new(
+            "the class binds none at class level again",
+            vec![save("pkg/joined_defs.py", JOINED_DEFS)],
         )
         .absent(JOINED),
         Step::new(

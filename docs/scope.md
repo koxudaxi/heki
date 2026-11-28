@@ -388,9 +388,13 @@ Missed findings close as heki learns more:
   does not read leaves it unknown: one binding a value of no named object (a method's own
   parameter among them: the calls of that method are not joined), through a receiver of unknown
   class or of a `Protocol`, under a name heki cannot read, through the instance's namespace
-  (`vars(obj)`, `obj.__dict__`), or a deletion in any module (`del obj.attr`, `delattr` or
-  `object.__delattr__`, a key of the namespace removed), which leaves a read to find the class's
-  default or raise. A call through a field of a
+  (`vars(obj)`, `obj.__dict__`). A deletion in any module (`del obj.attr`, `delattr` or
+  `object.__delattr__`, also under a computed name or through a receiver of unknown class)
+  leaves a read to find the class-level binding of the name along the MRO, or raise: it joins
+  that binding (a class, or a `staticmethod` of a function), adds nothing where no class binds
+  the name, and leaves the attribute unknown for any other binding (a function, which an
+  instance reads as a bound method), past a base outside the project, and where a key of the
+  namespace is removed. A call through a field of a
   dataclass with a `__post_init__`, of a class a metaclass builds, of a transform's class with a
   field bound to a call (a field specifier heki does not read), through a value of a public class
   handed in as a parameter (a view or a callback a caller passes), through a plain `partial`
