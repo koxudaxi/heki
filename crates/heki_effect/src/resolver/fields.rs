@@ -914,25 +914,49 @@ fn may_make_instances(
 }
 
 /// Whether `f` may call or name a project function whose calls the join reads
-/// ([`ProjectDecls::may_bind_params`]), or call `getattr`, by the names it reads.
+/// ([`ProjectDecls::bound_params`]), or `getattr`: a name read by its last name
+/// ([`ProjectDecls::may_bind_params`]) or by the object it resolves to at module scope (an
+/// import under another name, a re-export, `builtins.getattr`), and a call of a callee the
+/// module does not bind (a local alias, a parameter), which may be either.
 fn may_pass_params(f: &IrFunction, ir: &heki_ir::ModuleIr, cx: &TypeCtx<'_>) -> bool {
     let project = cx.project;
-    let last = |name: &str| name.rsplit('.').next().unwrap_or(name).to_owned();
+    let defs: FxHashMap<VarId, &InstKind> = (f.blocks.iter().flat_map(|b| &b.insts))
+        .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
+        .collect();
+    let binds = |fqn: &str| {
+        let fqn = project.canonical(fqn);
+        fqn == GETATTR || project.bound_params(&fqn).is_some()
+    };
+    let resolves = |text: &str| cx.module.resolve_dotted(text, false);
+    let names = |text: &str| {
+        let last = text.rsplit('.').next().unwrap_or(text);
+        project.may_bind_params(last) || resolves(text).is_some_and(|fqn| binds(&fqn))
+    };
     (f.blocks.iter().flat_map(|b| &b.insts)).any(|inst| match &inst.kind {
-        InstKind::Call { callee, .. } => {
-            callee == "getattr" || project.may_bind_params(&last(callee))
-        }
+        InstKind::Call { callee, .. } => resolves(callee).is_none_or(|fqn| binds(&fqn)),
         InstKind::MakeClosure {
             func_id: Some(id), ..
         } => project.may_bind_params(&super::mangling::member_name(&ir.function(*id).qualname)),
-        InstKind::MethodCall { method: name, .. }
-        | InstKind::AttrLoad { attr: name, .. }
-        | InstKind::LoadGlobal { name, .. }
+        InstKind::MethodCall {
+            recv: obj,
+            method: name,
+            ..
+        }
+        | InstKind::AttrLoad {
+            obj, attr: name, ..
+        } => {
+            project.may_bind_params(name)
+                || dotted_text(&defs, *obj).is_some_and(|text| names(&format!("{text}.{name}")))
+        }
+        InstKind::LoadGlobal { name, .. }
         | InstKind::LoadName { name, .. }
-        | InstKind::LoadDeref { name, .. } => project.may_bind_params(name),
+        | InstKind::LoadDeref { name, .. } => names(name),
         _ => false,
     })
 }
+
+/// The builtin whose call with a computed name may load any method (`getattr(obj, name)`).
+const GETATTR: &str = "builtins.getattr";
 
 /// Whether `recv.method(...)` may call a class with tracked fields or a copy the catalog lists:
 /// the dotted name it reads resolves to one, or a name the module does not bind; a receiver
@@ -1488,7 +1512,7 @@ impl Values<'_, '_> {
                     star_from,
                     ..
                 } => match self.types.ty(*callee) {
-                    Some(Ty::Ref(fqn)) if fqn == "builtins.getattr" => self.got(args, out),
+                    Some(Ty::Ref(fqn)) if fqn == GETATTR => self.got(args, out),
                     Some(Ty::Ref(fqn)) => {
                         let call = Passing {
                             receiver_bound: false,
@@ -1500,6 +1524,12 @@ impl Values<'_, '_> {
                     }
                     _ => {}
                 },
+                // `builtins.getattr(obj, name)` calls the builtin through its module.
+                InstKind::MethodCall {
+                    recv, method, args, ..
+                } if self.module_function(*recv, method).as_deref() == Some(GETATTR) => {
+                    self.got(args, out);
+                }
                 InstKind::MethodCall {
                     recv,
                     method,
@@ -1507,7 +1537,7 @@ impl Values<'_, '_> {
                     kwargs,
                     star_from,
                     ..
-                } if project.may_bind_params(method) => match self.implementations(*recv, method) {
+                } if self.may_bind(*recv, method) => match self.implementations(*recv, method) {
                     Some((found, receiver_bound)) => {
                         let call = Passing {
                             receiver_bound,
@@ -1588,6 +1618,28 @@ impl Values<'_, '_> {
         }
     }
 
+    /// Whether `recv.name` may be a project function whose calls the join reads: by its name
+    /// ([`ProjectDecls::may_bind_params`]), or, on a module, by the function it resolves to (a
+    /// re-export under another name).
+    fn may_bind(&self, recv: VarId, name: &str) -> bool {
+        let project = self.cx.project;
+        project.may_bind_params(name)
+            || (self.module_function(recv, name))
+                .is_some_and(|f| project.bound_params(&f).is_some())
+    }
+
+    /// The function, canonical, that `recv.name` reads when `recv` is a module (a project one,
+    /// or `builtins`).
+    fn module_function(&self, recv: VarId, name: &str) -> Option<String> {
+        let project = self.cx.project;
+        match self.types.ty(recv)? {
+            Ty::Ref(m) if project.module(m).is_some() || m == "builtins" => {
+                Some(project.canonical(&format!("{m}.{name}")))
+            }
+            _ => None,
+        }
+    }
+
     /// `obj.name` loaded, or `getattr(obj, "name")`: the methods it may name are handed on.
     fn named(&self, obj: VarId, name: &str, out: &mut FieldValues) {
         match self.implementations(obj, name) {
@@ -1607,7 +1659,7 @@ impl Values<'_, '_> {
             return;
         };
         match self.shape.str_const(*name) {
-            Some(name) if self.cx.project.may_bind_params(name) => self.named(*obj, name, out),
+            Some(name) if self.may_bind(*obj, name) => self.named(*obj, name, out),
             Some(_) => {}
             None => out.pass(&any_named(ANY_FIELD), ANY_PARAM, BoundObjects::Open),
         }

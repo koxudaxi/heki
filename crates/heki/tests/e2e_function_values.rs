@@ -2440,6 +2440,86 @@ fn a_private_class_attribute_stays_unknown_where_getattr_may_call_its_method() {
     );
 }
 
+const RESOLVED_CALLEE_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop
+
+
+class _Made:
+    def __init__(self, made: Callable[[Field], bool]) -> None:
+        self.made = made
+
+
+def _make(fn: Callable[[Field], bool]) -> _Made:
+    return _Made(fn)
+
+
+class _Store:
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+    def use(self, fn: Callable[[Field], bool]) -> None:
+        self.run = fn
+
+
+ITEMS = (_Made(noop), _Store(noop))
+"#;
+
+const ALIASED_CALLEE_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Made
+from pkg.defs import _make as create
+from pkg.model import Field, require
+
+
+def wire_by_alias() -> None:
+    create(require)
+
+
+def made(item: _Made, field: Field) -> None:
+    item.made(field)  # writes
+"#;
+
+const QUALIFIED_GETATTR_CALLS: &str = r#"from __future__ import annotations
+
+import builtins
+from typing import Any
+
+from pkg.defs import _Store
+from pkg.model import Field, noop, require
+
+
+def wire(store: _Store) -> None:
+    store.use(noop)
+
+
+def wire_by_name(obj: Any, name: str) -> None:
+    builtins.getattr(obj, name)(require)  # unresolved
+
+
+def stored(item: _Store, field: Field) -> None:
+    item.run(field)  # unresolved
+"#;
+
+/// The calls are found by the function the callee resolves to: a private factory imported
+/// under another name passes its argument on, and `getattr` with a computed name through the
+/// `builtins` module may call any method with any value.
+#[test]
+fn a_private_class_attribute_joins_the_calls_its_callee_resolves_to() {
+    check_marks(
+        "function_values_param_aliased",
+        RESOLVED_CALLEE_DEFS,
+        ALIASED_CALLEE_CALLS,
+    );
+    check_marks(
+        "function_values_param_qualified_getattr",
+        RESOLVED_CALLEE_DEFS,
+        QUALIFIED_GETATTR_CALLS,
+    );
+}
+
 const CLASS_LEVEL_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable
