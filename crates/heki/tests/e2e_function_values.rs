@@ -2157,6 +2157,17 @@ class _UntypedStatic:
         self.step = step
 
 
+class _UntypedFunction:
+    step = require
+
+    def __init__(self, step: Callable[[Field], bool]) -> None:
+        self.step = step
+
+
+def __init__() -> None:
+    pass
+
+
 ITEMS = (
     _Static(noop),
     _Computed(noop),
@@ -2166,11 +2177,13 @@ ITEMS = (
     _Kept(noop),
     _Untyped(noop),
     _UntypedStatic(noop),
+    _UntypedFunction(noop),
 )
 "#;
 
 const CLASS_LEVEL_CALLS: &str = r#"from __future__ import annotations
 
+import pkg.model
 from pkg.defs import (
     _Computed,
     _Itself,
@@ -2179,9 +2192,10 @@ from pkg.defs import (
     _Plain,
     _Static,
     _Untyped,
+    _UntypedFunction,
     _UntypedStatic,
 )
-from pkg.model import Field
+from pkg.model import Field, noop
 
 
 def erase(item: _Static) -> None:
@@ -2200,8 +2214,21 @@ def erase_library(item: _Library) -> None:
     del item.act
 
 
+def erase_library_by_name(item: _Library, name: str) -> None:
+    delattr(item, name)
+
+
 def erase_untyped(item) -> None:
     del item.step
+
+
+def store_and_erase(item: _Plain, other) -> None:
+    item.run = noop
+    del other.step
+
+
+def erase_global() -> None:
+    del pkg.model.spare
 
 
 def static(item: _Static, field: Field) -> None:
@@ -2234,6 +2261,10 @@ def untyped(item: _Untyped, field: Field) -> None:
 
 def untyped_static(item: _UntypedStatic, field: Field) -> None:
     item.step(field)  # writes
+
+
+def untyped_function(item: _UntypedFunction, field: Field) -> None:
+    item.step(field)  # unresolved
 "#;
 
 /// After a deletion of an instance's own attribute, a read finds the class-level binding of the
@@ -2241,7 +2272,10 @@ def untyped_static(item: _UntypedStatic, field: Field) -> None:
 /// binds there (a `staticmethod` of a function that writes), by name, under a computed name, or
 /// through `self`, and through a receiver of unknown class for each class binding the name. A
 /// class binding nothing there keeps the join, and a base outside the project, whose binding heki
-/// does not know, leaves the call unresolved.
+/// does not know, or a function, which an instance reads as a bound method, leaves the call
+/// unresolved; so does a deletion under a computed name through a
+/// receiver of unknown class, which may delete any attribute of any class. A deletion of a
+/// module's global binds no attribute.
 #[test]
 fn a_deleted_private_class_attribute_joins_what_its_class_binds() {
     check_marks(
@@ -2249,7 +2283,26 @@ fn a_deleted_private_class_attribute_joins_what_its_class_binds() {
         CLASS_LEVEL_DEFS,
         CLASS_LEVEL_CALLS,
     );
+    check_marks(
+        "function_values_class_level_any",
+        CLASS_LEVEL_DEFS,
+        CLASS_LEVEL_ANY_CALLS,
+    );
 }
+
+const CLASS_LEVEL_ANY_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Plain
+from pkg.model import Field
+
+
+def erase_any(item, name: str) -> None:
+    delattr(item, name)
+
+
+def plain(item: _Plain, field: Field) -> None:
+    item.run(field)  # unresolved
+"#;
 
 #[test]
 fn a_field_stays_unknown_where_its_value_may_change() {

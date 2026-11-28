@@ -7472,42 +7472,40 @@ impl ProjectDecls {
             else {
                 return ClassBinding::Unknown;
             };
-            let names: Vec<(&str, bool)> = match &named.body {
-                Some(body) => vec![(body.as_str(), named.body_static)],
-                None => (named.body_paths.iter())
-                    .map(|(name, is_static)| (name.as_str(), *is_static))
-                    .collect(),
-            };
+            // `body` and `body_paths` do not both name objects.
+            let body = (named.body.iter()).map(|body| (body, named.body_static));
+            let paths = (named.body_paths.iter()).map(|(name, is_static)| (name, *is_static));
             let mut objects = BTreeSet::new();
-            for (name, is_static) in names {
+            for (name, is_static) in body.chain(paths) {
                 let object = self.object_named(name);
                 if !is_static && !self.is_project_class(&object) {
                     return ClassBinding::Unknown;
                 }
                 objects.insert(self.canonical(&object).into_boxed_str());
             }
-            return match objects.is_empty() {
-                true => ClassBinding::Unknown,
-                false => ClassBinding::Objects(objects),
-            };
+            return Some(objects)
+                .filter(|o| !o.is_empty())
+                .map_or(ClassBinding::Unknown, ClassBinding::Objects);
         }
         ClassBinding::None
     }
 
-    /// The names whose class-level binding a read on an instance of the project class `class`
-    /// may find once a deletion under a name heki cannot read removes its own attribute
-    /// ([`Self::class_binding`]): the names the classes along its MRO define
+    /// The names whose class-level binding a read on an instance of one of the project classes
+    /// `instances` may find once a deletion under a name heki cannot read removes its own
+    /// attribute ([`Self::class_binding`]): the names the classes along their MROs define
     /// ([`ClassDecl::members`]) or bind on the class object in their modules, which are all the
-    /// attributes whose value heki decides. `None` past a base outside the project or a
-    /// metaclass heki does not know.
-    pub(crate) fn deletable_names(&self, class: &str) -> Option<BTreeSet<&str>> {
+    /// attributes whose value heki decides. Each class is read once, however many instances
+    /// share it. `None` past a base outside the project or a metaclass heki does not know.
+    pub(crate) fn deletable_names(&self, instances: &[String]) -> Option<BTreeSet<&str>> {
+        let mut classes: BTreeSet<String> = BTreeSet::new();
+        for class in instances {
+            let mro = self.mro(&self.canonical(class));
+            classes.extend(mro.into_iter().filter(|c| c != "builtins.object"));
+        }
         let mut out = BTreeSet::new();
-        for c in self.mro(&self.canonical(class)) {
-            if c == "builtins.object" {
-                continue;
-            }
-            self.read(|k| note(&mut k.class_facts, &c));
-            let decl = self.class(&c).filter(|d| !d.custom_metaclass)?;
+        for c in &classes {
+            self.read(|k| note(&mut k.class_facts, c));
+            let decl = self.class(c).filter(|d| !d.custom_metaclass)?;
             out.extend(decl.members.iter().map(String::as_str));
             out.extend(decl.rebound_attrs.iter().map(String::as_str));
         }
