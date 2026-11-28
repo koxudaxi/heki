@@ -59,7 +59,7 @@ mod workspace;
 
 pub use fields::{Changeable, FieldDefault, FieldValues, InitField, InitFields};
 pub use forwarded::{ForwardedReturn, ForwardingCall};
-pub use handed::HandingCall;
+pub use handed::{CalledMember, HandingCall};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
 pub(crate) use type_names::type_expression_text;
@@ -1158,9 +1158,14 @@ pub struct FunctionDecl {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub awaits_params: u64,
     /// The calls that may hand a parameter on, from which completing the declarations decides
-    /// [`Self::calls_params`] ([`handed::record`]).
+    /// [`Self::calls_params`] and [`Self::calls_members`] ([`handed::record`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handing: Option<Box<[HandingCall]>>,
+    /// The members of parameters that may hold a module the function calls (`c.name(f)`), as
+    /// [`Self::calls_params`] decides its calls: a call binding one to a project module runs the
+    /// module's function of the name there. Sorted, each once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_members: Option<Box<[CalledMember]>>,
 }
 
 fn is_zero(mask: &u64) -> bool {
@@ -8213,6 +8218,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             calls_params: 0,
             awaits_params: 0,
             handing: None,
+            calls_members: None,
         };
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
     }
@@ -10359,7 +10365,7 @@ fn complete_decls(
     crate::capacity::record(input, &cx, &mut decls);
     decls.field_values = fields::field_values(input, &cx);
     forwarded::complete(input, &mut decls, project);
-    handed::complete(input, &mut decls, project);
+    handed::complete(input, &mut decls, project, kb);
     decls
 }
 

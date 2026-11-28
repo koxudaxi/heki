@@ -1,8 +1,9 @@
 //! A call of a function a caller hands over, end to end through the real binary: a helper that
 //! calls its parameter, directly, in a nested function it calls, through a choice of parameters,
-//! or by handing it on, runs the function the call binds there (EFF101, effect boundaries), and
-//! an effect boundary judges the parameter's call once every followed call binds it to known
-//! functions.
+//! or by handing it on (by name, through an import's attribute, or to a method of its own
+//! receiver), runs the function the call binds there (EFF101, effect boundaries), and so does a
+//! helper calling a member of the module it is handed (`c.name(f)`); an effect boundary judges
+//! the parameter's call once every followed call binds it to known functions or modules.
 
 mod common;
 
@@ -397,4 +398,229 @@ fn a_helper_that_stops_calling_its_parameter_runs_nothing_it_is_handed() {
         .contains(&q.as_str())
     };
     assert_eq!(found(&p).iter().filter(|f| calls_each(f)).count(), 0);
+}
+
+const CORE: &str = r#"from pkg.model import Field
+
+
+def name(field: Field) -> None:
+    field.required = True
+
+
+async def name_async(field: Field) -> None:
+    field.required = True
+
+
+class Name:
+    def __init__(self, field: Field) -> None:
+        field.required = True
+"#;
+
+const SLOW: &str = r#"import time
+
+
+def name(field) -> None:
+    time.sleep(1)
+"#;
+
+const MEMBERS: &str = r#"from pkg import helpers
+from pkg.model import Field
+
+REGISTRY = []
+
+
+def apply(c, fields: list[Field]):
+    return [c.name(f) for f in fields]
+
+
+def apply_loop(c, fields: list[Field]) -> None:
+    for f in fields:
+        c.name(f)
+
+
+async def apply_async(c, fields: list[Field]) -> None:
+    for f in fields:
+        await c.name_async(f)
+
+
+def hand_on(c, fields: list[Field]) -> None:
+    apply_loop(c, fields)
+
+
+def construct(c, fields: list[Field]) -> None:
+    c.Name(fields[0])
+
+
+def rebinds(c, fields: list[Field]) -> None:
+    c = REGISTRY[0]
+    c.name(fields[0])
+
+
+def keep(c):
+    def one(field: Field) -> None:
+        c.name(field)
+
+    return one
+
+
+def load_core():
+    from pkg import core
+
+    return core
+
+
+def via_import(fields: list[Field], visit) -> None:
+    helpers.each(fields, visit)
+
+
+class Walker:
+    def each(self, fields: list[Field], fn) -> None:
+        for field in fields:
+            fn(field)
+
+    @staticmethod
+    def each_static(fields: list[Field], fn) -> None:
+        for field in fields:
+            fn(field)
+
+    def run_own(self, fields: list[Field], fn) -> None:
+        self.each(fields, fn)
+
+    def run_static(self, fields: list[Field], fn) -> None:
+        self.each_static(fields, fn)
+
+
+class Fields(list):
+    def ordered(self, fn) -> None:
+        self.sort(key=fn)
+"#;
+
+const USES: &str = r#"from pkg import core, slow
+from pkg.helpers import mark
+from pkg.members import (
+    Fields, Walker, apply, apply_async, apply_loop, construct, hand_on, keep, load_core, rebinds,
+    via_import,
+)
+from pkg.model import Field
+
+
+def run_module(fields: list[Field]) -> None:
+    apply_loop(core, fields)
+
+
+def run_comprehension(fields: list[Field]) -> None:
+    apply(core, fields)
+
+
+def run_loaded(fields: list[Field]) -> None:
+    c = load_core()
+    apply_loop(c, fields)
+
+
+def run_hand_on(fields: list[Field]) -> None:
+    hand_on(core, fields)
+
+
+async def run_awaited(fields: list[Field]) -> None:
+    await apply_async(core, fields)
+
+
+def run_import_attribute(fields: list[Field]) -> None:
+    via_import(fields, mark)
+
+
+def run_method(fields: list[Field]) -> None:
+    Walker().run_own(fields, mark)
+
+
+def run_static_method(fields: list[Field]) -> None:
+    Walker().run_static(fields, mark)
+
+
+def run_library_method(fields: list[Field]) -> None:
+    Fields(fields).ordered(mark)
+
+
+def run_own(fields: list[Field], c) -> None:
+    apply_loop(c, fields)
+
+
+def run_unpacked(fields: list[Field], mods: list) -> None:
+    apply_loop(*mods)
+
+
+def run_class(fields: list[Field]) -> None:
+    construct(core, fields)
+
+
+def run_rebound(fields: list[Field]) -> None:
+    rebinds(core, fields)
+
+
+def run_escaping(fields: list[Field]) -> None:
+    keep(core)(fields[0])
+
+
+async def use_slow(fields: list[Field]) -> None:
+    apply_loop(slow, fields)
+"#;
+
+/// A helper calling a member of the module it is handed (`c.name(f)`), and a callable handed on
+/// through an import's attribute or a method of the caller's receiver.
+fn members_project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["EFF101", "EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "no-field-writes"
+scopes = ["pkg.uses:run_*"]
+write-universe = ["Field.required"]
+unresolved = "report"
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", MODEL)
+    .write("pkg/helpers.py", HELPERS)
+    .write("pkg/core.py", CORE)
+    .write("pkg/slow.py", SLOW)
+    .write("pkg/members.py", MEMBERS)
+    .write("pkg/uses.py", USES);
+    p
+}
+
+#[test]
+fn a_module_handed_to_a_helper_runs_the_functions_the_helper_calls_of_it() {
+    let p = members_project("handed_modules");
+    let r = |rule: &str, q: &str, what: &str| (rule.to_owned(), q.to_owned(), what.to_owned());
+    let unresolved = |q: &str, called: &str| r("EFF201", q, &format!("unresolved {called}"));
+    let expected = vec![
+        r("EFF101", "use_slow", "pkg.slow.name, heuristic"),
+        r("EFF201", "run_awaited", "write"),
+        // A class of the module constructs an object there, which is not modeled.
+        unresolved("run_class", "Name"),
+        r("EFF201", "run_comprehension", "write"),
+        // The nested function runs away from the function binding its cell: nothing binds it.
+        unresolved("run_escaping", "name"),
+        r("EFF201", "run_hand_on", "write"),
+        r("EFF201", "run_import_attribute", "write"),
+        // Every return of the function gives the module.
+        r("EFF201", "run_loaded", "write"),
+        r("EFF201", "run_method", "write"),
+        r("EFF201", "run_module", "write"),
+        // Nothing for `run_library_method`: the method handed the function is a library one.
+        // The scope's own parameter: its callers are outside the reach.
+        unresolved("run_own", "name"),
+        // The parameter is rebound before the call: what the call passes is not called.
+        unresolved("run_rebound", "name"),
+        r("EFF201", "run_static_method", "write"),
+        // `*` unpacking hides which value binds the parameter.
+        unresolved("run_unpacked", "name"),
+    ];
+    assert_eq!(found(&p), expected);
 }

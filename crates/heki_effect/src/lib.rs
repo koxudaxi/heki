@@ -2452,6 +2452,11 @@ pub struct ArgOrigin {
     /// sites of handed callables run them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handed: bool,
+    /// The argument is a module whose members the callee calls through this parameter
+    /// ([`resolver::FunctionDecl::calls_members`]), each a function all known: the call's sites
+    /// of handed callables run them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub members_handed: bool,
 }
 
 /// [`ArgOrigin::targets`]: what the argument's class and field are to the `invalidation`
