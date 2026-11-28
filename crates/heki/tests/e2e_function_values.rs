@@ -625,6 +625,11 @@ class _Guarded:
         self.hook = hook
 
 
+class _Recycled:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
 def through_base(cls: type[Base], hook) -> Base:
     return cls(hook)
 
@@ -636,6 +641,10 @@ def reset(item: _Reset) -> None:
 def reinit(item: _Direct, spread: _Spread, options: dict[str, Any]) -> None:
     _Direct.__init__(item, noop)
     replace(spread, **options)
+
+
+def recycle(cls: type[_Recycled], item: _Recycled) -> None:
+    cls.__init__(item, noop)
 
 
 def make(run: Callable[[Field], bool], options: dict[str, Any], spec: _Replaced) -> None:
@@ -670,6 +679,7 @@ ITEMS = (
     _Reset(require),
     _Late(require),
     _Guarded(require),
+    _Recycled(require),
 )
 "#;
 
@@ -689,6 +699,7 @@ from pkg.defs import (
     _Maybe,
     _Own,
     _Replaced,
+    _Recycled,
     _Reset,
     _Shared,
     _Spread,
@@ -778,6 +789,10 @@ def base_allocator(item: _Late, field: Field) -> None:
 
 def own_setattr(item: _Guarded, field: Field) -> None:
     item.hook(field)  # unresolved
+
+
+def init_called_through_class_object(item: _Recycled, field: Field) -> None:
+    item.hook(field)  # unresolved
 "#;
 
 /// Each completeness premise broken leaves the call unresolved: a construction passing a value
@@ -789,7 +804,8 @@ def own_setattr(item: _Guarded, field: Field) -> None:
 /// binding the parameter twice (which raises), a base outside the project, a public subclass
 /// (which code heki does not check may construct), a store on one branch, a call through a class
 /// object of a public base that may be the private class, a `__new__` of a base after the
-/// class's own `__init__`, and a `__setattr__`.
+/// class's own `__init__`, a `__setattr__`, and `__init__` called through a class object on an
+/// existing object.
 #[test]
 fn a_private_class_attribute_stays_unknown_where_a_store_is_not_seen() {
     check_marks(

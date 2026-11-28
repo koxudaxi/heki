@@ -1604,13 +1604,18 @@ class Items:
 
 def listed(items: Items) -> list[str]:
     return list(items)
+
+
+def duplicate_class() -> type[Ref]:
+    return copy.copy(Ref)
 "#;
 
 /// `copy.copy` and `copy.deepcopy` make a new instance of their argument's class where the copy
 /// protocol copies its attributes: a class target counts them as constructions. A class whose
 /// own copy hook decides the copy, a value of no class heki knows, a library class, a deep copy
-/// handed a `memo` (which may already hold the copy), `*` unpacking, and a container built from
-/// an instance's items are no construction of a project class.
+/// handed a `memo` (which may already hold the copy), `*` unpacking, a container built from an
+/// instance's items, and a copy of a class object (which is the class itself) are no
+/// construction of a project class.
 #[test]
 fn a_copy_constructs_its_arguments_class() {
     let p = Project::new("call_target_arguments_copies");
