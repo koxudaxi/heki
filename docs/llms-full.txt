@@ -191,6 +191,7 @@ Contract reports are heuristic, so they are warnings until the table sets `fail 
 | No caller changes the settings `load_settings` returns to everyone | `readonly-returns` | `producers = ["app.config.load_settings"]`, `deep = true` |
 | Every change of `Order.items` is followed by `order_changed()` | `invalidation` | `targets = ["Order.items"]`, `invalidators = ["app.cache.order_changed"]` |
 | Code in `app.render` makes no blocking call | `effect-boundaries` | `scopes = ["app.render.*"]`, `forbid = ["blocking"]` |
+| Code in `app.render` reads no `Config` attribute except the ones listed | `effect-boundaries` | `scopes = ["app.render.*"]`, `read-universe = ["Config.*"]`, `allow-reads = ["Config.debug"]` |
 | `app.domain` imports nothing from `app.web`, even lazily or inside a function | `import-boundaries` (experimental) | `importers = ["app.domain.*"]`, `forbidden-imports = ["app.web", "app.web.*"]` |
 
 See [Contracts](https://heki.koxudaxi.dev/configuration/#contracts) for every key. A coding agent can miss a rule written
@@ -1126,6 +1127,10 @@ Found 1 diagnostic(s) in 3 file(s).
 The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `writes-targets`, `reads-targets`, `calls`, and `reads-environment`. [`effect-boundaries`](https://heki.koxudaxi.dev/configuration/#effect-boundaries) lists them all with their extra keys.
 
 A `scopes` or `allowed-callees` entry naming a method (`Class.method`) names that method only. With `include-overrides = true` in the boundary (or in its [defaults table](https://heki.koxudaxi.dev/configuration/#defaults-for-the-tables-of-a-kind)) it also names the overrides in the project subclasses of `Class`, nested scopes included, so a subclass written later is in scope or allowed with no change of the configuration. The key is off by default for that reason.
+
+`read-universe` and `allow-reads` keep a scope's reads to a list, the way `write-universe` and `allow-writes` do for writes (opt-in, contract). A reached read of a `Class.attr` entry of `read-universe` that no `allow-reads` entry names is reported under `EFF201`, in every form `reads-targets` follows. With `unresolved = "report"` the boundary also reports a read it cannot tell: an attribute of an object of unknown class, or one under a name computed at run time (`getattr(x, name)`, `obj.__dict__[key]`, `vars(obj).pop(key)`, `obj.__dict__.popitem()`).
+
+A call that heki resolves to many functions, such as one through a table of more than eight entries, is judged by `allowed-callees` when the list names every function it may reach. The call no longer stays unresolved past the candidate limit.
 
 ## 📸 Public API effect changes across pull requests
 

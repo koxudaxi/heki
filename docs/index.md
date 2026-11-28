@@ -182,6 +182,7 @@ Contract reports are heuristic, so they are warnings until the table sets `fail 
 | No caller changes the settings `load_settings` returns to everyone | `readonly-returns` | `producers = ["app.config.load_settings"]`, `deep = true` |
 | Every change of `Order.items` is followed by `order_changed()` | `invalidation` | `targets = ["Order.items"]`, `invalidators = ["app.cache.order_changed"]` |
 | Code in `app.render` makes no blocking call | `effect-boundaries` | `scopes = ["app.render.*"]`, `forbid = ["blocking"]` |
+| Code in `app.render` reads no `Config` attribute except the ones listed | `effect-boundaries` | `scopes = ["app.render.*"]`, `read-universe = ["Config.*"]`, `allow-reads = ["Config.debug"]` |
 | `app.domain` imports nothing from `app.web`, even lazily or inside a function | `import-boundaries` (experimental) | `importers = ["app.domain.*"]`, `forbidden-imports = ["app.web", "app.web.*"]` |
 
 See [Contracts](configuration.md#contracts) for every key. A coding agent can miss a rule written

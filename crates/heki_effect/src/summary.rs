@@ -5737,11 +5737,19 @@ impl<'a> Extractor<'a> {
                 if changes_recv && let Some(change) = iterations::method_change(method) {
                     self.container_change(*recv, change, span);
                 }
-                // `obj.__dict__.get("attr"[, default])`, or with a key heki cannot read.
-                if method == "get"
-                    && let Some(owner) = self.dict_of.get(recv).cloned()
+                // `obj.__dict__.get("attr"[, default])`, `.pop(key)`, `.setdefault(key, v)` and
+                // `.popitem()` return a value of the namespace: a read of that key, or of a name
+                // heki cannot read.
+                if matches!(
+                    method.as_str(),
+                    "get" | "pop" | "setdefault" | "popitem" | "__getitem__"
+                ) && let Some(owner) = self.dict_of.get(recv).cloned()
                 {
-                    match args.first().and_then(|a| self.resolved_str(*a)) {
+                    let key = match method.as_str() {
+                        "popitem" => None,
+                        _ => args.first().and_then(|a| self.resolved_str(*a)),
+                    };
+                    match key {
                         Some(k) => self.typed_read(owner, &k, ReadKind::DictDirect, span),
                         None => self.computed_read(&owner, ReadKind::DictDirect, span),
                     }

@@ -453,6 +453,64 @@ def computed(config: Config, key: str) -> object:
     return getattr(config, key)  # EFF201
 "#;
 
+/// The namespace methods that return a value (`pop`, `setdefault`, `popitem`, `__getitem__`) read
+/// the key they name, or a name heki cannot read.
+const NAMESPACE_READS: &str = r#"from pkg.model import Config, Point
+
+
+def item_popped(config: Config, key: str) -> object:
+    return config.__dict__.pop(key)  # EFF201
+
+
+def item_popped_by_vars(config: Config, key: str) -> object:
+    return vars(config).pop(key, None)  # EFF201
+
+
+def last_item_popped(config: Config) -> object:
+    return vars(config).popitem()  # EFF201
+
+
+def item_set_by_default(config: Config, key: str) -> object:
+    return config.__dict__.setdefault(key, 1)  # EFF201
+
+
+def item_by_dunder(config: Config, key: str) -> object:
+    return config.__dict__.__getitem__(key)  # EFF201
+
+
+def named_pop(config: Config) -> object:
+    return vars(config).pop("debug")  # EFF201
+
+
+def named_setdefault(config: Config) -> object:
+    return config.__dict__.setdefault("debug", 1)  # EFF201
+
+
+def named_dunder(config: Config) -> object:
+    return vars(config).__getitem__("debug")  # EFF201
+
+
+def other_class_items(point: Point, key: str) -> object:
+    return vars(point).pop(key), vars(point).popitem(), point.__dict__.setdefault(key, 1)
+"#;
+
+#[test]
+fn namespace_methods_returning_a_value_are_reads() {
+    let p = Project::new("unattributed_namespace_reads");
+    p.write("pyproject.toml", READS);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/model.py", CONFIG_MODEL);
+    p.write("pkg/reads.py", NAMESPACE_READS);
+    let found = reported(&p, "pkg/reads.py", &["EFF201"]);
+    let lines: Vec<(u64, String)> = found.iter().map(|(l, r, _)| (*l, r.clone())).collect();
+    assert_eq!(lines, marked(NAMESPACE_READS, &["EFF201"]), "{found:#?}");
+    let named = found
+        .iter()
+        .filter(|(_, _, m)| m.contains("reads `Config.debug`"))
+        .count();
+    assert_eq!(named, 3, "{found:#?}");
+}
+
 #[test]
 fn a_boundary_judging_reads_reports_the_reads_it_cannot_judge() {
     let p = Project::new("unattributed_reads");
