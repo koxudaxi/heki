@@ -6568,7 +6568,7 @@ premises it left open, if any.
 An exact report's message states its claim and the witnesses of its premises, nothing else: no
 cost estimate such as "(N+1)", and no advice (that goes into the help).
 
-Exact claims hold in every run consistent with seven assumptions
+Exact claims hold in every run consistent with eight assumptions
 ([ARCHITECTURE.md, section 3.4](https://github.com/koxudaxi/heki/blob/main/ARCHITECTURE.md)):
 
 - **R1**: the functions and classes on a call chain are not replaced at run time. A special
@@ -6604,6 +6604,11 @@ Exact claims hold in every run consistent with seven assumptions
   signal) is raised. Under it, loading a local, a module name bound once, a builtin, or a member
   of an imported module, and building a `list` or `tuple` display, do not raise; other attribute
   loads, subscripts, `set` and `dict` displays, calls, awaits, and operators may.
+- **R8**: the constructor a `dataclass_transform` (PEP 681) of the project generates binds each
+  field to its argument unchanged, as the stdlib dataclass constructor does. A class with a field
+  specifier, a construction hook, a metaclass, or a decorator argument turning `init` off has no
+  such fields, and a field holds its value only while no code of the project stores it: the
+  transform is not taken to guard it, frozen or not.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an
@@ -6646,7 +6651,7 @@ A rule is certified exact when all four hold:
    by hand by two reviewers. A false claim needs a minimal reproduction, and is fixed as a
    defect of a premise's fact, never by a list of exclusions.
 3. **Holdout**: one run on a frozen holdout corpus of 100 packages, never looked at while the
-   rule was designed or fixed, finds no false claim outside a violation of R1-R7.
+   rule was designed or fixed, finds no false claim outside a violation of R1-R8.
 4. **Run-time oracle**: the claimed events (the call that runs, the statement executed on each
    iteration) happen where the code ran, checked with `sys.monitoring` on the differential test
    suite and on datamodel-code-generator and, for a rule whose sites those do not have, on
@@ -7174,26 +7179,31 @@ Missed findings close as heki learns more:
   of known items, `d[k] = v` with `v` of a known class), and leaves its items untyped otherwise.
   A change of an item it holds (`d[k].append(x)`) is not seen.
 - A function a value holds is known where the code that makes the value shows it: a field of a
-  `NamedTuple` or a frozen dataclass whose generated constructor the code calls (also through a
-  table of such instances bound once), the function a factory returns when every `return` gives
-  one, and the tuple of functions when every `return` gives the same tuple (unpacked or indexed
-  by a constant), a class attribute bound to `functools.partial` of a function, read through the
-  class or wrapped in `staticmethod`, and a module global bound to one, read by name, through an
-  import, or on its module. Where the construction is not in view (a parameter, `self`), an
-  instance of a private class (R5: its name, or a module along its dotted name, starts with an
-  underscore, and so does every subclass's) holds in such a field, or in an attribute its
-  `__init__` stores a parameter in on every path and nothing else stores, what every
-  construction of the project passes there, up to the candidate limit. A construction passing a
-  value of no named object, `**` unpacking, a copy replacing the field with such a value,
-  `__init__` called again on an instance, a class along the MRO with a `__new__`, a metaclass,
-  or a `__setattr__`, a subclass with its own `__init__` that does not store the parameter, or a
-  store heki does not see leaves it unknown. A call through a field of a dataclass that is not
-  frozen, one with a `__post_init__`, or a class a `dataclass_transform` decorator builds,
-  through a value of a public class handed in as a parameter (a view or a callback a caller
-  passes), through a plain `partial` attribute read on an instance (Python 3.14 binds the
-  instance to it, older versions do not), through a `partial` holding a positional argument, and
-  through a global another module or a `global` statement binds to a value heki does not know is
-  a call heki cannot resolve.
+  `NamedTuple`, a dataclass, or a class a `dataclass_transform` of the project builds through a
+  decorator function or a base class (R8) whose generated constructor the code calls (also
+  through a table of such instances bound once), the function a factory returns when every
+  `return` gives one, and the tuple of functions when every `return` gives the same tuple
+  (unpacked or indexed by a constant), a class attribute bound to `functools.partial` of a
+  function, read through the class or wrapped in `staticmethod`, and a module global bound to
+  one, read by name, through an import, or on its module. A field of a named tuple or a frozen
+  stdlib dataclass holds that value while the instance lives; a field of any other such class (a
+  transform's frozen class among them, which nothing is known to guard) holds it while no code of
+  the project stores the field through a receiver of the class or of unknown class. Where the
+  construction is not in view (a parameter, `self`), an instance of a private class (R5: its
+  name, or a module along its dotted name, starts with an underscore, and so does every
+  subclass's) holds in such a field, or in an attribute its `__init__` stores a parameter in on
+  every path and nothing else stores, what every construction of the project passes there, up to
+  the candidate limit. A construction passing a value of no named object, `**` unpacking, a copy
+  replacing the field with such a value, `__init__` called again on an instance, a class along
+  the MRO with a `__new__`, a metaclass, or a `__setattr__`, a subclass with its own `__init__`
+  that does not store the parameter, or a store heki does not see leaves it unknown, and so does
+  any other store of the attribute, also one binding a named object. A call through a field of a
+  dataclass with a `__post_init__`, of a class a metaclass builds, of a transform's class with a
+  field bound to a call (a field specifier heki does not read), through a value of a public class
+  handed in as a parameter (a view or a callback a caller passes), through a plain `partial`
+  attribute read on an instance (Python 3.14 binds the instance to it, older versions do not),
+  through a `partial` holding a positional argument, and through a global another module or a
+  `global` statement binds to a value heki does not know is a call heki cannot resolve.
 - The type of a module global or an instance attribute joins every store of it through a
   receiver whose type heki knows: `self`, an instance of the class (a parameter `obj: Helper`,
   `cls()` in a class method, one the storing module keeps in its own attribute or global, as
@@ -8034,7 +8044,7 @@ its open ones, since the causes come from the decision that made the report heur
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
 
-A refutation is a heki bug unless the program breaks one of the assumptions R1 to R7; the oracle
+A refutation is a heki bug unless the program breaks one of the assumptions R1 to R8; the oracle
 reports such a case as a violation instead (for example a library call whose deciding argument is
 computed, R6), and the generator keeps its programs inside them. The output directory holds
 `summary.json` and one folder per refutation with the project, `finding.json`, and with
@@ -9190,7 +9200,7 @@ Its premises:
   value that may be a class of the project, and no class statement or import of a project module
   runs there. Established.
 
-Besides R1-R7, the claim assumes that no finalizer (`__del__`, which reference counting or the
+Besides R1-R8, the claim assumes that no finalizer (`__del__`, which reference counting or the
 garbage collector runs when it frees an object) and no other thread runs code between the write
 and the method's return: either may remove the value at any instruction, and no premise rules
 them out.
@@ -9359,7 +9369,7 @@ Its premises:
   definition of the writing method along its MRO, or one that the definitions before it reach
   through `super()` without invalidating the property. Established.
 
-Besides R1-R7, the claim assumes what that `MUT101` report assumes: no finalizer (`__del__`,
+Besides R1-R8, the claim assumes what that `MUT101` report assumes: no finalizer (`__del__`,
 which reference counting or the garbage collector runs when it frees an object) and no other
 thread runs code between the write and the writer's return.
 

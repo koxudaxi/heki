@@ -871,6 +871,16 @@ const JOINED_SUB_PUBLIC: &str =
 const JOINED_SUB_PRIVATE: &str =
     "from pkg.joined_defs import _Store\n\n\nclass _Loud(_Store):\n    pass\n";
 const JOINED_MAKE_REBINDS: &str = "from pkg.joined_defs import _Store, nap, rest\n\nWAITING = _Store(nap)\n\n\ndef rebind(target) -> None:\n    target.hook = rest\n";
+const GENERATED_MODEL: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform()\ndef model(cls: Any) -> Any:\n    return cls\n";
+const GENERATED_MODEL_KEYWORD_ONLY: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform(kw_only_default=True)\ndef model(cls: Any) -> Any:\n    return cls\n";
+const GENERATED_MODEL_PLAIN: &str =
+    "from typing import Any\n\n\ndef model(cls: Any) -> Any:\n    return cls\n";
+const GENERATED_DEFS: &str = "import time\nfrom collections.abc import Callable\nfrom dataclasses import dataclass\n\nfrom pkg.generated_model import model\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\n@dataclass\nclass _Loose:\n    act: Callable[[], None]\n\n\n@model\nclass _Modeled:\n    run: Callable[[], None]\n\n\nQUIET = (_Loose(rest), _Modeled(rest))\n";
+const GENERATED_LOOSE_USE: &str = "from pkg.generated_defs import _Loose\n\n\nasync def through_loose(item: _Loose) -> None:\n    item.act()\n";
+const GENERATED_MODELED_USE: &str = "from pkg.generated_defs import _Modeled\n\n\nasync def through_modeled(item: _Modeled) -> None:\n    item.run()\n";
+const GENERATED_MAKE_QUIET: &str = "from pkg.generated_defs import _Loose, _Modeled, rest\n\nALSO_QUIET = (_Loose(rest), _Modeled(rest))\n";
+const GENERATED_MAKE: &str = "from pkg.generated_defs import _Loose, _Modeled, nap\n\nWAITING = (_Loose(nap), _Modeled(nap))\n";
+const GENERATED_MAKE_REBINDS: &str = "from pkg.generated_defs import _Loose, _Modeled, nap, rest\n\nWAITING = (_Loose(nap), _Modeled(nap))\n\n\ndef rebind(target) -> None:\n    target.act = rest\n    target.run = rest\n";
 const HELD_FIELD: &str = "from pkg.held_defs import View, nap\n\n\nasync def through_field() -> None:\n    View(nap).run()\n";
 const HELD_PARTIAL: &str = "from pkg.held_defs import Holder\n\n\nasync def through_partial() -> None:\n    Holder().run()\n";
 const HELD_TABLE: &str = "from pkg.held_defs import TABLE\n\n\nasync def through_table(kind: str) -> None:\n    TABLE[kind]()\n";
@@ -1449,6 +1459,11 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/joined_defs.py", JOINED_DEFS),
         ("pkg/joined_use.py", JOINED_USE),
         ("pkg/joined_make.py", JOINED_MAKE_QUIET),
+        ("pkg/generated_model.py", GENERATED_MODEL),
+        ("pkg/generated_defs.py", GENERATED_DEFS),
+        ("pkg/generated_loose_use.py", GENERATED_LOOSE_USE),
+        ("pkg/generated_modeled_use.py", GENERATED_MODELED_USE),
+        ("pkg/generated_make.py", GENERATED_MAKE_QUIET),
         ("pkg/joined_sub.py", JOINED_SUB_NONE),
         ("pkg/held_partial.py", HELD_PARTIAL),
         ("pkg/held_table.py", HELD_TABLE),
@@ -2220,13 +2235,22 @@ fn steps_declared_types() -> Vec<Step> {
 /// modules, and the definitions written back bring it back. An attribute of a private class
 /// holds what every construction passes: a construction in another module adds a function that
 /// waits, a public subclass defined there leaves the attribute unknown and a private one does
-/// not, and a store through a receiver of unknown class leaves it unknown.
+/// not, and a store through a receiver of unknown class leaves it unknown. A field of a dataclass
+/// that is not frozen and of a class a `dataclass_transform` in a third module builds holds it
+/// the same way, until the decorator no longer carries the transform; a position binds nothing
+/// to the built class's field while the transform makes its fields keyword-only.
 fn steps_held_functions() -> Vec<Step> {
     const FACTORY: &[(&str, &str)] = &[("pkg/held_factory.py", "EFF101")];
     const FIELD: &[(&str, &str)] = &[("pkg/held_field.py", "EFF101 [heuristic]")];
     const PARTIAL: &[(&str, &str)] = &[("pkg/held_partial.py", "EFF101")];
     const TABLE: &[(&str, &str)] = &[("pkg/held_table.py", "EFF101")];
     const JOINED: &[(&str, &str)] = &[("pkg/joined_use.py", "EFF101 [heuristic]")];
+    const LOOSE: &[(&str, &str)] = &[("pkg/generated_loose_use.py", "EFF101 [heuristic]")];
+    const MODELED: &[(&str, &str)] = &[("pkg/generated_modeled_use.py", "EFF101 [heuristic]")];
+    const GENERATED: &[(&str, &str)] = &[
+        ("pkg/generated_loose_use.py", "EFF101 [heuristic]"),
+        ("pkg/generated_modeled_use.py", "EFF101 [heuristic]"),
+    ];
     const CONSTANT: &[(&str, &str)] = &[("pkg/held_const_use.py", "EFF101 [heuristic]")];
     const PAIR: &[(&str, &str)] = &[("pkg/held_pair_use.py", "EFF101")];
     const CONSTANT_AND_PAIR: &[(&str, &str)] = &[
@@ -2291,6 +2315,38 @@ fn steps_held_functions() -> Vec<Step> {
             vec![save("pkg/joined_make.py", JOINED_MAKE_REBINDS)],
         )
         .absent(JOINED),
+        Step::new(
+            "another module constructs a dataclass and a built class with a function that waits",
+            vec![save("pkg/generated_make.py", GENERATED_MAKE)],
+        )
+        .present(GENERATED),
+        Step::new(
+            "the decorator carries no dataclass_transform",
+            vec![save("pkg/generated_model.py", GENERATED_MODEL_PLAIN)],
+        )
+        .present(LOOSE)
+        .absent(MODELED),
+        Step::new(
+            "the decorator carries the transform again",
+            vec![save("pkg/generated_model.py", GENERATED_MODEL)],
+        )
+        .present(GENERATED),
+        Step::new(
+            "the transform makes the fields keyword-only",
+            vec![save("pkg/generated_model.py", GENERATED_MODEL_KEYWORD_ONLY)],
+        )
+        .present(LOOSE)
+        .absent(MODELED),
+        Step::new(
+            "the transform's fields are positional again",
+            vec![save("pkg/generated_model.py", GENERATED_MODEL)],
+        )
+        .present(GENERATED),
+        Step::new(
+            "a store through a receiver of unknown class may bind the fields",
+            vec![save("pkg/generated_make.py", GENERATED_MAKE_REBINDS)],
+        )
+        .absent(GENERATED),
         Step::new(
             "the partial object in the table holds a position",
             vec![save("pkg/held_defs.py", HELD_DEFS_POSITIONED_TABLE)],

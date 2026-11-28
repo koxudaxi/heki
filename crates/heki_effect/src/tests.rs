@@ -1442,21 +1442,35 @@ fn mut108_dataclass_decorators() {
 #[test]
 fn mut108_dataclass_transform_decorators() {
     use crate::resolver::transform_decorator;
-    let f = |d: &str| transform_decorator(d, &mut108_resolve);
+    let f = |d: &str| {
+        transform_decorator(d, &mut108_resolve).map(|t| (t.frozen_default, t.kw_only_default))
+    };
     assert_eq!(
         f("dataclass_transform(frozen_default=True, field_specifiers=(field,))"),
-        Some(true)
+        Some((true, Some(false)))
     );
     assert_eq!(
         f("te.dataclass_transform(frozen_default = True)"),
-        Some(true)
+        Some((true, Some(false)))
     );
-    assert_eq!(f("dataclass_transform(frozen_default=False)"), Some(false));
+    assert_eq!(
+        f("dataclass_transform(frozen_default=False)"),
+        Some((false, Some(false)))
+    );
     assert_eq!(
         f("dataclass_transform(field_specifiers=(field,))"),
-        Some(false)
+        Some((false, Some(false)))
     );
-    assert_eq!(f("dataclass_transform"), Some(false));
+    assert_eq!(f("dataclass_transform"), Some((false, Some(false))));
+    assert_eq!(
+        f("dataclass_transform(kw_only_default=True)"),
+        Some((false, Some(true)))
+    );
+    assert_eq!(
+        f("dataclass_transform(kw_only_default=KW)"),
+        Some((false, None))
+    );
+    assert_eq!(f("dataclass_transform(**OPTIONS)"), Some((false, None)));
     assert_eq!(f("other.dataclass_transform(frozen_default=True)"), None);
     assert_eq!(f("dataclass(frozen=True)"), None);
     assert_eq!(f("unknown.dataclass_transform(frozen_default=True)"), None);

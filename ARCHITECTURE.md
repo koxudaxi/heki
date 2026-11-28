@@ -222,7 +222,7 @@ Automatic rewrites (family 3, `OPT`) are judged on two orthogonal axes: **behavi
   ownership), family 2 (execution effects), and the proven suggestions of family 3**.
 
 
-### 3.4 Exact and heuristic reports (assumptions R1–R7)
+### 3.4 Exact and heuristic reports (assumptions R1–R8)
 
 A report's claim is what its message states about the code, in the terms its rule page defines
 under "What a report states" ([ADR-018](docs/DESIGN_HISTORY_AND_ADR.md#adr-018)). The claim is a
@@ -267,6 +267,7 @@ rewrite:
 | **R5** | The checked files are the project: code outside them reaches a module only through its public names | A fact about the callers of a private function counts only the checked files. A receiver typed by a `Protocol`, or by a union with a `Protocol` member, stays unresolved: its structural implementers are never a complete set |
 | **R6** | A library call's argument is a waiting value unless heki establishes otherwise, and so are the arguments that opened the connection it runs on | A catalog entry that waits lists the argument values for which it returns at once (`time.sleep(0)`, a numeric host for `getaddrinfo`); a call whose argument is established as one of them is silent, and an argument heki cannot evaluate counts as waiting, a SQLAlchemy engine's or another DB-API connection's URL included. `sqlite3.connect` is the one exception, as its in-memory form is common: its connection waits only when heki establishes that the database argument names a file (`names_file`) |
 | **R7** | No asynchronous or resource-exhaustion exception (`MemoryError`, `KeyboardInterrupt`, a signal) is raised: without this, nothing would run "whenever" anything else does, as such an exception can arise at any instruction (A1(d) for rewrites) | Under R1, R3, and R4, a load of a defined local, of a module name bound once, of a builtin the module does not rebind, or of a member of an imported module, and a `list` or `tuple` display, do not raise; other attribute loads, subscripts, `set` and `dict` displays, calls, awaits, and operators may |
+| **R8** | The constructor a PEP 681 `dataclass_transform` of the project generates binds each field to its argument unchanged, as the stdlib dataclass constructor does | A class such a transform builds, through a decorator function or a base class carrying it, holds in each field what its construction passed, or the field's default (`ProjectDecls::constructor_fields`); a class's own fields are keyword-only as the `kw_only=` its transform's decorator call or class statement passes, or the transform's `kw_only_default`, says. Where heki sees otherwise, the class has no such fields: a field bound to a call (a field specifier, which may convert, validate, rename, or drop the parameter), a construction hook (`__init__`, `__new__`, `__post_init__`, `__setattr__`, `__getattr__`, `__getattribute__`), a decorator argument that turns `init` off or is no literal, a keyword-only setting that is no literal or that a base's class keyword may change, a metaclass (one carrying the transform among them), a base carrying the transform that declares fields of its own, or a base the transform does not build. The transform is not taken to guard a field against stores, frozen or not: a field holds its value only while no code of the project stores it (`ProjectDecls::field_holds_given`). A transform outside the project (attrs, pydantic) builds nothing heki reads |
 
 "A branch heki cannot decide can go both ways" is not an assumption: it is what makes a report
 heuristic. One more case is a choice of silence, not an assumption: a context manager heki does
@@ -924,7 +925,7 @@ message = "render entry points must not mutate model state"
    (b) a census of every report it has on the development corpus, each checked by hand, with
    every false claim fixed as a defect of a premise's fact, never by a list of exclusions;
    (c) one run on the frozen holdout corpus (100 packages never looked at while the rule was
-   designed or fixed) with no false claim outside a violation of R1–R7; and (d) the run-time
+   designed or fixed) with no false claim outside a violation of R1–R8; and (d) the run-time
    oracle (`sys.monitoring`) on the differential test suite and on datamodel-code-generator,
    finding every claimed event where the code ran. Every report a release adds or changes in an
    exact rule is checked. A false claim found later is a bug, fixed before the next release, or

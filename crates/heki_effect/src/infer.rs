@@ -2894,7 +2894,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             return None;
         }
         let mut out: Vec<(Box<str>, Elem)> = Vec::new();
-        for field in fields {
+        for field in &fields {
             let at = positional.iter().position(|p| *p == &*field.name);
             let by_position = at.and_then(|i| call.args.get(i));
             let by_keyword = call

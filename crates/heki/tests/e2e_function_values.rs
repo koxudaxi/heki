@@ -1,5 +1,6 @@
 //! Calls of a function a value holds, end to end through the real binary. A field of a
-//! `NamedTuple` or of a frozen dataclass holds what the call constructing the instance passed,
+//! `NamedTuple`, of a dataclass, or of a class a `dataclass_transform` of the project builds
+//! holds what the call constructing the instance passed,
 //! or its default: in the function constructing it, in a scope nested in that function, in an
 //! attribute or a global every store of which binds such an instance, and over a module-level
 //! table of instances bound once (one of the values its items hold). A function every `return`
@@ -10,13 +11,13 @@
 //! with the call's arguments and give what it returns; a class held either way is constructed,
 //! and the object it gives is new.
 //!
-//! Each premise changed leaves the call unresolved: a dataclass that is not frozen, one with a
-//! `__post_init__`, a field a method stores through `object.__setattr__`, a copy given other
-//! values (`dataclasses.replace`), a table something adds values of unknown type to, `**`
-//! unpacking, a subclass of a named tuple, a class built by a `dataclass_transform` decorator, a
-//! factory that may return `None` or is annotated with a class, a plain `partial` read on an
-//! instance (Python 3.14 binds the instance to it, older versions do not), and a `partial`
-//! holding a positional argument.
+//! Each premise changed leaves the call unresolved: a dataclass with a `__post_init__`, a field
+//! a method stores through `object.__setattr__`, a field of a class nothing guards that some code
+//! stores, a copy given other values (`dataclasses.replace`), a table something adds values of
+//! unknown type to, `**` unpacking, a subclass of a named tuple, a field specifier of a
+//! transform, a metaclass transform, a factory that may return `None` or is annotated with a
+//! class, a plain `partial` read on an instance (Python 3.14 binds the instance to it, older
+//! versions do not), and a `partial` holding a positional argument.
 //!
 //! Every fixture marks the lines `EFF201` reports in `pkg/passes.py`: `# writes` for a write of
 //! `Field.required`, `# unresolved` for a call heki cannot resolve, `# unknown class` for a write on an object of unknown class.
@@ -239,7 +240,7 @@ const OPEN_FIELD_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, NamedTuple, dataclass_transform
+from typing import Any, NamedTuple
 
 from pkg.model import Field, noop
 
@@ -256,11 +257,6 @@ class SubView(View):
 class Spec:
     name: str
     when: Callable[[Field], bool] | None = None
-
-
-@dataclass
-class Loose:
-    when: Callable[[Field], bool]
 
 
 @dataclass(frozen=True)
@@ -287,16 +283,6 @@ class Reset:
         return Reset(noop)
 
 
-@dataclass_transform(frozen_default=True)
-def record(cls: Any) -> Any:
-    return cls
-
-
-@record
-class Recorded:
-    when: Callable[[Field], bool]
-
-
 GROWN = [Spec("a", when=noop)]
 
 
@@ -312,7 +298,7 @@ import copy
 import dataclasses
 from typing import Any
 
-from pkg.defs import GROWN, Loose, Posted, Recorded, Reset, Spec, SubView, Swapped
+from pkg.defs import GROWN, Posted, Reset, Spec, SubView, Swapped
 from pkg.model import Field, noop, require
 
 
@@ -322,10 +308,6 @@ def copied_by_a_hook(field: Field) -> bool:
 
 def deep_copied_past_a_shallow_hook(field: Field) -> bool:
     return copy.deepcopy(Reset(require)).when(field)  # writes
-
-
-def not_frozen(field: Field) -> bool:
-    return Loose(noop).when(field)  # unresolved
 
 
 def with_a_post_init(field: Field) -> bool:
@@ -357,10 +339,6 @@ def unpacked(field: Field, kwargs: dict[str, Any]) -> bool:
 
 def a_subclass(field: Field) -> bool:
     return SubView(noop).is_opaque(field)  # unresolved
-
-
-def a_transform(field: Field) -> bool:
-    return Recorded(noop).when(field)  # unresolved
 
 
 def through_cls(cls: type[Spec], field: Field) -> bool:
@@ -812,6 +790,754 @@ fn a_private_class_attribute_stays_unknown_where_a_store_is_not_seen() {
         "function_values_private_open",
         OPEN_PRIVATE_DEFS,
         OPEN_PRIVATE_CALLS,
+    );
+}
+
+const GENERATED_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, dataclass_transform
+
+from pkg.model import Field, noop, require
+
+
+@dataclass_transform()
+def model(cls: Any) -> Any:
+    return cls
+
+
+@dataclass_transform(kw_only_default=True)
+class ModelBase:
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+
+
+@dataclass
+class Loose:
+    name: str
+    when: Callable[[Field], bool]
+
+
+@dataclass
+class _Loose:
+    when: Callable[[Field], bool]
+    other: Callable[[Field], bool] = field(default=noop)
+
+
+@model
+class _Modeled:
+    name: str
+    run: Callable[[Field], bool]
+
+
+class _Based(ModelBase):
+    run: Callable[[Field], bool]
+
+
+class _Derived(_Based):
+    extra: Callable[[Field], bool] = noop
+
+
+@model
+class Modeled:
+    run: Callable[[Field], bool]
+
+
+@dataclass_transform(frozen_default=True, field_specifiers=(field,))
+def record(cls: Any) -> Any:
+    return cls
+
+
+@record
+class Recorded:
+    name: str
+    when: Callable[[Field], bool] | None = None
+
+
+RECORDS: tuple[Recorded, ...] = (Recorded("a", when=require),)
+LOOSE = (_Loose(require), _Loose(noop, other=noop))
+MODELED = _Modeled("a", require)
+BASED = _Based(run=require)
+DERIVED = _Derived(run=noop, extra=noop)
+"#;
+
+const GENERATED_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import RECORDS, Loose, Modeled, _Based, _Derived, _Loose, _Modeled
+from pkg.model import Field, noop, require
+
+
+def in_view(field: Field) -> bool:
+    return Loose("a", require).when(field)  # writes
+
+
+def in_view_quiet(field: Field) -> bool:
+    return Loose("a", noop).when(field)
+
+
+def through_parameter(item: _Loose, field: Field) -> None:
+    item.when(field)  # writes
+
+
+def field_default(item: _Loose, field: Field) -> None:
+    item.other(field)
+
+
+def transform_decorator(item: _Modeled, field: Field) -> None:
+    item.run(field)  # writes
+
+
+def transform_base(item: _Based, field: Field) -> None:
+    item.run(field)  # writes
+
+
+def transform_subclass(item: _Derived, field: Field) -> None:
+    item.extra(field)
+
+
+def transform_in_view(field: Field) -> bool:
+    return Modeled(noop).run(field)
+
+
+def optional_through_a_table(field: Field) -> bool:
+    return any(r.when is not None and r.when(field) for r in RECORDS)  # writes
+
+
+def public_transform(item: Modeled, field: Field) -> None:
+    item.run(field)  # unresolved
+"#;
+
+/// A field of a dataclass that is not frozen, or of a class a `dataclass_transform` of the
+/// project builds (through a decorator function, frozen by default or not, or a base class and
+/// its subclasses, the base's fields first), holds what the construction in view passed (also
+/// an optional field, through a table of instances), and, of a private class, what every
+/// construction passes, the field's default among them: no code of the project stores it.
+#[test]
+fn a_dataclass_or_transform_field_holds_what_its_constructions_pass() {
+    check_marks("function_values_generated", GENERATED_DEFS, GENERATED_CALLS);
+}
+
+const KEYWORD_ONLY_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import KW_ONLY, dataclass, field
+from typing import Any, dataclass_transform
+
+from pkg.model import Field, noop
+
+KW = True
+
+
+@dataclass_transform()
+def model(cls: Any = None, **options: Any) -> Any:
+    return cls
+
+
+@dataclass_transform(kw_only_default=True)
+def keyword_model(cls: Any) -> Any:
+    return cls
+
+
+@dataclass_transform(kw_only_default=KW)
+def unread_model(cls: Any) -> Any:
+    return cls
+
+
+@dataclass_transform(kw_only_default=True)
+class KeywordBase:
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__()
+
+
+@keyword_model
+class _DefaultBase:
+    hook: Callable[[Field], bool] = noop
+
+
+@model
+class _DefaultChild(_DefaultBase):
+    run: Callable[[Field], bool] = noop
+
+
+@model(kw_only=True)
+class _ArgBase:
+    hook: Callable[[Field], bool] = noop
+
+
+@model
+class _ArgChild(_ArgBase):
+    run: Callable[[Field], bool] = noop
+
+
+class _KeywordBased(KeywordBase):
+    hook: Callable[[Field], bool] = noop
+
+
+class _PositionalBased(_KeywordBased, kw_only=False):
+    run: Callable[[Field], bool] = noop
+
+
+@dataclass(kw_only=True)
+class _DataBase:
+    hook: Callable[[Field], bool] = noop
+
+
+@dataclass
+class _DataChild(_DataBase):
+    run: Callable[[Field], bool] = noop
+
+
+@dataclass
+class _FieldBase:
+    hook: Callable[[Field], bool] = field(default=noop, kw_only=True)
+
+
+@dataclass
+class _FieldChild(_FieldBase):
+    run: Callable[[Field], bool] = noop
+
+
+@dataclass
+class _SentinelBase:
+    _: KW_ONLY
+    hook: Callable[[Field], bool] = noop
+
+
+@dataclass
+class _SentinelChild(_SentinelBase):
+    run: Callable[[Field], bool] = noop
+
+
+@unread_model
+class _UnreadBase:
+    hook: Callable[[Field], bool] = noop
+
+
+@model
+class _UnreadChild(_UnreadBase):
+    run: Callable[[Field], bool] = noop
+
+
+@model(kw_only=KW)
+class _UnreadArg:
+    run: Callable[[Field], bool] = noop
+
+
+class _InheritedKeyword(_PositionalBased):
+    extra: Callable[[Field], bool] = noop
+"#;
+
+const KEYWORD_ONLY_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import (
+    _ArgChild,
+    _DataChild,
+    _DefaultChild,
+    _FieldChild,
+    _InheritedKeyword,
+    _PositionalBased,
+    _SentinelChild,
+    _UnreadArg,
+    _UnreadChild,
+)
+from pkg.model import Field, require
+
+
+def transform_default(field: Field) -> None:
+    item = _DefaultChild(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def transform_argument(field: Field) -> None:
+    item = _ArgChild(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def class_keyword(field: Field) -> None:
+    item = _PositionalBased(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def dataclass_argument(field: Field) -> None:
+    item = _DataChild(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def field_specifier(field: Field) -> None:
+    item = _FieldChild(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def sentinel(field: Field) -> None:
+    item = _SentinelChild(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def unread_default(field: Field) -> None:
+    _UnreadChild(require).run(field)  # unresolved
+
+
+def unread_argument(field: Field) -> None:
+    _UnreadArg(require).run(field)  # unresolved
+
+
+def keyword_of_a_base(field: Field) -> None:
+    _InheritedKeyword(require).run(field)  # unresolved
+"#;
+
+/// A position binds the first field that is not keyword-only, a base's fields first: a base's
+/// fields are keyword-only by the `kw_only_default` of the transform building it, the `kw_only=`
+/// its transform's decorator or its class statement passes, `kw_only=True` on a dataclass or a
+/// field, or `KW_ONLY`, and the subclass's own are not. Where heki cannot tell whether a class's
+/// fields are keyword-only (a default or a `kw_only=` that is no literal, a class keyword of a
+/// base other than the transform's default), the fields stay unknown.
+#[test]
+fn a_position_binds_only_the_fields_that_are_not_keyword_only() {
+    check_marks(
+        "function_values_keyword_only",
+        KEYWORD_ONLY_DEFS,
+        KEYWORD_ONLY_CALLS,
+    );
+}
+
+const OVERLOADED_TRANSFORM_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, dataclass_transform, overload
+
+from pkg.model import Field, noop
+
+
+@dataclass_transform()
+def model(cls: Any) -> Any:
+    return cls
+
+
+@dataclass_transform(kw_only_default=True)
+def keyword_model(cls: Any) -> Any:
+    return cls
+
+
+@overload
+@dataclass_transform(kw_only_default=True)
+def agreeing_model(cls: Any) -> Any: ...
+
+
+@overload
+@dataclass_transform(kw_only_default=True)
+def agreeing_model(*, frozen: bool = False) -> Any: ...
+
+
+@dataclass_transform(kw_only_default=True)
+def agreeing_model(cls: Any = None, **options: Any) -> Any:
+    return cls
+
+
+@overload
+@dataclass_transform(kw_only_default=True)
+def disagreeing_model(cls: Any) -> Any: ...
+
+
+@overload
+@dataclass_transform()
+def disagreeing_model(*, frozen: bool = False) -> Any: ...
+
+
+def disagreeing_model(cls: Any = None, **options: Any) -> Any:
+    return cls
+
+
+@agreeing_model
+class _AgreeingBase:
+    hook: Callable[[Field], bool] = noop
+
+
+@model
+class _AgreeingChild(_AgreeingBase):
+    run: Callable[[Field], bool] = noop
+
+
+@disagreeing_model
+class _DisagreeingBase:
+    hook: Callable[[Field], bool] = noop
+
+
+@model
+class _DisagreeingChild(_DisagreeingBase):
+    run: Callable[[Field], bool] = noop
+
+
+@keyword_model
+@model
+class _BuiltTwice:
+    run: Callable[[Field], bool] = noop
+"#;
+
+const OVERLOADED_TRANSFORM_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _AgreeingChild, _BuiltTwice, _DisagreeingChild
+from pkg.model import Field, require
+
+
+def overloads_agree(field: Field) -> None:
+    item = _AgreeingChild(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def overloads_disagree(field: Field) -> None:
+    _DisagreeingChild(require).run(field)  # unresolved
+
+
+def built_with_two_settings(field: Field) -> None:
+    _BuiltTwice(require).run(field)  # unresolved
+"#;
+
+/// The overloads and the implementation of a decorator each carry `dataclass_transform`: where
+/// their `kw_only_default` agree, the fields of the classes it builds are keyword-only by it;
+/// where they differ, heki cannot tell. A class built by two decorators that set keyword-only
+/// differently has no known setting either.
+#[test]
+fn a_transform_with_overloads_or_two_decorators_that_disagree_leaves_the_fields_unknown() {
+    check_marks(
+        "function_values_overloaded_transform",
+        OVERLOADED_TRANSFORM_DEFS,
+        OVERLOADED_TRANSFORM_CALLS,
+    );
+}
+
+const OPEN_GENERATED_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, dataclass_transform
+
+from pkg.model import Field, noop, require
+
+
+def model_field(*, default: Any) -> Any:
+    return default
+
+
+@dataclass_transform(field_specifiers=(model_field,))
+def model(cls: Any) -> Any:
+    return cls
+
+
+@dataclass_transform(frozen_default=True)
+def frozen_model(cls: Any) -> Any:
+    return cls
+
+
+@dataclass_transform()
+class ModelMeta(type):
+    pass
+
+
+@dataclass_transform()
+class FieldsBase:
+    carried: Callable[[Field], bool]
+
+
+class Base:
+    def __init__(self, field: Field) -> None:
+        pass
+
+
+class Quiet(Base):
+    pass
+
+
+class Requirer(Base):
+    def __init__(self, field: Field) -> None:
+        field.required = True
+
+
+@dataclass
+class _Elsewhere:
+    when: Callable[[Field], bool]
+
+
+@dataclass
+class _Here:
+    check: Callable[[Field], bool]
+
+
+@dataclass
+class _Untyped:
+    loose: Callable[[Field], bool]
+
+
+@dataclass
+class _Swapped:
+    kind: type[Base]
+
+    def swap(self) -> None:
+        self.kind = Requirer
+
+
+@dataclass
+class _Set:
+    hook: Callable[[Field], bool]
+
+    def swap(self) -> None:
+        object.__setattr__(self, "hook", require)
+
+
+@model
+class _Specified:
+    specified: Callable[[Field], bool] = model_field(default=noop)
+
+
+@model(init=False)
+class _NoInit:
+    hook: Callable[[Field], bool] = noop
+
+
+@frozen_model
+class _Frozen:
+    fire: Callable[[Field], bool]
+
+
+class _Meta(metaclass=ModelMeta):
+    meta: Callable[[Field], bool]
+
+
+class _Carried(FieldsBase):
+    pass
+
+
+@model
+class _Built:
+    built: Callable[[Field], bool]
+
+
+@dataclass
+class _Mixed(_Built):
+    mixed: Callable[[Field], bool]
+
+
+@dataclass
+class _Shared:
+    hook: Callable[[Field], bool]
+
+
+@dataclass
+class Shared(_Shared):
+    pass
+
+
+@model
+class _SharedModel:
+    run: Callable[[Field], bool]
+
+
+@model
+class SharedModel(_SharedModel):
+    pass
+
+
+@dataclass
+class _Guarded:
+    hook: Callable[[Field], bool]
+
+    def __setattr__(self, name: str, value: object) -> None:
+        pass
+
+
+@model
+class _Watched:
+    run: Callable[[Field], bool]
+
+
+@model
+class _Watching(_Watched):
+    def __setattr__(self, name: str, value: object) -> None:
+        pass
+
+
+@dataclass
+class _Maybe:
+    hook: Callable[[Field], bool]
+
+    def maybe(self, enabled: bool) -> None:
+        if enabled:
+            self.hook = require
+
+
+class _Allocating:
+    def __new__(cls, *args: object, **kwargs: object) -> "_Allocating":
+        return super().__new__(cls)
+
+
+@dataclass
+class _Allocated(_Allocating):
+    hook: Callable[[Field], bool]
+
+
+@model
+class _AllocatedModel(_Allocating):
+    run: Callable[[Field], bool]
+
+
+HERE = _Here(noop)
+HERE.check = require
+ITEMS = (
+    _Elsewhere(noop),
+    _Untyped(noop),
+    _Swapped(Quiet),
+    _Set(noop),
+    _Specified(noop),
+    _NoInit(),
+    _Frozen(noop),
+    _Meta(meta=noop),
+    _Carried(carried=noop),
+    _Mixed(noop, noop),
+    _Shared(noop),
+    Shared(noop),
+    _SharedModel(noop),
+    SharedModel(noop),
+    _Guarded(noop),
+    _Watched(noop),
+    _Watching(noop),
+    _Maybe(noop),
+    _Allocated(noop),
+    _AllocatedModel(noop),
+)
+
+
+def untyped_store(item: Any) -> None:
+    item.loose = require
+"#;
+
+const OPEN_GENERATED_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import (
+    _Allocated,
+    _AllocatedModel,
+    _Carried,
+    _Elsewhere,
+    _Frozen,
+    _Guarded,
+    _Here,
+    _Maybe,
+    _Meta,
+    _Mixed,
+    _NoInit,
+    _Set,
+    _Shared,
+    _SharedModel,
+    _Specified,
+    _Swapped,
+    _Untyped,
+    _Watched,
+)
+from pkg.model import Field, require
+
+
+def store_elsewhere(item: _Elsewhere) -> None:
+    item.when = require
+
+
+def store_frozen(item: _Frozen) -> None:
+    item.fire = require
+
+
+def elsewhere(item: _Elsewhere, field: Field) -> None:
+    item.when(field)  # unresolved
+
+
+def here(item: _Here, field: Field) -> None:
+    item.check(field)  # unresolved
+
+
+def untyped(item: _Untyped, field: Field) -> None:
+    item.loose(field)  # unresolved
+
+
+def swapped(item: _Swapped, field: Field) -> None:
+    item.kind(field)  # writes
+
+
+def set_by_a_method(item: _Set, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def specified(item: _Specified, field: Field) -> None:
+    item.specified(field)  # unresolved
+
+
+def no_init(item: _NoInit, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def frozen_by_its_transform(item: _Frozen, field: Field) -> None:
+    item.fire(field)  # unresolved
+
+
+def metaclass(item: _Meta, field: Field) -> None:
+    item.meta(field)  # unresolved
+
+
+def carried(item: _Carried, field: Field) -> None:
+    item.carried(field)  # unresolved
+
+
+def mixed(item: _Mixed, field: Field) -> None:
+    item.mixed(field)  # unresolved
+
+
+def public_subclass(item: _Shared, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def public_built_subclass(item: _SharedModel, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def own_setattr(item: _Guarded, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def subclass_setattr(item: _Watched, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def stored_on_one_branch(item: _Maybe, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def base_allocator(item: _Allocated, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def built_base_allocator(item: _AllocatedModel, field: Field) -> None:
+    item.run(field)  # unresolved
+"#;
+
+/// Where a field nothing guards may hold another value than its constructions pass, or heki
+/// does not read the constructor, the call stays unresolved: a store through a receiver of the
+/// class in another module or in the class's module, through a receiver of unknown class, by a
+/// method through `self` or `object.__setattr__`, a field specifier of a transform, a transform
+/// decorator turning `init` off, a class a transform builds frozen (which its decorator does not
+/// guard), a metaclass carrying the transform, a base carrying it that declares fields, a
+/// dataclass deriving from a class a transform builds (the dataclass reads no fields from it),
+/// a public subclass (which code heki does not check may construct), a `__setattr__` of the
+/// class or of a subclass, a method storing the field on one branch, and a base defining
+/// `__new__`.
+#[test]
+fn a_dataclass_or_transform_field_stays_unknown_where_a_store_is_not_seen() {
+    check_marks(
+        "function_values_generated_open",
+        OPEN_GENERATED_DEFS,
+        OPEN_GENERATED_CALLS,
     );
 }
 

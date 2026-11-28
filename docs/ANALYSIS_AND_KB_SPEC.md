@@ -750,7 +750,8 @@ on, holds in each field what the call constructing it bound there, for as long a
 store raises (`AttributeError` on a named tuple, `FrozenInstanceError` on a frozen dataclass).
 The class's generated constructor takes its fields in order (`ClassDecl::init_fields`,
 `ProjectDecls::constructor_fields`: a dataclass's dataclass bases first, a field it declares again
-keeping the base's place, the keyword-only ones after the others), unless the class defines
+keeping the base's place, the keyword-only ones after the others, each class's own fields
+keyword-only by its own `kw_only=`, `KW_ONLY` or field setting), unless the class defines
 `__init__`, `__new__`, `__post_init__`, `__setattr__`, `__getattr__`, or `__getattribute__`, an
 `InitVar`, or a field specifier heki does not read, has a metaclass heki does not know, or a base
 that is no such class or plain base. Calling exactly such a class (a name, not `cls`, which may be

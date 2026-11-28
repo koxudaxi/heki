@@ -363,26 +363,31 @@ Missed findings close as heki learns more:
   of known items, `d[k] = v` with `v` of a known class), and leaves its items untyped otherwise.
   A change of an item it holds (`d[k].append(x)`) is not seen.
 - A function a value holds is known where the code that makes the value shows it: a field of a
-  `NamedTuple` or a frozen dataclass whose generated constructor the code calls (also through a
-  table of such instances bound once), the function a factory returns when every `return` gives
-  one, and the tuple of functions when every `return` gives the same tuple (unpacked or indexed
-  by a constant), a class attribute bound to `functools.partial` of a function, read through the
-  class or wrapped in `staticmethod`, and a module global bound to one, read by name, through an
-  import, or on its module. Where the construction is not in view (a parameter, `self`), an
-  instance of a private class (R5: its name, or a module along its dotted name, starts with an
-  underscore, and so does every subclass's) holds in such a field, or in an attribute its
-  `__init__` stores a parameter in on every path and nothing else stores, what every
-  construction of the project passes there, up to the candidate limit. A construction passing a
-  value of no named object, `**` unpacking, a copy replacing the field with such a value,
-  `__init__` called again on an instance, a class along the MRO with a `__new__`, a metaclass,
-  or a `__setattr__`, a subclass with its own `__init__` that does not store the parameter, or a
-  store heki does not see leaves it unknown. A call through a field of a dataclass that is not
-  frozen, one with a `__post_init__`, or a class a `dataclass_transform` decorator builds,
-  through a value of a public class handed in as a parameter (a view or a callback a caller
-  passes), through a plain `partial` attribute read on an instance (Python 3.14 binds the
-  instance to it, older versions do not), through a `partial` holding a positional argument, and
-  through a global another module or a `global` statement binds to a value heki does not know is
-  a call heki cannot resolve.
+  `NamedTuple`, a dataclass, or a class a `dataclass_transform` of the project builds through a
+  decorator function or a base class (R8) whose generated constructor the code calls (also
+  through a table of such instances bound once), the function a factory returns when every
+  `return` gives one, and the tuple of functions when every `return` gives the same tuple
+  (unpacked or indexed by a constant), a class attribute bound to `functools.partial` of a
+  function, read through the class or wrapped in `staticmethod`, and a module global bound to
+  one, read by name, through an import, or on its module. A field of a named tuple or a frozen
+  stdlib dataclass holds that value while the instance lives; a field of any other such class (a
+  transform's frozen class among them, which nothing is known to guard) holds it while no code of
+  the project stores the field through a receiver of the class or of unknown class. Where the
+  construction is not in view (a parameter, `self`), an instance of a private class (R5: its
+  name, or a module along its dotted name, starts with an underscore, and so does every
+  subclass's) holds in such a field, or in an attribute its `__init__` stores a parameter in on
+  every path and nothing else stores, what every construction of the project passes there, up to
+  the candidate limit. A construction passing a value of no named object, `**` unpacking, a copy
+  replacing the field with such a value, `__init__` called again on an instance, a class along
+  the MRO with a `__new__`, a metaclass, or a `__setattr__`, a subclass with its own `__init__`
+  that does not store the parameter, or a store heki does not see leaves it unknown, and so does
+  any other store of the attribute, also one binding a named object. A call through a field of a
+  dataclass with a `__post_init__`, of a class a metaclass builds, of a transform's class with a
+  field bound to a call (a field specifier heki does not read), through a value of a public class
+  handed in as a parameter (a view or a callback a caller passes), through a plain `partial`
+  attribute read on an instance (Python 3.14 binds the instance to it, older versions do not),
+  through a `partial` holding a positional argument, and through a global another module or a
+  `global` statement binds to a value heki does not know is a call heki cannot resolve.
 - The type of a module global or an instance attribute joins every store of it through a
   receiver whose type heki knows: `self`, an instance of the class (a parameter `obj: Helper`,
   `cls()` in a class method, one the storing module keeps in its own attribute or global, as
