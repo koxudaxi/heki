@@ -286,6 +286,8 @@ impl<'a> FnIndex<'a> {
     /// read: they ask the path facts, which ask [`Self::decided`].
     fn loop_header_decisions(&self) -> Vec<Option<BlockId>> {
         let mut out = vec![None; self.f.blocks.len()];
+        let budget = Budget::of_function("heki_ir::facts::FnIndex::loop_header_decisions", self.f);
+        let mut kept = FxHashMap::default();
         for (li, lp) in self.f.loops.iter().enumerate() {
             let header = self.f.block(lp.header);
             let (
@@ -309,7 +311,7 @@ impl<'a> FnIndex<'a> {
             let yields = self
                 .loop_iterable(lp)
                 .filter(|_| dst == cond)
-                .and_then(|it| self.yields_an_item(it));
+                .and_then(|it| self.yields_an_item(it, &mut kept, &budget));
             out[lp.header.0 as usize] = match yields {
                 Some(false) => Some(*then_bb),
                 Some(true) if leaves_every_iteration() => Some(*else_bb),
