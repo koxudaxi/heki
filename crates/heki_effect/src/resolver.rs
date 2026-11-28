@@ -24,8 +24,8 @@ use heki_ast::Span;
 use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Visit, reach};
 use heki_ir::{
-    BinOpKind, BlockId, ConstLiteral, FnIndex, FunctionId, FunctionKind, GlobalStores, Inst,
-    InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator, VarId,
+    BinOpKind, BlockId, BuiltinKind, ConstLiteral, FnIndex, FunctionId, FunctionKind, GlobalStores,
+    Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator, VarId,
 };
 use heki_kb::{
     ArgFact, CopyDepth, EcosystemEntry, EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind,
@@ -61,7 +61,7 @@ pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
 };
 pub use forwarded::{ForwardedReturn, ForwardingCall};
-pub use handed::HandingCall;
+pub use handed::{CalledMember, HandingCall};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
 pub(crate) use type_names::type_expression_text;
@@ -936,6 +936,14 @@ pub struct ClassDecl {
     /// call, which may make a descriptor. Reading such a name on an instance may run code.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub code_attrs: BTreeSet<String>,
+    /// The builtin classes of what the class body binds its names to, sorted, each once, when
+    /// every binding is a constant or a display (`A = "x"`, `B = A`, `C = (1, 2)`): each name
+    /// other than a function it defines (none decorated `member`) and its `__dunder__` and
+    /// `_sunder_` names, in a body that hands its namespace to no other code (`vars()`,
+    /// `exec`). Empty otherwise: what the members of an enumeration that mixes in no data type
+    /// hold as their `value` ([`ProjectDecls::enum_value_class`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub body_value_kinds: Box<[BuiltinKind]>,
     /// The attributes the class's own code binds to a module-level name that may be an
     /// `object()` sentinel: one of its module's [`ModuleDecls::object_sentinels`], or a name an
     /// import binds, whose module decides ([`ProjectDecls::held_sentinels`]).
@@ -1107,6 +1115,12 @@ pub struct FunctionDecl {
     /// (`decorators::Decorator::keeps_call`: `staticmethod`, `typing.final`, ...), so calling it
     /// does what its definition says (see [`FunctionDecl::makes_no_coroutine`]).
     pub called_as_defined: bool,
+    /// Another definition of the name (past the `typing.overload` signatures) takes other
+    /// parameters or binds the receiver otherwise (a static or class method beside a plain
+    /// one), or a decorator may replace one of them: which one a call runs depends on the path
+    /// that bound the name, so the parameters listed here may not be those it binds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub definitions_differ: bool,
     /// A property getter that reading the attribute on an instance runs: a method decorated
     /// with the builtin `property` or a `cached_property` (by the name of what the decorator is
     /// bound to, `decorators::Decorator::getter`) whose every definition is such a getter. A
@@ -1129,8 +1143,15 @@ pub struct FunctionDecl {
     /// definition: a catalog entry with `offloads_blocking_arg = 0`, applied directly or as a
     /// decorator factory (`@sync_to_async`, `@sync_to_async(thread_sensitive=False)`,
     /// `@database_sync_to_async`, `@asyncify`). `@d def f` is `f = d(f)`: calling `f` calls
-    /// `d(f)`, which offloads the body, so the body does not run at the call.
+    /// `d(f)`, which offloads the body, so the body does not run at the call. Completing the
+    /// declarations decides it ([`Self::offloading`]).
     pub offloaded_by: Option<String>,
+    /// The objects the module binds the heads of each definition's decorators to (`sync_to_async`
+    /// of `@sync_to_async(thread_sensitive=False)`), but those of the table keeping the call
+    /// (`decorators::Decorator::keeps_call`), when every definition has one: what
+    /// [`Self::offloading`] reads, so pass 1 tells another module's completion too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decorator_objects: Option<Box<[DecoratorObjects]>>,
     /// An `@abstractmethod`: a call never runs it.
     pub is_abstract: bool,
     /// The return annotation of the getter of a property (`@property` / `cached_property`,
@@ -1177,7 +1198,7 @@ pub struct FunctionDecl {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub awaits_params: u64,
     /// The calls that may hand a parameter on, from which completing the declarations decides
-    /// [`Self::calls_params`] ([`handed::record`]).
+    /// [`Self::calls_params`] and [`Self::calls_members`] ([`handed::record`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handing: Option<Box<[HandingCall]>>,
     /// The parameters (bit `i`, the function's own) whose value the function stores as itself
@@ -1186,7 +1207,15 @@ pub struct FunctionDecl {
     /// what such a store or call of it binds (the private-class join, `fields::Values::held`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub passes_params: u64,
+    /// The members of parameters that may hold a module the function calls (`c.name(f)`), as
+    /// [`Self::calls_params`] decides its calls: a call binding one to a project module runs the
+    /// module's function of the name there. Sorted, each once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_members: Option<Box<[CalledMember]>>,
 }
+
+/// The objects one definition's decorators are bound to ([`FunctionDecl::decorator_objects`]).
+pub type DecoratorObjects = Box<[Box<str>]>;
 
 fn is_zero(mask: &u64) -> bool {
     *mask == 0
@@ -1317,6 +1346,33 @@ impl FunctionDecl {
         let r = self.returns.as_deref()?;
         let rebound = r.ty_globals.iter().any(|g| project.rebound_elsewhere(g));
         r.ty.as_ref().filter(|_| !rebound)
+    }
+
+    /// The catalog symbol of a decorator that offloads every definition
+    /// ([`Self::offloaded_by`]): the first of each definition's [`Self::decorator_objects`]
+    /// that the catalog marks `offloads_blocking_arg = 0` through the project's re-exports, the
+    /// same for all.
+    pub(crate) fn offloading(
+        &self,
+        project: &ProjectDecls,
+        kb: &EffectiveEcosystemKb,
+    ) -> Option<String> {
+        let mut symbols = (self.decorator_objects.iter().flatten()).map(|objects| {
+            objects.iter().find_map(|object| {
+                let symbol = project.canonical(object);
+                let entry = project.catalog(kb, &symbol)?;
+                (entry.offloads_blocking_arg == Some(0)).then_some(symbol)
+            })
+        });
+        let first = symbols.next()??;
+        symbols.all(|s| s.as_ref() == Some(&first)).then_some(first)
+    }
+
+    /// Calling it runs its body there, on the caller's thread: no generator function (its body
+    /// runs where what it returns is iterated), an `async def` only where the call is awaited,
+    /// and nothing an offloading decorator runs on a worker ([`Self::offloaded_by`]).
+    pub fn runs_body_at_call(&self, awaited: bool) -> bool {
+        self.offloaded_by.is_none() && !self.is_generator && (!self.is_async || awaited)
     }
 
     pub(crate) fn call_type(&self, returned: Ty) -> Ty {
@@ -2740,6 +2796,23 @@ pub(crate) fn transform_decorator(
 /// Bases that make a class a `NamedTuple` (frozen) or a `TypedDict`.
 const NAMED_TUPLE_BASES: &[&str] = &["typing.NamedTuple", "typing_extensions.NamedTuple"];
 const TYPED_DICT_BASES: &[&str] = &["typing.TypedDict", "typing_extensions.TypedDict"];
+
+/// The class of every instance of a `TypedDict` class: `type(movie) is dict`.
+const TYPED_DICT_INSTANCE: &str = "builtins.dict";
+
+/// The builtin type the class statement puts in place of the `typing` base `base`: a class
+/// deriving from `TypedDict` is a `dict` subclass whose instances are plain dicts, one deriving
+/// from `NamedTuple` a `tuple` subclass that `collections.namedtuple` builds (the methods it adds
+/// are the catalog's `typing.NamedTuple` rows).
+fn runtime_builtin(base: &str) -> Option<&'static str> {
+    if TYPED_DICT_BASES.contains(&base) {
+        Some(TYPED_DICT_INSTANCE)
+    } else if NAMED_TUPLE_BASES.contains(&base) {
+        Some("builtins.tuple")
+    } else {
+        None
+    }
+}
 
 /// The bases outside the project a `TypedDict` may list: they declare no key
 /// ([`ProjectDecls::typed_dict_keys`]).
@@ -5111,6 +5184,17 @@ impl ProjectDecls {
         self.typed_dicts.contains(class)
     }
 
+    /// Whether `x op= y` changes `x`, an instance of `class`, in place and gives it back
+    /// ([`crate::types::changes_in_place`]): an instance of a project `TypedDict` is a plain
+    /// dict, and its class body binds no method.
+    pub(crate) fn operator_changes_in_place(&self, class: &str, op: BinOpKind) -> bool {
+        let class = match self.is_typed_dict(&self.canonical(class)) {
+            true => TYPED_DICT_INSTANCE,
+            false => class,
+        };
+        crate::types::changes_in_place(class, op)
+    }
+
     /// The keys a value of the project `TypedDict` `class` holds, sorted: the names the class
     /// bodies along its MRO declare ([`ClassDecl::members`]; a `TypedDict` body declares its keys
     /// and nothing else). `None` when such a value may hold keys none of them names or heki
@@ -5626,6 +5710,18 @@ impl ProjectDecls {
     pub fn implementers(&self, kind: ContainerKind, level: FamilyLevel) -> &FamilyMembers {
         self.read(|k| note(&mut k.class_facts, family_key(kind, level)));
         self.families.get(&(kind, level)).unwrap_or(&NO_MEMBERS)
+    }
+
+    /// Whether the instances of the project class `class` hold items as a builtin `list`,
+    /// `dict`, or `set` does: its MRO reaches one of them or a standard-library class deriving
+    /// from one (`collections.defaultdict`), not only an ABC of the family.
+    pub fn holds_items(&self, class: &str) -> bool {
+        const KINDS: [ContainerKind; 3] =
+            [ContainerKind::Dict, ContainerKind::List, ContainerKind::Set];
+        let holder =
+            |f: &ContainerFamily| KINDS.contains(&f.kind) && FamilyLevel::Builtin.admits(f.role);
+        self.is_project_class(class)
+            && (self.mro(class).iter()).any(|c| ContainerFamily::of(c).is_some_and(holder))
     }
 
     /// Whether `class` is a nominal container ABC ([`ContainerFamily::nominal_abc`]) whose
@@ -6146,8 +6242,9 @@ impl ProjectDecls {
     /// `class` comes from, over every class the instance may be under R2 ([`Self::value_classes`]),
     /// the one that may run the most. A class of the project defines it when it binds the name
     /// or has a metaclass heki does not know (which may add it); past them, a builtin type has
-    /// the interpreter's own, `object` or a plain base `object`'s (a `NamedTuple` a tuple's),
-    /// and any other class outside the project may define it, as heki does not read it. Every
+    /// the interpreter's own, `object` or a plain base `object`'s (a `NamedTuple` a tuple's, a
+    /// `TypedDict` a dict's, [`runtime_builtin`]), and any other class outside the project may
+    /// define it, as heki does not read it. Every
     /// base outside the project of a class the instance may be counts, wherever its MRO puts it.
     /// An instance of a nominal container ABC that is no project implementer is taken to run what
     /// the family's builtins run (a `Mapping` a `dict`'s), as R2 takes a `dict` that is a
@@ -6156,10 +6253,10 @@ impl ProjectDecls {
     pub(crate) fn special_method_owner(&self, class: &str, name: &str) -> MethodOwner {
         let outside = |c: &str| {
             if matches!(c, "object" | "builtins.object")
-                || PLAIN_BASES.contains(&c) && !c.ends_with(".NamedTuple")
+                || PLAIN_BASES.contains(&c) && runtime_builtin(c).is_none()
             {
                 MethodOwner::Object
-            } else if c.starts_with("builtins.") || PLAIN_BASES.contains(&c) {
+            } else if c.starts_with("builtins.") || runtime_builtin(c).is_some() {
                 MethodOwner::Builtin
             } else {
                 MethodOwner::Library(c.to_owned())
@@ -6414,32 +6511,55 @@ impl ProjectDecls {
             || self.bound_after_body(&["__new__"])
     }
 
-    /// The class of the value of a member of the project enumeration `class` (`value`,
+    /// The type of the value of a member of the project enumeration `class` (`value`,
     /// `_value_`): the data type the enumeration mixes in (`class Version(str, Enum)`, an
-    /// `IntEnum`), which the members' values are instances of. `None` without such a mixin, and
-    /// when a project class along the MRO binds `__new__`, which may give the value another
-    /// class.
-    pub(crate) fn enum_value_class(&self, class: &str) -> Option<&'static str> {
+    /// `IntEnum`), which the members' values are instances of. Without one, the enumeration keeps
+    /// what its class body binds each member to as the value, so the value is one of those
+    /// objects ([`ClassDecl::body_value_kinds`]), provided no class along the MRO may be a data
+    /// type (a library class other than the enumerations, a dataclass) and no project class along
+    /// it names a metaclass. `None` also when a project class along the MRO binds `__new__`,
+    /// which may give the value another class, `_missing_`, which may make a member of any value,
+    /// or `value` or `_value_` (also through `self` in a method, as `__init__` may).
+    pub(crate) fn enum_value_class(&self, class: &str) -> Option<Ty> {
+        const VALUE_HOOKS: &[&str] = &["__new__", "_missing_", "_value_", "value"];
         let mro = self.mro(class);
         let mut is_enum = false;
         let mut mixin = None;
+        let mut keeps_bound_values = true;
         for c in &mro {
             self.read(|k| note(&mut k.class_facts, c));
-            if (self.class(c)).is_some_and(|decl| decl.members.contains("__new__")) {
-                return None;
+            match self.class(c) {
+                Some(decl) if VALUE_HOOKS.iter().any(|m| decl.members.contains(*m)) => return None,
+                Some(decl) => {
+                    keeps_bound_values &= decl.dataclass.is_none() && !decl.custom_metaclass;
+                }
+                None => {
+                    keeps_bound_values &= ENUMS.contains(&c.as_str()) || c == "builtins.object";
+                }
             }
             is_enum |= ENUMS.contains(&c.as_str());
             mixin = mixin.or_else(|| ENUM_MIXINS.iter().find(|(m, _)| m == c).map(|(_, t)| *t));
         }
-        is_enum.then_some(mixin).flatten()
+        if let Some(data_type) = is_enum.then_some(mixin)? {
+            return Some(Ty::inst(data_type));
+        }
+        let kinds = &self.class(class)?.body_value_kinds;
+        let instance = |k: &BuiltinKind| crate::types::Obj {
+            class: format!("builtins.{}", k.name()),
+            args: Args::None,
+        };
+        keeps_bound_values
+            .then(|| Ty::of_members(kinds.iter().map(instance)))
+            .flatten()
     }
 
     /// Whether reading `attr` on the class object of the project enumeration `class` gives one
     /// of its members, an instance of `class`: its own body binds the name to a value, not to a
     /// function, a nested class, or a `__dunder__` or `_sunder_` name, which stay what they are.
     pub(crate) fn enum_member(&self, class: &str, attr: &str) -> bool {
-        let reserved = attr.starts_with('_') && attr.ends_with('_');
-        if reserved || !(self.class(class)).is_some_and(|decl| decl.members.contains(attr)) {
+        if enum_reserved_name(attr)
+            || !(self.class(class)).is_some_and(|decl| decl.members.contains(attr))
+        {
             return false;
         }
         let mro = self.mro(class);
@@ -6916,8 +7036,10 @@ impl ProjectDecls {
     /// Where a project class with the MRO `mro` takes `name` from, past the class itself with
     /// `skip_self`, when no project class of the MRO defines it: the first base outside the
     /// project that heki knows defines it ([`external_defines`]), else a base heki knows
-    /// nothing of may, else none does. Every class takes `__new__` from `object` when no base
-    /// outside the project but builtin types may define it.
+    /// nothing of may, else none does. A `typing` base with a builtin in its place
+    /// ([`runtime_builtin`]) is followed by that builtin: a `TypedDict` base gives an instance
+    /// nothing of its own, a `NamedTuple` base what the catalog lists of it. Every class takes
+    /// `__new__` from `object` when no base outside the project but builtin types may define it.
     fn inherited_external(
         &self,
         mro: &[String],
@@ -6929,13 +7051,18 @@ impl ProjectDecls {
             if self.is_project_class(c) {
                 continue;
             }
-            // An unknown base names no symbol, special methods included.
-            if !is_unknown_base(c) && external_defines(kb, c, name) {
-                return Inherited::External(format!("{c}.{name}"));
-            }
-            // A base heki knows nothing of may define it, before any later base that does.
-            if !c.starts_with("builtins.") {
-                return Inherited::Unknown;
+            let builtin = runtime_builtin(c);
+            let own = (!TYPED_DICT_BASES.contains(&c.as_str())).then_some(c.as_str());
+            for c in own.into_iter().chain(builtin) {
+                // An unknown base names no symbol, special methods included.
+                if !is_unknown_base(c) && external_defines(kb, c, name) {
+                    return Inherited::External(format!("{c}.{name}"));
+                }
+                // A base heki knows nothing of may define it, before any later base that does.
+                // `collections.namedtuple` adds only special names and the catalogued members.
+                if !c.starts_with("builtins.") && builtin.is_none() {
+                    return Inherited::Unknown;
+                }
             }
         }
         match name {
@@ -8375,7 +8502,24 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             getter_types.entry(&f.qualname).or_insert(t);
         }
     }
+    // `FunctionDecl::decorator_objects`: every definition of the name must have one.
+    let mut decorator_objects: FxHashMap<&str, Option<Vec<DecoratorObjects>>> =
+        FxHashMap::default();
+    for f in input
+        .ir
+        .functions
+        .iter()
+        .filter(|f| is_summarized_function(f))
+    {
+        let objects = replacing_decorator_objects(f, &decls);
+        let slot = (decorator_objects.entry(&f.qualname)).or_insert_with(|| Some(Vec::new()));
+        match slot {
+            Some(definitions) if !objects.is_empty() => definitions.push(objects),
+            _ => *slot = None,
+        }
+    }
     let captured_params = crate::infer::captured_params(input.ir);
+    let differing = differing_definitions(input.ir, &decls);
     for f in &input.ir.functions {
         if !is_summarized_function(f) {
             continue;
@@ -8425,11 +8569,14 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 .collect(),
             is_generator: is_generator_function(f, &decls),
             called_as_defined: is_called_as_defined(f, &decls),
+            definitions_differ: differing.contains(f.qualname.as_str()),
             is_property: getters_only[f.qualname.as_str()],
             readonly_params,
             mutable_params,
             transform: transforms[f.qualname.as_str()],
             offloaded_by: None,
+            decorator_objects: (decorator_objects[f.qualname.as_str()].clone())
+                .map(Vec::into_boxed_slice),
             is_abstract: crate::is_abstract_method(&f.decorators),
             property_type: getter_types.get(f.qualname.as_str()).cloned(),
             returns_param: match &returned_params[f.qualname.as_str()] {
@@ -8450,6 +8597,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             awaits_params: 0,
             handing: None,
             passes_params: 0,
+            calls_members: None,
         };
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
     }
@@ -8476,7 +8624,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     attr_displays(input, &mut decls);
     init_containers::init_containers(input, &mut decls);
     chained_methods::chained_methods(input, &mut decls, kb);
-    code_attrs(input, &mut decls);
+    class_body_facts(input, &mut decls);
     for (class, attr) in class_attrs_rebound(input, &decls, &import_targets) {
         if let Some(c) = decls.classes.get_mut(&class) {
             c.rebound_attrs.insert(attr);
@@ -8786,49 +8934,157 @@ const FIELD_SPECIFIERS: &[&str] = &[
     "attrs.field",
 ];
 
-/// `ClassDecl::code_attrs` of the module's classes, from their bodies.
-fn code_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
+/// `ClassDecl::code_attrs` and `ClassDecl::body_value_kinds` of the module's classes, from
+/// their bodies.
+fn class_body_facts(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     for f in input.ir.functions.iter().filter(|f| f.is_class_body) {
+        let (code_attrs, value_kinds) = class_body_names(input, decls, f);
         // The semantic model declares every class the IR has (one AST).
         if let Some(class) = decls.classes.get_mut(&f.qualname) {
-            class.code_attrs = class_body_code_attrs(f);
+            class.code_attrs = code_attrs;
+            class.body_value_kinds = value_kinds;
         }
     }
 }
 
-/// The names a class body binds to something that may run code when read on an instance.
-fn class_body_code_attrs(f: &IrFunction) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    {
-        let shape = heki_ir::walk::FnShape::new(f);
-        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            let Some(attr) = inst
-                .kind
-                .dst()
-                .and_then(|d| f.var_name(d))
-                .filter(|n| !n.starts_with('.'))
-            else {
-                continue;
-            };
-            let value = match &inst.kind {
-                InstKind::Copy { src, .. } => shape.inst(shape.copy_root(*src)).map(|i| &i.kind),
-                kind => Some(kind),
-            };
-            let plain = match value {
-                Some(
-                    InstKind::Const { .. }
-                    | InstKind::AllocBuiltin { .. }
-                    | InstKind::DictLiteral { .. },
-                ) => true,
-                Some(InstKind::Call { callee, .. }) => FIELD_SPECIFIERS.contains(&callee.as_str()),
-                _ => false,
-            };
-            if !plain {
-                out.insert(attr.to_owned());
+/// The names a class body binds or loads that may run code when read on an instance, and the
+/// builtin classes of what it binds its names to ([`ClassDecl::body_value_kinds`]).
+fn class_body_names(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    f: &IrFunction,
+) -> (BTreeSet<String>, Box<[BuiltinKind]>) {
+    let mut code_attrs = BTreeSet::new();
+    let mut kinds = Vec::new();
+    // `vars()`, `exec` and the other frame introspection may bind any name of the namespace.
+    let mut kinds_known = f.a1_hazards.is_empty();
+    let shape = heki_ir::walk::FnShape::new(f);
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        let Some(name) = inst
+            .kind
+            .dst()
+            .and_then(|d| f.var_name(d))
+            .filter(|n| !n.starts_with('.'))
+        else {
+            continue;
+        };
+        let value = match &inst.kind {
+            InstKind::Copy { src, .. } => shape.inst(shape.copy_root(*src)).map(|i| &i.kind),
+            kind => Some(kind),
+        };
+        let plain = match value {
+            Some(
+                InstKind::Const { .. }
+                | InstKind::AllocBuiltin { .. }
+                | InstKind::DictLiteral { .. },
+            ) => true,
+            Some(InstKind::Call { callee, .. }) => FIELD_SPECIFIERS.contains(&callee.as_str()),
+            _ => false,
+        };
+        if !plain {
+            code_attrs.insert(name.to_owned());
+        }
+        // A load names the variable it defines after the name it reads.
+        let binds = !matches!(
+            inst.kind,
+            InstKind::LoadGlobal { .. } | InstKind::LoadDeref { .. }
+        );
+        if kinds_known && binds {
+            match member_value(input, decls, name, value) {
+                MemberValue::NoMember => {}
+                MemberValue::Of(kind) if kinds.contains(&kind) => {}
+                MemberValue::Of(kind) => kinds.push(kind),
+                MemberValue::Unknown => kinds_known = false,
             }
         }
     }
-    out
+    let kinds = match kinds_known {
+        true => (BuiltinKind::ALL.into_iter())
+            .filter(|k| kinds.contains(k))
+            .collect(),
+        false => Box::default(),
+    };
+    (code_attrs, kinds)
+}
+
+/// What one binding of a class-body name makes of the members of an enumeration
+/// ([`ClassDecl::body_value_kinds`]).
+enum MemberValue {
+    /// The name is no member: a function the body defines, undecorated or made a descriptor by
+    /// its decorator, or a name the enumeration reserves.
+    NoMember,
+    /// A member whose value is an instance of the builtin class.
+    Of(BuiltinKind),
+    /// A member whose value heki gives no builtin class (a call, a name of another scope,
+    /// `None`), also one a nested class, a `type` statement or a function under any other
+    /// decorator makes.
+    Unknown,
+}
+
+fn member_value(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    name: &str,
+    value: Option<&InstKind>,
+) -> MemberValue {
+    if enum_reserved_name(name) {
+        return MemberValue::NoMember;
+    }
+    let kind = match value {
+        Some(InstKind::Const { literal, .. }) => literal.builtin_kind(),
+        Some(InstKind::AllocBuiltin { kind, .. }) => Some(*kind),
+        Some(InstKind::DictLiteral { .. }) => Some(BuiltinKind::Dict),
+        Some(InstKind::MakeClosure {
+            func_id: Some(id), ..
+        }) => {
+            let child = input.ir.function(*id);
+            if !child.is_class_body && def_binds_descriptor(decls, &child.decorators) {
+                return MemberValue::NoMember;
+            }
+            None
+        }
+        _ => None,
+    };
+    kind.map_or(MemberValue::Unknown, MemberValue::Of)
+}
+
+/// The decorators whose result is a descriptor, or a `nonmember` the enumeration unwraps,
+/// whatever they wrap ([`def_binds_descriptor`]).
+const DESCRIPTOR_DECORATORS: &[&str] = &[
+    "builtins.staticmethod",
+    "builtins.classmethod",
+    "builtins.property",
+    "functools.cached_property",
+    "enum.property",
+    "types.DynamicClassAttribute",
+    "enum.nonmember",
+];
+
+/// Whether a `def` of a class body with these decorators (outermost first) binds its name to a
+/// descriptor, which an enumeration leaves as it is instead of making it a member: no
+/// decorator, or an outermost one of [`DESCRIPTOR_DECORATORS`] by the symbol it is bound to
+/// ([`ModuleDecls::decorator_symbol`]). Any other decorator may return an object that is no
+/// descriptor (`def numeric(fn): return 42`), which becomes a member; `member` makes one on
+/// purpose.
+fn def_binds_descriptor(decls: &ModuleDecls, decorators: &[String]) -> bool {
+    let Some(outermost) = decorators.first() else {
+        return true;
+    };
+    !outermost.contains('(')
+        && decls
+            .decorator_symbol(outermost)
+            .is_some_and(|s| DESCRIPTOR_DECORATORS.contains(&s.as_str()))
+}
+
+/// Whether the enumeration machinery reserves the class-body name `name`, which then makes no
+/// member: a `__dunder__` or `_sunder_` name, as the `enum` module tells them.
+fn enum_reserved_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    let n = b.len();
+    let dunder =
+        n > 4 && name.starts_with("__") && name.ends_with("__") && b[2] != b'_' && b[n - 3] != b'_';
+    let sunder = n > 2 && b[0] == b'_' && b[1] != b'_' && b[n - 1] == b'_' && b[n - 2] != b'_';
+    dunder || sunder
 }
 
 /// [`attr_displays`] of one class body or method (`selfs`: the variables holding `self`).
@@ -9049,14 +9305,18 @@ fn literal_constants(
 /// Whether heki takes `name` to be defined by `base`, a class outside the project: a special
 /// method (`__init__`, `__copy__`, ...), whose meaning the protocol fixes; a public method of a
 /// builtin type other than `object` (`dict.update`); or a member the ecosystem knowledge base
-/// lists (`pydantic.BaseModel.model_copy`). Any other member (`abc.ABC._copy_model_type`,
+/// lists (`pydantic.BaseModel.model_copy`), a method or an attribute it types
+/// (`typing.NamedTuple._fields`). Any other member (`abc.ABC._copy_model_type`,
 /// `typing.Generic.result_type`) is not known to be there.
 fn external_defines(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> bool {
     let special = name.len() > 4 && name.starts_with("__") && name.ends_with("__");
     let builtin_method = base
         .strip_prefix("builtins.")
         .is_some_and(|t| t != "object" && !name.starts_with('_'));
-    special || builtin_method || kb.lookup(&format!("{base}.{name}")).is_some()
+    special
+        || builtin_method
+        || kb.lookup(&format!("{base}.{name}")).is_some()
+        || kb.attribute_type(base, name).is_some()
 }
 
 /// What every `return` of one definition hands back of its parameters ([`handed_back`]).
@@ -10173,7 +10433,7 @@ fn tuple_source(
     let f = shape.f;
     let InstKind::AllocBuiltin {
         dst,
-        kind: heki_ir::BuiltinKind::Tuple,
+        kind: BuiltinKind::Tuple,
         elems,
     } = &shape.inst(shape.copy_root(var))?.kind
     else {
@@ -10489,19 +10749,48 @@ fn is_called_as_defined(f: &IrFunction, decls: &ModuleDecls) -> bool {
     decorators::all_keep(&f.decorators, decls, |d| d.keeps_call)
 }
 
-/// The catalog symbol of a decorator of `f` that offloads the function it decorates
-/// (`FunctionDecl::offloaded_by`): its head (`sync_to_async` of
-/// `sync_to_async(thread_sensitive=False)`) resolved through the module's runtime imports and
-/// the project's re-exports.
-fn offloading_decorator(cx: &TypeCtx<'_>, f: &IrFunction) -> Option<String> {
-    f.decorators.iter().find_map(|d| {
-        let (head, _) = decorator_parts(d);
-        let symbol = cx
-            .project
-            .canonical(&cx.module.resolve_dotted(head, false)?);
-        let entry = cx.project.catalog(cx.kb, &symbol)?;
-        (entry.offloads_blocking_arg == Some(0)).then_some(symbol)
-    })
+/// The objects the module `decls` binds the heads of `f`'s decorators to through its runtime
+/// imports (`FunctionDecl::decorator_objects`), but the table's decorators that keep the call.
+fn replacing_decorator_objects(f: &IrFunction, decls: &ModuleDecls) -> DecoratorObjects {
+    (f.decorators.iter())
+        .filter(|d| !decorators::is(d, decls, |k| k.keeps_call))
+        .filter_map(|d| decls.resolve_dotted(decorator_parts(d).0, false))
+        .map(Box::from)
+        .collect()
+}
+
+/// The qualnames of `ir` with definitions a call binds differently
+/// ([`FunctionDecl::definitions_differ`]): two that are no `typing.overload` signatures take
+/// other parameters (names, kinds, which have defaults) or bind the receiver otherwise (the
+/// receiver of a plain method, the class of a class method, nothing for a static method), or
+/// one is not called as defined.
+fn differing_definitions<'i>(ir: &'i ModuleIr, decls: &ModuleDecls) -> FxHashSet<&'i str> {
+    let same = |a: &heki_ir::ParamInfo, b: &heki_ir::ParamInfo| {
+        (a.name == b.name && a.has_default == b.has_default && a.kw_only == b.kw_only)
+            && (a.pos_only == b.pos_only && a.is_vararg == b.is_vararg && a.is_kwarg == b.is_kwarg)
+    };
+    let receiver = |f: &IrFunction| {
+        (
+            f.has_decorator(&["staticmethod"]),
+            f.has_decorator(&["classmethod"]),
+        )
+    };
+    let alike = |a: &IrFunction, b: &IrFunction| {
+        a.params.len() == b.params.len()
+            && receiver(a) == receiver(b)
+            && a.params.iter().zip(&b.params).all(|(p, q)| same(p, q))
+            && is_called_as_defined(a, decls)
+            && is_called_as_defined(b, decls)
+    };
+    let mut first: FxHashMap<&str, &IrFunction> = FxHashMap::default();
+    let mut out = FxHashSet::default();
+    for f in (ir.functions.iter()).filter(|f| is_summarized_function(f) && !is_overload(f)) {
+        let seen = *first.entry(f.qualname.as_str()).or_insert(f);
+        if !std::ptr::eq(seen, f) && !alike(seen, f) {
+            out.insert(f.qualname.as_str());
+        }
+    }
+    out
 }
 
 /// Pass 2: Priority 3 class attribute types and module global instance types.
@@ -10512,28 +10801,8 @@ fn complete_decls(
     kb: &EffectiveEcosystemKb,
 ) -> ModuleDecls {
     let cx = TypeCtx::new(input, project, kb);
-    // `FunctionDecl::offloaded_by`: the decorator must offload every definition of the name.
-    let mut offloaded: FxHashMap<&str, Option<String>> = FxHashMap::default();
-    for f in input
-        .ir
-        .functions
-        .iter()
-        .filter(|f| is_summarized_function(f))
-    {
-        let symbol = offloading_decorator(&cx, f);
-        offloaded
-            .entry(&f.qualname)
-            .and_modify(|s| {
-                if *s != symbol {
-                    *s = None;
-                }
-            })
-            .or_insert(symbol);
-    }
-    for (qualname, symbol) in offloaded {
-        if let Some(d) = decls.functions.get_mut(qualname) {
-            d.offloaded_by = symbol;
-        }
+    for d in decls.functions.values_mut() {
+        d.offloaded_by = d.offloading(project, kb);
     }
     // Classes come from the semantic model, IR classes and methods from the IR of the same
     // AST, so every IR class is declared; one that is not gets no attribute types.
@@ -10600,7 +10869,7 @@ fn complete_decls(
     crate::capacity::record(input, &cx, &mut decls);
     decls.field_values = fields::field_values(input, &cx, &decls);
     forwarded::complete(input, &mut decls, project);
-    handed::complete(input, &mut decls, project);
+    handed::complete(input, &mut decls, project, kb);
     decls
 }
 
@@ -10630,6 +10899,11 @@ fn module_scope(semantic: &SemanticModel) -> Option<heki_semantic::ScopeId> {
 /// Functions that get their own `FuncKey` summary (class bodies are folded away).
 pub(crate) fn is_summarized_function(f: &IrFunction) -> bool {
     !f.is_class_body && !f.is_module_body
+}
+
+/// A `@typing.overload` signature.
+pub(crate) fn is_overload(f: &IrFunction) -> bool {
+    f.has_decorator(&["overload"])
 }
 
 /// `FuncKey` qualname of an IR function (`<module>` for the module body).

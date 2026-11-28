@@ -187,11 +187,19 @@ jobs:
         with:
           # install-action checks the download against the checksum it pins for this version.
           tool: cargo-nextest@0.9.152
+      # A pull request builds the workspace crates on Windows and macOS at `opt-level` 0: the
+      # dependencies stay at 3 (`[profile.ci.package."*"]`) and come from the cache of main's
+      # build, only the crates of the workspace are compiled, in about half the time. `test-macos`
+      # and `test-windows` leave out the tests that need the optimized binary (`lsp_oracle`;
+      # Linux builds at 1 and runs it). The variable is set on this
+      # step alone because `rust-cache` puts the `CARGO_*` variables into its key; `1` is what
+      # `Cargo.toml` says.
       - name: Build and archive the tests
         shell: bash
         env:
           TREE: ${{ runner.os == 'Linux' && 'sdist-tree' || '.' }}
           CARGO_NET_GIT_FETCH_WITH_CLI: ${{ runner.os == 'Windows' && 'true' || 'false' }}
+          CARGO_PROFILE_CI_OPT_LEVEL: ${{ runner.os != 'Linux' && github.event_name == 'pull_request' && '0' || '1' }}
         run: >-
           cargo nextest archive --workspace --locked --cargo-profile ci
           --manifest-path "$TREE/Cargo.toml" --archive-file tests.tar.zst
@@ -251,10 +259,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps: *test-build-steps
 
-  # Each shard runs a fixed part of its platform's archived tests (`--partition count:k/n`: every
-  # n-th test). The tests read the files of the tree they were built in (`CARGO_MANIFEST_DIR`)
-  # and run `heki` from where it was built (`CARGO_BIN_EXE_heki`), so a shard checks out (or
-  # unpacks) the same tree at the same path and extracts the binaries back into it.
+  # Each shard runs a fixed part of its platform's archived tests: `scripts/ci_test_shards.py`
+  # spreads the slow tests of `scripts/ci_test_durations.tsv` over the shards by their measured
+  # time and the others by the length of their names, and starts the slowest first. The tests
+  # read the files of the tree they were built in (`CARGO_MANIFEST_DIR`) and run `heki` from
+  # where it was built (`CARGO_BIN_EXE_heki`), so a shard checks out (or unpacks) the same tree
+  # at the same path and extracts the binaries back into it.
   test-linux:
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-linux]
@@ -267,8 +277,8 @@ jobs:
         shards: [4]
     runs-on: ${{ matrix.os }}
     steps: &test-steps
-      - if: runner.os != 'Linux'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The checkout holds `scripts/ci_test_shards.py`; the tests run from the archive.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -290,16 +300,27 @@ jobs:
         env:
           HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
           TREE: ${{ runner.os == 'Linux' && 'sdist-tree' || '.' }}
-          PARTITION: count:${{ matrix.shard }}/${{ matrix.shards }}
-        run: >-
-          cargo nextest run --archive-file tests.tar.zst --extract-to "$TREE" --extract-overwrite
-          --workspace-remap "$TREE" --partition "$PARTITION" --no-fail-fast
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
+        run: |
+          python scripts/ci_test_shards.py plan --shard "$SHARD" --shards "$SHARDS" \
+            --skip "${SKIPPED_ON_PULL_REQUEST:-}" --out "$RUNNER_TEMP/shard.toml"
+          cargo nextest run --archive-file tests.tar.zst --extract-to "$TREE" --extract-overwrite \
+            --workspace-remap "$TREE" --config-file "$RUNNER_TEMP/shard.toml" --no-fail-fast
 
   test-macos:
     # The account runs at most 5 macOS jobs at once: the build, then these 4.
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-macos]
     if: *full-run
+    # A pull request runs the binaries `test-build-macos` built at `opt-level` 0 and leaves out
+    # `lsp_oracle`, 80 % of the suite's time, which would take several times as long there: it
+    # compares the language server with `heki check` on one machine, over files in a temporary
+    # directory, and no part of it depends on the platform. Linux (pull requests too) and the
+    # coverage shards run it, and every push to main, release, and manual run builds the
+    # optimized binaries and runs all of it on every platform. `test-windows` shares the list.
+    env: &skipped-on-pull-request
+      SKIPPED_ON_PULL_REQUEST: ${{ github.event_name == 'pull_request' && 'binary_id(=heki::lsp_oracle)' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -310,9 +331,13 @@ jobs:
     steps: *test-steps
 
   test-windows:
+    # A pull request runs the binaries `test-build-windows` built at `opt-level` 0 and leaves out
+    # `lsp_oracle` as `test-macos` does (it would take four times as long here). Every other test
+    # runs on Windows, `lsp_server` among them.
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-windows]
     if: *full-run
+    env: *skipped-on-pull-request
     strategy:
       fail-fast: false
       matrix:
@@ -463,12 +488,16 @@ jobs:
       - name: Run the shard
         env:
           HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
-          PARTITION: count:${{ matrix.shard }}/${{ matrix.shards }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
           LLVM_PROFILE_FILE: ${{ github.workspace }}/coverage/target/heki-%p-%14m.profraw
         run: |
           mkdir -p coverage
+          python scripts/ci_test_shards.py plan --shard "$SHARD" --shards "$SHARDS" \
+            --out "$RUNNER_TEMP/shard.toml"
           cargo nextest run --archive-file coverage-tests.tar.zst --extract-to coverage \
-            --extract-overwrite --workspace-remap . --partition "$PARTITION" --no-fail-fast
+            --extract-overwrite --workspace-remap . --config-file "$RUNNER_TEMP/shard.toml" \
+            --no-fail-fast
       - name: Merge the shard's profiles
         env:
           SHARD: ${{ matrix.shard }}

@@ -2454,9 +2454,11 @@ write-universe = ['DataModel.meta["kw"]']
             d(o, 31, "EFF201", "entries", "pass:DataModel.meta[\"kw\"]"),
             d(o, 31, "MUT201", "entries", meta),
             d(o, 33, "MUT201", "entries", meta),
-            // A phi of two entries of one container: an entry heki cannot name. A phi with a
-            // new dictionary (line 40) or with an entry of another container (line 42) is no
-            // entry of it, as for the containers themselves.
+            // A phi of two entries of one container: an entry under a key heki cannot tell,
+            // which the pass reports as it names an entry of the container. A phi with a new
+            // dictionary (line 40) or with an entry of another container (line 42) is no entry
+            // of it, as for the containers themselves.
+            d(o, 38, "EFF201", "entries", "pass:DataModel.meta[?]"),
             d(o, 38, "MUT201", "entries", meta),
             // An entry of an entry.
             d(o, 46, "MUT201", "deep", "Tree.levels"),
@@ -3894,6 +3896,178 @@ fn unlisted_dict_keys_reports_the_namespace_keys_no_target_names() {
     );
 }
 
+const UNLISTED_ATTRS_MODEL: &str = r#"class Base:
+    def __init__(self) -> None:
+        self.kind = ""
+
+
+class Field(Base):
+    def __init__(self) -> None:
+        super().__init__()
+        self.name = ""
+        self.required = False
+        self.alias = None
+        self.tags: list[str] = []
+
+
+class Sub(Field):
+    pass
+
+
+class Other:
+    def __init__(self) -> None:
+        self.alias = None
+"#;
+
+const UNLISTED_ATTRS_USE: &str = r#"from pkg.model import Base, Field, Other, Sub
+
+
+def rename(field: Field) -> None:
+    field.name = "x"
+
+
+def alias(field: Field) -> None:
+    field.alias = "y"
+
+
+def flag(field: Field) -> None:
+    setattr(field, "required", True)
+
+
+def drop(field: Field) -> None:
+    del field.alias
+
+
+def tag(field: Field) -> None:
+    field.tags.append("x")
+
+
+def on_a_subclass(sub: Sub) -> None:
+    sub.alias = "z"
+
+
+def namespace_key(field: Field) -> None:
+    field.__dict__["_cache"] = 1
+
+
+def on_a_base(base: Base) -> None:
+    base.kind = "k"
+
+
+def on_another_class(other: Other) -> None:
+    other.alias = "o"
+
+
+def make() -> Field:
+    made = Field()
+    made.alias = "m"
+    return made
+
+
+def untyped(obj) -> None:
+    obj.alias = "u"
+"#;
+
+fn unlisted_attrs_project(name: &str, mode: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
+             [[tool.heki.write-owners]]\nname = \"fields\"\n\
+             targets = [\"pkg.model.Field.name\"]\nallowed-writers = [\"pkg.store.*\"]\n{mode}\n\
+             [[tool.heki.write-owners]]\nname = \"flags\"\n\
+             targets = [\"pkg.model.Field.required\"]\nallowed-writers = [\"*\"]\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", UNLISTED_ATTRS_MODEL)
+    .write("pkg/use.py", UNLISTED_ATTRS_USE)
+    .write(
+        "pkg/store.py",
+        "from pkg.model import Field\n\n\ndef save(field: Field) -> None:\n    field.alias = \"s\"\n",
+    );
+    p
+}
+
+/// With `unlisted-attributes = "report"`, a write of an attribute of an object of a target's
+/// class (or a subclass) that no target of any `write-owners` contract names is a `MUT201`
+/// write under the contract's allowance: rebinding, `setattr`, deleting, and changing its
+/// container in place. An attribute another contract names, a `__dict__` key (left to
+/// `unlisted-dict-keys`), a base class the targets do not cover, another class, the class's own
+/// initialization, constructing an object, and the allowed writers are not. With `unresolved =
+/// "report"`, `MUT205` reports the attribute written on an object of unknown class.
+#[test]
+fn unlisted_attributes_reports_the_attributes_no_target_names() {
+    let u = "pkg/use.py";
+    let listed = d(u, 5, "MUT201", "rename", "pkg.model.Field.name");
+    let p = unlisted_attrs_project("unlisted_attrs_off", "");
+    assert_eq!(found(&diagnostics(&p, &[])), vec![listed.clone()]);
+    let unlisted = vec![
+        listed,
+        d(u, 9, "MUT201", "alias", "Field.alias"),
+        d(u, 17, "MUT201", "drop", "Field.alias"),
+        d(u, 21, "MUT201", "tag", "Field.tags"),
+        d(u, 25, "MUT201", "on_a_subclass", "Sub.alias"),
+    ];
+    let p = unlisted_attrs_project("unlisted_attrs_on", "unlisted-attributes = \"report\"\n");
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(found(&diags), unlisted);
+    assert_eq!(
+        message_at(&diags, u, 9),
+        "`alias` writes `pkg.model.Field.alias` (by attribute), an attribute no target names, outside the write owners of `fields`"
+    );
+    let p = unlisted_attrs_project(
+        "unlisted_attrs_strict",
+        "unlisted-attributes = \"report\"\nunresolved = \"report\"\n",
+    );
+    let diags = diagnostics(&p, &[]);
+    let mut strict = unlisted;
+    strict.push(d(u, 47, "MUT205", "untyped", "alias"));
+    assert_eq!(found(&diags), strict);
+    assert_eq!(
+        message_at(&diags, u, 47),
+        "`untyped` writes `alias` (by attribute), an attribute no target names, on an object of unknown class outside the write owners of `fields`: heki cannot tell whether it writes `pkg.model.Field.alias`"
+    );
+    let p = unlisted_attrs_project("unlisted_attrs_bad", "unlisted-attributes = \"all\"\n");
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "unknown `unlisted-attributes` value `all` in write-owners `fields` (expected `ignore` or `report`)"
+        ),
+        "{stderr}"
+    );
+}
+
+/// A target naming an attribute of one class leaves that attribute unlisted on another class:
+/// a helper that never sees the class writing it on an instance of the other class is that
+/// class's unlisted attribute, reported at the caller handing the instance over (`MUT201`), and
+/// `MUT205` leaves the write it can tie to the caller's class to that report.
+#[test]
+fn an_attribute_listed_for_one_class_stays_unlisted_for_another_through_a_helper() {
+    let p = Project::new("unlisted_attrs_other_class");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"fields\"\n\
+         targets = [\"pkg.model.Field.name\", \"pkg.model.Other.alias\"]\n\
+         allowed-writers = [\"pkg.store.*\"]\nunlisted-attributes = \"report\"\nunresolved = \"report\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", UNLISTED_ATTRS_MODEL)
+    .write(
+        "pkg/use.py",
+        "from pkg.model import Field\n\n\ndef helper(obj) -> None:\n    obj.alias = \"h\"\n\n\n\
+         def change(field: Field) -> None:\n    helper(field)\n",
+    );
+    let u = "pkg/use.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![d(u, 9, "MUT201", "change", "Field.alias")]
+    );
+}
+
 const LISTED_ELSEWHERE_MODEL: &str = r#"from __future__ import annotations
 
 CACHE_KEY = "_cache_key"
@@ -4416,8 +4590,7 @@ def over_a_dict(field: Field, value: dict[str, Any]) -> None:
 /// none where they do not, for a generic `TypedDict` and a union of them too. An open
 /// `TypedDict` (a value of a subclass is a value of it), one passing `extra_items=`, one whose
 /// body binds a method (even a closed one), and a plain `dict` may hold any key: their writes stay named at run
-/// time. The `items()` and `keys()` calls themselves are calls heki
-/// cannot resolve: a method of a `TypedDict` value is looked up on its `TypedDict` base.
+/// time. The `items()` and `keys()` calls themselves are a dict's, which run no code.
 #[test]
 fn a_loop_over_a_typed_dict_writes_its_keys() {
     let p = Project::new("typed_dict_keys");
@@ -4454,9 +4627,7 @@ fn a_loop_over_a_typed_dict_writes_its_keys() {
             d(u, line, "MUT205", qualname, "Field"),
         ]
     };
-    let mut expected = vec![d(u, 7, "EFF201", "over_the_items", "pure:unresolved-calls")];
-    expected.extend(alias(8, "over_the_items"));
-    expected.push(d(u, 12, "EFF201", "over_the_keys", "pure:unresolved-calls"));
+    let mut expected = alias(8, "over_the_items").to_vec();
     expected.extend(alias(13, "over_the_keys"));
     expected.extend(alias(18, "into_the_namespace"));
     expected.extend(alias(22, "updated"));

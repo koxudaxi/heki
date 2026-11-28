@@ -41,6 +41,29 @@ makes per item, and `EFF103` a query `f` sends per item. Through a pool both rep
 changes in them does not reach the caller, and rules that follow changes to the caller's objects
 do not follow it there.
 
+A function handed to a project helper runs where the helper calls it. heki follows a helper that
+calls its parameter (`each(items, visit)` calling `visit(item)`), directly, in a nested function,
+or by handing the parameter on to another project function: by name, as an attribute of an import
+(`helpers.each(items, visit)`), or as a method of its own receiver (`self.each(items, visit)`,
+where every project implementation of the method may run). A module handed as an argument is
+followed too: a helper that calls a member of a parameter with no annotation or one annotated
+`types.ModuleType` (`c.save(item)`) runs the module's function of that name when the caller
+passes a project module, also one that a function returns on every path. Whether and on which
+paths the helper calls what it is handed is the helper's, so `EFF101` reports a blocking call
+reached this way as heuristic (with `--heuristic`). Nothing runs on the caller's thread through
+a generator function, an `async def` the call does not await, or a function an offloading
+decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
+helper, a function the helper hands the value on to, or the function handed over.
+
+In an [effect boundary](#contracts-for-execution-effects) (`EFF201`, heuristic, contract), a
+call of such a parameter is judged by what every followed call binds it to: the functions, or
+the modules' functions of the member's name, and their effects. With `unresolved = "report"`,
+the call stays a call heki cannot resolve when the parameter is the scope function's own, an
+argument is unpacked with `*`, the parameter is rebound before the call, a nested function runs
+away from the function that defines it, or the member is a class (constructing it is not
+followed). Only modules are followed for members: an instance passed in place of the module, a
+method's receiver (`self`), and a parameter annotated with a class are not.
+
 The first page of the docs shows [`EFF101` two helpers below an `async def` and `EFF103` one helper below a loop](index.md), with their output.
 
 The chain a blocking-call report shows (`EFF101`, both tiers, and `EFF105`) is one real path to the call, chosen in this order: a path the call's arguments allow (a helper that dispatches on `isinstance(item, Response)` shows the branch an argument of known class takes), then a path on the normal flow before one through cleanup code (an `except` handler or a `finally` body), then the shortest. Which path is shown never decides whether the report exists or its tier. Output folds many reports into one (`(+N more)`) only when they reach the same blocking call through the same helper: sites that call one API directly still fold together, and sites that reach different blocking calls through different helpers stay separate groups.
@@ -245,6 +268,8 @@ Found 1 diagnostic(s) in 3 file(s).
 ```
 
 The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `writes-targets`, `reads-targets`, `calls`, and `reads-environment`. [`effect-boundaries`](configuration.md#effect-boundaries) lists them all with their extra keys.
+
+`write-targets`, `write-universe`, and `allow-writes` take the targets `write-owners` takes, also the items of a project class that derives from a builtin `dict`, `list`, or `set` (`Imports[*]`, `Imports["typing"]`). An attribute pattern such as `Model.*` never names the items, so a boundary that guards them lists them on their own.
 
 A value that an annotation declares as a union of up to eight classes is each of them, so a call on it reaches the method of each class; a union that different assignments join keeps three. A loop over a `TypedDict`'s keys or items that calls `setattr(obj, name, value)` writes the keys the class declares only for a closed `TypedDict` (`closed=True`, or a base that is closed). For an open one the write stays an attribute named at run time (`unresolved-writes`), because a subclass value may carry more keys.
 

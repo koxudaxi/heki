@@ -2387,7 +2387,9 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
                 Some(_) => None,
                 None => match self.need(*lhs)? {
-                    Some(t @ Ty::Inst(o)) if crate::types::changes_in_place(&o.class, *op) => {
+                    Some(t @ Ty::Inst(o))
+                        if self.cx.project.operator_changes_in_place(&o.class, *op) =>
+                    {
                         let added = Added::of(&Change::Operator(*op, *rhs), self);
                         Some(t.with_added(&added))
                     }
@@ -3287,17 +3289,21 @@ impl<'e, 'a> Engine<'e, 'a> {
             return Ok(None);
         };
         // A row typing the read `Self` gives the instance's own class (`Path.parent`).
+        // A `C[X]` row gives a `C` of `X`s (`NamedTuple._fields`, a tuple of strings).
         if let Some(row) = cx.project.catalog_attribute(class, attr, cx.kb) {
-            return Ok(Some(match heki_kb::split_receiver_items(&row) {
-                (heki_kb::SELF_RETURN_TYPE, _) => self_ty,
-                (container, true) => Ty::container(container, Args::items(Elem::Of(self_ty))),
-                (class, false) => Ty::inst(class),
+            let (container, items) = heki_kb::split_items(&row);
+            let holding = |item| Ty::container(container, Args::items(Elem::Of(item)));
+            return Ok(Some(match items {
+                _ if container == heki_kb::SELF_RETURN_TYPE => self_ty,
+                heki_kb::RowItems::Receiver => holding(self_ty),
+                heki_kb::RowItems::Of(item) => holding(Ty::inst(item)),
+                heki_kb::RowItems::Untracked => Ty::inst(container),
             }));
         }
         if matches!(attr, "value" | "_value_")
-            && let Some(data_type) = cx.project.enum_value_class(class)
+            && let Some(value) = cx.project.enum_value_class(class)
         {
-            return Ok(Some(Ty::inst(data_type)));
+            return Ok(Some(value));
         }
         // An instance of a library class: the attribute its stub declares. A project subclass
         // may bind the name itself, which the project's own facts above decide.

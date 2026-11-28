@@ -113,9 +113,15 @@ impl ForwardingCall {
     }
 
     /// The parameter of the calling function the call binds to the parameter `k` of `callee`.
-    pub(super) fn binds(&self, callee: &FunctionDecl, k: u8) -> Option<u8> {
+    fn binds(&self, callee: &FunctionDecl, k: u8) -> Option<u8> {
+        self.binds_past(callee, k, 0)
+    }
+
+    /// [`Self::binds`] of a call whose first `skipped` positions bind no parameter of `callee`
+    /// (the receiver of a static method called on an instance).
+    pub(super) fn binds_past(&self, callee: &FunctionDecl, k: u8, skipped: usize) -> Option<u8> {
         let k = usize::from(k);
-        match self.positional.get(k) {
+        match self.positional.get(k + skipped) {
             Some(param) => *param,
             None => (self.keywords.iter())
                 .find(|(name, _)| callee.keyword_param(name) == Some(k))
