@@ -876,7 +876,7 @@ pub struct ClassDecl {
     pub init_fields: Option<Box<InitFields>>,
     /// The attributes the class's own `__init__` binds to one of its parameters as passed
     /// (`self._hook = hook`), each with the parameter's position (the receiver counted), sorted:
-    /// no other store through `self` in the class's methods binds them
+    /// no other store through `self` in `__init__` binds them
     /// ([`ProjectDecls::constructed_value`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub init_params: Box<[(Box<str>, u8)]>,
@@ -1505,7 +1505,8 @@ pub struct ModuleDecls {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stores_elsewhere: Option<Box<StoresElsewhere>>,
     /// What the module's calls making instances of project classes bind to their read-only
-    /// container fields (`fields::field_values`). Boxed: most modules make none.
+    /// container fields, and its calls and stores to the attributes of private classes their
+    /// constructors bind (`fields::field_values`). Boxed: most modules make none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_values: Option<Box<FieldValues>>,
     /// The types of the module's globals and attributes without what deciding them assumed
@@ -2965,8 +2966,8 @@ pub struct ProjectDecls {
     /// What every project module binds to each read-only container field of a class, by class
     /// and field (`ModuleDecls::field_values`, [`Self::field_rejects_changes`]).
     field_values: FxHashMap<(String, String), Changeable>,
-    /// What every project module's constructions bind to the attributes of the instances of
-    /// private classes, by class and attribute (`FieldValues::held`,
+    /// What every project module's constructions and other stores bind to the attributes of
+    /// the instances of private classes, by class and attribute (`FieldValues::held`,
     /// [`Self::constructed_value`]).
     held_values: FxHashMap<(String, String), BoundObjects>,
     /// Some project module calls `__setstate__` itself (`ModuleDecls::calls_setstate`).
@@ -10530,7 +10531,7 @@ fn complete_decls(
         }
     }
     crate::capacity::record(input, &cx, &mut decls);
-    decls.field_values = fields::field_values(input, &cx);
+    decls.field_values = fields::field_values(input, &cx, &decls);
     forwarded::complete(input, &mut decls, project);
     handed::complete(input, &mut decls, project);
     decls
@@ -12061,13 +12062,14 @@ impl<'a> TypeCtx<'a> {
     /// What the instance of type `ty` holds in its attribute `attr` while it lives, for typing
     /// and for call targets: what the call constructing it bound to a field, where the type
     /// carries that call ([`crate::types::Args::Fields`], [`ProjectDecls::field_holds_given`]);
-    /// otherwise, of a private class, what every construction binds there
-    /// ([`ProjectDecls::constructed_value`]).
+    /// otherwise, of a private class, what every construction and every other store binds
+    /// there ([`ProjectDecls::constructed_value`]).
     pub(crate) fn field_held<'t>(&self, ty: &'t Ty, attr: &str) -> Option<FieldHeld<'t>> {
         let o = ty.obj()?;
-        if let Some(held) = o.args.field(attr) {
-            let given = self.project.field_holds_given(&o.class, attr);
-            return given.then_some(FieldHeld::Built(held));
+        if let Some(held) = o.args.field(attr)
+            && self.project.field_holds_given(&o.class, attr)
+        {
+            return Some(FieldHeld::Built(held));
         }
         Some(match self.project.constructed_value(&o.class, attr)? {
             fields::ConstructedValue::Of(t) => FieldHeld::Joined(t),

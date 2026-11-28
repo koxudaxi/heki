@@ -209,8 +209,9 @@ Exact claims hold in every run consistent with eight assumptions
 - **R8**: the constructor a `dataclass_transform` (PEP 681) of the project generates binds each
   field to its argument unchanged, as the stdlib dataclass constructor does. A class with a field
   specifier, a construction hook, a metaclass, or a decorator argument turning `init` off has no
-  such fields, and a field holds its value only while no code of the project stores it: the
-  transform is not taken to guard it, frozen or not.
+  such fields, and a field holds its value only while no code of the project stores it (of a
+  private class, what its constructions and the other stores heki reads bind): the transform
+  is not taken to guard it, frozen or not.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an

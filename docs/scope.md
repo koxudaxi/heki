@@ -369,12 +369,19 @@ Missed findings close as heki learns more:
   construction is not in view (a parameter, `self`), an instance of a private class (R5: its
   name, or a module along its dotted name, starts with an underscore, and so does every
   subclass's) holds in such a field, or in an attribute its `__init__` stores a parameter in on
-  every path and nothing else stores, what every construction of the project passes there, up to
-  the candidate limit. A construction passing a value of no named object, `**` unpacking, a copy
-  replacing the field with such a value, `__init__` called again on an instance, a class along
-  the MRO with a `__new__`, a metaclass, or a `__setattr__`, a subclass with its own `__init__`
-  that does not store the parameter, or a store heki does not see leaves it unknown, and so does
-  any other store of the attribute, also one binding a named object. A call through a field of a
+  every path, what every construction of the project passes there joined with what every other
+  store of the attribute binds through a receiver of the class or of a base (`self` in a method
+  or a closure, a parameter typed with the class in any module, a global, `setattr` or
+  `object.__setattr__` with a constant name; `None` adds nothing), up to the candidate limit. A
+  construction passing a value of no named object, `**` unpacking, a copy replacing the field
+  with such a value, `__init__` called again on an instance, a class along the MRO with a
+  `__new__`, a metaclass, or a `__setattr__`, a subclass with its own `__init__` that does not
+  store the parameter, a subclass binding the name to a method or a property, a base's
+  `__init__` storing its own parameter there through `super().__init__(...)`, or a store heki
+  does not read leaves it unknown: one binding a value of no named object (a method's own
+  parameter among them: the calls of that method are not joined), through a receiver of unknown
+  class or of a `Protocol`, under a name heki cannot read, through the instance's namespace
+  (`vars(obj)`, `obj.__dict__`), or a deletion. A call through a field of a
   dataclass with a `__post_init__`, of a class a metaclass builds, of a transform's class with a
   field bound to a call (a field specifier heki does not read), through a value of a public class
   handed in as a parameter (a view or a callback a caller passes), through a plain `partial`

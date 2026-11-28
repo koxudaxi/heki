@@ -1514,6 +1514,28 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
     out
 }
 
+/// Whether `f` may store an attribute otherwise than by `obj.attr = v` or load a namespace:
+/// a call that may be one of [`STORE_BUILTINS`], `__setattr__`, or a `__dict__` load (what
+/// [`Classifier::classify`] reads besides the plain stores).
+pub(super) fn may_store_otherwise(cx: &TypeCtx<'_>, f: &IrFunction) -> bool {
+    let names_builtin =
+        |name: &str| matches!(cx.global(name), Ty::Ref(s) if STORE_BUILTINS.contains(&s.as_str()));
+    let shape = FnShape::new(f);
+    let budget = Budget::of_function("store targets", f);
+    let calls = Calls {
+        cx,
+        shape: &shape,
+        budget: &budget,
+        names_builtin: &names_builtin,
+    };
+    insts(f).any(|inst| {
+        !matches!(
+            inst.kind,
+            InstKind::StoreGlobal { .. } | InstKind::AttrStore { .. }
+        ) && calls.may_store(&inst.kind)
+    })
+}
+
 /// What [`storing_functions`] reads of the calls of a function.
 struct Calls<'c, 'f> {
     cx: &'c TypeCtx<'c>,
@@ -1601,7 +1623,10 @@ fn is_store_builtin_member(name: &str) -> bool {
 /// The class whose instance `f` stores into as `self`, and the variables holding it: a method's
 /// first parameter, or in a scope nested in methods the closure cell of the first parameter of
 /// the innermost one whose `self` it reads ([`TypeCtx::captured_param`]), each with their copies.
-fn self_of<'f>(cx: &TypeCtx<'f>, f: &'f IrFunction) -> Option<(&'f str, FxHashSet<VarId>)> {
+pub(super) fn self_of<'f>(
+    cx: &TypeCtx<'f>,
+    f: &'f IrFunction,
+) -> Option<(&'f str, FxHashSet<VarId>)> {
     if f.owner_class_qualname.is_some() {
         return Some((self_class(f)?, self_aliases(f, f.params.first()?.var)));
     }

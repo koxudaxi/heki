@@ -9713,12 +9713,12 @@ fn values_constructions_bind_to_frozen_fields_are_read_once_per_call() {
     assert_eq!(changed(check_linear(2000, shape)), 0);
 }
 
-/// The objects constructions bind to an attribute of a private class
+/// The objects constructions and other stores bind to an attribute of a private class
 /// (`FieldValues::held`, `ProjectDecls::constructed_value`): `n` functions, each passed to one
 /// construction of a private frozen dataclass, of one that is not frozen, of a class a
-/// `dataclass_transform` builds, and of a private class whose `__init__` stores it, and a call
-/// through each attribute in another module, which past the candidate limit runs too many
-/// functions to name.
+/// `dataclass_transform` builds, and of a private class whose `__init__` stores it, and stored
+/// into the last two by a function of its own, and a call through each attribute in another
+/// module, which past the candidate limit runs too many functions to name.
 #[test]
 fn objects_constructions_bind_to_private_attributes_are_joined_once() {
     let shape = |n: usize| {
@@ -9764,6 +9764,11 @@ fn objects_constructions_bind_to_private_attributes_are_joined_once() {
                 format!("LOOSE{i} = _Loose(step{i})"),
                 format!("MODELED{i} = _Modeled(step{i})"),
                 format!("STORE{i} = _Store(step{i})"),
+                String::new(),
+                String::new(),
+                format!("def set{i}(store: _Store, loose: _Loose):"),
+                format!("    store.hook = step{i}"),
+                format!("    loose.run = step{i}"),
             ]);
         }
         p.write("pkg/__init__.py", "")

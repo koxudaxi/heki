@@ -870,6 +870,8 @@ const JOINED_SUB_PUBLIC: &str =
     "from pkg.joined_defs import _Store\n\n\nclass Loud(_Store):\n    pass\n";
 const JOINED_SUB_PRIVATE: &str =
     "from pkg.joined_defs import _Store\n\n\nclass _Loud(_Store):\n    pass\n";
+const JOINED_STORE: &str = "from pkg.joined_defs import _Store, nap\n\n\ndef arm(store: _Store) -> None:\n    store.hook = nap\n";
+const JOINED_STORE_QUIET: &str = "from pkg.joined_defs import _Store, rest\n\n\ndef arm(store: _Store) -> None:\n    store.hook = rest\n";
 const JOINED_MAKE_REBINDS: &str = "from pkg.joined_defs import _Store, nap, rest\n\nWAITING = _Store(nap)\n\n\ndef rebind(target) -> None:\n    target.hook = rest\n";
 const GENERATED_MODEL: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform()\ndef model(cls: Any) -> Any:\n    return cls\n";
 const GENERATED_MODEL_KEYWORD_ONLY: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform(kw_only_default=True)\ndef model(cls: Any) -> Any:\n    return cls\n";
@@ -2235,7 +2237,9 @@ fn steps_declared_types() -> Vec<Step> {
 /// modules, and the definitions written back bring it back. An attribute of a private class
 /// holds what every construction passes: a construction in another module adds a function that
 /// waits, a public subclass defined there leaves the attribute unknown and a private one does
-/// not, and a store through a receiver of unknown class leaves it unknown. A field of a dataclass
+/// not; a store through a receiver of the class in another module joins what it binds (a
+/// function that waits, then one that does not), and a store through a receiver of unknown
+/// class leaves it unknown. A field of a dataclass
 /// that is not frozen and of a class a `dataclass_transform` in a third module builds holds it
 /// the same way, until the decorator no longer carries the transform; a position binds nothing
 /// to the built class's field while the transform makes its fields keyword-only.
@@ -2310,6 +2314,24 @@ fn steps_held_functions() -> Vec<Step> {
             vec![save("pkg/joined_sub.py", JOINED_SUB_PRIVATE)],
         )
         .present(JOINED),
+        Step::new(
+            "the other module's construction passes a function that does not wait",
+            vec![save("pkg/joined_make.py", JOINED_MAKE_QUIET)],
+        )
+        .absent(JOINED),
+        Step::new(
+            "a third module stores a function that waits through a receiver of the class",
+            vec![Action::Create(
+                "pkg/joined_store.py",
+                JOINED_STORE.to_owned(),
+            )],
+        )
+        .present(JOINED),
+        Step::new(
+            "the store binds a function that does not wait",
+            vec![save("pkg/joined_store.py", JOINED_STORE_QUIET)],
+        )
+        .absent(JOINED),
         Step::new(
             "a store through a receiver of unknown class may bind the attribute",
             vec![save("pkg/joined_make.py", JOINED_MAKE_REBINDS)],
