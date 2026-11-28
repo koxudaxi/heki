@@ -2362,7 +2362,9 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
                 Some(_) => None,
                 None => match self.need(*lhs)? {
-                    Some(t @ Ty::Inst(o)) if crate::types::changes_in_place(&o.class, *op) => {
+                    Some(t @ Ty::Inst(o))
+                        if self.cx.project.operator_changes_in_place(&o.class, *op) =>
+                    {
                         let added = Added::of(&Change::Operator(*op, *rhs), self);
                         Some(t.with_added(&added))
                     }
@@ -3254,11 +3256,15 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
         Ok(match recv {
             // A row typing the read `Self` gives the instance's own class (`Path.parent`).
+            // A `C[X]` row gives a `C` of `X`s (`NamedTuple._fields`, a tuple of strings).
             Ty::Inst(_) => cx.project.catalog_attribute(class, attr, cx.kb).map(|row| {
-                match heki_kb::split_receiver_items(&row) {
-                    (heki_kb::SELF_RETURN_TYPE, _) => self_ty,
-                    (container, true) => Ty::container(container, Args::items(Elem::Of(self_ty))),
-                    (class, false) => Ty::inst(class),
+                let (container, items) = heki_kb::split_items(&row);
+                let holding = |item| Ty::container(container, Args::items(Elem::Of(item)));
+                match items {
+                    _ if container == heki_kb::SELF_RETURN_TYPE => self_ty,
+                    heki_kb::RowItems::Receiver => holding(self_ty),
+                    heki_kb::RowItems::Of(item) => holding(Ty::inst(item)),
+                    heki_kb::RowItems::Untracked => Ty::inst(container),
                 }
             }),
             _ => None,

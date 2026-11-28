@@ -4416,8 +4416,7 @@ def over_a_dict(field: Field, value: dict[str, Any]) -> None:
 /// none where they do not, for a generic `TypedDict` and a union of them too. An open
 /// `TypedDict` (a value of a subclass is a value of it), one passing `extra_items=`, one whose
 /// body binds a method (even a closed one), and a plain `dict` may hold any key: their writes stay named at run
-/// time. The `items()` and `keys()` calls themselves are calls heki
-/// cannot resolve: a method of a `TypedDict` value is looked up on its `TypedDict` base.
+/// time. The `items()` and `keys()` calls themselves are a dict's, which run no code.
 #[test]
 fn a_loop_over_a_typed_dict_writes_its_keys() {
     let p = Project::new("typed_dict_keys");
@@ -4454,9 +4453,7 @@ fn a_loop_over_a_typed_dict_writes_its_keys() {
             d(u, line, "MUT205", qualname, "Field"),
         ]
     };
-    let mut expected = vec![d(u, 7, "EFF201", "over_the_items", "pure:unresolved-calls")];
-    expected.extend(alias(8, "over_the_items"));
-    expected.push(d(u, 12, "EFF201", "over_the_keys", "pure:unresolved-calls"));
+    let mut expected = alias(8, "over_the_items").to_vec();
     expected.extend(alias(13, "over_the_keys"));
     expected.extend(alias(18, "into_the_namespace"));
     expected.extend(alias(22, "updated"));

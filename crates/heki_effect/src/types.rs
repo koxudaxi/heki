@@ -207,9 +207,18 @@ const GENERICS: &[(&str, Generic)] = &[
     ("collections.abc.Callable", Generic::Returns),
 ];
 
-/// The generic container or holder `class` is, if any.
+/// The generic container or holder `class` is, if any: a future (`heki_kb::FUTURE_CLASSES`)
+/// holds the result its argument names (`Future[Model]`).
 pub(crate) fn generic(class: &str) -> Option<Generic> {
-    GENERICS.iter().find(|(c, _)| *c == class).map(|(_, g)| *g)
+    GENERICS
+        .iter()
+        .find(|(c, _)| *c == class)
+        .map(|(_, g)| *g)
+        .or_else(|| {
+            heki_kb::FUTURE_CLASSES
+                .contains(&class)
+                .then_some(Generic::Held)
+        })
 }
 
 /// Whether `class` is a generic container class of the runtime, the builtin and `collections`

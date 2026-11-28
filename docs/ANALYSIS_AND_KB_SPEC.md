@@ -525,9 +525,15 @@ read-only proxy, and a value typed with a protocol may be of any class that has 
 both stay untyped. Its methods are then those of `dict`, and the entries it
 reads, stores, or removes stay reads and writes of the instance's attributes. The members a
 `NamedTuple` class takes from its base, and what the methods of a holder give of the value its
-type argument names (`ContextVar[T]`, kept as `types::Generic::Held` since annotations are read
-without the catalog), are catalog rows (4.2: `_replace`, `_make`, `_asdict`, `_fields`,
-`returns_held`).
+type argument names (`ContextVar[T]`, and a future's `Future[T]` from `heki_kb::FUTURE_CLASSES`,
+kept as `types::Generic::Held` since annotations are read without the catalog), are catalog rows
+(4.2: `_replace`, `_make`, `_asdict`, `_fields`, `returns_held`); `typing_extensions.NamedTuple`
+is the same class (the row's `aliases`). The class statement puts a builtin in place of a `typing`
+base (`resolver::runtime_builtin`): an instance of a `TypedDict` class is a plain `dict`, so its
+methods and special methods are a `dict`'s (`ProjectDecls::inherited_external`,
+`ProjectDecls::special_method_owner`) and `td |= other` gives `td` back
+(`ProjectDecls::operator_changes_in_place`), and an instance of a `NamedTuple` class has a
+`tuple`'s after the rows of its base.
 
 - **What a store stores into.** A store stores into what its receiver holds: `self` in a method
   (a copy of it, the closure cell of a function nested in the method, `super()`), or a value whose
@@ -3461,10 +3467,12 @@ attribute on an instance of a library class gives (`symbol = "openai.OpenAI.chat
 `type = "openai.resources.chat.Chat"`), read as section 2.1 says. A row states that in every
 release its distribution's verified range admits, the value read has the catalogued members of
 that class; it says nothing of its identity or of what the read runs, so a plain attribute, a
-property, and a cached property are alike to it. It is a table of its own because an attribute is
-no method a class takes from its base (`external_defines`). A row's `type` may be `"Self"`, the
-class of the receiver (`pathlib.Path.parent`), or `"C[Self]"`, a `C` of instances of the
-receiver's class (`pathlib.Path.parents`). A row of the standard library
+property, and a cached property are alike to it. It is a table of its own because reading an
+attribute is no call: the base defines the name (`external_defines`), but no `[[entries]]` row
+describes a call of it. A row's `type` may be `"Self"`, the class of the receiver
+(`pathlib.Path.parent`), `"C[Self]"`, a `C` of instances of the receiver's class
+(`pathlib.Path.parents`), or `"C[X]"`, a `C` of instances of `X` (`typing.NamedTuple._fields`, a
+tuple of strings; a `return_type` names no such class). A row of the standard library
 (`typing.NamedTuple._fields`, `contextvars.Token.var`, `pathlib.Path.parent`) holds on every interpreter heki supports,
 which `tests/sentinel/verify_stdlib_kb.py` checks on CPython 3.11 to 3.15, with the other rows of
 the standard library that type a value (a method's `return_type`, a copy of its receiver,
