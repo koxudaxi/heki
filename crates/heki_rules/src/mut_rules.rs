@@ -1824,7 +1824,7 @@ impl Allowance {
         }
         for (position, m) in self.allowed.iter().enumerate() {
             if m.matches(key) {
-                self.marks.allowed.mark(position);
+                self.marks.allowed.set(position);
             }
         }
         let name = key.qualname.rsplit('.').next().unwrap_or(&key.qualname);
@@ -1834,7 +1834,7 @@ impl Allowance {
                 ExemptEntry::Pattern(p) => self.exempt_patterns[*p].matches(key),
             };
             if names {
-                self.marks.exempt.mark(position);
+                self.marks.exempt.set(position);
             }
         }
     }
@@ -1962,7 +1962,7 @@ impl Allowance {
         if allowed && self.marks.protocols.is_on() {
             for (position, named) in self.protocol_entries.iter().enumerate() {
                 if named.contains(protocol) {
-                    self.marks.protocols.mark(position);
+                    self.marks.protocols.set(position);
                 }
             }
         }

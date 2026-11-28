@@ -115,7 +115,7 @@ fn owner_contracts(config: &HekiConfig) -> Vec<OwnerContract<'_>> {
 pub(crate) struct EntryMarks(Option<Arc<[AtomicBool]>>);
 
 impl EntryMarks {
-    pub(crate) fn mark(&self, position: usize) {
+    pub(crate) fn set(&self, position: usize) {
         if let Some(mark) = self.0.as_ref().and_then(|m| m.get(position)) {
             mark.store(true, Ordering::Relaxed);
         }
