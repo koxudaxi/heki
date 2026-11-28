@@ -3229,6 +3229,44 @@ allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*`
   writes it; a reason that is empty or only blanks; a group table with a key other than
   `reason` and `entries`. A group table without `entries` is an empty group.
 
+### Unused allowances
+
+An entry of an allowing key stays after the code it allowed is gone: a function that no longer
+writes the target keeps its place in `allowed-writers`, and a later write there is allowed
+unseen. `unused-allowances` on a `write-owners`, `read-owners`, or `call-owners` contract, or
+in its [defaults table](https://heki.koxudaxi.dev/configuration/#defaults-for-the-tables-of-a-kind), reports each entry of
+`allowed-writers`, `allowed-readers`, `allowed-callers`, `exempt-methods`, and
+`allowed-protocols` that allowed no access of the contract's targets:
+
+```toml
+[[tool.heki.write-owners]]
+name = "config-writes"
+targets = ["app.Config.*"]
+allowed-writers = ["app.setup.load", "app.old.migrate"]   # app.old.migrate writes nothing now
+unused-allowances = "error"
+```
+
+```text
+error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes` (from pyproject.toml:4; contract at pyproject.toml:1) allowed no access in the analyzed files
+```
+
+- `"warning"` reports each entry, `"error"` also makes the run fail (exit code 1), and
+  `"ignore"`, the default, reports nothing.
+- An entry allowed an access when the contract stopped at it for an access of a target: the
+  entry names the function the access is judged in, a helper the access is handed through,
+  or an allowed caller of a function that only runs inside allowed functions; an
+  `exempt-methods` entry, the method; an `allowed-protocols` entry, the protocol the access
+  goes through. A caller of a function that is reported anyway allowed nothing.
+- Each contract is judged by itself: a group several contracts use is judged in each that
+  opts in, and its entry is reported for each contract it allowed nothing in.
+- The report names the entry's place, its group and reason, and the contract's table, as for
+  [entries that match nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing).
+- Only a run over the whole project judges: a file the paths leave out may hold the access an
+  entry allows. `--touched` analyzes the whole project, so an entry used outside the touched
+  files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, or `MUT204`
+  left out of the selection) is not judged. `--watch` and the language server do not report
+  them.
+
 ### Several configuration files
 
 `include` in the main configuration file (`[tool.heki]` of a `pyproject.toml`, the top level of
@@ -3326,6 +3364,7 @@ unresolved = "report"
 | `message` | none | The help of every report of the contract: where to write instead. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-writers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, `exempt-methods`, and `allowed-protocols` that allowed no write; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes is reported. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`: which function a write is judged in. See [How contracts report](https://heki.koxudaxi.dev/configuration/#how-contracts-report). |
@@ -3532,6 +3571,7 @@ report](https://heki.koxudaxi.dev/configuration/#how-contracts-report)).
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-readers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, `exempt-methods`, and `allowed-protocols` that allowed no read; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the reads of a target's attribute name on an object of unknown class are reported under [`MUT206`](https://heki.koxudaxi.dev/rules/unresolved-guarded-read/). A target ending in a glob (`Context._*`) matches only the names a class it names, or a project subclass, has from project code ([below](https://heki.koxudaxi.dev/configuration/#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
@@ -3568,6 +3608,7 @@ The call side of `write-owners`.
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-callers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, `exempt-methods`, and `allowed-protocols` that allowed no call; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the calls of a method named like a target (its last name) on an object of unknown class are reported under [`MUT207`](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/). A target ending in a glob matches only the names a class it names, or a project subclass, has from project code ([below](https://heki.koxudaxi.dev/configuration/#globs-on-objects-of-unknown-class)). |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`: whether a reference handing a target on to be called later counts as a call of it (`[decide]`, `return decide`, `partial(decide)`, `field(default_factory=Rule)`, `obj.callback = self.decide`), with `"calls-and-bases"` a class statement naming a class target among its bases too (`class Derived(Base)`), and with `"reads"` every other use of a target's value as well (`Keys.of(...)`, `Code.OK`, `isinstance(x, Keys)`, `case Keys():`, `tuple[Keys, int]`). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |

@@ -1,0 +1,262 @@
+//! Allowance entries that allowed no access (`unused-allowances`), end to end through the real
+//! binary: which entries of the owner contracts' allowing keys count as used, what a report
+//! says, and which runs judge them.
+
+mod common;
+
+use common::Project;
+
+const CONFIG: &str = "\
+class Config:
+    def __init__(self) -> None:
+        self.debug = False
+
+    def reset(self) -> None:
+        self.debug = False
+
+    def show(self) -> str:
+        return str(self.debug)
+";
+
+/// `load` writes through a private helper, `main` only calls `apply`, which writes, and
+/// `migrate` calls `patch`, which `handler` calls too: `patch` is reported, so `migrate`
+/// allows nothing. `audit` writes nothing at all.
+const SETUP: &str = "\
+from pkg.config import Config
+
+
+def _set(cfg: Config) -> None:
+    cfg.debug = True
+
+
+def load(cfg: Config) -> None:
+    _set(cfg)
+
+
+def apply(cfg: Config) -> None:
+    cfg.debug = True
+
+
+def main() -> None:
+    apply(Config())
+
+
+def patch(cfg: Config) -> None:
+    cfg.debug = False
+
+
+def migrate(cfg: Config) -> None:
+    patch(cfg)
+
+
+def handler(cfg: Config) -> None:
+    patch(cfg)
+
+
+def audit(cfg: Config) -> str:
+    return cfg.show()
+";
+
+/// The project, with `key` (the `unused-allowances` line, or nothing) in the contract and
+/// `lint` in `[tool.heki.lint]`.
+fn project(name: &str, key: &str, lint: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT203\", \"MUT204\"]\n{lint}\n\
+             [tool.heki.groups]\nold = {{ reason = \"Kept for the 1.x data.\", entries = [\"pkg.setup:migrate\"] }}\n\n\
+             [[tool.heki.write-owners]]\nname = \"config-writes\"\ntargets = [\"pkg.config.Config.debug\"]\n\
+             allowed-writers = [\"pkg.setup:load\", \"pkg.setup:main\", \"@old\", \"pkg.setup:audit\"]\n\
+             exempt-methods = [\"reset\", \"__deepcopy__\"]\n{key}\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/config.py", CONFIG)
+    .write("pkg/setup.py", SETUP);
+    p
+}
+
+/// The reports of unused allowances in `stderr`, without the places.
+fn unused(stderr: &str) -> Vec<String> {
+    stderr
+        .lines()
+        .filter(|l| l.ends_with("allowed no access in the analyzed files"))
+        .map(|l| match l.find(" (from ") {
+            Some(start) => format!("{} allowed no access", &l[..start]),
+            None => l.to_owned(),
+        })
+        .collect()
+}
+
+#[test]
+fn an_entry_that_allowed_no_access_is_reported() {
+    let p = project(
+        "unused_allowances_error",
+        "unused-allowances = \"error\"",
+        "",
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "error: `allowed-writers` entry `pkg.setup:migrate` of write-owners `config-writes` allowed no access",
+            "error: `allowed-writers` entry `pkg.setup:audit` of write-owners `config-writes` allowed no access",
+            "error: `exempt-methods` entry `__deepcopy__` of write-owners `config-writes` allowed no access",
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 1, "{stderr}");
+    // `patch` runs outside the allowed writers, so it stays reported.
+    assert!(stdout.contains("`patch` writes"), "{stdout}");
+}
+
+#[test]
+fn a_report_names_the_group_its_reason_and_the_contract() {
+    let p = project(
+        "unused_allowances_places",
+        "unused-allowances = \"warning\"",
+        "",
+    );
+    let (_, _, stderr) = p.heki(&["check"]);
+    let line = stderr
+        .lines()
+        .find(|l| l.contains("`pkg.setup:migrate`") && l.contains("allowed no access"))
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(
+        line,
+        "warning: `allowed-writers` entry `pkg.setup:migrate` of write-owners `config-writes` \
+         (from group `old` at pyproject.toml:8, reason \"Kept for the 1.x data.\"; contract at \
+         pyproject.toml:10) allowed no access in the analyzed files"
+    );
+}
+
+#[test]
+fn a_warning_does_not_fail_the_run_and_the_default_reports_nothing() {
+    let p = project(
+        "unused_allowances_warning",
+        "unused-allowances = \"warning\"",
+        "fail-on = \"error\"",
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(unused(&stderr).len(), 3, "{stderr}");
+    assert_eq!(code, 0, "{stderr}");
+
+    let p = project("unused_allowances_default", "", "fail-on = \"error\"");
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
+fn a_defaults_table_turns_it_on() {
+    let p = project("unused_allowances_defaults", "", "");
+    let text = p.read("pyproject.toml");
+    p.write(
+        "pyproject.toml",
+        &format!("{text}\n[tool.heki.write-owners-defaults]\nunused-allowances = \"error\"\n"),
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(unused(&stderr).len(), 3, "{stderr}");
+    assert_eq!(code, 1, "{stderr}");
+}
+
+/// The judgment needs the whole project: a file the paths leave out may hold the access an
+/// entry allows. `--touched` analyzes the whole project, so an entry used outside the touched
+/// files is used.
+#[test]
+fn only_a_run_over_the_whole_project_judges() {
+    let p = project(
+        "unused_allowances_partial",
+        "unused-allowances = \"error\"",
+        "",
+    );
+    p.write("pkg/other/__init__.py", "")
+        .write("pkg/other/tool.py", "def run() -> None:\n    pass\n");
+    let (_, _, stderr) = p.heki(&["check", "pkg/other"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+    let (code, _, stderr) = p.heki(&["check", "--touched", "pkg/other/tool.py"]);
+    assert_eq!(unused(&stderr).len(), 3, "{stderr}");
+    assert!(
+        !stderr.contains("`pkg.setup:load`"),
+        "load writes in a file outside --touched: {stderr}"
+    );
+    assert_eq!(code, 1, "{stderr}");
+}
+
+/// A contract whose rule does not run allows nothing, so it is not judged.
+#[test]
+fn a_contract_whose_rule_does_not_run_is_not_judged() {
+    let p = project(
+        "unused_allowances_unselected",
+        "unused-allowances = \"error\"",
+        "",
+    );
+    let text = p.read("pyproject.toml").replace(
+        "select = [\"MUT201\", \"MUT203\", \"MUT204\"]",
+        "select = [\"MUT203\"]",
+    );
+    p.write("pyproject.toml", &text);
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+}
+
+const READS_AND_CALLS: &str = "\
+from typing import Protocol
+
+from pkg.config import Config
+
+
+class Shows(Protocol):
+    def show(self) -> str: ...
+
+
+class Debugs(Protocol):
+    debug: bool
+
+
+def render(cfg: Config) -> str:
+    return str(cfg.debug)
+
+
+def describe(cfg: Config) -> str:
+    return cfg.show()
+
+
+def through(value: Shows) -> str:
+    return value.show()
+
+
+def stale(cfg: Config) -> None:
+    pass
+";
+
+#[test]
+fn read_and_call_contracts_judge_their_allowing_keys() {
+    let p = Project::new("unused_allowances_reads_calls");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT204\"]\n\n\
+         [[tool.heki.read-owners]]\nname = \"config-reads\"\ntargets = [\"pkg.config.Config.debug\"]\n\
+         allowed-readers = [\"pkg.views:render\", \"pkg.views:stale\"]\n\
+         exempt-methods = [\"show\"]\nallowed-protocols = [\"pkg.views.Debugs\"]\n\
+         unused-allowances = \"error\"\n\n\
+         [[tool.heki.call-owners]]\nname = \"config-calls\"\ntargets = [\"pkg.config.Config.show\"]\n\
+         allowed-callers = [\"pkg.views:describe\", \"pkg.views:stale\"]\n\
+         allowed-protocols = [\"pkg.views.Shows\"]\nunused-allowances = \"error\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/config.py", CONFIG)
+    .write("pkg/views.py", READS_AND_CALLS);
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "error: `allowed-readers` entry `pkg.views:stale` of read-owners `config-reads` allowed no access",
+            "error: `allowed-protocols` entry `pkg.views.Debugs` of read-owners `config-reads` allowed no access",
+            "error: `allowed-callers` entry `pkg.views:stale` of call-owners `config-calls` allowed no access",
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 1, "{stderr}");
+}

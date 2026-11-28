@@ -152,6 +152,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     ("exempt-methods", r#"["__deepcopy__"]"#),
     ("allowance-reasons", r#""required""#),
+    ("unused-allowances", r#""error""#),
     ("fresh-objects", r#""allow""#),
     ("unresolved", r#""report""#),
     ("attribution", r#""lexical""#),

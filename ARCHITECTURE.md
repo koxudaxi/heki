@@ -844,6 +844,11 @@ message = "render entry points must not mutate model state"
   "required"` on a contract makes each entry of its allowing keys come from such a group. The
   fold (`heki_env::fold`) checks it for every reader; a reason is metadata and changes no match,
   report, or baseline key.
+- **Unused allowances**: `unused-allowances = "warning" | "error"` on an owner contract reports
+  the entries of its allowing keys that allowed no access in a run over the whole project. The
+  owner rules mark an entry where its contract's allowance allows an access by it
+  (`heki_rules::allowance_uses`); a walk that looks for allowed callers marks them only once
+  every path ends in one. `--watch` and the language server do not report them.
 
 ### 9.3 Inline suppressions (no conflict with Ruff's `RUF100`)
 - **Recommended (no configuration, no conflict with Ruff)**: `# heki: ignore` /

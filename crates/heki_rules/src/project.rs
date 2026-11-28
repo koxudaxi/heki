@@ -3,6 +3,7 @@
 //! parallel parse → semantic model → IR, inline-suppression filtering, and the index the
 //! commands that report from `heki check`'s analysis build.
 
+use crate::allowance_uses::AllowanceUses;
 use crate::{
     CheckExtras, ModuleUnit, ProjectLayout, RuleConfigError, RuleSelection, SummarySnapshot,
     check_project, find_rule,
@@ -1117,6 +1118,9 @@ pub struct Indexed {
     pub selection: RuleSelection,
     pub snapshot: Option<SummarySnapshot>,
     pub index: ProjectIndex,
+    /// Where the rules mark the allowance entries that allow an access, when a contract judges
+    /// its allowances (`unused-allowances`).
+    pub allowance_uses: Option<AllowanceUses>,
 }
 
 impl Indexed {
@@ -1129,11 +1133,13 @@ impl Indexed {
     ) -> Result<Self, RuleConfigError> {
         let env = &project.env;
         let index = project.index(IndexFacts::of(facts, &env.cfg, &env.kb, &selection)?);
+        let allowance_uses = AllowanceUses::of(&env.cfg, &selection);
         Ok(Self {
             project,
             selection,
             snapshot,
             index,
+            allowance_uses,
         })
     }
 
@@ -1255,6 +1261,7 @@ impl Indexed {
                 modules: &env.layout,
             },
             runtime: env.runtime,
+            allowance_uses: self.allowance_uses.as_ref(),
         };
         check_project(
             units,

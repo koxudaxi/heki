@@ -651,6 +651,8 @@ fn unknown_above(
     let mut queue = VecDeque::from([(func.clone(), obj)]);
     let mut visited: FxHashSet<(FuncKey, u64)> = FxHashSet::default();
     visited.insert((func.clone(), obj));
+    // The allowed callers paths end in, marked once no path reaches an unknown object.
+    let mut allowed_on_paths: Vec<&FuncKey> = Vec::new();
     while let Some((callee, obj)) = queue.pop_front() {
         let Some(callers) = cx
             .index
@@ -666,6 +668,7 @@ fn unknown_above(
             // A path through an allowed caller runs inside it; judged lexically, the access stays
             // the function's own, and the caller only tells the object's class.
             if allowance.allows_callees(caller) {
+                allowed_on_paths.push(caller);
                 continue;
             }
             for (_, site) in sites.get(caller).into_iter().flatten() {
@@ -701,5 +704,6 @@ fn unknown_above(
             }
         }
     }
+    allowed_on_paths.into_iter().for_each(|k| allowance.mark(k));
     false
 }
