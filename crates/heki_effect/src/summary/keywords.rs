@@ -234,8 +234,8 @@ impl<'a> Extractor<'a> {
 
     /// The project class whose instance a call of the library API `symbol` builds without a
     /// project `__init__`, and where the fields' values come from: the class of the receiver, a
-    /// class object or an instance (`EcosystemEntry::builds_receiver`), or the class of a
-    /// copy's first argument (`EcosystemEntry::copy_sanitizer`), whose fields hold the
+    /// class object or an instance (`EcosystemEntry::builds_receiver`), or the class of the
+    /// object a call of the copy protocol copies ([`Self::copied_class`]), whose fields hold the
     /// original's values. A call building one only from a dict builds none from a value not
     /// established to be one.
     pub(super) fn built_receiver(
@@ -245,8 +245,7 @@ impl<'a> Extractor<'a> {
     ) -> Option<(String, Option<&'a FieldValues>)> {
         let entry = self.cx.catalog(symbol)?;
         let Some(fields) = entry.builds_receiver.as_ref() else {
-            let depth = entry.copy_sanitizer?;
-            return self.copied_class(call, depth).map(|class| (class, None));
+            return self.copied_class(symbol, call).map(|class| (class, None));
         };
         let class = match self.val(call.recv_var?)? {
             Val::Ref(class) | Val::Class(class) | Val::Inst(class, _) => class,
@@ -266,14 +265,28 @@ impl<'a> Extractor<'a> {
         Some((class.clone(), Some(fields)))
     }
 
-    /// The project class of the object a copy `call` makes a new instance of: its first
-    /// argument's, when the copy protocol copies the attributes there
-    /// ([`resolver::ProjectDecls::copy_of`]). A hook of the project making the copy
-    /// (`__copy__`, `__deepcopy__`, `__reduce_ex__`, a `copyreg` registration) decides what it
-    /// returns, and an object of no class heki knows may be of any class: neither is a
-    /// construction here.
-    fn copied_class(&self, call: &Call<'_>, depth: heki_kb::CopyDepth) -> Option<String> {
-        let Val::Inst(class, _) = self.val(*call.args.first()?)? else {
+    /// The project class of the object a call of the copy protocol `symbol`
+    /// ([`resolver::copy_protocol_depth`]) makes a new instance of: its argument's, when the
+    /// protocol copies the attributes there ([`resolver::ProjectDecls::copy_of`]). A hook of the
+    /// project making the copy (`__copy__`, `__deepcopy__`, `__reduce_ex__`, a `copyreg`
+    /// registration) decides what it returns, a deep copy handed a `memo` returns what the memo
+    /// already holds for the original, and an object of no class heki knows, or one `*` or `**`
+    /// unpacking passes, may be of any class: none is a construction here.
+    fn copied_class(&self, symbol: &str, call: &Call<'_>) -> Option<String> {
+        use resolver::BoundArg;
+        let depth = resolver::copy_protocol_depth(symbol)?;
+        let passed = |index: u8, keyword: &str| {
+            let at = (Some(index), Some(keyword));
+            resolver::bound_arg(call.args, call.kwargs, call.star_from, at)
+        };
+        let memo = depth == heki_kb::CopyDepth::Deep && passed(1, "memo") != BoundArg::Unbound;
+        let BoundArg::Var(original) = passed(0, "x") else {
+            return None;
+        };
+        if memo || call.unseen_keywords {
+            return None;
+        }
+        let Val::Inst(class, _) = self.val(original)? else {
             return None;
         };
         let project = self.cx.project;

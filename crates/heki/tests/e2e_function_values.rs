@@ -405,6 +405,13 @@ class _Picked(object):
         self.hook = hook
 
 
+class _Checked:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        if not callable(hook):
+            raise TypeError("hook")
+        self.hook = hook
+
+
 @dataclass(frozen=True)
 class Spec:
     run: Callable[[Field], bool]
@@ -423,12 +430,13 @@ PICKED = _Picked(HOOK)
 SPECS = (_Spec("a", require), _Spec(name="b", run=noop), Spec(require))
 VIEWS = (_View(), _View(noop))
 STORE = _Store(require, other=noop)
-LOUD = _Loud(noop, other=noop)
+LOUD = _Loud(require, other=noop)
+CHECKED = _Checked(require)
 "#;
 
 const PRIVATE_CALLS: &str = r#"from __future__ import annotations
 
-from pkg.defs import Spec, _Loud, _Picked, _Spec, _Store, _View
+from pkg.defs import Spec, _Checked, _Loud, _Picked, _Spec, _Store, _View
 from pkg.model import Field
 
 
@@ -463,13 +471,17 @@ def either_of_two(picked: _Picked, field: Field) -> None:
 
 def public_class(spec: Spec, field: Field) -> None:
     spec.run(field)  # unresolved
+
+
+def checked_first(checked: _Checked, field: Field) -> None:
+    checked.hook(field)  # writes
 "#;
 
 /// A field or attribute of a private class holds what every construction of the project
 /// passed for it, where the construction is not in view: a frozen dataclass field, a named
 /// tuple field with its default, and a parameter `__init__` stores, also on a subclass, by
-/// keyword, on a class naming `object` as its base, and from a name bound to either of two
-/// functions; a copy replacing another field
+/// keyword, on a class naming `object` as its base, from a name bound to either of two
+/// functions, and by a store every path that returns runs; a copy replacing another field
 /// keeps it. A public class may be constructed by code heki does not check.
 #[test]
 fn a_private_class_holds_what_its_constructions_pass() {
@@ -566,6 +578,61 @@ class _Error(Exception):
         self.hook = hook
 
 
+class _Shared:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class Shared(_Shared):
+    pass
+
+
+class _Maybe:
+    def __init__(self, hook: Callable[[Field], bool], enabled: bool) -> None:
+        if enabled:
+            self.hook = hook
+
+
+class Base:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Child(Base):
+    pass
+
+
+class _Reset:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Allocated:
+    def __new__(cls, *args: object) -> "_Allocated":
+        return super().__new__(cls)
+
+
+class _Late(_Allocated):
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Guarded:
+    def __setattr__(self, name: str, value: object) -> None:
+        pass
+
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+def through_base(cls: type[Base], hook) -> Base:
+    return cls(hook)
+
+
+def reset(item: _Reset) -> None:
+    item.__init__(noop)
+
+
 def reinit(item: _Direct, spread: _Spread, options: dict[str, Any]) -> None:
     _Direct.__init__(item, noop)
     replace(spread, **options)
@@ -596,6 +663,13 @@ ITEMS = (
     _Twice(require, hook=noop),
     _Spread(require),
     _Error(require),
+    _Shared(require),
+    Shared(require),
+    _Maybe(require, True),
+    _Child(require),
+    _Reset(require),
+    _Late(require),
+    _Guarded(require),
 )
 "#;
 
@@ -603,14 +677,20 @@ const OPEN_PRIVATE_CALLS: &str = r#"from __future__ import annotations
 
 from pkg.defs import (
     _Again,
+    _Child,
     _Defaulted,
     _Direct,
     _Error,
     _Factory,
     _Given,
+    _Guarded,
+    _Late,
     _Made,
+    _Maybe,
     _Own,
     _Replaced,
+    _Reset,
+    _Shared,
     _Spread,
     _Twice,
     _Unpacked,
@@ -674,6 +754,30 @@ def replaced_unpacking(item: _Spread, field: Field) -> None:
 
 def library_base(item: _Error, field: Field) -> None:
     item.hook(field)  # unresolved
+
+
+def public_subclass(item: _Shared, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def stored_on_one_branch(item: _Maybe, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def through_public_base(item: _Child, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def init_called_again(item: _Reset, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def base_allocator(item: _Late, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def own_setattr(item: _Guarded, field: Field) -> None:
+    item.hook(field)  # unresolved
 "#;
 
 /// Each completeness premise broken leaves the call unresolved: a construction passing a value
@@ -681,8 +785,11 @@ def library_base(item: _Error, field: Field) -> None:
 /// value or with `**` keywords, another store through `self`, a store of a value other than
 /// the parameter, a store through a receiver of unknown class, a subclass with its own
 /// `__init__`, a `__new__`, a parameter default or a default factory the construction leaves
-/// to bind, `__init__` called on an existing object, a construction binding the parameter twice
-/// (which raises), and a base outside the project.
+/// to bind, `__init__` called on an existing object (also as a bound method), a construction
+/// binding the parameter twice (which raises), a base outside the project, a public subclass
+/// (which code heki does not check may construct), a store on one branch, a call through a class
+/// object of a public base that may be the private class, a `__new__` of a base after the
+/// class's own `__init__`, and a `__setattr__`.
 #[test]
 fn a_private_class_attribute_stays_unknown_where_a_store_is_not_seen() {
     check_marks(

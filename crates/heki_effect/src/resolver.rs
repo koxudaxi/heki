@@ -10577,6 +10577,18 @@ pub(crate) fn passed_arg(
     }
 }
 
+/// How deep a call of the library function `symbol` copies its argument through the copy
+/// protocol, whose hooks the argument's class decides ([`ProjectDecls::copy_of`]): `copy.copy`
+/// shallow, `copy.deepcopy` deep. Other copies make an object of another class (`list(x)`) or
+/// run the constructor (`dataclasses.replace`).
+pub(crate) fn copy_protocol_depth(symbol: &str) -> Option<CopyDepth> {
+    match symbol {
+        "copy.copy" => Some(CopyDepth::Shallow),
+        "copy.deepcopy" => Some(CopyDepth::Deep),
+        _ => None,
+    }
+}
+
 /// The variable a call passes at position `index` or by `keyword` ([`passed_arg`]).
 pub(crate) fn passed_var(
     args: &[VarId],

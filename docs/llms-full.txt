@@ -7100,12 +7100,21 @@ Missed findings close as heki learns more:
   one, and the tuple of functions when every `return` gives the same tuple (unpacked or indexed
   by a constant), a class attribute bound to `functools.partial` of a function, read through the
   class or wrapped in `staticmethod`, and a module global bound to one, read by name, through an
-  import, or on its module. A call through a field of a dataclass that is not frozen, one with
-  a `__post_init__`, or a class a `dataclass_transform` decorator builds, through a value handed
-  in as a parameter (a view or a callback a caller passes), through a plain `partial` attribute
-  read on an instance (Python 3.14 binds the instance to it, older versions do not), through
-  a `partial` holding a positional argument, and through a global another module or a `global`
-  statement binds to a value heki does not know is a call heki cannot resolve.
+  import, or on its module. Where the construction is not in view (a parameter, `self`), an
+  instance of a private class (R5: its name, or a module along its dotted name, starts with an
+  underscore, and so does every subclass's) holds in such a field, or in an attribute its
+  `__init__` stores a parameter in on every path and nothing else stores, what every
+  construction of the project passes there, up to the candidate limit. A construction passing a
+  value of no named object, `**` unpacking, a copy replacing the field with such a value,
+  `__init__` called again on an instance, a class along the MRO with a `__new__`, a metaclass,
+  or a `__setattr__`, a subclass with its own `__init__` that does not store the parameter, or a
+  store heki does not see leaves it unknown. A call through a field of a dataclass that is not
+  frozen, one with a `__post_init__`, or a class a `dataclass_transform` decorator builds,
+  through a value of a public class handed in as a parameter (a view or a callback a caller
+  passes), through a plain `partial` attribute read on an instance (Python 3.14 binds the
+  instance to it, older versions do not), through a `partial` holding a positional argument, and
+  through a global another module or a `global` statement binds to a value heki does not know is
+  a call heki cannot resolve.
 - The type of a module global or an instance attribute joins every store of it through a
   receiver whose type heki knows: `self`, an instance of the class (a parameter `obj: Helper`,
   `cls()` in a class method, one the storing module keeps in its own attribute or global, as

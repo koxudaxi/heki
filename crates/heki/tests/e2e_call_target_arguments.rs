@@ -1576,18 +1576,47 @@ def duplicate_anything(value):
 
 def duplicate_list(names: list[str]) -> list[str]:
     return copy.deepcopy(names)
+
+
+def duplicate_by_keyword(ref: Ref) -> Ref:
+    return copy.copy(x=ref)
+
+
+def duplicate_with_memo(ref: Ref, memo: dict) -> Ref:
+    return copy.deepcopy(ref, memo)
+
+
+def duplicate_with_memo_keyword(ref: Ref, memo: dict) -> Ref:
+    return copy.deepcopy(ref, memo=memo)
+
+
+def duplicate_unpacked(refs: list[Ref]) -> Ref:
+    return copy.copy(*refs)
+
+
+class Items:
+    def __init__(self, names: list[str]) -> None:
+        self.names = names
+
+    def __iter__(self):
+        return iter(self.names)
+
+
+def listed(items: Items) -> list[str]:
+    return list(items)
 "#;
 
 /// `copy.copy` and `copy.deepcopy` make a new instance of their argument's class where the copy
 /// protocol copies its attributes: a class target counts them as constructions. A class whose
-/// own copy hook decides the copy, a value of no class heki knows, and a library class are no
-/// construction of a project class.
+/// own copy hook decides the copy, a value of no class heki knows, a library class, a deep copy
+/// handed a `memo` (which may already hold the copy), `*` unpacking, and a container built from
+/// an instance's items are no construction of a project class.
 #[test]
 fn a_copy_constructs_its_arguments_class() {
     let p = Project::new("call_target_arguments_copies");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"refs\"\ntargets = [\"pkg.models.Ref\", \"pkg.models.Hooked\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"refs\"\ntargets = [\"pkg.models.Ref\", \"pkg.models.Hooked\", \"pkg.models.Items\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/models.py", COPIED);
@@ -1615,7 +1644,8 @@ fn a_copy_constructs_its_arguments_class() {
         found,
         vec![
             constructs(21, "duplicate"),
-            constructs(25, "duplicate_deep")
+            constructs(25, "duplicate_deep"),
+            constructs(45, "duplicate_by_keyword"),
         ]
     );
 }

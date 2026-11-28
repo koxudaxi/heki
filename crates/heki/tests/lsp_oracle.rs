@@ -865,6 +865,11 @@ const JOINED_USE: &str = "from pkg.joined_defs import _Store\n\n\nasync def thro
 const JOINED_MAKE_QUIET: &str =
     "from pkg.joined_defs import _Store, rest\n\nALSO_QUIET = _Store(rest)\n";
 const JOINED_MAKE: &str = "from pkg.joined_defs import _Store, nap\n\nWAITING = _Store(nap)\n";
+const JOINED_SUB_NONE: &str = "from pkg.joined_defs import _Store\n";
+const JOINED_SUB_PUBLIC: &str =
+    "from pkg.joined_defs import _Store\n\n\nclass Loud(_Store):\n    pass\n";
+const JOINED_SUB_PRIVATE: &str =
+    "from pkg.joined_defs import _Store\n\n\nclass _Loud(_Store):\n    pass\n";
 const JOINED_MAKE_REBINDS: &str = "from pkg.joined_defs import _Store, nap, rest\n\nWAITING = _Store(nap)\n\n\ndef rebind(target) -> None:\n    target.hook = rest\n";
 const HELD_FIELD: &str = "from pkg.held_defs import View, nap\n\n\nasync def through_field() -> None:\n    View(nap).run()\n";
 const HELD_PARTIAL: &str = "from pkg.held_defs import Holder\n\n\nasync def through_partial() -> None:\n    Holder().run()\n";
@@ -1444,6 +1449,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/joined_defs.py", JOINED_DEFS),
         ("pkg/joined_use.py", JOINED_USE),
         ("pkg/joined_make.py", JOINED_MAKE_QUIET),
+        ("pkg/joined_sub.py", JOINED_SUB_NONE),
         ("pkg/held_partial.py", HELD_PARTIAL),
         ("pkg/held_table.py", HELD_TABLE),
         ("pkg/held_consts.py", HELD_CONSTS),
@@ -2213,7 +2219,8 @@ fn steps_declared_types() -> Vec<Step> {
 /// a factory's pair whose items swap each take the wait away from their callers in other
 /// modules, and the definitions written back bring it back. An attribute of a private class
 /// holds what every construction passes: a construction in another module adds a function that
-/// waits, and a store there through a receiver of unknown class leaves the attribute unknown.
+/// waits, a public subclass defined there leaves the attribute unknown and a private one does
+/// not, and a store through a receiver of unknown class leaves it unknown.
 fn steps_held_functions() -> Vec<Step> {
     const FACTORY: &[(&str, &str)] = &[("pkg/held_factory.py", "EFF101")];
     const FIELD: &[(&str, &str)] = &[("pkg/held_field.py", "EFF101 [heuristic]")];
@@ -2267,6 +2274,16 @@ fn steps_held_functions() -> Vec<Step> {
         Step::new(
             "another module constructs the private class with a function that waits",
             vec![save("pkg/joined_make.py", JOINED_MAKE)],
+        )
+        .present(JOINED),
+        Step::new(
+            "another module defines a public subclass, which unchecked code may construct",
+            vec![save("pkg/joined_sub.py", JOINED_SUB_PUBLIC)],
+        )
+        .absent(JOINED),
+        Step::new(
+            "the subclass is private",
+            vec![save("pkg/joined_sub.py", JOINED_SUB_PRIVATE)],
         )
         .present(JOINED),
         Step::new(

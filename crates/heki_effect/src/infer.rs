@@ -44,7 +44,7 @@ use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, ConstLiteral, DictEntry, FunctionId, FunctionKind, Inst,
     InstKind, IrFunction, ModuleIr, PhiNode, Terminator, UnaryOpKind, VarId,
 };
-use heki_kb::{ArgFact, CopyDepth, ResultOf};
+use heki_kb::{ArgFact, ResultOf};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -3118,10 +3118,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// hook ([`ProjectDecls::copy_of`]; a deep copy of a function or a class is itself). A hook
     /// (`__copy__`) may return an instance holding anything.
     fn copy_keeps_fields(&self, fqn: &str, original: &Ty) -> bool {
-        let depth = match fqn {
-            "copy.copy" => CopyDepth::Shallow,
-            "copy.deepcopy" => CopyDepth::Deep,
-            _ => return true,
+        let Some(depth) = resolver::copy_protocol_depth(fqn) else {
+            return true;
         };
         let cx = self.cx;
         original.members().iter().all(|o| {
