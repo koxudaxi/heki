@@ -2291,7 +2291,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 return None;
             };
             let recv = Ty::Inst(o.clone());
-            let view = cx.project.library_view(&o.class, cx.kb);
+            let view = cx.project.library_view(&o.class, name);
             stub_types::method_result(cx.kb.stubs(), symbol, &recv, view.as_ref(), true, index)
         })
     }
@@ -3474,7 +3474,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     // An instance of a project class deriving from a library container: the
                     // library method gives what it gives on the instance the class is.
                     let view = (on_instance)
-                        .then(|| cx.project.library_view(class, cx.kb))
+                        .then(|| cx.project.library_view(class, method))
                         .flatten();
                     if let Some(item) = view
                         .as_ref()

@@ -240,7 +240,10 @@ def run_ordered(ordered: Ordered) -> str:
 /// What keeps the items of a container subclass untyped: a class of the family reading items
 /// itself (its own `__getitem__`, its own `__iter__`, also for a subscript, a subclass's
 /// `__missing__`), its own method of the name called, a base without arguments, arguments
-/// naming no class (`Any`, a type variable), and a class two statements make. A method a
+/// naming no class (`Any`, a type variable), and a class two statements make. A class body
+/// binds such a name otherwise than by a `def` too: an assignment, an alias of another class's
+/// method, `staticmethod(...)`, a decorator's result, in a subclass or a subclass's mixin, or a
+/// store after the class statement. A method a
 /// standard-library base declares itself, or one its stubs give the builtin type no result
 /// for, stays a call heki cannot resolve, as before.
 const SUBCLASS_LIMITS: &str = r#"import json
@@ -293,6 +296,74 @@ class Ordered(OrderedDict[str, bytes]):
 
 class Imports(defaultdict[str, set[str]]):
     pass
+
+
+def _missing(self: object, key: str) -> list[str]:
+    return []
+
+
+def _iterate(obj: object) -> Any:
+    return iter(json.loads("[]"))
+
+
+def _get(self: object, key: str, default: Any = None) -> Any:
+    return default
+
+
+def _replaced(f: object) -> Any:
+    return json.loads
+
+
+class Assigned(dict[str, set[str]]):
+    __missing__ = _missing
+
+
+class Aliased(dict[str, set[str]]):
+    __getitem__ = Read.__getitem__
+
+
+class StaticIter(list[str]):
+    __iter__ = staticmethod(_iterate)
+
+
+class Decorated(dict[str, set[str]]):
+    __getitem__ = _replaced(dict.__getitem__)
+
+
+class Plain(dict[str, set[str]]):
+    pass
+
+
+class Hooked(Plain):
+    __missing__ = _missing
+
+
+class Gets(dict[str, set[str]]):
+    pass
+
+
+class OtherGet(Gets):
+    get = _get
+
+
+class MixedBase(dict[str, set[str]]):
+    pass
+
+
+class _Hook:
+    def __missing__(self, key: str) -> list[str]:
+        return []
+
+
+class Mixed(_Hook, MixedBase):
+    pass
+
+
+class Stored(dict[str, set[str]]):
+    pass
+
+
+Stored.__missing__ = _missing
 
 
 if len(sys.argv) > 1:
@@ -349,6 +420,39 @@ def no_builtin_result(imports: Imports) -> object:
 
 def made_by_two_statements(t: Twice) -> object:
     return t["k"].union(set())  # unresolved
+
+
+def assigned_hook(a: Assigned) -> object:
+    return a["k"].union(set())  # unresolved
+
+
+def aliased_hook(a: Aliased) -> object:
+    return a["k"].union(set())  # unresolved
+
+
+def static_hook(s: StaticIter) -> None:
+    for x in s:
+        x.upper()  # unresolved
+
+
+def decorated_hook(d: Decorated) -> object:
+    return d["k"].union(set())  # unresolved
+
+
+def hook_bound_in_a_subclass(p: Plain) -> object:
+    return p["k"].union(set())  # unresolved
+
+
+def method_bound_in_a_subclass(g: Gets) -> object:
+    return g.get("k", set()).union(set())  # unresolved
+
+
+def hook_of_a_subclass_mixin(m: MixedBase) -> object:
+    return m["k"].union(set())  # unresolved
+
+
+def hook_stored_after_the_class(s: Stored) -> object:
+    return s["k"].union(set())  # unresolved
 "#;
 
 /// The lines of `pkg/m.py` with a call the boundary reports heki cannot resolve.

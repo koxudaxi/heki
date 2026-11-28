@@ -3352,8 +3352,9 @@ fn steps_enum_facts() -> Vec<Step> {
 
 /// The arguments of a container base a project class subscripts (`ClassDecl::container_base`),
 /// which type the items its instances hold for callers in other modules, and a subclass in a
-/// third module that reads items itself (`__missing__`), which leaves them untyped: a call on
-/// an item is unresolved while the base names `Any` or the subclass exists.
+/// third module that reads items itself (`__missing__`, by a `def` or by an assignment), which
+/// leaves them untyped: a call on an item is unresolved while the base names `Any` or the
+/// subclass exists.
 fn steps_container_items() -> Vec<Step> {
     const KINDS: &str = "from collections import defaultdict\nfrom typing import Any\n\n\nclass Imports(defaultdict[str, set[str]]):\n    pass\n";
     const USE: &str = "from pkg.items_kinds import Imports\n\n\ndef first(imports: Imports):\n    return imports[\"typing\"].union(set())\n";
@@ -3361,6 +3362,7 @@ fn steps_container_items() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"item-calls\"\nscopes = [\"pkg.items_use.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
     );
+    const ASSIGNED: &str = "from pkg.items_kinds import Imports\n\n\ndef missing(self, key):\n    return None\n\n\nclass Defaulted(Imports):\n    __missing__ = missing\n";
     let open = KINDS.replace("set[str]]", "Any]");
     let unresolved: Reported = &[(5, "EFF201")];
     vec![
@@ -3386,6 +3388,11 @@ fn steps_container_items() -> Vec<Step> {
         Step::new(
             "a subclass in another module defines `__missing__`",
             vec![Action::Create("pkg/items_more.py", MORE.to_owned())],
+        )
+        .reported("pkg/items_use.py", unresolved),
+        Step::new(
+            "the subclass binds `__missing__` by an assignment instead",
+            vec![save("pkg/items_more.py", ASSIGNED)],
         )
         .reported("pkg/items_use.py", unresolved),
         Step::new(

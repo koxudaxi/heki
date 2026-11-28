@@ -6981,8 +6981,8 @@ heki infers:
 - the items of a project class deriving from a container class with arguments (`class
   Imports(defaultdict[str, set[str]])`): a subscript, iteration, `get`, `items`, `values`,
   `keys`, `pop` and `setdefault` give the base's arguments, also on its project subclasses,
-  unless a class of the family defines `__getitem__`, `__missing__` or `__iter__`, or the method
-  called. A method a standard-library class takes from a builtin type (`defaultdict.get` is
+  unless a class of the family binds `__getitem__`, `__missing__` or `__iter__`, or the method
+  called, in its body (a `def`, an assignment, an alias, a decorator's result) or after it. A method a standard-library class takes from a builtin type (`defaultdict.get` is
   `dict.get`) resolves on such a class as on the builtin type.
 
 Its limits: a method with several overloads gets the join of their results, and no result when

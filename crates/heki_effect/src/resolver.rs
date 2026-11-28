@@ -5456,32 +5456,31 @@ impl ProjectDecls {
     }
 
     /// The instance of a library container class an instance of the project class `class` is,
-    /// for the library methods it inherits: the container base of the first class along its MRO
-    /// that subscripts one ([`ClassDecl::container_base`], `class Imports(defaultdict[str,
-    /// set[str]])`). `None` without one, and when a project class of the family, along the MRO
-    /// or a subclass, defines how an item is read or iterated (`__getitem__`, `__missing__`,
-    /// `__iter__`): its items may then be other objects than the arguments name. A method the
-    /// family defines itself is what CHA finds instead of the library's.
-    pub(crate) fn library_view(
-        &self,
-        class: &str,
-        kb: &EffectiveEcosystemKb,
-    ) -> Option<crate::types::Obj> {
+    /// for the library methods it inherits, among them `method`: the container base of the
+    /// first class along its MRO that subscripts one ([`ClassDecl::container_base`], `class
+    /// Imports(defaultdict[str, set[str]])`). `None` without one, and when a class an instance
+    /// of `class` may be ([`Self::value_classes`]) binds, in its body or by a store after it
+    /// ([`Self::lookup_rebound`]), how an item is read or iterated (`__getitem__`,
+    /// `__missing__`, `__iter__`) or `method`: by a `def`, an assignment, an alias, or a
+    /// decorator's result, its items or the method's result may be other objects than the
+    /// arguments name.
+    pub(crate) fn library_view(&self, class: &str, method: &str) -> Option<crate::types::Obj> {
         let class = self.canonical(class);
         if !self.is_project_class(&class) {
             return None;
         }
         let mro = self.declared_mro(&class);
         let base = (mro.iter()).find_map(|c| self.class(c)?.container_base.as_deref())?;
-        let reads_items = ["__getitem__", "__missing__", "__iter__"]
-            .iter()
-            .any(|name| {
-                matches!(
-                    self.method_targets(&class, name, false, kb),
-                    Callee::Project(..) | Callee::TooMany
-                )
-            });
-        if reads_items {
+        let names = ["__getitem__", "__missing__", "__iter__", method];
+        let binds = |c: &String| {
+            self.read(|k| note(&mut k.class_facts, c));
+            self.class(c).is_none_or(|d| {
+                (names.iter()).any(|n| {
+                    d.members.contains(*n) || self.lookup_rebound(std::slice::from_ref(c), n)
+                })
+            })
+        };
+        if self.value_classes(&class).iter().any(binds) {
             return None;
         }
         self.declared_ty(&Ty::Inst(base.clone()))?.obj().cloned()
