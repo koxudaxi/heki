@@ -251,10 +251,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps: *test-build-steps
 
-  # Each shard runs a fixed part of its platform's archived tests (`--partition count:k/n`: every
-  # n-th test). The tests read the files of the tree they were built in (`CARGO_MANIFEST_DIR`)
-  # and run `heki` from where it was built (`CARGO_BIN_EXE_heki`), so a shard checks out (or
-  # unpacks) the same tree at the same path and extracts the binaries back into it.
+  # Each shard runs a fixed part of its platform's archived tests: `scripts/ci_test_shards.py`
+  # spreads the slow tests of `scripts/ci_test_durations.tsv` over the shards by their measured
+  # time and the others by the length of their names, and starts the slowest first. The tests
+  # read the files of the tree they were built in (`CARGO_MANIFEST_DIR`) and run `heki` from
+  # where it was built (`CARGO_BIN_EXE_heki`), so a shard checks out (or unpacks) the same tree
+  # at the same path and extracts the binaries back into it.
   test-linux:
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-linux]
@@ -263,12 +265,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        shard: [1, 2, 3, 4]
-        shards: [4]
+        shard: [1, 2, 3, 4, 5, 6]
+        shards: [6]
     runs-on: ${{ matrix.os }}
     steps: &test-steps
-      - if: runner.os != 'Linux'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The checkout holds `scripts/ci_test_shards.py`; the tests run from the archive.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -290,10 +292,13 @@ jobs:
         env:
           HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
           TREE: ${{ runner.os == 'Linux' && 'sdist-tree' || '.' }}
-          PARTITION: count:${{ matrix.shard }}/${{ matrix.shards }}
-        run: >-
-          cargo nextest run --archive-file tests.tar.zst --extract-to "$TREE" --extract-overwrite
-          --workspace-remap "$TREE" --partition "$PARTITION" --no-fail-fast
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
+        run: |
+          python scripts/ci_test_shards.py plan --shard "$SHARD" --shards "$SHARDS" \
+            --skip "${SKIPPED_ON_PULL_REQUEST:-}" --out "$RUNNER_TEMP/shard.toml"
+          cargo nextest run --archive-file tests.tar.zst --extract-to "$TREE" --extract-overwrite \
+            --workspace-remap "$TREE" --config-file "$RUNNER_TEMP/shard.toml" --no-fail-fast
 
   test-macos:
     # The account runs at most 5 macOS jobs at once: the build, then these 4.
@@ -310,15 +315,21 @@ jobs:
     steps: *test-steps
 
   test-windows:
+    # A pull request leaves out `lsp_oracle`, 80 % of the suite's time: it compares the language
+    # server with `heki check` on one machine, over files in a temporary directory, and no part
+    # of it depends on the platform. Every other test runs on Windows, `lsp_server` among them,
+    # and every push to main, release, and manual run runs all of them.
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-windows]
     if: *full-run
+    env:
+      SKIPPED_ON_PULL_REQUEST: ${{ github.event_name == 'pull_request' && 'binary_id(=heki::lsp_oracle)' || '' }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2025]
-        shard: [1, 2, 3, 4, 5]
-        shards: [5]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2]' || '[1, 2, 3, 4, 5, 6]') }}
+        shards: ${{ fromJSON(github.event_name == 'pull_request' && '[2]' || '[6]') }}
     runs-on: ${{ matrix.os }}
     steps: *test-steps
 
@@ -440,8 +451,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
-        shards: [8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shards: [12]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -463,12 +474,16 @@ jobs:
       - name: Run the shard
         env:
           HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
-          PARTITION: count:${{ matrix.shard }}/${{ matrix.shards }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
           LLVM_PROFILE_FILE: ${{ github.workspace }}/coverage/target/heki-%p-%14m.profraw
         run: |
           mkdir -p coverage
+          python scripts/ci_test_shards.py plan --shard "$SHARD" --shards "$SHARDS" \
+            --out "$RUNNER_TEMP/shard.toml"
           cargo nextest run --archive-file coverage-tests.tar.zst --extract-to coverage \
-            --extract-overwrite --workspace-remap . --partition "$PARTITION" --no-fail-fast
+            --extract-overwrite --workspace-remap . --config-file "$RUNNER_TEMP/shard.toml" \
+            --no-fail-fast
       - name: Merge the shard's profiles
         env:
           SHARD: ${{ matrix.shard }}
