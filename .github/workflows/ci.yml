@@ -272,8 +272,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        shard: [1, 2, 3, 4, 5, 6]
-        shards: [6]
+        shard: [1, 2, 3, 4]
+        shards: [4]
     runs-on: ${{ matrix.os }}
     steps: &test-steps
       # The checkout holds `scripts/ci_test_shards.py`; the tests run from the archive.
@@ -337,8 +337,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025]
-        shard: [1, 2, 3, 4, 5, 6]
-        shards: [6]
+        shard: [1, 2, 3, 4, 5]
+        shards: [5]
     runs-on: ${{ matrix.os }}
     steps: *test-steps
 
@@ -460,8 +460,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-        shards: [12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shards: [8]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
