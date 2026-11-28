@@ -374,7 +374,7 @@ the targets of write and read boundaries.
 | Priority | Source | Confidence | Example |
 |---|---|---|---|
 | 1 | Local constructors and direct imports (relative imports, source roots, re-exports) | Exact | `requests.get(u)`, `client = httpx.Client(); client.get(u)` |
-| 2 | PEP 484 annotations (parameters, locals, return types, attributes), container item types, and return annotations along the MRO; `isinstance` narrowing and unions of up to three classes | Typed | `def f(repo: UserRepo, db: Session): db.execute(...)`, `for m in models: m.save()` with `models: list[Model]` |
+| 2 | PEP 484 annotations (parameters, locals, return types, attributes), container item types, and return annotations along the MRO; `isinstance` narrowing and unions (up to eight classes an annotation declares, up to three that stores join) | Typed | `def f(repo: UserRepo, db: Session): db.execute(...)`, `for m in models: m.save()` with `models: list[Model]` |
 | 3 | `self.attr = Cls(...)` in `__init__` or `__post_init__`, and module globals the module body binds, each the join of what every store of it binds | Typed | `self.http = httpx.Client()`, then `self.http.get(...)` in another method |
 | 4 | Same-name methods in the class hierarchy (CHA / RTA); a project `Protocol` (a class with `typing.Protocol` or `typing_extensions.Protocol` among its bases, also through a project module re-exporting it: `ProjectDecls::is_protocol`) dispatches to its structural implementations (a call site keeps the protocol's own declaration of the method, `CallSite::declared`, which the read and call contracts judge it by) | Heuristic | Concrete subclasses of an abstract base (more than 8 candidates: unresolved) |
 
@@ -570,7 +570,12 @@ without the catalog), are catalog rows (4.2: `_replace`, `_make`, `_asdict`, `_f
   subclass declares as the catalog's `[[declared_fields]]` keep them (the keys of
   `type(other).model_fields`, the `name` of each of `dataclasses.fields(other)`), binds any
   value too, but adds no attribute an instance did not have or the class does not declare: only
-  the others set `ClassDecl::adds_unnamed_attrs`, which the unmatched contract entries read.
+  the others set `ClassDecl::adds_unnamed_attrs`, which the unmatched contract entries read. A
+  store under a key of a project `TypedDict` (`for key, value in td.items()`, `for key in td`,
+  its `keys()`, a copy, `list`, `tuple`, or `sorted` of them, `update(td)`) is a store of each key
+  the class and its bases declare (`ProjectDecls::typed_dict_keys`), unless a class along its
+  MRO passes a class keyword (`total=False`, `closed=`, `extra_items=`), binds a method or a call
+  in its body, or has a base that is no `TypedDict`: such a value may hold other keys.
 - **Globals the module may rebind.** In a module whose globals `globals()` or `exec` may change,
   every store of a global binds a value of unknown type. A module-body store does too when a star
   import that runs (not one under `if TYPE_CHECKING:`) may bind the name after it: the store comes
@@ -634,7 +639,11 @@ without the catalog), are catalog rows (4.2: `_replace`, `_make`, `_asdict`, `_f
   declaration.
 
 Stores of two or three classes give a union, on which a call dispatches as on any union (one of
-`httpx.Client` and `httpx.AsyncClient` leaves `get` unresolved). A store through a receiver
+`httpx.Client` and `httpx.AsyncClient` leaves `get` unresolved). An annotation declares a union of
+up to eight classes (`types::MAX_DECLARED_UNION`, as many targets as a call through the class
+hierarchy follows; a call on it that would run more is unresolved): a store of one of its classes
+keeps it, an `isinstance` test keeps the part it lets through, and a join that needs more than
+three classes and than either side has gives no type. A store through a receiver
 whose type the inference does not know (`def configure(obj): obj.client = ...`) is not one of
 them, nor is one through a receiver read from an attribute or a global of another module
 (declarations of pass 1 type neither while a module's stores are decided), nor one into a class
@@ -941,7 +950,11 @@ one of its values.
 A `functools.partial` object's type keeps what the object holds besides its callable
 (`types::Held`: nothing, keywords only, or positions). A call of a value of such a type, read
 where the function does not make it (an item of a table, `POLICY[kind](x)` of
-`POLICY = {"a": partial(build), "b": partial(other, deep=True)}`, also bound to an attribute),
+`POLICY = {"a": partial(build), "b": partial(other, deep=True)}`, also bound to an attribute,
+or a module global whose stores bind one, `MARK = partial(mark, deep=True)`, which the
+declarations keep as they keep instances: `ModuleDecls::global_types`, read by name, through an
+import, or on the module, `helpers.MARK(f)`, `TypeCtx::global_partial`, which does not follow a
+partial object of another global's partial object, whose names may lead back to it),
 whose callable is one or several named objects and which holds no positions, is a call of those
 objects with the call's arguments as written (`Extractor::typed_partial`): their targets, the
 class it constructs, whether they are every implementation it can run, and what each returns,
@@ -986,8 +999,12 @@ typing, `result_of`, and the globals and attributes of pass 2. A function whose 
 no class (none, `Any`, `object`, `Callable`) returns the named object every returned value is,
 or one of them (`Ty::OneOf`): a `def` or `lambda` it makes (`make_requirer()` returning the
 `requirer` it defines, whose cells a call away from it binds to nothing), or a function or class
-a name binds; a `return` of anything else, `None` included, gives no fact. Only the functions
-every value of which a definition, a module-level name, or a cell gives are inferred for it.
+a name binds; a tuple display of such objects (`return first, second`, no `*` item) returns the
+tuple of them by position, under no annotation or one naming no class for the items (`tuple`,
+`tuple[Callable[...], ...]`), when every `return` gives the same tuple: unpacking the result
+(`first, _ = helpers()`) or a constant subscript of it calls the object at that position. A
+`return` of anything else, `None` included, gives no fact. Only the functions every value (or
+tuple item) of which a definition, a module-level name, or a cell gives are inferred for it.
 Where the annotation names no class and every returned value is what a call gives, or awaits
 one (`Path(name)`, `Store()`, `Other()` imported from another module, `sqlite3.connect(...)`),
 the function returns the instance of one class those calls give, when they agree: returns of
@@ -1675,11 +1692,26 @@ imports and re-exports when the declarations are completed; every definition of 
 decorated so), and its body runs at the call on a worker thread: a site of its own, whose
 `CallSite::runner` is `Runner::Worker`. The callable an offloading API is given runs so too, as a call of the
 project function with the positional arguments after it (`asyncio.to_thread(f, a)` calls `f(a)`,
-`loop.run_in_executor(None, f, a)` too; keyword arguments are left unbound, since some APIs take
-their own). Every fact of such a site moves to the caller except the blocking effects, which do
+`loop.run_in_executor(None, f, a)` and a `concurrent.futures` executor's `ex.submit(f, a)` too;
+keyword arguments are left unbound, since some APIs take their own). An API whose catalog entry
+sets `offloads_per_item` runs it once per item of the positional arguments after it instead, one
+item of each per call (`ex.map(f, xs)`): the worker's site takes `CallSite::per_item` as a
+builtin's does (below), binds none of the call's arguments, and follows a `functools.partial`. Every fact of such a site moves to the caller except the blocking effects, which do
 not block the caller's thread: its queries per item (`EFF103`), its clients (`EFF102`), and its
 changes to shared objects (`MUT202`, which reads the offloading call the same way) count, and
-`EFF201` does not enter it. A callable a Layer 2 `sync_facade_arg` API runs
+`EFF201` does not enter it. The entry's `offloads_to` says where the worker runs: a thread of the
+caller's process by default; `"process"` for another process or interpreter
+(`ProcessPoolExecutor.submit` / `map`, `anyio.to_process.run_sync`,
+`anyio.to_interpreter.run_sync`); `"thread-or-process"` for an API that does not tell
+(`concurrent.futures.Executor`). An entry with `offloads_executor_arg` (`loop.run_in_executor`)
+runs it on the executor that argument names: `None` is the loop's default executor, a thread pool,
+and an executor runs it as the `submit` entry of the first class along its MRO with one says
+(`Extractor::offload_target`; an executor of a class heki does not know may be either). The site
+records it (`CallSite::offloads_to`). A worker in another process gets copies made by pickling:
+its bound parameters keep the arguments' classes and values but no tie to the caller's objects
+(`ArgOrigin::pickled`), and propagation moves only what it runs (its queries and clients), not its
+changes of the arguments, module state, or written fields. Where the site may be either, those
+changes move as for a thread, and `MUT110` leaves "Passed as itself" open on them. A callable a Layer 2 `sync_facade_arg` API runs
 (`AsyncSession.run_sync(fn)`) gets a site with `Runner::SyncFacade`: it runs on the caller's
 thread, so only its `blocking_db` (the database I/O through the synchronous facade it receives,
 awaited for it) is dropped; its arguments are left unbound. The callable a builtin calls once
@@ -1704,7 +1736,13 @@ holds the facts of all of them. A builtin calling a
 callable per item and a sync-facade API resolve a `functools.partial` object to the function it
 calls, the arguments it holds binding the leading parameters (`partial(f, a)` handed to `map`
 calls `f(a, item)`); an offloading API's partial is not followed, since `MUT202` matches a
-worker's site to the arguments after the callable again (`site_call`).
+worker's site to the arguments after the callable again (`site_call`). A callable a project
+callee calls through the parameter the call binds (`FunctionDecl::calls_params`) gets a site with
+`Runner::Helper` at the call: it runs on the caller's thread, but whether and on which paths the
+callee calls it are the callee's, so no fact of the site holds on every path (`EFF101` reports it
+as reached); a callee an API runs on a worker runs it there, so its site takes the worker's
+runner and `offloads_to`; and a generator function, or an `async def` the callee does not await,
+gets no site, since calling it runs no body.
 
 Early Cutoff compares summaries without their source positions, so an edit that only moves code
 changes no caller's facts. The positions callers copy (call chains, write sites) are still
@@ -2493,8 +2531,9 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      non-blocking spawn) excluded, while `.wait()` / `.communicate()` stay blocking.
    - **`EFF102`**: `for.iter` headers excluded; reconnects in `DaemonPolling` loops relaxed; a local
      dict named `requests` is not mistaken for the package (type and name resolution). A builtin
-     calling a function once per item (`map(fetch, urls)`, `sorted(xs, key=f)`) is a loop over
-     its items, relaxed as a `for` loop over the same iterable.
+     or a pool calling a function once per item (`map(fetch, urls)`, `sorted(xs, key=f)`,
+     `ex.map(fetch, urls)`) is a loop over its items, relaxed as a `for` loop over the same
+     iterable.
    - **`EFF103`**: `for.iter` headers excluded; a DB-API `execute` / `executemany` /
      `executescript` call (or SQLAlchemy's `exec_driver_sql`) whose statement is DDL (`CREATE`
      / `ALTER` / `DROP` / `PRAGMA`) records no `DbQuery` where it runs (it still blocks), so
@@ -3267,7 +3306,10 @@ The single place for every execution-effect origin. An entry has `symbol`, `effe
 (`blocking_net`, `blocking_db`, `blocking_subprocess`, `blocking_sync`, `sleep`, `blocking_fs`,
 `unpooled_client_alloc`, `db_query`, `quadratic_realloc`), `async_safe` (`asyncio.StreamWriter.write`),
 `offloads_blocking_arg` (`asyncio.to_thread`; with `0`, also an offloading decorator such as
-`asgiref.sync.sync_to_async`), `sync_facade_arg` (`AsyncSession.run_sync`: the callable runs on
+`asgiref.sync.sync_to_async`), `offloads_per_item` (with it: the callable runs once per item of
+the arguments after it, `concurrent.futures.Executor.map`), `offloads_to` and
+`offloads_executor_arg` (with it: where the worker runs, a thread, another process, or the
+executor an argument names), `sync_facade_arg` (`AsyncSession.run_sync`: the callable runs on
 the caller's thread with a synchronous facade over an async connection), `excluded` (`logging.Logger.*`), `copy_sanitizer` (`"deep"`:
 `copy.deepcopy`, `BaseModel.__deepcopy__`; `"shallow"`: `copy.copy`, `BaseModel.model_copy`, whose
 `deep=True` copies deeply unless `update=` hands it values by reference: `MUT202`),
@@ -3483,9 +3525,9 @@ for it. A row's `runs_on` says where the call runs the callable when that is not
 thread (`EFF117`): `"thread"` for another thread of the process (`threading.Thread`, `Timer`, a
 thread pool's or an executor's `submit` and `map`, and the offloading APIs to a thread, which have
 rows of their own for it), `"fork-child"` for the child process after a fork
-(`os.register_at_fork(after_in_child=...)`). A row's `executor_arg` names the position of the
-executor argument that decides it (`loop.run_in_executor(executor, f)`): a process pool there
-runs the callable in another process, so the call has no `runs_on`.
+(`os.register_at_fork(after_in_child=...)`). Where the entry names the executor
+(`offloads_executor_arg`: `loop.run_in_executor(executor, f)`), a process pool there runs the
+callable in another process, so the call has no `runs_on`.
 
 `[[declared_fields]]` (`heki_kb::DeclaredFields`) says where a library keeps the fields a class
 declares, the names the bodies of the class and its bases declare as fields: the attributes of
@@ -3535,6 +3577,32 @@ The entries follow the public API of each package, with three conventions:
 
 Lookups are exact, without inheritance or aliases (an entry names the class that a `return_type`,
 an annotation, or a constructor call produces), and the `heki_kb` unit tests pin every entry.
+
+#### Declared results of library calls (`kb/ecosystem/typeshed_stdlib.tsv`)
+
+The type a builtin or standard-library call returns, and the type of an attribute or property of
+a standard-library instance, come from typeshed's stubs. `scripts/build_typeshed_kb.py` reads the
+`stdlib/` stubs at the revision it pins and writes the table, which is checked in: heki has no
+run-time dependency on typeshed, and CI runs the script with `--check`. The rows (`C` MRO, `A`
+spelling, `F` call result, `R` read) and their type text are described in the script's
+docstring. Every `sys.version_info` and `sys.platform` branch is read and joined, so a row holds
+on every Python and platform; a class defined in a private module is spelled by its public
+re-export (`io.TextIOWrapper`).
+
+The Advisory lane reads the table (`heki_kb::StubTable`, reached only through
+`EffectiveEcosystemKb::stubs`; `heki_soundness` never sees it) after the hand catalog, whose
+`return_type`, argument cases and `[[attributes]]` rows answer first. `Self` binds the receiver
+and `~N` the receiver's N-th type argument, tracked for the generic containers as for an
+annotation (`dict[K, V].get`, `deque[T].popleft`). An overload of `__getitem__` is chosen by
+whether the index is a slice; otherwise the result is the join of the overloads' results, of no
+type when one of them is `Any`, `object` or a function's own type variable, or past
+`MAX_UNION` classes. `None` drops from a union as in an annotation. An attribute read on an
+instance of a project class keeps the project's facts; only instances of library classes read
+the table. Two facts sit beside it: a member of a project enumeration read on the class is an
+instance of it, and its `value` has the class of the data type the enumeration mixes in
+(`class Version(str, Enum)`, `IntEnum`), unless a project class along the MRO binds `__new__`;
+and a `match` class pattern narrows its subject as `isinstance` does
+(`IrFunction::class_patterns`).
 
 ### 4.3 Line-number-independent Ratchet baseline (`heki_diagnostics`)
 - **Key**: `BaselineKey = (relative_posix_path, qualname, rule_id, normalized_target)` → `count`

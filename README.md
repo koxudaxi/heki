@@ -164,6 +164,13 @@ was checked by hand, with no false claim
 The size-dependent rewrites (`OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`) are exact
 too, but opt-in. The other rules are heuristic or opt-in ([Rules](https://heki.koxudaxi.dev/rules/)).
 
+A call on the result of a builtin or standard-library call is followed too
+(`text.strip().lower()`, `shlex.split(line)[0].upper()`), with result types from typeshed's
+stubs: heki infers a method's or function's result, a library attribute, an enumeration member and
+its value, and a `match` class pattern's subject. It stays unresolved where overloads join to no
+single type (`d.get(key).upper()`), for module variables, and for packages outside the standard
+library ([How a call is resolved](https://heki.koxudaxi.dev/scope/#how-a-call-is-resolved)).
+
 `heki check --fix` applies an `OPT` rewrite only when it proves, under CPython's semantics, that
 the program behaves the same ([Fixes and safety](https://heki.koxudaxi.dev/fixes/)). More by
 problem: [async and execution effects](https://heki.koxudaxi.dev/effects/),
@@ -190,7 +197,12 @@ Contract reports are heuristic, so they are warnings until the table sets `fail 
 See [Contracts](https://heki.koxudaxi.dev/configuration/#contracts) for every key. A coding agent
 can miss a rule written in its instructions, but not a contract that `heki check` enforces:
 
+- [`heki init`](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init-experimental)
+  (experimental) writes the configuration, a Ratchet baseline of today's reports, and the Agent
+  Skill and an `AGENTS.md` section in one run.
 - List `heki.toml` and `heki-baseline.toml` in `CODEOWNERS`: moving a wall takes a review.
+- Run `heki check --report-suppressed <PATH>` in CI: it lists every inline `# heki: ignore` and `# noqa`
+  that silences a report, so a change that goes around a wall shows in review ([details](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)).
 - A contract's `message` starts the help line of its reports, so the agent reads it as the fix.
 - A [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) sends a
   failing check back before the agent ends its turn.

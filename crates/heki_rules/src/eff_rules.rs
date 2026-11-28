@@ -15,7 +15,10 @@ use crate::{
     CheckContext, ModuleUnit, RuleConfigError, SitesByCaller, has_glob_syntax, split_last_dot,
 };
 use heki_ast::Span;
-use heki_diagnostics::{Certainty, ContractEntry, Diagnostic, OpenPremise, OpenRecord};
+use heki_diagnostics::{
+    Certainty, ContractEntry, Diagnostic, OpenPremise, OpenRecord, UnresolvedCall, UnresolvedSite,
+    UnresolvedWrite,
+};
 use heki_effect::guards::{loop_bit, per_item_bit};
 use heki_effect::resolver::NoItems;
 use heki_effect::with_paths;
@@ -1598,6 +1601,71 @@ struct Found {
     /// `write-universe` write, an item write under a key heki cannot tell): its list and place.
     entry: Option<(&'static str, usize)>,
     sites: BTreeSet<SiteId>,
+    /// What each of [`Self::sites`] is, for the kinds whose reports list their sites (what a
+    /// boundary cannot judge, `Diagnostic::unresolved_sites`); empty for the others.
+    listed: BTreeMap<SiteId, Listed>,
+}
+
+/// A site a report lists, at `span` of `path`: its line and column are found when the report
+/// is emitted, with the lines of each file read once ([`listed_sites`]).
+struct Listed {
+    path: std::path::PathBuf,
+    span: Span,
+    /// The function holding the site, by fully qualified name.
+    function: String,
+    what: ListedWhat,
+}
+
+enum ListedWhat {
+    Call {
+        callee: Option<String>,
+        reason: &'static str,
+        parameter: Option<String>,
+    },
+    Write {
+        attribute: Option<String>,
+        kind: &'static str,
+    },
+}
+
+/// The sites `found` lists, ordered by place ([`Diagnostic::unresolved_sites`]).
+fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
+    let mut lines: FxHashMap<&Path, Option<std::borrow::Cow<'_, heki_ast::LineIndex>>> =
+        FxHashMap::default();
+    let mut out: Vec<UnresolvedSite> = (found.listed.values())
+        .map(|l| {
+            let (line, column) = (lines.entry(&l.path))
+                .or_insert_with(|| cx.lines_of(&l.path))
+                .as_ref()
+                .map_or((0, 0), |index| index.line_col(l.span.start));
+            let (path, function) = (l.path.clone(), l.function.clone());
+            match &l.what {
+                ListedWhat::Call {
+                    callee,
+                    reason,
+                    parameter,
+                } => UnresolvedSite::Call(UnresolvedCall {
+                    path,
+                    line,
+                    column,
+                    function,
+                    callee: callee.clone(),
+                    reason: (*reason).to_owned(),
+                    parameter: parameter.clone(),
+                }),
+                ListedWhat::Write { attribute, kind } => UnresolvedSite::Write(UnresolvedWrite {
+                    path,
+                    line,
+                    column,
+                    function,
+                    attribute: attribute.clone(),
+                    kind: (*kind).to_owned(),
+                }),
+            }
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// Record `site` under `key`, keeping the first violation `first` builds; the record.
@@ -1615,10 +1683,23 @@ fn note<K: Ord>(
             kind,
             entry: None,
             sites: BTreeSet::new(),
+            listed: BTreeMap::new(),
         }
     });
     found.sites.insert(site);
     found
+}
+
+/// [`note`] for a site the report lists, which `listed` describes ([`Found::listed`]).
+fn note_listed<K: Ord>(
+    map: &mut BTreeMap<K, Found>,
+    key: K,
+    site: SiteId,
+    first: impl FnOnce() -> (Vec<CallHop>, Span, &'static str),
+    listed: impl FnOnce() -> Listed,
+) {
+    let found = note(map, key, site.clone(), first);
+    found.listed.entry(site).or_insert_with(listed);
 }
 
 /// The first environment read of a scope function (`reads-environment`): its kind and name, and
@@ -1639,6 +1720,7 @@ fn note_environment(
             kind: kind.describe(),
             entry: None,
             sites: BTreeSet::new(),
+            listed: BTreeMap::new(),
         };
         (found, kind, name)
     });
@@ -1784,9 +1866,6 @@ impl<'a> Reach<'a> {
             if runs_body {
                 reach.collect_external(cx, b, i, &func);
             }
-            if b.report_unresolved && runs_body {
-                reach.collect_unjudged(cx, b, i, &func);
-            }
             for &(path, site) in own {
                 let hop = |caller: &FuncKey, callee: String| CallHop {
                     caller: caller.clone(),
@@ -1849,6 +1928,15 @@ impl<'a> Reach<'a> {
                 }
             }
             i += 1;
+        }
+        // The calls it cannot judge, once every followed call into each node is known: a call of
+        // a parameter runs what they bind there.
+        if b.report_unresolved {
+            let bound = reach.bound_callables(cx);
+            for (i, _) in bodies.iter().enumerate().filter(|(_, body)| **body) {
+                let func = reach.nodes[i].0.clone();
+                reach.collect_unjudged(cx, b, i, &func, bound[i]);
+            }
         }
         // The writes, once every followed call into each node is known: a write to the object a
         // parameter holds constructs it when every one of them hands it a new object.
@@ -2489,18 +2577,82 @@ impl<'a> Reach<'a> {
         }
     }
 
+    /// By node: the parameters of its function that every followed call into it binds to
+    /// functions all known (`ArgOrigin::handed`, whose sites the reach follows), to `None`
+    /// (calling it runs nothing), or to a parameter of the caller bound so itself (a cell of one,
+    /// for a nested function). The complement of what reaches the node unbound: every parameter
+    /// of the scope function (its callers are outside the reach), and what a call binds to
+    /// anything else, handed on down the calls passing the caller's parameter; one visit per node
+    /// and parameter.
+    fn bound_callables(&self, cx: &CheckContext<'_>) -> Vec<u64> {
+        // By edge: the caller's parameter each callee parameter the call binds holds, or `None`
+        // for a binding to known functions or `None`; the others are unbound.
+        let bindings: Vec<FxHashMap<u8, Option<u8>>> = (self.edges.iter())
+            .map(|e| {
+                let decl = cx.decls.function_decl(&e.bc.callee);
+                let first = decl
+                    .and_then(|d| d.captured_params.as_deref())
+                    .map(|c| c.first);
+                let first = first.map_or(usize::MAX, usize::from);
+                (e.bc.params.iter().enumerate().take(64))
+                    .filter_map(|(k, arg)| {
+                        let caller = match arg.param {
+                            Some((q, None)) => Some(q),
+                            None if k >= first && arg.may_params.count_ones() == 1 => {
+                                u8::try_from(arg.may_params.trailing_zeros()).ok()
+                            }
+                            _ => None,
+                        };
+                        let known = arg.handed || arg.is_none();
+                        let k = u8::try_from(k).ok()?;
+                        (known || caller.is_some()).then_some((k, caller.filter(|_| !known)))
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
+        for (e, edge) in self.edges.iter().enumerate() {
+            out_edges[edge.from].push(e);
+        }
+        let mut unbound: Vec<(usize, u8)> = (0..64).map(|k| (0, k)).collect();
+        for (e, edge) in self.edges.iter().enumerate() {
+            unbound.extend(
+                (0..64u8)
+                    .filter(|k| !bindings[e].contains_key(k))
+                    .map(|k| (edge.to, k)),
+            );
+        }
+        let handed_on = |(i, q): (usize, u8), out: &mut Vec<(usize, u8)>| {
+            for &e in &out_edges[i] {
+                let passed = bindings[e].iter().filter(|(_, caller)| **caller == Some(q));
+                out.extend(passed.map(|(k, _)| (self.edges[e].to, *k)));
+            }
+        };
+        let mut bound = vec![u64::MAX; self.nodes.len()];
+        // The budget is unmetered: one visit per node and parameter.
+        let budget = Budget::unmetered("eff_rules::Reach::bound_callables");
+        let _ = walk::reach(&budget, unbound, handed_on, |(i, k)| {
+            bound[i] &= !(1u64 << k);
+            walk::Visit::<()>::Expand
+        })
+        .open_means(None);
+        bound
+    }
+
     /// The calls the boundary cannot judge in node `i`'s own body (`unresolved = "report"`):
-    /// those heki resolves to no function (the blind spots of `heki recommend`), and a body it
-    /// does not model or that only a stub declares (`EffectSummary::unknown_calls` without such
-    /// a call, as `heki inspect`'s `purity.unknown_reach` lists it). A call heki lists more
-    /// functions for than it follows is judged when `allowed-callees` names each of them: the
-    /// search would not enter them.
+    /// those heki resolves to no function (the blind spots of `heki recommend`), but a call of
+    /// parameters the followed calls bind to known functions (`bound`, [`Self::bound_callables`]),
+    /// and a body it does not model or that only a stub declares (`EffectSummary::unknown_calls`
+    /// without such a call, as `heki inspect`'s `purity.unknown_reach` lists it). A call heki
+    /// lists more functions for than it follows is judged when `allowed-callees` names each of
+    /// them: the search would not enter them.
     fn collect_unjudged(
         &mut self,
         cx: &CheckContext<'_>,
         b: &Boundary<'_>,
         i: usize,
         func: &FuncKey,
+        bound: u64,
     ) {
         // The node runs its body: the function has a summary, kept with its file.
         let path = cx.index.file_of(func).expect("summarized");
@@ -2508,18 +2660,25 @@ impl<'a> Reach<'a> {
         let blind = cx.index.files[path].blind_calls_of(func);
         let mut unresolved = false;
         for call in blind {
-            let heki_effect::Blind::Unresolved { name, values, .. } = &call.blind else {
+            let heki_effect::Blind::Unresolved {
+                name,
+                reason,
+                values,
+            } = &call.blind
+            else {
                 continue;
             };
             // Such a call is why the function has `unknown_calls`, judged or not.
             unresolved = true;
-            if values.as_deref().is_some_and(|values| {
+            let bound_params = call.params != 0 && call.params & !bound == 0;
+            let allowed_values = values.as_deref().is_some_and(|values| {
                 (values.iter()).all(|v| names_function(&b.allowed_callees, v))
-            }) {
+            });
+            if bound_params || allowed_values {
                 continue;
             }
             let nodes = &self.nodes;
-            note(
+            note_listed(
                 &mut self.unjudged,
                 Unjudged::Calls,
                 (func.fqn(), call.span),
@@ -2535,6 +2694,16 @@ impl<'a> Reach<'a> {
                     });
                     (chain, call.span, "")
                 },
+                || Listed {
+                    path: path.to_path_buf(),
+                    span: call.span,
+                    function: func.fqn(),
+                    what: ListedWhat::Call {
+                        callee: name.clone(),
+                        reason: reason.as_str(),
+                        parameter: reason.parameter().map(str::to_owned),
+                    },
+                },
             );
         }
         let stub = heki_effect::is_stub(path);
@@ -2542,22 +2711,30 @@ impl<'a> Reach<'a> {
         if stub || unmodeled {
             let nodes = &self.nodes;
             // At the call reaching the function, or at the scope function itself.
-            let span = nodes[i]
-                .2
-                .as_ref()
-                .and_then(|(_, h)| h.last())
-                .map_or(self.start_span, |h| h.span);
-            note(
+            let reaching = nodes[i].2.as_ref().and_then(|(_, h)| h.last());
+            // The site is in the body of the step's first hop's caller: a `via` route adds a
+            // second hop from the function iterating the result, at the same site.
+            let holder = nodes[i].2.as_ref().and_then(|(_, h)| h.first());
+            let span = reaching.map_or(self.start_span, |h| h.span);
+            let (what, reason) = if stub {
+                ("a body only a stub declares", "stub-body")
+            } else {
+                ("a body heki does not model", "unmodeled-body")
+            };
+            note_listed(
                 &mut self.unjudged,
                 Unjudged::Calls,
                 (func.fqn(), span),
-                || {
-                    let what = if stub {
-                        "a body only a stub declares"
-                    } else {
-                        "a body heki does not model"
-                    };
-                    (chain_to(nodes, i), span, what)
+                || (chain_to(nodes, i), span, what),
+                || Listed {
+                    path: reaching.map_or(path, |h| &h.path).to_path_buf(),
+                    span,
+                    function: holder.map_or(func, |h| &h.caller).fqn(),
+                    what: ListedWhat::Call {
+                        callee: Some(func.fqn()),
+                        reason,
+                        parameter: None,
+                    },
                 },
             );
         }
@@ -2607,14 +2784,24 @@ impl<'a> Reach<'a> {
                 Unresolved::Name(_) | Unresolved::Existing(_) | Unresolved::Anything => None,
             };
             let nodes = &self.nodes;
-            note(
+            let listed = || Listed {
+                path: (cx.index.file_of(func).expect("summarized")).to_path_buf(),
+                span: w.span,
+                function: func.fqn(),
+                what: ListedWhat::Write {
+                    attribute: attr.clone(),
+                    kind: w.kind.as_str(),
+                },
+            };
+            note_listed(
                 &mut self.unjudged,
-                Unjudged::Writes(attr),
+                Unjudged::Writes(attr.clone()),
                 (func.fqn(), w.span),
                 || {
                     let chain = route.unwrap_or_else(|| chain_to(nodes, i));
                     (chain, w.span, w.kind.describe())
                 },
+                listed,
             );
         }
     }
@@ -2846,6 +3033,7 @@ impl<'a> Reach<'a> {
                 &found.chain,
             ) {
                 d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
+                d.unresolved_sites = listed_sites(cx, found);
                 of_boundary(d, entry);
             }
         };

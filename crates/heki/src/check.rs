@@ -122,7 +122,7 @@ pub(crate) fn load(
         working_dir: None,
         target_version: analysis.target_version.as_deref(),
         overrides,
-        removed: None,
+        ..ProjectOptions::default()
     })?;
     let selection = selection(selectors, &project)?;
     let snapshot = snapshot_for(
@@ -863,6 +863,12 @@ pub(crate) fn show_paths(diags: &mut [Diagnostic]) {
         for c in &mut d.contract_locations {
             c.path = shown_path(&c.path);
         }
+        for s in &mut d.unresolved_sites {
+            let path = s.path_mut();
+            *path = shown_path(path);
+        }
+        // The stored paths fixed the order, and shown paths can order differently.
+        d.unresolved_sites.sort();
     }
 }
 
@@ -1296,8 +1302,7 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
         config: args.config.as_deref(),
         working_dir: None,
         target_version: args.target_version.as_deref(),
-        overrides: None,
-        removed: None,
+        ..ProjectOptions::default()
     })?;
     warn_files_not_analyzed(&paths, &project, OutputFormat::Full);
     let index = project.index(IndexFacts::snapshot());
@@ -1335,7 +1340,7 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
 /// Why a run that could not analyze every file keeps the `what` at `path` as it is: written
 /// from the other files, it would drop the entries of the failed ones, and a later run would
 /// compare them against nothing.
-fn not_written(what: &str, path: &Path, failed: usize) -> Problem {
+pub(crate) fn not_written(what: &str, path: &Path, failed: usize) -> Problem {
     let docs = if what == "baseline" {
         Docs::Baselines
     } else {
@@ -1532,6 +1537,7 @@ mod tests {
                 replacement: "y".to_owned(),
             }]),
             sites: 1,
+            unresolved_sites: Vec::new(),
             fold_key: None,
             open_records: Vec::new(),
             contracts: Vec::new(),
@@ -1542,6 +1548,38 @@ mod tests {
             key_module: None,
             fails_run_by_config: false,
         }
+    }
+
+    #[test]
+    fn unresolved_sites_are_in_path_order_as_shown() {
+        // Stored as absolute and relative paths, `<cwd>/z.py` sorts before `a.py`; shown
+        // relative, it sorts after it.
+        let site = |path: PathBuf| {
+            heki_diagnostics::UnresolvedSite::Write(heki_diagnostics::UnresolvedWrite {
+                path,
+                line: 1,
+                column: 1,
+                function: "f".to_owned(),
+                attribute: None,
+                kind: "set_attr".to_owned(),
+            })
+        };
+        let inside = std::env::current_dir().unwrap().join("z.py");
+        let mut report = fixable("a.py", &[]);
+        report.unresolved_sites = vec![site(PathBuf::from("a.py")), site(inside)];
+        report.unresolved_sites.sort();
+        let order = |d: &mut Diagnostic| {
+            (d.unresolved_sites.iter_mut())
+                .map(|s| s.path_mut().clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(order(&mut report)[0].is_absolute());
+        let mut diags = [report];
+        show_paths(&mut diags);
+        assert_eq!(
+            order(&mut diags[0]),
+            [PathBuf::from("a.py"), PathBuf::from("z.py")]
+        );
     }
 
     #[test]
