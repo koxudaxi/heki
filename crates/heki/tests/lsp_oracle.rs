@@ -2350,6 +2350,113 @@ fn steps_handed_callables() -> Vec<Step> {
     ]
 }
 
+const MEMBER_SLOW: &str = "import time\n\n\ndef name():\n    time.sleep(1)\n";
+const MEMBER_QUIET: &str = "def name():\n    pass\n";
+const MEMBER_HELPERS: &str = "def apply(c):\n    c.name()\n";
+const MEMBER_USE: &str = "from pkg import member_quiet, member_slow\nfrom pkg.member_helpers import apply\n\n\nasync def use():\n    apply(member_slow)\n";
+const WALKER: &str = "import time\n\n\ndef blocking():\n    time.sleep(1)\n\n\nclass Walker:\n    def each(self, fn):\n        fn()\n\n    def run(self, fn):\n        self.each(fn)\n";
+const WALKER_USE: &str =
+    "from pkg.walker import Walker, blocking\n\n\nasync def walk():\n    Walker().run(blocking)\n";
+const HAND_ON_EACH: &str = "def each(fn):\n    fn()\n";
+const HAND_ON_USE: &str = "import time\n\nfrom pkg import hand_on_each\n\n\ndef blocking():\n    time.sleep(1)\n\n\ndef run(fn):\n    hand_on_each.each(fn)\n\n\nasync def use():\n    run(blocking)\n";
+
+/// A helper of another module calls a member of the module it is handed
+/// (`FunctionDecl::calls_members`), so the caller passing a module whose function waits runs it
+/// there (`EFF101`, heuristic); the helper stops calling the member, then hands the module on
+/// to a function calling it; the caller passes a module whose function does not wait, then the
+/// waiting one again. A method handing its callable on to another method of its receiver runs
+/// it there too, until that method stops calling it; so does a function handing it on through
+/// an import's attribute, until a decorator of the other module offloads the function there
+/// (`FunctionDecl::decorator_objects`).
+fn steps_handed_members() -> Vec<Step> {
+    const USE: &[(&str, &str)] = &[("pkg/member_use.py", "EFF101 [heuristic]")];
+    const WALK: &[(&str, &str)] = &[("pkg/walker_use.py", "EFF101 [heuristic]")];
+    const HAND_ON: &[(&str, &str)] = &[("pkg/hand_on_use.py", "EFF101 [heuristic]")];
+    vec![
+        Step::new(
+            "a helper of another module calls a member of the module it is handed",
+            vec![
+                Action::Create("pkg/member_slow.py", MEMBER_SLOW.to_owned()),
+                Action::Create("pkg/member_quiet.py", MEMBER_QUIET.to_owned()),
+                Action::Create("pkg/member_helpers.py", MEMBER_HELPERS.to_owned()),
+                Action::Create("pkg/member_use.py", MEMBER_USE.to_owned()),
+            ],
+        )
+        .present(USE),
+        Step::new(
+            "the helper stops calling the member",
+            vec![save(
+                "pkg/member_helpers.py",
+                "def apply(c):\n    return c\n",
+            )],
+        )
+        .absent(USE),
+        Step::new(
+            "the helper hands the module on to a function calling the member",
+            vec![save(
+                "pkg/member_helpers.py",
+                "def call(c):\n    c.name()\n\n\ndef apply(c):\n    call(c)\n",
+            )],
+        )
+        .present(USE),
+        Step::new(
+            "the caller passes a module whose function does not wait",
+            vec![save(
+                "pkg/member_use.py",
+                &MEMBER_USE.replace("apply(member_slow)", "apply(member_quiet)"),
+            )],
+        )
+        .absent(USE),
+        Step::new(
+            "the caller passes the waiting module again",
+            vec![save("pkg/member_use.py", MEMBER_USE)],
+        )
+        .present(USE),
+        Step::new(
+            "a method hands its callable on to a method of its receiver calling it",
+            vec![
+                Action::Create("pkg/walker.py", WALKER.to_owned()),
+                Action::Create("pkg/walker_use.py", WALKER_USE.to_owned()),
+            ],
+        )
+        .present(WALK),
+        Step::new(
+            "the method of the receiver stops calling it",
+            vec![save(
+                "pkg/walker.py",
+                &WALKER.replace(
+                    "    def each(self, fn):\n        fn()\n",
+                    "    def each(self, fn):\n        return fn\n",
+                ),
+            )],
+        )
+        .absent(WALK),
+        Step::new(
+            "a function hands its callable on through an import's attribute",
+            vec![
+                Action::Create("pkg/hand_on_each.py", HAND_ON_EACH.to_owned()),
+                Action::Create("pkg/hand_on_use.py", HAND_ON_USE.to_owned()),
+            ],
+        )
+        .present(HAND_ON),
+        Step::new(
+            "a decorator offloads the function it hands the callable to",
+            vec![save(
+                "pkg/hand_on_each.py",
+                &format!(
+                    "from asgiref.sync import sync_to_async\n\n\n@sync_to_async\n{HAND_ON_EACH}"
+                ),
+            )],
+        )
+        .absent(HAND_ON),
+        Step::new(
+            "the decorator is gone again",
+            vec![save("pkg/hand_on_each.py", HAND_ON_EACH)],
+        )
+        .present(HAND_ON),
+    ]
+}
+
 /// The items a loop over a function's result steps through are those every return of the
 /// function gives (`FunctionDecl::returns`): a query in another module whose text fixes its
 /// rows makes the loop's report heuristic, and rows returned through a helper of that module
@@ -8798,6 +8905,7 @@ sessions!(editing, Session::start, {
     declared_types: steps_declared_types,
     held_functions: steps_held_functions,
     handed_callables: steps_handed_callables,
+    handed_members: steps_handed_members,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     helper_witnesses: steps_helper_witnesses,

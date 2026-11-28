@@ -9389,6 +9389,38 @@ fn a_fan_out_of_handing_calls_is_charged_for_each_visit() {
     check_past_budgets(3000, &["heki_effect::resolver::handed"], handing_fan_out);
 }
 
+/// `h0(c)` calling `n / 2` members of its parameter (`c.m0()`, `c.m1()`, ...), and `h{k}(c)`
+/// handing `c` on to `h{k-1}` down a chain of `n / 2` functions: each function of the chain calls
+/// every member, `n * n / 4` facts in all.
+fn member_handing_chain(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_member_handing_chain_{n}"));
+    let half = n / 2;
+    let mut lines = vec!["def h0(c):".to_owned()];
+    lines.extend((0..half).map(|i| format!("    c.m{i}()")));
+    for k in 1..half {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def h{k}(c):"),
+            format!("    h{}(c)", k - 1),
+        ]);
+    }
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Every member a function of the chain calls is charged where it is read and where it is
+/// joined, so the members of a parameter handed down a long chain leave the facts open past the
+/// module's budget instead of growing with the square of the source.
+#[test]
+fn many_members_of_a_parameter_handed_down_a_long_chain_are_charged_for_each_fact() {
+    check_past_budgets(
+        3000,
+        &["heki_effect::resolver::handed"],
+        member_handing_chain,
+    );
+}
+
 /// `h(fn)` copying its parameter down a chain (`f1 = f0`, `f2 = f1`, ...) and calling the last
 /// copy once per copy, and `use` handing it a function that sleeps.
 fn handing_copy_chain(n: usize) -> Project {

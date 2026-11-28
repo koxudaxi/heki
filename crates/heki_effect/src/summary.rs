@@ -3071,6 +3071,7 @@ impl<'a> Extractor<'a> {
             new_object: NewArg::Old,
             origins: None,
             handed: false,
+            members_handed: false,
         };
         let instances: Vec<&String> = origin.instance_classes().collect();
         origin.targets = self.arg_targets(origin.typed_field.as_ref(), &instances);
@@ -6354,6 +6355,24 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// What calling the member `name` of `var` calls when `var` holds a project module and
+    /// every target is a function the module names there (directly, or held by a
+    /// `functools.partial` global): not a class, whose initializer the call would run to
+    /// construct an object, nor an object whose class's method would run.
+    fn module_function(&self, var: VarId, name: &str) -> Option<Callee> {
+        let Some(Val::Ref(module)) = self.val(var) else {
+            return None;
+        };
+        self.cx.project.module(module)?;
+        let callee = self.method_callee(var, name);
+        let Callee::Project(keys, false) = &callee else {
+            return None;
+        };
+        let function =
+            |key: &FuncKey| (self.cx.project.function_decl(key)).is_some_and(|d| !d.is_method);
+        keys.iter().all(function).then_some(callee)
+    }
+
     /// Whether `callee`, what [`Self::callable_callee`] resolves calling `var` to, is every
     /// implementation that call can run ([`crate::TypeCtx::method_targets_complete`] for a
     /// bound method that `getattr` gives with no default, [`crate::TypeCtx::call_targets_complete`]
@@ -7542,6 +7561,7 @@ impl<'a> Extractor<'a> {
     /// block `bb` when heki resolves it to no function, or to a library name the catalog has no
     /// entry for.
     fn note_blind(&mut self, bb: BlockId, name: &str, callee: &Callee, call: &Call<'_>) {
+        let member = name;
         // The method called, or the value called when it is a dotted name (`handler`), not an
         // expression computing it (`make()`, `xs[0]`).
         let name = || is_dotted_name(name).then(|| name.to_owned());
@@ -7568,13 +7588,30 @@ impl<'a> Extractor<'a> {
         };
         let params =
             (call.value.filter(|_| call.recv_var.is_none())).map_or(0, |v| self.one_of_params(v));
+        let receiver_params = (call.recv_var.filter(|_| call.value.is_none()))
+            .map_or(0, |recv| self.member_params(recv, member));
         self.blind.push(BlindCall {
             span: call.span,
             loop_depth: self.shape.loop_depth(bb),
             is_awaited: call.is_awaited,
             blind,
             params,
+            receiver_params,
         });
+    }
+
+    /// The parameters `recv` is one of on every path ([`Self::one_of_params`]) when the
+    /// function's declaration lists calling its member `name` of each of them
+    /// ([`FunctionDecl::calls_members`]); `0` otherwise.
+    fn member_params(&self, recv: VarId, name: &str) -> u64 {
+        let mask = self.one_of_params(recv);
+        let decl = self.cx.project.function_decl(self.key);
+        let members = decl
+            .and_then(|d| d.calls_members.as_deref())
+            .unwrap_or_default();
+        let listed = |k: u8| members.iter().any(|m| m.param == k && *m.name == *name);
+        let all_listed = (0..64u8).filter(|k| mask & (1u64 << k) != 0).all(listed);
+        if all_listed { mask } else { 0 }
     }
 
     /// The parameters `var` is one of on every path ([`Self::exact_param`]), itself or as a
@@ -7806,9 +7843,8 @@ impl<'a> Extractor<'a> {
                     .map(|_| self.keyword_ways(call))
                     .filter(|ways| ways.len() > 1);
                 let mut handed_state: Vec<HandedState> = Vec::new();
-                // `(callee index, parameter, argument, awaited)` of the callables the callees run
-                // of what the call hands them.
-                let mut run_handed: Vec<(usize, u8, VarId, bool)> = Vec::new();
+                // What the callees call of what the call hands them.
+                let mut run_handed: Vec<HandedRun<'_>> = Vec::new();
                 // A constructor call binds the object it creates, unless the class may return
                 // an existing instance.
                 let new_recv = call
@@ -7946,22 +7982,32 @@ impl<'a> Extractor<'a> {
                     while params.last().is_some_and(ArgOrigin::is_empty) {
                         params.pop();
                     }
-                    // The callables the callee calls of what it is handed run at the call, when
-                    // its body does (`Self::handed_callable`).
+                    // The callables the callee calls of what it is handed, and the functions of
+                    // the members it calls of a module it is handed, run at the call, when its
+                    // body does (`Self::handed_callable`).
                     let calls_handed = decl.calls_params | decl.awaits_params;
-                    if calls_handed != 0
-                        && !offloaded
-                        && !decl.is_generator
-                        && (!decl.is_async || call.is_awaited)
+                    let members = decl.calls_members.as_deref().unwrap_or_default();
+                    if (calls_handed != 0 || !members.is_empty())
+                        && decl.runs_body_at_call(call.is_awaited)
                     {
-                        let awaits = |slot: u8| decl.awaits_params & (1u64 << slot) != 0;
-                        run_handed.extend(
-                            (bound.iter())
-                                .filter(|(slot, _)| {
-                                    *slot < 64 && calls_handed & (1u64 << slot) != 0
-                                })
-                                .map(|&(slot, a)| (callees.len(), slot, a, awaits(slot))),
-                        );
+                        let mask = |slot: u8| 1u64.checked_shl(u32::from(slot)).unwrap_or(0);
+                        for &(slot, value) in &bound {
+                            let called = (calls_handed & mask(slot) != 0)
+                                .then(|| decl.awaits_params & mask(slot) != 0);
+                            let members: Vec<(&str, bool)> = (members.iter())
+                                .filter(|m| m.param == slot)
+                                .map(|m| (&*m.name, m.awaited))
+                                .collect();
+                            if called.is_some() || !members.is_empty() {
+                                run_handed.push(HandedRun {
+                                    callee: callees.len(),
+                                    slot,
+                                    value,
+                                    called,
+                                    members,
+                                });
+                            }
+                        }
                     }
                     self.bind_captured(key, decl, &mut params);
                     if self.ownership && !offloaded {
@@ -8098,15 +8144,35 @@ impl<'a> Extractor<'a> {
                 });
                 let at = self.sites.len() - 1;
                 self.worker_site(bb, on_worker, call);
-                for (ci, slot, value, awaited) in run_handed {
-                    let ran = self.handed_callable(bb, Handing::Param { value, awaited }, call);
-                    if ran.is_some_and(|(_, complete)| complete)
-                        && let Some(arg) =
-                            (self.sites[at].project_callees_mut()).and_then(|callees| {
-                                callees.get_mut(ci)?.params.get_mut(usize::from(slot))
-                            })
-                    {
-                        arg.handed = true;
+                for run in run_handed {
+                    let value = run.value;
+                    let ran = |s: &mut Self, handing| {
+                        (s.handed_callable(bb, handing, call)).is_some_and(|(_, complete)| complete)
+                    };
+                    let called =
+                        (run.called).map(|awaited| ran(self, Handing::Param { value, awaited }));
+                    // Every member gets its site, complete or not.
+                    let mut members = (!run.members.is_empty()).then_some(true);
+                    for &(name, awaited) in &run.members {
+                        let complete = ran(
+                            self,
+                            Handing::Member {
+                                value,
+                                name,
+                                awaited,
+                            },
+                        );
+                        members = members.map(|all| all && complete);
+                    }
+                    let arg = (self.sites[at].project_callees_mut()).and_then(|callees| {
+                        callees
+                            .get_mut(run.callee)?
+                            .params
+                            .get_mut(usize::from(run.slot))
+                    });
+                    if let Some(arg) = arg {
+                        arg.handed |= called == Some(true);
+                        arg.members_handed |= members == Some(true);
                     }
                 }
                 Some((at, bindings))
@@ -8267,17 +8333,22 @@ impl<'a> Extractor<'a> {
     /// key=f)`) on the caller's thread; and the one a project callee calls through the parameter
     /// it binds (`Runner::Helper`), with its arguments unknown, awaited when the callee awaits it,
     /// when calling it runs its bodies (no generator function, no `async def` the callee does not
-    /// await). A callable run per item takes the items as its arguments (`Self::passed_items`). A
-    /// class run per item or handed to a project function constructs objects there, which is not
-    /// modeled. Returns the site and whether it names every function the value can be.
+    /// await; a function an offloading decorator runs on a worker gets the worker's site). A
+    /// callable run per item takes the items as its arguments (`Self::passed_items`). A class run
+    /// per item or handed to a project function constructs objects there, which is not modeled.
+    /// Returns the site and whether it names every function the value can be.
     fn handed_callable(
         &mut self,
         bb: BlockId,
         handing: Handing<'_>,
         call: &Call<'_>,
     ) -> Option<(usize, bool)> {
+        let member = match handing {
+            Handing::Member { name, .. } => Some(name),
+            _ => None,
+        };
         let (callable, passed, runner, per_item, api, awaited) = match handing {
-            Handing::Param { value, awaited } => {
+            Handing::Param { value, awaited } | Handing::Member { value, awaited, .. } => {
                 (value, &[][..], Runner::Helper, None, "", awaited)
             }
             Handing::Api(symbol) => {
@@ -8320,7 +8391,9 @@ impl<'a> Extractor<'a> {
         // again to them (`MUT202`, `heki_rules::mut_rules::site_call`), which the arguments a
         // partial object holds would shift: a partial is followed for the other APIs only.
         let takes_call_args = runner == Runner::Worker && per_item.is_none();
-        let partial = (!takes_call_args).then(|| self.partial(callable)).flatten();
+        let partial = (!takes_call_args && member.is_none())
+            .then(|| self.partial(callable))
+            .flatten();
         let target = partial.as_ref().map_or(callable, |p| p.callable);
         // A class run per item, or handed to a project function, constructs objects there: what
         // the call returns is not the new object, and that construction is not modeled. The
@@ -8330,12 +8403,16 @@ impl<'a> Extractor<'a> {
         {
             return None;
         }
-        let (callee, recv_var) = self.callable_callee(target);
+        let (callee, recv_var) = match member {
+            Some(name) => (self.module_function(callable, name)?, Some(callable)),
+            None => self.callable_callee(target),
+        };
         let Callee::Project(targets, _) = &callee else {
             return None;
         };
         // A generator function's body runs where what it returns is iterated, and an `async
         // def`'s where its coroutine is awaited: a callee calling it without awaiting runs neither.
+        // A function an offloading decorator runs on a worker gets the worker's site below.
         let body_runs = |key: &FuncKey| {
             (self.cx.project.function_decl(key))
                 .is_some_and(|d| !d.is_generator && (!d.is_async || awaited))
@@ -8343,7 +8420,10 @@ impl<'a> Extractor<'a> {
         if runner == Runner::Helper && !targets.iter().all(body_runs) {
             return None;
         }
-        let complete = self.callable_targets_complete(target, &callee);
+        let complete = match member {
+            Some(name) => (self.cx).method_targets_complete(self.val(callable), name, &callee),
+            None => self.callable_targets_complete(target, &callee),
+        };
         let (recv, recv_is_self) = match recv_var {
             Some(r) => {
                 let (origin, is_self) = self.receiver(r, bb);
@@ -8351,7 +8431,7 @@ impl<'a> Extractor<'a> {
             }
             None => (None, false),
         };
-        if self.references {
+        if self.references && member.is_none() {
             // The API calls the callable, and a partial object the one it holds: their sites
             // are calls, not references (`Self::reference_sites`).
             self.handed.extend(call.dst.map(|dst| (dst, callable)));
@@ -8384,9 +8464,13 @@ impl<'a> Extractor<'a> {
         } else {
             held.into_iter().chain(passed.iter().copied()).collect()
         };
+        let unseen_keywords = match member {
+            Some(name) => (self.cx).calls_partial_with_keywords(self.val(callable), name),
+            None => self.calls_unseen_keywords(target),
+        };
         let handed = Call {
             dst: call.dst,
-            value: Some(target),
+            value: member.is_none().then_some(target),
             recv,
             recv_var,
             args: &args,
@@ -8399,7 +8483,7 @@ impl<'a> Extractor<'a> {
             recv_is_self,
             constructs: None,
             per_item: items.as_ref(),
-            unseen_keywords: self.calls_unseen_keywords(target),
+            unseen_keywords,
             span: call.span,
         };
         let per_item = per_item.map(|p| {
@@ -10686,9 +10770,28 @@ fn or_bits(map: &mut FxHashMap<VarId, u64>, var: VarId, bits: u64) -> bool {
 }
 
 /// What hands a callable to the callees of a call ([`Extractor::handed_callable`]).
+#[derive(Clone, Copy)]
 enum Handing<'s> {
     /// A library API (its symbol) that runs one of the call's arguments.
     Api(&'s str),
     /// A project callee calling the parameter the call binds to `value` (and awaiting it).
     Param { value: VarId, awaited: bool },
+    /// A project callee calling the member `name` of the parameter the call binds to `value`, a
+    /// module (and awaiting it).
+    Member {
+        value: VarId,
+        name: &'s str,
+        awaited: bool,
+    },
+}
+
+/// What one callee of a project call calls of the argument `value` it binds to parameter
+/// `slot` ([`Extractor::handed_callable`]): itself (awaited or not), and members of it.
+struct HandedRun<'d> {
+    /// The callee's index among the call's project callees.
+    callee: usize,
+    slot: u8,
+    value: VarId,
+    called: Option<bool>,
+    members: Vec<(&'d str, bool)>,
 }
