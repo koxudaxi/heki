@@ -7214,7 +7214,9 @@ Missed findings close as heki learns more:
   `__init__` storing its own parameter there through `super().__init__(...)`, or a store heki
   does not read leaves it unknown: one binding a value of no named object, through a receiver
   of unknown class or of a `Protocol`, under a name heki cannot read, through the instance's namespace
-  (`vars(obj)`, `obj.__dict__`), or a deletion. A call through a field of a
+  (`vars(obj)`, `obj.__dict__`), or a deletion in any module (`del obj.attr`, `delattr` or
+  `object.__delattr__`, a key of the namespace removed), which leaves a read to find the class's
+  default or raise. A call through a field of a
   dataclass with a `__post_init__`, of a class a metaclass builds, of a transform's class with a
   field bound to a call (a field specifier heki does not read), through a value of a public class
   handed in as a parameter (a view or a callback a caller passes), through a plain `partial`

@@ -871,6 +871,8 @@ const JOINED_SUB_PUBLIC: &str =
 const JOINED_SUB_PRIVATE: &str =
     "from pkg.joined_defs import _Store\n\n\nclass _Loud(_Store):\n    pass\n";
 const JOINED_STORE: &str = "from pkg.joined_defs import _Store, nap\n\n\ndef arm(store: _Store) -> None:\n    store.hook = nap\n";
+const JOINED_DELETE: &str = "from pkg.joined_defs import _Store\n\n\ndef drop(store: _Store) -> None:\n    del store.hook\n";
+const JOINED_DELETE_OTHER: &str = "from pkg.joined_defs import _Store\n\n\ndef drop(store: _Store) -> None:\n    del store.other\n";
 const JOINED_STORE_QUIET: &str = "from pkg.joined_defs import _Store, rest\n\n\ndef arm(store: _Store) -> None:\n    store.hook = rest\n";
 // A method of the private class stores its parameter: what its calls in another module pass,
 // also through a private function handing its own parameter on, joins the attribute.
@@ -2244,8 +2246,9 @@ fn steps_declared_types() -> Vec<Step> {
 /// holds what every construction passes: a construction in another module adds a function that
 /// waits, a public subclass defined there leaves the attribute unknown and a private one does
 /// not; a store through a receiver of the class in another module joins what it binds (a
-/// function that waits, then one that does not), and a store through a receiver of unknown
-/// class leaves it unknown. A field of a dataclass
+/// function that waits, then one that does not), a deletion of it there leaves it unknown and
+/// one of another attribute does not, and a store through a receiver of unknown class leaves
+/// it unknown. A field of a dataclass
 /// that is not frozen and of a class a `dataclass_transform` in a third module builds holds it
 /// the same way, until the decorator no longer carries the transform; a position binds nothing
 /// to the built class's field while the transform makes its fields keyword-only.
@@ -2331,6 +2334,19 @@ fn steps_held_functions() -> Vec<Step> {
                 "pkg/joined_store.py",
                 JOINED_STORE.to_owned(),
             )],
+        )
+        .present(JOINED),
+        Step::new(
+            "a fourth module deletes the attribute through a receiver of the class",
+            vec![Action::Create(
+                "pkg/joined_delete.py",
+                JOINED_DELETE.to_owned(),
+            )],
+        )
+        .absent(JOINED),
+        Step::new(
+            "the deletion is of another attribute",
+            vec![save("pkg/joined_delete.py", JOINED_DELETE_OTHER)],
         )
         .present(JOINED),
         Step::new(

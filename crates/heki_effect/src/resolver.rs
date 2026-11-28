@@ -612,19 +612,20 @@ pub struct StoresElsewhere {
     /// By the class's fqn, then the attribute.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attrs: BTreeMap<String, BTreeMap<String, StoredElsewhere>>,
-    /// The modules and classes, by fqn, it stores into under a name heki cannot read
-    /// (`setattr(cfg, name, v)`, `vars(obj).update(other)`).
+    /// The modules and classes, by fqn, it stores into or deletes from under a name heki cannot
+    /// read (`setattr(cfg, name, v)`, `vars(obj).update(other)`, `delattr(obj, name)`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unnamed: BTreeSet<String>,
-    /// The attributes, by name, it stores through a receiver heki types as no project class and
-    /// no project module (`app.db = v` with `app` a parameter without an annotation, `C.db = v`
-    /// on a class object), here or in its own module: such a store may bind the attribute of an
-    /// instance of any class ([`ProjectDecls::held_attr`]).
+    /// The attributes, by name, it stores or deletes through a receiver heki types as no project
+    /// class and no project module (`app.db = v` with `app` a parameter without an annotation,
+    /// `C.db = v` on a class object, `del app.db`), here or in its own module: such a store may
+    /// bind the attribute of an instance of any class ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
-    /// It stores under a name heki cannot read through a receiver heki types as no project
-    /// class and no project module (`setattr(obj, name, v)` with `obj` a parameter without an
-    /// annotation): such a store may bind any attribute of an instance of any class
+    /// It stores or deletes under a name heki cannot read through a receiver heki types as no
+    /// project class and no project module (`setattr(obj, name, v)`, `delattr(obj, name)` with
+    /// `obj` a parameter without an annotation): such a store may bind any attribute of an
+    /// instance of any class
     /// ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untyped_unnamed: bool,
@@ -668,6 +669,11 @@ pub struct StoredElsewhere {
     /// alone is one into the name ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub none: bool,
+    /// The code deletes the name (`del obj.client`, `delattr(obj, "client")`,
+    /// `del vars(obj)["client"]`): a read after it finds what the class holds, or raises, so a
+    /// deletion alone is one into the name too, binding no type.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 
 impl StoredElsewhere {
@@ -781,9 +787,9 @@ pub struct ClassDecl {
     /// first node would hold room for eleven.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub attr_stores: Box<[(Box<str>, AttrStore)]>,
-    /// The module's code stores an attribute of an instance heki cannot name
-    /// (`setattr(self, name, v)`, `self.__dict__.update(other)`): any attribute may hold any
-    /// value.
+    /// The module's code stores or deletes an attribute of an instance heki cannot name
+    /// (`setattr(self, name, v)`, `self.__dict__.update(other)`, `delattr(self, name)`): any
+    /// attribute may hold any value.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stores_any_attr: bool,
     /// One of those stores may add an attribute an instance did not have: its name is no key of
@@ -798,9 +804,10 @@ pub struct ClassDecl {
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub in_place_attrs: Box<[Box<str>]>,
     /// The attributes the module's code may bind otherwise than to an instance through `self`
-    /// in a method of the class, sorted: a store through another receiver of the class (another
-    /// instance, `cls()` in a class method, a parameter annotated with the class), a store of a
-    /// value that may be `None`, or an annotation of the class that allows `None`. Their value
+    /// in a method of the class, sorted: a store or a deletion through another receiver of the
+    /// class (another instance, `cls()` in a class method, a parameter annotated with the
+    /// class), a store of a value that may be `None`, or an annotation of the class that allows
+    /// `None`. Their value
     /// is no class the class's own methods alone decide ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub unowned_attrs: Box<[Box<str>]>,

@@ -1884,6 +1884,217 @@ fn a_private_class_attribute_stays_unknown_where_another_store_is_not_read() {
     );
 }
 
+const DELETED_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from pkg.model import Field, noop, require
+
+
+@dataclass
+class _Task:
+    run: Callable[[Field], bool] = require
+
+
+@dataclass
+class _ByCall:
+    run: Callable[[Field], bool] = require
+
+
+@dataclass
+class _ByDunder:
+    run: Callable[[Field], bool] = require
+
+
+@dataclass
+class _ByNamespace:
+    run: Callable[[Field], bool] = require
+
+
+@dataclass
+class _ByName:
+    run: Callable[[Field], bool] = require
+
+
+@dataclass
+class _Popped:
+    run: Callable[[Field], bool] = require
+
+
+@dataclass
+class _Cleared:
+    run: Callable[[Field], bool] = require
+
+
+@dataclass
+class _Looped:
+    run: Callable[[Field], bool] = require
+
+
+@dataclass
+class _Here:
+    run: Callable[[Field], bool] = require
+
+
+@dataclass
+class _Itself:
+    run: Callable[[Field], bool] = require
+
+    def drop(self, name: str) -> None:
+        delattr(self, name)
+
+
+class _Untyped:
+    def __init__(self, gone: Callable[[Field], bool]) -> None:
+        self.gone = gone
+
+
+@dataclass
+class _Other:
+    run: Callable[[Field], bool] = noop
+    other: Callable[[Field], bool] = noop
+
+
+def drop_here(item: _Here) -> None:
+    del item.run
+
+
+ITEMS = (
+    _Task(noop),
+    _ByCall(noop),
+    _ByDunder(noop),
+    _ByNamespace(noop),
+    _ByName(noop),
+    _Popped(noop),
+    _Cleared(noop),
+    _Looped(noop),
+    _Here(noop),
+    _Itself(noop),
+    _Untyped(noop),
+    _Other(noop),
+)
+"#;
+
+const DELETED_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import (
+    _ByCall,
+    _ByDunder,
+    _ByName,
+    _ByNamespace,
+    _Cleared,
+    _Here,
+    _Itself,
+    _Looped,
+    _Other,
+    _Popped,
+    _Task,
+    _Untyped,
+)
+from pkg.model import Field
+
+
+def erase(task: _Task) -> None:
+    del task.run
+
+
+def erase_by_call(task: _ByCall) -> None:
+    delattr(task, "run")
+
+
+def erase_by_dunder(task: _ByDunder) -> None:
+    object.__delattr__(task, "run")
+
+
+def erase_from_namespace(task: _ByNamespace) -> None:
+    del task.__dict__["run"]
+
+
+def erase_by_name(task: _ByName, name: str) -> None:
+    delattr(task, name)
+
+
+def erase_popped(task: _Popped) -> None:
+    vars(task).pop("run")
+
+
+def erase_cleared(task: _Cleared) -> None:
+    task.__dict__.clear()
+
+
+def erase_looped(task: _Looped) -> None:
+    for name in ("run",):
+        delattr(task, name)
+
+
+def erase_untyped(task) -> None:
+    del task.gone
+
+
+def erase_other(task: _Other) -> None:
+    del task.other
+
+
+def deleted(item: _Task, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def by_call(item: _ByCall, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def by_dunder(item: _ByDunder, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def from_namespace(item: _ByNamespace, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def by_name(item: _ByName, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def popped(item: _Popped, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def cleared(item: _Cleared, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def looped(item: _Looped, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def in_its_module(item: _Here, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def by_name_on_self(item: _Itself, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def untyped(item: _Untyped, field: Field) -> None:
+    item.gone(field)  # unresolved
+
+
+def another_attribute(item: _Other, field: Field) -> None:
+    item.run(field)
+"#;
+
+/// A deletion of the attribute through a receiver other than `self`, which leaves a read to
+/// find the class's default or raise, leaves the call unresolved, however it is spelled:
+/// `del obj.attr` (in another module or the class's own), `delattr` and `object.__delattr__`
+/// with a constant name or one a loop takes from constants, a key of the instance's namespace
+/// removed or the namespace cleared, a computed name (also through `self`), and a receiver of
+/// unknown class. A deletion of another attribute keeps the join.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_another_module_deletes_it() {
+    check_marks("function_values_deleted", DELETED_DEFS, DELETED_CALLS);
+}
+
 const PARAM_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable
