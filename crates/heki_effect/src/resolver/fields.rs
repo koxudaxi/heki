@@ -1309,7 +1309,7 @@ impl ProjectDecls {
             let mut names: Vec<String> = named.into_iter().map(String::from).collect();
             let value = match names.len() {
                 1 => Ty::Ref(names.pop()?),
-                _ => Ty::OneOf(names),
+                _ => Ty::OneOf(names.into()),
             };
             Some(ConstructedValue::Of(value))
         })
