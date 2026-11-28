@@ -2,9 +2,8 @@
 """Splits the archived tests of a CI run into shards that take equally long.
 
 `plan` writes the nextest configuration of one shard (`--config-file`): the tests it runs, as the
-profile's `default-filter`, and the order it starts the slow ones in, as priorities (the slowest
-test of all runs alone). Every shard computes the same split from `scripts/ci_test_durations.tsv`,
-so no test is lost or run twice:
+profile's `default-filter`, and the order it starts the slow ones in, as priorities. Every shard
+computes the same split from `scripts/ci_test_durations.tsv`, so no test is lost or run twice:
 
 - A test listed in the table (the slow ones) goes to the shard with the least work so far, slowest
   first.
@@ -29,9 +28,6 @@ from pathlib import Path
 TABLE = Path(__file__).with_name("ci_test_durations.tsv")
 # A test whose measured time is below this many seconds is left to the spread by name length.
 SLOW_SECONDS = 5.0
-# A test this slow runs alone, on every thread of its shard and before the others: next to three
-# others it takes up to twice as long, and it sets the length of the shard.
-ALONE_SECONDS = 300.0
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 RESULT = re.compile(r"\bPASS\s+\[\s*([\d.]+)s\]\s+\(\s*\d+/\d+\)\s+(\S+)\s+(\S+)")
 NAME = re.compile(r"[A-Za-z0-9_:]+")
@@ -87,8 +83,6 @@ def plan(tests: list[SlowTest], shard: int, shards: int, skip: str) -> str:
             f"filter = '{selector(test)}'",
             f"priority = {priority}",
         ]
-        if test[0] >= ALONE_SECONDS:
-            lines.append('threads-required = "num-test-threads"')
     return "\n".join(lines) + "\n"
 
 

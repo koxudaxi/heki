@@ -54,14 +54,6 @@ def test_the_plan_is_a_nextest_configuration(tmp_path: Path) -> None:
     assert all(1 <= p <= 100 for p in priorities)
 
 
-def test_only_a_test_that_slow_runs_alone() -> None:
-    tests = [(400.0, "b::x", "long"), (20.0, "b::x", "short")]
-    text = shards.plan(tests, 1, 2, "")
-    overrides = tomllib.loads(text)["profile"]["default"]["overrides"]
-    assert [o.get("threads-required") for o in overrides] == ["num-test-threads"]
-    assert shards.plan(tests, 2, 2, "").count("threads-required") == 0
-
-
 def test_an_empty_table_leaves_every_test_to_the_name_length() -> None:
     assert shards.shard_filter([], 3, 4) == "(test(/^(?:.{4})*.{2}$/))"
 
