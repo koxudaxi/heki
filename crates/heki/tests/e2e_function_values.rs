@@ -895,6 +895,16 @@ class _Carried(FieldsBase):
     pass
 
 
+@model
+class _Built:
+    built: Callable[[Field], bool]
+
+
+@dataclass
+class _Mixed(_Built):
+    mixed: Callable[[Field], bool]
+
+
 HERE = _Here(noop)
 HERE.check = require
 ITEMS = (
@@ -907,6 +917,7 @@ ITEMS = (
     _Frozen(noop),
     _Meta(meta=noop),
     _Carried(carried=noop),
+    _Mixed(noop, noop),
 )
 
 
@@ -922,6 +933,7 @@ from pkg.defs import (
     _Frozen,
     _Here,
     _Meta,
+    _Mixed,
     _NoInit,
     _Set,
     _Specified,
@@ -977,6 +989,10 @@ def metaclass(item: _Meta, field: Field) -> None:
 
 def carried(item: _Carried, field: Field) -> None:
     item.carried(field)  # unresolved
+
+
+def mixed(item: _Mixed, field: Field) -> None:
+    item.mixed(field)  # unresolved
 "#;
 
 /// Where a field nothing guards may hold another value than its constructions pass, or heki
@@ -984,7 +1000,8 @@ def carried(item: _Carried, field: Field) -> None:
 /// class in another module or in the class's module, through a receiver of unknown class, by a
 /// method through `self` or `object.__setattr__`, a field specifier of a transform, a transform
 /// decorator turning `init` off, a class a transform builds frozen (which its decorator does not
-/// guard), a metaclass carrying the transform, and a base carrying it that declares fields.
+/// guard), a metaclass carrying the transform, a base carrying it that declares fields, and a
+/// dataclass deriving from a class a transform builds (the dataclass reads no fields from it).
 #[test]
 fn a_dataclass_or_transform_field_stays_unknown_where_a_store_is_not_seen() {
     check_marks(
