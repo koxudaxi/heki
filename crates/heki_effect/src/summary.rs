@@ -1122,6 +1122,9 @@ struct Extractor<'a> {
     /// `(call, argument)`: a callable a library API runs (`Self::handed_callable`), and the one
     /// each `functools.partial` object it is holds, by the call handing it over.
     handed: FxHashSet<(VarId, VarId)>,
+    /// The classes the function's `raise` statements construct ([`Self::raised_classes`]), with
+    /// the span of the statement: called there, not handed on.
+    raised: Vec<(VarId, Span)>,
     /// The accesses outside the project that effect boundaries forbid
     /// (`FileSummary::external_accesses`).
     external: Vec<ExternalAccess>,
@@ -1520,6 +1523,7 @@ impl<'a> Extractor<'a> {
             builtin_methods: FxHashMap::default(),
             references: opt_in.suggestions || contracts.is_some_and(|c| c.references()),
             handed: FxHashSet::default(),
+            raised: Vec::new(),
             external: Vec::new(),
             kept_points: Vec::new(),
             established: OnceCell::new(),
@@ -3311,6 +3315,8 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
+        let raised = self.raised_classes();
+        self.construct_raised(raised);
         self.must_through_one_of();
         if self.contracts.is_some_and(|c| c.import_probes()) {
             self.import_probes();
@@ -3667,6 +3673,83 @@ impl<'a> Extractor<'a> {
                 .is_some_and(|s| self.specials_run_project_code(&[s])),
         };
         runs.then_some(KeptRemovalKind::Any)
+    }
+
+    /// The classes the function's `raise` statements construct ([`IrFunction::raises`]): Python
+    /// calls an exception class a statement raises, or names as the cause (`raise ... from C`),
+    /// with no arguments. An instance is raised as it is, and a value heki ties to no class is
+    /// not judged, as a call of it is not.
+    fn raised_classes(&self) -> Vec<RaisedClass> {
+        let mut out = Vec::new();
+        for &(block, cause) in &self.f.raises {
+            let bb = self.f.block(block);
+            let (&Terminator::Raise(Some(exc)), Some(statement)) = (&bb.terminator, bb.term_span)
+            else {
+                continue;
+            };
+            let within = |at: Span| statement.start <= at.start && at.end <= statement.end;
+            let classes = std::iter::once(exc).chain(cause);
+            out.extend(classes.filter(|v| self.holds_class(*v)).map(|class| {
+                let def = self
+                    .defs
+                    .get(&class)
+                    .map(|i| i.span)
+                    .filter(|at| within(*at));
+                RaisedClass {
+                    at: (block, bb.insts.len()),
+                    class,
+                    span: def.unwrap_or(statement),
+                    statement,
+                }
+            }));
+        }
+        out
+    }
+
+    /// Record each of `raised` as a call of the class with no arguments, as `C()` is.
+    fn construct_raised(&mut self, raised: Vec<RaisedClass>) {
+        for r in raised {
+            self.pos = r.at;
+            self.raised.push((r.class, r.statement));
+            let call = Call {
+                dst: None,
+                value: Some(r.class),
+                recv: None,
+                recv_var: None,
+                args: &[],
+                kwargs: &[],
+                star_from: None,
+                args_at: None,
+                is_awaited: false,
+                recv_is_self: false,
+                constructs: self.class_called(r.class),
+                per_item: None,
+                unseen_keywords: false,
+                span: r.span,
+            };
+            let callee = self.callable_targets(self.cx.resolve_call(self.val(r.class)), &call);
+            self.call(r.at.0, &callee, &call);
+        }
+    }
+
+    /// Whether `v` is a class object: a class of the project (as a call of it constructs it,
+    /// [`Self::class_called`]), a value of a class object type (`cls`, `type[E]`, not
+    /// `type[Any]`), or a library name whose call heki types as an instance of that name
+    /// (`AssertionError`).
+    fn holds_class(&self, v: VarId) -> bool {
+        if self.class_called(v).is_some() {
+            return true;
+        }
+        match self.val(v) {
+            Some(Val::Class(class)) => !resolver::of_any_class(class),
+            Some(Val::Ref(symbol)) => {
+                matches!(self.cx.project.symbol(symbol), resolver::Symbol::External)
+                    && (self.cx)
+                        .call_result(symbol, resolver::CalledThrough::Name, |_, _| None)
+                        .is_some_and(|t| t == Ty::inst(symbol))
+            }
+            _ => false,
+        }
     }
 
     /// Whether raising `v` (or making it the cause) may run code of the project: Python
@@ -9938,6 +10021,18 @@ impl Passed<'_> {
         star_from: None,
         recv: None,
     };
+}
+
+/// A class a `raise` statement constructs ([`Extractor::raised_classes`]).
+struct RaisedClass {
+    /// The end of the block the statement ends: Python constructs the class after the
+    /// statement evaluated its operands.
+    at: Position,
+    class: VarId,
+    /// Where the class is named, or the statement when no expression of it names it there (a
+    /// parameter).
+    span: Span,
+    statement: Span,
 }
 
 /// One call instruction as [`Extractor::call`] sees it.
