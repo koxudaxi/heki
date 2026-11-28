@@ -1057,8 +1057,9 @@ pub struct FunctionDecl {
     /// does what its definition says (see [`FunctionDecl::makes_no_coroutine`]).
     pub called_as_defined: bool,
     /// Another definition of the name (past the `typing.overload` signatures) takes other
-    /// parameters, or a decorator may replace one of them: which one a call runs depends on the
-    /// path that bound the name, so the parameters listed here may not be those it binds.
+    /// parameters or binds the receiver otherwise (a static or class method beside a plain
+    /// one), or a decorator may replace one of them: which one a call runs depends on the path
+    /// that bound the name, so the parameters listed here may not be those it binds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub definitions_differ: bool,
     /// A property getter that reading the attribute on an instance runs: a method decorated
@@ -10141,14 +10142,23 @@ fn is_called_as_defined(f: &IrFunction, decls: &ModuleDecls) -> bool {
 
 /// The qualnames of `ir` with definitions a call binds differently
 /// ([`FunctionDecl::definitions_differ`]): two that are no `typing.overload` signatures take
-/// other parameters (names, kinds, which have defaults), or one is not called as defined.
+/// other parameters (names, kinds, which have defaults) or bind the receiver otherwise (the
+/// receiver of a plain method, the class of a class method, nothing for a static method), or
+/// one is not called as defined.
 fn differing_definitions<'i>(ir: &'i ModuleIr, decls: &ModuleDecls) -> FxHashSet<&'i str> {
     let same = |a: &heki_ir::ParamInfo, b: &heki_ir::ParamInfo| {
         (a.name == b.name && a.has_default == b.has_default && a.kw_only == b.kw_only)
             && (a.pos_only == b.pos_only && a.is_vararg == b.is_vararg && a.is_kwarg == b.is_kwarg)
     };
+    let receiver = |f: &IrFunction| {
+        (
+            f.has_decorator(&["staticmethod"]),
+            f.has_decorator(&["classmethod"]),
+        )
+    };
     let alike = |a: &IrFunction, b: &IrFunction| {
         a.params.len() == b.params.len()
+            && receiver(a) == receiver(b)
             && a.params.iter().zip(&b.params).all(|(p, q)| same(p, q))
             && is_called_as_defined(a, decls)
             && is_called_as_defined(b, decls)

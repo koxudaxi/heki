@@ -1048,6 +1048,50 @@ class TracedJob:
         CURRENT.required = True
 
 
+class Action(Protocol):
+    def act(self, state: dict[str, int]) -> None: ...
+
+
+class LocalAction:
+    def act(self, state: dict[str, int]) -> None:
+        pass
+
+
+class StaticFirst:
+    if FLAG:
+
+        @staticmethod
+        def act(state: dict[str, int]) -> None:
+            CURRENT.required = True
+
+    else:
+
+        def act(state: dict[str, int]) -> None:
+            pass
+
+
+class Signal(Protocol):
+    def emit(self, state: dict[str, int]) -> None: ...
+
+
+class LocalSignal:
+    def emit(self, state: dict[str, int]) -> None:
+        pass
+
+
+class StaticLast:
+    if FLAG:
+
+        def emit(self, state: dict[str, int]) -> None:
+            CURRENT.required = True
+
+    else:
+
+        @staticmethod
+        def emit(self, state: dict[str, int]) -> None:
+            pass
+
+
 class Made:
     def __init__(self, field: Field) -> None:
         pass
@@ -1130,12 +1174,12 @@ fn a_call_runs_only_the_candidates_its_arguments_can_bind() {
 }
 
 /// Calls that keep their candidates: unpacking with `*`, or with `**` a mapping the function does
-/// not build, may pass what a candidate takes, no candidate
-/// can take the call, a candidate's parameters depend on the path that defined it or on a
-/// decorator, a construction of a class or of one of several (a metaclass may pass `__init__`
-/// other arguments), a call of one function, and a callable handed to a builtin that calls it
-/// per item.
-const KEPT: &str = r#"from pkg.candidates import Field, Job, Made, MadeWide, Step, Task, only
+/// not build, may pass what a candidate takes, no candidate can take the call, a candidate's
+/// parameters or the receiver it binds (a static method on one path and a plain one on the
+/// other, in either order) depend on the path that defined it, or its parameters on a decorator,
+/// a construction of a class or of one of several (a metaclass may pass `__init__` other
+/// arguments), a call of one function, and a callable handed to a builtin that calls it per item.
+const KEPT: &str = r#"from pkg.candidates import Action, Field, Job, Made, MadeWide, Signal, Step, Task, only
 
 
 def run_unpacked(step: Step, states: list[dict[str, int]]) -> None:
@@ -1156,6 +1200,14 @@ def run_task(task: Task, state: dict[str, int]) -> None:
 
 def run_job(job: Job, state: dict[str, int]) -> None:
     job.finish(state)  # EFF201
+
+
+def run_action(action: Action, state: dict[str, int]) -> None:
+    action.act(state)  # EFF201
+
+
+def run_signal(signal: Signal, state: dict[str, int]) -> None:
+    signal.emit(state)  # EFF201
 
 
 def run_make(kind: type[Made], field: Field) -> None:

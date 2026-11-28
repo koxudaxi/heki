@@ -383,13 +383,14 @@ follows only those its arguments can bind (`Extractor::callable_targets`, before
 its blind spots, and the callees the function's own analyses read): a function the call raises
 `TypeError` for instead of running (`Bindings::raises`, section 2.2) runs nothing there. A function
 is judged by its declaration only when it is called as defined (no decorator that may replace it)
-and no other definition of its name, past `typing.overload` signatures, takes other parameters or
-is decorated otherwise (`FunctionDecl::definitions_differ`: which one runs depends on the path that
-bound the name). A construction keeps its `__init__` candidates, since a metaclass's `__call__`
-may pass them other arguments, and a call no candidate can take keeps them all. A callable handed
-to a library that calls it (`map`, a worker) keeps every candidate: what the library passes is the
-catalog's model. `CHA_CANDIDATE_LIMIT` and the protocol listing count the candidates before the
-selection.
+and no other definition of its name, past `typing.overload` signatures, takes other parameters,
+binds the receiver otherwise (a static or class method beside a plain one), or is decorated with a
+decorator that may replace it (`FunctionDecl::definitions_differ`: which one runs depends on the
+path that bound the name). A construction keeps its `__init__` candidates, since a metaclass's
+`__call__` may pass them other arguments, and a call no candidate can take keeps them all. A
+callable handed to a library that calls it (`map`, a worker) keeps every candidate: what the
+library passes is the catalog's model. `CHA_CANDIDATE_LIMIT` and the protocol listing count the
+candidates before the selection.
 
 A module global the module body binds to a value of known type, and an instance attribute
 `__init__` or `__post_init__` binds to one through `self`, have the join of what every store of
