@@ -9,8 +9,8 @@
 
 use super::sentinels::{field_default, init_left_on, named_value};
 use super::{
-    CHA_CANDIDATE_LIMIT, FunctionDecl, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES, ProjectDecls,
-    ReadOnlyKind, TypeCtx, dataclass_decorator, decorator_parts, keyword_bool, note, qualifiers,
+    CHA_CANDIDATE_LIMIT, FunctionDecl, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES, PassedFlag,
+    ProjectDecls, ReadOnlyKind, TypeCtx, dataclass_decorator, decorator_parts, note, qualifiers,
     unquote,
 };
 use crate::ModuleInput;
@@ -21,6 +21,7 @@ use heki_ir::walk::FnShape;
 use heki_ir::{ConstLiteral, GlobalStores, InstKind, IrFunction, LastBindings, VarId};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,7 +43,8 @@ pub enum Generated {
     Dataclass { frozen: bool },
     /// A PEP 681 `dataclass_transform` of the project, where one builds the class
     /// ([`ProjectDecls::constructor_fields`]): the constructor binds each field as a dataclass
-    /// does (R8), and nothing guards a field against stores.
+    /// does (R8), keyword-only as the transform and the class say (`ProjectDecls::built`), and
+    /// nothing guards a field against stores.
     Transform,
 }
 
@@ -51,6 +53,7 @@ pub enum Generated {
 pub struct InitField {
     pub name: Box<str>,
     /// Only a keyword binds it (`kw_only=True` on the class or the field, or after `KW_ONLY`).
+    /// Of a class a transform builds, [`ProjectDecls::constructor_fields`] decides.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kw_only: bool,
     pub default: FieldDefault,
@@ -186,14 +189,13 @@ fn class_fields(
             if !init_left_on(args) {
                 return None;
             }
-            kw_only = keyword_flag(args, "kw_only")?;
+            kw_only = PassedFlag::of_args(args, "kw_only").or(Some(false))?;
             Generated::Dataclass {
                 frozen: dataclass_decorator(d, &resolve) == Some(true),
             }
         }
-        // Which decorator, base or metaclass carries a transform only the project decides; the
-        // fields are read as positional: a `kw_only` heki does not read only adds the values of
-        // calls that raise `TypeError`.
+        // Which decorator, base or metaclass carries a transform, and so whether the fields are
+        // keyword-only, only the project decides.
         (false, None) if may_be_transformed(class, body) => {
             let init_on = (body.decorators.iter()).all(|d| init_left_on(decorator_parts(d).1));
             if !init_on {
@@ -271,18 +273,6 @@ fn class_fields(
 fn may_be_transformed(class: &super::ClassDecl, body: &IrFunction) -> bool {
     let based = (class.bases.iter()).any(|b| !PLAIN_BASES.contains(&b.as_str()));
     !body.decorators.is_empty() || based || class.transform.is_some()
-}
-
-/// The literal flag the decorator arguments `args` pass as `name` (false when they pass none);
-/// `None` for one that is no literal.
-fn keyword_flag(args: &str, name: &str) -> Option<bool> {
-    let passed = super::split_top_level(args, ',')
-        .iter()
-        .any(|arg| arg.split_once('=').is_some_and(|(k, _)| k.trim() == name));
-    match keyword_bool(args, name) {
-        Some(flag) => Some(flag),
-        None => (!passed).then_some(false),
-    }
 }
 
 /// The default of a field whose class body binds it to `value`, and whether a field
@@ -364,20 +354,21 @@ fn default_of(
 
 impl ProjectDecls {
     /// The fields calling exactly the class `class` binds, in the order its positions bind
-    /// them, the keyword-only ones among them: a `NamedTuple` class's own, or those of a
+    /// them, the keyword-only ones after them: a `NamedTuple` class's own, or those of a
     /// dataclass and its dataclass bases, or of a class a `dataclass_transform` builds
     /// (`ProjectDecls::built`) and its bases it builds, a base's first and a field the class declares
-    /// again keeping the base's place ([`super::ClassDecl::init_fields`]). The class carrying a
-    /// transform for the classes deriving from it adds no fields, and has none of its own.
-    /// `None` when another constructor runs: a base that is no such class or plain base, or a
-    /// metaclass (one carrying a transform among them); and for a protocol, which makes no
-    /// instances.
-    pub(crate) fn constructor_fields(&self, class: &str) -> Option<Vec<&InitField>> {
+    /// again keeping the base's place ([`super::ClassDecl::init_fields`]). Each class's own
+    /// fields are keyword-only as its own setting says, a base's whatever the class's. The class
+    /// carrying a transform for the classes deriving from it adds no fields, and has none of its
+    /// own. `None` when another constructor runs: a base that is no such class or plain base, or
+    /// a metaclass (one carrying a transform among them); when whether a built class's fields
+    /// are keyword-only is not known; and for a protocol, which makes no instances.
+    pub(crate) fn constructor_fields(&self, class: &str) -> Option<Vec<Cow<'_, InitField>>> {
         let class = self.canonical(class);
         self.read(|k| note(&mut k.class_facts, &class));
         let decl = self.class(&class)?;
         let own = decl.init_fields.as_deref()?;
-        let unbuilt = own.by == Generated::Transform && !self.built.contains(&class);
+        let unbuilt = own.by == Generated::Transform && !self.built.contains_key(&class);
         if decl.custom_metaclass || unbuilt || self.is_protocol(&class) {
             return None;
         }
@@ -386,9 +377,9 @@ impl ProjectDecls {
                 .bases
                 .iter()
                 .all(|b| PLAIN_BASES.contains(&self.canonical(b).as_str()));
-            return plain.then(|| own.fields.iter().collect());
+            return plain.then(|| own.fields.iter().map(Cow::Borrowed).collect());
         }
-        let mut out: Vec<&InitField> = Vec::new();
+        let mut out: Vec<Cow<'_, InitField>> = Vec::new();
         for c in self.mro(&class).iter().rev() {
             if PLAIN_BASES.contains(&c.as_str()) && !NAMED_TUPLE_BASES.contains(&c.as_str()) {
                 continue;
@@ -399,7 +390,7 @@ impl ProjectDecls {
             let joins = match (own.by, fields.by) {
                 (Generated::Dataclass { .. }, Generated::Dataclass { .. }) => true,
                 (Generated::Transform, Generated::Transform) => {
-                    self.built.contains(c.as_str())
+                    self.built.contains_key(c.as_str())
                         || d.transform.is_some() && fields.fields.is_empty()
                 }
                 _ => false,
@@ -407,15 +398,25 @@ impl ProjectDecls {
             if !joins || d.custom_metaclass {
                 return None;
             }
+            let kw_only = match fields.by {
+                Generated::Transform if !fields.fields.is_empty() => Some((*self.built.get(c)?)?),
+                _ => None,
+            };
             for f in &fields.fields {
+                let f = match kw_only {
+                    Some(kw_only) if kw_only != f.kw_only => Cow::Owned(InitField {
+                        kw_only,
+                        ..f.clone()
+                    }),
+                    _ => Cow::Borrowed(f),
+                };
                 match out.iter_mut().find(|o| o.name == f.name) {
                     Some(o) => *o = f,
                     None => out.push(f),
                 }
             }
         }
-        let (positional, keyword): (Vec<&InitField>, Vec<&InitField>) =
-            out.into_iter().partition(|f| !f.kw_only);
+        let (positional, keyword): (Vec<_>, Vec<_>) = out.into_iter().partition(|f| !f.kw_only);
         Some(positional.into_iter().chain(keyword).collect())
     }
 

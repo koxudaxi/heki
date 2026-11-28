@@ -843,7 +843,7 @@ RECORDS: tuple[Recorded, ...] = (Recorded("a", when=require),)
 LOOSE = (_Loose(require), _Loose(noop, other=noop))
 MODELED = _Modeled("a", require)
 BASED = _Based(run=require)
-DERIVED = _Derived(noop, noop)
+DERIVED = _Derived(run=noop, extra=noop)
 "#;
 
 const GENERATED_CALLS: &str = r#"from __future__ import annotations
@@ -900,6 +900,195 @@ def public_transform(item: Modeled, field: Field) -> None:
 #[test]
 fn a_dataclass_or_transform_field_holds_what_its_constructions_pass() {
     check_marks("function_values_generated", GENERATED_DEFS, GENERATED_CALLS);
+}
+
+const KEYWORD_ONLY_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import KW_ONLY, dataclass, field
+from typing import Any, dataclass_transform
+
+from pkg.model import Field, noop
+
+KW = True
+
+
+@dataclass_transform()
+def model(cls: Any = None, **options: Any) -> Any:
+    return cls
+
+
+@dataclass_transform(kw_only_default=True)
+def keyword_model(cls: Any) -> Any:
+    return cls
+
+
+@dataclass_transform(kw_only_default=KW)
+def unread_model(cls: Any) -> Any:
+    return cls
+
+
+@dataclass_transform(kw_only_default=True)
+class KeywordBase:
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__()
+
+
+@keyword_model
+class _DefaultBase:
+    hook: Callable[[Field], bool] = noop
+
+
+@model
+class _DefaultChild(_DefaultBase):
+    run: Callable[[Field], bool] = noop
+
+
+@model(kw_only=True)
+class _ArgBase:
+    hook: Callable[[Field], bool] = noop
+
+
+@model
+class _ArgChild(_ArgBase):
+    run: Callable[[Field], bool] = noop
+
+
+class _KeywordBased(KeywordBase):
+    hook: Callable[[Field], bool] = noop
+
+
+class _PositionalBased(_KeywordBased, kw_only=False):
+    run: Callable[[Field], bool] = noop
+
+
+@dataclass(kw_only=True)
+class _DataBase:
+    hook: Callable[[Field], bool] = noop
+
+
+@dataclass
+class _DataChild(_DataBase):
+    run: Callable[[Field], bool] = noop
+
+
+@dataclass
+class _FieldBase:
+    hook: Callable[[Field], bool] = field(default=noop, kw_only=True)
+
+
+@dataclass
+class _FieldChild(_FieldBase):
+    run: Callable[[Field], bool] = noop
+
+
+@dataclass
+class _SentinelBase:
+    _: KW_ONLY
+    hook: Callable[[Field], bool] = noop
+
+
+@dataclass
+class _SentinelChild(_SentinelBase):
+    run: Callable[[Field], bool] = noop
+
+
+@unread_model
+class _UnreadBase:
+    hook: Callable[[Field], bool] = noop
+
+
+@model
+class _UnreadChild(_UnreadBase):
+    run: Callable[[Field], bool] = noop
+
+
+@model(kw_only=KW)
+class _UnreadArg:
+    run: Callable[[Field], bool] = noop
+
+
+class _InheritedKeyword(_PositionalBased):
+    extra: Callable[[Field], bool] = noop
+"#;
+
+const KEYWORD_ONLY_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import (
+    _ArgChild,
+    _DataChild,
+    _DefaultChild,
+    _FieldChild,
+    _InheritedKeyword,
+    _PositionalBased,
+    _SentinelChild,
+    _UnreadArg,
+    _UnreadChild,
+)
+from pkg.model import Field, require
+
+
+def transform_default(field: Field) -> None:
+    item = _DefaultChild(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def transform_argument(field: Field) -> None:
+    item = _ArgChild(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def class_keyword(field: Field) -> None:
+    item = _PositionalBased(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def dataclass_argument(field: Field) -> None:
+    item = _DataChild(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def field_specifier(field: Field) -> None:
+    item = _FieldChild(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def sentinel(field: Field) -> None:
+    item = _SentinelChild(require)
+    item.run(field)  # writes
+    item.hook(field)
+
+
+def unread_default(field: Field) -> None:
+    _UnreadChild(require).run(field)  # unresolved
+
+
+def unread_argument(field: Field) -> None:
+    _UnreadArg(require).run(field)  # unresolved
+
+
+def keyword_of_a_base(field: Field) -> None:
+    _InheritedKeyword(require).run(field)  # unresolved
+"#;
+
+/// A position binds the first field that is not keyword-only, a base's fields first: a base's
+/// fields are keyword-only by the `kw_only_default` of the transform building it, the `kw_only=`
+/// its transform's decorator or its class statement passes, `kw_only=True` on a dataclass or a
+/// field, or `KW_ONLY`, and the subclass's own are not. Where heki cannot tell whether a class's
+/// fields are keyword-only (a default or a `kw_only=` that is no literal, a class keyword of a
+/// base other than the transform's default), the fields stay unknown.
+#[test]
+fn a_position_binds_only_the_fields_that_are_not_keyword_only() {
+    check_marks(
+        "function_values_keyword_only",
+        KEYWORD_ONLY_DEFS,
+        KEYWORD_ONLY_CALLS,
+    );
 }
 
 const OPEN_GENERATED_DEFS: &str = r#"from __future__ import annotations
