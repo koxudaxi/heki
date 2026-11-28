@@ -172,7 +172,31 @@ heki looks for the callee in this order:
 4. the class hierarchy, up to eight overriding methods.
 
 It also follows container item types (`list[Model]`), return annotations along the MRO,
-`isinstance` narrowing, unions of up to three classes, and project `Protocol`s.
+`isinstance` narrowing, unions (up to eight classes an annotation declares, also through a type
+alias, and up to three that different assignments join), and project `Protocol`s.
+
+A call on what a builtin or standard-library call returns resolves too, so `text.strip().lower()`,
+`shlex.split(line)[0].upper()`, and `datetime.now().date().isoformat()` are followed to the end.
+The result types come from typeshed's stubs, read when heki is built, so a run needs no stubs.
+heki infers:
+
+- the result of a method or function (`str.strip` returns `str`, `shlex.split` a `list[str]`),
+  with `Self` as the receiver's class and a type argument of a container (`deque[str].popleft`
+  returns `str`);
+- a standard-library attribute, property, or named-tuple field (`datetime.year`,
+  `shutil.disk_usage(path).free`), and a method a base class declares (`bool.bit_length`, from
+  `int`; `asyncio.Task.done`, from `asyncio.Future`);
+- `bytes[0]` as an `int`, a member of a project enumeration as an instance of it, and its `value`
+  as the data type the enumeration mixes in (`class Version(str, Enum)`), unless a class along
+  its MRO binds `__new__`;
+- the subject of a `match` class pattern as that class inside the case.
+
+Its limits: a method with several overloads gets the join of their results, and no result when
+one is `Any`, `object`, or a type variable of the function itself, so `d.get(key).upper()` on a
+`dict` stays unresolved, as does `json.loads(text).get(...)`. Module-level variables of the
+standard library are not typed yet, and neither is anything from a package outside the standard
+library. An instance of a project class keeps the project's own facts; only library classes read
+the stubs.
 
 ## When heki cannot tell
 
@@ -280,6 +304,11 @@ Missed findings close as heki learns more:
   code of the instance's classes, the namespace is a builtin `dict`, so its methods resolve
   (`obj.__dict__.get(KEY)` is no call heki cannot resolve); a class object's namespace is a
   read-only proxy and has no class.
+- A name a loop takes from the keys of a `TypedDict` (`for name, value in td.items():
+  setattr(obj, name, value)`, `for name in td`, `vars(obj).update(td)`) is one of the keys the
+  class and its bases declare. A `TypedDict` passing a class keyword (`total=False`, `closed=`,
+  `extra_items=`) or binding a method in its body, and a plain `dict`, may hold any key: the
+  name is computed.
 - A write-owners contract sees a container change through what a method or a property returns
   when it returns the attribute itself on every `return` (`node.members().append(x)` with
   `return self.items`) and every class the object may be runs it. A `cached_property` hands out

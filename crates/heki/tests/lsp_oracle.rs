@@ -3220,6 +3220,69 @@ fn steps_module_members() -> Vec<Step> {
     ]
 }
 
+/// The facts of a project enumeration that callers in other modules read: its members, the data
+/// type it mixes in (the class of `value`), and a `__new__` that may give the value another
+/// class. A call on `Version.B.value` is unresolved while the enumeration has no member `B`, and
+/// both calls are while it mixes in no `str` or binds `__new__`; the unresolved calls of the
+/// boundary are what the step compares between the server and `heki check`.
+fn steps_enum_facts() -> Vec<Step> {
+    const KINDS: &str = "from enum import Enum\n\n\nclass Version(str, Enum):\n    A = \"3.12\"\n";
+    const USE: &str = "from pkg.enum_kinds import Version\n\n\ndef first():\n    return Version.A.value.split(\".\")\n\n\ndef second():\n    return Version.B.value.split(\".\")\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"enum-calls\"\nscopes = [\"pkg.enum_use.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
+    );
+    let with_member = KINDS.replace("\"3.12\"\n", "\"3.12\"\n    B = \"3.13\"\n");
+    let without_mixin = with_member.replace("(str, Enum)", "(Enum)");
+    let with_new = format!(
+        "{with_member}\n    def __new__(cls, value):\n        member = str.__new__(cls, value)\n        member._value_ = len(value)\n        return member\n"
+    );
+    let both: Reported = &[(5, "EFF201"), (9, "EFF201")];
+    vec![
+        Step::new(
+            "a function calls a method on the value of a member the enumeration lacks",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/enum_kinds.py", KINDS.to_owned()),
+                Action::Create("pkg/enum_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/enum_use.py", &[(9, "EFF201")]),
+        Step::new(
+            "the enumeration gains the member",
+            vec![save("pkg/enum_kinds.py", &with_member)],
+        )
+        .reported("pkg/enum_use.py", &[]),
+        Step::new(
+            "it mixes in no data type",
+            vec![save("pkg/enum_kinds.py", &without_mixin)],
+        )
+        .reported("pkg/enum_use.py", both),
+        Step::new(
+            "it mixes in `str` again",
+            vec![save("pkg/enum_kinds.py", &with_member)],
+        )
+        .reported("pkg/enum_use.py", &[]),
+        Step::new(
+            "it binds `__new__`",
+            vec![save("pkg/enum_kinds.py", &with_new)],
+        )
+        .reported("pkg/enum_use.py", both),
+        Step::new(
+            "it binds no `__new__` again",
+            vec![save("pkg/enum_kinds.py", &with_member)],
+        )
+        .reported("pkg/enum_use.py", &[]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/enum_use.py"),
+                Action::Delete("pkg/enum_kinds.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// Step 4: `MUT108` (opt-in, enabled in the project's configuration). The frozen-ness of a class
 /// comes from a decorator in another module, and the in-place change from a helper in a third.
 /// The helper then moves the change of the field to a function of its own and back while its
@@ -8612,6 +8675,7 @@ sessions!(editing, Session::start, {
     callee_globs: steps_callee_globs,
     unbound_helpers: steps_unbound_helpers,
     module_members: steps_module_members,
+    enum_facts: steps_enum_facts,
     environment: steps_environment,
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
@@ -9193,12 +9257,13 @@ fn lsp_diagnostics_equal_a_full_check_as_a_queue_changes_its_extend_argument() {
 // a table of functions (`ModuleDecls::tables`, what other modules change in place in
 // `ModuleDecls::stores_elsewhere`), a class attribute bound to a `staticmethod`
 // (`ClassDecl::named_attrs`, a subclass binding the name to a method), a function returning a
-// module it imports (`FunctionDecl::returned_import`), and the type a `TypeVar`'s bound or a
-// type alias names (`ModuleDecls::type_names`), also through a module re-exporting the alias.
+// module it imports (`FunctionDecl::returned_import`), the type a `TypeVar`'s bound or a type
+// alias names (`ModuleDecls::type_names`, a union of up to eight classes), also through a module
+// re-exporting the alias, and the keys of a `TypedDict` (`ProjectDecls::typed_dict_keys`).
 const BOUND_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"uses\"\nscopes = [\"pkg.use_*.*\"]\nwrite-universe = [\"Field.required\"]\nallow-writes = []\n";
 const BOUND_MODEL: &str = "class Field:\n    def __init__(self):\n        self.required = False\n";
 const BOUND_HELPERS: &str = "from pkg.model import Field\n\n\ndef require(field: Field):\n    field.required = True\n\n\ndef skip(field: Field):\n    pass\n";
-const BOUND_DEFS: &str = "from typing import Protocol, TypeAlias, TypeVar\n\nfrom pkg.helpers import require, skip\nfrom pkg.model import Field\n\nTABLE = {\"run\": require, \"skip\": skip}\n\n\nclass Holder:\n    RUN = staticmethod(require)\n\n\ndef ops():\n    from pkg import helpers\n\n    return helpers\n\n\nclass View(Protocol):\n    @property\n    def fields(self) -> list[Field]: ...\n\n\nclass Other:\n    pass\n\n\nV = TypeVar(\"V\", bound=View)\n\n\nclass Writer:\n    def touch(self, field: Field):\n        field.required = True\n\n\nclass Reader:\n    def touch(self, field: Field):\n        pass\n\n\nTouching: TypeAlias = Writer | Reader\nTouchers = list[Writer]\n";
+const BOUND_DEFS: &str = "from typing import Protocol, TypeAlias, TypedDict, TypeVar\n\nfrom pkg.helpers import require, skip\nfrom pkg.model import Field\n\nTABLE = {\"run\": require, \"skip\": skip}\n\n\nclass Holder:\n    RUN = staticmethod(require)\n\n\ndef ops():\n    from pkg import helpers\n\n    return helpers\n\n\nclass View(Protocol):\n    @property\n    def fields(self) -> list[Field]: ...\n\n\nclass Other:\n    pass\n\n\nV = TypeVar(\"V\", bound=View)\n\n\nclass Writer:\n    def touch(self, field: Field):\n        field.required = True\n\n\nclass Reader:\n    def touch(self, field: Field):\n        pass\n\n\nTouching: TypeAlias = Writer | Reader\nTouchers = list[Writer]\n\n\nclass Identity(TypedDict, closed=True):\n    name: str\n";
 const BOUND_TABLE_USE: &str =
     "from pkg.defs import TABLE\n\n\ndef use(field):\n    TABLE[\"run\"](field)\n";
 const BOUND_ALIAS_USE: &str =
@@ -9218,6 +9283,12 @@ const BOUND_LISTED: &str = "from pkg.model import Field\n\n\nclass Model:\n    d
 const BOUND_LIST_USE: &str = "from pkg.listed import Model\n\n\ndef use(model: Model):\n    for field in model.fields:\n        field.required = True\n";
 const BOUND_APPENDING: &str = "from pkg.listed import Model\nfrom pkg.model import Field\n\n\ndef add(model: Model, field: Field):\n    model.fields.append(field)\n";
 const BOUND_REGISTERING: &str = "from pkg.defs import TABLE\nfrom pkg.helpers import require\n\n\ndef register():\n    TABLE[\"other\"] = require\n";
+// Subclasses of `Reader` that define no `touch` of their own, for a union alias of more classes
+// than a join of stores keeps (`Ty::of_declared`).
+const BOUND_READERS: &str = "class R0(Reader):\n    pass\n\n\nclass R1(Reader):\n    pass\n\n\nclass R2(Reader):\n    pass\n\n\nclass R3(Reader):\n    pass\n\n\nclass R4(Reader):\n    pass\n\n\nclass R5(Reader):\n    pass\n\n\nclass R6(Reader):\n    pass\n\n\n";
+// The keys of a `TypedDict` another module declares name what a loop over it sets
+// (`ProjectDecls::typed_dict_keys`).
+const BOUND_TYPED_DICT_USE: &str = "from pkg.defs import Identity\nfrom pkg.model import Field\n\n\ndef use(field: Field, identity: Identity):\n    for name in identity:\n        setattr(field, name, identity[name])\n";
 
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_bound_values_across_modules() {
@@ -9410,6 +9481,67 @@ fn lsp_diagnostics_equal_a_full_check_through_bound_values_across_modules() {
             vec![save("pkg/register.py", BOUND_REGISTERING)],
         )
         .present(&[("pkg/use_table.py", "EFF201")]),
+        Step::new(
+            "the type alias names four classes, the writer among them",
+            vec![save(
+                "pkg/defs.py",
+                &BOUND_DEFS.replace(
+                    "Touching: TypeAlias = Writer | Reader",
+                    &format!("{BOUND_READERS}Touching: TypeAlias = Writer | Reader | R0 | R1"),
+                ),
+            )],
+        )
+        .present(&[("pkg/use_type_alias.py", "EFF201")]),
+        Step::new(
+            "it names nine classes",
+            vec![save(
+                "pkg/defs.py",
+                &BOUND_DEFS.replace(
+                    "Touching: TypeAlias = Writer | Reader",
+                    &format!(
+                        "{BOUND_READERS}Touching: TypeAlias = Writer | Reader | R0 | R1 | R2 | R3 | R4 | R5 | R6"
+                    ),
+                ),
+            )],
+        )
+        .absent(&[("pkg/use_type_alias.py", "EFF201")]),
+        Step::new(
+            "a module sets the keys of a TypedDict the other module declares",
+            vec![
+                save("pkg/defs.py", BOUND_DEFS),
+                Action::Create("pkg/use_typed_dict.py", BOUND_TYPED_DICT_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/use_type_alias.py", "EFF201")])
+        .absent(&[("pkg/use_typed_dict.py", "EFF201")]),
+        Step::new(
+            "the TypedDict declares the key the boundary forbids",
+            vec![save(
+                "pkg/defs.py",
+                &BOUND_DEFS.replace("    name: str\n", "    name: str\n    required: bool\n"),
+            )],
+        )
+        .present(&[("pkg/use_typed_dict.py", "EFF201")]),
+        Step::new(
+            "it is no longer closed, so a value may hold any key",
+            vec![save(
+                "pkg/defs.py",
+                &BOUND_DEFS
+                    .replace("    name: str\n", "    name: str\n    required: bool\n")
+                    .replace("(TypedDict, closed=True)", "(TypedDict)"),
+            )],
+        )
+        .absent(&[("pkg/use_typed_dict.py", "EFF201")]),
+        Step::new(
+            "it declares the key again",
+            vec![save(
+                "pkg/defs.py",
+                &BOUND_DEFS.replace("    name: str\n", "    name: str\n    required: bool\n"),
+            )],
+        )
+        .present(&[("pkg/use_typed_dict.py", "EFF201")]),
+        Step::new("it drops the key", vec![save("pkg/defs.py", BOUND_DEFS)])
+            .absent(&[("pkg/use_typed_dict.py", "EFF201")]),
     ];
     run_steps(s, &steps);
 }

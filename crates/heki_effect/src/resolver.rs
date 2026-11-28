@@ -18,7 +18,7 @@ use crate::decorators;
 use crate::only_read::{LiteralAnnotation, ParamAnnotation};
 use crate::ownership;
 use crate::readonly::{ContainerFamily, ContainerKind, FamilyLevel, FamilyRole};
-use crate::types::{Added, Args, Elem, Generic, Held, Ty, generic, typing_generic};
+use crate::types::{Added, Args, Elem, Held, Ty, generic, typing_generic};
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
 use heki_env::HekiConfig;
@@ -129,6 +129,28 @@ const IMPLICIT_MEMBERS: &[&str] = &[
     "__qualname__",
     "__slots__",
     "__static_attributes__",
+];
+
+/// The enumeration classes of the standard library.
+const ENUMS: &[&str] = &[
+    "enum.Enum",
+    "enum.IntEnum",
+    "enum.StrEnum",
+    "enum.Flag",
+    "enum.IntFlag",
+    "enum.ReprEnum",
+];
+
+/// The data types an enumeration's members' values may be instances of, by a class along its
+/// MRO that mixes it in: the builtin type itself, or a standard enumeration deriving from it.
+const ENUM_MIXINS: &[(&str, &str)] = &[
+    ("builtins.str", "builtins.str"),
+    ("builtins.int", "builtins.int"),
+    ("builtins.float", "builtins.float"),
+    ("builtins.bytes", "builtins.bytes"),
+    ("enum.StrEnum", "builtins.str"),
+    ("enum.IntEnum", "builtins.int"),
+    ("enum.IntFlag", "builtins.int"),
 ];
 
 /// CHA fan-out limit: more candidates than this leave the call unresolved (`unknown_calls`).
@@ -818,6 +840,14 @@ pub struct ClassDecl {
     /// the metaclass makes of the class ([`ProjectDecls::attr_write_stores_value`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passes_keywords: bool,
+    /// The `closed=` keyword of the class statement (PEP 728): `Some(true)` only for the literal
+    /// `True`; any other value, one heki cannot read included, is `Some(false)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_keyword: Option<bool>,
+    /// The class statement passes a keyword other than `metaclass=`, `closed=`, and `total=`
+    /// (`extra_items=`, an unpacked mapping): a `TypedDict` it builds may hold other keys.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opens_typed_dict_keys: bool,
     /// `@dataclass_transform(...)` on this class (as a base class or metaclass of the classes it
     /// builds): `Some(frozen_default)`.
     pub transform: Option<bool>,
@@ -1958,12 +1988,6 @@ impl ModuleDecls {
             return None;
         }
         let args = split_top_level(inner, ',');
-        let elem = |i: usize| {
-            Elem::of(
-                args.get(i)
-                    .and_then(|a| self.resolve_annotation_ty_in(a, locals)),
-            )
-        };
         let args = match generic(&class) {
             // Whether the class is a project class with type parameters is decided across the
             // project (`ProjectDecls::declared_ty`).
@@ -1975,28 +1999,17 @@ impl ModuleDecls {
                     })
                     .collect(),
             ),
-            Some(Generic::Items) => Args::items(elem(0)),
-            Some(Generic::Map) => Args::map(elem(0), elem(1)),
-            Some(Generic::Pairs) => Args::items(Elem::Of(Ty::container(
-                "builtins.tuple",
-                Args::Tuple(vec![elem(0), elem(1)]),
-            ))),
-            Some(Generic::Counter) => Args::map(elem(0), Elem::Of(Ty::inst("builtins.int"))),
-            // `tuple[()]` is the empty tuple, `tuple[T, ...]` a tuple of any length.
-            Some(Generic::Tuple) => match args.as_slice() {
-                ["()"] => Args::Tuple(Vec::new()),
-                [_, "..."] => Args::items(elem(0)),
-                _ => Args::Tuple((0..args.len()).map(elem).collect()),
-            },
-            Some(Generic::Held) => Args::result(elem(0)),
-            // `Callable[[A, B], T]`, `Callable[..., T]`: a result that may be `None` is no
-            // instance of a class, though the annotation reads `T | None` as `T`.
-            Some(Generic::Returns) => match args.as_slice() {
-                [_, result] if !self.admits_none_in(result, locals) => {
-                    Args::returns(self.resolve_annotation_ty_in(result, locals))
-                }
-                _ => Args::None,
-            },
+            Some(kind) => crate::types::generic_args(
+                kind,
+                &args,
+                |a| Elem::of(self.resolve_annotation_ty_in(a, locals)),
+                // A result that may be `None` is no instance of a class, though the annotation
+                // reads `T | None` as `T`.
+                |result| match self.admits_none_in(result, locals) {
+                    true => Args::None,
+                    false => Args::returns(self.resolve_annotation_ty_in(result, locals)),
+                },
+            ),
         };
         Some(Ty::container(&class, args))
     }
@@ -2043,7 +2056,7 @@ impl ModuleDecls {
     }
 
     /// The members of a union annotation other than `None`: one type, or instances of at most
-    /// [`crate::types::MAX_UNION`] classes.
+    /// [`crate::types::MAX_DECLARED_UNION`] classes.
     fn union_annotation(&self, members: &[&str], locals: &LocalNames) -> Option<Ty> {
         if let [one] = members {
             return self.resolve_annotation_ty_in(one, locals);
@@ -2056,7 +2069,7 @@ impl ModuleDecls {
             }
             objs.extend(t.members().iter().cloned());
         }
-        Ty::of_members(objs)
+        Ty::of_declared(objs)
     }
 
     /// Whether the subscripted head `head` is `type` or `typing.Type` (an unresolved `Type`
@@ -2131,7 +2144,7 @@ fn special_form(class: &str) -> bool {
 }
 
 /// Split at `sep` outside brackets / parentheses, trimming parts.
-fn split_top_level(text: &str, sep: char) -> Vec<&str> {
+pub(crate) fn split_top_level(text: &str, sep: char) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut start = 0;
@@ -2175,7 +2188,7 @@ fn annotation_allows_none(text: &str) -> bool {
 }
 
 /// `Head[inner]` -> `(Head, inner)`.
-fn subscript(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn subscript(text: &str) -> Option<(&str, &str)> {
     let open = text.find('[')?;
     let inner = text.strip_suffix(']')?.get(open + 1..)?;
     Some((text[..open].trim(), inner))
@@ -2576,6 +2589,15 @@ pub(crate) fn transform_decorator(
 /// Bases that make a class a `NamedTuple` (frozen) or a `TypedDict`.
 const NAMED_TUPLE_BASES: &[&str] = &["typing.NamedTuple", "typing_extensions.NamedTuple"];
 const TYPED_DICT_BASES: &[&str] = &["typing.TypedDict", "typing_extensions.TypedDict"];
+
+/// The bases outside the project a `TypedDict` may list: they declare no key
+/// ([`ProjectDecls::typed_dict_keys`]).
+const TYPED_DICT_KEYLESS_BASES: &[&str] = &[
+    "typing.TypedDict",
+    "typing_extensions.TypedDict",
+    "typing.Generic",
+    "typing_extensions.Generic",
+];
 
 /// Keys into the project declarations: what one analysis read of them
 /// ([`ProjectDecls::record`]), or what an update changed in them ([`DeclPasses`]). An analysis
@@ -4878,6 +4900,40 @@ impl ProjectDecls {
         self.typed_dicts.contains(class)
     }
 
+    /// The keys a value of the project `TypedDict` `class` holds, sorted: the names the class
+    /// bodies along its MRO declare ([`ClassDecl::members`]; a `TypedDict` body declares its keys
+    /// and nothing else). `None` when such a value may hold keys none of them names or heki
+    /// cannot list them: the class is open (a value of a `TypedDict` with more keys, such as a
+    /// subclass, is a value of it), which only PEP 728's `closed=True` on the class or the first
+    /// base that sets `closed=` prevents; a class along the MRO passes `extra_items=` or another
+    /// keyword, names a metaclass, binds a name of its body to code (a method, a call:
+    /// [`ClassDecl::code_attrs`]), or is no project `TypedDict` (besides `TypedDict` and
+    /// `Generic` themselves).
+    pub(crate) fn typed_dict_keys(&self, class: &str) -> Option<Vec<String>> {
+        if !self.is_typed_dict(class) {
+            return None;
+        }
+        let mro = self.mro(class);
+        // The first `closed=` class keyword along the MRO decides.
+        let closed = mro.iter().find_map(|c| self.class(c)?.closed_keyword);
+        if !closed.unwrap_or(false) {
+            return None;
+        }
+        let mut keys = BTreeSet::new();
+        for c in mro {
+            if TYPED_DICT_KEYLESS_BASES.contains(&c.as_str()) {
+                continue;
+            }
+            let decl = self.class(&c).filter(|_| self.is_typed_dict(&c))?;
+            let binds_code = decl.members.iter().any(|m| decl.code_attrs.contains(m));
+            if decl.opens_typed_dict_keys || decl.custom_metaclass || binds_code {
+                return None;
+            }
+            keys.extend(decl.members.iter().cloned());
+        }
+        Some(keys.into_iter().collect())
+    }
+
     /// The small display the module global `fqn` of a project module holds
     /// (`ModuleDecls::small_globals`), through re-exports ([`Self::canonical_value`]), when no
     /// other module changes it
@@ -6126,14 +6182,6 @@ impl ProjectDecls {
     /// decorator's or an `__init_subclass__`'s store on the class it is handed), or it is an
     /// enumeration (`Color("red")` returns a member).
     pub fn may_reuse_instances(&self, class: &str) -> bool {
-        const ENUMS: &[&str] = &[
-            "enum.Enum",
-            "enum.IntEnum",
-            "enum.StrEnum",
-            "enum.Flag",
-            "enum.IntFlag",
-            "enum.ReprEnum",
-        ];
         let mro = self.mro(class);
         mro.iter().any(|c| {
             self.read(|k| note(&mut k.class_facts, c));
@@ -6142,6 +6190,43 @@ impl ProjectDecls {
                 || (self.class(c)).is_some_and(|decl| decl.members.contains("__new__"))
         }) || self.lookup_rebound(&mro, "__new__")
             || self.bound_after_body(&["__new__"])
+    }
+
+    /// The class of the value of a member of the project enumeration `class` (`value`,
+    /// `_value_`): the data type the enumeration mixes in (`class Version(str, Enum)`, an
+    /// `IntEnum`), which the members' values are instances of. `None` without such a mixin, and
+    /// when a project class along the MRO binds `__new__`, which may give the value another
+    /// class.
+    pub(crate) fn enum_value_class(&self, class: &str) -> Option<&'static str> {
+        let mro = self.mro(class);
+        let mut is_enum = false;
+        let mut mixin = None;
+        for c in &mro {
+            self.read(|k| note(&mut k.class_facts, c));
+            if (self.class(c)).is_some_and(|decl| decl.members.contains("__new__")) {
+                return None;
+            }
+            is_enum |= ENUMS.contains(&c.as_str());
+            mixin = mixin.or_else(|| ENUM_MIXINS.iter().find(|(m, _)| m == c).map(|(_, t)| *t));
+        }
+        is_enum.then_some(mixin).flatten()
+    }
+
+    /// Whether reading `attr` on the class object of the project enumeration `class` gives one
+    /// of its members, an instance of `class`: its own body binds the name to a value, not to a
+    /// function, a nested class, or a `__dunder__` or `_sunder_` name, which stay what they are.
+    pub(crate) fn enum_member(&self, class: &str, attr: &str) -> bool {
+        let reserved = attr.starts_with('_') && attr.ends_with('_');
+        if reserved || !(self.class(class)).is_some_and(|decl| decl.members.contains(attr)) {
+            return false;
+        }
+        let mro = self.mro(class);
+        for c in &mro {
+            self.read(|k| note(&mut k.class_facts, c));
+        }
+        mro.iter().any(|c| ENUMS.contains(&c.as_str()))
+            && self.own_method(class, attr).is_none()
+            && self.class(&format!("{class}.{attr}")).is_none()
     }
 
     /// The MRO of `class` as a [`crate::ClassLine`], one copy shared by every site and fact
@@ -6430,7 +6515,7 @@ impl ProjectDecls {
                 None => objs.push(canonical(o)?),
             }
         }
-        Ty::of_members(objs)
+        Ty::of_declared(objs)
     }
 
     /// The type the project name `fqn` names ([`ModuleDecls::type_names`]): that of the first
@@ -7872,6 +7957,11 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             });
         let frozen_keyword = keyword("frozen").and_then(bool_literal);
         let passes_keywords = class.keywords.iter().any(|(k, _)| k != "metaclass");
+        let closed_keyword = keyword("closed").map(|v| bool_literal(v) == Some(true));
+        let opens_typed_dict_keys = class
+            .keywords
+            .iter()
+            .any(|(k, _)| !matches!(k.as_str(), "metaclass" | "closed" | "total"));
         if in_module_body && let Some(params) = class_type_params(class, &bases) {
             type_params.insert(&class.qualname, params);
         }
@@ -7895,6 +7985,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.custom_metaclass = custom_metaclass;
             c.frozen_keyword = frozen_keyword;
             c.passes_keywords = passes_keywords;
+            c.closed_keyword = closed_keyword;
+            c.opens_typed_dict_keys = opens_typed_dict_keys;
             c.members = members;
         }
     }
@@ -10786,7 +10878,7 @@ pub enum Val {
     Class(String),
     /// `super()` inside a method of class `fqn`.
     Super(String),
-    /// An instance of one of two or three classes (sorted).
+    /// An instance of one of the classes of a [`Ty::Union`] (sorted).
     Union(Vec<String>),
     /// One of several named objects ([`Ty::OneOf`]).
     OneOf(Vec<String>),
@@ -11446,14 +11538,20 @@ impl<'a> TypeCtx<'a> {
             ));
         }
         // Layer 2 factory or constructor registered with a lowercase name (`sqlite3.connect`,
-        // `boto3.client`, `open`).
-        let entry = self.catalog(fqn)?;
+        // `boto3.client`, `open`), else what the standard library's stubs declare.
+        let declared = || crate::stub_types::function_result(self.kb.stubs(), fqn);
+        let Some(entry) = self.catalog(fqn) else {
+            return declared();
+        };
         if let Some(rt) = entry.result_class(arg) {
             return Some(Ty::inst(rt));
         }
-        (entry.effects.contains(&ExecEffectKind::UnpooledClientAlloc)
-            && !entry.effects.contains(&ExecEffectKind::BlockingNet))
-        .then(|| Ty::inst(fqn))
+        if entry.effects.contains(&ExecEffectKind::UnpooledClientAlloc)
+            && !entry.effects.contains(&ExecEffectKind::BlockingNet)
+        {
+            return Some(Ty::inst(fqn));
+        }
+        declared()
     }
 
     /// Resolve calling a value (`f(...)`).
