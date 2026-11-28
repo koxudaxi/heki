@@ -162,7 +162,7 @@ its open ones, since the causes come from the decision that made the report heur
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
 
-A refutation is a heki bug unless the program breaks one of the assumptions R1 to R7; the oracle
+A refutation is a heki bug unless the program breaks one of the assumptions R1 to R8; the oracle
 reports such a case as a violation instead (for example a library call whose deciding argument is
 computed, R6), and the generator keeps its programs inside them. The output directory holds
 `summary.json` and one folder per refutation with the project, `finding.json`, and with

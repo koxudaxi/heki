@@ -56,7 +56,9 @@ pub(crate) mod stores;
 mod type_names;
 mod workspace;
 
-pub use fields::{BoundObjects, Changeable, FieldDefault, FieldValues, InitField, InitFields};
+pub use fields::{
+    BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
+};
 pub use forwarded::{ForwardedReturn, ForwardingCall};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
@@ -824,9 +826,9 @@ pub struct ClassDecl {
     /// instance fields ([`ProjectDecls::field_defaults`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dataclass: Option<Dataclass>,
-    /// The fields the constructor a `NamedTuple` or a `@dataclass(frozen=True)` generates for
-    /// the class binds, its own in order ([`ProjectDecls::constructor_fields`]): what an
-    /// instance it makes holds in them. Boxed: few classes have one.
+    /// The fields the constructor a `NamedTuple`, a `@dataclass`, or a `dataclass_transform`
+    /// generates for the class binds, its own in order ([`ProjectDecls::constructor_fields`]):
+    /// what an instance it makes holds in them. Boxed: most classes have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub init_fields: Option<Box<InitFields>>,
     /// The attributes the class's own `__init__` binds to one of its parameters as passed

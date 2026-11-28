@@ -9519,19 +9519,36 @@ fn values_constructions_bind_to_frozen_fields_are_read_once_per_call() {
 
 /// The objects constructions bind to an attribute of a private class
 /// (`FieldValues::held`, `ProjectDecls::constructed_value`): `n` functions, each passed to one
-/// construction of a private frozen dataclass and of a private class whose `__init__` stores
-/// it, and a call through each attribute in another module, which past the candidate limit
-/// runs too many functions to name.
+/// construction of a private frozen dataclass, of one that is not frozen, of a class a
+/// `dataclass_transform` builds, and of a private class whose `__init__` stores it, and a call
+/// through each attribute in another module, which past the candidate limit runs too many
+/// functions to name.
 #[test]
 fn objects_constructions_bind_to_private_attributes_are_joined_once() {
     let shape = |n: usize| {
         let p = Project::new(&format!("bounds_constructed_values_{n}"));
         let mut model = vec![
             "from dataclasses import dataclass".to_owned(),
+            "from typing import dataclass_transform".to_owned(),
+            String::new(),
+            String::new(),
+            "@dataclass_transform()".to_owned(),
+            "def model(cls):".to_owned(),
+            "    return cls".to_owned(),
             String::new(),
             String::new(),
             "@dataclass(frozen=True)".to_owned(),
             "class _Spec:".to_owned(),
+            "    run: object".to_owned(),
+            String::new(),
+            String::new(),
+            "@dataclass".to_owned(),
+            "class _Loose:".to_owned(),
+            "    run: object".to_owned(),
+            String::new(),
+            String::new(),
+            "@model".to_owned(),
+            "class _Modeled:".to_owned(),
             "    run: object".to_owned(),
             String::new(),
             String::new(),
@@ -9548,6 +9565,8 @@ fn objects_constructions_bind_to_private_attributes_are_joined_once() {
                 String::new(),
                 String::new(),
                 format!("SPEC{i} = _Spec(step{i})"),
+                format!("LOOSE{i} = _Loose(step{i})"),
+                format!("MODELED{i} = _Modeled(step{i})"),
                 format!("STORE{i} = _Store(step{i})"),
             ]);
         }
@@ -9555,7 +9574,7 @@ fn objects_constructions_bind_to_private_attributes_are_joined_once() {
             .write("pkg/model.py", &(model.join("\n") + "\n"))
             .write(
                 "pkg/run.py",
-                "from pkg.model import _Spec, _Store\n\n\ndef run(spec: _Spec, store: _Store) -> None:\n    step = spec.run\n    step(1)\n    store.hook(2)\n",
+                "from pkg.model import _Loose, _Modeled, _Spec, _Store\n\n\ndef run(spec: _Spec, store: _Store, loose: _Loose, modeled: _Modeled) -> None:\n    step = spec.run\n    step(1)\n    store.hook(2)\n    loose.run(3)\n    modeled.run(4)\n",
             );
         p
     };
