@@ -3655,7 +3655,15 @@ calls no `vars()` or `exec`), when no class along the MRO may be a data type (a 
 enumerations, a dataclass) and no project class along it names a metaclass. Neither holds when a
 project class along the MRO binds `__new__`, `_missing_` (a member it makes may hold any value),
 `value` or `_value_` (also through `self`, as `__init__` may); and a `match` class pattern
-narrows its subject as `isinstance` does (`IrFunction::class_patterns`).
+narrows its subject as `isinstance` does (`IrFunction::class_patterns`);
+and an instance of a project class deriving from a generic
+container class with arguments is, for the library methods it inherits, an instance of that
+class with those arguments (`ClassDecl::container_base`, the type the base's text names as an
+annotation; `ProjectDecls::library_view`), unless a project class of its family binds
+`__getitem__`, `__missing__`, `__iter__` or the method called (`ClassDecl::members`, any
+class-body binding, or a store after the class). A standard-library class defines the members its
+stubs find at a builtin type along its MRO (`external_defines`: `collections.defaultdict.get`),
+as a builtin type defines its public members.
 
 ### 4.3 Line-number-independent Ratchet baseline (`heki_diagnostics`)
 - **Key**: `BaselineKey = (relative_posix_path, qualname, rule_id, normalized_target)` → `count`

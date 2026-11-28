@@ -3561,6 +3561,67 @@ fn steps_enum_facts() -> Vec<Step> {
     ]
 }
 
+/// The arguments of a container base a project class subscripts (`ClassDecl::container_base`),
+/// which type the items its instances hold for callers in other modules, and a subclass in a
+/// third module that reads items itself (`__missing__`, by a `def` or by an assignment), which
+/// leaves them untyped: a call on an item is unresolved while the base names `Any` or the
+/// subclass exists.
+fn steps_container_items() -> Vec<Step> {
+    const KINDS: &str = "from collections import defaultdict\nfrom typing import Any\n\n\nclass Imports(defaultdict[str, set[str]]):\n    pass\n";
+    const USE: &str = "from pkg.items_kinds import Imports\n\n\ndef first(imports: Imports):\n    return imports[\"typing\"].union(set())\n";
+    const MORE: &str = "from pkg.items_kinds import Imports\n\n\nclass Defaulted(Imports):\n    def __missing__(self, key):\n        return None\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"item-calls\"\nscopes = [\"pkg.items_use.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
+    );
+    const ASSIGNED: &str = "from pkg.items_kinds import Imports\n\n\ndef missing(self, key):\n    return None\n\n\nclass Defaulted(Imports):\n    __missing__ = missing\n";
+    let open = KINDS.replace("set[str]]", "Any]");
+    let unresolved: Reported = &[(5, "EFF201")];
+    vec![
+        Step::new(
+            "a function calls a method on an item of a container subclass",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/items_kinds.py", KINDS.to_owned()),
+                Action::Create("pkg/items_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/items_use.py", &[]),
+        Step::new(
+            "the base names `Any` for the items",
+            vec![save("pkg/items_kinds.py", &open)],
+        )
+        .reported("pkg/items_use.py", unresolved),
+        Step::new(
+            "the base names `set[str]` again",
+            vec![save("pkg/items_kinds.py", KINDS)],
+        )
+        .reported("pkg/items_use.py", &[]),
+        Step::new(
+            "a subclass in another module defines `__missing__`",
+            vec![Action::Create("pkg/items_more.py", MORE.to_owned())],
+        )
+        .reported("pkg/items_use.py", unresolved),
+        Step::new(
+            "the subclass binds `__missing__` by an assignment instead",
+            vec![save("pkg/items_more.py", ASSIGNED)],
+        )
+        .reported("pkg/items_use.py", unresolved),
+        Step::new(
+            "the subclass is deleted",
+            vec![Action::Delete("pkg/items_more.py")],
+        )
+        .reported("pkg/items_use.py", &[]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/items_use.py"),
+                Action::Delete("pkg/items_kinds.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// Step 4: `MUT108` (opt-in, enabled in the project's configuration). The frozen-ness of a class
 /// comes from a decorator in another module, and the in-place change from a helper in a third.
 /// The helper then moves the change of the field to a function of its own and back while its
@@ -9089,6 +9150,7 @@ sessions!(editing, Session::start, {
     unbound_helpers: steps_unbound_helpers,
     module_members: steps_module_members,
     enum_facts: steps_enum_facts,
+    container_items: steps_container_items,
     environment: steps_environment,
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
