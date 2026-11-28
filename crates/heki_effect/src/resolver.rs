@@ -9381,7 +9381,7 @@ fn definitions_bound_again<'i>(
         let Some(mut objects) = objects else { continue };
         objects.sort();
         objects.dedup();
-        if !objects.is_empty() {
+        if (1..=crate::types::MAX_NAMED).contains(&objects.len()) {
             out.push((*name, objects));
         }
     }
@@ -10917,7 +10917,7 @@ pub enum Val {
     /// An instance of one of the classes of a [`Ty::Union`] (sorted).
     Union(Vec<String>),
     /// One of several named objects ([`Ty::OneOf`]).
-    OneOf(Vec<String>),
+    OneOf(Arc<[String]>),
 }
 
 /// A receiver or callee as call resolution sees it, borrowed from a [`Val`].

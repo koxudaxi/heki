@@ -9259,8 +9259,9 @@ stale only in setup or on objects nothing reads again.
 A read is one in the function's own body, on any object of the class: `self.prop`, `obj.prop`
 on a parameter, attribute, or value whose class heki knows (as for `MUT203`),
 `getattr(obj, "prop")`, and `obj.__dict__["prop"]` / `obj.__dict__.get("prop")` and the
-namespace methods that return the entry (`pop`, `setdefault`, `__getitem__`), also on
-`vars(obj)`. The object may be an instance of the read's class or of any project subclass of
+namespace methods that return the entry (`pop`, `setdefault`, `__getitem__`) when the function
+uses it, also on `vars(obj)`: `obj.__dict__.pop("prop", None)` alone invalidates and reads
+nothing. The object may be an instance of the read's class or of any project subclass of
 it. The read is reported when
 an instance of one of those classes runs both the cached property and the method that leaves it
 stale: the first definition of each along its MRO, or one that the definitions before it call
@@ -13494,8 +13495,8 @@ the allowed readers:
   `hasattr(ref, "children")` (which evaluates the attribute) with a constant name: a string
   literal or a string constant, as for `MUT201`;
 - through `ref.__dict__["children"]`, `ref.__dict__.get("children")`, or a namespace method that
-  returns the entry (`pop("children")`, `setdefault("children", v)`, `__getitem__("children")`),
-  also on `vars(ref)` and with a string constant for the key.
+  returns the entry the function uses (`pop("children")`, `setdefault("children", v)`,
+  `__getitem__("children")`), also on `vars(ref)` and with a string constant for the key.
 
 A target can also name an attribute of a module outside the project by its full dotted name
 (`sys._getframe`), or every private member outside the project (`<external>._*`, which leaves

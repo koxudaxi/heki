@@ -4,6 +4,8 @@
 //! unpacked have a class too. Types are hints for finding call targets and the classes of
 //! accessed attributes; they never reach the Soundness lane (ADR-004).
 
+use std::sync::Arc;
+
 use heki_ir::walk::Join;
 use heki_ir::{BinOpKind, BuiltinKind, InstKind, VarId};
 use serde::{Deserialize, Serialize};
@@ -22,6 +24,12 @@ pub(crate) const MAX_UNION: usize = 3;
 /// through a class hierarchy (`resolver::CHA_CANDIDATE_LIMIT`). A declaration of more classes
 /// has no tracked type.
 pub(crate) const MAX_DECLARED_UNION: usize = crate::resolver::CHA_CANDIDATE_LIMIT;
+
+/// Most named objects a [`Ty::OneOf`] keeps: as many as a table of functions holds
+/// (`ModuleDecls::tables`), an item of which is one of its values. A value of more has no
+/// tracked type, so a chain of merges each adding an object stops growing its values there
+/// instead of keeping every object before it at every link.
+pub(crate) const MAX_NAMED: usize = 256;
 
 /// What the Advisory lane knows about a value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -45,9 +53,9 @@ pub enum Ty {
     /// An instance of one of two to [`MAX_DECLARED_UNION`] classes (sorted by class, one entry
     /// per class): more than [`MAX_UNION`] only as an annotation declares them.
     Union(Vec<Obj>),
-    /// One of two or more named objects, by fqn (sorted): what several paths bind, or
+    /// One of two to [`MAX_NAMED`] named objects, by fqn (sorted): what several paths bind, or
     /// an item of a table of functions (`HANDLERS[kind]`). Calling it calls one of them.
-    OneOf(Vec<String>),
+    OneOf(Arc<[String]>),
 }
 
 /// What a `functools.partial` object passes its callable besides the call's own arguments
@@ -556,17 +564,17 @@ impl Ty {
         Some(Ty::Partial(Box::new(callable), held))
     }
 
-    /// The value that is one of the named objects `fqns`: one of them, a [`Ty::OneOf`] of more,
-    /// or `None` for none. A value keeps every object it may be, which the source names: how
-    /// many a call follows is the call's to decide (`resolver::CHA_CANDIDATE_LIMIT`).
+    /// The value that is one of the named objects `fqns`: one of them, a [`Ty::OneOf`] of at
+    /// most [`MAX_NAMED`], or `None` for none or more. How many of them a call follows is the
+    /// call's to decide (`resolver::CHA_CANDIDATE_LIMIT`).
     pub(crate) fn one_of(fqns: impl IntoIterator<Item = String>) -> Option<Ty> {
         let mut out: Vec<String> = fqns.into_iter().collect();
         out.sort();
         out.dedup();
         match out.len() {
             1 => out.pop().map(Ty::Ref),
-            0 => None,
-            _ => Some(Ty::OneOf(out)),
+            n if (2..=MAX_NAMED).contains(&n) => Some(Ty::OneOf(out.into())),
+            _ => None,
         }
     }
 }
@@ -1149,7 +1157,8 @@ mod tests {
         assert_eq!(nested.join(&partial(&g, Held::Nothing)), None);
         assert_eq!(list(Elem::Of(f.clone())).depth(), 2);
         // A value is one of the named objects it names: one, those of a choice, none for an
-        // instance. One name is that object; more are a choice, however many; none, nothing.
+        // instance. One name is that object; more are a choice, up to a table's entries; none
+        // or more, nothing.
         let names = |n: usize| (0..n).map(|i| format!("m.f{i}"));
         let choice = Ty::one_of(names(2).rev()).unwrap();
         assert_eq!(choice, Ty::OneOf(names(2).collect()));
@@ -1159,6 +1168,7 @@ mod tests {
         assert_eq!(Ty::one_of(["m.f".to_owned(), "m.f".to_owned()]), Some(f));
         assert_eq!(Ty::one_of(names(0)), None);
         assert_eq!(Ty::one_of(names(100)).unwrap().named().len(), 100);
+        assert_eq!(Ty::one_of(names(MAX_NAMED + 1)), None);
     }
 
     #[test]

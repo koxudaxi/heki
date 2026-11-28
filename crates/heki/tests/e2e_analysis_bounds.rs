@@ -8277,11 +8277,13 @@ fn allowed_values(n: usize) -> String {
 
 /// A call through a table of `n` functions, and through a name a chain of `n` branches binds to
 /// one of them, under a boundary reporting what it cannot judge with `allowed-callees` naming
-/// every one: a value keeps each function it may be, the call lists them past the cap
-/// (`resolver::CHA_CANDIDATE_LIMIT`), and the walk judges it without entering them.
+/// every one: a value keeps each function it may be, as many as a table keeps (256), the call
+/// lists them past the cap (`resolver::CHA_CANDIDATE_LIMIT`), and the walk judges it without
+/// entering them. One function more is no table, and the chain's value has no type: both calls
+/// stay unresolved.
 #[test]
 fn calls_through_hundreds_of_allowed_values_are_judged() {
-    let found = check_linear(512, |n| {
+    let shape = |n| {
         let p = Project::new(&format!("bounds_allowed_values_{n}"));
         p.write(
             "pyproject.toml",
@@ -8289,8 +8291,15 @@ fn calls_through_hundreds_of_allowed_values_are_judged() {
         )
         .write("m.py", &allowed_values(n));
         p
-    });
+    };
+    let found = check_linear(256, shape);
     assert!(found.is_empty(), "{found:#?}");
+    let found = check(&shape(257));
+    let mut reported: Vec<&str> = (found.iter())
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    reported.sort_unstable();
+    assert_eq!(reported, ["pick", "run"], "{found:#?}");
 }
 
 /// `n` module lists of a function that does not block, a function choosing one of them through a

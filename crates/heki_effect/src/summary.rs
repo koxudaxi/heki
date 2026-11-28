@@ -5826,12 +5826,14 @@ impl<'a> Extractor<'a> {
                 }
                 // `obj.__dict__.get("attr"[, default])`, `.pop(key)`, `.setdefault(key, v)` and
                 // `.popitem()` return a value of the namespace: a read of that key, or of a name
-                // heki cannot read.
-                if matches!(
-                    method.as_str(),
-                    "get" | "pop" | "setdefault" | "popitem" | "__getitem__"
-                ) && let Some(owner) = self.dict_of.get(recv).cloned()
-                {
+                // heki cannot read. A change whose entry the function drops reads nothing:
+                // `obj.__dict__.pop("prop", None)` only invalidates.
+                let returns_entry = match method.as_str() {
+                    "get" | "__getitem__" => true,
+                    "pop" | "setdefault" | "popitem" => !self.shape.readers(*dst).is_empty(),
+                    _ => false,
+                };
+                if returns_entry && let Some(owner) = self.dict_of.get(recv).cloned() {
                     let key = match method.as_str() {
                         "popitem" => None,
                         _ => args.first().and_then(|a| self.resolved_str(*a)),

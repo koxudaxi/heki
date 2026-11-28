@@ -890,8 +890,9 @@ pub(super) fn record(
     decls.stores_elsewhere = foreign.map(Box::new);
 }
 
-/// Most entries a table keeps ([`ModuleDecls::tables`]).
-const TABLE_ENTRIES: usize = 256;
+/// Most entries a table keeps ([`ModuleDecls::tables`]): an item is one of its values, as many
+/// as a value may be one of.
+const TABLE_ENTRIES: usize = crate::types::MAX_NAMED;
 
 /// [`ModuleDecls::tables`]: the module body's stores of a global it binds once (`body`, typed
 /// by `types`), outside a loop, to a dict display with string-literal keys and no `**`

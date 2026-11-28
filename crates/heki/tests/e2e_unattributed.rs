@@ -488,6 +488,12 @@ def named_setdefault(config: Config) -> object:
     return config.__dict__.setdefault("debug", 1)  # EFF201
 
 
+def entries_dropped(config: Config, key: str) -> None:
+    config.__dict__.pop(key, None)
+    vars(config).popitem()
+    vars(config).setdefault("debug", 1)
+
+
 def named_dunder(config: Config) -> object:
     return vars(config).__getitem__("debug")  # EFF201
 
