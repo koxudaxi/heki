@@ -461,19 +461,19 @@ impl ProjectDecls {
         })
     }
 
-    /// Whether code of the project other than the class's own methods may store `attr` on an
-    /// instance of exactly `class`, which [`Self::field_holds_given`] reads from the stores of
-    /// the classes along the MRO ([`Self::attr_store`]; an attribute annotated with a class holds
-    /// an instance of it under R2, no function or class): a store through a receiver of no class
-    /// heki knows, through a receiver of a class along the MRO in another module, or in its
-    /// module through another receiver than `self` ([`super::ClassDecl::unowned_attrs`]).
+    /// Whether code of the project other than the constructor may store `attr` on an instance
+    /// of exactly `class`, beyond the stores of an attribute without a declared type that
+    /// [`Self::field_holds_given`] reads from each class along the MRO ([`Self::attr_store`]):
+    /// a store through a receiver of no class heki knows, through a receiver of a class along
+    /// the MRO in another module, or in its module of an attribute it declares a type for
+    /// (`Callable[...]`, [`super::ClassDecl::annotated_stores`]).
     fn stored_outside_constructor(&self, class: &str, attr: &str) -> bool {
         self.attr_stored_untyped(attr)
             || self.mro(class).iter().any(|c| {
                 self.read(|k| note(&mut k.class_facts, c));
                 self.attr_stored_elsewhere(c, attr)
                     || (self.class(c)).is_some_and(|d| {
-                        (d.unowned_attrs.binary_search_by(|a| (**a).cmp(attr))).is_ok()
+                        (d.annotated_stores.binary_search_by(|a| (**a).cmp(attr))).is_ok()
                     })
             })
     }

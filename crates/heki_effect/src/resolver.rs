@@ -778,6 +778,13 @@ pub struct ClassDecl {
     /// is no class the class's own methods alone decide ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub unowned_attrs: Box<[Box<str>]>,
+    /// Of a class with generated-constructor fields (`init_fields`): the attributes the
+    /// module's code stores in its instances that the class declares a type for, sorted, which
+    /// `attr_stores` leaves to the declaration (`Callable[...]`, a class): through `self` or
+    /// another receiver of the class, also through `object.__setattr__`
+    /// ([`ProjectDecls::field_holds_given`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub annotated_stores: Box<[Box<str>]>,
     /// The only stores heki cannot name are those `__setstate__` makes from its state, which
     /// restore what an instance held when pickle or copy took the state
     /// ([`ProjectDecls::restores_hold`]).

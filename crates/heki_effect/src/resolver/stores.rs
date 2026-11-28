@@ -456,6 +456,7 @@ impl Joins {
                 }
                 StoreTarget::Attr(class, attr) => {
                     if declares_items(decls, class, attr) {
+                        (out.annotated.entry(class.clone()).or_default()).insert(attr.clone());
                         continue;
                     }
                     let store = match (established, joined) {
@@ -486,6 +487,7 @@ struct Decided {
     restoring: BTreeSet<String>,
     in_place: BTreeMap<String, BTreeSet<String>>,
     unowned: BTreeMap<String, BTreeSet<String>>,
+    annotated: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Whether the module's stores into `attr` of `class` decide nothing of the attribute's type:
@@ -535,6 +537,13 @@ impl Decided {
         for (qualname, attrs) in self.unowned {
             if let Some(class) = decls.classes.get_mut(&qualname) {
                 class.unowned_attrs = attrs.into_iter().map(Box::from).collect();
+            }
+        }
+        for (qualname, attrs) in self.annotated {
+            if let Some(class) = decls.classes.get_mut(&qualname)
+                && class.init_fields.is_some()
+            {
+                class.annotated_stores = attrs.into_iter().map(Box::from).collect();
             }
         }
     }

@@ -720,6 +720,18 @@ class Modeled:
     run: Callable[[Field], bool]
 
 
+@dataclass_transform(frozen_default=True, field_specifiers=(field,))
+def record(cls: Any) -> Any:
+    return cls
+
+
+@record
+class Recorded:
+    name: str
+    when: Callable[[Field], bool] | None = None
+
+
+RECORDS: tuple[Recorded, ...] = (Recorded("a", when=require),)
 LOOSE = (_Loose(require), _Loose(noop, other=noop))
 MODELED = _Modeled("a", require)
 BASED = _Based(run=require)
@@ -728,7 +740,7 @@ DERIVED = _Derived(noop, noop)
 
 const GENERATED_CALLS: &str = r#"from __future__ import annotations
 
-from pkg.defs import Loose, Modeled, _Based, _Derived, _Loose, _Modeled
+from pkg.defs import RECORDS, Loose, Modeled, _Based, _Derived, _Loose, _Modeled
 from pkg.model import Field, noop, require
 
 
@@ -764,13 +776,18 @@ def transform_in_view(field: Field) -> bool:
     return Modeled(noop).run(field)
 
 
+def optional_through_a_table(field: Field) -> bool:
+    return any(r.when is not None and r.when(field) for r in RECORDS)  # writes
+
+
 def public_transform(item: Modeled, field: Field) -> None:
     item.run(field)  # unresolved
 "#;
 
 /// A field of a dataclass that is not frozen, or of a class a `dataclass_transform` of the
-/// project builds (through a decorator function, or a base class and its subclasses, the base's
-/// fields first), holds what the construction in view passed, and, of a private class, what every
+/// project builds (through a decorator function, frozen by default or not, or a base class and
+/// its subclasses, the base's fields first), holds what the construction in view passed (also
+/// an optional field, through a table of instances), and, of a private class, what every
 /// construction passes, the field's default among them: no code of the project stores it.
 #[test]
 fn a_dataclass_or_transform_field_holds_what_its_constructions_pass() {
