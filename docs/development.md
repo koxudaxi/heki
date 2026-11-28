@@ -55,9 +55,11 @@ $ cargo nextest run --workspace --cargo-profile ci
   from the table still runs in exactly one shard; a stale table only unbalances them. After a
   change that adds slow tests, write the table again from the logs of a run (`ci_test_shards.py
   durations`, one comma-separated list of logs per platform or coverage).
-- A pull request leaves `lsp_oracle` out of the Windows shards: it compares the language server
-  with `heki check` on one machine and does not depend on the platform. Pushes to main, releases,
-  and manual runs run it on Windows too.
+- A pull request builds the workspace crates on Windows at `opt-level` 0 (the dependencies stay
+  optimized and cached) and leaves `lsp_oracle` out of the Windows shards: it compares the
+  language server with `heki check` on one machine, does not depend on the platform, and would take
+  four times as long at that level. Pushes to main, releases, and manual runs build the optimized
+  tests and run everything on Windows too.
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
 - Coverage runs the same way, in the `ci-coverage` profile (the workspace crates as in `dev`: optimizing them changes
