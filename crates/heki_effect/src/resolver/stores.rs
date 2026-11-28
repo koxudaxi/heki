@@ -865,7 +865,7 @@ pub(super) fn record(
             };
             let mut own = Joins::default();
             let classifier = Classifier::new(&cx0, decls, s, &types, &declared, &unfixed);
-            classifier.classify(&mut own, Some(&mut foreign));
+            classifier.classify(&mut own, &mut foreign);
             changed.extend(classifier.changed_globals());
             let named = first_reads.consulted.take().into_iter().collect();
             let trace = first_reads.recorder.take();
@@ -1169,7 +1169,7 @@ fn infer_stores(
     cx.forget_inferred();
     let types = cx.infer_types(s.f);
     let mut own = Joins::default();
-    Classifier::new(cx, decls, s, &types, declared, unfixed).classify(&mut own, Some(foreign));
+    Classifier::new(cx, decls, s, &types, declared, unfixed).classify(&mut own, foreign);
     own
 }
 
@@ -2592,9 +2592,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
-    /// Join the function's stores into the module's (`own`) and, when given, into what the
-    /// module stores into other modules (`foreign`).
-    fn classify(&self, own: &mut Joins, foreign: Option<&mut Foreign>) {
+    /// Join the function's stores into the module's (`own`) and into what the module stores
+    /// into other modules (`foreign`).
+    fn classify(&self, own: &mut Joins, foreign: &mut Foreign) {
         let f = self.s.f;
         let mut out = Sink { own, foreign };
         let mut namespaces: Vec<(VarId, VarId)> = Vec::new();
@@ -2712,10 +2712,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
         match load.of {
             LoadOf::Name(name) => {
                 if let Some(fqn) = self.decls.fixed_import(name) {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        let fqn = self.cx.project.canonical(fqn);
-                        foreign.globals.entry(fqn).or_default().changed_by(added);
-                    }
+                    let fqn = self.cx.project.canonical(fqn);
+                    out.foreign
+                        .globals
+                        .entry(fqn)
+                        .or_default()
+                        .changed_by(added);
                 } else if self.decls.unknown_globals.contains(name) {
                     // An annotation types the items any change adds, as it types every store.
                     let declared = self.declared_store(name, changed_object);
@@ -2746,16 +2748,16 @@ impl<'c, 'f> Classifier<'c, 'f> {
                             }
                         }
                         Holder::Module(m) => {
-                            if let Some(foreign) = out.foreign.as_deref_mut() {
-                                let fqn = format!("{m}.{attr}");
-                                foreign.globals.entry(fqn).or_default().changed_by(added);
-                            }
+                            let fqn = format!("{m}.{attr}");
+                            out.foreign
+                                .globals
+                                .entry(fqn)
+                                .or_default()
+                                .changed_by(added);
                         }
                         Holder::Class(class) => {
-                            if let Some(foreign) = out.foreign.as_deref_mut() {
-                                let attrs = foreign.attrs.entry(class).or_default();
-                                attrs.entry(attr.to_owned()).or_default().changed_by(added);
-                            }
+                            let attrs = out.foreign.attrs.entry(class).or_default();
+                            attrs.entry(attr.to_owned()).or_default().changed_by(added);
                         }
                     }
                 }
@@ -2814,19 +2816,15 @@ impl<'c, 'f> Classifier<'c, 'f> {
                         .insert(StoreTarget::Global(attr.to_owned()));
                 }
                 Holder::Module(m) => {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        foreign
-                            .globals
-                            .entry(format!("{m}.{attr}"))
-                            .or_default()
-                            .in_place = true;
-                    }
+                    out.foreign
+                        .globals
+                        .entry(format!("{m}.{attr}"))
+                        .or_default()
+                        .in_place = true;
                 }
                 Holder::Class(class) => {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        let attrs = foreign.attrs.entry(class).or_default();
-                        attrs.entry(attr.to_owned()).or_default().in_place = true;
-                    }
+                    let attrs = out.foreign.attrs.entry(class).or_default();
+                    attrs.entry(attr.to_owned()).or_default().in_place = true;
                 }
             }
         }
@@ -2884,22 +2882,19 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// namespace or a mapping, a value read from data) is not noted, as R1 takes a special
     /// method to be bound under its own name.
     fn on_class(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
-        let Some(foreign) = out
-            .foreign
-            .as_deref_mut()
-            .filter(|_| self.may_be_class(obj))
-        else {
+        if !self.may_be_class(obj) {
             return;
-        };
+        }
+        let on_classes = &mut out.foreign.on_classes;
         match name {
             AttrName::Named(n) => {
-                foreign.on_classes.insert(StoredName::Named(n.to_string()));
+                on_classes.insert(StoredName::Named(n.to_string()));
             }
             AttrName::OneOf(names) => {
-                (foreign.on_classes).extend(names.iter().cloned().map(StoredName::Named));
+                on_classes.extend(names.iter().cloned().map(StoredName::Named));
             }
             AttrName::Built { head, tail } => {
-                foreign.on_classes.insert(StoredName::Built {
+                on_classes.insert(StoredName::Built {
                     head: head.clone(),
                     tail: tail.clone(),
                 });
@@ -3040,10 +3035,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
     ) {
         let module = self.cx.module_name();
         let holders = self.holders(obj);
-        if holders.is_empty()
-            && let Some(foreign) = out.foreign.as_deref_mut()
-        {
-            foreign.untyped.insert(attr.to_owned());
+        if holders.is_empty() {
+            out.foreign.untyped.insert(attr.to_owned());
         }
         let StoredValue {
             ty: value,
@@ -3069,22 +3062,23 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     );
                 }
                 Holder::Module(m) => {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        let stored = foreign.globals.entry(format!("{m}.{attr}")).or_default();
-                        stored.stored.add(value);
-                    }
+                    let stored = out
+                        .foreign
+                        .globals
+                        .entry(format!("{m}.{attr}"))
+                        .or_default();
+                    stored.stored.add(value);
                 }
                 Holder::Class(class) => {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        let stored = foreign
-                            .attrs
-                            .entry(class)
-                            .or_default()
-                            .entry(attr.to_owned())
-                            .or_default();
-                        stored.stored.add(value);
-                        stored.none |= may_be_none;
-                    }
+                    let stored = out
+                        .foreign
+                        .attrs
+                        .entry(class)
+                        .or_default()
+                        .entry(attr.to_owned())
+                        .or_default();
+                    stored.stored.add(value);
+                    stored.none |= may_be_none;
                 }
             }
         }
@@ -3111,10 +3105,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
         };
         let holders = self.holders(obj);
         if holders.is_empty() {
-            let (Some(attrs), Some(foreign)) = (&named, out.foreign.as_deref_mut()) else {
+            let Some(attrs) = &named else {
                 return self.unnamed(out, obj, None, name, true);
             };
-            foreign
+            out.foreign
                 .untyped_deleted
                 .extend(attrs.iter().map(|attr| (*attr).to_owned()));
             return;
@@ -3154,11 +3148,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
         }
         out.own.unowned.extend(unowned);
-        if let Some(out) = out.foreign.as_deref_mut() {
-            for (class, attr) in foreign {
-                let deleted = out.attrs.entry(class).or_default();
-                deleted.entry(attr.to_owned()).or_default().deleted = true;
-            }
+        for (class, attr) in foreign {
+            let deleted = out.foreign.attrs.entry(class).or_default();
+            deleted.entry(attr.to_owned()).or_default().deleted = true;
         }
     }
 
@@ -3214,10 +3206,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
             _ => None,
         };
         let holders = self.holders(obj);
-        if holders.is_empty()
-            && let Some(foreign) = out.foreign.as_deref_mut()
-        {
-            foreign.untyped_unnamed = true;
+        if holders.is_empty() {
+            out.foreign.untyped_unnamed = true;
         }
         for holder in holders {
             match holder {
@@ -3238,9 +3228,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 }
                 Holder::Module(m) if m == self.cx.module_name() => out.own.any_global = true,
                 Holder::Module(fqn) | Holder::Class(fqn) => {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        foreign.unnamed.insert(fqn);
-                    }
+                    out.foreign.unnamed.insert(fqn);
                 }
             }
         }
@@ -3430,7 +3418,7 @@ struct NamespaceUses {
 /// Where the stores of a function go.
 struct Sink<'s> {
     own: &'s mut Joins,
-    foreign: Option<&'s mut Foreign>,
+    foreign: &'s mut Foreign,
 }
 
 /// What a store binds ([`Classifier::store_through`]).
