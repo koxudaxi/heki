@@ -199,6 +199,12 @@ standard library are not typed yet, and neither is anything from a package outsi
 library. An instance of a project class keeps the project's own facts; only library classes read
 the stubs.
 
+Of the methods a call may run through the class hierarchy, a union, or a `Protocol`, heki
+follows only those whose parameters can bind the call's arguments: Python raises `TypeError`
+instead of running the others. A call that unpacks with `*`, or with `**` a mapping heki does
+not build, keeps every method its arguments might bind, and a call none of them can take keeps
+them all.
+
 ## When heki cannot tell
 
 A rewrite and an exact report make the same choice when information is missing, in opposite
