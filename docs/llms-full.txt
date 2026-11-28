@@ -13,19 +13,24 @@ Source: https://heki.koxudaxi.dev/
   <img src="assets/heki-banner.png" alt="heki: a snake in front of a brick wall" width="600">
 </p>
 
-🧱 heki (壁, Japanese for "wall") is a static checker for Python, written in Rust. It tracks side
-effects and mutations across function calls, and checks a 100,000-line project in a few seconds.
+🧱 heki (壁, Japanese for "wall") checks the semantics of Python code. It does not replace Ruff or
+your type checker (mypy, Pyright, Pyrefly, or ty): it is a third layer that runs next to them.
+Ruff checks syntax and style, and the type checkers check declared types. heki follows aliases,
+helpers, and file boundaries to find which function a call really runs, which state it changes,
+and which effects it has. It is written in Rust and checks a 100,000-line project in a few
+seconds.
 
-Ruff checks syntax and style, and mypy, Pyright, Pyrefly, and ty check types. heki checks what
-your code does: which effects a call reaches and which state it changes, across functions and
-files.
+This stops a pull request that passes the syntax checks and strict type checking but changes
+what the code does. With no configuration, `heki check` reports a shared cache changed in place,
+a read-only argument changed by a helper, a database query in a loop, a lock taken again while it
+is held, and a blocking call in `async` code. The same run enforces the rules only your project
+knows: who owns a piece of state, which change must invalidate a cache, and where I/O may happen.
 
-It works on two levels. With no configuration, it catches bugs such as blocking calls in `async`
-code, database queries in loops, and in-place changes to read-only parameters. On top of that, it
-enforces the walls your project writes as [contracts](https://heki.koxudaxi.dev/configuration/#contracts): which
-functions may change a field, call a function, or reach I/O.
+You write those rules as [contracts](https://heki.koxudaxi.dev/configuration/#contracts). A contract uses the results of
+the same analysis to decide, in every pull request, whether a change, a call, or an I/O is
+allowed. The `async` checks are one use of that analysis among the others.
 
-![heki check in a terminal: EFF101 reports a blocking call two helpers below an async def with no configuration, and MUT201 a write to Order.items through a helper outside the functions a contract allows, each with its call chain](https://heki.koxudaxi.dev/assets/example-check.svg)
+![heki check in a terminal: MUT114 reports, with no configuration, a dict that an lru_cache function returned and another file changes in place, and MUT201 a write to Order.items through a helper outside the functions a contract allows, with its call chain](https://heki.koxudaxi.dev/assets/example-check.svg)
 
 <p>
   <a class="md-button md-button--primary" href="getting-started/">Getting Started</a>
@@ -45,29 +50,32 @@ functions may change a field, call a function, or reach I/O.
 
 ### A bug found with no configuration
 
-Each file looks fine on its own: the bug is in the call chain.
+Each file looks fine on its own, and the types are right: the bug is in what the cache shares.
 
 ```python
-# app/users.py
-import requests
+# app/config.py
+from functools import lru_cache
 
 
-def fetch_name(user_id: int) -> str:
-    return requests.get(f"https://api.example.com/users/{user_id}", timeout=5).text
-
-
-def load_user(user_id: int) -> dict[str, str]:
-    return {"id": str(user_id), "name": fetch_name(user_id)}
+@lru_cache(maxsize=64)
+def base_headers(region: str) -> dict[str, str]:
+    return {"Accept": "application/json", "X-Region": region}
 ```
 
 ```python
 # app/api.py
-from app.users import load_user
+from app.config import base_headers
 
 
-async def get_user(user_id: int) -> dict[str, str]:
-    return load_user(user_id)
+def request_headers(region: str, token: str) -> dict[str, str]:
+    headers = base_headers(region)
+    headers["Authorization"] = f"Bearer {token}"
+    return headers
 ```
+
+`lru_cache` hands the same dict to every call with the same `region`. `request_headers` writes a
+token into it, so a later caller of `base_headers` for that region sends the token of whoever
+called `request_headers` last.
 
 ### A wall your project writes
 
@@ -117,22 +125,28 @@ def add_gift_wrap(order: Order) -> None:
     append_to(order.items, "gift-wrap")
 ```
 
-The image at the top is `heki check` on these examples: `EFF101` with no configuration, and
-`MUT201` from the contract. The same code passes mypy, Pyright, Pyrefly, and ty in strict mode
-(`mypy --strict`, Pyright's `strict`, Pyrefly's `strict` preset, every ty rule as an error), and
-Ruff with every rule on asks only for docstrings and copyright lines.
+tach and import-linter stop at the import layers, and every import here is allowed; heki follows
+the write through the helper, as it follows any change, call, or I/O across helpers and aliases.
 
-### How heki differs
+The image at the top is `heki check` on these examples: `MUT114` with no configuration, and
+`MUT201` from the contract. The same code passes Ruff, and mypy, Pyright, Pyrefly, and ty in
+strict mode (`mypy --strict`, Pyright's `strict`, Pyrefly's `strict` preset, every ty rule as an
+error). Ruff with every rule on asks only for docstrings, copyright lines, and an `__init__.py`.
+
+### Works alongside Ruff, your type checker, and import-linter
+
+heki does not replace these tools: run it next to them. Each one models one layer of the code,
+and heki checks what the code does across files.
 
 | Tool | Models | heki adds |
 | --- | --- | --- |
-| Ruff | syntax and style | the effects behind a call: a blocking call, a query, or a write, wherever it happens |
+| Ruff | syntax and style | the behavior behind a call, across files: the state it changes, a shared cache changed in place, a database query in a loop, a lock taken again while it is held, I/O where it should not happen, a blocking call in `async` code |
 | mypy, Pyright, Pyrefly, ty | declared types | in-place changes, through aliases and helpers, to `frozen`, `ReadOnly`, and `Final` fields and to `Sequence` / `Mapping` / `AbstractSet` arguments |
-| tach, import-linter | which modules may import which | which functions write or read a field, call a function, or reach I/O; import rules that know when each import runs (experimental); planned: reading these tools' contracts as heki contracts |
+| tach, import-linter | the import layers: which modules may import which | which functions write or read a field, call a function, or reach I/O, and which changes must invalidate a cache, through helpers and aliases; import rules that know when each import runs (experimental); planned: reading these tools' contracts as heki contracts |
 
-Use heki next to these tools; its configuration, suppression comments, and output formats follow
-Ruff's. [Design Philosophy](https://heki.koxudaxi.dev/philosophy/) says why heki works this way and compares its checks
-with what Rust and Haskell enforce.
+Its configuration, suppression comments, and output formats follow Ruff's.
+[Design Philosophy](https://heki.koxudaxi.dev/philosophy/) says why heki works this way and compares its checks with what
+Rust and Haskell enforce.
 
 ## 🧭 What heki can do
 
@@ -144,14 +158,14 @@ was checked by hand, with no false claim ([Rule precision](https://heki.koxudaxi
 
 | What goes wrong | Rule |
 | --- | --- |
-| A blocking call that a call in an `async def` always runs, several helpers below | [`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) |
-| A new HTTP, database, or RPC client (or a request without a session) on every iteration of a loop over data | [`EFF102`](https://heki.koxudaxi.dev/rules/loop-unpooled-client/) |
+| A list, dict, or set that an `lru_cache` / `cache` function returned, changed in place | [`MUT114`](https://heki.koxudaxi.dev/rules/cached-result-mutation/) |
+| A `Sequence` / `Mapping` / `AbstractSet` argument changed in place by a helper | [`MUT110`](https://heki.koxudaxi.dev/rules/readonly-param-mutation/) |
+| A change of a builtin container that is lost because the object is new and nothing holds it (`list(xs).sort()`) | [`MUT119`](https://heki.koxudaxi.dev/rules/change-lost-on-new-object/) |
 | A database statement on every iteration of a loop over data | [`EFF103`](https://heki.koxudaxi.dev/rules/loop-db-query/) |
+| A new HTTP, database, or RPC client (or a request without a session) on every iteration of a loop over data | [`EFF102`](https://heki.koxudaxi.dev/rules/loop-unpooled-client/) |
 | A lock that is not reentrant, taken again while it is held, so the thread or task waits for itself | [`EFF109`](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/) |
 | A call of a generator function whose generator nothing iterates, so its body never runs | [`EFF116`](https://heki.koxudaxi.dev/rules/generator-never-iterated/) |
-| A `Sequence` / `Mapping` / `AbstractSet` argument changed in place by a helper | [`MUT110`](https://heki.koxudaxi.dev/rules/readonly-param-mutation/) |
-| A list, dict, or set that an `lru_cache` / `cache` function returned, changed in place | [`MUT114`](https://heki.koxudaxi.dev/rules/cached-result-mutation/) |
-| A change of a builtin container that is lost because the object is new and nothing holds it (`list(xs).sort()`) | [`MUT119`](https://heki.koxudaxi.dev/rules/change-lost-on-new-object/) |
+| A blocking call that a call in an `async def` always runs, several helpers below | [`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) |
 | A DataFrame or array concatenated with itself on every loop iteration | [`DATA101`](https://heki.koxudaxi.dev/rules/loop-carried-concat/) |
 | A list rebuilt, or a dict or set merged, on every loop iteration, and a nested-loop join | `OPT101`, `OPT102`, `OPT113` ([fixes](https://heki.koxudaxi.dev/fixes/)) |
 
@@ -197,7 +211,7 @@ in its instructions, but not a contract that `heki check` enforces:
 ## 🚀 Try it in 5 minutes
 
 1. In your project's root (the directory with `pyproject.toml`), run `uvx heki check`. An exact
-   error, like `EFF101` above, fails the run (exit code 1). Warnings are printed but don't fail it
+   error, like `MUT114` above, fails the run (exit code 1). Warnings are printed but don't fail it
    unless you pass `--fail-on warning`.
 
 2. Ask what fits the project with [`heki recommend`](https://heki.koxudaxi.dev/recommend/) (experimental). It writes no
@@ -1364,6 +1378,14 @@ Two independent questions decide whether heki offers the rewrite:
 | **Profitability:** is the rewrite faster for every input? | unconditional, or size-dependent (it can be slower for tiny inputs or for loops that run zero times) |
 
 ### Safety
+
+A rewrite keeps the program's behavior when the function returns an equal result or raises the
+same exception type, makes the same calls into other code in the same order, changes shared
+objects the same way, and ends the same way. Run time, memory, `id()` values, traceback line
+numbers, and the messages of builtin exceptions are not kept
+([observational equivalence](https://github.com/koxudaxi/heki/blob/main/ARCHITECTURE.md#31-observational-equivalence)):
+after an `OPT120` fix, `q[0]` of an empty queue still raises `IndexError`, with the message of a
+`deque`.
 
 | Obligations | What you get |
 | ----------- | ------------ |
@@ -2837,6 +2859,7 @@ the installed release changed, and the changelog on GitHub lists every release.
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier and severity, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract) on a contract, it leaves `fail-on`, the severities, and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, and the baseline entries that matched none. See [Unused suppressions](https://heki.koxudaxi.dev/configuration/#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule). |
+| `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing). |
 
 - A rule is named by its code (`EFF101`), its name (`async-blocking-call`), a code prefix
@@ -3988,8 +4011,11 @@ fail = true
 ```
 
 - Other warnings and heuristic reports stay advisory: `fail = true` does not change `fail-on`,
-  the rules' severities, or the tier of a report. The outputs (text, JSON, SARIF, GitHub
-  annotations) are the same with and without it.
+  the rules' severities, or the tier of a report. The outputs (text, JSON, SARIF) are the same
+  with and without it. Only the level of a GitHub annotation, which says whether its report
+  fails the run, follows it: an `error` report of a contract is an `error` annotation with
+  `fail = true` and a `warning` one without it (see
+  [Continuous integration](https://heki.koxudaxi.dev/adoption/#continuous-integration)).
 - A report that several contracts find stands for each of them, and fails the run when one of
   them has `fail = true`. A `MUT202` report is of the `readonly-returns` tables naming a producer
   the changed value may come from: all of them when the change reaches the producer's result
@@ -4690,7 +4716,7 @@ the baseline must be newer than 0.4.0 before a rewritten baseline is committed.
 
 ## pre-commit
 
-The hook passes the staged Python and TOML files to `heki check --touched`, which passes over a
+The hook passes the staged Python, stub (`.pyi`), and TOML files to `heki check --touched`, which passes over a
 TOML file that is not part of the configuration. heki follows calls across files, so it still
 analyzes the whole project, but it shows and fails on only the reports in those files and the
 reports whose call chain reaches one of them: after a change to `app/users.py`, the `EFF101` in
@@ -4711,6 +4737,10 @@ report cannot be told from the code after it, so:
   [includes](https://heki.koxudaxi.dev/configuration/#several-configuration-files), the summary snapshot, the baseline)
   shows every report, as a run without `--touched` does: a contract added to `heki.toml` is checked in the
   whole project.
+
+pre-commit passes only the files a commit leaves in place, so a commit that deletes a configuration
+file, a stub, or a module does not run the hook for it: the whole-project run in continuous
+integration covers it.
 
 Use `--touched` while editing and in the hook, and run the whole project, with the baseline, before
 finishing a change and in continuous integration. A local hook may also pass the files as paths
@@ -4745,8 +4775,8 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: uvx heki==0.11.0 check --touched
             language: system   # needs uv on PATH
-            types_or: [python, toml]
-            files: '(\.py|^(pyproject|heki|\.heki)\.toml)$'
+            types_or: [python, pyi, toml]
+            files: '\.(py|pyi|toml)$'
             pass_filenames: true
             require_serial: true
             verbose: true      # show warnings: they do not fail the hook
@@ -4764,8 +4794,8 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             entry: heki check --touched
             language: python
             additional_dependencies: [heki==0.11.0]
-            types_or: [python, toml]
-            files: '(\.py|^(pyproject|heki|\.heki)\.toml)$'
+            types_or: [python, pyi, toml]
+            files: '\.(py|pyi|toml)$'
             pass_filenames: true
             require_serial: true
             verbose: true      # show warnings: they do not fail the hook
@@ -4821,9 +4851,19 @@ the run now.
         sarif_file: heki.sarif
     ```
 
-Warnings and heuristic reports become annotations without failing the step (a heuristic report
-of an `error` rule is an `error` annotation); `fail-on = "warning"` in `[tool.heki.lint]` (or
-`--fail-on warning`) makes them fail it, as in pre-commit.
+Each annotation is one workflow command at the reported location: its title names the rule
+(`heki EFF101`, `heki EFF101 (heuristic)` for a heuristic report), and its body is the message followed by one
+`related: <path>:<line>:<col>: <message>` line per related location (the hops of a call chain, in order).
+
+The level of an annotation says whether its report fails the run. A report that fails it keeps
+its severity, `error` or `warning`; one that does not is a `warning`, so an annotation reads as
+a failure only when the step fails on it. Warnings and heuristic reports do not fail the step:
+by default a heuristic report of an `error` rule is a `warning` annotation. `fail-on =
+"warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes them fail it, as in pre-commit,
+and the heuristic `error` is then an `error` annotation; so are the reports of a contract with
+[`fail = true`](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract) and of a rule
+[`lint.fail`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) names. The JSON, SARIF, and text
+formats give each report its severity.
 
 In GitHub Actions (`GITHUB_ACTIONS=true`), `heki check` writes these annotations without
 `--output-format github`. To keep the text output there, pass `--output-format full`, or set
@@ -4838,13 +4878,38 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' pyproject.toml heki.toml .heki.toml | xargs -0 -r uvx heki==0.11.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.11.0 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
 
-`--diff-filter=d` leaves out deleted files, and `xargs -r` skips the run when no Python file
-changed.
+`'*.toml'` takes in every configuration file, also one listed in
+[`include`](https://heki.koxudaxi.dev/configuration/#several-configuration-files) under another name; heki passes over a
+TOML file that is not part of its configuration. `--diff-filter=d` leaves out deleted files, and
+`xargs -r` skips the run when no Python, stub, or TOML file changed. A path that names no
+analyzed file (a typo, a file outside the analyzed directories, an excluded one) is named in a
+warning, and the run goes on with the others. With `--unmatched-paths error` (or
+[`unmatched-paths = "error"`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) in `[tool.heki.lint]`),
+it stops the run with exit code 2 instead, so a wrong path fails the job rather than passing it on
+nothing.
+
+A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
+though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
+request that deletes one should run the whole project (`uvx heki==0.11.0 check`). With
+`--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
+variable before it is tested, so the test holds under `set -o pipefail` too:
+
+```yaml
+- run: |
+    deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml')
+    if [ -n "$deleted" ]; then
+      uvx heki==0.11.0 check
+    else
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.11.0 check --touched
+    fi
+  env:
+    BASE: ${{ github.base_ref }}
+```
 
 With SARIF:
 
@@ -5137,7 +5202,7 @@ Options:
           Preview fixes as a unified diff without writing files
 
       --touched <FILE>...
-          Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the baseline) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning
+          Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the baseline) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
 
       --select <SELECT>
           Comma-separated rule codes, prefixes, or slugs to enable
@@ -5168,6 +5233,11 @@ Options:
 
       --fail-on <FAIL_ON>
           Exit with code 1 on reports of this severity or higher: `error` (the default), or `warning` to fail on warnings too (`lint.fail-on`). A heuristic report counts as a warning. A report of a contract with `fail = true` fails the run at either
+          
+          [possible values: error, warning]
+
+      --unmatched-paths <SEVERITY>
+          What to do with a path given to report on (`--touched`, a file among PATHS) that names no analyzed file: `warning` (the default) names it and goes on, `error` stops the run with exit code 2 before it reports or rewrites anything (`lint.unmatched-paths`)
           
           [possible values: error, warning]
 
@@ -11678,6 +11748,18 @@ query `list` makes; `list(**kw)` and `list(*args)` block the fix (`deque` reads 
 argument as `maxlen`), and so does a list a starred target or pattern makes (`first, *q =
 items`), which has no display to rewrite. Only `q = q[1:]` is a front pop: `q[1:n]` and
 `q[1::2]` are not.
+
+`q.extend(x)` and `q += x` make the same length query of `x` (`__len__`, else
+`__length_hint__`), and their `deque` forms do not, so the fix needs an `x` whose query runs no
+code: a builtin container, a string, or a `range` (a display, `list(...)`, `range(n)`). Any
+other `x` blocks it, a generator expression and the result of a project function among them, and
+so does `q.extend(*parts)`.
+
+An operation that raises on the list raises the same exception type on the `deque`, with the
+`deque`'s message: `q[0]` of an empty queue raises `IndexError` with `deque index out of range`
+instead of `list index out of range`, and `q.remove(x)` of a missing item a `ValueError` that
+names a deque. A fix keeps the types of builtin exceptions, not their messages
+([what a fix keeps](https://heki.koxudaxi.dev/fixes/#safety)).
 
 
 ---
