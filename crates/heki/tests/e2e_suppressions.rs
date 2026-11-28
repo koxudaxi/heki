@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 const UNUSED: &str = "[tool.heki.lint]\nreport-unused-suppressions = true\n";
 const CODES_REQUIRED: &str = "[tool.heki.lint]\nrequire-suppression-codes = true\n";
+const EXACT: &str = "[tool.heki.lint]\nbaseline-exact = true\n";
 
 /// A blocking call in `async def` (`EFF101`, exact and on by default) under each kind of
 /// suppression.
@@ -255,7 +256,11 @@ fn baseline_entries_that_matched_nothing_fail_the_run_when_asked() {
         entry("a.py", "EFF117", "Shared.items"),
     );
     let clean = "async def handler():\n    return 1\n";
-    for (name, config, unused) in [("entries_off", "", false), ("entries_on", UNUSED, true)] {
+    for (name, config, unused) in [
+        ("entries_off", "", false),
+        ("entries_on", UNUSED, true),
+        ("entries_exact", EXACT, true),
+    ] {
         let p = project(name, config, clean);
         p.write("b.py", clean);
         p.write("heki-baseline.toml", &baseline);
@@ -277,6 +282,39 @@ fn baseline_entries_that_matched_nothing_fail_the_run_when_asked() {
             !unused,
             "{stderr}"
         );
+        // An entry of a rule that did not run is not judged.
+        assert!(
+            stderr.contains(
+                "note: baseline entry a.py::handler EFF117 `Shared.items` can shrink 1 -> 0"
+            ),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn an_exact_baseline_fails_on_an_entry_that_can_shrink() {
+    let two = "import time\n\n\nasync def handler():\n    time.sleep(1)\n    time.sleep(2)\n";
+    for (name, config, fails) in [("exact_off", "", false), ("exact_on", EXACT, true)] {
+        let p = project(name, config, two);
+        let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "--update-baseline"]);
+        assert_eq!(code, 0, "{stderr}");
+        let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+        assert_eq!(code, 0, "{stderr}");
+        assert!(!stderr.contains("can shrink"), "{stderr}");
+        p.write("a.py", &two.replace("    time.sleep(2)\n", ""));
+        let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+        let level = if fails { "error" } else { "note" };
+        assert!(
+            stderr.contains(&format!("{level}: baseline entry a.py::handler EFF101 `time.sleep` can shrink 2 -> 1 (`--update-baseline`)")),
+            "{stderr}"
+        );
+        assert_eq!(code, i32::from(fails), "{stderr}");
+        // A `--touched` run judges the entries in view only.
+        p.write("b.py", "x = 1\n");
+        let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "--touched", "b.py"]);
+        assert_eq!(code, 0, "{stderr}");
+        assert!(!stderr.contains("can shrink"), "{stderr}");
     }
 }
 
@@ -285,7 +323,15 @@ fn a_baseline_entry_of_a_withheld_heuristic_report_still_matches() {
     // `OPT101` is exact, and its report here is heuristic (`x` escapes to `sink`, so the rewrite
     // is not proven): recorded with `--heuristic`, it is withheld without it.
     let escaping = "def build(items, sink):\n    x = []\n    for i in items:\n        x = x + [i]\n        sink(x)\n    return x\n";
-    let p = project("entries_withheld", UNUSED, escaping);
+    for (name, config) in [
+        ("entries_withheld", UNUSED),
+        ("entries_withheld_exact", EXACT),
+    ] {
+        withheld_report_matches_its_entry(&project(name, config, escaping));
+    }
+}
+
+fn withheld_report_matches_its_entry(p: &Project) {
     let (code, _, stderr) = p.heki(&[
         "check",
         "--heuristic",

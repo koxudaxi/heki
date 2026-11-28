@@ -122,6 +122,32 @@ fn a_report_points_into_the_included_file_and_the_group() {
 }
 
 #[test]
+fn a_report_names_the_reason_of_the_group_its_entry_comes_from() {
+    let groups = "[tool.heki.groups]\nfields = { reason = \"The store owns them.\", entries = [\"pkg.m.Model.fields\"] }\n\n[[tool.heki.write-owners]]\nname = \"fields\"\ntargets = [\"@fields\"]\nallowed-writers = [\"pkg.store.*\"]\n";
+    assert_eq!(
+        locations(&project("locations_reason", groups))[1],
+        at(
+            "pyproject.toml",
+            5,
+            56,
+            "`targets` entry `pkg.m.Model.fields` from group `fields`, reason \"The store owns them.\""
+        )
+    );
+    // A place `entry-sources` names keeps the reason of the entry.
+    let named =
+        format!("{groups}entry-sources = {{ \"pkg.m.Model.fields\" = \"gen/tables.py:20\" }}\n");
+    assert_eq!(
+        locations(&project("locations_reason_named", &named))[1],
+        at(
+            "gen/tables.py",
+            20,
+            1,
+            "`targets` entry `pkg.m.Model.fields`, reason \"The store owns them.\""
+        )
+    );
+}
+
+#[test]
 fn source_and_entry_sources_name_the_places_shown_instead() {
     let named = format!("{OWNER}source = \"gen/tables.py:12\"\n");
     assert_eq!(
@@ -190,6 +216,19 @@ fn the_places_leave_the_baseline_as_it_was() {
     with_sources.check(&update);
     assert_eq!(
         with_sources.read("heki-baseline.toml"),
+        plain.read("heki-baseline.toml")
+    );
+    let reasoned = OWNER.replace(
+        "targets = [\"pkg.m.Model.fields\"]",
+        "targets = [\"@fields\"]",
+    );
+    let reasoned = format!(
+        "[tool.heki.groups]\nfields = {{ reason = \"The store owns them.\", entries = [\"pkg.m.Model.fields\"] }}\n\n{reasoned}"
+    );
+    let with_reason = project("locations_baseline_reasoned", &reasoned);
+    with_reason.check(&update);
+    assert_eq!(
+        with_reason.read("heki-baseline.toml"),
         plain.read("heki-baseline.toml")
     );
     let (code, stdout, stderr) = with_sources.check(&["--baseline", "heki-baseline.toml"]);

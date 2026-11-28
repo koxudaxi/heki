@@ -238,9 +238,9 @@ The recorded set can only shrink:
 | Situation | `heki check` | `heki check --update-baseline` |
 | --------- | ------------ | ------------------------------ |
 | No baseline file yet | an error (exit code 2) | records today's findings |
-| A finding was fixed | a note that the entry can shrink; with [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1) | records the smaller entry |
+| A finding was fixed | a note that the entry can shrink; with [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1); with [`baseline-exact`](#exact-baselines), every entry that can shrink is | records the smaller entry |
 | An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an exact error, and for a warning or a heuristic report with [`fail-on = "warning"`](configuration.md#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1) |
-| A recorded exact report is heuristic now | a note that the entry can shrink | records it as heuristic |
+| A recorded exact report is heuristic now | a note that the entry can shrink; an error with [`baseline-exact`](#exact-baselines) | records it as heuristic |
 | A file could not be analyzed (a syntax error, an unreadable file) | reports the error and the other files' findings (exit code 2); a run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 To record new findings on purpose, delete the baseline and record it again.
@@ -250,6 +250,33 @@ updates only the entries of the files below its paths: the entries of the other 
 they are, since the run did not analyze them. A baseline written before version 3 is updated
 whole first. `--update-baseline` takes directories: a file given to `heki check` selects what is
 shown, and a baseline records every report of what a run covers.
+
+### Exact baselines
+
+By default an entry that allows more than the run found only gets a note, so a fixed finding
+stays allowed until someone runs `--update-baseline`. To make the baseline hold exactly today's
+findings, set `baseline-exact`:
+
+```toml
+[tool.heki.lint]
+baseline-exact = true
+```
+
+```console
+$ heki check
+error: baseline entry app/x.py::f MUT204 `app.db:Session.commit` can shrink 2 -> 1 (`--update-baseline`)
+```
+
+- Every entry that can shrink is an error (exit code 1): a smaller count, a recorded exact
+  report that is heuristic now, an [import cycle group](#import-cycle-groups) that lost modules,
+  and an entry that matched no report, as with
+  [`report-unused-suppressions`](configuration.md#unused-suppressions).
+- An entry is judged as an unused one is: when the run checked its files and its rule ran on
+  each. An entry of a rule the run left off (not selected, a heuristic rule without
+  `--heuristic`, `per-file-ignores`) keeps its note; a run over part of the project judges the
+  entries of the files below its paths, and `--touched` the entries in view.
+- A heuristic report that the run withholds (an exact rule's report without `--heuristic`)
+  counts for its entry, so an entry it fills is no error.
 
 ### What an entry allows
 
@@ -313,7 +340,8 @@ A group is covered when one entry holds all of its modules, whichever import clo
 its report shows and whichever function holds that import:
 
 - A group that lost modules, or split into several groups, is covered: a note says the entry
-  can shrink to the groups there are now, and `--update-baseline` records them.
+  can shrink to the groups there are now (an error with [`baseline-exact`](#exact-baselines)),
+  and `--update-baseline` records them.
 - A group with a module no entry of it holds is a regression, and so is a group joining two
   recorded groups: the note names the groups it joins and the modules none of them holds. A
   renamed module is such a module.

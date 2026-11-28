@@ -799,6 +799,7 @@ heuristic = true                     # prefixes and the defaults also select the
 fail-on = "warning"                  # warnings and heuristic reports fail heki check too (default: "error")
 fail = ["IMP101"]                    # the reports of these rules fail heki check whatever their tier (default: none)
 unmatched-paths = "error"            # a --touched path or file PATH that names no analyzed file stops heki check (default: "warning")
+baseline-exact = true                # a baseline entry that can shrink fails heki check (default: false, a note)
 
 [tool.heki.lint.severity]
 MUT101 = "warning"
@@ -838,6 +839,11 @@ message = "render entry points must not mutate model state"
   `"ignore"` turns it off; unset, only a run over the whole project judges), with the existing
   names one part away, and `heki recommend` lists them. Each entry is matched as its rule
   matches it (`heki_rules::unmatched`); `--watch` and the language server do not report them.
+- **Reasons for allowances**: a named group may be a table with a `reason`, which every report
+  of its entries shows (the innermost group with one gives it); `allowance-reasons =
+  "required"` on a contract makes each entry of its allowing keys come from such a group. The
+  fold (`heki_env::fold`) checks it for every reader; a reason is metadata and changes no match,
+  report, or baseline key.
 
 ### 9.3 Inline suppressions (no conflict with Ruff's `RUF100`)
 - **Recommended (no configuration, no conflict with Ruff)**: `# heki: ignore` /

@@ -1367,6 +1367,14 @@ impl RatchetBaseline {
         out
     }
 
+    /// Whether the stale entry `entry` ([`Self::compare`]) still allows more than `found`, the
+    /// sites of its key with others the comparison did not see (reports a run withholds): in
+    /// this baseline's terms for a key of one place; a group entry can shrink to the groups of
+    /// [`StaleEntry::within`] whatever else is found.
+    pub fn shrinks(&self, entry: &StaleEntry, found: Tally) -> bool {
+        entry.key.is_group() || entry.allowed.shrinks_to(found, self.version)
+    }
+
     /// The key this baseline holds the report `d` under: its own, or, for a report of a name an
     /// import takes (`Diagnostic::key_module`) that this baseline has no entry for, the entry of
     /// the module, as baselines wrote it before reports named the import.
