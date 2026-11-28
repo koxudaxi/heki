@@ -18,7 +18,7 @@ use crate::decorators;
 use crate::only_read::{LiteralAnnotation, ParamAnnotation};
 use crate::ownership;
 use crate::readonly::{ContainerFamily, ContainerKind, FamilyLevel, FamilyRole};
-use crate::types::{Added, Args, Elem, Ty, generic, typing_generic};
+use crate::types::{Added, Args, Elem, Held, Ty, generic, typing_generic};
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
 use heki_env::HekiConfig;
@@ -48,6 +48,7 @@ mod chained_methods;
 mod fields;
 mod forwarded;
 mod getattr_exports;
+mod handed;
 mod init_containers;
 mod package_paths;
 mod returns;
@@ -58,6 +59,7 @@ mod workspace;
 
 pub use fields::{Changeable, FieldDefault, FieldValues, InitField, InitFields};
 pub use forwarded::{ForwardedReturn, ForwardingCall};
+pub use handed::HandingCall;
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
 pub(crate) use type_names::type_expression_text;
@@ -985,10 +987,10 @@ pub struct PartialAttr {
 
 impl PartialAttr {
     /// What the object holds for its callable: keywords or nothing.
-    pub(crate) fn held(&self) -> crate::types::Held {
+    pub(crate) fn held(&self) -> Held {
         match self.keywords {
-            true => crate::types::Held::Keywords,
-            false => crate::types::Held::Nothing,
+            true => Held::Keywords,
+            false => Held::Nothing,
         }
     }
 }
@@ -1146,6 +1148,23 @@ pub struct FunctionDecl {
     /// The parameters of enclosing functions a nested scope reads through its closure cells.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured_params: Option<Box<CapturedParams>>,
+    /// The parameters (bit `i`; a nested scope's captured ones at their positions) whose value
+    /// the function calls on its own thread, itself, in a nested function it calls, or through
+    /// a function it hands the value to ([`handed::complete`]): a call binding one to a known
+    /// function runs that function there.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub calls_params: u64,
+    /// Those of [`Self::calls_params`] whose call is awaited, which runs an `async def`'s body.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub awaits_params: u64,
+    /// The calls that may hand a parameter on, from which completing the declarations decides
+    /// [`Self::calls_params`] ([`handed::record`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handing: Option<Box<[HandingCall]>>,
+}
+
+fn is_zero(mask: &u64) -> bool {
+    *mask == 0
 }
 
 /// The parameters of the functions enclosing a nested scope (a comprehension or generator
@@ -1362,8 +1381,9 @@ pub struct ModuleDecls {
     /// another spelling ([`Self::definition_path`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private_members: bool,
-    /// Module global `name -> type` of the instance it holds (`client = httpx.Client()`): the
-    /// join of every store of the module (`stores::record`).
+    /// Module global `name -> type` of the instance or the `functools.partial` object it holds
+    /// (`client = httpx.Client()`, `MARK = partial(mark, deep=True)`): the join of every store
+    /// of the module (`stores::record`, [`kept_in_declarations`]).
     pub global_types: BTreeMap<String, Ty>,
     /// Module globals bound once, by the module body, to a dict display whose keys are string
     /// literals and some of whose values are functions, classes, or instances whose fields hold
@@ -8202,9 +8222,13 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             captured_params: captured_params
                 .get(f.qualname.as_str())
                 .map(|c| Box::new(c.clone())),
+            calls_params: 0,
+            awaits_params: 0,
+            handing: None,
         };
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
     }
+    handed::record(input.ir, &mut decls, &captured_params);
     readonly_metadata(input, &mut decls);
     decls.small_globals = input.ir.constants.displays.clone();
     decls.calls_setstate = stores::calls_setstate(input);
@@ -10347,16 +10371,20 @@ fn complete_decls(
     crate::capacity::record(input, &cx, &mut decls);
     decls.field_values = fields::field_values(input, &cx);
     forwarded::complete(input, &mut decls, project);
+    handed::complete(input, &mut decls, project);
     decls
 }
 
 /// Whether the declarations keep an inferred type of a global or a `self` attribute: an
 /// instance, a union of instances, a class object (`FACTORY: type[Model] = Model`,
 /// `self.kind = kind` of a `kind: type[Model]`), or a coroutine of one (`self.ready =
-/// self.setup()`, awaited in another method).
+/// self.setup()`, awaited in another method), or a `functools.partial` object of named objects
+/// (`MARK: Final = partial(mark, deep=True)`), which a call through the name calls
+/// ([`Ty::Partial`]). A name bound to a named object itself is an alias ([`module_aliases`]).
 fn kept_in_declarations(t: &Ty) -> bool {
     match t {
         Ty::Inst(_) | Ty::Union(_) | Ty::Class(_) => true,
+        Ty::Partial(callable, _) => !Ty::named(callable).is_empty(),
         Ty::Coroutine(result) => kept_in_declarations(result),
         _ => false,
     }
@@ -11485,6 +11513,20 @@ impl<'a> TypeCtx<'a> {
         mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<Ty> {
         let symbol = self.called_symbol(fqn);
+        // A partial object calls its callable, past the arguments it holds, which shift the
+        // call's: what the callable gives, its arguments not followed.
+        if let Symbol::Global(_) = symbol
+            && let Some((callable, _)) = self.global_partial(fqn)
+        {
+            let unknown: fn(Option<u8>, Option<&str>) -> Option<ArgFact> = |_, _| None;
+            let mut results = Ty::named(&callable).iter().map(|c| {
+                (self.project.name_holds(c) == NameHolds::Definition)
+                    .then(|| self.symbol_result(c, self.called_symbol(c), unknown))
+                    .flatten()
+            });
+            let first = results.next()??;
+            return results.try_fold(first, |acc, t| acc.join(&t?));
+        }
         if through == CalledThrough::Name
             && matches!(symbol, Symbol::Class(_) | Symbol::Function(..))
         {
@@ -11574,21 +11616,64 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// What calling a `functools.partial` object holding `held` runs, `target` being what calling
+    /// its callable runs: that, with the call's own positions. Held positions shift them past ones
+    /// heki does not know, and held keywords may decide what a library call does, which the
+    /// catalog reads from the arguments the call shows: such calls stay unresolved.
+    pub(crate) fn through_partial(held: Held, target: Callee) -> Callee {
+        match (held, target) {
+            (Held::Positions, _) | (Held::Keywords, Callee::External(_)) => Callee::Unresolved,
+            (_, target) => target,
+        }
+    }
+
+    /// The callable a call of the name `fqn` calls, and what the object holds, when the name is
+    /// a module global holding a `functools.partial` object of functions or classes
+    /// ([`ModuleDecls::global_types`]). A partial object of another global, which pass 1 types
+    /// by its name (`partial(other.MARK)`), is not followed: the names may lead back to it.
+    pub(crate) fn global_partial(&self, fqn: &str) -> Option<(Ty, Held)> {
+        match self.called_symbol(fqn) {
+            Symbol::Global(Ty::Partial(callable, held))
+                if (Ty::named(&callable).iter())
+                    .all(|c| !matches!(self.called_symbol(c), Symbol::Global(_))) =>
+            {
+                Some((*callable, held))
+            }
+            _ => None,
+        }
+    }
+
+    /// What calling the name `fqn`, which is `symbol`, runs: a function, the `__init__` a class's
+    /// MRO finds, or a library symbol.
+    fn definition_targets(&self, fqn: &str, symbol: Symbol<'_>) -> Callee {
+        match symbol {
+            Symbol::Function(key, _) => Callee::Project(vec![key], false),
+            Symbol::Class(_) => constructor(
+                self.project,
+                fqn,
+                self.project.class_targets(fqn, "__init__", self.kb),
+            ),
+            Symbol::Module | Symbol::Global(_) | Symbol::Unknown | Symbol::Unread => {
+                Callee::Unresolved
+            }
+            Symbol::External => Callee::External(fqn.to_owned()),
+        }
+    }
+
     /// Calling a named class constructs exactly that class: its `__init__` is the one its MRO
     /// finds. A class object that may be a subclass (`cls(...)`) runs any of theirs.
     pub(crate) fn call_targets(&self, callee: Option<Recv<'_>>) -> Callee {
         match callee.filter(|c| !c.says_nothing()) {
             Some(Recv::Ref(fqn)) => match self.called_symbol(fqn) {
-                Symbol::Function(key, _) => Callee::Project(vec![key], false),
-                Symbol::Class(_) => constructor(
-                    self.project,
-                    fqn,
-                    self.project.class_targets(fqn, "__init__", self.kb),
-                ),
-                Symbol::Module | Symbol::Global(_) | Symbol::Unknown | Symbol::Unread => {
-                    Callee::Unresolved
+                // `helpers.MARK(f)` of a module global `MARK = partial(mark, deep=True)`, whose
+                // callables are no globals ([`Self::global_partial`]).
+                Symbol::Global(_) if let Some((callable, held)) = self.global_partial(fqn) => {
+                    let target = named_targets(Ty::named(&callable), |c| {
+                        self.definition_targets(c, self.called_symbol(c))
+                    });
+                    Self::through_partial(held, target)
                 }
-                Symbol::External => Callee::External(fqn.to_owned()),
+                symbol => self.definition_targets(fqn, symbol),
             },
             Some(Recv::Class(class)) => constructor(
                 self.project,
@@ -11683,9 +11768,9 @@ impl<'a> TypeCtx<'a> {
             Recv::Ref(owner) if self.project.is_project_class(owner) => !self
                 .project
                 .call_rebound(&format!("{}.{method}", self.project.canonical(owner))),
-            Recv::Ref(owner) => !self
-                .project
-                .call_rebound(&self.project.object_named(&format!("{owner}.{method}"))),
+            Recv::Ref(owner) => {
+                self.name_targets_complete(&self.project.object_named(&format!("{owner}.{method}")))
+            }
             // The library method `super()` finds looks names up on the instance, of any class
             // the value may be (R2).
             Recv::Super(owner) => {
@@ -11753,13 +11838,24 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the
+    /// project does not bind the name to another object ([`ProjectDecls::call_rebound`]), and
+    /// when it holds a `functools.partial` object ([`Self::global_partial`]), its callable is
+    /// one name the project does not bind again either.
+    fn name_targets_complete(&self, fqn: &str) -> bool {
+        !self.project.call_rebound(fqn)
+            && self.global_partial(fqn).is_none_or(
+                |(callable, _)| matches!(callable, Ty::Ref(c) if !self.project.call_rebound(&c)),
+            )
+    }
+
     /// Whether `callee`, what [`Self::resolve_call`] resolves calling `value` to, is every
     /// implementation the call can run: a function or class named exactly, unless the project
     /// binds the name to another object ([`ProjectDecls::call_rebound`]), or an instance's
     /// `__call__` as for a method.
     pub fn call_targets_complete(&self, value: Option<&Val>, callee: &Callee) -> bool {
         match value {
-            Some(Val::Ref(fqn)) => !self.project.call_rebound(fqn),
+            Some(Val::Ref(fqn)) => self.name_targets_complete(fqn),
             Some(Val::Inst(class, false)) => self
                 .project
                 .instance_targets_complete(class, "__call__", callee, self.kb),
@@ -11964,8 +12060,9 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// Whether `recv.method(...)` calls a `functools.partial` object of a class attribute that
-    /// holds keywords ([`PartialAttr::keywords`]) on some class `recv` may be: the call passes
-    /// the callable keywords it does not show, which may bind any parameter.
+    /// holds keywords ([`PartialAttr::keywords`]) on some class `recv` may be, or of a global of
+    /// the module `recv` ([`Self::global_partial`]): the call passes the callable keywords it
+    /// does not show, which may bind any parameter.
     pub(crate) fn calls_partial_with_keywords(&self, recv: Option<&Val>, method: &str) -> bool {
         let holds_keywords = |recv: Recv<'_>| {
             // Past the limit the call has too many targets to bind (`alias_call_targets`).
@@ -11980,9 +12077,20 @@ impl<'a> TypeCtx<'a> {
                     })
                 })
         };
+        // A module global holding one (`helpers.MARK(f)`).
+        let global_holds_keywords = |owner: &str| {
+            let member = self.project.object_named(&format!("{owner}.{method}"));
+            self.global_partial(&member)
+                .is_some_and(|(_, held)| held == Held::Keywords)
+        };
         match self.dispatch_classes(recv) {
             Some(classes) => classes.iter().any(|c| holds_keywords(Recv::Inst(c))),
-            None => recv.and_then(Val::recv).is_some_and(holds_keywords),
+            None => match recv {
+                Some(Val::Ref(owner)) if !self.project.is_project_class(owner) => {
+                    global_holds_keywords(owner)
+                }
+                _ => recv.and_then(Val::recv).is_some_and(holds_keywords),
+            },
         }
     }
 
