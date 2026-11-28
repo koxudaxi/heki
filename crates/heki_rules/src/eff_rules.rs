@@ -1271,6 +1271,7 @@ impl<'r> Boundary<'r> {
             .find(|(_, t)| {
                 t.key.is_some() && t.matches(&w.class_qualname, &w.attr) && !own_init(t)
             })?;
+        // `Class.attr` of `Class.attr["key"]`, the class of `Class["key"]`.
         let (container, _) = split_item(&entry.text)?;
         (!allowed).then(|| (container.to_owned(), (key, position)))
     }
@@ -2308,8 +2309,8 @@ impl<'a> Reach<'a> {
                 .find(|(_, t)| !own_init(t))
         {
             let text = match &t.key {
-                Some(_) => t.text.clone(),
-                None => undeclared_text(&t.text, &w.attr),
+                None if !t.names_items() => undeclared_text(&t.text, &w.attr),
+                _ => t.text.clone(),
             };
             buckets.push((WriteBucket::Undeclared(text), Some(("write-universe", ui))));
         }
@@ -2762,13 +2763,7 @@ impl<'a> Reach<'a> {
             }
             let mut named = (b.write_targets.iter().filter(|_| b.writes_targets))
                 .chain(&b.write_universe)
-                .filter(|t| match &w.what {
-                    Unresolved::Receiver(attr) => t.matches_attr(attr),
-                    Unresolved::Name(class) | Unresolved::Existing(class) => {
-                        t.classes.contains(class)
-                    }
-                    Unresolved::Anything => true,
-                })
+                .filter(|t| t.may_write_unresolved(&w.what))
                 .peekable();
             // A class's own initialization (constructing a fresh object) is not a write, as in
             // `collect_writes`, also through the helpers it hands `self` to. Which target the

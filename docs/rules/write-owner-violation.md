@@ -96,11 +96,33 @@ may write. A computed key, a plain attribute store (`field._cache = v`,
 target can also name one entry of the container an attribute holds, `Class.attr["key"]`: it matches
 the writes of that key (`field.extras["init"] = v`, `field.extras[INIT]` with a string constant,
 `field.extras.pop("init")`, `del field.extras["init"]`, `field.extras["init"].append(v)`, and a
-store operation called with the key, `set_extra(field, "init", v)` writing `field.extras[key]`,
-reported at the call), not a write of the whole container (`field.extras = {}`, `field.extras.update(...)`) or with a computed
+store operation called with the key, `set_extra(field, "init", v)` writing `field.extras[key]`
+or changing it in place, reported at the call), not a write of the whole container (`field.extras = {}`, `field.extras.update(...)`) or with a computed
 key, which are writes of `Class.attr`, as are the entries a loop takes from `values()` or
 `items()` and an entry a helper changes. When a contract names both a container and one of its
 entries, a write of the entry is reported once, under the entry.
+
+With `unlisted-attributes = "report"`, a write of an attribute of an object of a class a target
+covers is reported too when no target of any `write-owners` contract covering that class names
+it (`writes `pkg.model.Field.alias` (by attribute), an attribute no target names`): rebinding or
+deleting it, `setattr` with a constant name, and changing its container in place, judged like a
+target write (allowed writers, a class's own initialization, `fresh-objects`). A `__dict__` key
+is left to `unlisted-dict-keys`.
+
+A target can also name the items of the instances of a project class deriving from a builtin
+`dict`, `list`, or `set` (`collections.defaultdict` and the other standard-library classes
+deriving from one included): `Class[*]` all of them, `Class["key"]` the entry of one constant key,
+as `Class.attr["key"]` does. They match item stores and deletions (`imports["k"] = v`,
+`del imports["k"]`), the mutating methods the class inherits (`setdefault`, `pop`, `update`,
+`clear`, `add`, `append`, ...), and changes in place of an item (`imports["k"].add(v)`), also of
+an instance an attribute holds (`model.imports["k"] = v` writes `Model.imports` and the items) and
+through a helper handed the instance or that attribute (`fill(model.imports)`), reported at the
+call. The class's own methods are writers
+like any other; a class whose MRO has a project `__setitem__` or `__delitem__` runs that method
+for the store or the deletion, which is its write (`super().__setitem__(key, value)`). A change
+through a value of unknown class is not tied to such a target, and neither an in-place operator
+(`imports |= other`) nor a change of an item a loop over the instance itself steps to
+(`for row in rows: row.append(x)`) is followed.
 
 The written object's class is the one heki infers for it, with annotations as hints: a
 parameter, local, attribute, or return annotation, including the items of `list[...]`,
@@ -364,3 +386,5 @@ No automatic fix.
     project subclasses of `Class` (a private name overrides nothing).
   - `unlisted-dict-keys`: `"ignore"` (default) or `"report"`: also report a constant `__dict__`
     key of a target's class that no target of any `write-owners` contract names.
+  - `unlisted-attributes`: `"ignore"` (default) or `"report"`: also report an attribute of a
+    target's class that no target of any `write-owners` contract names.

@@ -4,6 +4,7 @@
 //! the values of a function on its own budget.
 
 use super::{Extractor, ItemOf, ItemStep, ObjAttr, joined_item};
+use crate::EntryKey;
 use heki_ir::walk::{Budget, Facts, Join, Sparse, fixpoint};
 use heki_ir::{InstKind, PhiNode, VarId};
 use rustc_hash::FxHashMap;
@@ -30,10 +31,11 @@ enum EntryFact {
     Unnamed,
 }
 
-/// The most times an [`EntryFact`] grows: its key once, the objects' parameters and the
-/// parameters they are reached from a bit at a time, the other parts of [`ItemOf`] once each,
+/// The most times an [`EntryFact`] grows: its key once, the parameters of the object holding
+/// the container and of the instance holding items (`ItemOf::items`) and the parameters each
+/// is reached from a bit at a time, the other parts of [`ItemOf`] and of its items once each,
 /// and [`EntryFact::Unnamed`] last.
-const ENTRY_FACT_HEIGHT: usize = 2 * 64 + 5;
+const ENTRY_FACT_HEIGHT: usize = 4 * 64 + 10;
 
 impl Join for EntryFact {
     fn join(&mut self, other: &Self) -> bool {
@@ -102,7 +104,8 @@ impl<'a> Extractor<'a> {
     /// budget or the visits of one value the entries are unknown: no value is an entry.
     pub(super) fn build_entry_aliases(&mut self) {
         let cells = std::mem::take(&mut self.item_alias);
-        let follows = self.ownership && !(self.obj_attr_alias.is_empty() && cells.is_empty());
+        let follows = self.ownership
+            && !(self.obj_attr_alias.is_empty() && cells.is_empty() && !self.reads_items());
         if cells.is_empty() && !follows {
             return;
         }
@@ -139,6 +142,24 @@ impl<'a> Extractor<'a> {
                 self.item_alias.insert(*v, item);
             }
         }
+    }
+
+    /// Whether the function reads an entry, a view, or an iterator of the items of an instance
+    /// holding items ([`Self::items_of`]).
+    fn reads_items(&mut self) -> bool {
+        let f = self.f;
+        for bb in &f.blocks {
+            self.pos = (bb.id, 0);
+            for inst in &bb.insts {
+                if let Some(Made::Item { container, .. } | Made::Access { container, .. }) =
+                    self.made_entry(&inst.kind)
+                    && self.items_of(container).is_some()
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// The values of the function that may be entries or hand them out, in block order, each
@@ -249,14 +270,15 @@ impl<'a> Extractor<'a> {
                 Read::Fact(EntryFact::View(item, EntryView::Pair)) if *second => {
                     EntryFact::Entry(item.clone())
                 }
-                fact => self.entry_below(*container, fact, || self.key_of(*key_const, *index)),
+                fact => self.entry_below(*container, fact, || self.entry_key(*key_const, *index)),
             },
             Made::Access {
                 container,
                 key,
                 view,
             } => {
-                let key = || key.and_then(|k| self.key_of(None, k));
+                // A view hands out the entries under every key.
+                let key = || key.map_or((None, EntryKey::Unknown), |k| self.entry_key(None, k));
                 match (self.entry_below(*container, read(*container)?, key), view) {
                     (EntryFact::Entry(item), Some(view)) => EntryFact::View(item, *view),
                     (fact, _) => fact,
@@ -280,18 +302,22 @@ impl<'a> Extractor<'a> {
     }
 
     /// The entry under `key` of `container`, whose fact is `fact`: an entry of an entry is one
-    /// of the attribute's container, under its first key.
+    /// of the attribute's container, under its first key, and an item of an instance holding
+    /// items is one of its items.
     fn entry_below(
         &self,
         container: VarId,
         fact: Read<'_>,
-        key: impl FnOnce() -> Option<String>,
+        key: impl FnOnce() -> (Option<String>, EntryKey),
     ) -> EntryFact {
         match fact {
             Read::Fact(EntryFact::Entry(outer)) => EntryFact::Entry(outer.clone()),
             _ => match self.obj_attr_alias.get(&container) {
-                Some(a) => EntryFact::Entry(entry_of_attr(a, key())),
-                None => EntryFact::Unnamed,
+                Some(a) => EntryFact::Entry(entry_of_attr(a, key(), self.items_of(container))),
+                None => match self.items_of(container) {
+                    Some(items) => EntryFact::Entry(entry_of_attr(&items, key(), None)),
+                    None => EntryFact::Unnamed,
+                },
             },
         }
     }
@@ -314,8 +340,9 @@ impl Read<'_> {
     }
 }
 
-/// An entry under `key` of the container the attribute load `a` gives.
-fn entry_of_attr(a: &ObjAttr, key: Option<String>) -> ItemOf {
+/// An entry under `key` of the container the attribute load `a` gives (the instance itself for
+/// its items), whose `items` the container holds when it is an instance holding items.
+fn entry_of_attr(a: &ObjAttr, key: (Option<String>, EntryKey), items: Option<ObjAttr>) -> ItemOf {
     ItemOf {
         classes: a.classes.clone(),
         attr: a.attr.clone(),
@@ -324,5 +351,6 @@ fn entry_of_attr(a: &ObjAttr, key: Option<String>) -> ItemOf {
         fresh: a.fresh,
         reach: a.reach,
         holder: a.holder,
+        items: items.map(Box::new),
     }
 }
