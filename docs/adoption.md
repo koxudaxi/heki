@@ -278,6 +278,53 @@ error: baseline entry app/x.py::f MUT204 `app.db:Session.commit` can shrink 2 ->
 - A heuristic report that the run withholds (an exact rule's report without `--heuristic`)
   counts for its entry, so an entry it fills is no error.
 
+### Reasons for entries
+
+A baseline that shrinks over time can say why each part of it is still there. Give it
+`version = 4`, declare `[[groups]]` with a `name` and a `reason`, and put an entry in one with
+`group`:
+
+```toml
+version = 4
+
+[[groups]]
+name = "legacy-sleeps"
+reason = "Predates the async rule; shrink only."
+
+[[entries]]
+path = "app/jobs.py"
+qualname = "refresh"
+rule_code = "EFF101"
+target = "time.sleep"
+count = 2
+heuristic = 1
+group = "legacy-sleeps"
+```
+
+- Groups are no part of a key or a count: an entry in a group allows what it allows without one.
+- `--update-baseline` keeps the group of every entry it keeps, also of an entry that shrinks,
+  and of the [import cycle groups](#import-cycle-groups) an entry shrinks or splits to (when all
+  the entries holding one name the same group). It never puts a new entry in a group, and drops
+  a group left without entries. It writes `version = 4` only while the file has a group, and
+  `version = 3` otherwise.
+- With `baseline-reasons = "required"`, every entry in no group is an error (exit code 1):
+
+  ```toml
+  [tool.heki.lint]
+  baseline-reasons = "required"
+  ```
+
+  ```console
+  $ heki check
+  error: baseline entry app/api.py::get_user EFF101 `requests.get` is in no group (`lint.baseline-reasons = "required"`)
+  ```
+
+  Every run that compares with the baseline judges every entry, whatever its paths:
+  `--update-baseline` writes the entries it records in no group, for you to give them one.
+- A reason may not be blank, a group name is declared once, an entry names a declared group,
+  and a file of an earlier version has no groups: each is an error (exit code 2). heki 0.12.0
+  and earlier cannot read version 4.
+
 ### What an entry allows
 
 Each entry counts violation sites, not reports (`sites` in JSON output):
@@ -310,6 +357,8 @@ heki 0.5.0 and earlier cannot read:
   is no regression.
 - `--update-baseline` compares in the file's own terms first, so nothing that grew is taken in,
   then rewrites the file.
+
+A version 4 file is a version 3 file with [groups](#reasons-for-entries).
 
 A version this heki does not know is an error, and so is a file listing one entry twice (a hand
 merge of two baselines).

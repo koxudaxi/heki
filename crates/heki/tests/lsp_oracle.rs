@@ -128,6 +128,12 @@ name = "dial"
 targets = ["pkg.dials:*.level"]
 invalidators = ["pkg.dials:recalibrate"]
 
+[[tool.heki.path-boundaries]]
+name = "expected-files"
+roots = ["pkg/data/expected"]
+scopes = ["pkg.pb_use"]
+forbid = ["read"]
+
 [[tool.heki.effect-boundaries]]
 name = "portable"
 scopes = ["pkg.portable", "pkg.portable_boot:<module>"]
@@ -1011,6 +1017,15 @@ const ML_SHADOW_HOOKED: &str = "from pkg.ml_base import Steady\n\n\nclass Shadow
 // another module binds; the constant switches between no time and a wait, and a third module
 // starts and stops rebinding it.
 const LC_SETTINGS: &str = "PAUSE = 0\n";
+
+/// A path constant below the root of the `expected-files` path boundary, read by `pb_use`.
+const PB_PATHS: &str =
+    "from pathlib import Path\n\nEXPECTED = Path(__file__).parent / \"data\" / \"expected\"\n";
+
+const PB_PATHS_ELSEWHERE: &str =
+    "from pathlib import Path\n\nEXPECTED = Path(__file__).parent / \"data\" / \"other\"\n";
+
+const PB_USE: &str = "from pkg.pb_paths import EXPECTED\n\n\ndef load():\n    return (EXPECTED / \"a.txt\").read_text()\n";
 const LC_SETTINGS_WAIT: &str = "PAUSE = 1\n";
 const LC_SETTINGS_COMPUTED: &str = "BASE = 2\nPAUSE = BASE - 2\n";
 const LC_USE: &str = "import time\n\nfrom pkg.lc_settings import PAUSE\n\n\nasync def nap():\n    time.sleep(PAUSE)\n";
@@ -1512,6 +1527,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/st_lite.py", ST_LITE),
         ("pkg/st_lite_use.py", ST_LITE_USE),
         ("pkg/lc_settings.py", LC_SETTINGS),
+        ("pkg/pb_paths.py", PB_PATHS),
+        ("pkg/pb_use.py", PB_USE),
         ("pkg/lc_use.py", LC_USE),
         ("pkg/ml_base.py", ML_BASE),
         ("pkg/ml_use.py", ML_USE),
@@ -3100,6 +3117,23 @@ fn steps_imported_constants() -> Vec<Step> {
     ]
 }
 
+/// A path constant of another module moves out of a path boundary's root and back: the module
+/// reading below it is re-checked (`ModuleDecls::path_constants`).
+fn steps_path_constants() -> Vec<Step> {
+    vec![
+        Step::new(
+            "the imported path constant moves out of the root",
+            vec![save("pkg/pb_paths.py", PB_PATHS_ELSEWHERE)],
+        )
+        .absent(&[("pkg/pb_use.py", "EFF202")]),
+        Step::new(
+            "it moves back below the root",
+            vec![save("pkg/pb_paths.py", PB_PATHS)],
+        )
+        .present(&[("pkg/pb_use.py", "EFF202")]),
+    ]
+}
+
 /// Looking up a method raises nothing only when no class the value may be runs code on the read
 /// (`ProjectDecls::method_read_runs_no_code`): a subclass in another module shadowing the method
 /// with a getter, or defining `__getattribute__`, puts an exception edge before the wait.
@@ -3310,6 +3344,64 @@ fn steps_private_names() -> Vec<Step> {
                 Action::Delete("pkg/pv_sub.py"),
                 Action::Delete("pkg/pv_use.py"),
                 Action::Delete("pkg/pv.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
+const XD_OPS: &str = "def post() -> None:\n    pass\n";
+const XD_HELP: &str = "from pkg.xd_ops import post\n\n\ndef helper() -> None:\n    post()\n";
+const XD_USE: &str =
+    "import pytest\n\nfrom pkg.xd_help import helper\n\n\ndef run() -> None:\n    helper()\n";
+
+/// A caller in another file gains and loses a decorator `exempt-decorators` lists
+/// (`FileSummary::exempt_marks`, compared by Early Cutoff and in the callers' view): the helper
+/// it calls is allowed only while every caller carries it with a reason.
+fn steps_exempt_decorators() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"no-post\"\ntargets = [\"pkg.xd_ops.post\"]\nforbidden-callers = [\"pkg.xd_help:*\", \"pkg.xd_use:*\"]\nexempt-decorators = [{{ name = \"pytest.mark.allow_post\" }}]\n"
+    );
+    let marked = |mark: &str| XD_USE.replace("def run", &format!("{mark}\ndef run"));
+    vec![
+        Step::new(
+            "a helper in a forbidden module calls the target for a caller in another file",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/xd_ops.py", XD_OPS.to_owned()),
+                Action::Create("pkg/xd_help.py", XD_HELP.to_owned()),
+                Action::Create("pkg/xd_use.py", XD_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/xd_help.py", "MUT204")]),
+        Step::new(
+            "the caller gains the decorator with a reason",
+            vec![save(
+                "pkg/xd_use.py",
+                &marked("@pytest.mark.allow_post(\"posts on purpose\")"),
+            )],
+        )
+        .absent(&[("pkg/xd_help.py", "MUT204")]),
+        Step::new(
+            "the decorator loses its reason",
+            vec![save("pkg/xd_use.py", &marked("@pytest.mark.allow_post"))],
+        )
+        .present(&[
+            ("pkg/xd_help.py", "MUT204"),
+            ("pkg/xd_use.py", "exemption-without-reason"),
+        ]),
+        Step::new(
+            "the decorator is removed",
+            vec![save("pkg/xd_use.py", XD_USE)],
+        )
+        .present(&[("pkg/xd_help.py", "MUT204")])
+        .absent(&[("pkg/xd_use.py", "exemption-without-reason")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/xd_use.py"),
+                Action::Delete("pkg/xd_help.py"),
+                Action::Delete("pkg/xd_ops.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),
@@ -3888,6 +3980,50 @@ fn steps_module_members() -> Vec<Step> {
             ],
         )
         .absent(&[("pkg/rexp_use.py", "MUT204")]),
+    ]
+}
+
+/// A `read-owners` target naming a module's name judges an import of the name at the module
+/// defining it, which the re-exports of another file lead to: the import reads
+/// `pkg.ns_api:LIMIT` while the module it imports from re-exports it, and stops when that
+/// module binds a global of its own instead.
+fn steps_namespace_targets() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-readers = [\"pkg.ns_use:*\"]\n"
+    );
+    let reexport = "from pkg.ns_api import LIMIT\n";
+    let using = "from pkg.ns_reexp import LIMIT\n\n\ndef first():\n    return LIMIT\n";
+    vec![
+        Step::new(
+            "a module imports the name through a re-export",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/ns_api.py", "LIMIT = 1\n".to_owned()),
+                Action::Create("pkg/ns_reexp.py", reexport.to_owned()),
+                Action::Create("pkg/ns_use.py", using.to_owned()),
+            ],
+        )
+        .reported("pkg/ns_use.py", &[(1, "MUT203"), (5, "MUT203")]),
+        Step::new(
+            "the re-exporting module binds a global of its own",
+            vec![save("pkg/ns_reexp.py", "LIMIT = 2\n")],
+        )
+        .absent(&[("pkg/ns_use.py", "MUT203")]),
+        Step::new(
+            "it re-exports the name again",
+            vec![save("pkg/ns_reexp.py", reexport)],
+        )
+        .present(&[("pkg/ns_use.py", "MUT203")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/ns_use.py"),
+                Action::Delete("pkg/ns_reexp.py"),
+                Action::Delete("pkg/ns_api.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/ns_use.py", "MUT203")]),
     ]
 }
 
@@ -8988,6 +9124,45 @@ fn steps_import_boundaries() -> Vec<Step> {
     ]
 }
 
+/// `module-reads = "report"`: a function reads `pkg.mr_pkg.private` through its package, which
+/// is a read of a module only while another file defines that submodule.
+fn steps_module_reads() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"reads\"\nimporters = [\"pkg.mr_user\"]\nforbidden-imports = [\"pkg.mr_pkg.private\"]\nmodule-reads = \"report\"\n"
+    );
+    let using = "import pkg.mr_pkg\n\n\ndef f():\n    return pkg.mr_pkg.private\n";
+    vec![
+        Step::new(
+            "a function reads a name of a package that has no such submodule",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/mr_pkg/__init__.py", String::new()),
+                Action::Create("pkg/mr_user.py", using.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/mr_user.py", "IMP201")]),
+        Step::new(
+            "the package gets the submodule",
+            vec![Action::Create("pkg/mr_pkg/private.py", String::new())],
+        )
+        .reported("pkg/mr_user.py", &[(5, "IMP201")]),
+        Step::new(
+            "the submodule is gone again",
+            vec![Action::Delete("pkg/mr_pkg/private.py")],
+        )
+        .absent(&[("pkg/mr_user.py", "IMP201")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/mr_user.py"),
+                Action::Delete("pkg/mr_pkg/__init__.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/mr_user.py", "IMP201")]),
+    ]
+}
+
 const STAR_IMPL: &str = "import time\n\n__all__ = [\"fetch\"]\n\n\ndef fetch(url):\n    time.sleep(1)\n    return url\n";
 const STAR_USER: &str =
     "from pkg.star import fetch\n\n\nasync def handle(url):\n    return fetch(url)\n";
@@ -9631,9 +9806,11 @@ sessions!(editing, Session::start, {
     helper_witnesses: steps_helper_witnesses,
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
+    path_constants: steps_path_constants,
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
     private_names: steps_private_names,
+    exempt_decorators: steps_exempt_decorators,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
     contract_extensions: steps_contract_extensions,
@@ -9648,6 +9825,7 @@ sessions!(editing, Session::start, {
     unbound_helpers: steps_unbound_helpers,
     unstarted_workers: steps_unstarted_workers,
     module_members: steps_module_members,
+    namespace_targets: steps_namespace_targets,
     enum_facts: steps_enum_facts,
     container_items: steps_container_items,
     helper_keys: steps_helper_keys,
@@ -9668,6 +9846,7 @@ sessions!(editing, Session::start, {
     package_names: steps_package_names,
     star_imports: steps_star_imports,
     import_boundaries: steps_import_boundaries,
+    module_reads: steps_module_reads,
 });
 
 // ------------------------------------------------------- files, layout, and buffers (session 2)

@@ -407,6 +407,17 @@ impl<K: Clone + Eq + Hash, A: Clone> Memo<K, A> {
             .insert(key, Slot::Known(answer.clone()));
         Answer::Known(answer)
     }
+
+    /// The answer decided for `key`, without deciding it: `None` while it is undecided or being
+    /// decided. A walk along a chain of keys reads it to stop at the first key decided before,
+    /// then asks the keys above it from the bottom up, so that a chain as long as the source
+    /// never nests its asks.
+    pub fn known(&self, key: &K) -> Option<A> {
+        match self.slots.borrow().get(key) {
+            Some(Slot::Known(a)) => Some(a.clone()),
+            Some(Slot::Deciding) | None => None,
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------- recursion
