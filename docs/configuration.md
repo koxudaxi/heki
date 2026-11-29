@@ -1273,9 +1273,14 @@ def test_other(run): ...
   `patch.dict` changes the container's items in place, and `setenv` and `delenv` write the
   entry of `os.environ` they name, as `setitem(os.environ, ...)` and `delitem(os.environ, ...)`
   do.
-- A dotted string names its object by the longest prefix that is a module, then attributes, as
-  pytest and `mock` resolve it: `"pkg.api.run"` is the `run` of `pkg.api`, and
-  `"pkg.api.Client.send"` the class attribute `send` of `pkg.api.Client`.
+- A dotted string names its object by the longest prefix that is a module of the project, then
+  attributes, as pytest and `mock` resolve it: `"pkg.api.run"` is the `run` of `pkg.api`, and
+  `"pkg.api.Client.send"` the class attribute `send` of `pkg.api.Client`. A string whose
+  prefixes are no project module names an object outside the project as written
+  (`"requests.sessions.Session.request"`).
+- `mocker` is typed where the project declares the `pytest-mock` distribution (or annotates the
+  parameter `pytest_mock.MockerFixture`); without either, `mocker.patch.object(obj, "name")`
+  has no known receiver and writes nothing.
 - A patcher of `unittest.mock` used in a `with` writes where the `with` runs; one used as a
   decorator writes in the function it decorates. `mocker.patch*` writes where it is called.
 - A patch heki cannot tie to a target (an object of unknown class, a computed name, a string
