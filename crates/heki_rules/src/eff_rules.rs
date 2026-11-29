@@ -1312,30 +1312,41 @@ impl<'r> Boundary<'r> {
             .collect()
     }
 
-    /// Whether `reads-environment` forbids `access`: a call or a read the ecosystem catalog
-    /// tags as one of the environment, an import of a module not established to be the
+    /// How `reads-environment` forbids `access`, if it does: a call or a read the ecosystem
+    /// catalog tags as one of the environment, an import of a module not established to be the
     /// project's, or an import probe with `import-probes = "report"`.
-    fn forbids_environment(&self, cx: &CheckContext<'_>, access: &ExternalAccess) -> bool {
+    fn forbids_environment(
+        &self,
+        cx: &CheckContext<'_>,
+        access: &ExternalAccess,
+    ) -> Option<EnvironmentUse> {
         let tagged = |kind| {
             cx.kb
                 .lookup(&access.name)
                 .and_then(EcosystemEntry::environment_access)
                 == Some(kind)
         };
-        self.reads_environment.is_some()
-            && match access.kind {
-                AccessKind::Call => {
-                    tagged(EnvironmentAccess::Call)
-                        || tagged(EnvironmentAccess::Import) && !access.imports_project_module
-                }
-                AccessKind::Read => tagged(EnvironmentAccess::Read),
-                AccessKind::ImportProbe => self.import_probes,
-                // The catalog tags no write, and a project module's names are no environment.
-                AccessKind::Write(_)
-                | AccessKind::NamespaceRead(_)
-                | AccessKind::NamespaceWrite(_) => false,
+        self.reads_environment?;
+        match access.kind {
+            AccessKind::Call => (tagged(EnvironmentAccess::Call)
+                || tagged(EnvironmentAccess::Import) && !access.imports_project_module)
+                .then_some(EnvironmentUse::Call),
+            AccessKind::Read => tagged(EnvironmentAccess::Read).then_some(EnvironmentUse::Read),
+            AccessKind::ImportProbe => self.import_probes.then_some(EnvironmentUse::ImportProbe),
+            // The catalog tags no write, and a project module's names are no environment.
+            AccessKind::Write(_) | AccessKind::NamespaceRead(_) | AccessKind::NamespaceWrite(_) => {
+                None
             }
+        }
     }
+}
+
+/// What a forbidden environment access does, as the report says it.
+#[derive(Clone, Copy)]
+enum EnvironmentUse {
+    Call,
+    Read,
+    ImportProbe,
 }
 
 /// `effect boundary `name``, or the position of a boundary without a name.
@@ -1708,12 +1719,13 @@ fn note_listed<K: Ord>(
 
 /// The first environment read of a scope function (`reads-environment`): its kind and name, and
 /// every distinct site of every kind.
-type EnvironmentFound = Option<(Found, AccessKind, String)>;
+type EnvironmentFound = Option<(Found, EnvironmentUse, String)>;
 
 /// Record the environment read `site`, keeping the first one `first` builds.
 fn note_environment(
     found: &mut EnvironmentFound,
     site: SiteId,
+    how: EnvironmentUse,
     first: impl FnOnce() -> (Vec<CallHop>, Span, AccessKind, String),
 ) {
     let (found, _, _) = found.get_or_insert_with(|| {
@@ -1726,7 +1738,7 @@ fn note_environment(
             sites: BTreeSet::new(),
             listed: BTreeMap::new(),
         };
-        (found, kind, name)
+        (found, how, name)
     });
     found.sites.insert(site);
 }
@@ -2864,8 +2876,8 @@ impl<'a> Reach<'a> {
                     (chain(), a.span, a.kind.describe())
                 });
             }
-            if b.forbids_environment(cx, a) {
-                note_environment(&mut self.environment, site, || {
+            if let Some(how) = b.forbids_environment(cx, a) {
+                note_environment(&mut self.environment, site, how, || {
                     (chain(), a.span, a.kind, a.name.clone())
                 });
             }
@@ -3132,21 +3144,15 @@ impl<'a> Reach<'a> {
             let first = group.first().map(|&t| ("call-targets", t));
             emit(found, format!("calls:{target}"), message, first);
         }
-        if let Some((found, kind, name)) = &self.environment {
-            let what = match kind {
-                AccessKind::Call => format!("calls `{name}`"),
-                AccessKind::Read => format!("reads `{name}`"),
-                AccessKind::ImportProbe => format!("probes the import of `{name}`"),
-                // An environment access is one of the three above.
-                AccessKind::Write(_)
-                | AccessKind::NamespaceRead(_)
-                | AccessKind::NamespaceWrite(_) => {
-                    format!("accesses `{name}`")
-                }
+        if let Some((found, how, name)) = &self.environment {
+            let what = match how {
+                EnvironmentUse::Call => format!("calls `{name}`"),
+                EnvironmentUse::Read => format!("reads `{name}`"),
+                EnvironmentUse::ImportProbe => format!("probes the import of `{name}`"),
             };
             // A call's chain ends at the function called.
-            let calls_through = match kind {
-                AccessKind::Call => found.chain.len() > 1,
+            let calls_through = match how {
+                EnvironmentUse::Call => found.chain.len() > 1,
                 _ => !found.chain.is_empty(),
             };
             let via = if calls_through {
