@@ -7356,6 +7356,12 @@ Exact claims hold in every run consistent with eight assumptions
   imported under any name), async tests and fixtures, a
   test with a decorator other than pytest's marks, a fixture whose declaration gives no class,
   and a name heki does not find.
+- **R10**: a library stub heki bundles (typeshed's stubs of `dateutil`, `docutils`, `jsonschema`,
+  `openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six` and `tensorflow`) describes the release
+  the project runs, within the version range its `D` row declares. The stubs type the results of
+  calls into the library and the reads of its attributes, as the standard library's stubs do;
+  they give no effect, a catalog row answers before them, and a project module of the same name
+  is the project's.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an
@@ -7776,8 +7782,8 @@ heki infers:
 
 Its limits: a method with several overloads gets the join of their results, and no result when
 one is `Any`, `object`, or a type variable of the function itself, so `d.get(key).upper()` on a
-`dict` stays unresolved, as does `json.loads(text).get(...)`. Nothing from a package outside the
-standard library is typed.
+`dict` stays unresolved, as does `json.loads(text).get(...)`. Apart from the nine libraries
+whose stubs are bundled, nothing from a package outside the standard library is typed.
 
 A call the stubs resolve is a call of a library function by name: the catalog answers for the
 method of the declared class by its exact name (`typing.TextIO.write`), and a method it does not
@@ -8802,12 +8808,12 @@ $ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/ve
 $ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/verify_typeshed_thirdparty.py [--layout-only] [--only NAMESPACE]
 ```
 
-The second checks the layout of the bundled library stubs (`kb/ecosystem/typeshed_thirdparty.tsv`)
+The second script checks the layout of the bundled library stubs (`kb/ecosystem/typeshed_thirdparty.tsv`)
 and, against a release of each library in the range its `D` row names, that the classes, module
 functions and module variables the rows name publicly are there.
 
 For the oldest and the newest release the `verified` range admits, and the first and the last of
-each major release, it installs the release in a throwaway environment (with its dependencies as
+each major release, the first script installs the release in a throwaway environment (with its dependencies as
 they were a day after its upload) and checks that each `[[attributes]]` row's attribute, read on
 an instance, is of exactly the row's class, that each `[[held_classes]]` row's attribute is the
 row's class itself, that pytest passes each `[[fixtures]]` row's fixture to a generated test as

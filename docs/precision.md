@@ -239,6 +239,12 @@ Exact claims hold in every run consistent with eight assumptions
   imported under any name), async tests and fixtures, a
   test with a decorator other than pytest's marks, a fixture whose declaration gives no class,
   and a name heki does not find.
+- **R10**: a library stub heki bundles (typeshed's stubs of `dateutil`, `docutils`, `jsonschema`,
+  `openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six` and `tensorflow`) describes the release
+  the project runs, within the version range its `D` row declares. The stubs type the results of
+  calls into the library and the reads of its attributes, as the standard library's stubs do;
+  they give no effect, a catalog row answers before them, and a project module of the same name
+  is the project's.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an
