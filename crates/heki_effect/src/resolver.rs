@@ -3651,8 +3651,9 @@ impl ProjectDecls {
         let mut binding_names = FxHashSet::default();
         let mut alias_names = FxHashSet::default();
         let mut pytest_modules: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        let plugins = fixtures::plugin_modules(out.modules.values().map(|m| &**m));
         for m in out.modules.values() {
-            for name in m.pytest.iter().flat_map(|p| p.names()) {
+            for name in fixtures::indexed_names(m, plugins.as_ref()) {
                 (pytest_modules.entry(name.to_owned()).or_default()).push(m.module_name.clone());
             }
             for (qualname, class) in &m.classes {
@@ -12047,6 +12048,9 @@ pub struct TypeCtx<'a> {
     /// heki cannot tell; `Some(None)`: there is none), built on first use
     /// ([`Self::fixture_param`]).
     fixture_joins: RefCell<FxHashMap<String, Option<Option<Ty>>>>,
+    /// Per module and fixture name, the fixture renamed to that name by `name=` that the module
+    /// binds to another name, built on first use (`fixtures::TypeCtx::renamed_binding`).
+    fixture_renames: RefCell<FxHashMap<(String, String), fixtures::Step>>,
 }
 
 /// The parameter types one registration context assumes, by function qualname and position.
@@ -12159,6 +12163,7 @@ impl<'a> TypeCtx<'a> {
             store_reads: None,
             seeded: None,
             fixture_joins: RefCell::default(),
+            fixture_renames: RefCell::default(),
         }
     }
 

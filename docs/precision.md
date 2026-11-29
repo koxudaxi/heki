@@ -220,13 +220,15 @@ Exact claims hold in every run consistent with eight assumptions
   yields. pytest's lookup decides the fixture: the test's class, its module, the nearest
   `conftest.py` up to the project root, the project modules `pytest_plugins` names, then
   pytest's own fixtures and those of the plugins the catalog lists where the project declares
-  the plugin's distribution (pytest-mock's `mocker`). A fixture's parameter may be another
-  fixture of the name for another test, so it is the join of them. Left open: settings that
-  change discovery or load plugins (`python_files`, `python_classes`, `python_functions`,
-  `addopts` with `-p`), `pytest_generate_tests` in the module or a conftest above it, a name a
-  parametrize mark of the module names, async tests and fixtures, a test with a decorator
-  other than pytest's marks, a fixture whose declaration gives no class, and a name heki does
-  not find.
+  the plugin's distribution (pytest-mock's `mocker`). A module registers a fixture it imports
+  or aliases by that name (`from fixtures import other as db` is `db`), or by the fixture's
+  `name=`. A fixture's parameter may be another fixture of the name for another test, so it is
+  the join of them. Left open: settings that change discovery or load plugins (`python_files`,
+  `python_classes`, `python_functions`, `addopts` with `-p`), `pytest_generate_tests` in the
+  module, a conftest above it, or any other module (pytest may load it as a plugin, whose hook
+  sees every test), a name a parametrize mark of the module names, async tests and fixtures, a
+  test with a decorator other than pytest's marks, a fixture whose declaration gives no class,
+  and a name heki does not find.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an

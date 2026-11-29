@@ -3440,6 +3440,38 @@ fn fixtures_of_one_name_requesting_it_join_once_per_module() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Six thousand tests requesting a fixture renamed `fx` by `name=`, in a module binding six
+/// thousand names by imports: pytest registers a renamed fixture by its `name=` whatever name a
+/// module binds it to, so the lookup of `fx` reads the names a module binds, once per module and
+/// name, not once per test.
+#[test]
+fn names_a_module_binds_are_read_once_per_fixture_name() {
+    let found = check_linear(6_000, |tests| {
+        let mut lines = Vec::new();
+        for i in 0..tests {
+            lines.push(format!("from pkg.db import Db as D{i}"));
+        }
+        for i in 0..tests {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def test_{i}(fx):"),
+                "    fx.save()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fixture_bindings_{tests}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "tests/conftest.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture(name=\"fx\")\ndef _fx() -> Db:\n    return Db()\n",
+            )
+            .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// One function making twenty thousand project calls (`Base.reset(obj, ...)` with eight
 /// operands each), about as many as its IR budget models: `MUT202` maps each call instruction
 /// to its call site and tests its operands' definitions, which it looks up in the function's

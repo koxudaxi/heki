@@ -374,3 +374,96 @@ fn undeclared_plugins_and_unread_settings_stay_open() {
     );
     assert_eq!(reports(&p), []);
 }
+
+const RENAMED_MODULE: &str = r#"import pytest
+
+from pkg.db import Other
+
+
+@pytest.fixture(name="tmp_path")
+def other_tmp_path() -> Other:
+    return Other()
+
+
+@pytest.fixture
+def other() -> Other:
+    return Other()
+"#;
+
+#[test]
+fn a_fixture_renamed_by_name_registers_by_it_whatever_name_imports_it() {
+    // `tmp_path` is the project's, not pytest's.
+    let p = plugin_project(
+        "pytest_fixtures_renamed_import",
+        "[project]\nname = \"t\"\n",
+    );
+    p.write("pkg/renamed.py", RENAMED_MODULE).write(
+        "tests/test_imported.py",
+        "from pkg.renamed import other_tmp_path\n\n\ndef test_imported(tmp_path):\n    tmp_path.save()\n    tmp_path.write_text(\"\")\n",
+    );
+    let got = reports(&p);
+    let imported = "tests/test_imported.py";
+    assert!(
+        got.contains(&calls(imported, 5, "test_imported", "pkg.db.Other.save")),
+        "{got:?}"
+    );
+    assert!(!got.iter().any(|r| r.0 == imported && r.1 == 6), "{got:?}");
+}
+
+#[test]
+fn a_fixture_imported_under_another_name_registers_by_it() {
+    // `client(db)` of the conftest may get it from a test of that module.
+    let p = plugin_project(
+        "pytest_fixtures_aliased_import",
+        "[project]\nname = \"t\"\n",
+    );
+    p.write("pkg/renamed.py", RENAMED_MODULE).write(
+        "tests/test_aliased.py",
+        "from pkg.renamed import other as db\n\n\ndef test_aliased(db, client):\n    db.save()\n",
+    );
+    let got = reports(&p);
+    let either = "pkg.db.Db.save` or `pkg.db.Other.save";
+    assert!(
+        got.contains(&calls("tests/conftest.py", 15, "client", either)),
+        "{got:?}"
+    );
+    assert!(
+        got.contains(&calls(
+            "tests/test_aliased.py",
+            5,
+            "test_aliased",
+            "pkg.db.Other.save"
+        )),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn pytest_generate_tests_of_a_plugin_sees_every_test() {
+    let hook = "\n\ndef pytest_generate_tests(metafunc):\n    pass\n";
+    // In a test module, the hook sees the tests of that module only.
+    let p = plugin_project("pytest_fixtures_module_hook", "[project]\nname = \"t\"\n");
+    p.write(
+        "tests/other/test_generated.py",
+        &format!("def test_generated(db):\n    db.save(){hook}"),
+    );
+    let got = reports(&p);
+    assert!(
+        got.contains(&calls(
+            "tests/thing_test.py",
+            2,
+            "test_suffix",
+            "pkg.db.Db.save"
+        )),
+        "{got:?}"
+    );
+    assert!(
+        !got.iter().any(|r| r.0 == "tests/other/test_generated.py"),
+        "{got:?}"
+    );
+
+    // In a plugin `pytest_plugins` loads, it sees every test.
+    let p = plugin_project("pytest_fixtures_plugin_hook", "[project]\nname = \"t\"\n");
+    p.write("pkg/fixtures.py", &format!("{FIXTURES_MODULE}{hook}"));
+    assert_eq!(reports(&p), []);
+}
