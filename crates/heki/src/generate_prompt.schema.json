@@ -122,6 +122,7 @@
             "effect-boundaries",
             "import-boundaries",
             "invalidation",
+            "path-boundaries",
             "read-owners",
             "readonly-returns",
             "write-owners"
@@ -138,6 +139,9 @@
               "$ref": "#/$defs/contract_tables"
             },
             "invalidation": {
+              "$ref": "#/$defs/contract_tables"
+            },
+            "path-boundaries": {
               "$ref": "#/$defs/contract_tables"
             },
             "read-owners": {

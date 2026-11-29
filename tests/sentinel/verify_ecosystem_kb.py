@@ -17,6 +17,12 @@ interpreter there (docs/ANALYSIS_AND_KB_SPEC.md section 4.2):
   3. A method with `return_type = "Self"` returns an instance of the receiver's class, also on
      an instance of a subclass. A receiver the constructors cannot build comes from a chain of
      calls on a constructed root (`CHAINS`), and a subclass instance is that receiver re-classed.
+  4. Every `[[held_classes]]` row under the distribution's packages: the attribute is the row's
+     class itself.
+  5. Every `[[fixtures]]` row of the distribution: pytest, run on a generated test requesting the
+     fixture, passes it an instance of the row's `type`.
+  6. Every `[[getattr_objects]]` row under the packages: the object is an instance of exactly
+     the row's `class`, which defines `__getattr__` (itself or a base other than `object`).
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
 
@@ -198,6 +204,15 @@ while True:
 for symbol in pending:
     failures.append(f"{symbol}: no instance of its class is reached")
 
+for symbol, class_path in rows["held_classes"].items():
+    try:
+        held, cls = resolve(symbol), resolve(class_path)
+    except Exception as e:
+        failures.append(f"{symbol}: {e!r}")
+        continue
+    if held is not cls:
+        failures.append(f"{symbol}: {held!r}, not {class_path}")
+
 for symbol, entry in rows["entries"].items():
     try:
         obj = resolve(symbol)
@@ -243,20 +258,97 @@ for symbol, entry in rows["entries"].items():
             if type(result) is not cls:
                 failures.append(f"{symbol}: on {cls.__qualname__} returns {type(result).__qualname__}")
 
+FIXTURE_TEST = '''
+import importlib
+
+
+def resolve(path):
+    parts = path.split(".")
+    for i in range(len(parts), 0, -1):
+        try:
+            obj = importlib.import_module(".".join(parts[:i]))
+        except ImportError:
+            continue
+        for part in parts[i:]:
+            obj = getattr(obj, part)
+        return obj
+    raise ImportError(path)
+'''
+
+if rows["fixtures"]:
+    import contextlib
+    import io
+    import os
+    import tempfile
+
+    import pytest
+
+    class Collect:
+        def __init__(self):
+            self.passed = set()
+
+        def pytest_runtest_logreport(self, report):
+            if report.when == "call" and report.passed:
+                self.passed.add(report.nodeid.rpartition("::")[2])
+            elif report.failed:
+                text = report.longreprtext.strip().splitlines()
+                failures.append(f"fixture {report.nodeid}: {text[-1] if text else report.when}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        source = [FIXTURE_TEST]
+        for name, type_path in rows["fixtures"].items():
+            source.append(
+                f"\n\ndef test_{name}({name}):\n"
+                f"    assert isinstance({name}, resolve({type_path!r})), type({name})\n"
+            )
+        with open(os.path.join(tmp, "test_fixtures.py"), "w") as f:
+            f.write("".join(source))
+        ini = os.path.join(tmp, "pytest.ini")
+        with open(ini, "w") as f:
+            f.write("[pytest]\n")
+        collect = Collect()
+        with contextlib.redirect_stdout(io.StringIO()):
+            pytest.main(
+                [tmp, "-q", "-c", ini, "--rootdir", tmp, "-o", f"cache_dir={tmp}/.cache"],
+                plugins=[collect],
+            )
+        for name in rows["fixtures"]:
+            if f"test_{name}" not in collect.passed:
+                failures.append(f"fixture {name}: no passing test")
+
+for symbol, class_path in rows["getattr_objects"].items():
+    try:
+        cls = type(resolve(symbol))
+    except Exception as e:
+        failures.append(f"{symbol}: does not resolve: {e!r}")
+        continue
+    if f"{cls.__module__}.{cls.__qualname__}" != class_path:
+        failures.append(f"{symbol}: {cls.__module__}.{cls.__qualname__}, not {class_path}")
+    elif not any("__getattr__" in vars(c) for c in cls.__mro__ if c is not object):
+        failures.append(f"{symbol}: {class_path} defines no __getattr__")
+
 print(json.dumps(failures))
 """
 
 
-def load_catalog() -> tuple[list[dict], dict[str, dict], dict[str, str]]:
+def load_catalog() -> tuple[
+    list[dict], dict[str, dict], dict[str, str], dict[str, str], list[dict], dict[str, str]
+]:
     distributions: list[dict] = []
     entries: dict[str, dict] = {}
     attributes: dict[str, str] = {}
+    held_classes: dict[str, str] = {}
+    fixtures: list[dict] = []
+    getattr_objects: dict[str, str] = {}
     for path in sorted(KB_DIR.glob("*.toml")):
         data = tomllib.loads(path.read_text())
         distributions += data.get("distributions", [])
         entries.update({e["symbol"]: e for e in data.get("entries", [])})
         attributes.update({a["symbol"]: a["type"] for a in data.get("attributes", [])})
-    return distributions, entries, attributes
+        held_classes.update({h["symbol"]: h["class"] for h in data.get("held_classes", [])})
+        fixtures += data.get("fixtures", [])
+        getattr_objects.update({o["symbol"]: o["class"] for o in data.get("getattr_objects", [])})
+    return distributions, entries, attributes, held_classes, fixtures, getattr_objects
 
 
 def under(symbol: str, packages: list[str]) -> bool:
@@ -342,7 +434,7 @@ def main() -> int:
     for spec in args.version:
         dist, _, version = spec.partition("==")
         pinned.setdefault(dist, []).append(version)
-    distributions, entries, attributes = load_catalog()
+    distributions, entries, attributes, held_classes, fixtures, getattr_objects = load_catalog()
     failed = 0
     for dist in distributions:
         name = dist["name"]
@@ -355,6 +447,9 @@ def main() -> int:
             "arguments": ARGUMENTS,
             "attributes": {s: t for s, t in attributes.items() if under(s, packages)},
             "entries": {s: e for s, e in entries.items() if under(s, packages)},
+            "held_classes": {s: c for s, c in held_classes.items() if under(s, packages)},
+            "fixtures": {f["name"]: f["type"] for f in fixtures if f["distribution"] == name},
+            "getattr_objects": {s: c for s, c in getattr_objects.items() if under(s, packages)},
             "blocking": sorted(BLOCKING),
         }
         if name in pinned:
@@ -373,6 +468,8 @@ def main() -> int:
             status = "ok" if not failures else f"{len(failures)} failure(s)"
             print(
                 f"{name} {version}: {len(rows['attributes'])} attribute rows, "
+                f"{len(rows['held_classes'])} held classes, "
+                f"{len(rows['fixtures'])} fixtures, "
                 f"{len(rows['entries'])} entries: {status}"
             )
             for f in failures:

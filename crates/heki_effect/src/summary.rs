@@ -237,6 +237,9 @@ fn extract_module(
     }
     let mut cell_aliases = CellAliases::default();
     let mut imported_by_name: Vec<ImportSite> = Vec::new();
+    let scope_marks = (contracts.map(|c| c.exempt_decorators()))
+        .filter(|listed| !listed.is_empty())
+        .map(|listed| crate::exempt_marks::ScopeMarks::new(input.ir, cx.module, listed));
     for f in &input.ir.functions {
         if f.is_class_body || (is_overload(f) && implemented.contains(func_qualname(f))) {
             continue;
@@ -244,6 +247,10 @@ fn extract_module(
         let key = FuncKey {
             module: input.module_name.clone(),
             qualname: func_qualname(f).to_owned(),
+        };
+        let marks = match &scope_marks {
+            Some(scopes) if !f.is_module_body => scopes.of(f),
+            _ => Vec::new(),
         };
         let shape = FnShape::new(f);
         let Extracted {
@@ -273,6 +280,15 @@ fn extract_module(
         .run();
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
+        if !marks.is_empty() {
+            let decorated = contracts.map_or(0, |c| c.decorated_writer_contexts(&marks));
+            if decorated != 0 {
+                let roles = summary.override_roles.get_or_insert_with(Box::default);
+                roles.writer_contexts |= decorated;
+            }
+            let slot = file.opt_in_tables_mut().exempt_marks.entry(key.clone());
+            slot.or_default().extend(marks);
+        }
         if opt_in.dispatch {
             summary.dispatch = crate::dispatch::extract(&cx, input.ir, f);
         }
@@ -1139,6 +1155,9 @@ struct Extractor<'a> {
     /// `(call, argument)`: a callable a library API runs (`Self::handed_callable`), and the one
     /// each `functools.partial` object it is holds, by the call handing it over.
     handed: FxHashSet<(VarId, VarId)>,
+    /// The classes the function's `raise` statements construct ([`Self::raised_classes`]), with
+    /// the span of the statement: called there, not handed on.
+    raised: FxHashSet<(VarId, Span)>,
     /// The accesses outside the project that effect boundaries forbid
     /// (`FileSummary::external_accesses`).
     external: Vec<ExternalAccess>,
@@ -1537,6 +1556,7 @@ impl<'a> Extractor<'a> {
             builtin_methods: FxHashMap::default(),
             references: opt_in.suggestions || contracts.is_some_and(|c| c.references()),
             handed: FxHashSet::default(),
+            raised: FxHashSet::default(),
             external: Vec::new(),
             kept_points: Vec::new(),
             established: OnceCell::new(),
@@ -2756,6 +2776,8 @@ impl<'a> Extractor<'a> {
     fn bind_global(&mut self, name: &str, span: Span) {
         if !self.f.is_module_body {
             self.change_global(name, span);
+            let module = self.key.module.clone();
+            self.namespace_access(&module, name, AccessKind::NamespaceWrite(None), span);
         }
     }
 
@@ -3348,6 +3370,8 @@ impl<'a> Extractor<'a> {
             self.path_facts();
         }
         let reads_external = self.contracts.is_some_and(|c| c.reads_external());
+        let names_namespaces = self.contracts.is_some_and(|c| c.names_namespaces());
+        let reads_modules = self.contracts.is_some_and(|c| c.reads_modules());
         let computed_reads = self.contracts.is_some_and(|c| c.computed_reads());
         for bb in &f.blocks {
             for (index, inst) in bb.insts.iter().enumerate() {
@@ -3355,6 +3379,12 @@ impl<'a> Extractor<'a> {
                 self.visit(bb.id, index, &inst.kind, inst.span);
                 if reads_external {
                     self.external_read(&inst.kind, inst.span);
+                }
+                if names_namespaces {
+                    self.imported_namespace_read(&inst.kind, inst.span);
+                }
+                if reads_modules {
+                    self.module_read(&inst.kind, inst.span);
                 }
                 if computed_reads {
                     self.namespace_read(&inst.kind, inst.span);
@@ -3368,6 +3398,8 @@ impl<'a> Extractor<'a> {
                 self.computed_read(&owner, ReadKind::DictDirect, span);
             }
         }
+        let raised = self.raised_classes();
+        self.construct_raised(raised);
         self.must_through_one_of();
         self.param_call_facts();
         if self.contracts.is_some_and(|c| c.import_probes()) {
@@ -3725,6 +3757,84 @@ impl<'a> Extractor<'a> {
                 .is_some_and(|s| self.specials_run_project_code(&[s])),
         };
         runs.then_some(KeptRemovalKind::Any)
+    }
+
+    /// The classes the function's `raise` statements construct ([`IrFunction::raises`]): Python
+    /// calls an exception class a statement raises, or names as the cause (`raise ... from C`),
+    /// with no arguments. An instance is raised as it is, and a value heki ties to no class is
+    /// not judged, as a call of it is not.
+    fn raised_classes(&self) -> Vec<RaisedClass> {
+        let mut out = Vec::new();
+        for &(block, cause) in &self.f.raises {
+            let bb = self.f.block(block);
+            let (&Terminator::Raise(Some(exc)), Some(statement)) = (&bb.terminator, bb.term_span)
+            else {
+                continue;
+            };
+            let within = |at: Span| statement.start <= at.start && at.end <= statement.end;
+            let classes = std::iter::once(exc).chain(cause);
+            out.extend(classes.filter(|v| self.holds_class(*v)).map(|class| {
+                let def = self
+                    .defs
+                    .get(&class)
+                    .map(|i| i.span)
+                    .filter(|at| within(*at));
+                RaisedClass {
+                    at: (block, bb.insts.len()),
+                    class,
+                    span: def.unwrap_or(statement),
+                    statement,
+                }
+            }));
+        }
+        out
+    }
+
+    /// Record each of `raised` as a call of the class with no arguments, as `C()` is.
+    fn construct_raised(&mut self, raised: Vec<RaisedClass>) {
+        for r in raised {
+            self.pos = r.at;
+            self.raised.insert((r.class, r.statement));
+            let held = HeldKeywords::default();
+            let call = Call {
+                dst: None,
+                value: Some(r.class),
+                recv: None,
+                recv_var: None,
+                args: &[],
+                kwargs: &[],
+                star_from: None,
+                args_at: None,
+                is_awaited: false,
+                recv_is_self: false,
+                constructs: self.class_called(r.class),
+                per_item: None,
+                held: &held,
+                span: r.span,
+            };
+            let callee = self.callable_targets(self.cx.resolve_call(self.val(r.class)), &call);
+            self.call(r.at.0, &callee, &call);
+        }
+    }
+
+    /// Whether `v` is a class object: a class of the project (as a call of it constructs it,
+    /// [`Self::class_called`]), a value of a class object type (`cls`, `type[E]`, not
+    /// `type[Any]`), or a library name whose call heki types as an instance of that name
+    /// (`AssertionError`).
+    fn holds_class(&self, v: VarId) -> bool {
+        if self.class_called(v).is_some() {
+            return true;
+        }
+        match self.val(v) {
+            Some(Val::Class(class)) => !resolver::of_any_class(class),
+            Some(Val::Ref(symbol)) => {
+                matches!(self.cx.project.symbol(symbol), resolver::Symbol::External)
+                    && (self.cx)
+                        .call_result(symbol, resolver::CalledThrough::Name, |_, _| None)
+                        .is_some_and(|t| t == Ty::inst(symbol))
+            }
+            _ => false,
+        }
     }
 
     /// Whether raising `v` (or making it the cause) may run code of the project: Python
@@ -4312,7 +4422,8 @@ impl<'a> Extractor<'a> {
     }
 
     /// The bases of the class statements in the function ([`Contracts::reference_bases`]), each
-    /// as a reference site of the project class it is (`Base`, `core.Base`, `Base[int]`). A base
+    /// as a reference site of the project class it is (`Base`, `core.Base`, `Base[int]`), or of
+    /// the class outside the project a contract names ([`Self::named_outside_class`]). A base
     /// is the value the statement passes ([`heki_ir::ModuleIr::class_base_values`]), typed in
     /// the statement's block as any value is, so a name it reads is what the statement's scope
     /// binds (a parameter, a local, a closure cell, a class-body name), whatever the module
@@ -4327,12 +4438,11 @@ impl<'a> Extractor<'a> {
         let mut out = Vec::new();
         for (bb, statement, base) in bases {
             self.pos = (bb, 0);
-            let named = self
-                .class_called(base)
-                .or_else(|| match &self.defs.get(&base)?.kind {
-                    InstKind::SubscriptLoad { obj, .. } => self.class_called(*obj),
-                    _ => None,
-                });
+            let class = |v: VarId| (self.class_called(v)).or_else(|| self.named_outside_class(v));
+            let named = class(base).or_else(|| match &self.defs.get(&base)?.kind {
+                InstKind::SubscriptLoad { obj, .. } => class(*obj),
+                _ => None,
+            });
             let Some(named) = named else {
                 continue;
             };
@@ -4349,6 +4459,20 @@ impl<'a> Extractor<'a> {
             });
         }
         out
+    }
+
+    /// The class outside the project `v` names (`unittest.TestCase`), when a contract names it
+    /// ([`Contracts::external_call`]).
+    fn named_outside_class(&self, v: VarId) -> Option<String> {
+        let Some(Val::Ref(class)) = self.val(v) else {
+            return None;
+        };
+        // A name under a project module no definition holds is no class outside the project.
+        (!self.cx.project.in_project_module(class)
+            && self
+                .contracts
+                .is_some_and(|c| Contracts::external_call(c, class)))
+        .then(|| class.clone())
     }
 
     /// The site of a value handed on at `span`, inside `loop_depth` loops, calling `callees` or
@@ -4405,26 +4529,167 @@ impl<'a> Extractor<'a> {
     /// names (`sys.platform`, or `platform` bound by `from sys import platform`). The value
     /// read must be that object by name: a value of unknown origin reads nothing, nor does a
     /// closure cell (`LoadDeref`), whose value is not typed. A name loaded only to be called
-    /// there (`getframe(1)` of an imported function) is the call's, as `sys._getframe(1)` is.
+    /// there (`getframe(1)` of an imported function) is the call's, as `sys._getframe(1)` is,
+    /// unless a library object's `__getattr__` serves the name (`@pytest.mark.skip(...)`): the
+    /// read runs the hook, which makes the object the call calls.
     fn external_read(&mut self, inst: &InstKind, span: Span) {
-        let (InstKind::AttrLoad { dst, .. }
-        | InstKind::LoadGlobal { dst, .. }
-        | InstKind::LoadName { dst, .. }
-        | InstKind::Import { dst, .. }) = inst
-        else {
+        let read = match inst {
+            InstKind::AttrLoad { dst, .. }
+            | InstKind::LoadGlobal { dst, .. }
+            | InstKind::LoadName { dst, .. }
+            | InstKind::Import { dst, .. } => match self.types.get(dst) {
+                Some(Val::Ref(fqn))
+                    if matches!(inst, InstKind::Import { .. }) || !self.only_called(*dst) =>
+                {
+                    Cow::Borrowed(fqn.as_str())
+                }
+                _ => return,
+            },
+            // `pytest.mark.skip(...)`, also with `*args`, looks the name up on the object as it
+            // calls it, with no load of its own.
+            InstKind::MethodCall { recv, method, .. } => match self.types.get(recv) {
+                Some(Val::Ref(object)) if self.cx.kb.getattr_object_serves(object, method) => {
+                    Cow::Owned(format!("{object}.{method}"))
+                }
+                _ => return,
+            },
+            _ => return,
+        };
+        if self.contracts.is_some_and(|c| c.external_read(&read))
+            && matches!(self.cx.project.symbol(&read), resolver::Symbol::External)
+        {
+            let read = ExternalAccess::new(AccessKind::Read, read.into_owned(), span);
+            self.external.push(read);
+        }
+    }
+
+    /// Record `inst` when it imports a name of a project module's namespace that a contract
+    /// names (`from pkg.api import LIMIT`), or loads a name such an import binds in this module
+    /// (`LIMIT` in a function), not to call it there. The name is judged at its definition, the
+    /// module binding it that the import's re-exports lead to, as `call-owners` judges an
+    /// imported name. A name the module binds again after importing it may hold another object.
+    fn imported_namespace_read(&mut self, inst: &InstKind, span: Span) {
+        let imported = match inst {
+            InstKind::Import { .. } => self.cx.import_target(span),
+            InstKind::LoadGlobal { dst, name, .. } if !self.only_called(*dst) => {
+                self.cx.module.fixed_import(name).map(String::as_str)
+            }
+            // Only a class body falls back from its own names to the module's. In a function a
+            // `LoadName` is a local read before its binding or the unbound value a `del` of the
+            // local leaves, in the module body the name before its import or after its `del`.
+            // The value a `del` leaves is read only where a later load uses it.
+            InstKind::LoadName { dst, name }
+                if self.f.is_class_body
+                    && !self.shape.readers(*dst).is_empty()
+                    && !self.only_called(*dst) =>
+            {
+                self.cx.module.fixed_import(name).map(String::as_str)
+            }
+            _ => None,
+        };
+        let Some(imported) = imported else {
             return;
         };
-        if let Some(Val::Ref(fqn)) = self.types.get(dst)
-            && self.contracts.is_some_and(|c| c.external_read(fqn))
-            && matches!(self.cx.project.symbol(fqn), resolver::Symbol::External)
-            && (matches!(inst, InstKind::Import { .. }) || !self.only_called(*dst))
+        let definition = self.cx.project.canonical(imported);
+        if let Some((module, name)) = definition.rsplit_once('.')
+            && self.cx.project.module(module).is_some()
         {
+            self.namespace_access(module, name, AccessKind::NamespaceRead(None), span);
+        }
+    }
+
+    /// Record `inst` when its value is a project module it reaches without importing it
+    /// ([`AccessKind::ModuleRead`]): an attribute (`pkg._impl`, `pkg.helpers.impl` holding
+    /// it), a subscript, or a call giving the module (`getattr(pkg, "_impl")`), and an import
+    /// of a name holding another module than the one it names (`from pkg.helpers import
+    /// impl`). `sys.modules["m"]` reaches any module heki can name. A call importing a module
+    /// by name is an import ([`Self::import_by_name`]), and a load of a name or a copy reaches
+    /// nothing: the import or the read binding it does.
+    fn module_read(&mut self, inst: &InstKind, span: Span) {
+        let Some(Val::Ref(module)) = inst.dst().and_then(|d| self.val(d)) else {
+            return;
+        };
+        let project = self.cx.project;
+        let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
+        let reached = match inst {
+            InstKind::SubscriptLoad { obj, .. } if matches!(self.val(*obj), Some(Val::Ref(h)) if h == "sys.modules") => {
+                true
+            }
+            InstKind::Import { .. } => {
+                self.cx
+                    .import_target(span)
+                    .is_some_and(|named| named != module)
+                    && of_project()
+            }
+            InstKind::AttrLoad { .. } | InstKind::SubscriptLoad { .. } => of_project(),
+            // A call that recorded an import site of its own (`Self::import_by_name`) is that
+            // import, which its report already counts.
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => {
+                !self.imports.last().is_some_and(|site| site.span == span) && of_project()
+            }
+            _ => false,
+        };
+        if reached {
+            let timing = AccessKind::ModuleRead(self.timing_at(span));
+            let read = ExternalAccess::new(timing, module.clone(), span);
+            self.external.push(read);
+        }
+    }
+
+    /// Record the access `kind` of `name` of the project module `module`'s namespace when a
+    /// contract names it ([`AccessKind::NamespaceRead`], [`AccessKind::NamespaceWrite`]).
+    fn namespace_access(&mut self, module: &str, name: &str, kind: AccessKind, span: Span) {
+        if self
+            .contracts
+            .is_some_and(|c| c.names_namespace(module, name))
+        {
+            let named = format!("{module}:{name}");
+            self.external.push(ExternalAccess::new(kind, named, span));
+        }
+    }
+
+    /// The project module (`Some(true)`) or the module or class outside the project
+    /// (`Some(false)`) `var` holds by name (`pkg.api`, `sys`, `pathlib.Path`), whose names an
+    /// access through it reads or writes.
+    fn named_holder(&self, var: VarId) -> Option<(&str, bool)> {
+        let c = self.contracts?;
+        let Some(Val::Ref(fqn)) = self.val(var) else {
+            return None;
+        };
+        if !c.names_namespaces() && !c.writes_external() {
+            return None;
+        }
+        match self.cx.project.symbol(fqn) {
+            resolver::Symbol::Module => Some((fqn, true)),
+            resolver::Symbol::External => Some((fqn, false)),
+            _ => None,
+        }
+    }
+
+    /// Record a write of `kind` of the name `attr` on `var`'s object, when it is a project
+    /// module or a module or class outside the project and a contract names the name. A
+    /// module's own body binding its names defines them: it writes through no module object.
+    fn named_write(&mut self, var: VarId, attr: &str, kind: WriteKind, span: Span) {
+        match self.named_holder(var) {
+            Some((module, true)) => {
+                let module = module.to_owned();
+                self.namespace_access(&module, attr, AccessKind::NamespaceWrite(Some(kind)), span);
+            }
+            Some((holder, false)) => {
+                let fqn = format!("{holder}.{attr}");
+                self.external_write(fqn, None, kind, span);
+            }
+            None => {}
+        }
+    }
+
+    /// Record a write of `kind` of `fqn`, a name outside the project (of the entry `key` under
+    /// it), when a contract names it.
+    fn external_write(&mut self, fqn: String, key: Option<String>, kind: WriteKind, span: Span) {
+        if self.contracts.is_some_and(|c| c.external_write(&fqn)) {
             self.external.push(ExternalAccess {
-                kind: AccessKind::Read,
-                name: fqn.clone(),
-                span,
-                imports_project_module: false,
-                arguments: None,
+                key,
+                ..ExternalAccess::new(AccessKind::Write(kind), fqn, span)
             });
         }
     }
@@ -4461,13 +4726,7 @@ impl<'a> Extractor<'a> {
                 None if name.contains('.') => written,
                 _ => self.cx.import_target(span).map_or(written, str::to_owned),
             };
-            self.external.push(ExternalAccess {
-                kind: AccessKind::ImportProbe,
-                name,
-                span,
-                imports_project_module: false,
-                arguments: None,
-            });
+            (self.external).push(ExternalAccess::new(AccessKind::ImportProbe, name, span));
         }
     }
 
@@ -6607,21 +6866,24 @@ impl<'a> Extractor<'a> {
             let initializer = invalidation::is_initializer(self.key);
             let own_init = invalidation::builds_written_object(initializer, reach, obj.params);
             // The class and its project bases: a target class covers its subclasses.
-            let mut mask = c.target_of(&ContractClass::lineage(c, self.cx.project, &class), attr);
+            let mask = c.target_of(&ContractClass::lineage(c, self.cx.project, &class), attr);
+            let mut exempt = 0;
             if mask != 0 {
                 let key = self.key;
                 let overriding =
                     (self.summary.override_roles.as_deref()).map_or(0, |roles| roles.exempt_writer);
-                mask &= !*self
-                    .exempt
-                    .get_or_insert_with(|| c.exempt_writer(&key.fqn(), &key.qualname) | overriding);
+                exempt = mask
+                    & *self.exempt.get_or_insert_with(|| {
+                        c.exempt_writer(&key.fqn(), &key.qualname) | overriding
+                    });
             }
             if mask != 0 && !own_init {
                 events.writes.push((
                     self.pos.0,
                     self.pos.1,
                     FlowWrite {
-                        contracts: mask,
+                        contracts: mask & !exempt,
+                        exempt,
                         class_qualname: class.clone(),
                         attr: attr.to_owned(),
                         kind,
@@ -6670,6 +6932,10 @@ impl<'a> Extractor<'a> {
     fn typed_read(&mut self, owner: Owner, attr: &str, kind: ReadKind, span: Span) {
         if let Some(var) = owner.var {
             self.unresolved_access(attr, Access::Read(kind), var, span);
+            if let Some((module, true)) = self.named_holder(var) {
+                let module = module.to_owned();
+                self.namespace_access(&module, attr, AccessKind::NamespaceRead(Some(kind)), span);
+            }
         }
         let val = owner.var.and_then(|v| self.val(v));
         // A read through a protocol declaring the attribute is one of every class implementing
@@ -6780,6 +7046,7 @@ impl<'a> Extractor<'a> {
     fn write_owner_attr(&mut self, owner: Owner, attr: &str, kind: WriteKind, span: Span) {
         if let Some(var) = owner.var {
             self.change_object(var, span);
+            self.named_write(var, attr, kind, span);
         }
         let written = owner.written();
         if owner.is_self {
@@ -7451,6 +7718,16 @@ impl<'a> Extractor<'a> {
         } else {
             "__setitem__"
         };
+        // `sys.modules["pkg.api"] = m`: an entry of a constant key under a name outside the
+        // project.
+        if let Some((holder, false)) = self.named_holder(obj)
+            && let Some(key) = key_const
+                .map(str::to_owned)
+                .or_else(|| self.resolved_str(index))
+        {
+            let holder = holder.to_owned();
+            self.external_write(holder, Some(key), WriteKind::ContainerMut, span);
+        }
         self.container_mut(obj, method, false, key_const, item_key, span);
     }
 
@@ -7964,13 +8241,11 @@ impl<'a> Extractor<'a> {
                         let imports = self.cx.catalog(symbol).and_then(|e| e.environment_access())
                             == Some(EnvironmentAccess::Import);
                         self.external.push(ExternalAccess {
-                            kind: AccessKind::Call,
-                            name: symbol.clone(),
-                            span: call.span,
                             imports_project_module: imports
                                 && !environment::guarded_against_import_errors(self.f, bb)
                                 && self.imports_project_module(&call.passed()),
                             arguments: self.library_marks(call, symbol),
+                            ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
                         });
                     }
                     if let Some(step) = call.dst.and_then(|d| self.returned.get(&d).copied())
@@ -9792,6 +10067,13 @@ impl<'a> Extractor<'a> {
             self.write_named(owner, &name, false, WriteKind::SetAttr, span);
             return;
         }
+        if symbol == "builtins.delattr" || symbol == "builtins.object.__delattr__" {
+            let Some(obj) = args.first() else { return };
+            let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
+            let owner = self.owner_of(*obj);
+            self.write_named(owner, &name, true, WriteKind::AttrDelete, span);
+            return;
+        }
         let read_kind = match symbol.as_str() {
             "builtins.getattr" | "builtins.object.__getattribute__" => Some(ReadKind::GetAttr),
             "builtins.hasattr" => Some(ReadKind::HasAttr),
@@ -10461,6 +10743,18 @@ struct TypedPartial {
     /// The keywords a call through it passes, the callable's own among them when it is a module
     /// global holding a partial object too ([`HeldKeywords::over`]).
     keywords: HeldKeywords,
+}
+
+/// A class a `raise` statement constructs ([`Extractor::raised_classes`]).
+struct RaisedClass {
+    /// The end of the block the statement ends: Python constructs the class after the
+    /// statement evaluated its operands.
+    at: Position,
+    class: VarId,
+    /// Where the class is named, or the statement when no expression of it names it there (a
+    /// parameter).
+    span: Span,
+    statement: Span,
 }
 
 /// One call instruction as [`Extractor::call`] sees it.

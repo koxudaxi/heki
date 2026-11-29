@@ -2923,7 +2923,21 @@ deep = true   # changes to attributes and nested containers below are forbidden 
    `Val::Ref(fqn)` of no project symbol: `sys.platform`, `from sys import platform`), and the
    import probes (an `Import` whose block's exception edge reaches an `except` clause naming
    `ImportError` or `ModuleNotFoundError`, through the clauses of each `try` and the re-raise to
-   the enclosing handler). An access is kept only when a boundary forbids it
+   the enclosing handler). The same table holds what the owner contracts judge by name: the
+   writes of attributes of modules and classes outside the project and of the entries under a
+   constant key of a value there (`AccessKind::Write`, `Contracts::external_write`), and the
+   reads and writes of the names of a project module's namespace (`AccessKind::NamespaceRead`,
+   `NamespaceWrite`, named `module:name`, `Contracts::names_namespace`): an access through a
+   value `Val::Ref(module)` of a project module (in `typed_read` and `write_owner_attr`, so
+   every spelling those see), an import of the name and each load of the name it binds (judged
+   at the canonical definition), and a store under `global` outside the module body. With an
+   `import-boundaries` contract setting `module-reads = "report"` (`Contracts::reads_modules`)
+   it also holds the modules reached by value (`AccessKind::ModuleRead`, named by the module):
+   an `AttrLoad`, `SubscriptLoad`, `Call`, or `MethodCall` whose value is `Val::Ref(module)` of
+   a project module (not a call recording a by-name import site, which is the import), an
+   `Import` whose value is another module than the one it names, and a `sys.modules[c]`
+   subscript of any module. An access
+   is kept only when a boundary forbids it
    (`Contracts::external_call`, `external_read`, `import_probes`): a `call-targets` or
    `read-targets` entry names it by its full dotted name (its first name not a glob), or
    `reads-environment` and the Layer 2 tag `environment` name it. A call of a function tagged
@@ -3420,8 +3434,10 @@ finds the module its argument `name` names, a relative name anchored at its argu
 forbids; such an entry has no other fact but `loads_module`), `loads_module` (calling the function
 imports the module its arguments name, an import site of the caller (2.6): the argument holding
 the name, the one a relative name is anchored at, and the one giving how many packages up a
-relative name starts, which must be absent or `0`; `importlib.import_module`, `__import__`;
-`importlib.util.find_spec` only finds one), and
+relative name starts, which must be absent or `0`, and `fromlist`, the names to take: with it
+the call gives the top-level package of the name unless the argument is a non-empty display;
+`importlib.import_module`, `__import__`; `importlib.util.find_spec` only finds one; the call's
+value is the module named, `TypeCtx::module_loaded`), and
 `opaque_to_layer3` (reserved for Layer 3), and `cases`: what the call does instead when one
 argument (by position, the receiver not counted, or by keyword) is a given literal (an
 argument is the literal it is, or the one a module constant bound once holds:
@@ -3502,6 +3518,18 @@ for them. A call of a catalogued library without such an entry runs code of the 
 when it is handed a value not established as an instance of a library class that is not
 callable; `eval`, `exec`, `__import__`, `importlib.import_module`, and `pickle.loads` always may.
 
+A table `[[getattr_objects]]` (`heki_kb::GetattrObject`) names library objects whose class
+serves attribute names through `__getattr__` (`symbol = "pytest.mark"`, `class =
+"_pytest.mark.structures.MarkGenerator"`). `EffectiveEcosystemKb::getattr_object_serves` is
+the one answer to whether such an object serves a name (`skip`; a name starting with an
+underscore never). The owner contracts' outside reads count a call looking a served name up on
+the object (`pytest.mark.skip(...)`) as a read of it too, since the lookup runs the hook that
+makes the object called; a load not called is a read already. The standard library's stubs
+have `__getattr__` rows of classes but no module values, and heki names no read through an
+instance of a library class, so no stub class reaches a dotted target yet. The sentinel checks
+each row under a distribution's packages: the object is an instance of exactly `class`, which
+defines `__getattr__`.
+
 A table `[[class_attributes]]` (`heki_kb::ClassAttribute`) gives what reading an attribute on a
 class object deriving from a library base gives (`base = "django.db.models.Model"`, `attribute =
 "objects"`, `type = "django.db.models.Manager"`): the base keeps instances of `type` as class
@@ -3538,6 +3566,25 @@ to a return (`ClassDecl::chains_to_next`), and no library class but a plain base
 the base along its MRO (`ProjectDecls::effect_methods_replaced`, one walk over the base's
 project subclasses kept for the life of the indexes); otherwise the **Every implementation**
 premise is open.
+
+A table `[[held_classes]]` (`heki_kb::HeldClass`) gives the class an attribute of a library
+function holds (`symbol = "pytest.fail.Exception"`, `class = "_pytest.outcomes.Failed"`: pytest's
+`fail`, `skip`, `xfail`, and `exit` keep the class they raise as `Exception`). Reading the name
+gives that class object itself, not an instance (`TypeCtx::named`), so a call or a `raise` of it
+constructs the class and a contract names it by the class. It is no `[[attributes]]` row, which
+types an instance, nor an entry's `aliases`, which name a class by another import name only at
+class bases. `tests/sentinel/verify_ecosystem_kb.py` checks that the attribute is the class in
+the releases its distribution's `verified` range admits.
+
+A table `[[fixtures]]` (`heki_kb::FixtureRow`: `name`, `type`, `distribution`) gives the class of
+a fixture pytest (`distribution = "pytest"`) or a plugin provides to every test (`monkeypatch` is
+a `pytest.MonkeyPatch`, pytest-mock's `mocker` a `pytest_mock.MockerFixture`). The project's
+setup selects the rows it reaches (`EffectiveEcosystemKb::with_pytest`: pytest's own, and a
+plugin's where `pyproject.toml` declares its distribution among the dependencies, extras, or
+development groups) and whether pytest's discovery is known at all (R9). A parameter of a test or
+fixture pytest calls reads a row only after the project's own fixtures (`resolver/fixtures.rs`).
+`tests/sentinel/verify_ecosystem_kb.py` runs pytest on a generated test requesting each row's
+fixture and checks the instance's class.
 
 A fourth table, `[[attributes]]` (`heki_kb::AttributeType`), gives the class of what reading an
 attribute on an instance of a library class gives (`symbol = "openai.OpenAI.chat"`,
