@@ -917,7 +917,7 @@ The call side of `write-owners`.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses; a class target means constructing the class or a subclass, also through a `functools.partial` object holding it and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target may end in an argument list (`DataType(is_dict=True)`, below), and `*` with an argument list names every call passing its constants, whatever it calls (`*(module="pkg.backend.*")`). A target with a module part (`pkg:Kind`, `pkg:*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). |
+| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses; a class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target may end in an argument list (`DataType(is_dict=True)`, `builtins.str.split("#")`, below), and `*` with an argument list names every call passing its constants, whatever it calls (`*(module="pkg.backend.*")`, `*(0="#")`). A target with a module part (`pkg:Kind`, `pkg:*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). |
 | `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
@@ -950,7 +950,8 @@ The call side of `write-owners`.
   `pkg.core.decide`"; a name an import or the module body binds, read in the scope binding it, at
   the statement handing it on; a name a class body, a function, a lambda, or a comprehension
   nested in a function reads from it, a local import included, at the name): passed to a call, stored in an attribute, an item, or a global, returned,
-  yielded, raised, or held by a display that is. A use that only names it is no reference: an
+  yielded, raised, or held by a display that is. Raising a class, or naming it as the cause of
+  `raise ... from`, constructs it: a call, not a reference. A use that only names it is no reference: an
   argument of `isinstance`, `issubclass`, another builtin that only inspects its arguments
   (`print`, `getattr`, `type`), `super`, `typing.cast`, `typing.TypeVar`, `typing.NewType`, or
   `contextlib.suppress`; an `except` clause, a class's bases and keywords, a default or an
@@ -958,7 +959,17 @@ The call side of `write-owners`.
   (`Rule.of(...)`), and a module binding another name to it (an import, `run = core.decide`). A
   callable a builtin calls once per item (`sorted(xs, key=decide)`) is a call already.
 - A target ending in an argument list, `name(parameter=value, ...)`, names the calls of `name`
-  that pass each value: `"DataType(is_dict=True)"`, `'container_flags(kind="dict")'`. A value is
+  that pass each value: `"DataType(is_dict=True)"`, `'container_flags(kind="dict")'`. An entry
+  can name a position instead of a parameter, `position=value` (`0="#"`, the receiver of a method
+  not counted), or be a bare value, which names the next position (`'builtins.str.split("#")'`
+  is `'builtins.str.split(0="#")'`); bare values come first, as in a call. A position is the
+  parameter the callee's signature has there where heki knows it (a project function, or a
+  library function whose typeshed stubs declare its positional parameters), so a constant passed
+  by position and one passed by keyword to that parameter match the same target:
+  `'builtins.str.split("#")'` and `'builtins.str.split(sep="#")'` both match `text.split("#")`,
+  `text.split(sep="#")`, and `str.split(text, "#")` with `text: str`. Where heki knows no
+  signature, a position is the one written; positions past the named parameters count on into
+  `*args` (`print("#")` passes `"#"` at position 0). A value is
   `True`, `False`, `None`, an integer, or a string in single or double quotes (no escapes). A
   string holding `*`, `?`, `[`, or `{` is a glob matched against the whole string constant
   passed, dots included: `'make(module="pkg.backend.*")'` matches `"pkg.backend.dataclass"`. Write
@@ -998,18 +1009,34 @@ The call side of `write-owners`.
   `**kwargs`, a position (the receiver included) past the parameters of a function without
   `*args`, or a parameter without a default left unbound where no `*` unpacking or `**` unpacking
   of another mapping may bind it. Any other argument (a variable, a call, `*` unpacking, `**`
-  unpacking of another mapping) is not established, and the call is not reported. A reference passes no arguments, so it never matches. A target with an argument list
-  names no symbol outside the project; `unresolved = "report"` matches its last name before the
-  list, whatever the arguments of a call on an object of unknown class.
+  unpacking of another mapping) is not established, and the call is not reported. A reference passes no arguments, so it never matches.
+  An entry can also name values beyond one constant: `key=<dynamic>` matches a value heki
+  cannot bound (a variable, a call such as `max(depth, 3)`, `depth + 2`, or constants that
+  differ between the paths building a `**` mapping or between the functions the call may run),
+  `key>n`, `key>=n`, `key<n`, and `key<=n` an integer constant on that side of `n`, and
+  `key!=a,b` every constant but these (constants or string globs, up to the next keyed entry):
+  `targets = ["*(stacklevel>2)", "*(stacklevel=<dynamic>)"]` reports `warnings.warn("x",
+  stacklevel=3)`, `stacklevel=max(depth, 3)`, and `stacklevel=depth + 2`. An integer expression
+  the code fixes (`LEVEL + 1` of literals and the module's integer constants, with `+`, `-`, `*`)
+  is its value for every entry. A comparison or an exclusion judges constants only, and none of
+  these matches a call passing nothing for the key, a default heki cannot decide, or a constant
+  of another kind (a float). A target with an argument list
+  naming a function outside the project binds its arguments as the stubs declare the function's
+  positional parameters (a keyword naming a positional-only one binds nothing, and a method
+  called through its class takes its receiver first); without such a declaration, by keyword and
+  by the position written. `unresolved = "report"` matches its last name before the list,
+  whatever the arguments of a call on an object of unknown class.
 - `*` followed by an argument list names every call passing its constants, whatever it calls:
   `targets = ['*(module="pkg.backend.*")']` reports `factory(module=BACKEND)` for a parameter
   `factory`, `loader.build(module=BACKEND)` on an object of unknown class, and
   `dict(module=BACKEND)`, with `BACKEND = "pkg.backend.dataclass"`, whatever `unresolved` says,
   and `MUT207` leaves the target out. A call of project code passes its constants as above. A
   call heki binds to no project function or class (a function or class outside the project, or
-  a value of unknown class) passes only the constants it writes as keywords, or as entries of a
-  `**` mapping the function builds (`factory(**{"module": BACKEND})`): heki cannot tell which
-  parameter a position or a default binds there. No function is part of the operation such a
+  a value of unknown class) passes the constants it writes as keywords, or as entries of a
+  `**` mapping the function builds (`factory(**{"module": BACKEND})`), and at the positions it
+  writes them; a library function whose stubs declare its positional parameters binds them as
+  above (`*(sep="#")` and `*(0="#")` match `text.split("#")`). heki cannot tell which parameter
+  a default binds there. No function is part of the operation such a
   target guards, so the functions making the calls may not make them unless `allowed-callers`
   names them.
 - An argument list naming a parameter that no function or class the target names takes (no
@@ -1032,6 +1059,10 @@ The call side of `write-owners`.
   statement passes, typed where the statement runs as any value is (a parameter, a local, or a
   class-body name of the imported class's name is another value), and matched as a construction
   is (with `subclasses = false`, the class itself only); a keyword (`metaclass=Base`) is no base.
+  A class target outside the project counts as a base too: a class statement naming it
+  (`class T(unittest.TestCase)`), or, unless `subclasses = false`, a project class deriving from
+  it in any module (`class T(Base)` with `class Base(unittest.TestCase)`). A base heki cannot
+  name (a parameter) stays open.
 - With `references = "reads"`, everything `"calls-and-bases"` counts is reported as before, and
   every other use of a target's value is reported too ("`f` reads `pkg.core.Keys`"), where it is
   named as a hand-on is: the object of an attribute read, store, or deletion and a method's
@@ -1041,8 +1072,8 @@ The call side of `write-owners`.
   a tested condition (`if decide:`), an iterated, awaited, formatted, or `with` value, a dict
   display's key, the class of a class pattern (`case Keys():`), the types of an `except` clause
   an exception may reach, a decorator, a default of a function or lambda, a keyword of a class
-  statement, and the cause of `raise ... from`, also through copies and the displays holding it
-  (`isinstance(value, (Keys, Code))`, a test of a module-level display holding it). No read: a
+  statement, and the cause of `raise ... from` that heki does not tie to a class, also through
+  copies and the displays holding it (`isinstance(value, (Keys, Code))`, a test of a module-level display holding it). No read: a
   call (a call of its own), an annotation, evaluated or not (`list[Keys]`, `Keys | None`), the
   values Python evaluates only when asked (a `type` statement's value, the bounds and defaults of
   type parameters), an import, a name bound to the target by itself in a function (a local, a
@@ -1074,8 +1105,9 @@ forbidden-readers = ["pkg.parser.*"]
 - A dotted name starting with the top-level module names that symbol: `sys._getframe` matches a
   call of `sys._getframe`, also through `from sys import _getframe`, an alias, or a project
   module re-exporting it (an access is judged at the symbol heki resolves it to). A glob in the
-  last name names the members it matches (`sys._*`). A dotted suffix (`_getframe`), a leading
-  glob (`*._getframe`), a module part, or an argument list names project code only.
+  last name names the members it matches (`sys._*`), and an argument list the calls passing its
+  constants (`'os.getenv("HOME")'`). A dotted suffix (`_getframe`), a leading glob
+  (`*._getframe`), or a module part names project code only.
 - `<external>.<name>` names the members of every module and class outside the project whose last
   name `<name>` matches: `<external>._*` the private ones. A glob there leaves out the names that
   are public API although they start with an underscore: dunder (`__name__`) and sunder
@@ -1087,7 +1119,13 @@ forbidden-readers = ["pkg.parser.*"]
   of it: `return sys._getframe`, `getframe = sys._getframe`, and an import binding it (`from sys
   import _getframe`, at the import, in the function or the module body running it). A name
   loaded only to be called there (`_getframe(1)`) is a call, not a read, as `sys._getframe(1)` is.
-  A reference handing an outside symbol on is no call of it, whatever `references` says.
+  A reference handing an outside symbol on is no call of it, whatever `references` says; with
+  `"calls-and-bases"` or `"reads"`, a class statement naming a class outside the project among
+  its bases, directly or through a project class, subclasses it, as for project targets.
+- A library name the catalog knows as another name of a class is that class:
+  `pytest.fail.Exception` is `_pytest.outcomes.Failed` (also `pytest.skip.Exception`,
+  `pytest.xfail.Exception`, `pytest.exit.Exception`), so a target names the class, and
+  `raise pytest.fail.Exception("x")` calls `_pytest.outcomes.Failed`.
 - Only a call or a read heki resolves counts: a name of unknown origin, or an attribute read by
   name (`getattr(sys, name)`), is not reported. With `unresolved = "report"`, an `<external>`
   entry matches nothing on an object of unknown class; a written last name (`sys._getframe`)

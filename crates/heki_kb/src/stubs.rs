@@ -1,5 +1,5 @@
-//! The types typeshed's standard-library stubs declare for call results and attribute reads
-//! (`kb/ecosystem/typeshed_stdlib.tsv`, written by `scripts/build_typeshed_kb.py` at a pinned
+//! The types typeshed's standard-library stubs declare for call results and attribute reads, and
+//! the positional parameters of functions and methods (`kb/ecosystem/typeshed_stdlib.tsv`, written by `scripts/build_typeshed_kb.py` at a pinned
 //! typeshed revision). Layer 2 data for the Advisory lane's receiver typing, reached only
 //! through [`crate::EffectiveEcosystemKb::stubs`]: the Soundness lane never reads it (ADR-004).
 //!
@@ -18,6 +18,7 @@ pub struct StubTable {
     bases: HashMap<&'static str, &'static str>,
     calls: HashMap<&'static str, &'static str>,
     reads: HashMap<&'static str, &'static str>,
+    signatures: HashMap<&'static str, &'static str>,
 }
 
 /// What the stubs declare a call returns.
@@ -36,6 +37,38 @@ pub enum StubKind {
     Method,
     /// A class or static method, which a call through the class object binds no instance to.
     OnClass,
+}
+
+/// The positional parameters the stubs declare for a function or method, the receiver of an
+/// instance or class method left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StubSignature {
+    pub kind: StubKind,
+    /// The names, tab separated, with `/` after the positional-only ones.
+    params: &'static str,
+}
+
+impl StubSignature {
+    /// The positional parameter at `position`.
+    pub fn positional(&self, position: usize) -> Option<&'static str> {
+        self.names().nth(position)
+    }
+
+    /// The position of the parameter the keyword `name` binds: none for a positional-only one,
+    /// which a keyword never binds, nor for a name that is no positional parameter.
+    pub fn keyword_position(&self, name: &str) -> Option<usize> {
+        let positional_only = self.params.split('\t').position(|t| t == "/").unwrap_or(0);
+        self.names()
+            .position(|n| n == name)
+            .filter(|&p| p >= positional_only)
+    }
+
+    /// The positional parameters, in order.
+    pub fn names(&self) -> impl Iterator<Item = &'static str> {
+        self.params
+            .split('\t')
+            .filter(|t| !t.is_empty() && *t != "/")
+    }
 }
 
 impl StubCall {
@@ -71,6 +104,11 @@ impl StubTable {
             let Some((tag, rest)) = line.split_once('\t') else {
                 continue;
             };
+            if tag == "P" {
+                let (name, value) = rest.split_once('\t').unwrap_or((rest, ""));
+                table.signatures.insert(name, value);
+                continue;
+            }
             let Some((name, value)) = rest.split_once('\t') else {
                 continue;
             };
@@ -108,14 +146,30 @@ impl StubTable {
         self.along_mro(class, name, |key| self.reads.get(key).copied())
     }
 
+    /// The positional parameters of the library function or method `symbol`: a module
+    /// function's, or the method's of the first class along the MRO declaring it.
+    pub fn signature(&self, symbol: &str) -> Option<StubSignature> {
+        let row = |key: &str| {
+            let value = *self.signatures.get(key)?;
+            let (kind, params) = value.split_once('\t').unwrap_or((value, ""));
+            Some(StubSignature {
+                kind: stub_kind(kind),
+                params,
+            })
+        };
+        if let Some(found) = row(self.canonical(symbol)) {
+            return Some(found);
+        }
+        let (class, name) = symbol.rsplit_once('.')?;
+        self.along_mro(class, name, row).map(|member| member.found)
+    }
+
     fn call_row(&self, key: &str) -> Option<StubCall> {
         let (kind, results) = self.calls.get(key)?.split_once('\t')?;
-        let kind = match kind {
-            "f" => StubKind::Function,
-            "c" => StubKind::OnClass,
-            _ => StubKind::Method,
-        };
-        Some(StubCall { kind, results })
+        Some(StubCall {
+            kind: stub_kind(kind),
+            results,
+        })
     }
 
     /// The first of `class` and its MRO entries declaring `name`, looked up with `row`. A
@@ -130,8 +184,9 @@ impl StubTable {
         let class = self.canonical(class);
         let declared = |owner: &str| {
             let key = format!("{owner}.{name}");
-            let bound =
-                self.calls.contains_key(key.as_str()) || self.reads.contains_key(key.as_str());
+            let bound = self.calls.contains_key(key.as_str())
+                || self.reads.contains_key(key.as_str())
+                || self.signatures.contains_key(key.as_str());
             (bound, row(&key))
         };
         match declared(class) {
@@ -158,6 +213,14 @@ impl StubTable {
     }
 }
 
+fn stub_kind(tag: &str) -> StubKind {
+    match tag {
+        "f" => StubKind::Function,
+        "c" => StubKind::OnClass,
+        _ => StubKind::Method,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +236,8 @@ mod tests {
             "F\tm.load\tf\tbuiltins.str\n",
             "R\tm._impl.Base.size\tbuiltins.int\n",
             "R\tm.Child.get\tbuiltins.str\n",
+            "P\tm._impl.Base.get\tm\tkey\t/\tdefault\n",
+            "P\tm.load\tf\n",
             "bad line\n",
             "F\tm.no_kind\n",
             "Z\tm.unknown_tag\tvalue\n",
@@ -207,6 +272,18 @@ mod tests {
         assert!(t.attribute("m.Child", "items").is_none());
         assert!(t.method("m.Child", "missing").is_none());
         assert!(t.method("m.Unknown", "get").is_none());
+        let get = t.signature("m.Public.get").unwrap();
+        assert_eq!(get.kind, StubKind::Method);
+        assert_eq!(
+            (get.positional(0), get.positional(1)),
+            (Some("key"), Some("default"))
+        );
+        assert_eq!(get.positional(2), None);
+        assert_eq!(get.keyword_position("key"), None);
+        assert_eq!(get.keyword_position("default"), Some(1));
+        let load = t.signature("m.load").unwrap();
+        assert_eq!((load.kind, load.positional(0)), (StubKind::Function, None));
+        assert!(t.signature("m.Child.get").is_none());
     }
 
     #[test]
