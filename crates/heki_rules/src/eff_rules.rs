@@ -1334,41 +1334,31 @@ impl<'r> Boundary<'r> {
         true
     }
 
-    /// Mark the entries that refuse the callee of delivery `d` ([`Self::counts`]).
-    fn mark_refused(&self, cx: &CheckContext<'_>, callee: &FuncKey, d: &Delivery<'_>) {
-        if cx
-            .index
-            .summary(callee)
-            .is_some_and(|s| d.from == s.body_facts())
-        {
-            self.mark_callee(callee);
-        }
-        if let Some(via) = d.via {
-            self.mark_callee(via);
-        }
-    }
-
-    /// Judge a project callee of `site` the search does not follow (run where `into` and
-    /// `place` say): when the bare contract follows it and finds anything from there, the
-    /// entries refusing it are used.
-    fn judge_refused<'s>(
+    /// Judge the callees the search refused ([`Reach::refused`]): when the bare contract finds
+    /// anything searching on from one, the entries refusing it are used.
+    fn judge_refused(
         &self,
         cx: &CheckContext<'r>,
-        sites: (&SitesByCaller<'s>, &SitesByCaller<'_>),
-        site: &'s CallSite,
-        bc: &BoundCallee,
-        (into, place): (Facts, Place),
+        sites: (&SitesByCaller<'_>, &SitesByCaller<'_>),
+        refused: &[Refused],
     ) {
         let Some(bare) = self.bare.as_deref() else {
             return;
         };
-        // The bare contract differs only by its allowances: following the callee, it shows
-        // that they refuse it.
-        let Some(d) = bare.follows(cx, site, &bc.callee, into) else {
-            return;
-        };
-        if bare.finds(cx, sites, (bc.callee.clone(), d.from, place), site.span) {
-            self.mark_refused(cx, &bc.callee, &d);
+        for r in refused {
+            if bare.finds(cx, sites, r.node.clone(), r.span) {
+                let (callee, facts, _) = &r.node;
+                if cx
+                    .index
+                    .summary(callee)
+                    .is_some_and(|s| *facts == s.body_facts())
+                {
+                    self.mark_callee(callee);
+                }
+                if let Some(via) = &r.via {
+                    self.mark_callee(via);
+                }
+            }
         }
     }
 
@@ -1799,6 +1789,7 @@ pub(crate) fn eff201(
                 } else if done.insert((key.clone(), bi)) {
                     let reach = Reach::search(cx, (&sites, &references), b, (&key, f.span), None);
                     reach.report(cx, b, unit, f, &key, out);
+                    b.judge_refused(cx, (&sites, &references), &reach.refused);
                 }
             }
         }
@@ -1847,6 +1838,7 @@ pub(crate) fn eff201(
                 let root = (&key, f.span);
                 let reach = Reach::search(cx, (&sites, &references), b, root, Some(spans));
                 reach.report(cx, b, unit, f, &key, out);
+                b.judge_refused(cx, (&sites, &references), &reach.refused);
             }
         }
     }
@@ -1874,6 +1866,15 @@ fn changes_through_helper(
                     })
             })
     })
+}
+
+/// A project callee the search does not follow because the allowances refuse it, while the
+/// bare contract would follow it (`unused-allowances`): the node the bare search starts from,
+/// the call reaching it, and the function iterating its result (`Delivery::via`).
+struct Refused {
+    node: (FuncKey, Facts, Place),
+    span: Span,
+    via: Option<FuncKey>,
 }
 
 /// Reached nodes in breadth-first order (`0`: the scope function's body): a function, which of
@@ -2227,6 +2228,8 @@ struct Reach<'a> {
     environment: EnvironmentFound,
     /// What the boundary cannot judge (`unresolved = "report"`), by kind.
     unjudged: BTreeMap<Unjudged, Found>,
+    /// The callees the allowances refuse, with marks on ([`Boundary::judge_refused`]).
+    refused: Vec<Refused>,
     /// The scope function's definition.
     start_span: Span,
     /// The lambdas the search starts from, when they share their key with lambdas no scope
@@ -2292,6 +2295,7 @@ impl<'a> Reach<'a> {
             calls: BTreeMap::new(),
             environment: None,
             unjudged: BTreeMap::new(),
+            refused: Vec::new(),
             start_span,
             root_spans,
         };
@@ -2366,7 +2370,7 @@ impl<'a> Reach<'a> {
                         for bc in callees {
                             let place = reach.place[i].below(site);
                             let Some(d) = b.follows(cx, site, &bc.callee, into) else {
-                                b.judge_refused(cx, (sites, references), site, bc, (into, place));
+                                reach.note_refused(cx, b, site, bc, (into, place));
                                 continue;
                             };
                             let initializing = held.and_then(|h| initializing_at(h, bc));
@@ -3603,6 +3607,27 @@ impl<'a> Reach<'a> {
             }
         }
         (out, sites)
+    }
+
+    /// Note a project callee of `site` the search does not follow (run where `into` and `place`
+    /// say) when the bare contract follows it: the contracts differ only by their allowances,
+    /// so they refuse it.
+    fn note_refused(
+        &mut self,
+        cx: &CheckContext<'_>,
+        b: &Boundary<'_>,
+        site: &CallSite,
+        bc: &BoundCallee,
+        (into, place): (Facts, Place),
+    ) {
+        let bare = b.bare.as_deref();
+        if let Some(d) = bare.and_then(|bare| bare.follows(cx, site, &bc.callee, into)) {
+            self.refused.push(Refused {
+                node: (bc.callee.clone(), d.from, place),
+                span: site.span,
+                via: d.via.cloned(),
+            });
+        }
     }
 
     /// Whether the search found anything [`Self::report`] reports, every parameter of the start
