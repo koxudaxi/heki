@@ -511,6 +511,11 @@ pub struct OnEveryReturn {
 /// No attribute has this name.
 pub const ELEMENTS_PATH: &str = "[]";
 
+/// The path of [`EffectSummary::mutated_param_paths`] for a write of an attribute of the argument
+/// whose name heki cannot read (`setattr(p, name, v)`, `p.__dict__[name] = v`): an attribute
+/// write, not a change of the argument in place.
+pub const COMPUTED_ATTR_PATH: &str = "*";
+
 /// The [`TypedFieldWriteSite::attr`] of a write of the items of an instance of a project class
 /// deriving from a builtin `dict`, `list`, or `set` (`imports["k"] = v`, `imports.add(x)`): the
 /// instance is the container, and `key` the entry's. No attribute has this name.
@@ -1295,8 +1300,10 @@ pub struct EffectSummary {
     /// generator only to its first `yield` and does not count.
     pub iterates_params: u64,
     /// `param index -> paths`: `""` = container mutation of the argument itself,
-    /// `"a"` = write to / mutation of the argument's attribute `a`, [`ELEMENTS_PATH`] = a change
-    /// of an object the argument holds as an item or an element, or of one below it.
+    /// `"a"` = write to / mutation of the argument's attribute `a` ([`COMPUTED_ATTR_PATH`]: of an
+    /// attribute named at run time), [`ELEMENTS_PATH`] = a change of an object the argument holds
+    /// as an item or an element, or of one below it. The dict
+    /// `**kwargs` binds is new at each call: only changes of the values it holds count.
     pub mutated_param_paths: BTreeMap<u8, BTreeSet<String>>,
     /// Parameters (bit `i`) whose entries the function changes as part of the container, itself
     /// or through its calls: in place (`p["k"].add(v)`, `for row in p: row.clear()`), or by an
