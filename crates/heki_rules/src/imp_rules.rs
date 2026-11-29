@@ -912,11 +912,9 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let contract = &contracts.contracts[c];
         let importer = graph.name(ModuleRef::Project(m));
         let path = graph.path(m);
-        let Some(file) = self.cx.index.files.get(path) else {
-            return;
-        };
+        let file = self.cx.index.files.get(path);
         let mut reads: Vec<(&str, &heki_effect::ExternalAccess, Timing)> =
-            (file.external_accesses.iter())
+            (file.into_iter().flat_map(|f| &f.external_accesses))
                 .filter(|(key, _)| key.module == importer)
                 .flat_map(|(key, accesses)| {
                     accesses.iter().filter_map(|a| match a.kind {
@@ -942,11 +940,12 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 continue;
             };
             let broken = [(read.name.clone(), breach)];
+            let how = read.kind.describe();
             let how = match timing {
-                Timing::TypeChecking => " by value under `TYPE_CHECKING`",
-                _ => " by value",
+                Timing::TypeChecking => format!(" {how} under `TYPE_CHECKING`"),
+                _ => format!(" {how}"),
             };
-            let message = format!("`{qualname}` reads {}", contract.breaks_text(&broken, how));
+            let message = format!("`{qualname}` reads {}", contract.breaks_text(&broken, &how));
             let entries: Vec<ContractEntry> = (breach.entry.into_iter())
                 .map(|(list, position)| ContractEntry::new(c, list, position))
                 .collect();
