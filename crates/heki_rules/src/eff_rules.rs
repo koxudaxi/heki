@@ -28,7 +28,7 @@ use heki_effect::{
     HopGap, MustGap, PerItem, ReadKind, Runner, SiteEffect, SiteMust, TypeCtx, TypedFieldWriteSite,
     Unresolved, anchors_call_site, boundary_reports_in, initializes_own_self,
 };
-use heki_env::EffectBoundaryRule;
+use heki_env::{EffectBoundaryRule, LambdaScope};
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
 use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
@@ -1105,6 +1105,10 @@ struct Boundary<'r> {
     /// How a report names the contract ([`heki_env::contract_label`]).
     label: String,
     scopes: Vec<FunctionMatcher>,
+    /// The lambdas of the scopes ([`LambdaScope`]).
+    lambda_scopes: Vec<LambdaScope>,
+    /// `self-type`: the class of the first parameter of the lambdas of the scopes.
+    self_type: Option<&'r str>,
     /// The forbidden execution effects, with the place in `forbid` of the token forbidding each
     /// ([`forbidden_effects`]).
     effects: BTreeMap<ExecEffectKind, usize>,
@@ -1453,11 +1457,28 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
             parse_targets(cx, &all_classes, texts, context, context)
         };
         let overrides = Overrides::of(b.include_overrides, cx, &all_classes);
+        let (lambda_texts, scope_texts): (Vec<String>, Vec<String>) =
+            (b.scopes.iter().cloned()).partition(|t| LambdaScope::parse(t).is_some());
+        let lambda_scopes = (lambda_texts.iter())
+            .filter_map(|t| LambdaScope::parse(t))
+            .zip(&lambda_texts)
+            .map(|(scope, entry)| {
+                scope.ok_or_else(|| RuleConfigError::BadLambdaScope {
+                    boundary: b.name.clone(),
+                    entry: entry.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if b.self_type.is_some() && lambda_scopes.is_empty() {
+            return Err(RuleConfigError::SelfTypeWithoutLambdas(b.name.clone()));
+        }
         out.push(Boundary {
             index,
             name: &b.name,
             label: boundary_label(index, &b.name),
-            scopes: scope_entries(&b.scopes, "effect-boundaries.scopes", overrides)?,
+            scopes: scope_entries(&scope_texts, "effect-boundaries.scopes", overrides)?,
+            lambda_scopes,
+            self_type: b.self_type.as_deref(),
             effects,
             mutates_params: position("mutates-params"),
             writes_targets: forbids("writes-targets"),
@@ -1539,6 +1560,7 @@ pub(crate) fn eff201(
     } else {
         SitesByCaller::default()
     };
+    let selects_lambdas = boundaries.iter().any(|b| !b.lambda_scopes.is_empty());
     for unit in cx.units {
         let mut done: FxHashSet<(FuncKey, usize)> = FxHashSet::default();
         for f in &unit.input.ir.functions {
@@ -1548,9 +1570,50 @@ pub(crate) fn eff201(
             let key = CheckContext::key(unit, f);
             for (bi, b) in boundaries.iter().enumerate() {
                 if b.in_scope(&key) && done.insert((key.clone(), bi)) {
-                    let reach = Reach::search(cx, (&sites, &references), b, (&key, f.span));
+                    let reach = Reach::search(cx, (&sites, &references), b, (&key, f.span), None);
                     reach.report(cx, b, unit, f, &key, out);
                 }
+            }
+        }
+        if !selects_lambdas {
+            continue;
+        }
+        let held = heki_effect::lambdas::held_lambdas(unit.input.ir);
+        for (bi, b) in boundaries.iter().enumerate() {
+            // The selected lambdas by key, with the first one's definition: a key a scope
+            // naming a function selects whole is searched whole.
+            let mut selected: BTreeMap<FuncKey, (&IrFunction, Vec<Span>)> = BTreeMap::new();
+            let module = &unit.input.module_name;
+            for lambda in &held {
+                if !(b.lambda_scopes.iter()).any(|s| s.selects(module, lambda.holder_name())) {
+                    continue;
+                }
+                let f = unit.input.ir.function(lambda.func);
+                let key = CheckContext::key(unit, f);
+                if !done.contains(&(key.clone(), bi)) {
+                    (selected.entry(key).or_insert_with(|| (f, Vec::new())).1).push(lambda.span);
+                }
+            }
+            if selected.is_empty() {
+                continue;
+            }
+            if let Some(class) = b.self_type {
+                let decls = cx.index.module_decls(module);
+                let typed = decls
+                    .as_deref()
+                    .and_then(|m| heki_effect::lambdas::self_type_class(cx.decls, m, class));
+                if typed.is_none() {
+                    return Err(RuleConfigError::SelfTypeNamesNoClass {
+                        boundary: b.name.to_owned(),
+                        class: class.to_owned(),
+                        module: module.clone(),
+                    });
+                }
+            }
+            for (key, (f, spans)) in selected {
+                let root = (&key, f.span);
+                let reach = Reach::search(cx, (&sites, &references), b, root, Some(spans));
+                reach.report(cx, b, unit, f, &key, out);
             }
         }
     }
@@ -1911,6 +1974,14 @@ struct Reach<'a> {
     unjudged: BTreeMap<Unjudged, Found>,
     /// The scope function's definition.
     start_span: Span,
+    /// The lambdas the search starts from, when they share their key with lambdas no scope
+    /// selects ([`Self::outside_root`]).
+    root_spans: Option<Vec<Span>>,
+}
+
+/// Whether one of `spans` holds `span`.
+fn within(spans: &[Span], span: Span) -> bool {
+    (spans.iter()).any(|s| s.start <= span.start && span.end <= s.end)
 }
 
 /// What an effect boundary cannot judge in its reach.
@@ -1934,6 +2005,7 @@ impl<'a> Reach<'a> {
         sites: (&SitesByCaller<'a>, &SitesByCaller<'_>),
         b: &Boundary<'c>,
         (start, start_span): (&FuncKey, Span),
+        root_spans: Option<Vec<Span>>,
     ) -> Self {
         let (sites, references) = sites;
         let start_facts = cx
@@ -1954,11 +2026,14 @@ impl<'a> Reach<'a> {
             environment: None,
             unjudged: BTreeMap::new(),
             start_span,
+            root_spans,
         };
         let mut index_of = NodeIndex::default();
-        index_of
-            .plain
-            .insert((start.clone(), start_facts, Place::Caller), 0);
+        if reach.root_spans.is_none() {
+            index_of
+                .plain
+                .insert((start.clone(), start_facts, Place::Caller), 0);
+        }
         // By node: whether it runs its function's body.
         let mut bodies: Vec<bool> = Vec::new();
         let mut i = 0;
@@ -1985,6 +2060,9 @@ impl<'a> Reach<'a> {
                 reach.collect_external(cx, b, i, &func);
             }
             for &(path, site) in own {
+                if reach.outside_root(i, site.span) {
+                    continue;
+                }
                 let hop = |caller: &FuncKey, callee: String| CallHop {
                     caller: caller.clone(),
                     callee,
@@ -2043,6 +2121,9 @@ impl<'a> Reach<'a> {
                     .iter()
                     .filter(|(_, site)| b.references.counts(site) && !b.allows_call(cx, site));
                 for &entry in counted {
+                    if reach.outside_root(i, entry.1.span) {
+                        continue;
+                    }
                     reach.note_calls(cx, b, (i, &func), entry, true);
                 }
             }
@@ -2082,6 +2163,18 @@ impl<'a> Reach<'a> {
         }
         reach.judge_keyed_writes(cx, b);
         reach
+    }
+
+    /// Whether a fact of node `i` at `span` belongs to none of the lambdas the search starts
+    /// from: every lambda of a function shares one key, and so one summary, with the others. A
+    /// call reaching that key is a node of its own, which runs every lambda of the key, as a
+    /// call from any other function does.
+    fn outside_root(&self, i: usize, span: Span) -> bool {
+        i == 0
+            && self
+                .root_spans
+                .as_ref()
+                .is_some_and(|spans| !within(spans, span))
     }
 
     /// The parameters of node `i`'s function that hold an initializer's own `self`
@@ -2210,6 +2303,9 @@ impl<'a> Reach<'a> {
             .into_iter()
             .flat_map(|s| &s.typed_field_write_sites);
         for w in writes {
+            if self.outside_root(i, w.span) {
+                continue;
+            }
             let route = match self.handed(i, &w.construction) {
                 Some(Handed::New) => continue,
                 Some(Handed::OtherBy(route)) => Some(route.clone()),
@@ -2611,6 +2707,9 @@ impl<'a> Reach<'a> {
             .flat_map(|s| &s.typed_field_read_sites)
             .filter(|r| r.counts_for_contracts());
         for r in reads {
+            if self.outside_root(i, r.span) {
+                continue;
+            }
             if b.allow_reads.iter().any(|a| a.matches_read(cx.decls, r)) {
                 continue;
             }
@@ -2660,6 +2759,9 @@ impl<'a> Reach<'a> {
         let summary = cx.index.summary(func);
         let mut unjudged: Vec<UnjudgedRead<'_>> = Vec::new();
         for a in summary.iter().flat_map(|s| &s.unresolved_access_sites) {
+            if self.outside_root(i, a.span) {
+                continue;
+            }
             if let Access::Read(kind) = a.access {
                 unjudged.push(UnjudgedRead {
                     name: Some(&a.name),
@@ -2672,6 +2774,9 @@ impl<'a> Reach<'a> {
             }
         }
         for c in (summary.iter()).flat_map(|s| s.computed_reads.iter().flat_map(|c| c.iter())) {
+            if self.outside_root(i, c.span) {
+                continue;
+            }
             let entries = (b.read_entries())
                 .map(|(_, t)| t)
                 .filter(|t| {
@@ -2820,8 +2925,12 @@ impl<'a> Reach<'a> {
             else {
                 continue;
             };
-            // Such a call is why the function has `unknown_calls`, judged or not.
+            // Such a call is why the function has `unknown_calls`, judged or not, also in a
+            // lambda sharing the start's key.
             unresolved = true;
+            if self.outside_root(i, call.span) {
+                continue;
+            }
             let judged = |params: u64, bound: u64| params != 0 && params & !bound == 0;
             let allowed_values = values.as_deref().is_some_and(|values| {
                 (values.iter()).all(|v| names_function(&b.allowed_callees, v))
@@ -2905,6 +3014,9 @@ impl<'a> Reach<'a> {
     ) {
         let writes = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
         for w in writes {
+            if self.outside_root(i, w.span) {
+                continue;
+            }
             let route = match self.handed(i, &w.construction) {
                 Some(Handed::New) => continue,
                 Some(Handed::OtherBy(route)) => Some(route.clone()),
@@ -2977,6 +3089,9 @@ impl<'a> Reach<'a> {
         func: &FuncKey,
     ) {
         for (path, a) in cx.external_accesses(func) {
+            if self.outside_root(i, a.span) {
+                continue;
+            }
             let call = a.kind == AccessKind::Call;
             if call && b.allows_symbol(&a.name) {
                 continue;
@@ -2996,10 +3111,7 @@ impl<'a> Reach<'a> {
                 chain
             };
             let (calls, reads) = match a.kind {
-                AccessKind::Call if b.calls => (
-                    b.call_targets.functions.naming_external(&a.name),
-                    Vec::new(),
-                ),
+                AccessKind::Call if b.calls => (b.call_targets.calling_external(a), Vec::new()),
                 AccessKind::Read if b.reads_targets => {
                     (Vec::new(), b.external_reads.naming_external(&a.name))
                 }
@@ -3024,6 +3136,9 @@ impl<'a> Reach<'a> {
         // constants it passes.
         let unbound = cx.unbound_calls(func).filter(|_| b.calls);
         for (path, u) in unbound {
+            if self.outside_root(i, u.span) {
+                continue;
+            }
             for t in b.call_targets.called_unbound(u) {
                 let site: SiteId = (func.fqn(), u.span);
                 let nodes = &self.nodes;
@@ -3137,6 +3252,14 @@ impl<'a> Reach<'a> {
                 continue;
             };
             for k in (0..64u8).filter(|k| local.mutates_params & (1u64 << k) != 0) {
+                let changes = local.param_change_sites.get(&k).into_iter().flatten();
+                let changes: Vec<Span> = (changes.copied())
+                    .filter(|&span| !self.outside_root(i, span))
+                    .collect();
+                // The lambdas sharing the start's key, and so its summary, change their own.
+                if changes.is_empty() && i == 0 && self.root_spans.is_some() {
+                    continue;
+                }
                 let (full, below) = alias(i, k);
                 let below = below
                     & if local
@@ -3151,8 +3274,7 @@ impl<'a> Reach<'a> {
                 let scope_params = full | below;
                 if scope_params != 0 {
                     out |= scope_params;
-                    let spans = local.param_change_sites.get(&k).into_iter().flatten();
-                    sites.extend(spans.map(|span| (func.fqn(), *span)));
+                    sites.extend(changes.iter().map(|span| (func.fqn(), *span)));
                 }
             }
         }

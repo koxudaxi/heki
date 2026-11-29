@@ -1017,6 +1017,16 @@ pub enum RuleConfigError {
         "effect-boundaries `{0}` sets `import-probes = \"report\"` but does not forbid `reads-environment`"
     )]
     ImportProbesWithoutEnvironment(String),
+    #[error("effect-boundaries `{boundary}` has the lambda scope `{entry}`, which names no module")]
+    BadLambdaScope { boundary: String, entry: String },
+    #[error("effect-boundaries `{0}` sets `self-type` but has no lambda scope")]
+    SelfTypeWithoutLambdas(String),
+    #[error("`self-type` `{class}` of effect-boundaries `{boundary}` names no class in `{module}`")]
+    SelfTypeNamesNoClass {
+        boundary: String,
+        class: String,
+        module: String,
+    },
     /// A mode key of a contract (`fresh-objects`, `unresolved`) with an unknown value.
     #[error("unknown `{key}` value `{value}` in {section} `{contract}` (expected {expected})")]
     UnknownMode {
@@ -1157,6 +1167,18 @@ impl Explain for RuleConfigError {
             Self::ImportProbesWithoutEnvironment(name) => (
                 problem.help("add `reads-environment` to `forbid`, or remove `import-probes`"),
                 boundary(name, "import-probes", None),
+            ),
+            Self::BadLambdaScope { boundary: name, entry } => (
+                problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`"),
+                boundary(name, "scopes", Some(entry)),
+            ),
+            Self::SelfTypeWithoutLambdas(name) => (
+                problem.help("`self-type` types the first parameter of the lambdas the boundary's lambda scopes select: add one (`\"pkg.gates:<lambda>\"`), or remove `self-type`"),
+                boundary(name, "self-type", None),
+            ),
+            Self::SelfTypeNamesNoClass { boundary: name, class, .. } => (
+                problem.help("name a project class as the lambdas' module names it, or by its full dotted name"),
+                boundary(name, "self-type", Some(class)),
             ),
             Self::UnknownMode { section, contract, key, value, values, .. } => (
                 problem.did_you_mean(near(value, values)),
