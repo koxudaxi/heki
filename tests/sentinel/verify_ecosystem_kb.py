@@ -20,9 +20,13 @@ interpreter there (docs/ANALYSIS_AND_KB_SPEC.md section 4.2):
   4. Every `[[held_classes]]` row under the distribution's packages: the attribute is the row's
      class itself.
   5. Every `[[fixtures]]` row of the distribution: pytest, run on a generated test requesting the
-     fixture, passes it an instance of the row's `type`.
+     fixture, passes it an instance of the row's `type`. An `[[attributes]]` row of a class only
+     a fixture makes (`pytest_mock.MockerFixture.patch`) is read on the fixture's value.
   6. Every `[[getattr_objects]]` row under the packages: the object is an instance of exactly
      the row's `class`, which defines `__getattr__` (itself or a base other than `object`).
+  7. Every `[[patches]]` row under the packages: the positions it names are positional
+     parameters of the callable, and its value keyword is a parameter (`patch_rows.py`); a
+     symbol an `[[attributes]]` row types is called through its class's `__call__`.
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
 
@@ -117,6 +121,9 @@ ARGUMENTS: dict[str, object] = {
 
 # Runs inside the environment of one release: reads the rows as JSON on stdin, prints a JSON list
 # of failures.
+# The check of the `[[patches]]` rows, which the child defines first.
+PATCH_ROWS = (Path(__file__).with_name("patch_rows.py")).read_text()
+
 CHILD = r"""
 import importlib, inspect, json, socket, sys
 
@@ -201,8 +208,18 @@ while True:
             instances.setdefault(type_path, value)
     if not progressed:
         break
-for symbol in pending:
-    failures.append(f"{symbol}: no instance of its class is reached")
+for symbol, row in rows["patches"].items():
+    try:
+        # A call of an attribute holding a library object calls its class's `__call__`
+        # (`mocker.patch(...)`).
+        if symbol in rows["attributes"]:
+            owner, name = resolve(rows["attributes"][symbol]), "__call__"
+        else:
+            owner_path, _, name = symbol.rpartition(".")
+            owner = resolve(owner_path)
+        failures += patch_row_failures(symbol, row, owner, name)
+    except Exception as e:
+        failures.append(f"{symbol}: {e!r}")
 
 for symbol, class_path in rows["held_classes"].items():
     try:
@@ -296,11 +313,21 @@ if rows["fixtures"]:
 
     with tempfile.TemporaryDirectory() as tmp:
         source = [FIXTURE_TEST]
+        # An attribute row of a class only a fixture makes is read on the fixture's value.
+        read_on_fixture = {}
         for name, type_path in rows["fixtures"].items():
             source.append(
                 f"\n\ndef test_{name}({name}):\n"
                 f"    assert isinstance({name}, resolve({type_path!r})), type({name})\n"
             )
+            for i, symbol in enumerate(s for s in pending if s.rpartition(".")[0] == type_path):
+                attr, expected = symbol.rpartition(".")[2], pending[symbol]
+                read_on_fixture[f"test_{name}_attribute_{i}"] = symbol
+                source.append(
+                    f"\n\ndef test_{name}_attribute_{i}({name}):\n"
+                    f"    value = getattr({name}, {attr!r})\n"
+                    f"    assert type(value) is resolve({expected!r}), type(value)\n"
+                )
         with open(os.path.join(tmp, "test_fixtures.py"), "w") as f:
             f.write("".join(source))
         ini = os.path.join(tmp, "pytest.ini")
@@ -315,6 +342,13 @@ if rows["fixtures"]:
         for name in rows["fixtures"]:
             if f"test_{name}" not in collect.passed:
                 failures.append(f"fixture {name}: no passing test")
+        for test, symbol in read_on_fixture.items():
+            # Fixtures of one class read the same row.
+            if test in collect.passed:
+                pending.pop(symbol, None)
+
+for symbol in pending:
+    failures.append(f"{symbol}: no instance of its class is reached")
 
 for symbol, class_path in rows["getattr_objects"].items():
     try:
@@ -332,7 +366,13 @@ print(json.dumps(failures))
 
 
 def load_catalog() -> tuple[
-    list[dict], dict[str, dict], dict[str, str], dict[str, str], list[dict], dict[str, str]
+    list[dict],
+    dict[str, dict],
+    dict[str, str],
+    dict[str, str],
+    list[dict],
+    dict[str, str],
+    dict[str, dict],
 ]:
     distributions: list[dict] = []
     entries: dict[str, dict] = {}
@@ -340,6 +380,7 @@ def load_catalog() -> tuple[
     held_classes: dict[str, str] = {}
     fixtures: list[dict] = []
     getattr_objects: dict[str, str] = {}
+    patches: dict[str, dict] = {}
     for path in sorted(KB_DIR.glob("*.toml")):
         data = tomllib.loads(path.read_text())
         distributions += data.get("distributions", [])
@@ -348,7 +389,8 @@ def load_catalog() -> tuple[
         held_classes.update({h["symbol"]: h["class"] for h in data.get("held_classes", [])})
         fixtures += data.get("fixtures", [])
         getattr_objects.update({o["symbol"]: o["class"] for o in data.get("getattr_objects", [])})
-    return distributions, entries, attributes, held_classes, fixtures, getattr_objects
+        patches.update({p["symbol"]: p for p in data.get("patches", [])})
+    return distributions, entries, attributes, held_classes, fixtures, getattr_objects, patches
 
 
 def under(symbol: str, packages: list[str]) -> bool:
@@ -412,7 +454,7 @@ def check_release(name: str, version: str, uploaded: datetime, rows: dict) -> li
         )
         # `-I`: nothing from the working directory is imported.
         child = subprocess.run(
-            [str(python), "-I", "-c", CHILD],
+            [str(python), "-I", "-c", PATCH_ROWS + CHILD],
             input=json.dumps(rows),
             capture_output=True,
             text=True,
@@ -434,7 +476,9 @@ def main() -> int:
     for spec in args.version:
         dist, _, version = spec.partition("==")
         pinned.setdefault(dist, []).append(version)
-    distributions, entries, attributes, held_classes, fixtures, getattr_objects = load_catalog()
+    distributions, entries, attributes, held_classes, fixtures, getattr_objects, patches = (
+        load_catalog()
+    )
     failed = 0
     for dist in distributions:
         name = dist["name"]
@@ -448,6 +492,7 @@ def main() -> int:
             "attributes": {s: t for s, t in attributes.items() if under(s, packages)},
             "entries": {s: e for s, e in entries.items() if under(s, packages)},
             "held_classes": {s: c for s, c in held_classes.items() if under(s, packages)},
+            "patches": {s: p for s, p in patches.items() if under(s, packages)},
             "fixtures": {f["name"]: f["type"] for f in fixtures if f["distribution"] == name},
             "getattr_objects": {s: c for s, c in getattr_objects.items() if under(s, packages)},
             "blocking": sorted(BLOCKING),
@@ -470,6 +515,7 @@ def main() -> int:
                 f"{name} {version}: {len(rows['attributes'])} attribute rows, "
                 f"{len(rows['held_classes'])} held classes, "
                 f"{len(rows['fixtures'])} fixtures, "
+                f"{len(rows['patches'])} patch rows, "
                 f"{len(rows['entries'])} entries: {status}"
             )
             for f in failures:

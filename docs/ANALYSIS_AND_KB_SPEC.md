@@ -3624,6 +3624,26 @@ types an instance, nor an entry's `aliases`, which name a class by another impor
 class bases. `tests/sentinel/verify_ecosystem_kb.py` checks that the attribute is the class in
 the releases its distribution's `verified` range admits.
 
+A table `[[patches]]` (`heki_kb::Patch`) names the library calls that replace an attribute or an
+item of another object (`pytest.MonkeyPatch.setattr`, `unittest.mock.patch.object`,
+`pytest_mock.MockerFixture.spy`): `writes` says what (`attribute`, `attributes` for the keywords
+of `patch.multiple`, `item`, `items` changed in place), `deletes` a deletion, `object`, `name`,
+and `value` the positions of the object, the attribute name or item key, and the value
+(`value-keyword`: `new`), `dotted` the spelling naming both by a string (`target`, and the
+value's position there), and `patcher` a call making a patcher, applied by a `with` or a
+decorator; `options` lists the keywords that configure the call and name no attribute
+(`create`, `spec` of `patch.multiple`). `patches::patch_writes` is the one reading of a call against its row; a dotted string
+names its object by the longest prefix that is a project module, then a project class
+(`patches::named`), else a name outside the project as written. The contracts record the writes
+(`summary.rs`, `Extractor::patch_write`; a decorator's at the function it decorates); the
+stores pass does not read the rows yet (the rebinding facts R1 reads come from the declaration
+pass, before the fixture parameters a patch call goes through are typed). Without a value the
+call stores an object of a class heki cannot name (a `MagicMock`). The sentinels check that
+each position is a positional parameter of the callable and that the value keyword is a
+parameter (`tests/sentinel/patch_rows.py`); `mocker.patch(...)` calls the `__call__` of the
+class the `[[attributes]]` row `pytest_mock.MockerFixture.patch` gives, which the ecosystem
+sentinel reads on the `mocker` fixture's value.
+
 A table `[[fixtures]]` (`heki_kb::FixtureRow`: `name`, `type`, `distribution`) gives the class of
 a fixture pytest (`distribution = "pytest"`) or a plugin provides to every test (`monkeypatch` is
 a `pytest.MonkeyPatch`, pytest-mock's `mocker` a `pytest_mock.MockerFixture`). The project's
