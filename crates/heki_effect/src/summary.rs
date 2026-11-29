@@ -237,6 +237,9 @@ fn extract_module(
     }
     let mut cell_aliases = CellAliases::default();
     let mut imported_by_name: Vec<ImportSite> = Vec::new();
+    let scope_marks = (contracts.map(|c| c.exempt_decorators()))
+        .filter(|listed| !listed.is_empty())
+        .map(|listed| crate::exempt_marks::ScopeMarks::new(input.ir, cx.module, listed));
     for f in &input.ir.functions {
         if f.is_class_body || (is_overload(f) && implemented.contains(func_qualname(f))) {
             continue;
@@ -244,6 +247,10 @@ fn extract_module(
         let key = FuncKey {
             module: input.module_name.clone(),
             qualname: func_qualname(f).to_owned(),
+        };
+        let marks = match &scope_marks {
+            Some(scopes) if !f.is_module_body => scopes.of(f),
+            _ => Vec::new(),
         };
         let shape = FnShape::new(f);
         let Extracted {
@@ -273,6 +280,15 @@ fn extract_module(
         .run();
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
+        if !marks.is_empty() {
+            let decorated = contracts.map_or(0, |c| c.decorated_writer_contexts(&marks));
+            if decorated != 0 {
+                let roles = summary.override_roles.get_or_insert_with(Box::default);
+                roles.writer_contexts |= decorated;
+            }
+            let slot = file.opt_in_tables_mut().exempt_marks.entry(key.clone());
+            slot.or_default().extend(marks);
+        }
         if opt_in.dispatch {
             summary.dispatch = crate::dispatch::extract(&cx, input.ir, f);
         }

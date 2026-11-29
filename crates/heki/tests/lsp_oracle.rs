@@ -3334,6 +3334,64 @@ fn steps_private_names() -> Vec<Step> {
     ]
 }
 
+const XD_OPS: &str = "def post() -> None:\n    pass\n";
+const XD_HELP: &str = "from pkg.xd_ops import post\n\n\ndef helper() -> None:\n    post()\n";
+const XD_USE: &str =
+    "import pytest\n\nfrom pkg.xd_help import helper\n\n\ndef run() -> None:\n    helper()\n";
+
+/// A caller in another file gains and loses a decorator `exempt-decorators` lists
+/// (`FileSummary::exempt_marks`, compared by Early Cutoff and in the callers' view): the helper
+/// it calls is allowed only while every caller carries it with a reason.
+fn steps_exempt_decorators() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"no-post\"\ntargets = [\"pkg.xd_ops.post\"]\nforbidden-callers = [\"pkg.xd_help:*\", \"pkg.xd_use:*\"]\nexempt-decorators = [{{ name = \"pytest.mark.allow_post\" }}]\n"
+    );
+    let marked = |mark: &str| XD_USE.replace("def run", &format!("{mark}\ndef run"));
+    vec![
+        Step::new(
+            "a helper in a forbidden module calls the target for a caller in another file",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/xd_ops.py", XD_OPS.to_owned()),
+                Action::Create("pkg/xd_help.py", XD_HELP.to_owned()),
+                Action::Create("pkg/xd_use.py", XD_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/xd_help.py", "MUT204")]),
+        Step::new(
+            "the caller gains the decorator with a reason",
+            vec![save(
+                "pkg/xd_use.py",
+                &marked("@pytest.mark.allow_post(\"posts on purpose\")"),
+            )],
+        )
+        .absent(&[("pkg/xd_help.py", "MUT204")]),
+        Step::new(
+            "the decorator loses its reason",
+            vec![save("pkg/xd_use.py", &marked("@pytest.mark.allow_post"))],
+        )
+        .present(&[
+            ("pkg/xd_help.py", "MUT204"),
+            ("pkg/xd_use.py", "exemption-without-reason"),
+        ]),
+        Step::new(
+            "the decorator is removed",
+            vec![save("pkg/xd_use.py", XD_USE)],
+        )
+        .present(&[("pkg/xd_help.py", "MUT204")])
+        .absent(&[("pkg/xd_use.py", "exemption-without-reason")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/xd_use.py"),
+                Action::Delete("pkg/xd_help.py"),
+                Action::Delete("pkg/xd_ops.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// A helper over a dispatch keeps every implementation's wait (`MustExec::alternatives`, compared
 /// by Early Cutoff): the report through it names and relates each, and follows an edit of the
 /// wait that is not on the helper's shortest chain.
@@ -9736,6 +9794,7 @@ sessions!(editing, Session::start, {
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
     private_names: steps_private_names,
+    exempt_decorators: steps_exempt_decorators,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
     contract_extensions: steps_contract_extensions,

@@ -216,6 +216,53 @@ pub enum UnusedAllowances {
     Error,
 }
 
+/// An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it
+/// marks from the contract. With `reasons = "required"` (default), only a call with one
+/// non-empty string literal and no keywords exempts (`@pytest.mark.allow_fail("why")`); a bare
+/// one is reported (`exemption-without-reason`) and exempts nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ExemptDecorator {
+    pub name: String,
+    pub reasons: Option<Reasons>,
+}
+
+impl ExemptDecorator {
+    /// Whether the decorator exempts only with a reason.
+    pub fn requires_reason(&self) -> bool {
+        self.reasons.unwrap_or(Reasons::Required) == Reasons::Required
+    }
+}
+
+/// The `exempt-decorators` entries of every contract of `config`, each with the kind and index
+/// of its contract, in configuration order.
+pub fn exempt_decorators(
+    config: &HekiConfig,
+) -> impl Iterator<Item = (&'static str, usize, &ExemptDecorator)> {
+    fn of<'c, R>(
+        kind: &'static str,
+        rules: &'c [R],
+        entries: impl Fn(&'c R) -> &'c [ExemptDecorator] + 'c,
+    ) -> impl Iterator<Item = (&'static str, usize, &'c ExemptDecorator)> + 'c {
+        (rules.iter().enumerate())
+            .flat_map(move |(i, r)| entries(r).iter().map(move |e| (kind, i, e)))
+    }
+    of("write-owners", &config.write_owners, |r| {
+        &r.exempt_decorators[..]
+    })
+    .chain(of("read-owners", &config.read_owners, |r| {
+        &r.exempt_decorators[..]
+    }))
+    .chain(of("call-owners", &config.call_owners, |r| {
+        &r.exempt_decorators[..]
+    }))
+}
+
+/// The decorator names `exempt-decorators` lists anywhere in `config`.
+pub fn exempt_decorator_names(config: &HekiConfig) -> impl Iterator<Item = &String> {
+    exempt_decorators(config).map(|(_, _, e)| &e.name)
+}
+
 /// The keys of a contract whose entries allow what the contract would report otherwise. With
 /// `allowance-reasons = "required"`, each of their entries comes from a group with a reason.
 pub const ALLOWING_KEYS: [&str; 12] = [
@@ -339,6 +386,9 @@ pub struct WriteOwnerRule {
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
+    /// Decorators that exempt the scope they mark from the contract, each with whether it must
+    /// state a reason ([`ExemptDecorator`]).
+    pub exempt_decorators: Vec<ExemptDecorator>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -388,6 +438,9 @@ pub struct ReadOwnerRule {
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
+    /// Decorators that exempt the scope they mark from the contract, each with whether it must
+    /// state a reason ([`ExemptDecorator`]).
+    pub exempt_decorators: Vec<ExemptDecorator>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -458,6 +511,9 @@ pub struct CallOwnerRule {
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
+    /// Decorators that exempt the scope they mark from the contract, each with whether it must
+    /// state a reason ([`ExemptDecorator`]).
+    pub exempt_decorators: Vec<ExemptDecorator>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -1676,6 +1732,7 @@ import-probes = "report"
                 fail: None,
                 unused_allowances: None,
                 allowance_reasons: None,
+                exempt_decorators: Vec::new(),
                 source: None,
                 entry_sources: BTreeMap::new(),
             }
@@ -1701,6 +1758,7 @@ import-probes = "report"
                 fail: None,
                 unused_allowances: None,
                 allowance_reasons: None,
+                exempt_decorators: Vec::new(),
                 source: None,
                 entry_sources: BTreeMap::new(),
             }
