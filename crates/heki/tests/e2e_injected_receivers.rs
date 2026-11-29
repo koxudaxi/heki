@@ -3,7 +3,8 @@
 //! instance of exactly the class the call passed (a module global, a local), and a call of a
 //! method that calls the stored object runs only that class's implementations. Where the
 //! construction is not in view (a parameter) or passes an object of no class heki knows, every
-//! implementation a subclass gives may run, as before. A local holding a receiver of a known
+//! implementation a subclass gives may run, as before. A property returning the stored object
+//! is the stored object. A local holding a receiver of a known
 //! class (`c = Client()`, `c: Client`) calls its own class's implementation, and a synchronous
 //! and an asynchronous client injected the same way stay apart.
 //!
@@ -223,6 +224,43 @@ async def read_annotated(loader: FileSystemLoader, name):
     );
 }
 
+/// A method calling the loader through a property returning the stored attribute runs the
+/// class the construction passed too.
+#[test]
+fn a_property_returning_the_injected_loader_runs_its_class() {
+    let env = r#"from pkg.loaders import BaseLoader, DictLoader, FileSystemLoader
+
+
+class _Environment:
+    def __init__(self, loader: BaseLoader):
+        self._loader = loader
+
+    @property
+    def loader(self) -> BaseLoader:
+        return self._loader
+
+    def get_template(self, name):
+        return self.loader.load(name)
+
+
+FILES = _Environment(FileSystemLoader("/srv/"))
+MEMORY = _Environment(DictLoader({}))
+
+
+async def render_files(name):
+    return FILES.get_template(name)  # EFF105
+
+
+async def render_memory(name):
+    return MEMORY.get_template(name)
+"#;
+    check_marks(
+        "property_loader",
+        &[("loaders.py", LOADERS), ("env.py", env)],
+        "EFF105",
+    );
+}
+
 /// An attribute another store rebinds holds more than the construction passed: the method
 /// may run every loader's implementation.
 #[test]
@@ -289,5 +327,80 @@ async def call_typed(client: AsyncClient):
         "sync_async_clients",
         &[("clients.py", CLIENTS), ("use.py", use_)],
         "EFF101",
+    );
+}
+
+/// A construction passing an argument that may be an instance of a subclass (a parameter
+/// annotated with the base class) holds any loader: the stored loader may open a file, through
+/// a hand-written constructor and through a dataclass field alike. A dataclass constructed with
+/// a loader of one class runs that class's implementation only, and a function a constructor
+/// stores as passed is the function the construction passed.
+#[test]
+fn a_loader_passed_on_from_a_parameter_may_be_any_subclass() {
+    let env = r#"from dataclasses import dataclass
+
+from pkg.loaders import BaseLoader, DictLoader
+
+
+class _Environment:
+    def __init__(self, loader: BaseLoader):
+        self.loader = loader
+
+    def get_template(self, name):
+        return self.loader.load(name)
+
+
+@dataclass
+class _Held:
+    loader: BaseLoader
+
+    def get_template(self, name):
+        return self.loader.load(name)
+
+
+async def render_passed(loader: BaseLoader, name):
+    return _Environment(loader).get_template(name)  # EFF105
+
+
+async def read_passed(loader: BaseLoader, name):
+    env = _Environment(loader)
+    return env.loader.load(name)  # EFF105
+
+
+async def read_held(loader: BaseLoader, name):
+    held = _Held(loader)
+    return held.loader.load(name)  # EFF105
+
+
+async def render_held(loader: BaseLoader, name):
+    return _Held(loader).get_template(name)  # EFF105
+
+
+async def read_held_memory(name):
+    held = _Held(DictLoader({}))
+    return held.loader.load(name)
+
+
+async def render_held_memory(name):
+    return _Held(DictLoader({})).get_template(name)
+
+
+def read_file(name):
+    with open(name) as f:
+        return f.read()
+
+
+class _Runner:
+    def __init__(self, run):
+        self.run = run
+
+
+async def run_held(name):
+    return _Runner(read_file).run(name)  # EFF105
+"#;
+    check_marks(
+        "passed_loader",
+        &[("loaders.py", LOADERS), ("env.py", env)],
+        "EFF105",
     );
 }

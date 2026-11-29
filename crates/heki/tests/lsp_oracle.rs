@@ -867,7 +867,7 @@ const HELD_DEFS: &str = "import time\nfrom collections.abc import Callable\nfrom
 const HELD_DEFS_POSITIONED_TABLE: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze, 2.0)}\n";
 const HELD_DEFS_QUIET_FACTORY: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    return rest\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 const HELD_DEFS_NO_WAIT_TABLE: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze, seconds=0)}\n";
-const HELD_DEFS_PLAIN_VIEW: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View:\n    def __init__(self, run: Callable[[], None]) -> None:\n        self.run = run\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
+const HELD_DEFS_PLAIN_VIEW: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View:\n    def __init__(self, run: Callable[[], None]) -> None:\n        self.run = run\n\n    def rest(self) -> None:\n        self.run = rest\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 const HELD_DEFS_QUIET_PARTIAL: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(rest))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 // A module constant bound to a `functools.partial` object (`ModuleDecls::global_types`) and a
 // factory returning a pair of functions it defines (`ReturnFact::ty`), called in other modules.
@@ -2318,8 +2318,9 @@ fn steps_declared_types() -> Vec<Step> {
 }
 
 /// The function a value holds, decided in the module defining it: a factory returning a function
-/// that does not wait, a class that is no named tuple (whose attribute holds what a parameter
-/// declares), a partial class attribute or module constant of a function that does not wait, and
+/// that does not wait, a class that is no named tuple and stores the attribute again
+/// (whose attribute holds what a parameter declares), a partial class attribute or module
+/// constant of a function that does not wait, and
 /// a factory's pair whose items swap each take the wait away from their callers in other
 /// modules, and the definitions written back bring it back; so does a partial object of a table
 /// or a module constant holding `seconds=0`, a keyword the call passes. An attribute of a private class
@@ -2374,7 +2375,7 @@ fn steps_held_functions() -> Vec<Step> {
             ("pkg/held_partial.py", "EFF101"),
         ]),
         Step::new(
-            "the view is a plain class",
+            "the view is a plain class storing the attribute again",
             vec![save("pkg/held_defs.py", HELD_DEFS_PLAIN_VIEW)],
         )
         .absent(FIELD)
@@ -3384,6 +3385,57 @@ fn steps_exact_instances() -> Vec<Step> {
             ("pkg/xn_open.py", "EFF101 [heuristic]"),
             ("pkg/xn_via.py", "EFF101 [heuristic]"),
         ]),
+    ]
+}
+
+const IJ_CLIENTS: &str = "import time\n\n\nclass Client:\n    def send(self):\n        return 1\n\n\nclass Blocking(Client):\n    def send(self):\n        time.sleep(1)\n\n\nclass Quiet(Client):\n    def send(self):\n        return 2\n";
+const IJ_HOLDER: &str = "from pkg.ij_clients import Client\n\n\nclass Holder:\n    def __init__(self, client: Client):\n        self.client = client\n\n    def send(self):\n        return self.client.send()\n";
+const IJ_MAKE: &str = "from pkg.ij_clients import Quiet\nfrom pkg.ij_holder import Holder\n\nHOLDER = Holder(Quiet())\n";
+const IJ_MAKE_BLOCKING: &str = "from pkg.ij_clients import Blocking\nfrom pkg.ij_holder import Holder\n\nHOLDER = Holder(Blocking())\n";
+const IJ_USE: &str =
+    "from pkg.ij_make import HOLDER\n\n\nasync def use():\n    return HOLDER.send()\n";
+const IJ_LOCAL: &str = "from pkg.ij_clients import Quiet\nfrom pkg.ij_holder import Holder\n\n\nasync def local():\n    holder = Holder(Quiet())\n    return holder.send()\n";
+const IJ_RESET: &str = "from pkg.ij_clients import Blocking\nfrom pkg.ij_holder import Holder\n\n\ndef reset(holder: Holder):\n    holder.client = Blocking()\n";
+
+/// A receiver a constructor injects (`self.client = client`) runs only the implementation of
+/// the class the construction passed: the construction site in another module changes what a
+/// caller of the holder's method reaches, and a store of the attribute in another module makes
+/// the attribute hold more than the construction passed.
+fn steps_injected_receivers() -> Vec<Step> {
+    const BLOCKING: &str = "EFF101 [heuristic]";
+    vec![
+        Step::new(
+            "a holder constructed with a quiet client in another module",
+            vec![
+                Action::Create("pkg/ij_clients.py", IJ_CLIENTS.to_owned()),
+                Action::Create("pkg/ij_holder.py", IJ_HOLDER.to_owned()),
+                Action::Create("pkg/ij_make.py", IJ_MAKE.to_owned()),
+                Action::Create("pkg/ij_use.py", IJ_USE.to_owned()),
+                Action::Create("pkg/ij_local.py", IJ_LOCAL.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/ij_use.py", BLOCKING), ("pkg/ij_local.py", BLOCKING)]),
+        Step::new(
+            "the construction site passes the blocking client",
+            vec![save("pkg/ij_make.py", IJ_MAKE_BLOCKING)],
+        )
+        .present(&[("pkg/ij_use.py", BLOCKING)])
+        .absent(&[("pkg/ij_local.py", BLOCKING)]),
+        Step::new(
+            "the construction site passes the quiet client again",
+            vec![save("pkg/ij_make.py", IJ_MAKE)],
+        )
+        .absent(&[("pkg/ij_use.py", BLOCKING)]),
+        Step::new(
+            "another module stores the attribute",
+            vec![Action::Create("pkg/ij_reset.py", IJ_RESET.to_owned())],
+        )
+        .present(&[("pkg/ij_use.py", BLOCKING), ("pkg/ij_local.py", BLOCKING)]),
+        Step::new(
+            "the module storing the attribute is deleted",
+            vec![Action::Delete("pkg/ij_reset.py")],
+        )
+        .absent(&[("pkg/ij_use.py", BLOCKING), ("pkg/ij_local.py", BLOCKING)]),
     ]
 }
 
@@ -10116,6 +10168,7 @@ sessions!(editing, Session::start, {
     path_constants: steps_path_constants,
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
+    injected_receivers: steps_injected_receivers,
     private_names: steps_private_names,
     exempt_decorators: steps_exempt_decorators,
     exempt_decorators_boundaries: steps_exempt_decorators_boundaries,
