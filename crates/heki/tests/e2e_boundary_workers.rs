@@ -256,9 +256,9 @@ def allowed(m: Model) -> None:
 "#;
 
 /// The search follows a function a worker runs like a call of it: what a thread pool's function
-/// writes, mutates, and blocks on counts; a process pool's function changes copies of the
-/// arguments and module state of its own process, so only what it runs (its I/O) counts; a
-/// worker function heki cannot resolve is a call the boundary cannot judge; `allowed-callees`
+/// writes and mutates counts, but its blocking calls make the worker wait, not the scope; a
+/// process pool's function changes copies of the arguments and module state of its own
+/// process, so what it changes does not count either; a worker function heki cannot resolve is a call the boundary cannot judge; `allowed-callees`
 /// naming the worker function stops the search there.
 #[test]
 fn the_boundary_follows_functions_run_on_workers() {
@@ -282,9 +282,72 @@ unresolved = "report"
             (10, "threads", "writes `Model.*`"),
             // The items a pool's map hands its function are no values of the caller's.
             (15, "mapped", "writes `Model.*`"),
-            (20, "processes", "reaches blocking_net"),
-            (24, "offloaded", "reaches blocking_net"),
             (29, "unknown", "reaches a call heki cannot resolve"),
+        ],
+        "{found:#?}"
+    );
+}
+
+/// A function handed to a pool that sleeps blocks the worker's thread, not the scope: no blocking
+/// report. What else it runs still counts (a write of a write-universe target), and the same sleep
+/// made by a direct call is reported.
+#[test]
+fn a_blocking_call_on_a_worker_is_no_blocking_effect_of_the_scope() {
+    let boundaries = r#"[[tool.heki.effect-boundaries]]
+name = "workers"
+scopes = ["app.run.*"]
+forbid = ["blocking"]
+write-universe = ["Model.*"]
+"#;
+    let work = r#"import time
+
+
+class Model:
+    def __init__(self) -> None:
+        self.n = 0
+
+
+def nap() -> None:
+    time.sleep(1)
+
+
+def nap_and_write(m: Model) -> None:
+    time.sleep(1)
+    m.n = 1
+"#;
+    let run = r#"import asyncio
+from concurrent.futures import ThreadPoolExecutor
+
+from app.work import Model, nap, nap_and_write
+
+
+def sleeps_on_a_worker() -> None:
+    with ThreadPoolExecutor() as pool:
+        pool.submit(nap)
+
+
+async def sleeps_offloaded() -> None:
+    await asyncio.to_thread(nap)
+
+
+def writes_on_a_worker(m: Model) -> None:
+    with ThreadPoolExecutor() as pool:
+        pool.submit(nap_and_write, m)
+
+
+def sleeps_here() -> None:
+    nap()
+"#;
+    let found = reports(
+        "boundary_workers_blocking",
+        boundaries,
+        &[("app/work.py", work), ("app/run.py", run)],
+    );
+    assert_eq!(
+        summaries(&found),
+        [
+            (18, "writes_on_a_worker", "writes `Model.n`"),
+            (22, "sleeps_here", "reaches sleep"),
         ],
         "{found:#?}"
     );

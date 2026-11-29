@@ -25,7 +25,7 @@ use heki_effect::with_paths;
 use heki_effect::{
     Access, AccessKind, BLOCKING_EFFECTS, BoundCallee, BoundaryReport, CallHop, CallSite,
     CallTarget, Construction, Delivery, EffectSummary, EntryKey, ExternalAccess, Facts, FuncKey,
-    HopGap, MustGap, PerItem, ReadKind, SiteEffect, SiteMust, TypeCtx, TypedFieldWriteSite,
+    HopGap, MustGap, PerItem, ReadKind, Runner, SiteEffect, SiteMust, TypeCtx, TypedFieldWriteSite,
     Unresolved, anchors_call_site, boundary_reports_in, initializes_own_self,
 };
 use heki_env::EffectBoundaryRule;
@@ -1212,7 +1212,7 @@ impl<'r> Boundary<'r> {
     /// callee whose body runs nor the function iterating its result (`SiteRole::Through`). A
     /// function returning a generator is not checked itself: its own body does not run there.
     /// A callee run on a worker (`Runner::Worker`) counts: what it does happens, on another
-    /// thread or process.
+    /// thread or process; only its blocking calls do not ([`Place::hides`]).
     fn counts<'s>(
         &self,
         cx: &CheckContext<'_>,
@@ -1545,8 +1545,40 @@ type Nodes = Vec<(FuncKey, Facts, Option<(usize, Vec<CallHop>)>)>;
 /// ([`Reach::node`]): the one binding no initializer's `self`, and the one binding some.
 #[derive(Default)]
 struct NodeIndex {
-    plain: FxHashMap<(FuncKey, Facts, bool), usize>,
-    initializing: FxHashMap<(FuncKey, Facts, bool), usize>,
+    plain: FxHashMap<(FuncKey, Facts, Place), usize>,
+    initializing: FxHashMap<(FuncKey, Facts, Place), usize>,
+}
+
+/// Where a node of the search runs relative to the thread of the scope the search starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Place {
+    /// The scope's own thread (the search's start, and what it calls there).
+    Caller,
+    /// Below a worker thread: what it writes and reads counts, but its blocking calls make the
+    /// worker wait, not the scope (`CallSite::hides`).
+    Thread,
+    /// Below a worker given copies of the arguments (`CallSite::passes_copies`): as `Thread`, and
+    /// what it changes stays there, as summary propagation leaves such a worker's changes out
+    /// of its caller's facts.
+    Process,
+}
+
+impl Place {
+    /// Where the callees of `site` run when the caller runs here.
+    fn below(self, site: &CallSite) -> Self {
+        if self == Self::Process || site.passes_copies() {
+            Self::Process
+        } else if self == Self::Thread || site.runner == Runner::Worker {
+            Self::Thread
+        } else {
+            Self::Caller
+        }
+    }
+
+    /// Whether the blocking effect `e` of a call made here does not block the scope's thread.
+    fn hides(self, e: ExecEffectKind) -> bool {
+        self != Self::Caller && e.blocks()
+    }
 }
 
 /// The parameters of `bc`'s callee bound to an object the caller's parameters `held` may be,
@@ -1823,10 +1855,8 @@ struct Reach<'a> {
     /// By node: the parameters of its function that the path to it binds to an initializer's
     /// own `self`, with that initializer's node ([`initializing_at`]).
     initializing: Vec<Option<(usize, u64)>>,
-    /// By node: it runs in another process, below a worker given copies of the arguments
-    /// (`CallSite::passes_copies`): what it changes stays there, as summary propagation leaves
-    /// such a worker's changes out of its caller's facts.
-    in_copy: Vec<bool>,
+    /// By node: where it runs relative to the scope's thread ([`Place`]).
+    place: Vec<Place>,
     /// Followed call edges.
     edges: Vec<Followed<'a>>,
     exec: BTreeMap<ExecEffectKind, Found>,
@@ -1879,7 +1909,7 @@ impl<'a> Reach<'a> {
         let mut reach = Self {
             nodes: vec![(start.clone(), start_facts, None)],
             initializing: vec![None],
-            in_copy: vec![false],
+            place: vec![Place::Caller],
             edges: Vec::new(),
             exec: BTreeMap::new(),
             writes: BTreeMap::new(),
@@ -1894,7 +1924,7 @@ impl<'a> Reach<'a> {
         let mut index_of = NodeIndex::default();
         index_of
             .plain
-            .insert((start.clone(), start_facts, false), 0);
+            .insert((start.clone(), start_facts, Place::Caller), 0);
         // By node: whether it runs its function's body.
         let mut bodies: Vec<bool> = Vec::new();
         let mut i = 0;
@@ -1941,7 +1971,7 @@ impl<'a> Reach<'a> {
                         for e in effects
                             .iter()
                             .chain(on_full)
-                            .filter(|e| b.effects.contains_key(*e))
+                            .filter(|e| b.effects.contains_key(*e) && !reach.place[i].hides(**e))
                         {
                             let nodes = &reach.nodes;
                             note(&mut reach.exec, *e, (func.fqn(), site.span), || {
@@ -1957,8 +1987,8 @@ impl<'a> Reach<'a> {
                                 continue;
                             };
                             let initializing = held.and_then(|h| initializing_at(h, bc));
-                            let in_copy = reach.in_copy[i] || site.passes_copies();
-                            let node = (bc.callee.clone(), d.from, in_copy);
+                            let place = reach.place[i].below(site);
+                            let node = (bc.callee.clone(), d.from, place);
                             let hops = call_hops(&func, (path, site.span), d.via, &bc.callee);
                             let j = reach.node(&mut index_of, node, initializing, (i, hops));
                             reach.edges.push(Followed {
@@ -2002,7 +2032,7 @@ impl<'a> Reach<'a> {
         }
         for (i, _) in bodies.iter().enumerate().filter(|(_, body)| **body) {
             let func = reach.nodes[i].0.clone();
-            let changes_here = !reach.in_copy[i];
+            let changes_here = reach.place[i] != Place::Process;
             if b.checks_writes() && changes_here {
                 let own = sites.get(&func).map_or(&[][..], Vec::as_slice);
                 reach.collect_writes(cx, sites, b, i, &func, own);
@@ -2035,7 +2065,7 @@ impl<'a> Reach<'a> {
 
     /// The node of `node` that the path through node `parent` (with `hops`) reaches, binding
     /// `initializing` ([`initializing_at`]). A function has at most two nodes in this process
-    /// and two in another ([`Self::in_copy`]): one binding no initializer's `self`, and one
+    /// and two in each other place ([`Self::place`]): one binding no initializer's `self`, and one
     /// binding the parameters of the first path that binds some. A later path binding others
     /// takes the second node when its parameters include all of that node's, else the first:
     /// either way the path judges no access as initialization that its own parameters do not
@@ -2043,7 +2073,7 @@ impl<'a> Reach<'a> {
     fn node(
         &mut self,
         index: &mut NodeIndex,
-        node: (FuncKey, Facts, bool),
+        node: (FuncKey, Facts, Place),
         initializing: Option<(usize, u64)>,
         parent: (usize, Vec<CallHop>),
     ) -> usize {
@@ -2070,13 +2100,13 @@ impl<'a> Reach<'a> {
 
     fn push(
         &mut self,
-        (func, facts, in_copy): (FuncKey, Facts, bool),
+        (func, facts, place): (FuncKey, Facts, Place),
         initializing: Option<(usize, u64)>,
         parent: (usize, Vec<CallHop>),
     ) -> usize {
         self.nodes.push((func, facts, Some(parent)));
         self.initializing.push(initializing);
-        self.in_copy.push(in_copy);
+        self.place.push(place);
         self.nodes.len() - 1
     }
 
