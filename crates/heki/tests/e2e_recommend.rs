@@ -2610,6 +2610,17 @@ fn rows_past_the_text_limit_are_counted() {
     ] {
         assert!(out.lines().any(|l| l == line), "{line}\n{out}");
     }
+    // Functions missed in test code only are listed apart, with no row of the project's own.
+    let tests = Project::new("recommend_unresolved_in_tests_only");
+    tests
+        .write("pyproject.toml", "[project]\nname = \"proj\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "tests/test_app.py",
+            "def test_job(client):\n    client.run()\n",
+        );
+    let (_, out, _) = tests.heki(&["recommend"]);
+    assert!(out.contains("in tests, samples or vendored code"), "{out}");
 }
 
 #[test]
