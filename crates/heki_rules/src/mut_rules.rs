@@ -904,11 +904,13 @@ pub(crate) struct ContractTarget {
 }
 
 /// Whether the target text names a name of a module's namespace: a module part and a name
-/// after it without a dot or an entry (`pkg.api:LIMIT`, `pkg.api:*`), where `pkg:Model.attr`
-/// names an attribute of a class.
+/// after it without a dot (`pkg.api:LIMIT`, `pkg.api:*`, `pkg.api:LIMIT[0-9]`), where
+/// `pkg:Model.attr` names an attribute of a class and `pkg:Model[*]` / `pkg:Model["key"]` the
+/// items of a class.
 pub(crate) fn names_namespace(text: &str) -> bool {
-    text.split_once(':')
-        .is_some_and(|(_, name)| !name.contains(['.', '[']))
+    !text.ends_with(ITEMS_ATTR)
+        && split_item(text).is_none()
+        && (text.split_once(':')).is_some_and(|(_, name)| !name.contains('.'))
 }
 
 impl ContractTarget {

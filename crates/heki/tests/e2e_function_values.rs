@@ -2857,8 +2857,8 @@ def untyped_function(item: _UntypedFunction, field: Field) -> None:
 /// class binding nothing there keeps the join, and a base outside the project, whose binding heki
 /// does not know, or a function, which an instance reads as a bound method, leaves the call
 /// unresolved; so does a deletion under a computed name through a
-/// receiver of unknown class, which may delete any attribute of any class. A deletion of a
-/// module's global binds no attribute.
+/// receiver of unknown class, which may delete any attribute of any class and is itself a write
+/// there. A deletion of a module's global binds no attribute.
 #[test]
 fn a_deleted_private_class_attribute_joins_what_its_class_binds() {
     check_marks(
@@ -2880,7 +2880,7 @@ from pkg.model import Field
 
 
 def erase_any(item, name: str) -> None:
-    delattr(item, name)
+    delattr(item, name)  # unknown class
 
 
 def plain(item: _Plain, field: Field) -> None:
