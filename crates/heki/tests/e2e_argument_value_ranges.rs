@@ -184,3 +184,63 @@ fn an_effect_boundary_forbids_the_calls_a_comparison_names() {
     ];
     assert_eq!(reports(&p), expected);
 }
+
+#[test]
+fn a_constant_another_module_rebinds_and_a_held_keyword_pass_a_dynamic_value() {
+    let warn = r#"import functools
+import sys
+import warnings
+
+LEVEL = 3
+
+
+def plain() -> None:
+    warnings.warn("x", stacklevel=LEVEL)
+
+
+def shifted() -> None:
+    warnings.warn("x", stacklevel=LEVEL + 1)
+
+
+def emit(message: str, stacklevel: int = 2) -> None:
+    print(message, stacklevel)
+
+
+class Emitter:
+    held = functools.partial(emit, stacklevel=len(sys.argv))
+
+
+def through_partial() -> None:
+    Emitter.held("x")
+"#;
+    let above = "*(stacklevel>2)";
+    let dynamic = "*(stacklevel=<dynamic>)";
+    let held = "pkg.warn.emit(stacklevel=<dynamic>)";
+    for rebound in [false, true] {
+        let p = Project::new(&format!("argument_value_ranges_rebound_{rebound}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"warn\"\ntargets = ['{above}', '{dynamic}']\nforbidden-callers = [\"pkg.warn.*\"]\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/warn.py", warn);
+        if rebound {
+            p.write(
+                "pkg/tune.py",
+                "from pkg import warn\n\n\ndef configure() -> None:\n    warn.LEVEL = 1\n",
+            );
+        }
+        // `LEVEL` is a constant only while no module rebinds it, and a keyword a partial
+        // object holds passes its value as the call making the object does.
+        let level = if rebound { dynamic } else { above };
+        let expected = vec![
+            calls(9, "plain", level),
+            calls(13, "shifted", level),
+            calls(21, "<module>", dynamic),
+            calls(25, "through_partial", held),
+        ];
+        assert_eq!(reports(&p), expected, "rebound: {rebound}");
+    }
+}

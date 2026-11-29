@@ -1867,34 +1867,48 @@ impl<'a> FnIndex<'a> {
     /// The value of an integer expression the code fixes: a literal, a module constant, or
     /// `+`, `-`, `*` and negation of them.
     pub fn fixed_int(&self, v: VarId) -> Option<i64> {
-        self.const_int_depth(v, 0)
-    }
-
-    fn const_int_depth(&self, v: VarId, depth: u32) -> Option<i64> {
-        if depth > 16 {
-            return None;
-        }
-        match &self.shape.inst(v)?.kind {
-            InstKind::Const {
-                literal: ConstLiteral::Int(n),
-                ..
-            } => Some(*n),
-            InstKind::Copy { src, .. } => self.const_int_depth(*src, depth + 1),
+        self.fixed_int_with(v, &|inst| match &inst.kind {
             InstKind::LoadGlobal {
                 name,
                 is_lazy_import: false,
                 ..
             } => self.module.ints.get(name).copied(),
+            _ => None,
+        })
+    }
+
+    /// [`Self::fixed_int`] with `operand` giving the value of each operand that is no literal,
+    /// copy, or arithmetic of them (a global read).
+    pub fn fixed_int_with(&self, v: VarId, operand: &dyn Fn(&Inst) -> Option<i64>) -> Option<i64> {
+        self.const_int_depth(v, 0, operand)
+    }
+
+    fn const_int_depth(
+        &self,
+        v: VarId,
+        depth: u32,
+        operand: &dyn Fn(&Inst) -> Option<i64>,
+    ) -> Option<i64> {
+        if depth > 16 {
+            return None;
+        }
+        let inst = self.shape.inst(v)?;
+        match &inst.kind {
+            InstKind::Const {
+                literal: ConstLiteral::Int(n),
+                ..
+            } => Some(*n),
+            InstKind::Copy { src, .. } => self.const_int_depth(*src, depth + 1, operand),
             InstKind::UnaryOp {
                 op: UnaryOpKind::USub,
-                operand,
+                operand: of,
                 ..
-            } => self.const_int_depth(*operand, depth + 1)?.checked_neg(),
+            } => self.const_int_depth(*of, depth + 1, operand)?.checked_neg(),
             InstKind::UnaryOp {
                 op: UnaryOpKind::UAdd,
-                operand,
+                operand: of,
                 ..
-            } => self.const_int_depth(*operand, depth + 1),
+            } => self.const_int_depth(*of, depth + 1, operand),
             InstKind::BinOp {
                 op,
                 lhs,
@@ -1903,8 +1917,8 @@ impl<'a> FnIndex<'a> {
                 ..
             } => {
                 let (a, b) = (
-                    self.const_int_depth(*lhs, depth + 1)?,
-                    self.const_int_depth(*rhs, depth + 1)?,
+                    self.const_int_depth(*lhs, depth + 1, operand)?,
+                    self.const_int_depth(*rhs, depth + 1, operand)?,
                 );
                 match op {
                     BinOpKind::Add => a.checked_add(b),
@@ -1913,7 +1927,7 @@ impl<'a> FnIndex<'a> {
                     _ => None,
                 }
             }
-            _ => None,
+            _ => operand(inst),
         }
     }
 

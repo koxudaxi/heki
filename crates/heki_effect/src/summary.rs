@@ -7560,8 +7560,8 @@ impl<'a> Extractor<'a> {
 
     /// What `var` passes as an argument ([`ArgValue`]): a literal through copies, a string
     /// constant bound to a name ([`TypeCtx::str_constant_with`]), a module's number or boolean
-    /// constant ([`TypeCtx::global_literal`]), an integer expression the code fixes
-    /// ([`heki_ir::FnIndex::fixed_int`]), or else [`ArgValue::Dynamic`]. `None` for a constant
+    /// constant ([`TypeCtx::global_literal`]), an integer expression the code fixes from them
+    /// ([`heki_ir::FnIndex::fixed_int_with`]), or else [`ArgValue::Dynamic`]. `None` for a constant
     /// of a kind no argument list names (a float, bytes), which matches no entry.
     fn arg_value(&self, var: VarId) -> Option<ArgValue> {
         let def = |v: VarId| self.defs.get(&v).copied();
@@ -7584,7 +7584,14 @@ impl<'a> Extractor<'a> {
             None => {
                 let ints = (self.ints)
                     .get_or_init(|| heki_ir::FnIndex::new(self.f, &self.cx.ir().constants));
-                Some(ints.fixed_int(var).map_or(ArgValue::Dynamic, ArgValue::Int))
+                // A global operand is read as `globals` reads one, so a constant another module
+                // rebinds is no operand.
+                let global_int = |inst: &Inst| match globals(inst)? {
+                    LiteralValue::Int(n) => Some(n),
+                    _ => None,
+                };
+                let fixed = ints.fixed_int_with(var, &global_int);
+                Some(fixed.map_or(ArgValue::Dynamic, ArgValue::Int))
             }
         }
     }

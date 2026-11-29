@@ -295,12 +295,18 @@ impl<'a> Extractor<'a> {
         }))
     }
 
-    /// The constant a call passes for a keyword ([`Self::arg_value`]; a held one's fact,
-    /// [`ArgValue::of_fact`]).
+    /// What a call passes for a keyword ([`Self::arg_value`]; a held one's fact,
+    /// [`ArgValue::of_fact`], else [`ArgValue::Dynamic`] as for a written value). A held one a
+    /// mapping heki does not build may replace is passed too, by a value heki cannot bound.
     pub(super) fn kw_value(&self, arg: KwArg<'_>) -> Option<ArgValue> {
         match arg {
             KwArg::Var(v) => self.arg_value(v),
-            KwArg::Held(fact) => ArgValue::of_fact(fact?),
+            KwArg::Held(Some(fact)) => ArgValue::of_fact(fact).or_else(|| {
+                // A float is no value an argument list names.
+                let float = matches!(fact.literal, Some(heki_kb::LiteralValue::Float(_)));
+                (!float).then_some(ArgValue::Dynamic)
+            }),
+            KwArg::Held(None) => Some(ArgValue::Dynamic),
         }
     }
 
