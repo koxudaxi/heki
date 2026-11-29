@@ -193,6 +193,7 @@ Contract reports are heuristic, so they are warnings until the table sets `fail 
 | Code in `app.render` makes no blocking call | `effect-boundaries` | `scopes = ["app.render.*"]`, `forbid = ["blocking"]` |
 | Code in `app.render` reads no `Config` attribute except the ones listed | `effect-boundaries` | `scopes = ["app.render.*"]`, `read-universe = ["Config.*"]`, `allow-reads = ["Config.debug"]` |
 | `app.domain` imports nothing from `app.web`, even lazily or inside a function | `import-boundaries` (experimental) | `importers = ["app.domain.*"]`, `forbidden-imports = ["app.web", "app.web.*"]` |
+| Tests read the expected outputs under `tests/data/expected` only through the helper that stores them | `path-boundaries` (experimental) | `roots = ["tests/data/expected"]`, `scopes = ["tests.*"]`, `forbid = ["read", "copy", "list"]`, `sanitizers = ["tests.conftest.stored_expected"]` |
 
 See [Contracts](https://heki.koxudaxi.dev/configuration/#contracts) for every key. A coding agent
 can miss a rule written in its instructions, but not a contract that `heki check` enforces:
