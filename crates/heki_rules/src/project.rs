@@ -784,7 +784,7 @@ impl ProjectEnv {
                 .ok_or_else(|| ProjectError::TargetVersion(t.to_owned()))?,
             None => cfg.runtime_profile(),
         };
-        let kb = Self::catalog(&cfg)?;
+        let kb = Self::catalog(&root, &cfg)?;
         let soundness_kb = EffectiveSoundnessKb::load_builtin(runtime.python_version)?;
         let removed = opts.removed;
         let layout = ModuleLayout::detect_without(&root, &cfg, &|p| {
@@ -801,15 +801,27 @@ impl ProjectEnv {
         })
     }
 
-    /// The ecosystem catalog of `cfg`: heki's own, with the configuration's
-    /// `[[ecosystem]]` entries over it.
-    pub fn catalog(cfg: &HekiConfig) -> Result<EffectiveEcosystemKb, ProjectError> {
+    /// How pytest runs the tests of the project at `root` ([`heki_kb::PytestSetup`]).
+    fn pytest_setup(root: &Path, cfg: &HekiConfig) -> heki_kb::PytestSetup {
+        heki_kb::PytestSetup {
+            declared: (cfg.declared.iter())
+                .flat_map(heki_env::Declared::distributions)
+                .cloned()
+                .collect(),
+            discovery_open: heki_env::pytest_discovery_open(root),
+        }
+    }
+
+    /// The ecosystem catalog of `cfg` for the project at `root`: heki's own, with the
+    /// configuration's `[[ecosystem]]` entries over it, under the project's pytest setup.
+    pub fn catalog(root: &Path, cfg: &HekiConfig) -> Result<EffectiveEcosystemKb, ProjectError> {
         let overrides = cfg
             .ecosystem
             .iter()
             .map(EcosystemPatch::try_from)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(EffectiveEcosystemKb::load_builtin(&overrides)?)
+        let kb = EffectiveEcosystemKb::load_builtin(&overrides)?;
+        Ok(kb.with_pytest(&Self::pytest_setup(root, cfg)))
     }
 }
 
@@ -1030,7 +1042,7 @@ impl Project {
             cfg.src == self.env.cfg.src && cfg.target_version == self.env.cfg.target_version,
             "the module names and the parse follow `src` and `target-version`"
         );
-        self.env.kb = ProjectEnv::catalog(&cfg)?;
+        self.env.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
         Ok(std::mem::replace(&mut self.env.cfg, cfg))
     }
 

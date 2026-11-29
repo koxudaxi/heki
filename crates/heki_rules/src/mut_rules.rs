@@ -1503,9 +1503,6 @@ pub(crate) struct FunctionMatcher {
     /// `<external>.<name>`: the last name of the symbols outside the project the text names,
     /// whatever module or class holds them ([`Self::names_external`]).
     outside: Option<DottedPattern>,
-    /// The text names nothing outside the project ([`Self::names_external`]): the target had an
-    /// argument list, which heki binds only for project functions.
-    project_only: bool,
     /// The functions the text names are part of the operation a `call-owners` contract guards,
     /// and may call its targets ([`GuardedTargets`]); not for a target naming every callee
     /// (`*(module="pkg.*")`), which names calls, not functions.
@@ -1622,7 +1619,6 @@ impl FunctionMatcher {
             method: None,
             by_bases: None,
             outside: None,
-            project_only: false,
             guards: true,
         };
         // A class part the whole text compiles but its own glob does not (`Base.{a,b.c}`)
@@ -1674,7 +1670,6 @@ impl FunctionMatcher {
                 method: None,
                 by_bases: None,
                 outside: Some(DottedPattern::new(last, context)?),
-                project_only: false,
                 guards: true,
             });
         }
@@ -1693,7 +1688,6 @@ impl FunctionMatcher {
             method: None,
             by_bases: None,
             outside: None,
-            project_only: false,
             guards: true,
         })
     }
@@ -1711,14 +1705,6 @@ impl FunctionMatcher {
     /// contract guards ([`GuardedTargets`]).
     pub(crate) fn guards(&self) -> bool {
         self.guards
-    }
-
-    /// The same matcher, naming project functions and classes only.
-    pub(crate) fn project_only(self) -> Self {
-        Self {
-            project_only: true,
-            ..self
-        }
     }
 
     pub(crate) fn whole(&self) -> &DottedPattern {
@@ -1757,15 +1743,13 @@ impl FunctionMatcher {
     /// although they start with an underscore ([`is_public_underscore_name`]).
     pub(crate) fn names_external(&self, symbol: &str) -> bool {
         if let Some(last) = &self.outside {
-            return !self.project_only
-                && symbol.rsplit_once('.').is_some_and(|(_, name)| {
-                    last.matches_whole(name)
-                        && (last.name().glob().is_none() || !is_public_underscore_name(name))
-                });
+            return symbol.rsplit_once('.').is_some_and(|(_, name)| {
+                last.matches_whole(name)
+                    && (last.name().glob().is_none() || !is_public_underscore_name(name))
+            });
         }
         let text = self.whole.name().text();
-        !self.project_only
-            && !has_glob_syntax(text.split('.').next().unwrap_or(text))
+        !has_glob_syntax(text.split('.').next().unwrap_or(text))
             && self.member.as_ref().map_or_else(
                 || self.whole.matches_whole(symbol),
                 |(holder, member)| {
@@ -5861,6 +5845,6 @@ pub(crate) fn delegated_reports<'k>(
 mod call_owners;
 
 pub(crate) use call_owners::{
-    CallTargets, FunctionMatchers, Subclasses, call_verb, group_texts, mut204, names_every_callee,
-    parse_call_targets, site_callee, split_arguments,
+    CallTargets, FunctionMatchers, Subclasses, call_verb, group_texts, is_position, mut204,
+    names_every_callee, parse_call_targets, site_callee, split_arguments,
 };
