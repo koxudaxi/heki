@@ -207,6 +207,9 @@ fn a_memo_decides_each_key_once() {
     assert_eq!(chain(&memo, &b, 12, &decided), Answer::Known(0));
     assert_eq!(decided.get(), 13);
     assert_eq!(b.taken(), 13);
+    // Reading an answer decides nothing and takes no step.
+    assert_eq!((memo.known(&12), memo.known(&13)), (Some(0), None));
+    assert_eq!(b.taken(), 13);
 }
 
 #[test]

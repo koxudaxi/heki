@@ -128,6 +128,12 @@ name = "dial"
 targets = ["pkg.dials:*.level"]
 invalidators = ["pkg.dials:recalibrate"]
 
+[[tool.heki.path-boundaries]]
+name = "expected-files"
+roots = ["pkg/data/expected"]
+scopes = ["pkg.pb_use"]
+forbid = ["read"]
+
 [[tool.heki.effect-boundaries]]
 name = "portable"
 scopes = ["pkg.portable", "pkg.portable_boot:<module>"]
@@ -1009,6 +1015,15 @@ const ML_SHADOW_HOOKED: &str = "from pkg.ml_base import Steady\n\n\nclass Shadow
 // another module binds; the constant switches between no time and a wait, and a third module
 // starts and stops rebinding it.
 const LC_SETTINGS: &str = "PAUSE = 0\n";
+
+/// A path constant below the root of the `expected-files` path boundary, read by `pb_use`.
+const PB_PATHS: &str =
+    "from pathlib import Path\n\nEXPECTED = Path(__file__).parent / \"data\" / \"expected\"\n";
+
+const PB_PATHS_ELSEWHERE: &str =
+    "from pathlib import Path\n\nEXPECTED = Path(__file__).parent / \"data\" / \"other\"\n";
+
+const PB_USE: &str = "from pkg.pb_paths import EXPECTED\n\n\ndef load():\n    return (EXPECTED / \"a.txt\").read_text()\n";
 const LC_SETTINGS_WAIT: &str = "PAUSE = 1\n";
 const LC_SETTINGS_COMPUTED: &str = "BASE = 2\nPAUSE = BASE - 2\n";
 const LC_USE: &str = "import time\n\nfrom pkg.lc_settings import PAUSE\n\n\nasync def nap():\n    time.sleep(PAUSE)\n";
@@ -1510,6 +1525,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/st_lite.py", ST_LITE),
         ("pkg/st_lite_use.py", ST_LITE_USE),
         ("pkg/lc_settings.py", LC_SETTINGS),
+        ("pkg/pb_paths.py", PB_PATHS),
+        ("pkg/pb_use.py", PB_USE),
         ("pkg/lc_use.py", LC_USE),
         ("pkg/ml_base.py", ML_BASE),
         ("pkg/ml_use.py", ML_USE),
@@ -2563,12 +2580,18 @@ const HAND_HELPERS: &str = "def call(fn):\n    return fn()\n";
 const HAND_USE: &str = "from pkg.hand_defs import blocking\nfrom pkg.hand_helpers import call\n\n\nasync def use():\n    call(blocking)\n";
 
 /// A helper of another module calls the function it is handed (`FunctionDecl::calls_params`),
-/// so the caller passing a function that waits runs it there (`EFF101`, heuristic: whether the
-/// helper calls it on every path is the helper's); the helper stores the function instead, then
-/// calls it in a nested function it calls; the caller passes a function that does not wait, then
-/// the waiting one again, which then becomes a generator (calling it runs nothing) and back.
+/// so the caller passing a function that waits runs it there (`EFF101`, exact: the helper calls
+/// it on every path); the helper stores the function instead, then calls it in a nested function
+/// it calls (heuristic: the nested function's paths are not followed); the caller passes a
+/// function that does not wait, then the waiting one again, which then becomes a generator
+/// (calling it runs nothing) and back.
 fn steps_handed_callables() -> Vec<Step> {
+    const EXACT: &[(&str, &str)] = &[("pkg/hand_use.py", "EFF101")];
     const USE: &[(&str, &str)] = &[("pkg/hand_use.py", "EFF101 [heuristic]")];
+    const EITHER: &[(&str, &str)] = &[
+        ("pkg/hand_use.py", "EFF101"),
+        ("pkg/hand_use.py", "EFF101 [heuristic]"),
+    ];
     vec![
         Step::new(
             "a helper of another module calls the function it is handed",
@@ -2578,7 +2601,7 @@ fn steps_handed_callables() -> Vec<Step> {
                 Action::Create("pkg/hand_use.py", HAND_USE.to_owned()),
             ],
         )
-        .present(USE),
+        .present(EXACT),
         Step::new(
             "the helper keeps the function instead of calling it",
             vec![save(
@@ -2586,7 +2609,7 @@ fn steps_handed_callables() -> Vec<Step> {
                 "KEPT = []\n\n\ndef call(fn):\n    KEPT.append(fn)\n",
             )],
         )
-        .absent(USE),
+        .absent(EITHER),
         Step::new(
             "the helper calls the function in a nested function it calls",
             vec![save(
@@ -2602,7 +2625,7 @@ fn steps_handed_callables() -> Vec<Step> {
                 &HAND_USE.replace("blocking", "quiet"),
             )],
         )
-        .absent(USE),
+        .absent(EITHER),
         Step::new(
             "the caller passes the waiting function again",
             vec![save("pkg/hand_use.py", HAND_USE)],
@@ -2615,12 +2638,62 @@ fn steps_handed_callables() -> Vec<Step> {
                 &HAND_DEFS.replace("time.sleep(1)\n", "time.sleep(1)\n    yield\n"),
             )],
         )
-        .absent(USE),
+        .absent(EITHER),
         Step::new(
             "the function waits without yielding again",
             vec![save("pkg/hand_defs.py", HAND_DEFS)],
         )
         .present(USE),
+    ]
+}
+
+const PATHS_DEFS: &str =
+    "import requests\n\n\ndef fetch():\n    return requests.get(\"https://example.com\")\n";
+const PATHS_HELPERS: &str = "def call(fn):\n    return fn()\n";
+const PATHS_BRANCH: &str =
+    "def call(fn, enabled: bool = True):\n    if enabled:\n        return fn()\n    return None\n";
+const PATHS_USE: &str = "from pkg.paths_defs import fetch\nfrom pkg.paths_helpers import call\n\n\nasync def use():\n    call(fetch)\n";
+
+/// A helper of another module calls the function it is handed on every path, so the caller's
+/// report is exact (`EffectSummary::param_calls`); the helper's call moves under a test of an
+/// input the caller leaves at its default (heuristic), the default then fails the test (no
+/// report), and the helper calls it on every path again.
+fn steps_handed_paths() -> Vec<Step> {
+    const EXACT: &[(&str, &str)] = &[("pkg/paths_use.py", "EFF101")];
+    const HEURISTIC: &[(&str, &str)] = &[("pkg/paths_use.py", "EFF101 [heuristic]")];
+    const EITHER: &[(&str, &str)] = &[
+        ("pkg/paths_use.py", "EFF101"),
+        ("pkg/paths_use.py", "EFF101 [heuristic]"),
+    ];
+    vec![
+        Step::new(
+            "a helper of another module calls the function it is handed on every path",
+            vec![
+                Action::Create("pkg/paths_defs.py", PATHS_DEFS.to_owned()),
+                Action::Create("pkg/paths_helpers.py", PATHS_HELPERS.to_owned()),
+                Action::Create("pkg/paths_use.py", PATHS_USE.to_owned()),
+            ],
+        )
+        .present(EXACT),
+        Step::new(
+            "the helper's call moves under a test of its input",
+            vec![save("pkg/paths_helpers.py", PATHS_BRANCH)],
+        )
+        .present(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "the input's default fails the helper's test",
+            vec![save(
+                "pkg/paths_helpers.py",
+                &PATHS_BRANCH.replace("= True", "= False"),
+            )],
+        )
+        .absent(EITHER),
+        Step::new(
+            "the helper calls the function on every path again",
+            vec![save("pkg/paths_helpers.py", PATHS_HELPERS)],
+        )
+        .present(EXACT),
     ]
 }
 
@@ -3025,6 +3098,23 @@ fn steps_imported_constants() -> Vec<Step> {
             vec![save("pkg/lc_rebind.py", LC_REBIND)],
         )
         .absent(&[("pkg/lc_use.py", "EFF101")]),
+    ]
+}
+
+/// A path constant of another module moves out of a path boundary's root and back: the module
+/// reading below it is re-checked (`ModuleDecls::path_constants`).
+fn steps_path_constants() -> Vec<Step> {
+    vec![
+        Step::new(
+            "the imported path constant moves out of the root",
+            vec![save("pkg/pb_paths.py", PB_PATHS_ELSEWHERE)],
+        )
+        .absent(&[("pkg/pb_use.py", "EFF202")]),
+        Step::new(
+            "it moves back below the root",
+            vec![save("pkg/pb_paths.py", PB_PATHS)],
+        )
+        .present(&[("pkg/pb_use.py", "EFF202")]),
     ]
 }
 
@@ -9635,12 +9725,14 @@ sessions!(editing, Session::start, {
     declared_types: steps_declared_types,
     held_functions: steps_held_functions,
     handed_callables: steps_handed_callables,
+    handed_paths: steps_handed_paths,
     handed_members: steps_handed_members,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     helper_witnesses: steps_helper_witnesses,
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
+    path_constants: steps_path_constants,
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
     private_names: steps_private_names,
@@ -11987,6 +12079,182 @@ fn lsp_diagnostics_equal_a_full_check_for_bases_named_in_their_scope() {
             )],
         )
         .absent(&[("pkg/site.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+// -------------------------------------------------------- a class outside the project as a base
+
+const OUTSIDE_BASES_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT204"]
+
+[[tool.heki.call-owners]]
+name = "no-testcase"
+targets = ["unittest.TestCase"]
+forbidden-callers = ["test_*"]
+references = "calls-and-bases"
+"#;
+
+const OUTSIDE_HELPERS: &str = "import unittest\n\n\nclass Base:\n    pass\n";
+const OUTSIDE_TEST: &str = "from helpers import Base\n\n\nclass T(Base):\n    pass\n";
+
+/// `references = "calls-and-bases"` on a class outside the project: the helper module's class
+/// starting to derive from `unittest.TestCase` makes the test's class statement naming it a
+/// subclass of the target, and dropping the base again ends it.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_a_class_outside_the_project_as_a_base() {
+    let files = vec![
+        ("helpers.py", OUTSIDE_HELPERS.to_owned()),
+        ("test_a.py", OUTSIDE_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with(
+        "lsp_oracle_outside_bases",
+        OUTSIDE_BASES_CONFIG,
+        files,
+        false,
+    );
+    let derived = OUTSIDE_HELPERS.replace("class Base:", "class Base(unittest.TestCase):");
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(&[("test_a.py", "MUT204")]),
+        Step::new(
+            "the helper's class derives from the outside class",
+            vec![save("helpers.py", &derived)],
+        )
+        .present(&[("test_a.py", "MUT204")]),
+        Step::new(
+            "the outside base is dropped",
+            vec![save("helpers.py", OUTSIDE_HELPERS)],
+        )
+        .absent(&[("test_a.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+// -------------------------------------------------------- the fixtures pytest binds to parameters
+
+const FIXTURES_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT204"]
+
+[[tool.heki.call-owners]]
+name = "guarded"
+targets = ["pkg.db.Db.save", "pytest.MonkeyPatch.setattr"]
+allowed-callers = ["pkg.db.*"]
+"#;
+
+const FIXTURES_DB: &str = "class Db:\n    def save(self) -> None: ...\n\n\nclass Other:\n    def save(self) -> None: ...\n";
+const FIXTURES_CONFTEST: &str = "import pytest\n\nfrom pkg.db import Db, Other\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n";
+const FIXTURES_TEST: &str =
+    "def test_a(db, monkeypatch):\n    db.save()\n    monkeypatch.setattr(db, \"x\", 1)\n";
+
+/// A test's parameters follow the fixtures other files define: a conftest fixture starting to
+/// shadow a builtin one, a fixture's return annotation changed, a nearer conftest added, and
+/// `pytest_generate_tests` added.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_pytest_fixtures() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/db.py", FIXTURES_DB.to_owned()),
+        ("tests/conftest.py", FIXTURES_CONFTEST.to_owned()),
+        ("tests/sub/test_a.py", FIXTURES_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_pytest_fixtures", FIXTURES_CONFIG, files, false);
+    let shadowing = format!(
+        "{FIXTURES_CONFTEST}\n\n@pytest.fixture\ndef monkeypatch() -> Other:\n    return Other()\n"
+    );
+    let retyped = shadowing.replace("def db() -> Db:", "def db() -> Other:");
+    let nearer = "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n";
+    let generating = format!("{nearer}\n\ndef pytest_generate_tests(metafunc):\n    pass\n");
+    let steps = [
+        Step::new("initial index", Vec::new()).present(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "a conftest fixture shadows monkeypatch",
+            vec![save("tests/conftest.py", &shadowing)],
+        )
+        .present(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "the fixture's return annotation changes",
+            vec![save("tests/conftest.py", &retyped)],
+        )
+        .absent(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "a nearer conftest is added",
+            vec![Action::Create("tests/sub/conftest.py", nearer.to_owned())],
+        )
+        .present(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "pytest_generate_tests is added",
+            vec![save("tests/sub/conftest.py", &generating)],
+        )
+        .absent(&[("tests/sub/test_a.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+const PYTEST_BOUND_FIXTURES: &str = "import pytest\n\nfrom pkg.db import Db, Other\n\n\n@pytest.fixture\ndef made() -> Other:\n    return Other()\n\n\n@pytest.fixture\ndef mp() -> Db:\n    return Db()\n";
+const PYTEST_BOUND_CONFTEST: &str = "import pytest\n\nfrom pkg.db import Db\n\npytest_plugins = [\"pkg.fixtures\"]\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(db):\n    db.save()\n    return db\n";
+const PYTEST_BOUND_TEST: &str =
+    "from pkg.fixtures import mp\n\n\ndef test_a(monkeypatch, client):\n    monkeypatch.save()\n";
+
+/// Fixtures registered by the names modules bind them to, and a plugin's hook: a test module
+/// importing a fixture as `db` makes it one the conftest's `client(db)` may get, a fixture the
+/// test module imports renamed by `name=` registers by that name, and `pytest_generate_tests`
+/// added to the plugin a conftest loads opens every test.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_fixtures_modules_bind() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/db.py", FIXTURES_DB.to_owned()),
+        ("pkg/fixtures.py", PYTEST_BOUND_FIXTURES.to_owned()),
+        ("tests/conftest.py", PYTEST_BOUND_CONFTEST.to_owned()),
+        ("tests/test_a.py", PYTEST_BOUND_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_bound_fixtures", FIXTURES_CONFIG, files, false);
+    let aliased = PYTEST_BOUND_TEST.replace("import mp", "import made as db, mp");
+    let renamed = PYTEST_BOUND_FIXTURES.replace(
+        "@pytest.fixture\ndef mp()",
+        "@pytest.fixture(name=\"monkeypatch\")\ndef mp()",
+    );
+    let generating = format!("{renamed}\n\ndef pytest_generate_tests(metafunc):\n    pass\n");
+    let steps = [
+        Step::new("initial index", Vec::new())
+            .present(&[("tests/conftest.py", "MUT204")])
+            .absent(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "a test module imports another fixture as db",
+            vec![save("tests/test_a.py", &aliased)],
+        )
+        .absent(&[("tests/conftest.py", "MUT204")]),
+        Step::new(
+            "the fixture the test module imports is renamed to monkeypatch",
+            vec![save("pkg/fixtures.py", &renamed)],
+        )
+        .present(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "the plugin defines pytest_generate_tests",
+            vec![save("pkg/fixtures.py", &generating)],
+        )
+        .absent(&[("tests/test_a.py", "MUT204")]),
     ];
     let mut failures = Vec::new();
     for step in &steps {

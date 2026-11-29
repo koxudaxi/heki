@@ -72,9 +72,13 @@ opaque_to_layer3 = true
 # An entry touches the file system on every call for any argument it waits on (R6), unless it
 # says `emits = "may-avoid-the-file-system"`: `os.path.isjunction` and `Path.is_junction` do no
 # I/O on POSIX, and `Path.iterdir` is a generator before Python 3.13.
+# `path_access` (`path-boundaries`): the entries that read, copy, or list what a path names, and
+# the argument naming it (none: the receiver). A listing is the call making it (`Path.glob`), and
+# a copy names its source.
 
 [[entries]]
 symbol = "builtins.open"
+path_access = { op = "read", path = { arg = 0, param = "file" } }
 effects = ["blocking_fs"]
 exit_suppresses = false
 items = "lines"
@@ -83,6 +87,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.open"
+path_access = { op = "read", path = { arg = 0, param = "file" } }
 effects = ["blocking_fs"]
 items = "lines"
 file_object = { file = { arg = 0, param = "file" }, mode = { arg = 1, param = "mode" }, buffering = { arg = 2, param = "buffering" } }
@@ -90,6 +95,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.read_text"
+path_access = { op = "read" }
 effects = ["blocking_fs"]
 items = "text"
 return_type = "builtins.str"
@@ -97,6 +103,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.read_bytes"
+path_access = { op = "read" }
 effects = ["blocking_fs"]
 return_type = "builtins.bytes"
 opaque_to_layer3 = true
@@ -115,6 +122,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.open"
+path_access = { op = "read" }
 effects = ["blocking_fs"]
 items = "lines"
 file_object = { mode = { arg = 0, param = "mode" }, buffering = { arg = 1, param = "buffering" } }
@@ -804,18 +812,21 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.listdir"
+path_access = { op = "list", path = { arg = 0, param = "path" } }
 effects = ["blocking_fs"]
 items = "entries"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.scandir"
+path_access = { op = "list", path = { arg = 0, param = "path" } }
 effects = ["blocking_fs"]
 items = "entries"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.walk"
+path_access = { op = "list", path = { arg = 0, param = "top" } }
 return_type = "os.walk()"
 items = "entries"
 opaque_to_layer3 = true
@@ -829,6 +840,7 @@ opaque_to_layer3 = true
 # a `str` or `bytes` destination gives one of its kind, a path object itself or a `str`.
 [[entries]]
 symbol = "shutil.copy"
+path_access = { op = "copy", path = { arg = 0, param = "src" } }
 effects = ["blocking_fs"]
 cases = [
     { arg = 1, param = "dst", instance_of = ["builtins.str"], return_type = "builtins.str" },
@@ -838,6 +850,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "shutil.copy2"
+path_access = { op = "copy", path = { arg = 0, param = "src" } }
 effects = ["blocking_fs"]
 cases = [
     { arg = 1, param = "dst", instance_of = ["builtins.str"], return_type = "builtins.str" },
@@ -847,6 +860,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "shutil.copytree"
+path_access = { op = "copy", path = { arg = 0, param = "src" } }
 effects = ["blocking_fs"]
 # It returns `dst` as it is passed.
 cases = [
@@ -1274,11 +1288,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.copy"
+path_access = { op = "copy" }
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.copy_into"
+path_access = { op = "copy" }
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
@@ -1299,6 +1315,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.iterdir"
+path_access = { op = "list" }
 return_type = "typing.Iterator[Self]"
 effects = ["blocking_fs"]
 emits = "may-avoid-the-file-system"
@@ -1307,6 +1324,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.glob"
+path_access = { op = "list" }
 return_type = "pathlib.Path.glob()[Self]"
 items = "entries"
 opaque_to_layer3 = true
@@ -1318,6 +1336,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.rglob"
+path_access = { op = "list" }
 return_type = "pathlib.Path.rglob()[Self]"
 items = "entries"
 opaque_to_layer3 = true
@@ -1329,6 +1348,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.walk"
+path_access = { op = "list" }
 return_type = "pathlib.Path.walk()"
 items = "entries"
 opaque_to_layer3 = true
@@ -1340,6 +1360,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "glob.iglob"
+path_access = { op = "list", path = { arg = 0, param = "pathname" } }
 return_type = "glob.iglob()"
 items = "entries"
 opaque_to_layer3 = true
@@ -1351,6 +1372,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "glob.glob"
+path_access = { op = "list", path = { arg = 0, param = "pathname" } }
 effects = ["blocking_fs"]
 items = "entries"
 opaque_to_layer3 = true
@@ -1362,6 +1384,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "shutil.copyfile"
+path_access = { op = "copy", path = { arg = 0, param = "src" } }
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
