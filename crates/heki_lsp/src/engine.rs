@@ -55,12 +55,17 @@ impl heki_env::Explain for EngineError {
 }
 
 /// The files of a project root whose change reloads the whole workspace: the configuration, the
-/// `hatch.toml` whose workspace members are source roots, and the summary snapshot (`MUT103`).
+/// `hatch.toml` whose workspace members are source roots, pytest's settings files
+/// (`heki_env::PYTEST_SETTINGS_FILES`), and the summary snapshot (`MUT103`).
 pub const CONFIG_FILES: &[&str] = &[
     "pyproject.toml",
     "heki.toml",
     ".heki.toml",
     "hatch.toml",
+    "pytest.ini",
+    ".pytest.ini",
+    "tox.ini",
+    "setup.cfg",
     SNAPSHOT_FILE,
 ];
 
@@ -345,7 +350,7 @@ struct CheckReads {
 }
 
 /// The number of fields of [`DeclKeys`].
-const DECL_KEY_KINDS: usize = 9;
+const DECL_KEY_KINDS: usize = 10;
 
 impl CheckReads {
     /// Every field of `keys` (destructured without `..`: a new kind of key does not compile
@@ -361,6 +366,7 @@ impl CheckReads {
             protocols,
             grown_globals,
             package_paths,
+            pytest_names,
         } = keys;
         [
             modules,
@@ -372,6 +378,7 @@ impl CheckReads {
             protocols,
             grown_globals,
             package_paths,
+            pytest_names,
         ]
     }
 

@@ -46,6 +46,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 mod chained_methods;
 mod fields;
+pub(crate) mod fixtures;
 mod forwarded;
 mod getattr_exports;
 mod handed;
@@ -83,6 +84,7 @@ struct Indexes {
     copy_registered: FxHashSet<String>,
     families: FxHashMap<(ContainerKind, FamilyLevel), FamilyMembers>,
     setstate_called: bool,
+    pytest_modules: FxHashMap<String, Vec<String>>,
 }
 
 /// The project classes a value of a container family's class may be at one level (R2 over the
@@ -1530,6 +1532,11 @@ pub struct ModuleDecls {
     /// Boxed: few modules star-import after a definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub late_stars: Option<Box<BTreeMap<String, u32>>>,
+    /// What pytest reads of the module: the fixtures it defines, the names its parametrize
+    /// marks name, its `pytest_plugins` ([`fixtures::PytestDecls`]). Boxed: most modules have
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pytest: Option<Box<fixtures::PytestDecls>>,
     /// The names no statement of the module binds that its `__getattr__` (PEP 562) serves,
     /// where heki follows the hook for that literal name ([`getattr_exports::getattr_exports`]):
     /// another module's `from module import name` or `module.name` reads that
@@ -2689,6 +2696,10 @@ pub struct DeclKeys {
     /// it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub package_paths: BTreeSet<String>,
+    /// Names looked up among the names the modules' pytest declarations mention (a module can
+    /// start or stop defining a fixture of any name, [`ProjectDecls::pytest_modules`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pytest_names: BTreeSet<String>,
 }
 
 impl DeclKeys {
@@ -2702,6 +2713,7 @@ impl DeclKeys {
             && self.protocols.is_empty()
             && self.grown_globals.is_empty()
             && self.package_paths.is_empty()
+            && self.pytest_names.is_empty()
     }
 
     pub fn extend(&mut self, other: Self) {
@@ -2714,6 +2726,7 @@ impl DeclKeys {
         self.protocols.extend(other.protocols);
         self.grown_globals.extend(other.grown_globals);
         self.package_paths.extend(other.package_paths);
+        self.pytest_names.extend(other.pytest_names);
     }
 
     /// Whether the two share a key (an analysis that read `self` is affected by the change
@@ -2728,6 +2741,7 @@ impl DeclKeys {
             || !self.protocols.is_disjoint(&other.protocols)
             || !self.grown_globals.is_disjoint(&other.grown_globals)
             || !self.package_paths.is_disjoint(&other.package_paths)
+            || !self.pytest_names.is_disjoint(&other.pytest_names)
     }
 }
 
@@ -2844,6 +2858,9 @@ pub struct ProjectDecls {
     /// Shared with the index's file summaries and the other passes: one copy of each module's
     /// declarations.
     modules: FxHashMap<String, Arc<ModuleDecls>>,
+    /// Each name the modules' pytest declarations mention, with those modules, sorted
+    /// ([`fixtures::PytestDecls::names`]).
+    pytest_modules: FxHashMap<String, Vec<String>>,
     /// Class fqn -> direct project subclasses.
     subclasses: FxHashMap<String, Vec<String>>,
     /// Names of the property getters (`FunctionDecl::is_property`) of every class: an
@@ -3292,6 +3309,15 @@ impl ProjectDecls {
         if before.setstate_called != self.setstate_called {
             out.class_facts.insert(stores::SETSTATE_KEY.to_owned());
         }
+        for name in before
+            .pytest_modules
+            .keys()
+            .chain(self.pytest_modules.keys())
+        {
+            if before.pytest_modules.get(name) != self.pytest_modules.get(name) {
+                out.pytest_names.insert(name.clone());
+            }
+        }
         for package in before.changed_paths.keys().chain(self.changed_paths.keys()) {
             if before.changed_paths.get(package) != self.changed_paths.get(package) {
                 out.package_paths
@@ -3326,6 +3352,7 @@ impl ProjectDecls {
             copy_registered: self.copy_registered.clone(),
             families: self.families.clone(),
             setstate_called: self.setstate_called,
+            pytest_modules: self.pytest_modules.clone(),
         }
     }
 
@@ -3367,7 +3394,11 @@ impl ProjectDecls {
         let mut property_names = FxHashSet::default();
         let mut returning_names = FxHashSet::default();
         let mut alias_names = FxHashSet::default();
+        let mut pytest_modules: FxHashMap<String, Vec<String>> = FxHashMap::default();
         for m in out.modules.values() {
+            for name in m.pytest.iter().flat_map(|p| p.names()) {
+                (pytest_modules.entry(name.to_owned()).or_default()).push(m.module_name.clone());
+            }
             for (qualname, class) in &m.classes {
                 let fqn = format!("{}.{qualname}", m.module_name);
                 for (attr, named) in &class.named_attrs {
@@ -3402,11 +3433,12 @@ impl ProjectDecls {
                 }
             }
         }
-        for subs in subclasses.values_mut() {
+        for subs in (subclasses.values_mut()).chain(pytest_modules.values_mut()) {
             subs.sort();
             subs.dedup();
         }
         self.subclasses = subclasses;
+        self.pytest_modules = pytest_modules;
         self.property_names = property_names;
         self.returning_names = returning_names;
         self.alias_names = alias_names;
@@ -7959,6 +7991,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let stars = runtime_star_imports(input);
     let late = late_stars(&decls, &bindings, &stars);
     decls.late_stars = (!late.is_empty()).then(|| Box::new(late));
+    decls.pytest = fixtures::PytestDecls::of(input, &decls).map(Box::new);
     decls.private_members = (decls.classes.keys())
         .chain(decls.functions.keys())
         .any(|qualname| mangling::member_path(qualname).is_some());
@@ -11418,6 +11451,10 @@ pub struct TypeCtx<'a> {
     /// Parameter types a registration context assumes (`heki inspect` only): the type of an
     /// unannotated parameter of one function, by qualname and position.
     seeded: Option<&'a SeededParams>,
+    /// Per fixture name, the join of the types of every project fixture of that name (`None`:
+    /// heki cannot tell; `Some(None)`: there is none), built on first use
+    /// ([`Self::fixture_param`]).
+    fixture_joins: RefCell<FxHashMap<String, Option<Option<Ty>>>>,
 }
 
 /// The parameter types one registration context assumes, by function qualname and position.
@@ -11464,6 +11501,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     exports: None,
     star_imports: None,
     late_stars: None,
+    pytest: None,
     getattr_exports: None,
     hook_factories: None,
     path_changes: None,
@@ -11528,6 +11566,7 @@ impl<'a> TypeCtx<'a> {
             taken: RefCell::default(),
             store_reads: None,
             seeded: None,
+            fixture_joins: RefCell::default(),
         }
     }
 

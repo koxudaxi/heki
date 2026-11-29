@@ -8042,6 +8042,107 @@ class = "_pytest.outcomes.XFailed"
 symbol = "pytest.exit.Exception"
 class = "_pytest.outcomes.Exit"
 
+# --- pytest: the fixtures pytest provides to every test ---
+# A parameter of a test or fixture requesting one of them receives an instance of `type`
+# (`[[fixtures]]`), as if annotated so.
+
+[[fixtures]]
+name = "monkeypatch"
+type = "pytest.MonkeyPatch"
+distribution = "pytest"
+
+[[fixtures]]
+name = "tmp_path"
+type = "pathlib.Path"
+distribution = "pytest"
+
+[[fixtures]]
+name = "tmp_path_factory"
+type = "pytest.TempPathFactory"
+distribution = "pytest"
+
+[[fixtures]]
+name = "capsys"
+type = "pytest.CaptureFixture"
+distribution = "pytest"
+
+[[fixtures]]
+name = "capfd"
+type = "pytest.CaptureFixture"
+distribution = "pytest"
+
+[[fixtures]]
+name = "capsysbinary"
+type = "pytest.CaptureFixture"
+distribution = "pytest"
+
+[[fixtures]]
+name = "capfdbinary"
+type = "pytest.CaptureFixture"
+distribution = "pytest"
+
+[[fixtures]]
+name = "caplog"
+type = "pytest.LogCaptureFixture"
+distribution = "pytest"
+
+[[fixtures]]
+name = "recwarn"
+type = "pytest.WarningsRecorder"
+distribution = "pytest"
+
+[[fixtures]]
+name = "request"
+type = "pytest.FixtureRequest"
+distribution = "pytest"
+
+[[fixtures]]
+name = "pytestconfig"
+type = "pytest.Config"
+distribution = "pytest"
+
+[[fixtures]]
+name = "cache"
+type = "pytest.Cache"
+distribution = "pytest"
+
+[[fixtures]]
+name = "doctest_namespace"
+type = "builtins.dict"
+distribution = "pytest"
+
+[[distributions]]
+name = "pytest-mock"
+packages = ["pytest_mock"]
+verified = ">=3.6,<4"
+
+# --- pytest-mock: its fixtures, where the project declares pytest-mock ---
+
+[[fixtures]]
+name = "mocker"
+type = "pytest_mock.MockerFixture"
+distribution = "pytest-mock"
+
+[[fixtures]]
+name = "class_mocker"
+type = "pytest_mock.MockerFixture"
+distribution = "pytest-mock"
+
+[[fixtures]]
+name = "module_mocker"
+type = "pytest_mock.MockerFixture"
+distribution = "pytest-mock"
+
+[[fixtures]]
+name = "package_mocker"
+type = "pytest_mock.MockerFixture"
+distribution = "pytest-mock"
+
+[[fixtures]]
+name = "session_mocker"
+type = "pytest_mock.MockerFixture"
+distribution = "pytest-mock"
+
 [[attributes]]
 symbol = "openai.OpenAI.chat"
 type = "openai.resources.chat.Chat"

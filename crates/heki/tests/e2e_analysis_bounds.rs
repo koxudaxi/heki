@@ -3351,6 +3351,43 @@ fn module_names_bound_along_a_long_attribute_chain_take_a_bounded_walk() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Six thousand test classes each defining a fixture `fx` that requests `fx`: a fixture's
+/// parameter joins every fixture of its name (a test below may see any of them), which the
+/// module joins once, not once per fixture, and each lookup finds a class's fixture by its key.
+#[test]
+fn fixtures_of_one_name_requesting_it_join_once_per_module() {
+    let found = check_linear(6_000, |classes| {
+        let mut lines = vec![
+            "import pytest".to_owned(),
+            String::new(),
+            "from pkg.db import Db".to_owned(),
+        ];
+        for i in 0..classes {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Test{i}:"),
+                "    @pytest.fixture".to_owned(),
+                "    def fx(self, fx) -> Db:".to_owned(),
+                "        return fx".to_owned(),
+                String::new(),
+                "    def test_a(self, fx):".to_owned(),
+                "        fx.save()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fixture_joins_{classes}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "tests/conftest.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n",
+            )
+            .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// One function making twenty thousand project calls (`Base.reset(obj, ...)` with eight
 /// operands each), about as many as its IR budget models: `MUT202` maps each call instruction
 /// to its call site and tests its operands' definitions, which it looks up in the function's
