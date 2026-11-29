@@ -1192,7 +1192,10 @@ EffectSummary(f) = {
     mutated_param_paths:      Map<ParamIdx, Set<AttrPath>>,// attributes / containers changed through parameter i;
                                                            // "[]": an object it holds as an item or an element
                                                            // (p["k"].append(x), for x in p: x.clear()), also
-                                                           // through a shallow copy of it (ELEMENTS_PATH)
+                                                           // through a shallow copy of it (ELEMENTS_PATH);
+                                                           // "": the argument itself (in place, or an
+                                                           // attribute named at run time: setattr(p, k, v));
+                                                           // `**kwargs` is such a copy of the caller's values
     entry_change_params:      Bitset,                      // the "[]" changes that change an entry as part of
                                                            // the container: in place, or an attribute heki ties
                                                            // to no project class (an attribute of an entry of a

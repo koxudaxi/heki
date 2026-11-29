@@ -2116,7 +2116,14 @@ impl<'a> Extractor<'a> {
             if let Ok(i) = u8::try_from(i)
                 && i < 64
             {
-                self.param_alias.insert(p.var, (i, None));
+                // `**kwargs` is a new dict each call builds, holding the caller's values: a
+                // shallow copy, whose own changes no caller sees.
+                let aliases = if p.is_kwarg {
+                    &mut self.param_copy_alias
+                } else {
+                    &mut self.param_alias
+                };
+                aliases.insert(p.var, (i, None));
             }
         }
         let rebound = Rebound::of(self.f, |kind| self.namespace_load(kind));
@@ -2251,7 +2258,7 @@ impl<'a> Extractor<'a> {
     /// leaves those items as the original's ([`Rebound::keeps_items`]). Empty past the function's
     /// budget.
     fn element_paths(&self, var: VarId) -> Vec<(u8, String)> {
-        if self.param_alias.is_empty() {
+        if self.param_alias.is_empty() && self.param_copy_alias.is_empty() {
             return Vec::new();
         }
         let own = |(v, step): (VarId, ItemStep)| {
@@ -6185,17 +6192,18 @@ impl<'a> Extractor<'a> {
                 // class defines the method itself: then what that method does is in its
                 // summary (`Stats.clear()` may change nothing).
                 let changes_recv = !calls_property && !matches!(callee, Callee::Project(..));
+                let (changed, changed_args) = self.unbound_receiver(*recv, args);
                 if container_mutator(method) && changes_recv {
                     let plain = kwargs.is_empty() && star_from.is_none();
-                    self.container_method(*recv, method, args, plain, span);
-                    for a in args {
+                    self.container_method(changed, method, changed_args, plain, span);
+                    for a in changed_args {
                         if matches!(method.as_str(), "append" | "insert" | "add" | "setdefault") {
                             self.note_escape(*a);
                         }
                     }
                 }
                 if changes_recv && let Some(change) = iterations::method_change(method) {
-                    self.container_change(*recv, change, span);
+                    self.container_change(changed, change, span);
                 }
                 // `obj.__dict__.get("attr"[, default])`, `.pop(key)`, `.setdefault(key, v)` and
                 // `.popitem()` return a value of the namespace: a read of that key, or of a name
@@ -6206,10 +6214,10 @@ impl<'a> Extractor<'a> {
                     "pop" | "setdefault" | "popitem" => !self.shape.readers(*dst).is_empty(),
                     _ => false,
                 };
-                if returns_entry && let Some(owner) = self.dict_of.get(recv).cloned() {
+                if returns_entry && let Some(owner) = self.dict_of.get(&changed).cloned() {
                     let key = match method.as_str() {
                         "popitem" => None,
-                        _ => args.first().and_then(|a| self.resolved_str(*a)),
+                        _ => changed_args.first().and_then(|a| self.resolved_str(*a)),
                     };
                     match key {
                         Some(k) => self.typed_read(owner, &k, ReadKind::DictDirect, span),
@@ -7264,6 +7272,12 @@ impl<'a> Extractor<'a> {
         if let Some(var) = owner.var {
             self.change_object(var, span);
         }
+        // A name heki cannot read may be any attribute: the object itself changes.
+        match owner.param.clone() {
+            Some((i, None)) => self.mutate_param(i, String::new(), span),
+            Some((i, Some(path))) => self.change_below_param_attr(i, path, span),
+            None => self.change_param_element(owner.var, owner.typed_classes.is_empty(), span),
+        }
         for class in &owner.typed_classes {
             let what = if adds.to(self.cx.project, class) {
                 Unresolved::Name(class.clone())
@@ -7623,6 +7637,21 @@ impl<'a> Extractor<'a> {
                 .entry(attr)
                 .or_default()
                 .insert(span);
+        }
+    }
+
+    /// The object a method call on `recv` with the positional arguments `args` works on, and
+    /// the arguments it is handed: the receiver, or, for a method looked up on a builtin
+    /// container class (`list.append(obj, v)`, `dict.update(obj, other)`), the first argument,
+    /// which the unbound method takes as its `self`.
+    fn unbound_receiver<'v>(&self, recv: VarId, args: &'v [VarId]) -> (VarId, &'v [VarId]) {
+        let on_class = matches!(
+            self.val(recv),
+            Some(Val::Ref(class) | Val::Class(class)) if BUILTIN_CONTAINERS.contains(&class.as_str())
+        );
+        match args.split_first() {
+            Some((first, rest)) if on_class => (*first, rest),
+            _ => (recv, args),
         }
     }
 

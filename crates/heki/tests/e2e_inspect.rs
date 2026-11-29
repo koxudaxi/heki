@@ -3228,3 +3228,108 @@ fn a_value_a_cast_hands_back_is_read_as_the_parameter() {
         assert_eq!(once, &strs(&["xs"]), "{name}");
     }
 }
+
+const RECEIVERS_BY_ARGUMENT: &str = r#"class Rows(list):
+    def append(self, val):
+        list.append(self, val)
+
+
+def add(target, v):
+    list.append(target, v)
+
+
+def merge(target, extra):
+    dict.update(target, extra)
+
+
+def add_bound(items):
+    items.append(1)
+
+
+def copies(xs):
+    return list.copy(xs)
+
+
+def set_named(obj, key, value):
+    setattr(obj, key, value)
+
+
+def set_named_object(obj, key, value):
+    object.__setattr__(obj, key, value)
+
+
+class Config:
+    def load(self, values):
+        for key, value in values.items():
+            setattr(self, key, value)
+
+
+def reads_named(obj, key):
+    return getattr(obj, key)
+
+
+def take(**kwargs: int):
+    kwargs.pop("a", None)
+    kwargs["b"] = 1
+    del kwargs["c"]
+    kwargs.update(d=1)
+    return kwargs
+
+
+def take_untyped(**kwargs):
+    kwargs.pop("a", None)
+    kwargs.clear()
+
+
+def touch(**kwargs):
+    kwargs["items"].append(1)
+
+
+def touch_got(**kwargs):
+    items = kwargs.get("items")
+    items.append(1)
+"#;
+
+#[test]
+fn changes_land_on_the_object_the_call_hands_over() {
+    let p = Project::new("inspect_receivers_by_argument");
+    p.write("m.py", RECEIVERS_BY_ARGUMENT);
+    let names = |r: &Value, list: &str, key: &str| -> Vec<String> {
+        r["changes"][list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g[key].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // `list.append(obj, v)` called on the class changes `obj`, not the global `list`; a
+    // computed attribute name set on a parameter changes it; a top-level change of `**kwargs`
+    // changes the new dict the call builds, not the caller's, while a change of a value it
+    // holds is the caller's.
+    let cases: &[(&str, &[&str], &str)] = &[
+        ("m.Rows.append", &["self"], "impure"),
+        ("m.add", &["target"], "impure"),
+        ("m.merge", &["target"], "impure"),
+        ("m.add_bound", &["items"], "impure"),
+        ("m.copies", &[], "pure"),
+        ("m.set_named", &["obj"], "impure"),
+        ("m.set_named_object", &["obj"], "impure"),
+        ("m.Config.load", &["self"], "impure"),
+        ("m.reads_named", &[], "pure"),
+        ("m.take", &[], "pure"),
+        ("m.take_untyped", &[], ""),
+        ("m.touch", &["kwargs"], "impure"),
+        ("m.touch_got", &["kwargs"], "impure"),
+    ];
+    for (symbol, params, verdict) in cases {
+        let r = report(&p, symbol);
+        assert_eq!(names(&r, "params", "param"), *params, "{symbol}: {r:#}");
+        assert!(names(&r, "globals", "name").is_empty(), "{symbol}: {r:#}");
+        if !verdict.is_empty() {
+            assert_eq!(r["purity"]["verdict"], *verdict, "{symbol}: {r:#}");
+        }
+    }
+    // What a change of `**kwargs` is to the caller: the values it holds.
+    let touch = report(&p, "m.touch");
+    assert_eq!(touch["changes"]["params"][0]["what"], json!(["[]"]));
+}
