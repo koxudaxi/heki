@@ -1285,6 +1285,16 @@ pub struct EffectSummary {
     /// (`MUT202`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memo_param_paths: Option<Box<BTreeMap<u8, BTreeSet<String>>>>,
+    /// `param index -> keys`: how the function changes the argument itself (path `""` of
+    /// `mutated_param_paths`), in its body and through its calls: the constant key of each item
+    /// it stores or removes (`p["k"] = v`, `del p[KEY]`, `p.pop("k")`, `p.setdefault("k", v)`),
+    /// and `None` for any other change (`p.clear()`, `p[key] = v`). A helper handed a typed
+    /// field's container or an instance holding items writes the entries of these keys
+    /// ([`TypedFieldWriteSite::key`]). Recorded only with an ownership contract
+    /// ([`Contracts::ownership`]); a changed parameter left out is changed under keys heki
+    /// cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_store_keys: Option<Box<BTreeMap<u8, BTreeSet<Option<String>>>>>,
     /// `param index -> attributes` of the argument whose objects are changed, in place or
     /// deeper (`p.a.append(...)`, `p.a.b = v`), also through local copies and calls: the
     /// `mutated_param_paths` that are not just a rebinding of the attribute (`p.a = v`), and
@@ -2297,6 +2307,43 @@ impl EffectSummary {
     /// `memo`: this change only fills a memo or initializes lazily. A path stays in
     /// `memo_param_paths` only while every change of it does.
     pub(crate) fn note_param_change(&mut self, p: u8, path: String, memo: bool) {
+        self.note_keyed_param_change(p, path, memo, None);
+    }
+
+    /// [`Self::note_param_change`]; `keys`: what a change of the argument itself (`path` `""`)
+    /// stores or removes ([`Self::param_store_keys`]), `None` when that is not recorded.
+    pub(crate) fn note_keyed_param_change(
+        &mut self,
+        p: u8,
+        path: String,
+        memo: bool,
+        keys: Option<&BTreeSet<Option<String>>>,
+    ) {
+        if path.is_empty() {
+            let changed_before = self
+                .mutated_param_paths
+                .get(&p)
+                .is_some_and(|paths| paths.contains(""));
+            let all_keys = self.param_store_keys.get_or_insert_with(Box::default);
+            // A parameter left out is changed under keys heki cannot tell.
+            match (keys, all_keys.get_mut(&p)) {
+                (Some(keys), Some(known)) => known.extend(keys.iter().cloned()),
+                (Some(keys), None) => {
+                    let mut known = keys.clone();
+                    if changed_before {
+                        known.insert(None);
+                    }
+                    all_keys.insert(p, known);
+                }
+                (None, Some(known)) => {
+                    known.insert(None);
+                }
+                (None, None) => {}
+            }
+            if all_keys.is_empty() {
+                self.param_store_keys = None;
+            }
+        }
         let paths = self.mutated_param_paths.entry(p).or_default();
         let all_memos = self.memo_param_paths.get_or_insert_with(Box::default);
         let memos = all_memos.entry(p).or_default();
@@ -2327,6 +2374,11 @@ impl EffectSummary {
     /// leaving out the changes of the objects it holds as items or elements.
     pub fn changes_param_object(&self, p: u8) -> bool {
         self.changes_param_paths(p, |path| path != ELEMENTS_PATH)
+    }
+
+    /// What the changes of argument `p` itself store or remove ([`Self::param_store_keys`]).
+    pub(crate) fn store_keys(&self, p: u8) -> Option<&BTreeSet<Option<String>>> {
+        self.param_store_keys.as_deref().and_then(|k| k.get(&p))
     }
 
     fn changes_param_paths(&self, p: u8, counts: impl Fn(&str) -> bool) -> bool {

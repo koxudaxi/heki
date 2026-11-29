@@ -627,9 +627,10 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     into.entry_change_params |= other.entry_change_params;
     for (i, paths) in other.mutated_param_paths {
         let memos = other.memo_param_paths.as_deref().and_then(|m| m.get(&i));
+        let keys = other.param_store_keys.as_deref().and_then(|k| k.get(&i));
         for path in paths {
             let memo = memos.is_some_and(|m| m.contains(&path));
-            into.note_param_change(i, path, memo);
+            into.note_keyed_param_change(i, path, memo, keys);
         }
     }
     for (i, attrs) in other.changed_param_attrs {
@@ -1983,8 +1984,13 @@ impl<'a> Extractor<'a> {
     /// The project classes `var` may be an instance of: one, the members of a union, or a
     /// protocol with the classes implementing it structurally.
     fn project_classes(&self, var: VarId) -> Vec<String> {
+        self.project_classes_in(self.pos.0, var)
+    }
+
+    /// [`Self::project_classes`] in block `bb`.
+    fn project_classes_in(&self, bb: BlockId, var: VarId) -> Vec<String> {
         let project = self.cx.project;
-        match self.val(var) {
+        match self.val_in(bb, var) {
             Some(Val::Inst(c, _)) if project.is_project_class(c) => {
                 let mut out = vec![c.clone()];
                 out.extend(
@@ -2577,14 +2583,19 @@ impl<'a> Extractor<'a> {
     /// project classes it may be that hold items ([`ProjectDecls::holds_items`]). Only with an
     /// ownership contract, whose targets alone name items.
     fn items_of(&self, var: VarId) -> Option<ObjAttr> {
+        self.items_of_in(self.pos.0, var)
+    }
+
+    /// [`Self::items_of`] in block `bb`.
+    fn items_of_in(&self, bb: BlockId, var: VarId) -> Option<ObjAttr> {
         if !self.ownership {
             return None;
         }
         // `super()` is the method's own `self`, an instance of the method's class.
         let own = self.f.params.first().map(|p| p.var);
-        let (classes, holder) = match (self.val(var), own) {
+        let (classes, holder) = match (self.val_in(bb, var), own) {
             (Some(Val::Super(owner)), Some(own)) => (vec![owner.clone()], own),
-            _ => (self.project_classes(var), var),
+            _ => (self.project_classes_in(bb, var), var),
         };
         let classes: Vec<String> = (classes.into_iter())
             .filter(|c| self.cx.project.holds_items(c))
@@ -6519,8 +6530,16 @@ impl<'a> Extractor<'a> {
 
     /// The function's own change, at `span`, of parameter `i` at `path`.
     fn mutate_param(&mut self, i: u8, path: String, span: Span) {
+        self.mutate_param_keyed(i, path, None, span);
+    }
+
+    /// [`Self::mutate_param`]; `key`: the constant key of the item a change of the parameter
+    /// itself stores or removes ([`EffectSummary::param_store_keys`]).
+    fn mutate_param_keyed(&mut self, i: u8, path: String, key: Option<&str>, span: Span) {
         let memo = self.memo_fills.contains(&self.pos);
-        self.summary.note_param_change(i, path, memo);
+        let keys =
+            (self.ownership && path.is_empty()).then(|| BTreeSet::from([key.map(str::to_owned)]));
+        (self.summary).note_keyed_param_change(i, path, memo, keys.as_ref());
         self.summary
             .param_change_sites
             .entry(i)
@@ -7295,7 +7314,7 @@ impl<'a> Extractor<'a> {
                         changes.entry(i).or_default().insert(span);
                     }
                 }
-                self.mutate_param(i, String::new(), span);
+                self.mutate_param_keyed(i, String::new(), item_key.0.as_deref(), span);
             }
             Some((i, Some(path))) => self.change_below_param_attr(i, path, span),
             None => self.change_param_element(Some(var), true, span),
@@ -7378,9 +7397,12 @@ impl<'a> Extractor<'a> {
             self.write_named(owner, &name, is_delete, WriteKind::DictDirect, span);
             return;
         }
-        // The changed entry's key matters only for a typed attribute's container or the items
-        // of an instance.
-        let item_key = if self.obj_attr_alias.contains_key(&obj) || self.items_of(obj).is_some() {
+        // The changed entry's key matters only for a typed attribute's container, the items of
+        // an instance, or a parameter, which a caller may hand either.
+        let item_key = if self.obj_attr_alias.contains_key(&obj)
+            || self.items_of(obj).is_some()
+            || self.ownership && matches!(self.param_alias.get(&obj), Some((_, None)))
+        {
             self.entry_key(key_const, index)
         } else {
             (None, EntryKey::Written)
@@ -7434,7 +7456,9 @@ impl<'a> Extractor<'a> {
             Some(a)
                 if matches!(method, "pop" | "__delitem__" | "setdefault" | "__setitem__")
                     && (self.obj_attr_alias.contains_key(&recv)
-                        || self.items_of(recv).is_some()) =>
+                        || self.items_of(recv).is_some()
+                        || self.ownership
+                            && matches!(self.param_alias.get(&recv), Some((_, None)))) =>
             {
                 self.entry_key(None, *a)
             }
