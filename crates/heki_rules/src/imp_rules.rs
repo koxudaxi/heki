@@ -995,7 +995,8 @@ pub(crate) fn imp201_imp202(
 
 /// Mark the `exempt-importers` entries of each contract that judges its allowances whose
 /// checked importers the contract would report something of with its allowing keys empty: each
-/// is judged by that contract once, with the same statements or walk, its reports dropped.
+/// is judged by that contract once, with the same statements, walk, and module reads, its reports
+/// dropped.
 fn mark_exempt_importers(
     cx: &CheckContext<'_>,
     contracts: &ImportContracts<'_>,
@@ -1046,6 +1047,9 @@ fn mark_exempt_importers(
                 }
                 _ => run.walk(c, m, &budget, true),
             };
+            if bare.contracts[c].module_reads {
+                run.module_reads(c, m);
+            }
             if !judged || !dropped.is_empty() {
                 exempting.iter().for_each(|&p| marks.set(p));
             }
