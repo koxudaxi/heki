@@ -8729,13 +8729,14 @@ impl<'a> Extractor<'a> {
     ) -> bool {
         let callees = self.sites[at].project_callees();
         let sole = callees.len() == 1;
-        if let Some(helper) = callees.get(run.callee).cloned() {
-            self.sites[site].handed_by = Some(Box::new(HandedBy {
+        let named = callees.get(run.callee).cloned();
+        self.sites[site].handed_by = named.map(|helper| {
+            Box::new(HandedBy {
                 helper,
                 param: run.slot,
                 complete: complete && sole,
-            }));
-        }
+            })
+        });
         complete
     }
 
