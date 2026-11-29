@@ -213,7 +213,7 @@ pub enum UnusedAllowances {
 
 /// The keys of a contract whose entries allow what the contract would report otherwise. With
 /// `allowance-reasons = "required"`, each of their entries comes from a group with a reason.
-pub const ALLOWING_KEYS: [&str; 11] = [
+pub const ALLOWING_KEYS: [&str; 12] = [
     "allowed-writers",
     "allowed-readers",
     "allowed-callers",
@@ -224,6 +224,7 @@ pub const ALLOWING_KEYS: [&str; 11] = [
     "exempt-importers",
     "ignored-imports",
     "allow-writes",
+    "allow-reads",
     "exempt-writers",
 ];
 
@@ -315,6 +316,10 @@ pub struct WriteOwnerRule {
     /// object of a target's class (`obj.__dict__[KEY] = v`, `vars(obj)`) that no target of any
     /// `write-owners` contract covering the class names; `"ignore"` (default) does not.
     pub unlisted_dict_keys: Option<String>,
+    /// `"report"`: also report (`MUT201`) a write of an attribute of an object of a target's
+    /// class that no target of any `write-owners` contract covering the class names (the
+    /// attribute-level twin of `unlisted-dict-keys`); `"ignore"` (default) does not.
+    pub unlisted_attributes: Option<String>,
     /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.
@@ -542,6 +547,11 @@ pub struct EffectBoundaryRule {
     pub allow_writes: Vec<String>,
     /// `Class.attr` entries whose writes are reported unless `allow-writes` names them.
     pub write_universe: Vec<String>,
+    /// `Class.attr` reads the boundary allows: every other reached read of `read-universe` (or
+    /// of `read-targets`) is reported.
+    pub allow_reads: Vec<String>,
+    /// `Class.attr` entries whose reads are reported unless `allow-reads` names them.
+    pub read_universe: Vec<String>,
     /// Callees (dotted patterns) whose effects are allowed: paths through them are not
     /// followed.
     pub allowed_callees: Vec<String>,
@@ -556,9 +566,10 @@ pub struct EffectBoundaryRule {
     /// that probe whether a module is installed (`try: import yaml` / `except ImportError:`).
     pub import_probes: Option<String>,
     /// `"report"`: also report what the boundary cannot judge in its scopes' reach: a call heki
-    /// cannot resolve, a function it does not model or whose body only a stub declares, and a
-    /// write of an attribute `write-targets` or `write-universe` names on an object of unknown
-    /// class; `"ignore"` (default) does not.
+    /// cannot resolve, a function it does not model or whose body only a stub declares, a write
+    /// of an attribute `write-targets` or `write-universe` names on an object of unknown class,
+    /// and a read of one `read-targets` or `read-universe` names on such an object or under a
+    /// name computed at run time; `"ignore"` (default) does not.
     pub unresolved: Option<String>,
     /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
@@ -1462,6 +1473,7 @@ fresh-objects = "report"
 unresolved = "report"
 attribution = "lexical"
 unlisted-dict-keys = "report"
+unlisted-attributes = "report"
 
 [[tool.heki.read-owners]]
 name = "reference-children"
@@ -1512,6 +1524,8 @@ read-targets = ["DataType.is_optional"]
 call-targets = ["FinalFacts"]
 allow-writes = ["DataModel.base_classes"]
 write-universe = ["DataModel.*"]
+allow-reads = ["DataType.is_optional"]
+read-universe = ["DataType.*"]
 allowed-callees = ["pkg.logging.*"]
 message = "render must not mutate model state"
 fresh-objects = "allow"
@@ -1530,6 +1544,10 @@ import-probes = "report"
         assert_eq!(cfg.write_owners[0].attribution.as_deref(), Some("lexical"));
         assert_eq!(
             cfg.write_owners[0].unlisted_dict_keys.as_deref(),
+            Some("report")
+        );
+        assert_eq!(
+            cfg.write_owners[0].unlisted_attributes.as_deref(),
             Some("report")
         );
         assert_eq!(
@@ -1600,6 +1618,8 @@ import-probes = "report"
                 call_targets: vec!["FinalFacts".into()],
                 allow_writes: vec!["DataModel.base_classes".into()],
                 write_universe: vec!["DataModel.*".into()],
+                allow_reads: vec!["DataType.is_optional".into()],
+                read_universe: vec!["DataType.*".into()],
                 allowed_callees: vec!["pkg.logging.*".into()],
                 message: Some("render must not mutate model state".into()),
                 fresh_objects: Some("allow".into()),

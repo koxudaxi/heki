@@ -1,12 +1,13 @@
 //! The keywords a call passes by name, and the constants it passes for the parameters an
 //! argument list names (`CallSite::arguments`): written, or the entries of a mapping the function
 //! builds and unpacks with `**` (a dict display, a merge of displays, `dict(...)`, `a | b`, or
-//! one of several on different paths), and the field values a library API builds its receiver's
-//! class from (`EcosystemEntry::builds_receiver`).
+//! one of several on different paths), the field values a library API builds its receiver's
+//! class from (`EcosystemEntry::builds_receiver`), and the targets of a call its arguments can
+//! bind.
 
 use super::{Bindings, Call, Extractor};
 use crate::resolver::{self, Callee, FunctionDecl, Val};
-use crate::{ArgValue, ArgumentValues};
+use crate::{ArgValue, ArgumentValues, FuncKey};
 use heki_ir::walk::{Answer, Def, Facts, Join, Sparse, Use, Visit, fixpoint, reach};
 use heki_ir::{BinOpKind, DictEntry, InstKind, VarId};
 use heki_kb::FieldValues;
@@ -232,16 +233,21 @@ impl<'a> Extractor<'a> {
         }))
     }
 
-    /// The project class whose instance a call of the library API `symbol` builds without its
-    /// `__init__`, and where the fields' values come from (`EcosystemEntry::builds_receiver`):
-    /// the class of the receiver, a class object or an instance. A call building one only from a
-    /// dict builds none from a value not established to be one.
+    /// The project class whose instance a call of the library API `symbol` builds without a
+    /// project `__init__`, and where the fields' values come from: the class of the receiver, a
+    /// class object or an instance (`EcosystemEntry::builds_receiver`), or the class of the
+    /// object a call of the copy protocol copies ([`Self::copied_class`]), whose fields hold the
+    /// original's values. A call building one only from a dict builds none from a value not
+    /// established to be one.
     pub(super) fn built_receiver(
         &self,
         symbol: &str,
         call: &Call<'_>,
-    ) -> Option<(String, &'a FieldValues)> {
-        let fields = self.cx.catalog(symbol)?.builds_receiver.as_ref()?;
+    ) -> Option<(String, Option<&'a FieldValues>)> {
+        let entry = self.cx.catalog(symbol)?;
+        let Some(fields) = entry.builds_receiver.as_ref() else {
+            return self.copied_class(symbol, call).map(|class| (class, None));
+        };
         let class = match self.val(call.recv_var?)? {
             Val::Ref(class) | Val::Class(class) | Val::Inst(class, _) => class,
             Val::Super(_) | Val::Union(_) | Val::OneOf(_) => return None,
@@ -257,7 +263,37 @@ impl<'a> Extractor<'a> {
                 return None;
             }
         }
-        Some((class.clone(), fields))
+        Some((class.clone(), Some(fields)))
+    }
+
+    /// The project class of the object a call of the copy protocol `symbol`
+    /// ([`resolver::copy_protocol_depth`]) makes a new instance of: its argument's, when the
+    /// protocol copies the attributes there ([`resolver::ProjectDecls::copy_of`]). A hook of the
+    /// project making the copy (`__copy__`, `__deepcopy__`, `__reduce_ex__`, a `copyreg`
+    /// registration) decides what it returns, a deep copy handed a `memo` returns what the memo
+    /// already holds for the original, and an object of no class heki knows, or one `*` or `**`
+    /// unpacking passes, may be of any class: none is a construction here.
+    fn copied_class(&self, symbol: &str, call: &Call<'_>) -> Option<String> {
+        use resolver::BoundArg;
+        let depth = resolver::copy_protocol_depth(symbol)?;
+        let passed = |index: u8, keyword: &str| {
+            let at = (Some(index), Some(keyword));
+            resolver::bound_arg(call.args, call.kwargs, call.star_from, at)
+        };
+        let memo = depth == heki_kb::CopyDepth::Deep && passed(1, "memo") != BoundArg::Unbound;
+        let BoundArg::Var(original) = passed(0, "x") else {
+            return None;
+        };
+        if memo || call.unseen_keywords {
+            return None;
+        }
+        let Val::Inst(class, _) = self.val(original)? else {
+            return None;
+        };
+        let project = self.cx.project;
+        let copied = project.is_project_class(class)
+            && project.copy_of(class, depth, self.cx.kb) == resolver::CopyMade::Attributes;
+        copied.then(|| class.clone())
     }
 
     /// The mapping `call` passes where `fields` takes the fields' values from.
@@ -319,6 +355,44 @@ impl<'a> Extractor<'a> {
         offset: usize,
     ) -> Bindings<'c> {
         self.bind(call, decl, offset, self.passed_keywords(call))
+    }
+
+    /// The targets of `call` (`callee`, which it resolves to) without the project functions the
+    /// call raises `TypeError` for instead of running ([`Bindings::raises`]): such a function
+    /// runs nothing there. A function is judged by its declaration only when that lists the
+    /// parameters every call of it binds: it is called as defined, no other definition of the
+    /// name differs ([`FunctionDecl::definitions_differ`]), and it is no `__init__`, which a
+    /// construction passes what the metaclass's `__call__` passes. A call no target can take
+    /// keeps them all: what it resolves to is then all heki has of what it runs.
+    pub(super) fn callable_targets(&self, callee: Callee, call: &Call<'_>) -> Callee {
+        let Callee::Project(keys, binds_recv) = callee else {
+            return callee;
+        };
+        // One target is kept whether or not the call can take it.
+        if keys.len() < 2 {
+            return Callee::Project(keys, binds_recv);
+        }
+        let passed = self.passed_keywords(call);
+        let takes = |key: &FuncKey| {
+            self.cx.project.function_decl(key).is_none_or(|decl| {
+                let offset = usize::from(binds_recv && !decl.is_staticmethod);
+                let judged = decl.called_as_defined
+                    && !decl.definitions_differ
+                    && key.qualname.rsplit('.').next() != Some("__init__");
+                if !judged {
+                    return true;
+                }
+                let bindings = self.bind(call, decl, offset, passed.clone());
+                !bindings.raises(decl, offset)
+            })
+        };
+        let kept: Vec<bool> = keys.iter().map(takes).collect();
+        if kept.iter().all(|&k| k) || !kept.contains(&true) {
+            return Callee::Project(keys, binds_recv);
+        }
+        let mut kept = kept.into_iter();
+        let keys = keys.into_iter().filter(|_| kept.next() == Some(true));
+        Callee::Project(keys.collect(), binds_recv)
     }
 
     /// [`Self::bindings`] with the keywords `passed`.

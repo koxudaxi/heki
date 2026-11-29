@@ -330,12 +330,8 @@ impl Rule<'_, '_> {
                     && shared
                     && let Some((class, attr)) = &o.typed_field
                 {
-                    // `helper(obj.attr)`: the object is the caller's parameter `p` for `p.attr`.
-                    let obj = match &o.param {
-                        Some((p, Some(a))) if a == attr => 1u64 << p,
-                        _ => 0,
-                    };
-                    self.handed_attr(&call, k, class, attr, ParamChange::Itself, obj, out);
+                    let holder = o.typed_field_holder;
+                    self.handed_attr(&call, k, class, attr, ParamChange::Itself, holder, out);
                 }
                 // `helper(obj)`: the slots of the object the callee changes (keys of a
                 // `TypedDict`, attributes of other classes).

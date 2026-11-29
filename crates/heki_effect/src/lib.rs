@@ -483,9 +483,10 @@ pub struct OnEveryReturn {
     pub called: bool,
     /// The call returned.
     pub returned: bool,
-    /// Some path reaches the call: it is not behind a branch the code decides against
-    /// (`if not _IS_SYNC:` with `_IS_SYNC = False`).
-    pub live: bool,
+    /// No path reaches the call: it is behind a branch the code decides against (`if
+    /// _IS_SYNC:` with `_IS_SYNC = False`, a loop over an empty iterable). Set only where the
+    /// path facts establish it, so a site they do not place counts as reached.
+    pub unreached: bool,
 }
 
 /// The bit of `e` in a mask of execution effects (`CallTarget::Layer2::unconditional`).
@@ -495,6 +496,11 @@ pub struct OnEveryReturn {
 /// `for row in p: row.clear()`), also through a shallow copy of the argument (`dict(p)["k"]`).
 /// No attribute has this name.
 pub const ELEMENTS_PATH: &str = "[]";
+
+/// The [`TypedFieldWriteSite::attr`] of a write of the items of an instance of a project class
+/// deriving from a builtin `dict`, `list`, or `set` (`imports["k"] = v`, `imports.add(x)`): the
+/// instance is the container, and `key` the entry's. No attribute has this name.
+pub const ITEMS_ATTR: &str = "[*]";
 
 pub const fn effect_bit(e: ExecEffectKind) -> u16 {
     1 << (e as u16)
@@ -978,6 +984,22 @@ pub struct UnresolvedAccessSite {
     pub protocol: Option<String>,
 }
 
+/// A read under a name heki cannot read (`EFF201` with `unresolved = "report"`):
+/// `getattr(obj, name)`, `hasattr(obj, name)` or `object.__getattribute__(obj, name)` with a
+/// computed name, a key of `obj.__dict__` or `vars(obj)` heki cannot read, or that mapping used
+/// whole (anything but a read or write of a key, an `in` test, or iterating its keys). A local
+/// fact, never propagated.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ComputedRead {
+    /// A project class (fqn) the object may be an instance of, or the class object of, one read
+    /// per class; `None`: an object of unknown class.
+    pub class: Option<String>,
+    pub kind: ReadKind,
+    pub span: Span,
+    /// Parameters of the reading function the object may be, as itself (bit 0: `self`).
+    pub obj_params: u64,
+}
+
 /// What an [`UnresolvedAccessSite`] does with its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1416,6 +1438,11 @@ pub struct EffectSummary {
     /// The function's own reads and calls heki cannot tie to a class (`MUT206`, `MUT207`; never
     /// propagated).
     pub unresolved_access_sites: BTreeSet<UnresolvedAccessSite>,
+    /// The function's own reads under a name heki cannot read, kept while an effect boundary
+    /// reports what it cannot judge of reads (`None` otherwise and for most functions; never
+    /// propagated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computed_reads: Option<Box<BTreeSet<ComputedRead>>>,
     /// The `EFF109` facts: the non-reentrant locks the function takes and the names it may
     /// bind (`None` when it does neither, as most functions; read through
     /// [`Self::lock_facts`]).
@@ -2104,6 +2131,13 @@ impl EffectSummary {
                 site
             })
             .collect();
+        out.computed_reads = out.computed_reads.map(|reads| {
+            let without = reads.into_iter().map(|read| ComputedRead {
+                span: Span { start: 0, end: 0 },
+                ..read
+            });
+            Box::new(without.collect())
+        });
         out.unmet_invalidation = out
             .unmet_invalidation
             .into_iter()
@@ -2155,6 +2189,7 @@ impl EffectSummary {
             iterations: s.iterations.as_ref().and_then(|f| f.propagated()),
             unresolved_write_sites: BTreeSet::new(),
             unresolved_access_sites: BTreeSet::new(),
+            computed_reads: None,
             dispatch: None,
             ..s.clone()
         };
@@ -2403,6 +2438,15 @@ pub struct ArgOrigin {
     pub self_attr: Option<String>,
     /// `obj.<attr>` where `obj` has project class type: `(class_fqn, attr)`.
     pub typed_field: Option<(String, String)>,
+    /// The caller parameters the object holding [`Self::typed_field`] may be, as itself (through
+    /// copies and phis): `p` for `p.attr`, both for `(p if flag else q).attr`.
+    #[serde(default, skip_serializing_if = "no_params")]
+    pub typed_field_holder: u64,
+    /// The project class holding items ([`ITEMS_ATTR`]) the argument is an instance of: a callee
+    /// changing the argument in place changes its items (`fill(imports)`), also when the
+    /// argument is the attribute [`Self::typed_field`] (`fill(model.imports)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_items: Option<String>,
     /// An instance of project class `class_fqn`.
     pub typed_instance: Option<String>,
     /// When `typed_instance` is a project protocol: the classes implementing it, which the
@@ -2447,6 +2491,16 @@ pub struct ArgOrigin {
     /// arguments have one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origins: Option<Box<LocalOrigins>>,
+    /// The argument is a function the callee calls through this parameter
+    /// ([`resolver::FunctionDecl::calls_params`]), every function it can be known: the call's
+    /// sites of handed callables run them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handed: bool,
+    /// The argument is a module whose members the callee calls through this parameter
+    /// ([`resolver::FunctionDecl::calls_members`]), each a function all known: the call's sites
+    /// of handed callables run them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub members_handed: bool,
 }
 
 /// [`ArgOrigin::targets`]: what the argument's class and field are to the `invalidation`
@@ -2465,6 +2519,24 @@ pub struct ArgTargets {
 impl ArgOrigin {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The fields the argument is, as `(class_fqn, attr, holder)` with the caller parameters the
+    /// object holding the field may be, as itself: the attribute [`Self::typed_field`], held by
+    /// [`Self::typed_field_holder`], and the items of [`Self::typed_items`], which the argument
+    /// holds itself, as it holds the attributes of [`Self::typed_instance`].
+    pub fn fields(&self) -> impl Iterator<Item = (&str, &str, u64)> {
+        let attr = (self.typed_field.as_ref())
+            .map(|(class, attr)| (class.as_str(), attr.as_str(), self.typed_field_holder));
+        let items = (self.typed_items.as_deref()).map(|class| (class, ITEMS_ATTR, self.may_params));
+        attr.into_iter().chain(items)
+    }
+
+    /// The argument is the constant `None` (passed, or a default the call leaves): calling it
+    /// raises `TypeError` before any function runs.
+    pub fn is_none(&self) -> bool {
+        let fact = self.binding.as_ref().and_then(|b| b.fact.as_deref());
+        fact.is_some_and(|f| f.exact && f.class.as_deref() == Some(ConstClass::None.name()))
     }
 
     /// The argument as a callee run in another process gets it: a copy made by pickling, of the
@@ -2797,6 +2869,11 @@ pub enum Runner {
     /// `sorted(xs, key=f)`: [`CallSite::per_item`]). The items are its arguments, none of them a
     /// value of the caller.
     PerItem,
+    /// On the caller's thread, by a project callee it is handed to, through the parameter that
+    /// callee calls (`each(xs, visit)` calling `visit`): whether, on which paths, and how often
+    /// the callee calls it are the callee's, so no fact of the site holds on every path. A callee
+    /// run on a worker runs it there (`Runner::Worker`).
+    Helper,
 }
 
 /// A builtin or a pool calling the callees of a site once per item ([`CallSite::per_item`]):
@@ -2841,8 +2918,8 @@ impl CallSite {
     }
 
     /// Whether the targets' bodies run at the call, on the caller's thread: a callable an API
-    /// runs (on a worker, once per item) does not, nor does what a call returns when it is
-    /// iterated or handed on. Only such a site's completeness and paths ([`Self::complete`],
+    /// runs (on a worker, once per item) or a project callee calls ([`Runner::Helper`]) does
+    /// not, nor does what a call returns when it is iterated or handed on. Only such a site's completeness and paths ([`Self::complete`],
     /// [`Self::on_every_return`]) are about those bodies.
     pub fn runs_targets_here(&self) -> bool {
         self.role == SiteRole::Call && self.runner == Runner::Caller
@@ -2889,7 +2966,7 @@ impl CallSite {
             return self.runner == Runner::Worker || !self.shield.is_unshielded();
         }
         match self.runner {
-            Runner::Caller | Runner::PerItem => false,
+            Runner::Caller | Runner::PerItem | Runner::Helper => false,
             Runner::Worker => e.blocks(),
             Runner::SyncFacade => e == ExecEffectKind::BlockingDb,
         }

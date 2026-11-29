@@ -222,7 +222,7 @@ Automatic rewrites (family 3, `OPT`) are judged on two orthogonal axes: **behavi
   ownership), family 2 (execution effects), and the proven suggestions of family 3**.
 
 
-### 3.4 Exact and heuristic reports (assumptions R1–R7)
+### 3.4 Exact and heuristic reports (assumptions R1–R8)
 
 A report's claim is what its message states about the code, in the terms its rule page defines
 under "What a report states" ([ADR-018](docs/DESIGN_HISTORY_AND_ADR.md#adr-018)). The claim is a
@@ -267,6 +267,7 @@ rewrite:
 | **R5** | The checked files are the project: code outside them reaches a module only through its public names | A fact about the callers of a private function counts only the checked files. A receiver typed by a `Protocol`, or by a union with a `Protocol` member, stays unresolved: its structural implementers are never a complete set |
 | **R6** | A library call's argument is a waiting value unless heki establishes otherwise, and so are the arguments that opened the connection it runs on | A catalog entry that waits lists the argument values for which it returns at once (`time.sleep(0)`, a numeric host for `getaddrinfo`); a call whose argument is established as one of them is silent, and an argument heki cannot evaluate counts as waiting, a SQLAlchemy engine's or another DB-API connection's URL included. `sqlite3.connect` is the one exception, as its in-memory form is common: its connection waits only when heki establishes that the database argument names a file (`names_file`) |
 | **R7** | No asynchronous or resource-exhaustion exception (`MemoryError`, `KeyboardInterrupt`, a signal) is raised: without this, nothing would run "whenever" anything else does, as such an exception can arise at any instruction (A1(d) for rewrites) | Under R1, R3, and R4, a load of a defined local, of a module name bound once, of a builtin the module does not rebind, or of a member of an imported module, and a `list` or `tuple` display, do not raise; other attribute loads, subscripts, `set` and `dict` displays, calls, awaits, and operators may |
+| **R8** | The constructor a PEP 681 `dataclass_transform` of the project generates binds each field to its argument unchanged, as the stdlib dataclass constructor does | A class such a transform builds, through a decorator function or a base class carrying it, holds in each field what its construction passed, or the field's default (`ProjectDecls::constructor_fields`); a class's own fields are keyword-only as the `kw_only=` its transform's decorator call or class statement passes, or the transform's `kw_only_default`, says. Where heki sees otherwise, the class has no such fields: a field bound to a call (a field specifier, which may convert, validate, rename, or drop the parameter), a construction hook (`__init__`, `__new__`, `__post_init__`, `__setattr__`, `__getattr__`, `__getattribute__`), a decorator argument that turns `init` off or is no literal, a keyword-only setting that is no literal or that a base's class keyword may change, a metaclass (one carrying the transform among them), a base carrying the transform that declares fields of its own, or a base the transform does not build. The transform is not taken to guard a field against stores, frozen or not: a field holds its value only while no code of the project stores it (`ProjectDecls::field_holds_given`), and a field of a private class holds what its constructions and the other stores heki reads bind (`ProjectDecls::constructed_value`). A transform outside the project (attrs, pydantic) builds nothing heki reads |
 
 "A branch heki cannot decide can go both ways" is not an assumption: it is what makes a report
 heuristic. One more case is a choice of silence, not an assumption: a context manager heki does
@@ -350,6 +351,33 @@ setter or deleter is not modeled, because the setter shares the getter's qualnam
 `FunctionDecl.is_property` is a declaration fact, so `ProjectIndex` stays IR-free. Calling a
 property's value, `obj.attr(...)`, is that read and a call of what the getter returns, typed by
 its return annotation (`FunctionDecl.property_type`, also for a property with a setter).
+
+A function handed to a call runs where the callee calls it. A library API's callable
+(`asyncio.to_thread(f)`, `map(f, xs)`) is a call site of `f` at the call, on the runner the
+catalog names. A project function's declaration says which parameters it calls
+(`FunctionDecl::calls_params`, `awaits_params`): itself, through copies or a choice of
+parameters, in a nested function it calls or hands to a builtin calling it per item, or through a
+function of the project it hands the parameter to (by name, as an attribute of an import, or as a
+method of its own receiver, `self.each(xs, fn)`, whose every project implementation may run),
+which completing the declarations decides across modules (a union fixpoint charged to the
+module's budget). It also says which members of a parameter that may hold a module (no
+annotation, or `types.ModuleType`; never a method's receiver) it calls, `c.name(f)`
+(`FunctionDecl::calls_members`), decided the same way. A call binding such a parameter to a
+project function, nested function, lambda, bound method, or `functools.partial` of one, or to a
+project module defining a function of the member's name (also what a call returns when every
+return gives that module), gets a call site of it there (`Runner::Helper`), so the call graph,
+every rule, and the effect boundaries see the call. Whether and on which paths the callee calls it are the callee's,
+so the site is never taken to run on every path of the caller; a callee an API runs on a worker
+runs it there too, a function an offloading decorator runs on a worker gets the worker's site,
+and a generator function or an `async def` the callee does not await gets no site, since calling
+it runs no body. A callee of these kinds, generator, un-awaited `async def`, or offloaded, runs
+nothing it is handed on the caller's thread, so a call handing a parameter to it hands nothing
+on. In a boundary's reach, a call of a parameter is judged when
+every followed call binds it to such functions, to `None`, or to a parameter of the caller that
+is itself bound so, and a call of a member of a parameter when every followed call binds it to
+such modules, to `None`, or to a parameter bound so; the scope function's own parameters, `*`
+unpacking, a parameter rebound before the call, and a nested function called away from its
+definer stay unresolved.
 
 #### One `EffectSummary`, propagated bottom-up over Tarjan SCCs
 For the project's functions, a worklist fixpoint in reverse topological order of the call
@@ -595,7 +623,7 @@ is **rejected**: the hits were sparse and mostly deliberate idioms;
 | **EFF116** | On (exact, per report, `warning`) | — | A call of project generator functions (every implementation the call may run is one, with no decorator other than `staticmethod` / `classmethod` / `abstractmethod` / `override` / `final`) whose generator nothing iterates: the call is a statement, only truth tests read its value (a branch, `not`, `bool()`), or it is handed to a library call of the catalog's `calls_unawaited` that drops what it returns or tests it for truth (threads, timers, processes, event loop callbacks, `atexit`, signals, exit stacks, `filter` and the `itertools` predicates; `FileSummary::unawaited_handoffs`). The value's uses are read from the caller's IR, the callees' declarations at check time. Worded as such when a name is bound to two definitions | A call that may run a plain or decorated implementation; a generator iterated, stepped, returned, yielded, stored, bound to a name, passed to any call, or delegated to; decorated generator functions (`contextmanager`, fixtures, unknown decorators); calls that hand the result back (`submit`, `map`, offloading APIs, `weakref.finalize`); awaited calls; generator expressions |
 | **EFF117** | Heuristic (`--heuristic`) | — | Shared state (an attribute of the method's instance, a global, an attribute of a class or module; assigned, or a builtin container changed in place) that a writer outside construction and tests changes holding a thread lock (`threading.Lock`, `RLock`, `Condition`, `Semaphore`), changed here where no lock is held (in the function, through a helper returning holding one, before a `release()` on every path, or in every caller up to two calls above), where a thread entry heki resolves (a `[[calls_unawaited]]` handoff with `runs_on = "thread"`, the `run` of a `threading.Thread` subclass) reaches one of the writes (`heki_effect::guarded`, `GuardedView`) |
 | **EFF118** | Heuristic (`--heuristic`) | — | A cleanup (a `finally` body, the first `except` clause of its `try` taking the cancellation, an `__aexit__`) awaiting a call that reaches, through awaited project calls, a catalog checkpoint (`ExecEffectKind::Checkpoint`, kept only on an awaited call while the rule runs: `OptInFacts::checkpoints`) with no shield on the way (`CallSite::shield`: a must-dataflow over the `with` regions of catalog cancel scopes, `cancel_scope`; a scope that may shield is open and stops it too), not on a branch the call's constant arguments never take (input guards), and not in a function every call of which runs it shielded or only creates its coroutine (the reverse call graph) (`heki_effect::cancellation`, `eff_rules::unshielded_cleanup`) |
-| **EFF201** | When configured (contract, heuristic) | — | **Declared effect boundaries**: functions matching the `scopes` of `[[tool.heki.effect-boundaries]]` must not reach a forbidden effect (`blocking-*`, `sleep`, `blocking`, `mutates-params`, `writes-targets`, `reads-targets`, `calls` of `call-targets`, `reads-environment` of the catalog's `environment` entries and, opt-in, import probes), directly or transitively; `allow-writes` with `write-universe` reports every reached write in the universe that is not allowed (one implementation with `writes-targets`; candidates, not a gate: dcg's pass declarations show over-approximation). Paths through `allowed-callees` and the inside of other scope functions are not followed (boundary-only reporting); the shortest call chain is attached |
+| **EFF201** | When configured (contract, heuristic) | — | **Declared effect boundaries**: functions matching the `scopes` of `[[tool.heki.effect-boundaries]]` must not reach a forbidden effect (`blocking-*`, `sleep`, `blocking`, `mutates-params`, `writes-targets`, `reads-targets`, `calls` of `call-targets`, `reads-environment` of the catalog's `environment` entries and, opt-in, import probes), directly or transitively; `allow-writes` with `write-universe` reports every reached write in the universe that is not allowed (one implementation with `writes-targets`; candidates, not a gate: dcg's pass declarations show over-approximation), and `allow-reads` with `read-universe` every reached read (one implementation with `reads-targets`). Paths through `allowed-callees` and the inside of other scope functions are not followed (boundary-only reporting); the shortest call chain is attached |
 | **DATA101** | On (exact) | Data/ML **19.5%** (Stage 0-A audit, 2026-11: about 90% of reports right about the shape with `LoopCarried`) | Loop-carried quadratic `pandas.concat` / `numpy.vstack` / `numpy.append` accumulation. **An SSA `LoopCarried` value is required**: one-off concatenation, padding, and `ConstSmall` loops are excluded |
 
 *(`DATA102` (`df.iterrows()`), measured in Stage 0-A, is **rejected**: it duplicates
@@ -908,7 +936,7 @@ message = "render entry points must not mutate model state"
    (b) a census of every report it has on the development corpus, each checked by hand, with
    every false claim fixed as a defect of a premise's fact, never by a list of exclusions;
    (c) one run on the frozen holdout corpus (100 packages never looked at while the rule was
-   designed or fixed) with no false claim outside a violation of R1–R7; and (d) the run-time
+   designed or fixed) with no false claim outside a violation of R1–R8; and (d) the run-time
    oracle (`sys.monitoring`) on the differential test suite and on datamodel-code-generator,
    finding every claimed event where the code ran. Every report a release adds or changes in an
    exact rule is checked. A false claim found later is a bug, fixed before the next release, or

@@ -28,8 +28,10 @@ unresolved = "report"
 /// attribute (a named tuple's field), a container's type argument (`deque[str].popleft`), the
 /// overload of a subscript by its index (`bytes[0]` is an `int`), a method of a base the stubs
 /// define in a private module and export under another name (`asyncio.Task.done`, from
-/// `asyncio.Future`), an enumeration's member and
-/// its value of the mixed-in type, and a class pattern narrowing its subject.
+/// `asyncio.Future`), an enumeration's member and its value of the mixed-in type, the value
+/// of an enumeration that mixes in no type, of the class of the constants its body binds the
+/// members to (an alias of a member, a negative number, a tuple or dict display, beside a
+/// property, a static method and methods), and a class pattern narrowing its subject.
 const SHAPES: &str = r#"import asyncio
 import collections
 import datetime
@@ -44,6 +46,39 @@ class Version(str, Enum):
 
     def label(self) -> str:
         return self.value
+
+
+class Channel(Enum):
+    """Release channels."""
+
+    STABLE = "stable"
+    BETA = "beta"
+    LATEST = STABLE
+
+    @property
+    def label(self) -> str:
+        return self.name
+
+    def describe(self) -> str:
+        return self.value.title()
+
+
+class Level(Enum):
+    LOW = 1
+    HIGH = -2
+
+    @staticmethod
+    def parse(text: str) -> int:
+        return int(text)
+
+
+class Shape(Enum):
+    SQUARE = (1, 1)
+    WIDE = (2, 1)
+
+
+class Preset(Enum):
+    DEFAULT = {"debug": False}
 
 
 def run_strip(text: str) -> str:
@@ -68,6 +103,22 @@ def run_enum() -> list[str]:
 
 def run_enum_parameter(v: Version) -> list[str]:
     return v.value.split(".")
+
+
+def run_enum_constants() -> str:
+    return Channel.BETA.value.upper()
+
+
+def run_enum_alias() -> str:
+    return Channel.LATEST.value.upper()
+
+
+def run_enum_numbers(level: Level) -> int:
+    return level.value.bit_length()
+
+
+def run_enum_displays(shape: Shape) -> object:
+    return shape.value.count(1), Preset.DEFAULT.value.keys()
 
 
 def run_match(value: object) -> object:
@@ -115,11 +166,18 @@ def run_base_by_public_name(task: asyncio.Task[int]) -> int:
 
 /// What stays unresolved: a result the stubs leave open (`Any`, a function's own type
 /// variable, an overload of no one type), a library outside the standard library, an
-/// enumeration whose `__new__` may give the value another class, and the subject past a class
-/// pattern that failed.
+/// enumeration whose `__new__` may give the value another class, the value of an enumeration
+/// that mixes in no type when a member is bound to a call (`auto()`), the members' classes have
+/// no method in common, a member may hold a class or a function (a nested class before Python
+/// 3.13, a function decorated `member`), a decorator may make a method a member (a function of
+/// the module returning a number, a library's), `_missing_` may make a member of any value,
+/// `__init__` stores `self._value_`, a library class may be the data type (`Decimal`), or the
+/// body hands its namespace to other code (`vars()`), and the subject past a class pattern that
+/// failed.
 const LIMITS: &str = r#"import json
 import os.path
-from enum import Enum
+from decimal import Decimal
+from enum import Enum, auto, member
 
 import vendor
 
@@ -131,6 +189,76 @@ class Planet(str, Enum):
         member = str.__new__(cls, value)
         member._value_ = len(value)
         return member
+
+
+class Counted(Enum):
+    FIRST = auto()
+
+
+class Mixed(Enum):
+    NAME = "name"
+    SIZE = 3
+
+
+class Nested(Enum):
+    A = "a"
+
+    class Inner:
+        pass
+
+
+class Steps(Enum):
+    A = "a"
+
+    @member
+    def run(self) -> None:
+        return None
+
+
+def numeric(fn):
+    return 42
+
+
+class Replaced(Enum):
+    A = "a"
+
+    @numeric
+    def size(self) -> int:
+        return 0
+
+
+class Wrapped(Enum):
+    A = "a"
+
+    @vendor.wrap
+    def run(self) -> None:
+        return None
+
+
+class Lenient(Enum):
+    A = "a"
+
+    @classmethod
+    def _missing_(cls, value):
+        member = object.__new__(cls)
+        member._value_ = value
+        return member
+
+
+class Encoded(Enum):
+    A = "a"
+
+    def __init__(self, value):
+        self._value_ = len(value)
+
+
+class Money(Decimal, Enum):
+    ONE = "1"
+
+
+class Dynamic(Enum):
+    A = "a"
+    vars()["B"] = 2
 
 
 def any_result(text: str) -> object:
@@ -153,12 +281,358 @@ def enum_with_new() -> str:
     return Planet.EARTH.value.upper()  # unresolved
 
 
+def enum_auto() -> int:
+    return Counted.FIRST.value.bit_length()  # unresolved
+
+
+def enum_mixed() -> str:
+    return Mixed.NAME.value.upper()  # unresolved
+
+
+def enum_nested() -> str:
+    return Nested.A.value.upper()  # unresolved
+
+
+def enum_function_member() -> str:
+    return Steps.A.value.upper()  # unresolved
+
+
+def enum_decorated_method() -> str:
+    return Replaced.A.value.upper()  # unresolved
+
+
+def enum_library_decorator() -> str:
+    return Wrapped.A.value.upper()  # unresolved
+
+
+def enum_missing() -> str:
+    return Lenient.A.value.upper()  # unresolved
+
+
+def enum_init_value() -> str:
+    return Encoded.A.value.upper()  # unresolved
+
+
+def enum_data_type() -> str:
+    return Money.ONE.value.upper()  # unresolved
+
+
+def enum_namespace() -> str:
+    return Dynamic.A.value.upper()  # unresolved
+
+
 def past_a_failed_pattern(value: object) -> object:
     match value:
         case dict():
             return None
         case _:
             return value.items()  # unresolved
+"#;
+
+/// The items of a project class deriving from a generic container class with arguments: a
+/// subscript, iteration, and the methods it inherits give the base's arguments, also on a
+/// `defaultdict` or an `OrderedDict`, whose `items` and `get` are `dict`'s, and on a project
+/// subclass of such a class.
+const SUBCLASS_ITEMS: &str = r#"from collections import OrderedDict, defaultdict
+
+
+class Imports(defaultdict[str | None, set[str]]):
+    def add_from(self, module: str, name: str) -> None:
+        self[module].add(name)
+
+
+class Own(Imports):
+    pass
+
+
+class Table(dict[str, int]):
+    pass
+
+
+class Names(list[str]):
+    pass
+
+
+class Tags(set[bytes]):
+    pass
+
+
+class Ordered(OrderedDict[str, bytes]):
+    pass
+
+
+def run_subscript(imports: Imports) -> object:
+    return imports["typing"].union(set())
+
+
+def run_entries(imports: Imports) -> None:
+    for module, names in imports.items():
+        names.union(set())
+    for names in imports.values():
+        names.union(set())
+    for module in imports:
+        module.upper()
+
+
+def run_get(imports: Imports) -> object:
+    return imports.get("os", set()).union(set())
+
+
+def run_subclass(own: Own) -> object:
+    return own["typing"].union(set())
+
+
+def run_dict(table: Table) -> int:
+    for key in table.keys():
+        key.upper()
+    for key in table:
+        key.upper()
+    return table.pop("k").bit_length() + table.setdefault("k", 0).bit_length()
+
+
+def run_list(names: Names) -> str:
+    for name in names:
+        name.upper()
+    return names[0].upper() + names.pop().upper()
+
+
+def run_set(tags: Tags) -> None:
+    for tag in tags:
+        tag.decode()
+
+
+def run_ordered(ordered: Ordered) -> str:
+    return ordered["k"].decode() + ordered.get("k", b"").decode()
+"#;
+
+/// What keeps the items of a container subclass untyped: a class of the family reading items
+/// itself (its own `__getitem__`, its own `__iter__`, also for a subscript, a subclass's
+/// `__missing__`), its own method of the name called, a base without arguments, arguments
+/// naming no class (`Any`, a type variable), and a class two statements make. A class body
+/// binds such a name otherwise than by a `def` too: an assignment, an alias of another class's
+/// method, `staticmethod(...)`, a decorator's result, in a subclass or a subclass's mixin, or a
+/// store after the class statement. A method a
+/// standard-library base declares itself, or one its stubs give the builtin type no result
+/// for, stays a call heki cannot resolve, as before.
+const SUBCLASS_LIMITS: &str = r#"import json
+import sys
+from collections import OrderedDict, defaultdict
+from typing import Any, Generic, TypeVar
+
+V = TypeVar("V")
+
+
+class Read(dict[str, set[str]]):
+    def __getitem__(self, key: str) -> Any:
+        return super().__getitem__(key)
+
+
+class Missing(dict[str, set[str]]):
+    pass
+
+
+class Defaulted(Missing):
+    def __missing__(self, key: str) -> Any:
+        return None
+
+
+class Iterated(list[str]):
+    def __iter__(self) -> Any:
+        return iter(json.loads("[]"))
+
+
+class OwnGet(dict[str, set[str]]):
+    def get(self, key: str, default: Any = None) -> Any:
+        return default
+
+
+class Bare(dict):
+    pass
+
+
+class Open(dict[str, Any]):
+    pass
+
+
+class Param(dict[str, V], Generic[V]):
+    pass
+
+
+class Ordered(OrderedDict[str, bytes]):
+    pass
+
+
+class Imports(defaultdict[str, set[str]]):
+    pass
+
+
+def _missing(self: object, key: str) -> list[str]:
+    return []
+
+
+def _iterate(obj: object) -> Any:
+    return iter(json.loads("[]"))
+
+
+def _get(self: object, key: str, default: Any = None) -> Any:
+    return default
+
+
+def _replaced(f: object) -> Any:
+    return json.loads
+
+
+class Assigned(dict[str, set[str]]):
+    __missing__ = _missing
+
+
+class Aliased(dict[str, set[str]]):
+    __getitem__ = Read.__getitem__
+
+
+class StaticIter(list[str]):
+    __iter__ = staticmethod(_iterate)
+
+
+class Decorated(dict[str, set[str]]):
+    __getitem__ = _replaced(dict.__getitem__)
+
+
+class Plain(dict[str, set[str]]):
+    pass
+
+
+class Hooked(Plain):
+    __missing__ = _missing
+
+
+class Gets(dict[str, set[str]]):
+    pass
+
+
+class OtherGet(Gets):
+    get = _get
+
+
+class MixedBase(dict[str, set[str]]):
+    pass
+
+
+class _Hook:
+    def __missing__(self, key: str) -> list[str]:
+        return []
+
+
+class Mixed(_Hook, MixedBase):
+    pass
+
+
+class Stored(dict[str, set[str]]):
+    pass
+
+
+Stored.__missing__ = _missing
+
+
+class Defaults(dict[str, set[str]]):
+    pass
+
+
+if len(sys.argv) > 1:
+
+    class Twice(dict[str, set[str]]):
+        pass
+
+else:
+
+    class Twice(dict[str, Any]):
+        pass
+
+
+def overridden(r: Read) -> object:
+    return r["k"].union(set())  # unresolved
+
+
+def missing_in_a_subclass(m: Missing) -> object:
+    return m["k"].union(set())  # unresolved
+
+
+def own_iteration(i: Iterated) -> None:
+    for x in i:
+        x.upper()  # unresolved
+
+
+def own_iteration_subscript(i: Iterated) -> str:
+    return i[0].upper()  # unresolved
+
+
+def own_get(o: OwnGet) -> object:
+    return o.get("k", set()).union(set())  # unresolved
+
+
+def no_arguments(b: Bare) -> object:
+    return b["k"].union(set())  # unresolved
+
+
+def any_arguments(o: Open) -> object:
+    return o["k"].union(set())  # unresolved
+
+
+def type_variable(p: Param[set[str]]) -> object:
+    return p["k"].union(set())  # unresolved
+
+
+def declared_by_the_library_class(o: Ordered) -> object:
+    return o.popitem()  # unresolved
+
+
+def no_builtin_result(imports: Imports) -> object:
+    return imports.setdefault("os", set())  # unresolved
+
+
+def made_by_two_statements(t: Twice) -> object:
+    return t["k"].union(set())  # unresolved
+
+
+def assigned_hook(a: Assigned) -> object:
+    return a["k"].union(set())  # unresolved
+
+
+def aliased_hook(a: Aliased) -> object:
+    return a["k"].union(set())  # unresolved
+
+
+def static_hook(s: StaticIter) -> None:
+    for x in s:
+        x.upper()  # unresolved
+
+
+def decorated_hook(d: Decorated) -> object:
+    return d["k"].union(set())  # unresolved
+
+
+def hook_bound_in_a_subclass(p: Plain) -> object:
+    return p["k"].union(set())  # unresolved
+
+
+def method_bound_in_a_subclass(g: Gets) -> object:
+    return g.get("k", set()).union(set())  # unresolved
+
+
+def hook_of_a_subclass_mixin(m: MixedBase) -> object:
+    return m["k"].union(set())  # unresolved
+
+
+def hook_stored_after_the_class(s: Stored) -> object:
+    return s["k"].union(set())  # unresolved
+
+
+def any_item_of_a_method(o: Open) -> object:
+    return o.get("k").union(set())  # unresolved
+
+
+def unknown_default_of_a_method(d: Defaults, default) -> object:
+    return d.get("k", default).union(set())  # unresolved
 "#;
 
 /// The lines of `pkg/m.py` with a call the boundary reports heki cannot resolve.
@@ -201,4 +675,20 @@ fn a_call_on_a_declared_result_resolves() {
 #[test]
 fn results_the_declarations_leave_open_stay_unresolved() {
     assert_eq!(unresolved_lines(LIMITS, "declared_limits"), marked(LIMITS));
+}
+
+#[test]
+fn the_items_of_a_container_subclass_have_the_base_arguments() {
+    assert_eq!(
+        unresolved_lines(SUBCLASS_ITEMS, "declared_subclass_items"),
+        Vec::<u64>::new()
+    );
+}
+
+#[test]
+fn container_subclasses_reading_their_own_items_stay_unresolved() {
+    assert_eq!(
+        unresolved_lines(SUBCLASS_LIMITS, "declared_subclass_limits"),
+        marked(SUBCLASS_LIMITS)
+    );
 }

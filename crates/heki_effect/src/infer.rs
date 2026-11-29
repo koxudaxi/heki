@@ -33,7 +33,8 @@ use crate::ownership::CASTS;
 use crate::partial::Partial;
 use crate::resolver::stores::Read;
 use crate::resolver::{
-    self, BoundArg, CalledThrough, Callee, CopyMade, LocalNames, ProjectDecls, TypeCtx, Val,
+    self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, LocalNames, ProjectDecls, TypeCtx,
+    Val,
 };
 use crate::stub_types::{self, Index};
 use crate::types::{Added, Args, Change, Container, Elem, Held, Obj, Operands, Ty};
@@ -43,7 +44,7 @@ use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, ConstLiteral, DictEntry, FunctionId, FunctionKind, Inst,
     InstKind, IrFunction, ModuleIr, PhiNode, Terminator, UnaryOpKind, VarId,
 };
-use heki_kb::{ArgFact, CopyDepth, ResultOf};
+use heki_kb::{ArgFact, ResultOf};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2291,7 +2292,8 @@ impl<'e, 'a> Engine<'e, 'a> {
                 return None;
             };
             let recv = Ty::Inst(o.clone());
-            stub_types::method_result(cx.kb.stubs(), symbol, &recv, true, index)
+            let view = cx.project.library_view(&o.class, name);
+            stub_types::method_result(cx.kb.stubs(), symbol, &recv, view.as_ref(), true, index)
         })
     }
 
@@ -2386,7 +2388,9 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
                 Some(_) => None,
                 None => match self.need(*lhs)? {
-                    Some(t @ Ty::Inst(o)) if crate::types::changes_in_place(&o.class, *op) => {
+                    Some(t @ Ty::Inst(o))
+                        if self.cx.project.operator_changes_in_place(&o.class, *op) =>
+                    {
                         let added = Added::of(&Change::Operator(*op, *rhs), self);
                         Some(t.with_added(&added))
                     }
@@ -2891,7 +2895,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             return None;
         }
         let mut out: Vec<(Box<str>, Elem)> = Vec::new();
-        for field in fields {
+        for field in &fields {
             let at = positional.iter().position(|p| *p == &*field.name);
             let by_position = at.and_then(|i| call.args.get(i));
             let by_keyword = call
@@ -3117,10 +3121,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// hook ([`ProjectDecls::copy_of`]; a deep copy of a function or a class is itself). A hook
     /// (`__copy__`) may return an instance holding anything.
     fn copy_keeps_fields(&self, fqn: &str, original: &Ty) -> bool {
-        let depth = match fqn {
-            "copy.copy" => CopyDepth::Shallow,
-            "copy.deepcopy" => CopyDepth::Deep,
-            _ => return true,
+        let Some(depth) = resolver::copy_protocol_depth(fqn) else {
+            return true;
         };
         let cx = self.cx;
         original.members().iter().all(|o| {
@@ -3254,8 +3256,11 @@ impl<'e, 'a> Engine<'e, 'a> {
             return (!bound.is_empty()).then(|| join_all(bound)).ok_or(Pending);
         }
         let cx = self.cx;
-        if let Some(held) = self.cx.field_held(recv, attr) {
-            return item_ty(held.clone());
+        match self.cx.field_held(recv, attr) {
+            Some(FieldHeld::Built(held)) => return item_ty(held.clone()),
+            Some(FieldHeld::Joined(t)) => return Ok(Some(t)),
+            Some(FieldHeld::TooMany) => return Ok(None),
+            None => {}
         }
         let Some((class, skip_self, self_ty)) = self.static_receiver(recv) else {
             return Ok(None);
@@ -3285,17 +3290,21 @@ impl<'e, 'a> Engine<'e, 'a> {
             return Ok(None);
         };
         // A row typing the read `Self` gives the instance's own class (`Path.parent`).
+        // A `C[X]` row gives a `C` of `X`s (`NamedTuple._fields`, a tuple of strings).
         if let Some(row) = cx.project.catalog_attribute(class, attr, cx.kb) {
-            return Ok(Some(match heki_kb::split_receiver_items(&row) {
-                (heki_kb::SELF_RETURN_TYPE, _) => self_ty,
-                (container, true) => Ty::container(container, Args::items(Elem::Of(self_ty))),
-                (class, false) => Ty::inst(class),
+            let (container, items) = heki_kb::split_items(&row);
+            let holding = |item| Ty::container(container, Args::items(Elem::Of(item)));
+            return Ok(Some(match items {
+                _ if container == heki_kb::SELF_RETURN_TYPE => self_ty,
+                heki_kb::RowItems::Receiver => holding(self_ty),
+                heki_kb::RowItems::Of(item) => holding(Ty::inst(item)),
+                heki_kb::RowItems::Untracked => Ty::inst(container),
             }));
         }
         if matches!(attr, "value" | "_value_")
-            && let Some(data_type) = cx.project.enum_value_class(class)
+            && let Some(value) = cx.project.enum_value_class(class)
         {
-            return Ok(Some(Ty::inst(data_type)));
+            return Ok(Some(value));
         }
         // An instance of a library class: the attribute its stub declares. A project subclass
         // may bind the name itself, which the project's own facts above decide.
@@ -3311,7 +3320,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let targets = cx
             .project
             .method_targets(&o.class, op.in_place_method(), false, cx.kb);
-        matches!(targets, Callee::Project(..) | Callee::TooMany)
+        matches!(targets, Callee::Project(..) | Callee::TooMany(_))
     }
 
     /// What the operator `op` gives on the operands `lhs` and `rhs`, when the catalog types the
@@ -3371,11 +3380,13 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
         let cx = self.cx;
         // A field holding a named object: the call calls it, binding no receiver.
-        if let Some(held) = self.cx.field_held(recv, method) {
-            return match held {
-                Elem::Of(t) => self.called(t, call),
-                Elem::Empty | Elem::Unknown => None,
-            };
+        match self.cx.field_held(recv, method) {
+            Some(FieldHeld::Built(Elem::Of(t))) => return self.called(t, call),
+            Some(FieldHeld::Joined(t)) => return self.called(&t, call),
+            Some(FieldHeld::Built(Elem::Empty | Elem::Unknown) | FieldHeld::TooMany) => {
+                return None;
+            }
+            None => {}
         }
         let (class, skip_self, self_ty) = self.static_receiver(recv)?;
         // A name of a class, or of its member, that may hold another object: the call may run
@@ -3470,7 +3481,28 @@ impl<'e, 'a> Engine<'e, 'a> {
                         return None;
                     };
                     let on_instance = matches!(recv, Ty::Inst(_) | Ty::Super(_));
-                    stub_types::method_result(cx.kb.stubs(), symbol, &self_ty, on_instance, None)
+                    // An instance of a project class deriving from a library container: the
+                    // library method gives what it gives on the instance the class is.
+                    let view = (on_instance)
+                        .then(|| cx.project.library_view(class, method))
+                        .flatten();
+                    if let Some(item) = view
+                        .as_ref()
+                        .and_then(|v| self.container_method(v, method, call.args))
+                    {
+                        return match item {
+                            Elem::Of(t) => Some(t),
+                            Elem::Empty | Elem::Unknown => None,
+                        };
+                    }
+                    stub_types::method_result(
+                        cx.kb.stubs(),
+                        symbol,
+                        &self_ty,
+                        view.as_ref(),
+                        on_instance,
+                        None,
+                    )
                 }),
         }
     }
