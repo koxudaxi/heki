@@ -6,6 +6,7 @@ mod fold;
 pub mod glob;
 pub mod problem;
 mod published;
+mod pytest_settings;
 mod schema;
 mod stdlib;
 
@@ -14,6 +15,7 @@ pub use defaults::with_defaults;
 pub use fold::{ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedGroup, included_files};
 pub use problem::{Docs, Explain, Problem, Setting};
 pub use published::{SCHEMA_SITE, published_schema};
+pub use pytest_settings::{PYTEST_SETTINGS_FILES, pytest_discovery_open};
 pub use stdlib::is_stdlib_module;
 
 use serde::{Deserialize, Serialize};
