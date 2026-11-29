@@ -59,17 +59,46 @@ fn with_enclosing(key: &FuncKey) -> impl Iterator<Item = FuncKey> + '_ {
     }))
 }
 
-/// Whether an exemption reaches the reports of `code` from below: an effect boundary reports at
-/// its scope function the effects of the callees it reaches, so an exempt callee hides a
-/// report of a function above it; every other contract reports in the exempt function or in a
-/// helper it runs.
-fn exempt_from_below(code: &str) -> bool {
-    code == "EFF201"
+/// Whether an exemption reaches the reports of a contract of `kind` from below: an effect
+/// boundary reports at its scope function the effects of the callees it reaches, so an exempt
+/// callee hides a report of a function above it; every other contract reports in the exempt
+/// function or in a helper it runs.
+fn exempt_from_below(kind: &str) -> bool {
+    kind == "effect-boundaries"
+}
+
+/// The kind of the contracts whose reports follow imports, not calls.
+const IMPORT_BOUNDARIES: &str = "import-boundaries";
+
+/// The kind of contract that makes a report ([`contract_table_of_rule`]).
+fn kind_of(d: &Diagnostic) -> Option<&'static str> {
+    contract_table_of_rule(&d.rule_code)
+}
+
+/// The exempting decorators of the contracts of one kind, where the functions carry them.
+struct Carriers<'i> {
+    /// The decorators each function carries, nearest first.
+    carried: FxHashMap<&'i FuncKey, Vec<DecoratorAt>>,
+    /// The first decorator by position: where a report no function relates to is put down.
+    first: DecoratorAt,
+    /// The first decorator by position in each file: an import chain runs through files, not
+    /// through calls.
+    by_path: FxHashMap<PathBuf, DecoratorAt>,
+    /// The nearest function carrying one to each function ([`nearest_carrier`]), in the
+    /// direction the kind's reports are hidden from.
+    nearest: FxHashMap<&'i FuncKey, DecoratorAt>,
+}
+
+/// The files a report of an import contract is about: its own and those of the hops of its
+/// chain.
+fn chain_paths(d: &Diagnostic) -> impl Iterator<Item = &std::path::Path> {
+    std::iter::once(d.path.as_path()).chain(d.related.iter().map(|r| r.path.as_path()))
 }
 
 /// The reports of `bare` (the contract reports of a run with every `exempt-decorators` emptied)
 /// that `real` (the same run with them) does not have, each put down to an exempting decorator
-/// of `index` (the real run's), and, with `unused`, the exempting decorators that hid none.
+/// of `index` (the real run's) that a contract of the report's kind lists, and, with `unused`,
+/// the exempting decorators that hid none.
 pub(crate) fn exempted(
     config: &HekiConfig,
     index: &ProjectIndex,
@@ -93,7 +122,7 @@ pub(crate) fn exempted(
         *left.entry(key(d)).or_default() += 1;
     }
     let hidden: Vec<Diagnostic> = (bare.into_iter())
-        .filter(|d| contract_table_of_rule(&d.rule_code).is_some())
+        .filter(|d| kind_of(d).is_some())
         .filter(|d| match left.get_mut(&key(d)) {
             Some(n) if *n > 0 => {
                 *n -= 1;
@@ -103,55 +132,90 @@ pub(crate) fn exempted(
         })
         .collect();
     let entries: Vec<_> = heki_env::exempt_decorators(config)
-        .map(|(_, _, e)| e)
+        .map(|(kind, _, e)| (kind, e))
         .collect();
-    let exempts = |m: &ExemptMark| {
-        (entries.iter()).any(|e| e.name == m.decorator && (m.states_reason || !e.requires_reason()))
+    let exempts = |kind: &str, m: &ExemptMark| {
+        (entries.iter()).any(|(k, e)| {
+            *k == kind && e.name == m.decorator && (m.states_reason || !e.requires_reason())
+        })
     };
-    // The exempting decorators each function carries, nearest first.
-    let mut carried: FxHashMap<&FuncKey, Vec<DecoratorAt>> = FxHashMap::default();
-    for file in index.files.values() {
-        for (func, marks) in file.exempt_marks() {
-            let at = (marks.iter().filter(|m| exempts(m))).map(|m| DecoratorAt {
-                path: file.path.clone(),
-                span: m.span,
-                decorator: m.decorator.clone(),
-            });
-            let at: Vec<DecoratorAt> = at.collect();
-            if !at.is_empty() {
-                carried.insert(func, at);
-            }
-        }
-    }
     let graph = Graph {
         index,
         callees: callees(index),
     };
     let units = index.reverse_call_graph.len() + graph.callees.len();
     let budget = Budget::of_graph("exempt_decorators", units);
-    let first: Option<DecoratorAt> = (carried.values().flatten()).min().cloned();
-    // The nearest exempting decorator above each function (it runs inside the function carrying
-    // it) and below it (an effect boundary's scope function reaches the one carrying it).
-    let above = nearest_carrier(&graph, &carried, true, &budget);
-    let below = nearest_carrier(&graph, &carried, false, &budget);
+    // Each kind of contract is judged on the decorators its own contracts list: a decorator
+    // another kind lists exempts nothing of it.
+    let mut kinds: Vec<&'static str> = entries.iter().map(|(k, _)| *k).collect();
+    kinds.sort();
+    kinds.dedup();
+    let mut by_kind: BTreeMap<&'static str, Carriers> = BTreeMap::new();
+    for kind in kinds {
+        let mut carried: FxHashMap<&FuncKey, Vec<DecoratorAt>> = FxHashMap::default();
+        for file in index.files.values() {
+            for (func, marks) in file.exempt_marks() {
+                let at: Vec<DecoratorAt> = (marks.iter().filter(|m| exempts(kind, m)))
+                    .map(|m| DecoratorAt {
+                        path: file.path.clone(),
+                        span: m.span,
+                        decorator: m.decorator.clone(),
+                    })
+                    .collect();
+                if !at.is_empty() {
+                    carried.insert(func, at);
+                }
+            }
+        }
+        let Some(first) = (carried.values().flatten()).min().cloned() else {
+            continue;
+        };
+        let mut by_path: FxHashMap<PathBuf, DecoratorAt> = FxHashMap::default();
+        if kind == IMPORT_BOUNDARIES {
+            for at in carried.values().flatten() {
+                by_path
+                    .entry(at.path.clone())
+                    .and_modify(|first| *first = at.min(first).clone())
+                    .or_insert_with(|| at.clone());
+            }
+        }
+        // The nearest exempting decorator above each function (it runs inside the function
+        // carrying it) or below it (an effect boundary's scope function reaches the one
+        // carrying it), where the kind's reports are hidden from.
+        let nearest = nearest_carrier(&graph, &carried, !exempt_from_below(kind), &budget);
+        by_kind.insert(
+            kind,
+            Carriers {
+                carried,
+                first,
+                by_path,
+                nearest,
+            },
+        );
+    }
     let mut out = Exempted::default();
     for d in &hidden {
+        let Some(carriers) = kind_of(d).and_then(|kind| by_kind.get(kind)) else {
+            continue;
+        };
         let func = function_of(index, d);
         let own = (func.iter().flat_map(with_enclosing))
-            .find_map(|k| carried.get(&k).and_then(|at| at.first().cloned()));
-        let nearest = if exempt_from_below(&d.rule_code) {
-            &below
-        } else {
-            &above
+            .find_map(|k| carriers.carried.get(&k).and_then(|at| at.first().cloned()));
+        let reached = || carriers.nearest.get(func.as_ref()?).cloned();
+        let on_chain = || {
+            (chain_paths(d))
+                .filter_map(|p| carriers.by_path.get(p))
+                .min()
+                .cloned()
         };
-        let reached = || nearest.get(func.as_ref()?).cloned();
-        let at = own.or_else(reached).or_else(|| first.clone());
-        if let Some(at) = at {
-            out.hidden.push((d.clone(), at));
-        }
+        let at = own
+            .or_else(reached)
+            .or_else(on_chain)
+            .unwrap_or_else(|| carriers.first.clone());
+        out.hidden.push((d.clone(), at));
     }
     if unused {
-        out.unused = unused_decorators(&graph, &hidden, &carried, &budget);
+        out.unused = unused_decorators(&graph, &hidden, &by_kind, &budget);
     }
     out
 }
@@ -188,28 +252,33 @@ fn nearest_carrier<'i>(
     nearest.into_inner()
 }
 
-/// The exempting decorators (`carried`, by the functions carrying them) no function of
-/// `hidden` relates to: a decorator can hide a report only in a function carrying it, in a scope
-/// nested in one, or in a function one runs (for an effect boundary, a function running one).
-/// One walk from the reports' functions finds every function they relate to; past the budget
-/// nothing is unused.
+/// The exempting decorators (`carriers`, by kind of contract) no report of `hidden` of that kind
+/// relates to: a decorator can hide a report only in a function carrying it, in a scope nested
+/// in one, or in a function one runs (for an effect boundary, a function running one); a report
+/// of an import contract also relates the decorators in the files its chain runs through, since
+/// an import chain does not follow calls. One walk from the reports' functions finds every
+/// function they relate to; past the budget nothing is unused.
 fn unused_decorators<'i>(
     graph: &Graph<'i>,
     hidden: &[Diagnostic],
-    carried: &FxHashMap<&'i FuncKey, Vec<DecoratorAt>>,
+    by_kind: &BTreeMap<&'static str, Carriers<'i>>,
     budget: &Budget,
 ) -> Vec<DecoratorAt> {
     let index = graph.index;
-    let mut related: FxHashSet<FuncKey> = FxHashSet::default();
-    for below in [false, true] {
-        let starts: Vec<&FuncKey> = (hidden.iter())
-            .filter(|d| exempt_from_below(&d.rule_code) == below)
+    let mut all: BTreeMap<&DecoratorAt, bool> = BTreeMap::new();
+    for (&kind, carriers) in by_kind {
+        let reports: Vec<&Diagnostic> = (hidden.iter())
+            .filter(|d| kind_of(d) == Some(kind))
+            .collect();
+        let mut related: FxHashSet<FuncKey> = FxHashSet::default();
+        let starts: Vec<&FuncKey> = (reports.iter())
             .filter_map(|d| function_of(index, d))
             .filter_map(|f| {
                 related.extend(with_enclosing(&f));
                 graph.node(&f)
             })
             .collect();
+        let below = exempt_from_below(kind);
         let next = |k, out: &mut Vec<_>| graph.next(below, k, out);
         let reached = walk::reach(budget, starts, next, |k: &FuncKey| {
             related.extend(with_enclosing(k));
@@ -218,12 +287,16 @@ fn unused_decorators<'i>(
         if reached == Answer::Open {
             return Vec::new();
         }
-    }
-    let mut all: BTreeMap<&DecoratorAt, bool> = BTreeMap::new();
-    for (func, at) in carried {
-        let used = related.contains(*func);
-        for a in at {
-            *all.entry(a).or_default() |= used;
+        let files: FxHashSet<&std::path::Path> = if kind == IMPORT_BOUNDARIES {
+            (reports.iter()).flat_map(|d| chain_paths(d)).collect()
+        } else {
+            FxHashSet::default()
+        };
+        for (func, at) in &carriers.carried {
+            let used = related.contains(*func);
+            for a in at {
+                *all.entry(a).or_default() |= used || files.contains(a.path.as_path());
+            }
         }
     }
     (all.into_iter())

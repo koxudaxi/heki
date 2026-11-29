@@ -337,3 +337,98 @@ def test_all():
         "{stdout}"
     );
 }
+
+const CALL_AND_IMPORT: &str = "\
+[[tool.heki.call-owners]]
+name = \"no-pytest-fail\"
+targets = [\"pytest.fail\"]
+forbidden-callers = [\"tests.*\"]
+exempt-decorators = [{ name = \"pytest.mark.allow_fail\" }]
+
+[[tool.heki.import-boundaries]]
+name = \"no-json\"
+importers = [\"tests.*\"]
+forbidden-imports = [\"json\"]
+exempt-decorators = [{ name = \"pytest.mark.allow_json\" }]
+";
+
+/// A decorator is credited with the reports of the contracts that list it, not those of another
+/// kind: `allow_fail` is listed by a call contract only, so the import report hidden in the same
+/// function is `allow_json`'s, and `allow_fail` hid nothing.
+#[test]
+fn a_decorator_is_credited_only_with_the_reports_of_contracts_that_list_it() {
+    let lint = "report-unused-suppressions = true";
+    let source = "\
+import pytest
+
+
+@pytest.mark.allow_fail(\"checks the failure report\")
+@pytest.mark.allow_json(\"reads a fixture file\")
+def test_reads():
+    import json
+
+    return json
+";
+    let p = project("exempt_decorator_kinds", CALL_AND_IMPORT, lint, source);
+    let (code, found, stderr) = check(&p, &["--report-suppressed", "hidden.json"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(found.is_empty(), "{found:?}");
+    let document: Value = serde_json::from_str(&p.read("hidden.json")).unwrap();
+    let entries: Vec<(&str, u64)> = (document["suppressed"].as_array())
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let d = &e["directive"];
+            (e["code"].as_str().unwrap(), d["line"].as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(entries, vec![("IMP201", 5)]);
+    let unused: Vec<&str> = (stderr.lines())
+        .filter(|l| l.contains("exempted no report"))
+        .collect();
+    assert_eq!(
+        unused,
+        vec![
+            "error: `pytest.mark.allow_fail` at tests/test_x.py:4:2 exempted no report of a contract that lists it (`lint.report-unused-suppressions`)"
+        ],
+        "{stderr}"
+    );
+}
+
+/// An import chain follows imports, not calls: a decorated function of an imported module that
+/// nothing calls hid the report at its importer, so its decorator is used.
+#[test]
+fn a_decorator_in_an_imported_module_is_used_by_the_chain_it_cuts() {
+    let contract = "\
+[[tool.heki.import-boundaries]]
+name = \"no-json\"
+importers = [\"tests.test_x\"]
+forbidden-imports = [\"json\"]
+reach = \"all\"
+exempt-decorators = [{ name = \"pytest.mark.allow_json\" }]
+";
+    let lint = "report-unused-suppressions = true";
+    let p = project(
+        "exempt_decorator_chain",
+        contract,
+        lint,
+        "import tests.lib\n",
+    );
+    p.write(
+        "tests/lib.py",
+        "import pytest\n\n\n@pytest.mark.allow_json(\"reads a fixture file\")\ndef read():\n    import json\n\n    return json\n",
+    );
+    let (code, found, stderr) = check(&p, &["--report-suppressed", "hidden.json"]);
+    assert_eq!((code, &found[..]), (0, &[][..]), "{stderr}");
+    let document: Value = serde_json::from_str(&p.read("hidden.json")).unwrap();
+    let hidden: Vec<(&str, u64)> = (document["suppressed"].as_array())
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let d = &e["directive"];
+            (d["kind"].as_str().unwrap(), d["line"].as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(hidden, vec![("decorator", 4)], "{stderr}");
+    assert!(!stderr.contains("exempted no report"), "{stderr}");
+}
