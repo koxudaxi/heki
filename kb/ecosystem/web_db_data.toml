@@ -8114,7 +8114,7 @@ distribution = "pytest"
 [[distributions]]
 name = "pytest-mock"
 packages = ["pytest_mock"]
-verified = ">=3.6,<4"
+verified = ">=3.12,<4"
 
 # --- pytest-mock: its fixtures, where the project declares pytest-mock ---
 
