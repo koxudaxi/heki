@@ -162,14 +162,15 @@ pub trait Contracts: Debug + Send + Sync {
     /// (`CallSite::is_read`).
     fn reference_reads(&self) -> bool;
 
-    /// The parameters the argument lists of call targets name (`DataType(is_dict=True)`): the
-    /// summaries then keep the constants each call passes for them (`CallSite::arguments`),
-    /// looking up the names of the parameters the call binds.
+    /// The parameters and positions the argument lists of call targets name
+    /// (`DataType(is_dict=True)`, `builtins.str.split("#")`): the summaries then keep the
+    /// constants each call passes for them (`CallSite::arguments`), looking up the parameters
+    /// the call binds.
     fn marked_params(&self) -> &FxHashSet<String>;
 
     /// Whether a call target with an argument list names every callee (`*(module="pkg.*")`):
     /// the calls heki binds to no project function or class then keep the constants they pass
-    /// by keyword for the marked parameters (`FileSummary::unbound_calls`).
+    /// for the marked parameters and positions (`FileSummary::unbound_calls`).
     fn any_callee_arguments(&self) -> bool;
 
     /// Whether a call target has a module part (`pkg:Kind`): the call and reference sites then
