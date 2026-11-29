@@ -25,7 +25,7 @@ use heki_effect::{
     OverrideRoles, ProjectDecls, TypedWrites,
 };
 use heki_env::{HekiConfig, LambdaScope};
-use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess};
+use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -184,6 +184,8 @@ struct ExternalNames {
     writes: Option<FunctionMatchers>,
     /// The catalog's environment calls and reads, when a boundary forbids `reads-environment`.
     environment: FxHashMap<String, EnvironmentAccess>,
+    /// The catalog's environment writes, when a boundary forbids `writes-environment`.
+    environment_writes: FxHashMap<String, EnvironmentWrite>,
     probes: bool,
     /// [`Contracts::reads_modules`].
     module_reads: bool,
@@ -217,6 +219,14 @@ impl ExternalNames {
         } else {
             FxHashMap::default()
         };
+        let environment_writes = if forbidding("writes-environment").next().is_some() {
+            kb.entries
+                .values()
+                .filter_map(|e| Some((e.symbol.clone(), e.environment_write()?)))
+                .collect()
+        } else {
+            FxHashMap::default()
+        };
         let call_owners = config.call_owners.iter().flat_map(|r| &r.targets);
         let read_owners = config.read_owners.iter().flat_map(|r| &r.targets);
         let write_owners: Vec<String> = (config.write_owners.iter())
@@ -238,6 +248,7 @@ impl ExternalNames {
             ),
             writes: matchers(write_owners.iter().collect(), "write-owners.targets"),
             environment,
+            environment_writes,
             probes: forbidding("reads-environment")
                 .any(|b| b.import_probes.as_deref() == Some("report")),
             module_reads: (config.import_boundaries.iter())
@@ -250,6 +261,11 @@ impl ExternalNames {
         self.environment.get(symbol) == Some(&access)
     }
 
+    /// Whether the catalog tags `symbol` as an environment write of kind `write`.
+    fn environment_write(&self, symbol: &str, write: EnvironmentWrite) -> bool {
+        self.environment_writes.get(symbol) == Some(&write)
+    }
+
     /// Whether no access outside the project is kept.
     fn is_empty(&self) -> bool {
         let none = |m: &Option<FunctionMatchers>| m.as_ref().is_none_or(FunctionMatchers::is_empty);
@@ -257,6 +273,7 @@ impl ExternalNames {
             && none(&self.reads)
             && none(&self.writes)
             && self.environment.is_empty()
+            && self.environment_writes.is_empty()
             && !self.probes
             && !self.module_reads
     }
@@ -587,6 +604,7 @@ impl Contracts for ConfigContracts {
         };
         self.external.environment(symbol, EnvironmentAccess::Call)
             || self.external.environment(symbol, EnvironmentAccess::Import)
+            || (self.external).environment_write(symbol, EnvironmentWrite::Call)
             || names(&self.external.calls)
             || names(&self.external.reads)
     }
@@ -611,10 +629,12 @@ impl Contracts for ConfigContracts {
 
     fn external_write(&self, fqn: &str) -> bool {
         (self.external.writes.as_ref()).is_some_and(|m| !m.naming_external(fqn).is_empty())
+            || (self.external).environment_write(fqn, EnvironmentWrite::Items)
     }
 
     fn writes_external(&self) -> bool {
         (self.external.writes.as_ref()).is_some_and(|m| !m.is_empty())
+            || !self.external.environment_writes.is_empty()
     }
 
     fn names_namespaces(&self) -> bool {

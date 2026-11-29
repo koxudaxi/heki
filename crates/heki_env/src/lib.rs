@@ -679,7 +679,7 @@ pub struct EffectBoundaryRule {
     pub self_type: Option<String>,
     /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,
-    /// `reads-targets`, `calls`, `reads-environment`.
+    /// `reads-targets`, `calls`, `reads-environment`, `writes-environment`.
     pub forbid: Vec<String>,
     /// `Class.attr` targets of `writes-targets`.
     pub write_targets: Vec<String>,

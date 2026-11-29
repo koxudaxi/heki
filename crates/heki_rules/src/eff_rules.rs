@@ -33,7 +33,7 @@ use heki_env::{EffectBoundaryRule, LambdaScope};
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
 use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
-use heki_kb::{EcosystemEntry, EnvironmentAccess, ExecEffectKind, WaitKind};
+use heki_kb::{EcosystemEntry, EnvironmentAccess, EnvironmentWrite, ExecEffectKind, WaitKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1063,8 +1063,8 @@ pub(crate) fn eff118(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
 }
 
 /// `forbid` tokens of `[[tool.heki.effect-boundaries]]` and the execution effects each one
-/// forbids (`mutates-params`, `writes-targets`, `reads-targets`, `calls`, and
-/// `reads-environment` forbid facts of another kind instead).
+/// forbids (`mutates-params`, `writes-targets`, `reads-targets`, `calls`, `reads-environment`,
+/// and `writes-environment` forbid facts of another kind instead).
 const FORBID_TOKENS: &[(&str, &[ExecEffectKind])] = &[
     ("blocking", BLOCKING_EFFECTS),
     ("blocking-net", &[ExecEffectKind::BlockingNet]),
@@ -1078,6 +1078,7 @@ const FORBID_TOKENS: &[(&str, &[ExecEffectKind])] = &[
     ("reads-targets", &[]),
     ("calls", &[]),
     ("reads-environment", &[]),
+    ("writes-environment", &[]),
 ];
 
 /// The execution effects the `forbid` tokens of `boundary` forbid, each with the place in
@@ -1155,6 +1156,8 @@ struct BoundaryContract<'r> {
     reads_environment: Option<usize>,
     /// `import-probes = "report"`: `reads-environment` also forbids import probes.
     import_probes: bool,
+    /// The place in `forbid` of `writes-environment`.
+    writes_environment: Option<usize>,
     /// `unresolved = "report"`: what the boundary cannot judge in the reach is reported.
     report_unresolved: bool,
 }
@@ -1617,6 +1620,34 @@ impl<'r> Boundary<'r> {
             | AccessKind::ModuleRead(_) => None,
         }
     }
+
+    /// How `writes-environment` forbids `access`, if it does: a call of a function the
+    /// ecosystem catalog tags as one changing the environment variables (`os.putenv`), or a
+    /// change of an entry of a mapping it tags (`os.environ`).
+    fn forbids_environment_write(
+        &self,
+        cx: &CheckContext<'_>,
+        access: &ExternalAccess,
+    ) -> Option<EnvironmentUse> {
+        self.writes_environment?;
+        let tagged = |write| {
+            cx.kb
+                .lookup(&access.name)
+                .and_then(EcosystemEntry::environment_write)
+                == Some(write)
+        };
+        match access.kind {
+            AccessKind::Call => tagged(EnvironmentWrite::Call).then_some(EnvironmentUse::Call),
+            AccessKind::Write(_) => {
+                tagged(EnvironmentWrite::Items).then_some(EnvironmentUse::Write)
+            }
+            AccessKind::Read
+            | AccessKind::ImportProbe
+            | AccessKind::NamespaceRead(_)
+            | AccessKind::NamespaceWrite(_)
+            | AccessKind::ModuleRead(_) => None,
+        }
+    }
 }
 
 /// An allowance list, an entry's text, and a member (`None`: any member) of
@@ -1636,6 +1667,8 @@ enum EnvironmentUse {
     Call,
     Read,
     ImportProbe,
+    /// Changes an entry of the mapping.
+    Write,
 }
 
 /// `effect boundary `name``, or the position of a boundary without a name.
@@ -1765,6 +1798,7 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
             allow_fresh: allows_fresh(b.fresh_objects.as_deref(), "effect-boundaries", &b.name)?,
             reads_environment: position("reads-environment"),
             import_probes,
+            writes_environment: position("writes-environment"),
             report_unresolved: reports_unresolved(
                 b.unresolved.as_deref(),
                 "effect-boundaries",
@@ -2180,11 +2214,11 @@ fn note_listed<K: Ord>(
     found.listed.entry(site).or_insert_with(listed);
 }
 
-/// The first environment read of a scope function (`reads-environment`): its kind and name, and
-/// every distinct site of every kind.
+/// The first environment read (`reads-environment`) or write (`writes-environment`) of a scope
+/// function: its kind and name, and every distinct site of every kind.
 type EnvironmentFound = Option<(Found, EnvironmentUse, String)>;
 
-/// Record the environment read `site`, keeping the first one `first` builds.
+/// Record the environment access `site`, keeping the first one `first` builds.
 fn note_environment(
     found: &mut EnvironmentFound,
     site: SiteId,
@@ -2275,6 +2309,7 @@ struct Reach<'a> {
     /// By the `call-targets` indices a call matches ([`called_targets`]).
     calls: BTreeMap<Vec<usize>, Found>,
     environment: EnvironmentFound,
+    environment_writes: EnvironmentFound,
     /// What the boundary cannot judge (`unresolved = "report"`), by kind.
     unjudged: BTreeMap<Unjudged, Found>,
     /// The callees the allowances refuse, with marks on ([`Boundary::judge_refused`]).
@@ -2343,6 +2378,7 @@ impl<'a> Reach<'a> {
             reads: BTreeMap::new(),
             calls: BTreeMap::new(),
             environment: None,
+            environment_writes: None,
             unjudged: BTreeMap::new(),
             refused: Vec::new(),
             start_span,
@@ -3439,8 +3475,8 @@ impl<'a> Reach<'a> {
     /// What node `i` accesses outside the project in its own body that the boundary forbids
     /// (local facts of the index, kept for what some boundary forbids): calls of external
     /// `call-targets` (`calls`), reads of module attributes `read-targets` names
-    /// (`reads-targets`), and the environment reads of `reads-environment`. A call
-    /// `allowed-callees` names is allowed.
+    /// (`reads-targets`), and the environment reads of `reads-environment` and writes of
+    /// `writes-environment`. A call `allowed-callees` names is allowed.
     fn collect_external(
         &mut self,
         cx: &CheckContext<'_>,
@@ -3455,7 +3491,8 @@ impl<'a> Reach<'a> {
             let call = a.kind == AccessKind::Call;
             if call && b.allows_symbol(&a.name) {
                 let noted = b.calls && !b.call_targets.calling_external(a).is_empty()
-                    || b.forbids_environment(cx, a).is_some();
+                    || b.forbids_environment(cx, a).is_some()
+                    || b.forbids_environment_write(cx, a).is_some();
                 if b.marks.callees.is_on() && noted {
                     b.mark_named(&a.name, &a.name);
                 }
@@ -3493,8 +3530,17 @@ impl<'a> Reach<'a> {
                 });
             }
             if let Some(how) = b.forbids_environment(cx, a) {
-                note_environment(&mut self.environment, site, how, || {
+                note_environment(&mut self.environment, site.clone(), how, || {
                     (chain(), a.span, a.kind, a.name.clone())
+                });
+            }
+            if let Some(how) = b.forbids_environment_write(cx, a) {
+                note_environment(&mut self.environment_writes, site, how, || {
+                    let name = match &a.key {
+                        Some(key) => format!("{}[{key:?}]", a.name),
+                        None => a.name.clone(),
+                    };
+                    (chain(), a.span, a.kind, name)
                 });
             }
         } // A call heki binds to no project code calls each target naming every callee whose
@@ -3678,7 +3724,8 @@ impl<'a> Reach<'a> {
             && self.reads.is_empty()
             && self.calls.is_empty()
             && self.unjudged.is_empty()
-            && self.environment.is_none());
+            && self.environment.is_none()
+            && self.environment_writes.is_none());
         found || b.mutates_params.is_some() && self.mutated_params(cx, 64).0 != 0
     }
 
@@ -3806,11 +3853,29 @@ impl<'a> Reach<'a> {
             let first = group.first().map(|&t| ("call-targets", t));
             emit(found, format!("calls:{target}"), message, first);
         }
-        if let Some((found, how, name)) = &self.environment {
+        let environment = [
+            (
+                &self.environment,
+                "reads",
+                "reads-environment",
+                b.reads_environment,
+            ),
+            (
+                &self.environment_writes,
+                "writes",
+                "writes-environment",
+                b.writes_environment,
+            ),
+        ];
+        for (found, verb, token, position) in environment {
+            let Some((found, how, name)) = found else {
+                continue;
+            };
             let what = match how {
                 EnvironmentUse::Call => format!("calls `{name}`"),
                 EnvironmentUse::Read => format!("reads `{name}`"),
                 EnvironmentUse::ImportProbe => format!("probes the import of `{name}`"),
+                EnvironmentUse::Write => format!("changes `{name}`"),
             };
             // A call's chain ends at the function called.
             let calls_through = match how {
@@ -3823,15 +3888,10 @@ impl<'a> Reach<'a> {
                 String::new()
             };
             let message = forbids(format!(
-                "`{}` reads the environment ({what}{via})",
+                "`{}` {verb} the environment ({what}{via})",
                 key.qualname
             ));
-            emit(
-                found,
-                "reads-environment".to_owned(),
-                message,
-                forbid(b.reads_environment),
-            );
+            emit(found, token.to_owned(), message, forbid(position));
         }
         for (kind, found) in &self.unjudged {
             let cannot = format!("{} cannot tell what it does there", b.label);

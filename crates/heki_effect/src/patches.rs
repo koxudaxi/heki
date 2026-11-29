@@ -1,8 +1,8 @@
 //! The writes of the library calls that replace an attribute or an item of another object
 //! (`[[patches]]`, [`Patch`]): `monkeypatch.setattr(obj, "run", f)` writes `obj.run` as
-//! `setattr(obj, "run", f)` does, and `mock.patch("pkg.api.run")` writes the global `run` of
-//! `pkg.api`. The one reading of the rows, for the write sites of the contracts and for the
-//! types of what the call stores.
+//! `setattr(obj, "run", f)` does, `mock.patch("pkg.api.run")` writes the global `run` of
+//! `pkg.api`, and `monkeypatch.setenv("K", v)` the entry `K` of `os.environ`. The one reading of
+//! the rows, for the write sites of the contracts and for the types of what the call stores.
 
 use crate::resolver::{ProjectDecls, Symbol};
 use heki_kb::{Patch, PatchWrites};
@@ -53,11 +53,16 @@ fn argument<A: Copy>(args: &[A], at: Option<usize>) -> Option<A> {
     at.and_then(|i| args.get(i).copied())
 }
 
-/// The container and the key of the item a call of an item row (`monkeypatch.setitem(d, k, v)`)
-/// replaces or deletes.
-pub(crate) fn patch_item<A: Copy>(patch: &Patch, args: &[A]) -> Option<(A, A)> {
+/// The container and the key of the item a call of an item row replaces or deletes: an argument
+/// (`monkeypatch.setitem(d, k, v)`), or the library container the row names
+/// (`monkeypatch.setenv(k, v)` changes `os.environ`).
+pub(crate) fn patch_item<A: Copy>(patch: &Patch, args: &[A]) -> Option<(Holder<A>, A)> {
     (patch.writes == PatchWrites::Item).then_some(())?;
-    argument(args, patch.object).zip(argument(args, patch.name))
+    let container = match &patch.container {
+        Some(dotted) => Holder::Dotted(dotted.clone()),
+        None => Holder::Arg(argument(args, patch.object)?),
+    };
+    Some((container, argument(args, patch.name)?))
 }
 
 /// What the call of `patch`'s callable with `args` and `kwargs` replaces. `string` tells whether

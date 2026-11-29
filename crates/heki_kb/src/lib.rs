@@ -531,6 +531,10 @@ pub struct EcosystemEntry {
     /// Calling the symbol (`os.getenv`) or reading it (`sys.platform`) depends on the
     /// environment the program runs in: the `reads-environment` effect boundaries forbid it.
     pub environment: Option<EnvironmentAccess>,
+    /// Calling the symbol (`os.putenv`) or changing its entries (`os.environ`) changes the
+    /// environment variables of the process: the `writes-environment` effect boundaries forbid
+    /// it.
+    pub environment_write: Option<EnvironmentWrite>,
     /// An instance of this class is a queue that the argument passed here bounds
     /// (`queue.Queue(maxsize)`): a positive integer limits how many items it holds; leaving it
     /// out, zero, or a negative integer leaves it unbounded.
@@ -849,6 +853,17 @@ pub enum EnvironmentAccess {
     Import,
 }
 
+/// How a symbol tagged `environment_write` changes the environment variables of the process
+/// (`EcosystemEntry::environment_write`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentWrite {
+    /// Calling the function does (`os.putenv`, `os.unsetenv`).
+    Call,
+    /// Storing, deleting, or changing in place an entry of the mapping does (`os.environ`).
+    Items,
+}
+
 /// An argument of a catalogued call: the one at position `arg` (the receiver not counted), or
 /// the one passed by the keyword `param`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1068,6 +1083,12 @@ impl EcosystemEntry {
     /// boundaries forbid it: never for an `excluded` entry, which is never reported.
     pub fn environment_access(&self) -> Option<EnvironmentAccess> {
         self.environment.filter(|_| !self.excluded)
+    }
+
+    /// How calling the symbol or changing its entries changes the environment variables, as
+    /// `writes-environment` boundaries forbid it: never for an `excluded` entry.
+    pub fn environment_write(&self) -> Option<EnvironmentWrite> {
+        self.environment_write.filter(|_| !self.excluded)
     }
 
     /// The position and keyword every case tests, when they test one argument.
@@ -1467,6 +1488,10 @@ pub struct Patch {
     /// it changes.
     #[serde(default)]
     pub object: Option<usize>,
+    /// The library container whose item it replaces or deletes, by its dotted name, when the
+    /// call takes no container argument (`MonkeyPatch.setenv` changes `os.environ`).
+    #[serde(default)]
+    pub container: Option<String>,
     /// The position of the attribute name or of the item key.
     #[serde(default)]
     pub name: Option<usize>,
@@ -1500,7 +1525,8 @@ pub enum PatchWrites {
     Attribute,
     /// The attributes named by the keywords of the call (`patch.multiple(obj, a=1, b=2)`).
     Attributes,
-    /// One item of a container: the container and the key.
+    /// One item of a container: the container (an argument, or the row's `container`) and the
+    /// key.
     Item,
     /// Items of a container it updates in place (`patch.dict(d, values)`).
     Items,
@@ -4462,9 +4488,21 @@ mod tests {
                 tagged(EnvironmentAccess::Call),
             ),
             (
+                s(&["os.environ", "os.environb"]),
+                EcosystemEntry {
+                    environment_write: Some(EnvironmentWrite::Items),
+                    ..tagged(EnvironmentAccess::Read)
+                },
+            ),
+            (
+                s(&["os.putenv", "os.unsetenv"]),
+                EcosystemEntry {
+                    environment_write: Some(EnvironmentWrite::Call),
+                    ..entry(&[])
+                },
+            ),
+            (
                 s(&[
-                    "os.environ",
-                    "os.environb",
                     "os.name",
                     "sys.platform",
                     "sys.version",
