@@ -230,7 +230,8 @@ impl<'a> Extractor<'a> {
     /// its parameters as the stubs declare them ([`heki_kb::StubTable::signature`]); a method
     /// called through its class (`str.split(text, "#")`) takes its receiver first. Without a
     /// signature, or where heki cannot tell whether the receiver is bound, as
-    /// [`Self::keyword_marks`]. A keyword naming a positional-only parameter binds none.
+    /// [`Self::keyword_marks`]. A keyword naming a positional-only parameter binds none, and a
+    /// call binding a parameter both by position and by keyword passes nothing.
     pub(super) fn library_marks(
         &self,
         call: &Call<'_>,
@@ -257,8 +258,17 @@ impl<'a> Extractor<'a> {
                 .chain(position_key(position, marked))
                 .collect()
         };
+        let slots = self.positional_slots(call, 0);
+        let written = slots.len().saturating_sub(receiver_written);
         agreed_marks(self.keyword_ways(call).into_iter().map(|passed| {
-            if passed.repeated {
+            // A keyword binding a parameter a position binds too raises `TypeError` before the
+            // call runs, as a repeated keyword does.
+            let doubled = (passed.named.iter()).any(|(name, _)| {
+                signature
+                    .keyword_position(name)
+                    .is_some_and(|p| p < written)
+            });
+            if passed.repeated || doubled {
                 return None;
             }
             let mut out = Vec::new();
@@ -271,7 +281,7 @@ impl<'a> Extractor<'a> {
                 };
                 self.bind_marks(&mut out, named, *v);
             }
-            for (slot, v) in self.positional_slots(call, 0) {
+            for &(slot, v) in &slots {
                 if let Some(position) = slot.checked_sub(receiver_written) {
                     self.bind_marks(&mut out, keys(position), KwArg::Var(v));
                 }
