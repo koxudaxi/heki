@@ -882,6 +882,16 @@ const JOINED_DEFS_STORING: &str = "import time\nfrom collections.abc import Call
 const JOINED_STORE_BY_METHOD: &str = "from pkg.joined_defs import _Store, nap\n\n\ndef arm(store: _Store) -> None:\n    store.use(nap)\n";
 const JOINED_STORE_BY_METHOD_QUIET: &str = "from pkg.joined_defs import _Store, rest\n\n\ndef arm(store: _Store) -> None:\n    store.use(rest)\n";
 const JOINED_STORE_HANDED_ON: &str = "from pkg.joined_defs import _Store, nap\n\n\ndef _arm(store: _Store, hook) -> None:\n    store.use(hook)\n\n\ndef arm(store: _Store) -> None:\n    _arm(store, nap)\n";
+// A public name another module binds to the private function handing the parameter on lets code
+// outside the project call it with anything; a private name does not.
+const JOINED_API_PUBLIC: &str = "from pkg.joined_store import _arm as arm_hook\n";
+const JOINED_API_PRIVATE: &str = "from pkg.joined_store import _arm as _arm_hook\n";
+// Another module calls the private function through a module alias of it, which may name another
+// function instead.
+const JOINED_STORE_ALIASED: &str = "from pkg.joined_defs import _Store\n\n\ndef _arm(store: _Store, hook) -> None:\n    store.use(hook)\n\n\ndef _skip(store: _Store, hook) -> None:\n    pass\n\n\n_hand = _arm\n";
+const JOINED_STORE_ALIASED_SKIP: &str = "from pkg.joined_defs import _Store\n\n\ndef _arm(store: _Store, hook) -> None:\n    store.use(hook)\n\n\ndef _skip(store: _Store, hook) -> None:\n    pass\n\n\n_hand = _skip\n";
+const JOINED_API_THROUGH_ALIAS: &str = "from pkg.joined_defs import _Store, nap\nfrom pkg.joined_store import _hand\n\n\ndef arm(store: _Store) -> None:\n    _hand(store, nap)\n";
+const JOINED_API_THROUGH_MODULE: &str = "from pkg import joined_store\nfrom pkg.joined_defs import _Store, nap\n\n\ndef arm(store: _Store) -> None:\n    joined_store._hand(store, nap)\n";
 const JOINED_MAKE_REBINDS: &str = "from pkg.joined_defs import _Store, nap, rest\n\nWAITING = _Store(nap)\n\n\ndef rebind(target) -> None:\n    target.hook = rest\n";
 const GENERATED_MODEL: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform()\ndef model(cls: Any) -> Any:\n    return cls\n";
 const GENERATED_MODEL_KEYWORD_ONLY: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform(kw_only_default=True)\ndef model(cls: Any) -> Any:\n    return cls\n";
@@ -2375,6 +2385,57 @@ fn steps_held_functions() -> Vec<Step> {
             vec![save("pkg/joined_store.py", JOINED_STORE_HANDED_ON)],
         )
         .present(JOINED),
+        Step::new(
+            "another module binds the private function to a public name",
+            vec![Action::Create(
+                "pkg/joined_api.py",
+                JOINED_API_PUBLIC.to_owned(),
+            )],
+        )
+        .absent(JOINED),
+        Step::new(
+            "the other module binds it to a private name",
+            vec![save("pkg/joined_api.py", JOINED_API_PRIVATE)],
+        )
+        .present(JOINED),
+        Step::new(
+            "the other module calls the private function through a module alias of it",
+            vec![
+                save("pkg/joined_store.py", JOINED_STORE_ALIASED),
+                save("pkg/joined_api.py", JOINED_API_THROUGH_ALIAS),
+            ],
+        )
+        .present(JOINED),
+        Step::new(
+            "the alias names a function that does not store its parameter",
+            vec![save("pkg/joined_store.py", JOINED_STORE_ALIASED_SKIP)],
+        )
+        .absent(JOINED),
+        Step::new(
+            "the alias names the storing function again",
+            vec![save("pkg/joined_store.py", JOINED_STORE_ALIASED)],
+        )
+        .present(JOINED),
+        Step::new(
+            "the other module calls the alias on its module",
+            vec![save("pkg/joined_api.py", JOINED_API_THROUGH_MODULE)],
+        )
+        .present(JOINED),
+        Step::new(
+            "the alias on its module names a function that does not store its parameter",
+            vec![save("pkg/joined_store.py", JOINED_STORE_ALIASED_SKIP)],
+        )
+        .absent(JOINED),
+        Step::new(
+            "the alias on its module names the storing function again",
+            vec![save("pkg/joined_store.py", JOINED_STORE_ALIASED)],
+        )
+        .present(JOINED),
+        Step::new(
+            "the other module makes no call",
+            vec![save("pkg/joined_api.py", "")],
+        )
+        .absent(JOINED),
         Step::new(
             "the class has no storing method, and the store binds a function that does not wait",
             vec![
