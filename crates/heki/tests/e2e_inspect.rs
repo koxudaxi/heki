@@ -4,7 +4,7 @@
 mod common;
 
 use common::Project;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// `heki inspect --heuristic <args> --output-format json`: exit code, the JSON object, stderr.
 /// The heuristic rules run, as in `Project::check`, so the reports are the same.
@@ -1421,6 +1421,79 @@ fn callers_say_how_and_where_they_call() {
     );
 }
 
+/// `(fqn, line, candidates)` of each callee.
+fn callees_of(r: &Value) -> Vec<(String, u64, u64)> {
+    (r["callees"].as_array().unwrap().iter())
+        .map(|c| {
+            (
+                c["fqn"].as_str().unwrap().to_owned(),
+                c["line"].as_u64().unwrap(),
+                c["candidates"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+const CALLEES: &str = r#"from m import Box, leaf
+
+
+class Made:
+    def __init__(self, x):
+        self.x = x
+
+
+def builds(xs, fn):
+    fn(xs)
+    print(xs)
+    return Made(leaf(xs)), [leaf(x) for x in xs], Box, sum(leaf(x) for x in xs)
+"#;
+
+#[test]
+fn callees_are_the_project_functions_the_calls_run() {
+    let p = Project::new("inspect_callees");
+    p.write("m.py", CALLERS)
+        .write("pkg/__init__.py", "")
+        .write("pkg/n.py", CALLEES);
+    let callees = |symbol: &str| callees_of(&report(&p, symbol));
+    let one = |fqn: &str, line| (fqn.to_owned(), line, 1);
+    // A call a subclass overrides the method of runs one of two candidates, each listed.
+    assert_eq!(
+        callees("run"),
+        [
+            ("m.Base.step".to_owned(), 12, 2),
+            ("m.Sub.step".to_owned(), 12, 2)
+        ]
+    );
+    // A function calling nothing of the project, or only library functions, has none.
+    assert_eq!(callees("leaf"), []);
+    assert_eq!(callees("batch"), [one("m.leaf", 33)]);
+    // Recursion, an awaited call, a property read, and a generator listed once at its call,
+    // where its result is iterated too.
+    assert_eq!(callees("rec"), [one("m.rec", 38), one("m.leaf", 39)]);
+    assert_eq!(callees("waits"), [one("m.job", 47)]);
+    assert_eq!(callees("show"), [one("m.Box.size", 75)]);
+    assert_eq!(callees("walks"), [one("m.rows", 55)]);
+    assert_eq!(callees("hands"), [one("m.relay", 65), one("m.rows", 65)]);
+    // A construction runs the class's `__init__`; a comprehension's calls are the function's,
+    // a generator expression is a function of its own, and a call heki cannot resolve, a
+    // library call, and a class named without a call are none.
+    let builds = report(&p, "pkg.n.builds");
+    assert_eq!(
+        callees_of(&builds),
+        [
+            one("pkg.n.Made.__init__", 12),
+            one("m.leaf", 12),
+            one("m.leaf", 12),
+            one("pkg.n.builds.<locals>.<genexpr>", 12),
+        ]
+    );
+    let first = &builds["callees"][0];
+    assert_eq!(
+        (&first["path"], &first["column"]),
+        (&json!("pkg/n.py"), &json!(12))
+    );
+}
+
 #[test]
 fn caller_lists_stop_at_their_caps() {
     let p = Project::new("inspect_caller_caps");
@@ -1647,22 +1720,25 @@ Loader.load  (pkg.users)
   assumes: libraries outside the ecosystem catalog have no effects; objects of unknown origin changed in place are not tracked
 effects
   blocking_net (called), 2 calls down, whenever it runs
-    users.py:15         users.fetch
-    users.py:35         requests.get
+    pkg/users.py:15     users.fetch
+    pkg/users.py:35     requests.get
   sleep (called), 2 calls down, whenever it runs
-    users.py:15         users.fetch
-    users.py:34         time.sleep
+    pkg/users.py:15     users.fetch
+    pkg/users.py:34     time.sleep
   unpooled_client_alloc (called), 2 calls down, whenever it runs
-    users.py:15         users.fetch
-    users.py:35         requests.get
+    pkg/users.py:15     users.fetch
+    pkg/users.py:35     requests.get
 changes
-  self.items     users.py:14 Loader._remember -> users.py:18
-  global CACHE   directly: users.py:13
+  self.items     pkg/users.py:14 Loader._remember -> pkg/users.py:18
+  global CACHE   directly: pkg/users.py:13
   other objects  not computed (an ownership contract, MUT108, MUT112, or MUT120 propagates them)
 retains   stores url; what it keeps is not computed (needs an ownership contract)
 returns   value: state that outlives the call
+callees   2
+  Loader._remember  pkg/users.py:14
+  fetch             pkg/users.py:15
 callers   1
-  handler  users.py:39
+  handler  pkg/users.py:39
 reports
   pkg/users.py:39  EFF101 `pkg.users.Loader.load` always runs the waiting call `requests.get` on the event loop (2 calls down, on every path)
   pkg/users.py:39  EFF101 `pkg.users.Loader.load` always runs the waiting call `time.sleep` on the event loop (2 calls down, on every path)
@@ -2215,6 +2291,11 @@ fn the_text_form_shows_every_kind_of_fact() {
         &text("callers.Base.step", &[]),
         "(return, 1 of 2 candidates)",
     );
+    has(
+        &text("callers.run", &[]),
+        "callees   2\n  Base.step  callers.py:12  (1 of 2 candidates)\n  Sub.step   callers.py:12  (1 of 2 candidates)\n",
+    );
+    has(&text("callers.leaf", &[]), "callees   none\n");
     let unknown = text("facts.Mixin.execute", &[]);
     has(&unknown, "  pure");
     let top = text("m.chain2", &[]);
@@ -2256,7 +2337,7 @@ fn the_text_form_shows_every_kind_of_fact() {
         "  unknown: unresolved_calls\n  cannot follow\n    vague  itself\n",
     );
     let (_, out, _) = users.heki(&["inspect", "--heuristic", "fetch", "--callers"]);
-    has(&out, "  calls.far  calls.py:5  (return)");
+    has(&out, "  calls.far  pkg/calls.py:5  (return)");
 }
 
 #[test]

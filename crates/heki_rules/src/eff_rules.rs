@@ -16,8 +16,8 @@ use crate::{
 };
 use heki_ast::Span;
 use heki_diagnostics::{
-    Certainty, ContractEntry, Diagnostic, OpenPremise, OpenRecord, UnresolvedCall, UnresolvedSite,
-    UnresolvedWrite,
+    Certainty, ContractEntry, Diagnostic, OpenPremise, OpenRecord, ReadAccess, UnresolvedCall,
+    UnresolvedRead, UnresolvedSite, UnresolvedWrite,
 };
 use heki_effect::guards::{loop_bit, per_item_bit};
 use heki_effect::resolver::NoItems;
@@ -1626,6 +1626,10 @@ enum ListedWhat {
         attribute: Option<String>,
         kind: &'static str,
     },
+    Read {
+        attribute: Option<String>,
+        kind: &'static str,
+    },
 }
 
 /// The sites `found` lists, ordered by place ([`Diagnostic::unresolved_sites`]).
@@ -1660,6 +1664,15 @@ fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
                     function,
                     attribute: attribute.clone(),
                     kind: (*kind).to_owned(),
+                }),
+                ListedWhat::Read { attribute, kind } => UnresolvedSite::Read(UnresolvedRead {
+                    path,
+                    line,
+                    column,
+                    function,
+                    attribute: attribute.clone(),
+                    kind: (*kind).to_owned(),
+                    access: ReadAccess::Read,
                 }),
             }
         })
@@ -2570,11 +2583,21 @@ impl<'a> Reach<'a> {
                 continue;
             }
             let nodes = &self.nodes;
-            note(
+            let attribute = read.name.map(str::to_owned);
+            note_listed(
                 &mut self.unjudged,
-                Unjudged::Reads(read.name.map(str::to_owned)),
+                Unjudged::Reads(attribute.clone()),
                 (func.fqn(), read.span),
                 || (chain_to(nodes, i), read.span, read.kind.describe()),
+                || Listed {
+                    path: (cx.index.file_of(func).expect("summarized")).to_path_buf(),
+                    span: read.span,
+                    function: func.fqn(),
+                    what: ListedWhat::Read {
+                        attribute,
+                        kind: read.kind.as_str(),
+                    },
+                },
             );
         }
     }

@@ -279,6 +279,8 @@ A `scopes` or `allowed-callees` entry naming a method (`Class.method`) names tha
 
 A call that heki resolves to many functions, such as one through a table of more than eight entries, is judged by `allowed-callees` when the list names every function it may reach. The call no longer stays unresolved past the candidate limit.
 
+An `allowed-callees`, `allow-writes`, or `allow-reads` entry can say why it is allowed: list it in a [group with a `reason`](configuration.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the boundary or its defaults table so that an entry without one is a configuration error.
+
 ## 📸 Public API effect changes across pull requests
 
 A change in what a public function does is worth a review even when no rule fires: it starts changing an argument, or doing network I/O. `heki snapshot` saves the effect summaries of the project, and `MUT103` ([`summary-effect-regression`](rules/summary-effect-regression.md), heuristic, opt-in) reports each function that gained an effect since.
