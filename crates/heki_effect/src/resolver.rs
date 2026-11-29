@@ -63,9 +63,9 @@ pub use fields::{
 };
 pub use forwarded::{ForwardedReturn, ForwardingCall};
 pub use handed::{CalledMember, HandingCall};
-pub use sym_paths::{MAX_PATH_SEGMENTS, PathBase, PathReads, PathSegment, SymPath, sym_path};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
+pub use sym_paths::{MAX_PATH_SEGMENTS, PathBase, PathReads, PathSegment, SymPath, sym_path};
 pub(crate) use type_names::type_expression_text;
 
 /// The derived indexes of a [`ProjectDecls`] version (`ProjectDecls::index_changes`).
@@ -10030,7 +10030,8 @@ fn path_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeMap<Stri
             let InstKind::StoreGlobal { name, value } = &inst.kind else {
                 continue;
             };
-            if !stores.once(name) || matches!(path_step(&def, &name_of, *value), PathStep::Text(_)) {
+            if !stores.once(name) || matches!(path_step(&def, &name_of, *value), PathStep::Text(_))
+            {
                 continue;
             }
             let constant = |inst: &Inst| match &inst.kind {
@@ -11626,7 +11627,8 @@ pub(crate) fn path_step<'i>(
     name_of: &impl Fn(VarId) -> Option<String>,
     var: VarId,
 ) -> PathStep<'i> {
-    let path_function = |name: Option<String>| name.filter(|n| PATH_FUNCTIONS.contains(&n.as_str()));
+    let path_function =
+        |name: Option<String>| name.filter(|n| PATH_FUNCTIONS.contains(&n.as_str()));
     let inst = def(var);
     match inst.map(|i| &i.kind) {
         Some(InstKind::Const {
@@ -13378,7 +13380,7 @@ impl<'a> TypeCtx<'a> {
 
     /// The path of the module constant the read `inst` gives (as for [`Self::module_constant`],
     /// [`ProjectDecls::path_constant`]).
-    pub fn path_constant(
+    pub fn read_path_constant(
         &self,
         inst: &Inst,
         module_of: &dyn Fn(VarId) -> Option<String>,

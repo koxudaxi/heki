@@ -180,7 +180,7 @@ fn check_function(
         _ => None,
     };
     let def = |v| shape.inst(v);
-    let constant = |inst: &heki_ir::Inst| tcx.path_constant(inst, &name_of);
+    let constant = |inst: &heki_ir::Inst| tcx.read_path_constant(inst, &name_of);
     let text = |inst: &heki_ir::Inst| tcx.text_constant(inst, &name_of);
     let phi_inputs = |v: VarId, next: &mut Vec<VarId>| match phis.get(&v) {
         Some(inputs) => {
@@ -224,12 +224,22 @@ fn check_function(
         }
         let path = sym_path(&def, &name_of, &reads, path_var);
         for b in boundaries.iter().filter(|b| b.forbid.contains(&access.op)) {
-            let place = match reads_file {
-                None => Place::Unknown,
-                Some(_) => place(cx, b, &path),
+            // An `open` below a root in a mode heki cannot read may read it.
+            let place = match (reads_file, place(cx, b, &path)) {
+                (None, Place::Below(_)) => Place::Unknown,
+                (_, placed) => placed,
             };
             let api = entry.api.clone().unwrap_or_else(|| symbol.clone());
-            report(cx, unit, key, (inst.span, api, access.op), b, &path, &place, out);
+            report(
+                cx,
+                unit,
+                key,
+                (inst.span, api, access.op),
+                b,
+                &path,
+                &place,
+                out,
+            );
         }
     }
 }

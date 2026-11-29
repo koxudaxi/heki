@@ -152,32 +152,77 @@ pub struct PathReads<'r> {
     pub phi_inputs: &'r dyn Fn(VarId, &mut Vec<VarId>) -> bool,
 }
 
-/// The symbolic path of `var`: how [`path_step`] builds it from texts, `__file__`, module
-/// constants, and calls, through copies, phis (joined), loops over a display (its items joined),
-/// and the unpacking of a display. A value whose steps go past [`MAX_PATH_STEPS`], or a phi
-/// reached again before its own path is known (a loop's back edge), is unknown.
+/// The symbolic path of `var`: the chain of steps [`path_step`] builds it by, from its base (a
+/// text, `__file__`, a module constant, a call's result, a phi, a loop over a display, the
+/// unpacking of one). The operands a chain takes (the right side of `/`, the inputs of a phi,
+/// the items of a display) are chains of their own whose operands are read as values only, so
+/// the walk nests two chains deep: a loop's back edge ends there, unknown. Past
+/// [`MAX_PATH_STEPS`] values the path is unknown.
 pub fn sym_path<'i>(
     def: &impl Fn(VarId) -> Option<&'i Inst>,
     name_of: &impl Fn(VarId) -> Option<String>,
     reads: &PathReads<'_>,
     var: VarId,
 ) -> SymPath {
-    let mut walk = Walk {
+    let walk = Walk {
         def,
         name_of,
         reads,
-        steps: 0,
-        open_phis: Vec::new(),
+        steps: std::cell::Cell::new(0),
     };
-    walk.path(var)
+    let value = |v: VarId| walk.chain(v, &|w| walk.value(w));
+    walk.chain(var, &value)
 }
 
 struct Walk<'w, 'r, D, N> {
     def: &'w D,
     name_of: &'w N,
     reads: &'w PathReads<'r>,
-    steps: usize,
-    open_phis: Vec<VarId>,
+    steps: std::cell::Cell<usize>,
+}
+
+/// One step of a chain after its base, applied innermost first.
+enum Op {
+    Join(SymPath),
+    /// `+ text`, or `+` of a value heki does not know (`None`).
+    Concat(Option<String>),
+    Parent,
+    WithName(Option<String>),
+    WithSuffix(Option<String>),
+}
+
+impl SymPath {
+    fn then(self, op: Op) -> Self {
+        match op {
+            Op::Join(other) => self.joined(other),
+            Op::Concat(Some(text)) if text.starts_with('/') => self.pushed_text(&text),
+            Op::Concat(_) => self.last_unknown(),
+            Op::Parent => self.push(PathSegment::Parent),
+            Op::WithName(Some(name)) if !name.contains('/') && !self.is_unknown() => {
+                self.push(PathSegment::Parent).pushed_text(&name)
+            }
+            Op::WithName(_) => self.last_unknown(),
+            Op::WithSuffix(suffix) => match (self.segments.last(), suffix) {
+                (Some(PathSegment::Name(last)), Some(suffix)) => {
+                    let stem = match last.rfind('.') {
+                        Some(dot) if dot > 0 => &last[..dot],
+                        _ => last.as_str(),
+                    };
+                    let name = format!("{stem}{suffix}");
+                    self.push(PathSegment::Parent).push(PathSegment::Name(name))
+                }
+                _ => self.last_unknown(),
+            },
+        }
+    }
+
+    /// The path all of `paths` can be ([`Self::join`]); unknown for none.
+    fn join_all(paths: impl IntoIterator<Item = Self>) -> Self {
+        paths
+            .into_iter()
+            .reduce(|a, b| a.join(&b))
+            .unwrap_or(Self::UNKNOWN)
+    }
 }
 
 impl<'i, D, N> Walk<'_, '_, D, N>
@@ -185,35 +230,89 @@ where
     D: Fn(VarId) -> Option<&'i Inst>,
     N: Fn(VarId) -> Option<String>,
 {
-    fn path(&mut self, var: VarId) -> SymPath {
-        self.steps += 1;
-        if self.steps > MAX_PATH_STEPS {
+    /// Whether the walk may read one more value.
+    fn step(&self) -> bool {
+        self.steps.set(self.steps.get() + 1);
+        self.steps.get() <= MAX_PATH_STEPS
+    }
+
+    /// The path of `var` from the base of its chain, its operands read by `operand`.
+    fn chain(&self, var: VarId, operand: &dyn Fn(VarId) -> SymPath) -> SymPath {
+        let mut ops: Vec<Op> = Vec::new();
+        let mut cur = var;
+        let base = loop {
+            if !self.step() {
+                return SymPath::UNKNOWN;
+            }
+            let mut inputs = Vec::new();
+            if (self.reads.phi_inputs)(cur, &mut inputs) {
+                break SymPath::join_all(inputs.into_iter().map(operand));
+            }
+            match path_step(self.def, self.name_of, cur) {
+                PathStep::Text(text) => break SymPath::of_text(text),
+                PathStep::ModuleFile => {
+                    break SymPath::based(PathBase::ModuleFile(self.reads.module.into()));
+                }
+                PathStep::Copy(src) => cur = src,
+                PathStep::Join(lhs, rhs) => {
+                    ops.push(Op::Join(operand(rhs)));
+                    cur = lhs;
+                }
+                PathStep::Concat(lhs, rhs) => {
+                    ops.push(Op::Concat(self.text(rhs)));
+                    cur = lhs;
+                }
+                PathStep::Parent(obj) => {
+                    ops.push(Op::Parent);
+                    cur = obj;
+                }
+                PathStep::Function(name, args) => match (name.as_str(), args) {
+                    ("os.path.dirname", [arg]) => {
+                        ops.push(Op::Parent);
+                        cur = *arg;
+                    }
+                    ("pathlib.Path" | "pathlib.PurePath", []) => {
+                        break SymPath::based(PathBase::WorkingDirectory);
+                    }
+                    ("pathlib.Path" | "pathlib.PurePath" | "os.path.join", [first, rest @ ..]) => {
+                        ops.extend(rest.iter().rev().map(|a| Op::Join(operand(*a))));
+                        cur = *first;
+                    }
+                    // `str`, `os.fspath`, `os.path.abspath`, `os.path.realpath`,
+                    // `os.path.normpath`: the same file.
+                    (_, [arg]) => cur = *arg,
+                    _ => break SymPath::UNKNOWN,
+                },
+                PathStep::Method(method, recv, args) => {
+                    let text = || args.first().and_then(|a| self.text(*a));
+                    match method {
+                        "joinpath" => ops.extend(args.iter().rev().map(|a| Op::Join(operand(*a)))),
+                        "with_name" => ops.push(Op::WithName(text())),
+                        "with_suffix" => ops.push(Op::WithSuffix(text())),
+                        // `resolve`, `absolute`: the same file.
+                        _ => {}
+                    }
+                    cur = recv;
+                }
+                PathStep::Other(inst) => {
+                    break inst.map_or(SymPath::UNKNOWN, |i| self.base(i, operand));
+                }
+            }
+        };
+        ops.into_iter().rev().fold(base, SymPath::then)
+    }
+
+    /// The path of `var` read as a value: a text, `__file__`, a module constant; any other is
+    /// unknown.
+    fn value(&self, var: VarId) -> SymPath {
+        if !self.step() {
             return SymPath::UNKNOWN;
-        }
-        let mut inputs = Vec::new();
-        if (self.reads.phi_inputs)(var, &mut inputs) {
-            return self.phi(var, &inputs);
         }
         match path_step(self.def, self.name_of, var) {
             PathStep::Text(text) => SymPath::of_text(text),
             PathStep::ModuleFile => SymPath::based(PathBase::ModuleFile(self.reads.module.into())),
-            PathStep::Copy(src) => self.path(src),
-            PathStep::Join(lhs, rhs) => {
-                let lhs = self.path(lhs);
-                let rhs = self.path(rhs);
-                lhs.joined(rhs)
-            }
-            PathStep::Concat(lhs, rhs) => {
-                let lhs = self.path(lhs);
-                match self.text(rhs) {
-                    Some(text) if text.starts_with('/') => lhs.pushed_text(&text),
-                    _ => lhs.last_unknown(),
-                }
-            }
-            PathStep::Parent(obj) => self.path(obj).push(PathSegment::Parent),
-            PathStep::Function(name, args) => self.function(&name, args),
-            PathStep::Method(method, recv, args) => self.method(method, recv, args),
-            PathStep::Other(inst) => inst.map_or(SymPath::UNKNOWN, |i| self.other(i)),
+            PathStep::Other(Some(inst)) => self.base(inst, &|_| SymPath::UNKNOWN),
+            _ => SymPath::UNKNOWN,
         }
     }
 
@@ -229,102 +328,9 @@ where
         }
     }
 
-    fn phi(&mut self, var: VarId, inputs: &[VarId]) -> SymPath {
-        if self.open_phis.contains(&var) {
-            return SymPath::UNKNOWN;
-        }
-        self.open_phis.push(var);
-        let mut out: Option<SymPath> = None;
-        for &input in inputs {
-            let path = self.path(input);
-            out = Some(match out {
-                None => path,
-                Some(p) => p.join(&path),
-            });
-        }
-        self.open_phis.pop();
-        out.unwrap_or(SymPath::UNKNOWN)
-    }
-
-    /// The paths of `items` joined.
-    fn joined_items(&mut self, items: &[VarId]) -> SymPath {
-        let mut out: Option<SymPath> = None;
-        for &item in items {
-            let path = self.path(item);
-            out = Some(match out {
-                None => path,
-                Some(p) => p.join(&path),
-            });
-        }
-        out.unwrap_or(SymPath::UNKNOWN)
-    }
-
-    fn function(&mut self, name: &str, args: &[VarId]) -> SymPath {
-        match name {
-            "os.path.dirname" => match args {
-                [arg] => self.path(*arg).push(PathSegment::Parent),
-                _ => SymPath::UNKNOWN,
-            },
-            "pathlib.Path" | "pathlib.PurePath" if args.is_empty() => {
-                SymPath::based(PathBase::WorkingDirectory)
-            }
-            "pathlib.Path" | "pathlib.PurePath" | "os.path.join" => self.joined_args(args),
-            // `str`, `os.fspath`, `os.path.abspath`, `os.path.realpath`, `os.path.normpath`:
-            // the same file.
-            _ => match args {
-                [arg] => self.path(*arg),
-                _ => SymPath::UNKNOWN,
-            },
-        }
-    }
-
-    /// `first / rest[0] / ...`.
-    fn joined_args(&mut self, args: &[VarId]) -> SymPath {
-        let Some((first, rest)) = args.split_first() else {
-            return SymPath::UNKNOWN;
-        };
-        let first = self.path(*first);
-        rest.iter().fold(first, |p, a| {
-            let next = self.path(*a);
-            p.joined(next)
-        })
-    }
-
-    fn method(&mut self, method: &str, recv: VarId, args: &[VarId]) -> SymPath {
-        let path = self.path(recv);
-        match method {
-            "joinpath" => args.iter().fold(path, |p, a| {
-                let next = self.path(*a);
-                p.joined(next)
-            }),
-            "with_name" => match args.first().and_then(|a| self.text(*a)) {
-                Some(name) if !name.contains('/') && !path.is_unknown() => {
-                    path.push(PathSegment::Parent).pushed_text(&name)
-                }
-                _ => path.last_unknown(),
-            },
-            "with_suffix" => {
-                let suffix = args.first().and_then(|a| self.text(*a));
-                match (path.segments.last(), suffix) {
-                    (Some(PathSegment::Name(last)), Some(suffix)) => {
-                        let stem = match last.rfind('.') {
-                            Some(dot) if dot > 0 => &last[..dot],
-                            _ => last.as_str(),
-                        };
-                        let name = format!("{stem}{suffix}");
-                        path.push(PathSegment::Parent).push(PathSegment::Name(name))
-                    }
-                    _ => path.last_unknown(),
-                }
-            }
-            // `resolve`, `absolute`: the same file.
-            _ => path,
-        }
-    }
-
-    /// A module constant, a module string constant, the call of a named object, an item of a
-    /// display a loop or an unpacking takes.
-    fn other(&mut self, inst: &Inst) -> SymPath {
+    /// A chain's base: a module constant, a module string constant, the call of a named object,
+    /// the items of a display a loop iterates (joined) or an unpacking takes, read by `operand`.
+    fn base(&self, inst: &Inst, operand: &dyn Fn(VarId) -> SymPath) -> SymPath {
         if let Some(path) = (self.reads.constant)(inst) {
             return path;
         }
@@ -339,39 +345,38 @@ where
                 SymPath::based(PathBase::Result(name))
             }),
             InstKind::IterNext { iter, .. } => match self.display_of_iterator(*iter) {
-                Some(items) => self.joined_items(items),
+                Some(items) => SymPath::join_all(items.iter().map(|v| operand(*v))),
                 None => SymPath::UNKNOWN,
             },
             InstKind::SubscriptLoad { obj, index, .. } => {
-                match (self.display(*obj), self.index(*index)) {
-                    (Some(items), Some(i)) => {
-                        let at = if i < 0 {
-                            items.len().checked_sub(i.unsigned_abs() as usize)
-                        } else {
-                            usize::try_from(i).ok()
-                        };
-                        at.and_then(|at| items.get(at))
-                            .map_or(SymPath::UNKNOWN, |item| self.path(*item))
-                    }
-                    _ => SymPath::UNKNOWN,
-                }
+                let item = match (self.display(*obj), self.index(*index)) {
+                    (Some(items), Some(i)) if i < 0 => items
+                        .len()
+                        .checked_sub(usize::try_from(i.unsigned_abs()).unwrap_or(usize::MAX))
+                        .and_then(|at| items.get(at)),
+                    (Some(items), Some(i)) => usize::try_from(i).ok().and_then(|at| items.get(at)),
+                    _ => None,
+                };
+                item.map_or(SymPath::UNKNOWN, |v| operand(*v))
             }
             _ => SymPath::UNKNOWN,
         }
     }
 
-    /// The items of the tuple, list, or set display `var` is, through copies.
-    fn display(&self, mut var: VarId) -> Option<&'i [VarId]> {
-        loop {
-            match &(self.def)(var)?.kind {
-                InstKind::Copy { src, .. } => var = *src,
-                InstKind::AllocBuiltin {
-                    kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
-                    elems,
-                    ..
-                } => return Some(elems),
-                _ => return None,
-            }
+    /// The items of the tuple, list, or set display `var` is, through one copy.
+    fn display(&self, var: VarId) -> Option<&'i [VarId]> {
+        let inst = (self.def)(var)?;
+        let inst = match &inst.kind {
+            InstKind::Copy { src, .. } => (self.def)(*src)?,
+            _ => inst,
+        };
+        match &inst.kind {
+            InstKind::AllocBuiltin {
+                kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
+                elems,
+                ..
+            } => Some(elems),
+            _ => None,
         }
     }
 

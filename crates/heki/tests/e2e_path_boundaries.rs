@@ -70,11 +70,18 @@ def test_a():
     let found = reports("path_issue", "", test);
     assert_eq!(lines(&found), [9, 11], "{found:?}");
     assert!(
-        found[0].1.contains("`pathlib.Path.read_text` reads a path below the root `tests/data/expected`")
-            && found[0].1.contains("the file of `tests.test_a` / `../data/expected/a.txt`"),
+        found[0]
+            .1
+            .contains("`pathlib.Path.read_text` reads a path below the root `tests/data/expected`")
+            && found[0]
+                .1
+                .contains("the file of `tests.test_a` / `../data/expected/a.txt`"),
         "{found:?}"
     );
-    assert!(found[1].1.contains("lists the result of a sanitizer"), "{found:?}");
+    assert!(
+        found[1].1.contains("lists the result of a sanitizer"),
+        "{found:?}"
+    );
 }
 
 #[test]
@@ -135,11 +142,15 @@ def test_d(path, mode, flag):
     while flag:
         p = p / "x"
     p.read_text()
+    open(EXPECTED / ".." / "other.txt", mode).read()
 "#;
     assert_eq!(reports("path_unresolved_ignored", "", test), []);
     let found = reports("path_unresolved", "unresolved = \"report\"\n", test);
     assert_eq!(lines(&found), [7, 8, 9, 13], "{found:?}");
-    assert!(found.iter().all(|(_, m)| m.contains("cannot place")), "{found:?}");
+    assert!(
+        found.iter().all(|(_, m)| m.contains("cannot place")),
+        "{found:?}"
+    );
 }
 
 #[test]

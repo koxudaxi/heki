@@ -1119,7 +1119,9 @@ pub enum RuleConfigError {
     #[error("{0} `invalidation` contracts declared; at most {MAX_INVALIDATIONS} are supported")]
     TooManyInvalidations(usize),
     /// A `forbid` token or a `roots` entry of a path boundary heki cannot read.
-    #[error("invalid `{key}` entry `{value}` in path-boundaries `{contract}` (expected {expected})")]
+    #[error(
+        "invalid `{key}` entry `{value}` in path-boundaries `{contract}` (expected {expected})"
+    )]
     PathBoundaryEntry {
         contract: String,
         key: &'static str,
