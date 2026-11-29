@@ -2,7 +2,8 @@
 //! arguments (`partial(f, a, k=b)(c)` calls `f(a, c, k=b)`). The call targets and the receiver
 //! typing both read calls of such objects this way.
 
-use heki_ir::VarId;
+use heki_ir::{Inst, VarId};
+use heki_kb::{ArgFact, LiteralValue};
 
 /// What calling a `functools.partial` object calls ([`Partial::of`]).
 pub(crate) struct Partial {
@@ -131,4 +132,23 @@ impl Partial {
             star_from: star_from.map(|s| u8::try_from(s).unwrap_or(u8::MAX)),
         })
     }
+}
+
+/// What a call passing `var` knows of it, for a value a `functools.partial` object holds for a
+/// keyword ([`crate::types::HeldKeywords`]): a literal's fact ([`crate::guards::literal_fact`]),
+/// else its constant through `globals` and the flags it sets through the names `name_of` gives
+/// ([`crate::resolver::arg_fact`]). The class of any other value is not kept: only constants
+/// decide what a call through the object runs ([`crate::types::HeldKeywords::all_constant`]).
+pub(crate) fn held_fact<'i>(
+    def: impl Fn(VarId) -> Option<&'i Inst>,
+    name_of: impl Fn(VarId) -> Option<String>,
+    globals: &dyn Fn(&Inst) -> Option<LiteralValue>,
+    var: VarId,
+) -> ArgFact {
+    if let Some(fact) =
+        crate::resolver::const_literal(&def, var).and_then(crate::guards::literal_fact)
+    {
+        return fact;
+    }
+    crate::resolver::arg_fact(def, |_| None, name_of, globals, &|_| false, var)
 }

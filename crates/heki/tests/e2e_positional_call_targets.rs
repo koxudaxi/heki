@@ -192,9 +192,9 @@ fn a_project_function_position_and_its_keyword_match_the_same_target() {
 }
 
 #[test]
-fn a_keyword_a_mapping_repeats_binds_no_constant_of_a_library_call() {
-    // `sep` is passed twice, so the call raises `TypeError` and no value is passed for it,
-    // whereas the mapping alone binds `sep`.
+fn a_parameter_bound_twice_binds_no_constant_of_a_library_call() {
+    // `sep` is passed twice, by a mapping or by position and keyword, so the call raises
+    // `TypeError` and no value is passed for it, whereas the mapping alone binds `sep`.
     let refs = r##"def repeated_keyword(reference: str) -> list[str]:
     extra = {"sep": "#"}
     return reference.split(sep="#", **extra)
@@ -203,12 +203,25 @@ fn a_keyword_a_mapping_repeats_binds_no_constant_of_a_library_call() {
 def unpacked_keyword(reference: str) -> list[str]:
     extra = {"sep": "#"}
     return reference.split(**extra)
+
+
+def position_and_keyword(reference: str) -> list[str]:
+    return reference.split("#", sep="#")
 "##;
-    let target = r##"builtins.str.split(sep="#")"##;
-    let p = project_of(
-        "positional_call_targets_repeated",
-        &format!("['{target}']"),
-        refs,
-    );
-    assert_eq!(reports(&p), vec![calls(8, "unpacked_keyword", target)]);
+    let targets = [
+        r##"builtins.str.split(sep="#")"##,
+        r##"builtins.str.split("#")"##,
+    ];
+    for (i, target) in targets.into_iter().enumerate() {
+        let p = project_of(
+            &format!("positional_call_targets_repeated_{i}"),
+            &format!("['{target}']"),
+            refs,
+        );
+        assert_eq!(
+            reports(&p),
+            vec![calls(8, "unpacked_keyword", target)],
+            "{target}"
+        );
+    }
 }

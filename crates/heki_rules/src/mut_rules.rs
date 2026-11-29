@@ -2,6 +2,7 @@
 //! `MUT113`, `MUT119`, `MUT120`, `MUT201`, `MUT202`, `MUT203`, `MUT204`
 //! (docs/ANALYSIS_AND_KB_SPEC.md section 2.3).
 
+use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
 use crate::{
     CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller, SitesBySpan,
@@ -949,6 +950,17 @@ impl ContractTarget {
         (self.attr.as_ref()).is_some_and(|pattern| pattern.matches_on_unknown(attr, family))
     }
 
+    /// Whether the target, as an allowance, names the member `attr` of `class` (`None`: a name
+    /// computed at run time, which only a bare `*` names) as a whole, not one of its entries.
+    pub(crate) fn allows_member(&self, class: &str, attr: Option<&str>) -> bool {
+        self.key.is_none()
+            && self.classes.contains(class)
+            && match attr {
+                Some(attr) => self.matches_attr(attr),
+                None => (self.attr.as_ref()).is_some_and(MemberPattern::names_every_member),
+            }
+    }
+
     /// Whether `site` writes the target: its class and attribute, and for an item target the
     /// entry with its key (a write of the whole container, or with a computed key, writes the
     /// attribute only).
@@ -1036,6 +1048,12 @@ impl MemberPattern {
     /// may be one of any class.
     pub(crate) fn names_any_class(&self) -> bool {
         self.holders.is_none()
+    }
+
+    /// Whether the pattern is a bare `*`, which also names a member whose name is computed at
+    /// run time.
+    pub(crate) fn names_every_member(&self) -> bool {
+        self.pattern.module().is_none() && self.pattern.name().text() == "*"
     }
 }
 
@@ -1403,6 +1421,9 @@ pub(crate) struct Allowance {
     exempt_names: FxHashSet<String>,
     /// `exempt-methods` entries with a dot or a glob.
     exempt_patterns: Vec<FunctionMatcher>,
+    /// Each `exempt-methods` entry in list order: a name of `exempt_names`, or the place of
+    /// its pattern in `exempt_patterns`.
+    exempt_entries: Vec<ExemptEntry>,
     forbidden: Vec<FunctionMatcher>,
     /// Functions the contract guards (`call-owners` targets): they are part of the guarded
     /// operation, whose calls are checked where they are made, so they may use each other.
@@ -1415,10 +1436,21 @@ pub(crate) struct Allowance {
     /// The project protocols `allowed-protocols` names, with their subclasses unless
     /// `protocol-subclasses = false` ([`Self::allows_protocol`]).
     protocols: FxHashSet<String>,
+    /// The protocols of each `allowed-protocols` entry, in list order.
+    protocol_entries: Vec<FxHashSet<String>>,
+    /// Where an access an entry allows is marked (`unused-allowances`).
+    marks: OwnerMarks,
     /// With `unresolved = "report"`: the functions some code hands on as values
     /// ([`CheckContext::escaping_functions`]), which have callers heki does not see. Each judges
     /// its accesses itself, as if it had no callers ([`delegated_reports`]).
     escaping: Option<std::sync::Arc<FxHashSet<FuncKey>>>,
+}
+
+/// An `exempt-methods` entry of an [`Allowance`].
+#[derive(Debug, Clone)]
+enum ExemptEntry {
+    Name(String),
+    Pattern(usize),
 }
 
 /// The functions a `call-owners` contract guards, and which of its targets (indices into the
@@ -1802,15 +1834,19 @@ impl Allowance {
             allowed: places(keys.allowed.0, keys.allowed.1, overrides)?,
             exempt_names: FxHashSet::default(),
             exempt_patterns: Vec::new(),
+            exempt_entries: Vec::new(),
             forbidden: places(keys.forbidden.0, keys.forbidden.1, overrides)?,
             targets: None,
             attribution: Attribution::CallGraph,
             own_receiver: false,
             protocols: FxHashSet::default(),
+            protocol_entries: Vec::new(),
+            marks: OwnerMarks::default(),
             escaping: None,
         };
         for e in keys.exempt.0 {
             if e.contains(['.', ':']) || has_glob_syntax(e) {
+                (out.exempt_entries).push(ExemptEntry::Pattern(out.exempt_patterns.len()));
                 out.exempt_patterns.push(FunctionMatcher::place(
                     e,
                     keys.exempt.1,
@@ -1818,16 +1854,56 @@ impl Allowance {
                     false,
                 )?);
             } else {
+                out.exempt_entries.push(ExemptEntry::Name(e.clone()));
                 out.exempt_names.insert(e.clone());
             }
         }
         Ok(out)
     }
 
+    /// Whether the contract allows the accesses `key` makes, marking the entries that name it
+    /// ([`Self::with_marks`]). A walk that only looks for allowed functions on its way asks
+    /// [`Self::admits`], and marks what it found once its answer stands.
     pub(crate) fn allows(&self, key: &FuncKey) -> bool {
+        let allowed = self.admits(key);
+        if allowed {
+            self.mark(key);
+        }
+        allowed
+    }
+
+    /// [`Self::allows`] without marking the entries.
+    pub(crate) fn admits(&self, key: &FuncKey) -> bool {
         self.exempts(key)
             || self.names_allowed(key)
             || self.targets.as_ref().is_some_and(|t| t.any(key))
+    }
+
+    /// Mark the entries of `allowed-*` and `exempt-methods` that name `key`.
+    pub(crate) fn mark(&self, key: &FuncKey) {
+        if !self.marks.is_on() {
+            return;
+        }
+        for (position, m) in self.allowed.iter().enumerate() {
+            if m.matches(key) {
+                self.marks.allowed.set(position);
+            }
+        }
+        let name = key.qualname.rsplit('.').next().unwrap_or(&key.qualname);
+        for (position, e) in self.exempt_entries.iter().enumerate() {
+            let names = match e {
+                ExemptEntry::Name(n) => n == name,
+                ExemptEntry::Pattern(p) => self.exempt_patterns[*p].matches(key),
+            };
+            if names {
+                self.marks.exempt.set(position);
+            }
+        }
+    }
+
+    /// The same allowance, marking the entries that allow an access in `marks`.
+    pub(crate) fn with_marks(self, marks: OwnerMarks) -> Self {
+        Self { marks, ..self }
     }
 
     /// Whether the contract only narrows where it applies (`forbidden-*` without any `allowed-*`
@@ -1902,9 +1978,15 @@ impl Allowance {
         }
     }
 
-    /// The same allowance, allowing the accesses through values typed with `protocols`.
-    pub(crate) fn with_protocols(self, protocols: FxHashSet<String>) -> Self {
-        Self { protocols, ..self }
+    /// The same allowance, allowing the accesses through values typed with the protocols of
+    /// each `allowed-protocols` entry (`by_entry`).
+    pub(crate) fn with_protocols(self, by_entry: Vec<FxHashSet<String>>) -> Self {
+        let protocols = by_entry.iter().flatten().cloned().collect();
+        Self {
+            protocols,
+            protocol_entries: by_entry,
+            ..self
+        }
     }
 
     /// The same allowance, judging the accesses of the functions some code hands on as values
@@ -1937,7 +2019,16 @@ impl Allowance {
         protocol: &str,
         member: &str,
     ) -> bool {
-        self.protocols.contains(protocol) && decls.protocol_declares(protocol, member)
+        let allowed =
+            self.protocols.contains(protocol) && decls.protocol_declares(protocol, member);
+        if allowed && self.marks.protocols.is_on() {
+            for (position, named) in self.protocol_entries.iter().enumerate() {
+                if named.contains(protocol) {
+                    self.marks.protocols.set(position);
+                }
+            }
+        }
+        allowed
     }
 
     /// The same allowance, allowing the accesses through a method's own receiver or not.
@@ -1976,8 +2067,10 @@ impl Allowance {
     /// Whether the functions `key` runs access inside it ([`runs_inside_allowed`]): `key` is
     /// allowed or exempt, and the code of the functions it runs is not judged by itself alone
     /// (`attribution = "call-graph"`).
+    /// It marks no entry: the walks asking it mark the allowed functions they found once they
+    /// end inside allowed contexts.
     pub(crate) fn allows_callees(&self, key: &FuncKey) -> bool {
-        !self.is_lexical() && self.allows(key)
+        !self.is_lexical() && self.admits(key)
     }
 
     /// The function an access made in `func` is judged in: `func`, or with `attribution =
@@ -2322,6 +2415,8 @@ fn runs_inside_allowed_through(
     let mut visited: FxHashSet<(FuncKey, Facts, u64)> = FxHashSet::default();
     visited.insert((func.clone(), facts, obj));
     let mut allowed_contexts = false;
+    // The allowed functions the paths end in, marked once every path ends in one.
+    let mut allowed_on_paths: Vec<&FuncKey> = Vec::new();
     let mut first = Some(first);
     while let Some((callee, facts, obj)) = queue.pop_front() {
         let mut callers = callers_of(cx, sites, &callee, facts);
@@ -2344,10 +2439,13 @@ fn runs_inside_allowed_through(
                 }
                 continue;
             }
-            if allowance.allows_callees(c.caller)
-                || c.via.is_some_and(|p| allowance.allows_callees(p))
-                || initializes_itself(cx, c.caller, family, caller_obj)
-            {
+            let allowed = std::iter::once(c.caller)
+                .chain(c.via)
+                .find(|k| allowance.allows_callees(k));
+            if let Some(allowed) = allowed {
+                allowed_on_paths.push(allowed);
+                allowed_contexts = true;
+            } else if initializes_itself(cx, c.caller, family, caller_obj) {
                 allowed_contexts = true;
             } else if is_initializer(c.caller) {
                 return false;
@@ -2355,6 +2453,9 @@ fn runs_inside_allowed_through(
                 queue.push_back((c.caller.clone(), c.into, caller_obj));
             }
         }
+    }
+    if allowed_contexts {
+        allowed_on_paths.into_iter().for_each(|k| allowance.mark(k));
     }
     allowed_contexts
 }
@@ -3117,7 +3218,7 @@ fn protocols_written_through<'s>(
         .collect()
 }
 
-/// The project classes the `allowed-protocols` patterns of a contract name, with their subclasses
+/// The project classes each `allowed-protocols` pattern of a contract names, with their subclasses
 /// unless `protocol-subclasses = false` (a class that is no protocol allows nothing,
 /// [`Allowance::allows_protocol`]).
 pub(crate) fn named_protocols(
@@ -3125,18 +3226,14 @@ pub(crate) fn named_protocols(
     all: &[ContractClass],
     (patterns, subclasses): (&[String], Option<bool>),
     context: &'static str,
-) -> Result<FxHashSet<String>, RuleConfigError> {
+) -> Result<Vec<FxHashSet<String>>, RuleConfigError> {
     let subclasses = Subclasses::of(subclasses);
-    let mut out = FxHashSet::default();
-    for p in patterns {
-        out.extend(class_set(
-            cx,
-            &DottedPattern::new(p, context)?,
-            all,
-            subclasses,
-        ));
-    }
-    Ok(out)
+    (patterns.iter())
+        .map(|p| {
+            let pattern = DottedPattern::new(p, context)?;
+            Ok(class_set(cx, &pattern, all, subclasses))
+        })
+        .collect()
 }
 
 /// `targets-call-each-other` values; the first is the default.
@@ -3435,7 +3532,12 @@ pub(crate) fn mut201(
                 (&rule.allowed_protocols, rule.protocol_subclasses),
                 "write-owners.allowed-protocols",
             )?)
-            .with_escaping(escaping_for(cx, report_unresolved, &escaping));
+            .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_marks(AllowanceUses::owner(
+                cx.allowance_uses,
+                "write-owners",
+                index,
+            ));
         let mut forbid_cached = FxHashSet::default();
         for p in &rule.forbid_cached_property_on {
             let p = DottedPattern::new(p, "write-owners.forbid-cached-property-on")?;
@@ -3506,12 +3608,7 @@ pub(crate) fn mut201(
             for site in &s.typed_field_write_sites {
                 for (r, rule) in rules.iter().enumerate() {
                     // Constructing an object is no write of its owners' state.
-                    if rule.allow_fresh && site.construction == Construction::Yes
-                        || site.through_protocol
-                            && protocols.get(&write_of(site)).is_some_and(|p| {
-                                rule.allowance.allows_protocol(cx.decls, p, &site.attr)
-                            })
-                    {
+                    if rule.allow_fresh && site.construction == Construction::Yes {
                         continue;
                     }
                     let lexical = rule.allowance.is_lexical();
@@ -3525,6 +3622,14 @@ pub(crate) fn mut201(
                     let (judged, obj_params) =
                         rule.allowance.judged_access(cx.decls, key, site.obj_params);
                     for (ti, written) in rule.written(site, &named_members) {
+                        // Asked for a written target only: it marks the protocol's entries.
+                        if site.through_protocol
+                            && protocols.get(&write_of(site)).is_some_and(|p| {
+                                rule.allowance.allows_protocol(cx.decls, p, &site.attr)
+                            })
+                        {
+                            continue;
+                        }
                         let family = match written {
                             Written::Target(t) => &t.classes,
                             Written::Unlisted(family) => family,
@@ -3575,11 +3680,18 @@ pub(crate) fn mut201(
                         }
                         // A helper handed the field that changes it only inside allowed
                         // writers or exempt methods.
+                        let allowed_callees = std::cell::RefCell::new(Vec::new());
                         if site.kind.through_helper()
                             && !indirect_write_outside(cx, sites, site, |callee| {
-                                rule.allowance.allows(callee)
+                                let allowed = rule.allowance.admits(callee);
+                                if allowed {
+                                    allowed_callees.borrow_mut().push(callee.clone());
+                                }
+                                allowed
                             })
                         {
+                            (allowed_callees.into_inner().iter())
+                                .for_each(|k| rule.allowance.mark(k));
                             continue;
                         }
                         // A function that only runs inside the owner's operations (every caller
@@ -5257,7 +5369,12 @@ pub(crate) fn mut203<'c>(
                 (&rule.allowed_protocols, rule.protocol_subclasses),
                 "read-owners.allowed-protocols",
             )?)
-            .with_escaping(escaping_for(cx, report_unresolved, &escaping)),
+            .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_marks(AllowanceUses::owner(
+                cx.allowance_uses,
+                "read-owners",
+                index,
+            )),
             note: rule.message.as_deref(),
             report_unresolved,
         });
@@ -5281,12 +5398,6 @@ pub(crate) fn mut203<'c>(
             .filter(|r| r.counts_for_contracts())
         {
             for (contract, (rule, inside)) in rules.iter().zip(&mut inside).enumerate() {
-                if rule
-                    .allowance
-                    .allows_protocol(cx.decls, &read.class_qualname, &read.attr)
-                {
-                    continue;
-                }
                 for (k, (t, inside)) in rule
                     .targets
                     .iter()
@@ -5294,6 +5405,11 @@ pub(crate) fn mut203<'c>(
                     .enumerate()
                     .filter(|(_, (t, _))| t.matches_read(cx.decls, read))
                 {
+                    // Asked for a read target only: it marks the protocol's entries.
+                    if (rule.allowance).allows_protocol(cx.decls, &read.class_qualname, &read.attr)
+                    {
+                        continue;
+                    }
                     let named = read_member(t, read);
                     let walk = || {
                         delegated_reports(

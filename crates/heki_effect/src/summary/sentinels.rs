@@ -1,7 +1,7 @@
 //! The local facts `MUT118` joins across the project: comparisons by identity of an attribute
 //! with an `object()` sentinel, and `copy.deepcopy` calls of an object of a project class.
 
-use super::Extractor;
+use super::{Extractor, Passed};
 use crate::resolver::{Callee, Val};
 use crate::{DeepCopySite, SentinelTest};
 use heki_ast::Span;
@@ -39,19 +39,17 @@ impl<'a> Extractor<'a> {
     }
 
     /// Record a call of `callee` that is `copy.deepcopy` with one positional argument and no
-    /// `memo`, of an object of a project class ([`crate::EffectSummary::deep_copies`]).
-    pub(super) fn deep_copy(
-        &mut self,
-        callee: &Callee,
-        args: &[VarId],
-        kwargs: &[(Option<String>, VarId)],
-        star_from: Option<u8>,
-        span: Span,
-    ) {
+    /// `memo` (no keyword held either), of an object of a project class ([`crate::EffectSummary::deep_copies`]).
+    pub(super) fn deep_copy(&mut self, callee: &Callee, passed: Passed<'_>, span: Span) {
         if !matches!(callee, Callee::External(fqn) if fqn == "copy.deepcopy") {
             return;
         }
-        let ([arg], [], None) = (args, kwargs, star_from) else {
+        let ([arg], [], None, true) = (
+            passed.args,
+            passed.kwargs,
+            passed.star_from,
+            passed.held.is_empty(),
+        ) else {
             return;
         };
         let classes = self.project_classes(*arg);
