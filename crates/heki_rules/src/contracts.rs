@@ -999,6 +999,7 @@ pub(crate) fn contract_table_of_rule(code: &str) -> Option<&'static str> {
         "EFF201" => "effect-boundaries",
         "MUT208" => "invalidation",
         "IMP201" | "IMP202" => "import-boundaries",
+        "EFF202" => "path-boundaries",
         _ => return None,
     })
 }
