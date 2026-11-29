@@ -2483,10 +2483,12 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      (`readonly::returned_into`, the one transfer for the call edge, a declared producer's seed,
      and the variant merge) into `returned_items`; `returns_protected` stays the value of the
      other exits. A read at a position of a value that may be a tuple there (in the caller, the
-     same transfer forward: `Mut202Fn::tuple_pass`) reads only what the tuples hold there,
-     never the value another exit returns; a read of a value no tuple display decides is an item
-     or an element of it, and dynamic subscripts, slices, `*` unpacking and iteration read the
-     whole value as before. The positions are bounded (`MAX_ITEM_DEPTH` 3 deep, `MAX_ITEMS` 8
+     same transfer forward: `Mut202Fn::tuple_facts`) an item of target unpacking reads only what
+     the tuples hold there, never the value another exit returns, while a constant subscript
+     reads that position and also an item of the value where it is no tuple
+     (`readonly::position_reads_other_values`); a read of a value no tuple display decides is an
+     item or an element of it, and dynamic subscripts, slices, starred targets and iteration read
+     the whole value as before. The positions are bounded (`MAX_ITEM_DEPTH` 3 deep, `MAX_ITEMS` 8
      items, `MAX_ITEM_ENTRIES` 32 positions per function and tuples per value); past a bound a
      position is unknown (`ReturnedItems::open`, absorbing), and nothing is reported from it. A
      cached function's or a declared producer's own result is shared as a whole, positions and
