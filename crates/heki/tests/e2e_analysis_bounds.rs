@@ -3486,6 +3486,19 @@ fn fixtures_of_one_name_requesting_it_join_once_per_module() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// A conftest storing a list in `pytest_plugins` six thousand times: the body is checked for
+/// uses of the lists once, for all of them, not once per list.
+#[test]
+fn many_lists_stored_as_pytest_plugins_are_checked_in_one_pass() {
+    let found = check_linear(6_000, |stores| {
+        let source = "pytest_plugins = [\"pkg.fixtures\"]\n".repeat(stores);
+        let p = Project::new(&format!("bounds_plugin_lists_{stores}"));
+        p.write("tests/conftest.py", &source);
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// Six thousand tests requesting a fixture renamed `fx` by `name=`, in a module binding six
 /// thousand names by imports: pytest registers a renamed fixture by its `name=` whatever name a
 /// module binds it to, so the lookup of `fx` reads the names a module binds, once per module and
@@ -3571,6 +3584,25 @@ fn names_a_conftest_binds_stop_at_the_budget_of_the_test_module() {
             )
             .write("tests/conftest.py", &(lines.join("\n") + "\n"))
             .write("tests/test_one.py", "def test_one(fx):\n    fx.save()\n");
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Seventy plugin modules whose `pytest_plugins` each name all seventy: the entries are read as
+/// steps of the requesting module's budget, past which `fx` stays open.
+#[test]
+fn plugin_entries_stop_at_the_budget_of_the_test_module() {
+    let found = check_past_budgets(70, &["fixture plugins"], |plugins| {
+        let names: Vec<String> = (0..plugins).map(|i| format!("\"pkg.p{i}\"")).collect();
+        let listed = format!("pytest_plugins = [{}]\n", names.join(", "));
+        let p = Project::new(&format!("bounds_fixture_plugin_entries_{plugins}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write("tests/test_one.py", "def test_one(fx):\n    fx.save()\n");
+        for i in 0..plugins {
+            p.write(&format!("pkg/p{i}.py"), &listed);
+        }
         p
     });
     assert!(found.is_empty(), "{found:#?}");

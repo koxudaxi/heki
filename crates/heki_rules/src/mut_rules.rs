@@ -4961,10 +4961,19 @@ impl<'a> Mut202Fn<'a> {
     /// The tuples each value may be, from the project calls and property reads returning them,
     /// through copies, phis and reads of their positions: a fixpoint over the function's values
     /// ([`fixpoint`]) whose facts only grow, each value's to a bounded number. Past the budget the
-    /// tuples are unknown: no value's positions are known.
+    /// tuples are unknown: no value's positions are known. A function with no call or getter read
+    /// has no tuple to find, and costs no step.
     fn tuple_facts(&self) -> Answer<FxHashMap<VarId, TupleOrigins<'a>>> {
         let shape = &self.ix.shape;
         let f = self.f;
+        let returns_tuples = |inst: &Inst| match &inst.kind {
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => true,
+            InstKind::AttrLoad { attr, .. } => self.returns.getters.contains(attr.as_str()),
+            _ => false,
+        };
+        if !(f.blocks.iter()).any(|b| b.insts.iter().any(returns_tuples)) {
+            return Answer::Known(FxHashMap::default());
+        }
         let sites: Vec<(VarId, TupleSite)> = (f.blocks.iter())
             .flat_map(|b| {
                 let phis = b.phis.iter().map(|p| (p.dst, TupleSite::Phi(p)));

@@ -492,6 +492,23 @@ def test_joined(db, tmp_path):
     tmp_path.write_text("")
 "#;
 
+const LISTED_ARGNAMES: &str = r#"import pytest
+
+from pkg.db import Db
+
+
+@pytest.mark.parametrize(["db", "other"], [(Db(), 1)])
+def test_listed(db, tmp_path):
+    db.save()
+    tmp_path.write_text("")
+
+
+@pytest.mark.parametrize(argnames=("db",), argvalues=[Db()])
+def test_tupled(db, tmp_path):
+    db.save()
+    tmp_path.write_text("")
+"#;
+
 #[test]
 fn parametrize_through_a_name_or_of_names_built_at_run_time() {
     // A mark bound to another name parametrizes `db`, which `client(db)` may then get.
@@ -504,6 +521,21 @@ fn parametrize_through_a_name_or_of_names_built_at_run_time() {
         [
             calls("tests/conftest.py", 16, "client", path),
             calls("tests/test_marks.py", 11, "test_aliased", path),
+            calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
+            calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ]
+    );
+
+    // Argnames in a list or a tuple name their parameters.
+    let p = plugin_project("pytest_fixtures_listed_names", "[project]\nname = \"t\"\n");
+    p.write("tests/test_listed.py", LISTED_ARGNAMES);
+    assert_eq!(
+        reports(&p),
+        [
+            calls("tests/conftest.py", 16, "client", path),
+            calls("tests/test_listed.py", 9, "test_listed", path),
+            calls("tests/test_listed.py", 15, "test_tupled", path),
             calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
             calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
             calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
@@ -532,7 +564,7 @@ from pkg.db import Db
 if sys.version_info >= (3, 12):
     pytest_plugins = ["pkg.fixtures"]
 else:
-    pytest_plugins = ["pkg.legacy_fixtures", "outside_plugin"]
+    pytest_plugins = "pkg.legacy_fixtures,pkg.fixtures"
 
 
 @pytest.fixture
@@ -558,8 +590,7 @@ const VERSIONED_TESTS: &str = r#"def test_versions(shared, legacy, tmp_path):
 
 #[test]
 fn pytest_plugins_set_on_two_paths_or_from_another_module() {
-    // Either assignment may run: the plugins of both are read, and a plugin outside the
-    // project holds no fixture of the project.
+    // Either assignment may run: the plugins of both are read. pytest splits a string at commas.
     let p = plugin_project("pytest_fixtures_plugins_twice", "[project]\nname = \"t\"\n");
     p.write("tests/conftest.py", VERSIONED_PLUGINS)
         .write("pkg/legacy_fixtures.py", LEGACY_FIXTURES)
@@ -598,6 +629,277 @@ fn pytest_plugins_set_on_two_paths_or_from_another_module() {
         ]
     );
 }
+
+/// The line of `text` that `needle` starts, from 1.
+fn line_of(text: &str, needle: &str) -> u64 {
+    let at = text.find(needle).unwrap();
+    1 + text[..at].matches('\n').count() as u64
+}
+
+/// [`PLUGIN_CONFTEST`] with `plugins` in place of its `pytest_plugins`.
+fn plugins_conftest(plugins: &str) -> String {
+    PLUGIN_CONFTEST.replace("pytest_plugins = [\"pkg.fixtures\"]", plugins)
+}
+
+const MORE_FIXTURES: &str = r#"import pytest
+
+from pkg.db import Other
+
+
+@pytest.fixture
+def shared() -> Other:
+    return Other()
+"#;
+
+#[test]
+fn pytest_plugins_heki_cannot_list_leave_the_names_open() {
+    // Each value may load another plugin, which may give `tmp_path` or `shared`: both stay open.
+    let unlisted = [
+        "pytest_plugins = [name for name in [\"pkg.fixtures\"]]",
+        "pytest_plugins = [\"pkg.fixtures\"]\npytest_plugins.append(\"pkg.more\")",
+        "pytest_plugins = [\"pkg.fixtures\"]\npytest_plugins += [\"pkg.more\"]",
+        "pytest_plugins = list([\"pkg.fixtures\"])",
+        "pytest_plugins = more = [\"pkg.fixtures\"]\nmore.append(\"pkg.more\")",
+        "pytest_plugins = [\"pkg.fixtures\"]\nif load():\n    pytest_plugins = [\"pkg.fixtures\"]\npytest_plugins.append(\"pkg.more\")",
+        "def load():\n    global pytest_plugins\n    pytest_plugins = [\"pkg.more\"]\n\n\npytest_plugins = [\"pkg.fixtures\"]\nload()",
+        "from pkg.plugin_list import pytest_plugins",
+        "pytest_plugins = [\"pkg.fixtures\", \"outside_plugin\"]",
+    ];
+    for plugins in unlisted {
+        let p = plugin_project("pytest_fixtures_unlisted", "[project]\nname = \"t\"\n");
+        let conftest = plugins_conftest(plugins);
+        p.write("tests/conftest.py", &conftest)
+            .write("pkg/more.py", MORE_FIXTURES)
+            .write(
+                "pkg/plugin_list.py",
+                "pytest_plugins = [\"pkg.fixtures\"]\n",
+            );
+        let db = line_of(&conftest, "    db.save()");
+        assert_eq!(
+            reports(&p),
+            [
+                calls("tests/conftest.py", db, "client", "pkg.db.Db.save"),
+                calls("tests/test_plugins.py", 7, "test_plugins", "pkg.db.Db.save"),
+                calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+            ],
+            "{plugins}"
+        );
+    }
+
+    // A tuple nothing can grow, and pytest's own plugins, which give only pytest's fixtures.
+    let listed = [
+        "pytest_plugins = (\"pkg.fixtures\",)\nassert pytest_plugins",
+        "pytest_plugins = [\"pytester\", \"pkg.fixtures\", \"_pytest.pytester\"]",
+    ];
+    for plugins in listed {
+        let p = plugin_project("pytest_fixtures_listed", "[project]\nname = \"t\"\n");
+        let conftest = plugins_conftest(plugins);
+        p.write("tests/conftest.py", &conftest);
+        let db = line_of(&conftest, "    db.save()");
+        let path = "pathlib.Path.write_text";
+        assert_eq!(
+            reports(&p),
+            [
+                calls("tests/conftest.py", db, "client", "pkg.db.Db.save"),
+                calls("tests/conftest.py", db + 1, "client", path),
+                calls("tests/test_plugins.py", 6, "test_plugins", "pkg.db.Db.save"),
+                calls("tests/test_plugins.py", 7, "test_plugins", "pkg.db.Db.save"),
+                calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+            ],
+            "{plugins}"
+        );
+    }
+}
+
+const FAR_TESTS: &str = r#"pytest_plugins = ["pkg.more"]
+
+
+def test_far(shared):
+    shared.save()
+"#;
+
+#[test]
+fn plugins_another_module_names_reach_every_test() {
+    // pytest registers a plugin for the session: `pkg.more`, which only `test_far.py` names,
+    // may give `shared` to the tests of `tests/` as well as `pkg.fixtures`.
+    let p = plugin_project("pytest_fixtures_far_plugins", "[project]\nname = \"t\"\n");
+    p.write("pkg/more.py", MORE_FIXTURES)
+        .write("tests/other/test_far.py", FAR_TESTS);
+    let either = "pkg.db.Db.save` or `pkg.db.Other.save";
+    assert_eq!(
+        reports(&p),
+        [
+            calls("tests/conftest.py", 15, "client", "pkg.db.Db.save"),
+            calls("tests/conftest.py", 16, "client", "pathlib.Path.write_text"),
+            calls("tests/other/test_far.py", 5, "test_far", either),
+            calls("tests/test_plugins.py", 6, "test_plugins", either),
+            calls("tests/test_plugins.py", 7, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ]
+    );
+
+    // A plugin outside the project named anywhere may give any name to any test.
+    let p = plugin_project("pytest_fixtures_far_outside", "[project]\nname = \"t\"\n");
+    p.write(
+        "tests/other/test_far.py",
+        &FAR_TESTS.replace("pkg.more", "outside_plugin"),
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            calls("tests/conftest.py", 15, "client", "pkg.db.Db.save"),
+            calls("tests/test_plugins.py", 7, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ]
+    );
+}
+
+const TWICE_TESTS: &str = r#"def test_one(shared):
+    shared.save()
+
+
+def test_two(shared):
+    shared.save()
+"#;
+
+#[test]
+fn a_plugin_fixture_requested_twice_in_a_module_types_both() {
+    let p = plugin_project("pytest_fixtures_twice", "[project]\nname = \"t\"\n");
+    p.write("tests/test_twice.py", TWICE_TESTS);
+    let twice: Vec<_> = (reports(&p).into_iter())
+        .filter(|r| r.0 == "tests/test_twice.py")
+        .collect();
+    assert_eq!(
+        twice,
+        [
+            calls("tests/test_twice.py", 2, "test_one", "pkg.db.Db.save"),
+            calls("tests/test_twice.py", 6, "test_two", "pkg.db.Db.save"),
+        ]
+    );
+}
+
+const CLASS_MARK_ALIAS: &str = r#"import pytest
+
+from pkg.db import Db
+
+params = pytest.mark.parametrize
+
+
+class TestAliased:
+    @params("db", [Db()])
+    def test_aliased(self, db, tmp_path):
+        db.save()
+        tmp_path.write_text("")
+"#;
+
+const IMPORTED_MARK_ALIAS: &str = r#"from pkg.db import Db
+from pkg.marks import params, with_db
+
+
+@params("db", [Db()])
+def test_imported(db, tmp_path):
+    db.save()
+    tmp_path.write_text("")
+
+
+class TestLocal:
+    local = params
+
+    @local("db", [Db()])
+    def test_local(self, db, tmp_path):
+        db.save()
+        tmp_path.write_text("")
+
+    @with_db
+    def test_mark(self, db, tmp_path):
+        db.save()
+        tmp_path.write_text("")
+"#;
+
+#[test]
+fn parametrize_aliases_in_class_bodies_and_other_modules() {
+    // A method parametrized through the module's alias: `db` is open, also for `client(db)`.
+    let p = plugin_project("pytest_fixtures_class_alias", "[project]\nname = \"t\"\n");
+    p.write("tests/test_marks.py", CLASS_MARK_ALIAS);
+    let plugins = "tests/test_plugins.py";
+    let path = "pathlib.Path.write_text";
+    assert_eq!(
+        reports(&p),
+        [
+            calls("tests/conftest.py", 16, "client", path),
+            calls("tests/test_marks.py", 12, "TestAliased.test_aliased", path),
+            calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
+            calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ]
+    );
+
+    // A decorator bound in another module or in a class body is no mark heki reads: the tests
+    // it decorates stay open.
+    let p = plugin_project(
+        "pytest_fixtures_imported_alias",
+        "[project]\nname = \"t\"\n",
+    );
+    p.write(
+        "pkg/marks.py",
+        "import pytest\n\nfrom pkg.db import Db\n\nparams = pytest.mark.parametrize\nwith_db = pytest.mark.parametrize(\"db\", [Db()])\n",
+    )
+    .write("tests/test_marks.py", IMPORTED_MARK_ALIAS);
+    assert_eq!(
+        reports(&p),
+        [
+            calls("tests/conftest.py", 16, "client", path),
+            calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
+            calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ]
+    );
+
+    // A mark bound in a class body, or bound twice in a module, parametrizes `db`: it is open,
+    // also for `client(db)`.
+    for marks in [CLASS_BODY_MARK, TWICE_BOUND_MARK] {
+        let p = plugin_project("pytest_fixtures_body_alias", "[project]\nname = \"t\"\n");
+        p.write("tests/test_marks.py", marks);
+        assert_eq!(
+            reports(&p),
+            [
+                calls("tests/conftest.py", 16, "client", path),
+                calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
+                calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
+                calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+            ],
+            "{marks}"
+        );
+    }
+}
+
+const CLASS_BODY_MARK: &str = r#"import pytest
+
+from pkg.db import Db
+
+
+class TestLocal:
+    local = pytest.mark.parametrize
+
+    @local("db", [Db()])
+    def test_local(self, db, tmp_path):
+        db.save()
+        tmp_path.write_text("")
+"#;
+
+const TWICE_BOUND_MARK: &str = r#"import pytest
+
+from pkg.db import Db
+
+params = pytest.mark.parametrize
+params = pytest.mark.parametrize
+
+
+@params("db", [Db()])
+def test_twice(db, tmp_path):
+    db.save()
+    tmp_path.write_text("")
+"#;
 
 const HELPERS_MODULE: &str = r#"from pkg.db import Other
 
