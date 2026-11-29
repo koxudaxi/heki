@@ -611,8 +611,8 @@ pub struct StoresElsewhere {
     /// By the class's fqn, then the attribute.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attrs: BTreeMap<String, BTreeMap<String, StoredElsewhere>>,
-    /// The modules and classes, by fqn, it stores into under a name heki cannot read
-    /// (`setattr(cfg, name, v)`, `vars(obj).update(other)`).
+    /// The modules and classes, by fqn, it stores into or deletes from under a name heki cannot
+    /// read (`setattr(cfg, name, v)`, `vars(obj).update(other)`, `delattr(obj, name)`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unnamed: BTreeSet<String>,
     /// The attributes, by name, it stores through a receiver heki types as no project class and
@@ -621,12 +621,19 @@ pub struct StoresElsewhere {
     /// instance of any class ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
-    /// It stores under a name heki cannot read through a receiver heki types as no project
-    /// class and no project module (`setattr(obj, name, v)` with `obj` a parameter without an
-    /// annotation): such a store may bind any attribute of an instance of any class
+    /// It stores or deletes under a name heki cannot read through a receiver heki types as no
+    /// project class and no project module (`setattr(obj, name, v)`, `delattr(obj, name)` with
+    /// `obj` a parameter without an annotation): such a store may bind any attribute of an
+    /// instance of any class
     /// ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untyped_unnamed: bool,
+    /// The attributes, by name, it deletes through a receiver heki types as no project class
+    /// and no project module (`del app.db` with `app` a parameter without an annotation): a
+    /// read of the attribute on an instance of any class may then find what the class binds
+    /// ([`ProjectDecls::class_binding`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub untyped_deleted: BTreeSet<String>,
     /// The names it stores under, here or in its own module, through a receiver that may be a
     /// class object: one heki does not establish as an instance (`Child.__setattr__ = hook`,
     /// `setattr(cls, "__setattr__", hook)` in a class method, `target.__setattr__ = hook` with
@@ -667,6 +674,11 @@ pub struct StoredElsewhere {
     /// alone is one into the name ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub none: bool,
+    /// The code deletes the name (`del obj.client`, `delattr(obj, "client")`,
+    /// `del vars(obj)["client"]`): a read after it finds what the class holds, or raises, so a
+    /// deletion alone is one into the name too, binding no type.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 
 impl StoredElsewhere {
@@ -787,9 +799,9 @@ pub struct ClassDecl {
     /// first node would hold room for eleven.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub attr_stores: Box<[(Box<str>, AttrStore)]>,
-    /// The module's code stores an attribute of an instance heki cannot name
-    /// (`setattr(self, name, v)`, `self.__dict__.update(other)`): any attribute may hold any
-    /// value.
+    /// The module's code stores or deletes an attribute of an instance heki cannot name
+    /// (`setattr(self, name, v)`, `self.__dict__.update(other)`, `delattr(self, name)`): any
+    /// attribute may hold any value.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stores_any_attr: bool,
     /// One of those stores may add an attribute an instance did not have: its name is no key of
@@ -804,9 +816,10 @@ pub struct ClassDecl {
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub in_place_attrs: Box<[Box<str>]>,
     /// The attributes the module's code may bind otherwise than to an instance through `self`
-    /// in a method of the class, sorted: a store through another receiver of the class (another
-    /// instance, `cls()` in a class method, a parameter annotated with the class), a store of a
-    /// value that may be `None`, or an annotation of the class that allows `None`. Their value
+    /// in a method of the class, sorted: a store or a deletion through another receiver of the
+    /// class (another instance, `cls()` in a class method, a parameter annotated with the
+    /// class), a store of a value that may be `None`, or an annotation of the class that allows
+    /// `None`. Their value
     /// is no class the class's own methods alone decide ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub unowned_attrs: Box<[Box<str>]>,
@@ -883,7 +896,7 @@ pub struct ClassDecl {
     pub init_fields: Option<Box<InitFields>>,
     /// The attributes the class's own `__init__` binds to one of its parameters as passed
     /// (`self._hook = hook`), each with the parameter's position (the receiver counted), sorted:
-    /// no other store through `self` in the class's methods binds them
+    /// no other store through `self` in `__init__` binds them
     /// ([`ProjectDecls::constructed_value`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub init_params: Box<[(Box<str>, u8)]>,
@@ -942,6 +955,11 @@ pub struct ClassDecl {
     /// call, which may make a descriptor. Reading such a name on an instance may run code.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub code_attrs: BTreeSet<String>,
+    /// The names the class body binds, to any value (an assignment, a `def`, a nested class,
+    /// an import; not an annotation without a value), sorted: what reading the name on an
+    /// instance whose own attribute is deleted finds ([`ProjectDecls::class_binding`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub body_attrs: Box<[Box<str>]>,
     /// The builtin classes of what the class body binds its names to, sorted, each once, when
     /// every binding is a constant or a display (`A = "x"`, `B = A`, `C = (1, 2)`): each name
     /// other than a function it defines (none decorated `member`) and its `__dunder__` and
@@ -1001,6 +1019,18 @@ pub struct NamedAttr {
     /// `__init__` in the class body), and the names its methods store with `self.attr = NAME`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub held: BTreeSet<String>,
+}
+
+/// What reading an attribute on an instance finds once the instance's own attribute is
+/// deleted ([`ProjectDecls::class_binding`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ClassBinding {
+    /// No class binds the name: the read raises.
+    None,
+    /// The objects the class-level binding holds, by fqn.
+    Objects(BTreeSet<Box<str>>),
+    /// A binding of objects heki does not name, or one heki may not see.
+    Unknown,
 }
 
 /// A `functools.partial` object a class body binds an attribute to ([`NamedAttr::body_partial`]).
@@ -1568,7 +1598,8 @@ pub struct ModuleDecls {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stores_elsewhere: Option<Box<StoresElsewhere>>,
     /// What the module's calls making instances of project classes bind to their read-only
-    /// container fields (`fields::field_values`). Boxed: most modules make none.
+    /// container fields, and its calls and stores to the attributes of private classes their
+    /// constructors bind (`fields::field_values`). Boxed: most modules make none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_values: Option<Box<FieldValues>>,
     /// The types of the module's globals and attributes without what deciding them assumed
@@ -3045,8 +3076,8 @@ pub struct ProjectDecls {
     /// What every project module binds to each read-only container field of a class, by class
     /// and field (`ModuleDecls::field_values`, [`Self::field_rejects_changes`]).
     field_values: FxHashMap<(String, String), Changeable>,
-    /// What every project module's constructions bind to the attributes of the instances of
-    /// private classes, by class and attribute (`FieldValues::held`,
+    /// What every project module's constructions and other stores bind to the attributes of
+    /// the instances of private classes, by class and attribute (`FieldValues::held`,
     /// [`Self::constructed_value`]).
     held_values: FxHashMap<(String, String), BoundObjects>,
     /// Some project module calls `__setstate__` itself (`ModuleDecls::calls_setstate`).
@@ -7444,6 +7475,81 @@ impl ProjectDecls {
         None
     }
 
+    /// What reading `attr` on an instance of the project class `class` finds once the
+    /// instance's own attribute is deleted: the class-level binding of the name along the MRO.
+    /// [`ClassBinding::None`] when no class binds it (the read raises), the objects it holds
+    /// when the first class along the MRO binding it does so in its body to a project class or
+    /// to a `staticmethod` of a name (an instance reads either as it is), and
+    /// [`ClassBinding::Unknown`] for any other binding (a function, which an instance reads as
+    /// a bound method; a constant; a call), past a base outside the project or a metaclass heki
+    /// does not know, and for a `__dunder__` name, which `object` may hold. A store on a class
+    /// object (`C.attr = v`, `cls.attr = v`) goes through a receiver of no class heki knows,
+    /// which leaves the attribute open wherever it is read ([`Self::attr_stored_untyped`]).
+    pub(crate) fn class_binding(&self, class: &str, attr: &str) -> ClassBinding {
+        let class = self.canonical(class);
+        let dunder = attr.starts_with("__") && attr.ends_with("__");
+        if dunder {
+            return ClassBinding::Unknown;
+        }
+        for c in self.mro(&class).iter().filter(|c| *c != "builtins.object") {
+            self.read(|k| note(&mut k.class_facts, c));
+            let Some(decl) = self.class(c).filter(|d| !d.custom_metaclass) else {
+                return ClassBinding::Unknown;
+            };
+            if decl
+                .body_attrs
+                .binary_search_by(|a| (**a).cmp(attr))
+                .is_err()
+            {
+                continue;
+            }
+            let Some(named) = decl
+                .named_attrs
+                .get(attr)
+                .filter(|n| !n.body_defined && n.body_partial.is_none() && n.body_call.is_none())
+            else {
+                return ClassBinding::Unknown;
+            };
+            // `body` and `body_paths` do not both name objects.
+            let body = (named.body.iter()).map(|body| (body, named.body_static));
+            let paths = (named.body_paths.iter()).map(|(name, is_static)| (name, *is_static));
+            let mut objects = BTreeSet::new();
+            for (name, is_static) in body.chain(paths) {
+                let object = self.object_named(name);
+                if !is_static && !self.is_project_class(&object) {
+                    return ClassBinding::Unknown;
+                }
+                objects.insert(self.canonical(&object).into_boxed_str());
+            }
+            return Some(objects)
+                .filter(|o| !o.is_empty())
+                .map_or(ClassBinding::Unknown, ClassBinding::Objects);
+        }
+        ClassBinding::None
+    }
+
+    /// The names whose class-level binding a read on an instance of one of the project classes
+    /// `instances` may find once a deletion under a name heki cannot read removes its own
+    /// attribute ([`Self::class_binding`]): the names the classes along their MROs define
+    /// ([`ClassDecl::members`]) or bind on the class object in their modules, which are all the
+    /// attributes whose value heki decides. Each class is read once, however many instances
+    /// share it. `None` past a base outside the project or a metaclass heki does not know.
+    pub(crate) fn deletable_names(&self, instances: &[String]) -> Option<BTreeSet<&str>> {
+        let mut classes: BTreeSet<String> = BTreeSet::new();
+        for class in instances {
+            let mro = self.mro(&self.canonical(class));
+            classes.extend(mro.into_iter().filter(|c| c != "builtins.object"));
+        }
+        let mut out = BTreeSet::new();
+        for c in &classes {
+            self.read(|k| note(&mut k.class_facts, c));
+            let decl = self.class(c).filter(|d| !d.custom_metaclass)?;
+            out.extend(decl.members.iter().map(String::as_str));
+            out.extend(decl.rebound_attrs.iter().map(String::as_str));
+        }
+        Some(out)
+    }
+
     /// [`Self::function_taken`] along `mro`: an MRO, or the part of one after a class (what
     /// `super()` in that class looks up).
     fn function_taken_along(&self, mro: &[String], name: &str) -> Option<FuncKey> {
@@ -8955,27 +9061,35 @@ const FIELD_SPECIFIERS: &[&str] = &[
     "attrs.field",
 ];
 
-/// `ClassDecl::code_attrs` and `ClassDecl::body_value_kinds` of the module's classes, from
-/// their bodies.
+/// `ClassDecl::code_attrs`, `ClassDecl::body_attrs` and `ClassDecl::body_value_kinds` of the
+/// module's classes, from their bodies.
 fn class_body_facts(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     for f in input.ir.functions.iter().filter(|f| f.is_class_body) {
-        let (code_attrs, value_kinds) = class_body_names(input, decls, f);
+        let names = class_body_names(input, decls, f);
         // The semantic model declares every class the IR has (one AST).
         if let Some(class) = decls.classes.get_mut(&f.qualname) {
-            class.code_attrs = code_attrs;
-            class.body_value_kinds = value_kinds;
+            class.code_attrs = names.code_attrs;
+            class.body_attrs = names.bound.into_iter().map(Box::from).collect();
+            class.body_value_kinds = names.value_kinds;
         }
     }
 }
 
-/// The names a class body binds or loads that may run code when read on an instance, and the
-/// builtin classes of what it binds its names to ([`ClassDecl::body_value_kinds`]).
-fn class_body_names(
-    input: &ModuleInput<'_>,
-    decls: &ModuleDecls,
-    f: &IrFunction,
-) -> (BTreeSet<String>, Box<[BuiltinKind]>) {
+/// What [`class_body_names`] finds of a class body.
+struct BodyNames {
+    /// The names it binds or loads that may run code when read on an instance.
+    code_attrs: BTreeSet<String>,
+    /// The names it binds.
+    bound: BTreeSet<String>,
+    /// The builtin classes of what it binds its names to ([`ClassDecl::body_value_kinds`]).
+    value_kinds: Box<[BuiltinKind]>,
+}
+
+/// The names a class body binds, those of them or of its loads that may run code when read on
+/// an instance, and the builtin classes of what it binds its names to.
+fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction) -> BodyNames {
     let mut code_attrs = BTreeSet::new();
+    let mut bound = BTreeSet::new();
     let mut kinds = Vec::new();
     // `vars()`, `exec` and the other frame introspection may bind any name of the namespace.
     let mut kinds_known = f.a1_hazards.is_empty();
@@ -9010,6 +9124,9 @@ fn class_body_names(
             inst.kind,
             InstKind::LoadGlobal { .. } | InstKind::LoadDeref { .. }
         );
+        if binds && !matches!(inst.kind, InstKind::LoadName { .. }) {
+            bound.insert(name.to_owned());
+        }
         if kinds_known && binds {
             match member_value(input, decls, name, value) {
                 MemberValue::NoMember => {}
@@ -9019,13 +9136,17 @@ fn class_body_names(
             }
         }
     }
-    let kinds = match kinds_known {
+    let value_kinds = match kinds_known {
         true => (BuiltinKind::ALL.into_iter())
             .filter(|k| kinds.contains(k))
             .collect(),
         false => Box::default(),
     };
-    (code_attrs, kinds)
+    BodyNames {
+        code_attrs,
+        bound,
+        value_kinds,
+    }
 }
 
 /// What one binding of a class-body name makes of the members of an enumeration
@@ -10900,7 +11021,7 @@ fn complete_decls(
         }
     }
     crate::capacity::record(input, &cx, &mut decls);
-    decls.field_values = fields::field_values(input, &cx);
+    decls.field_values = fields::field_values(input, &cx, &decls);
     forwarded::complete(input, &mut decls, project);
     handed::complete(input, &mut decls, project, kb);
     decls
@@ -12482,13 +12603,14 @@ impl<'a> TypeCtx<'a> {
     /// What the instance of type `ty` holds in its attribute `attr` while it lives, for typing
     /// and for call targets: what the call constructing it bound to a field, where the type
     /// carries that call ([`crate::types::Args::Fields`], [`ProjectDecls::field_holds_given`]);
-    /// otherwise, of a private class, what every construction binds there
-    /// ([`ProjectDecls::constructed_value`]).
+    /// otherwise, of a private class, what every construction and every other store binds
+    /// there ([`ProjectDecls::constructed_value`]).
     pub(crate) fn field_held<'t>(&self, ty: &'t Ty, attr: &str) -> Option<FieldHeld<'t>> {
         let o = ty.obj()?;
-        if let Some(held) = o.args.field(attr) {
-            let given = self.project.field_holds_given(&o.class, attr);
-            return given.then_some(FieldHeld::Built(held));
+        if let Some(held) = o.args.field(attr)
+            && self.project.field_holds_given(&o.class, attr)
+        {
+            return Some(FieldHeld::Built(held));
         }
         Some(match self.project.constructed_value(&o.class, attr)? {
             fields::ConstructedValue::Of(t) => FieldHeld::Joined(t),
