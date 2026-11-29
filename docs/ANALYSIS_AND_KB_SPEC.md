@@ -3505,6 +3505,15 @@ the base along its MRO (`ProjectDecls::effect_methods_replaced`, one walk over t
 project subclasses kept for the life of the indexes); otherwise the **Every implementation**
 premise is open.
 
+A table `[[held_classes]]` (`heki_kb::HeldClass`) gives the class an attribute of a library
+function holds (`symbol = "pytest.fail.Exception"`, `class = "_pytest.outcomes.Failed"`: pytest's
+`fail`, `skip`, `xfail`, and `exit` keep the class they raise as `Exception`). Reading the name
+gives that class object itself, not an instance (`TypeCtx::named`), so a call or a `raise` of it
+constructs the class and a contract names it by the class. It is no `[[attributes]]` row, which
+types an instance, nor an entry's `aliases`, which name a class by another import name only at
+class bases. `tests/sentinel/verify_ecosystem_kb.py` checks that the attribute is the class in
+the releases its distribution's `verified` range admits.
+
 A fourth table, `[[attributes]]` (`heki_kb::AttributeType`), gives the class of what reading an
 attribute on an instance of a library class gives (`symbol = "openai.OpenAI.chat"`,
 `type = "openai.resources.chat.Chat"`), read as section 2.1 says. A row states that in every

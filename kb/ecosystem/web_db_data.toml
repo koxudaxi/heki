@@ -8016,6 +8016,32 @@ name = "postgrest"
 packages = ["postgrest"]
 verified = ">=2.34,<3"
 
+[[distributions]]
+name = "pytest"
+packages = ["pytest"]
+verified = ">=7.0,<10"
+
+# --- pytest: the classes its outcome functions raise ---
+# `fail`, `skip`, `xfail` and `exit` keep the exception class they raise as their `Exception`
+# attribute (`pytest.fail.Exception`), the class object itself (`[[held_classes]]`), which
+# `raise pytest.fail.Exception("x")` constructs.
+
+[[held_classes]]
+symbol = "pytest.fail.Exception"
+class = "_pytest.outcomes.Failed"
+
+[[held_classes]]
+symbol = "pytest.skip.Exception"
+class = "_pytest.outcomes.Skipped"
+
+[[held_classes]]
+symbol = "pytest.xfail.Exception"
+class = "_pytest.outcomes.XFailed"
+
+[[held_classes]]
+symbol = "pytest.exit.Exception"
+class = "_pytest.outcomes.Exit"
+
 [[attributes]]
 symbol = "openai.OpenAI.chat"
 type = "openai.resources.chat.Chat"

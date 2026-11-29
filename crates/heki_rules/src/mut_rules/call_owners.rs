@@ -63,6 +63,10 @@ pub(crate) struct CallTargets {
     /// Each project class a target's whole text names, or a subclass of one: the targets
     /// constructing it calls.
     constructors: FxHashMap<String, Vec<usize>>,
+    /// Each project class deriving from a class outside the project that a target names, when
+    /// the targets cover subclasses: the targets a class statement naming it among its bases
+    /// subclasses ([`Self::subclassed`]).
+    outside_subclasses: FxHashMap<String, Vec<usize>>,
 }
 
 impl CallTargets {
@@ -80,7 +84,9 @@ impl CallTargets {
         let mut out = if let Some(class) = &site.constructs {
             let hits = self.constructors.get(class).map_or(&[][..], Vec::as_slice);
             let passing = hits.iter().filter(|&&i| self.passed(i, site));
-            passing.map(|&i| vec![i]).collect()
+            let mut out: Vec<Vec<usize>> = passing.map(|&i| vec![i]).collect();
+            add_alone(&mut out, self.subclassed(decls, site));
+            out
         } else {
             let mut per_callee = self.functions.judging(decls, site);
             for matching in &mut per_callee {
@@ -90,6 +96,23 @@ impl CallTargets {
         };
         add_alone(&mut out, self.module_members(site));
         out
+    }
+
+    /// The targets naming a class outside the project that the base `site` of a class statement
+    /// subclasses ([`CallSite::is_base`]), ascending: the class it names, or a project class
+    /// deriving from one ([`Self::outside_subclasses`]). A construction of such a project class
+    /// calls none of them.
+    fn subclassed(&self, decls: &ProjectDecls, site: &CallSite) -> Vec<usize> {
+        let Some(class) = site.constructs.as_deref().filter(|_| site.is_base) else {
+            return Vec::new();
+        };
+        let mut found = if decls.is_project_class(class) {
+            (self.outside_subclasses.get(class)).map_or_else(Vec::new, Vec::clone)
+        } else {
+            self.functions.naming_external(class)
+        };
+        found.retain(|&i| self.passed(i, site));
+        found
     }
 
     /// Whether `site` passes every constant the argument list of target `i` names (a target
@@ -334,6 +357,14 @@ impl<'t> ContractCalls<'t> {
                 .filter(|p| passed(p))
             {
                 by_contract.entry(c).or_default().push(vec![t]);
+            }
+            if site.is_base {
+                for (c, targets) in self.contracts.iter().enumerate() {
+                    let found = targets.subclassed(decls, site);
+                    if !found.is_empty() {
+                        add_alone(by_contract.entry(c).or_default(), found);
+                    }
+                }
             }
             for (c, found) in members() {
                 add_alone(by_contract.entry(c).or_default(), found);
@@ -766,7 +797,24 @@ pub(crate) fn parse_call_targets(
             }
         }
     }
-    for targets in constructors.values_mut() {
+    // A class statement naming a project class deriving from a class outside the project
+    // subclasses that class too: the project's class hierarchy names the outside bases.
+    let mut outside_subclasses: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+    if subclasses == Subclasses::Covered {
+        for outside in cx.decls.outside_bases() {
+            let naming = functions.naming_external(outside);
+            if naming.is_empty() {
+                continue;
+            }
+            for sub in cx.decls.subclasses_of(outside) {
+                outside_subclasses.entry(sub).or_default().extend(&naming);
+            }
+        }
+    }
+    for targets in constructors
+        .values_mut()
+        .chain(outside_subclasses.values_mut())
+    {
         targets.sort_unstable();
         targets.dedup();
     }
@@ -774,6 +822,7 @@ pub(crate) fn parse_call_targets(
         patterns,
         functions,
         constructors,
+        outside_subclasses,
     })
 }
 

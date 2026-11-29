@@ -3668,6 +3668,10 @@ The call side of `write-owners`.
   statement passes, typed where the statement runs as any value is (a parameter, a local, or a
   class-body name of the imported class's name is another value), and matched as a construction
   is (with `subclasses = false`, the class itself only); a keyword (`metaclass=Base`) is no base.
+  A class target outside the project counts as a base too: a class statement naming it
+  (`class T(unittest.TestCase)`), or, unless `subclasses = false`, a project class deriving from
+  it in any module (`class T(Base)` with `class Base(unittest.TestCase)`). A base heki cannot
+  name (a parameter) stays open.
 - With `references = "reads"`, everything `"calls-and-bases"` counts is reported as before, and
   every other use of a target's value is reported too ("`f` reads `pkg.core.Keys`"), where it is
   named as a hand-on is: the object of an attribute read, store, or deletion and a method's
@@ -3723,7 +3727,13 @@ forbidden-readers = ["pkg.parser.*"]
   of it: `return sys._getframe`, `getframe = sys._getframe`, and an import binding it (`from sys
   import _getframe`, at the import, in the function or the module body running it). A name
   loaded only to be called there (`_getframe(1)`) is a call, not a read, as `sys._getframe(1)` is.
-  A reference handing an outside symbol on is no call of it, whatever `references` says.
+  A reference handing an outside symbol on is no call of it, whatever `references` says; with
+  `"calls-and-bases"` or `"reads"`, a class statement naming a class outside the project among
+  its bases, directly or through a project class, subclasses it, as for project targets.
+- A library name the catalog knows as another name of a class is that class:
+  `pytest.fail.Exception` is `_pytest.outcomes.Failed` (also `pytest.skip.Exception`,
+  `pytest.xfail.Exception`, `pytest.exit.Exception`), so a target names the class, and
+  `raise pytest.fail.Exception("x")` calls `_pytest.outcomes.Failed`.
 - Only a call or a read heki resolves counts: a name of unknown origin, or an attribute read by
   name (`getattr(sys, name)`), is not reported. With `unresolved = "report"`, an `<external>`
   entry matches nothing on an object of unknown class; a written last name (`sys._getframe`)
@@ -7935,7 +7945,8 @@ $ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/ve
 For the oldest and the newest release the `verified` range admits, and the first and the last of
 each major release, it installs the release in a throwaway environment (with its dependencies as
 they were a day after its upload) and checks that each `[[attributes]]` row's attribute, read on
-an instance, is of exactly the row's class, that each `async_safe` method is a coroutine function
+an instance, is of exactly the row's class, that each `[[held_classes]]` row's attribute is the
+row's class itself, that each `async_safe` method is a coroutine function
 and each blocking one is not, and that each `return_type = "Self"` method returns an instance of
 the receiver's class, also on a subclass; the clients and builders run with the network refused.
 It needs `uv` and PyPI, so it runs in its own workflow (`sentinel.yml`): when the catalog or the
@@ -9613,7 +9624,9 @@ argument of the class statement whose value is the class where the statement run
 `core.Base`, `Base[int]`, also through an import alias, a local alias, or a closure cell holding
 it; a parameter, a local, or a class-body name of the imported class's name is another value),
 matched as a construction is, so a base that is a subclass of the target counts unless
-`subclasses = false`; a keyword (`metaclass=Base`) is no base. It is reported at the base where
+`subclasses = false`; a keyword (`metaclass=Base`) is no base. A class target outside the project
+(`unittest.TestCase`) counts the same way: a base naming it, or, unless `subclasses = false`, a
+project class deriving from it in any module. It is reported at the base where
 the statement loads it, and at the class statement for a name an import or the module body
 binds, for the function running the class statement (a nested class: the function running the
 outer one).
@@ -9737,7 +9750,8 @@ Its premises:
   merged from several paths is enough. Whether the code it is handed to calls it is not part of
   the claim.
 - **Subclasses** (`references = "calls-and-bases"`): the value the class statement passes as a
-  base is the target class, typed where the statement runs. Established: a base heki cannot type
+  base is the target class, or a project class deriving from a class target outside the project,
+  typed where the statement runs. Established: a base heki cannot type
   (a parameter, a call's result, a value merged from paths that disagree) is no match. Whether
   the subclass is constructed is not part of the claim.
 - **Reads** (`references = "reads"`): the value named is the target, and it reaches, through
@@ -10747,7 +10761,8 @@ Its premises:
   `references = "calls"`, a target handed on is one for `calls`: the value is the target, and it
   reaches a use handing it on. Established; whether the code it is handed to calls it is not
   part of the claim. With `"calls-and-bases"`, so is a class statement passing a class target
-  as a base, typed where the statement runs; whether the subclass is constructed is not part of
+  as a base, typed where the statement runs (for a class outside the project, also a project
+  class deriving from it, as for `MUT204`); whether the subclass is constructed is not part of
   the claim. With `"reads"`, so is any other use of the target's value, as for `MUT204`; what the
   use does with it is not part of the claim. For an item write, the entry is the one the key
   names: a constant in the function, or the constant a call on the chain passes for the key.

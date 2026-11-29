@@ -173,3 +173,87 @@ fn raising_a_class_constructs_it_for_an_effect_boundary() {
     let lines: Vec<u64> = reports(&p).iter().map(|(line, _, _)| *line).collect();
     assert_eq!(lines, vec![17, 37]);
 }
+
+/// pytest's outcome functions keep the class they raise as their `Exception` attribute: the
+/// catalog names `pytest.fail.Exception` as `_pytest.outcomes.Failed`, through an import of the
+/// function, a module alias, and a local, raised bare or called.
+const OUTCOMES: &str = r#"import pytest
+from pytest import fail
+
+E = AssertionError
+Failure = pytest.fail.Exception
+
+
+def test_called() -> None:
+    raise AssertionError("x")
+
+
+def test_bare() -> None:
+    raise AssertionError
+
+
+def test_alias() -> None:
+    raise E
+
+
+def test_fail_exception() -> None:
+    raise pytest.fail.Exception("x")
+
+
+def test_fail_bare() -> None:
+    raise pytest.fail.Exception
+
+
+def test_local() -> None:
+    e = pytest.fail.Exception
+    raise e("x")
+
+
+def test_imported() -> None:
+    raise fail.Exception
+
+
+def test_module_alias() -> None:
+    raise Failure
+
+
+def test_skipped() -> None:
+    raise pytest.skip.Exception
+
+
+def test_fail() -> None:
+    pytest.fail("x")
+"#;
+
+#[test]
+fn an_attribute_of_a_library_function_holding_a_class_is_that_class() {
+    let p = Project::new("raised_classes_held");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"outcomes\"\ntargets = [\"builtins.AssertionError\", \"_pytest.outcomes.Failed\"]\nforbidden-callers = [\"tests.*\"]\n",
+    )
+    .write("tests/__init__.py", "")
+    .write("tests/test_outcomes.py", OUTCOMES);
+    let calls = |line: u64, column: u64, func: &str, class: &str| {
+        (
+            line,
+            column,
+            format!("`{func}` calls `{class}` inside the forbidden callers of `outcomes`"),
+        )
+    };
+    let (assertion, failed) = ("builtins.AssertionError", "_pytest.outcomes.Failed");
+    // `pytest.skip.Exception` is another class, and calling `pytest.fail` constructs `Failed`
+    // inside pytest.
+    let mut expected = vec![
+        calls(9, 11, "test_called", assertion),
+        calls(13, 11, "test_bare", assertion),
+        calls(17, 11, "test_alias", assertion),
+        calls(21, 11, "test_fail_exception", failed),
+        calls(25, 11, "test_fail_bare", failed),
+        calls(30, 11, "test_local", failed),
+        calls(34, 11, "test_imported", failed),
+        calls(38, 11, "test_module_alias", failed),
+    ];
+    expected.sort();
+    assert_eq!(reports(&p), expected);
+}

@@ -1392,6 +1392,20 @@ pub struct ClassAttribute {
     pub versions: String,
 }
 
+/// A class a library function holds as an attribute (`[[held_classes]]`): in every release the
+/// distribution's `verified` range admits ([`Distribution`]), reading `symbol` gives the class
+/// object `class` itself, not an instance of it (pytest's `fail` keeps the class it raises as
+/// `fail.Exception`, `_pytest.outcomes.Failed`). An `[[attributes]]` row types an instance an
+/// attribute holds, and an entry's `aliases` are the names an import gives a class.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldClass {
+    /// The attribute, through the function as an import names it (`pytest.fail.Exception`).
+    pub symbol: String,
+    /// The class, by the name an import of its defining module gives it.
+    pub class: String,
+}
+
 /// A distribution whose catalog rows were checked against its releases
 /// (`[[distributions]]`): every entry and attribute row under `packages` holds in each release
 /// `verified` admits, which `tests/sentinel/verify_ecosystem_kb.py` checks on the oldest, the
@@ -1424,6 +1438,8 @@ struct EcosystemKbFile {
     attributes: Vec<AttributeType>,
     #[serde(default)]
     class_attributes: Vec<ClassAttribute>,
+    #[serde(default)]
+    held_classes: Vec<HeldClass>,
     #[serde(default)]
     invokes: Vec<Invokes>,
     #[serde(default)]
@@ -1470,6 +1486,9 @@ pub struct EffectiveEcosystemKb {
     /// ([`ClassAttribute`]).
     #[serde(default)]
     pub class_attributes: Vec<ClassAttribute>,
+    /// The attribute of a library function -> the class it holds ([`HeldClass`]).
+    #[serde(default)]
+    pub held_classes: BTreeMap<String, String>,
     /// The releases each distribution's rows were checked against ([`Distribution`]); the
     /// analysis never reads them.
     pub distributions: Vec<Distribution>,
@@ -1560,6 +1579,7 @@ impl EffectiveEcosystemKb {
             annotation_readers: Vec::new(),
             attributes: BTreeMap::new(),
             class_attributes: Vec::new(),
+            held_classes: BTreeMap::new(),
             distributions: Vec::new(),
             provides: Vec::new(),
             result_of_names,
@@ -1584,6 +1604,7 @@ impl EffectiveEcosystemKb {
         let mut annotation_readers = Vec::new();
         let mut attributes = BTreeMap::new();
         let mut class_attributes = Vec::new();
+        let mut held_classes = BTreeMap::new();
         let mut distributions = Vec::new();
         let mut provides = Vec::new();
         for &(file, text) in ECOSYSTEM_KB_FILES {
@@ -1593,6 +1614,7 @@ impl EffectiveEcosystemKb {
             raw.extend(parsed.entries.into_iter().map(|e| (e.symbol.clone(), e)));
             attributes.extend(parsed.attributes.into_iter().map(|a| (a.symbol, a.class)));
             class_attributes.extend(parsed.class_attributes);
+            held_classes.extend(parsed.held_classes.into_iter().map(|h| (h.symbol, h.class)));
             opaque_packages.extend(parsed.opaque_packages);
             invokes.extend(parsed.invokes.into_iter().map(|i| (i.symbol.clone(), i)));
             cached_properties.extend(
@@ -1635,11 +1657,12 @@ impl EffectiveEcosystemKb {
         let readers = serde_json::to_string(&annotation_readers).unwrap_or_default();
         let read = serde_json::to_string(&attributes).unwrap_or_default();
         let class_read = serde_json::to_string(&class_attributes).unwrap_or_default();
+        let held = serde_json::to_string(&held_classes).unwrap_or_default();
         let provided = serde_json::to_string(&provides).unwrap_or_default();
         let stubs = blake3::hash(StubTable::text().as_bytes()).to_hex();
         kb.digest = blake3::hash(
             format!(
-                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{provided}|{stubs}",
+                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{held}|{provided}|{stubs}",
                 kb.digest
             )
             .as_bytes(),
@@ -1653,6 +1676,7 @@ impl EffectiveEcosystemKb {
         kb.annotation_readers = annotation_readers;
         kb.attributes = attributes;
         kb.class_attributes = class_attributes;
+        kb.held_classes = held_classes;
         kb.distributions = distributions;
         kb.provides = provides;
         kb.user_symbols = overrides
@@ -1887,6 +1911,12 @@ impl EffectiveEcosystemKb {
     pub fn effect_through(&self, symbol: &str) -> Option<(&str, &[String])> {
         let base = self.lookup(symbol)?.effect_through.as_deref()?;
         Some((base, self.lookup(base)?.effect_methods.as_slice()))
+    }
+
+    /// The class the attribute `symbol` of a library function holds, when the catalog lists it
+    /// ([`HeldClass`]).
+    pub fn held_class(&self, symbol: &str) -> Option<&str> {
+        self.held_classes.get(symbol).map(String::as_str)
     }
 
     /// The rows of `[[class_attributes]]` for the library base `base` ([`ClassAttribute`]).
