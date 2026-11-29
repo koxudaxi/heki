@@ -7,7 +7,6 @@ use super::statements::{Text, Walk};
 use super::{Call, Extractor, Passed, Val, is_dotted_name};
 use crate::environment::absolute_module_name;
 use crate::imports::{ImportForm, ImportHandlers, ImportSite, Named, Spelling, Timing};
-use crate::resolver;
 use heki_ir::walk::Answer;
 use heki_ir::{BlockId, InstKind, LastBindings, VarId};
 use heki_kb::ArgSlot;
@@ -140,7 +139,7 @@ impl Extractor<'_> {
         package: Option<Slot<'_>>,
         level: Option<Slot<'_>>,
     ) -> Option<(Vec<Named>, Spelling)> {
-        let at = |slot| resolver::passed_var(passed.args, passed.kwargs, passed.star_from, slot);
+        let at = |slot| passed.var(slot);
         if let Some(level) = level.and_then(at)
             && self.shape.int_const(level) != Some(0)
         {

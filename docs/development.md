@@ -51,16 +51,17 @@ $ cargo nextest run --workspace --cargo-profile ci
   tests, so the shards stay short.
 - `scripts/ci_test_shards.py` splits the tests over the shards by their measured time, from
   `scripts/ci_test_durations.tsv`: the slow tests go to the shard with the least work so far, the
-  others by the length of their names, and the slowest of a shard start first. A test missing
-  from the table still runs in exactly one shard; a stale table only unbalances them. After a
-  change that adds slow tests, write the table again from the logs of a run (`ci_test_shards.py
-  durations`, one comma-separated list of logs per platform or coverage).
+  others by the length of their names, and the slowest of a shard start first. A binary a run
+  leaves out takes no part in the split. A test missing from the table still runs in exactly one
+  shard; a stale table only unbalances them. After a change that adds slow tests, write the table
+  again from the logs of a run (`ci_test_shards.py durations`, one comma-separated list of logs
+  per platform or coverage).
 - A pull request builds the workspace crates on Windows and macOS at `opt-level` 0 (the
   dependencies stay optimized and cached) and leaves `lsp_oracle` out of the Windows and macOS
   shards: it compares the language server with `heki check` on one machine, does not depend on the
-  platform, and would take several times as long at that level. Linux and the coverage shards run
-  it on pull requests. Pushes to main, releases, and manual runs build the optimized tests and run
-  everything on every platform.
+  platform, and would take several times as long at that level. Without it, macOS runs in 2 shards
+  instead of 4. Linux and the coverage shards run it on pull requests. Pushes to main, releases,
+  and manual runs build the optimized tests and run everything on every platform.
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
 - Coverage runs the same way, in the `ci-coverage` profile (the workspace crates as in `dev`: optimizing them changes
