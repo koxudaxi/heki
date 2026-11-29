@@ -4538,14 +4538,15 @@ impl<'a> TupleOrigins<'a> {
         self.of.push(origin);
     }
 
-    /// The tuples at position `index` of these.
-    fn at(&self, index: usize) -> Self {
+    /// The tuples at position `index` (negative: counted from the end) of these.
+    fn at(&self, index: i64) -> Self {
         let mut out = Self {
             of: Vec::new(),
             open: self.open,
         };
         for o in &self.of {
-            if let Some(at) = o.at.child(index).filter(|at| o.items.is_tuple(*at)) {
+            let at = o.items.position(o.at, index);
+            if let Some(at) = at.filter(|at| o.items.is_tuple(*at)) {
                 out.add(TupleOrigin { at, ..o.clone() });
             }
         }
@@ -4977,10 +4978,10 @@ impl<'a> Mut202Fn<'a> {
         out
     }
 
-    /// The position a subscript reads of a tuple (`t[1]`, an item of target unpacking).
-    fn position(&self, index: VarId, is_slice: bool) -> Option<usize> {
-        let index = self.ix.shape.int_const(index).filter(|_| !is_slice)?;
-        usize::try_from(index).ok()
+    /// The position a subscript reads of a tuple (`t[1]`, an item of target unpacking), negative
+    /// when it counts from the end (`t[-1]`, a target after a starred one).
+    fn position(&self, index: VarId, is_slice: bool) -> Option<i64> {
+        self.ix.shape.int_const(index).filter(|_| !is_slice)
     }
 
     /// The tuples each value may be, from the project calls and property reads returning them,
@@ -5085,13 +5086,13 @@ impl<'a> Mut202Fn<'a> {
     /// The origin of what position `index` of a value that may be the tuples `tuples` holds, as
     /// the tuples hold it (what the value is where it is no such tuple is read apart, as
     /// [`readonly::position_reads_other_values`] says).
-    fn read_position(&self, tuples: &TupleOrigins<'a>, index: usize) -> Option<Ro> {
+    fn read_position(&self, tuples: &TupleOrigins<'a>, index: i64) -> Option<Ro> {
         if tuples.open {
             return None;
         }
         (tuples.of.iter())
             .filter_map(|o| {
-                let fact = o.items.at(o.at.child(index)?)?;
+                let fact = o.items.at(o.items.position(o.at, index)?)?;
                 Ro::returned(&o.call, fact)
             })
             .reduce(|a, b| a.join(&b))

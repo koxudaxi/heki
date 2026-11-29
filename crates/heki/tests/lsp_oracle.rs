@@ -516,6 +516,13 @@ const FIELDS_USER: &str = "from pkg.fields import fields\n\n\ndef extended(name)
 const PAIR: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, dict(**configs(-key))\n    return up\n";
 const PAIR_SHARED: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, configs(-key)\n    return up\n";
 const PAIR_USER: &str = "from pkg.pair import bundle\n\n\ndef use(key):\n    _, down = bundle(key, True)\n    down.pop(key)\n";
+// `MUT114` at a position counted from the end: the tuple a function in another module returns
+// grows by one element, so the caller's `[-2]` reads a fresh value instead of the cached one.
+const ENDS: &str = "from pkg.pair import configs\n\n\ndef ends(key):\n    return configs(key), {}\n";
+const ENDS_LONGER: &str =
+    "from pkg.pair import configs\n\n\ndef ends(key):\n    return configs(key), {}, {}\n";
+const ENDS_USER: &str =
+    "from pkg.ends import ends\n\n\ndef last_but_one(key):\n    ends(key)[-2].pop(key)\n";
 // `MUT114`: a method in another module that fills a memo of its own hands out what the memo
 // keeps (`EffectSummary::result_cache`), then a copy of it.
 const MEMO_STORE: &str = "class Store:\n    def __init__(self):\n        self._cache = {}\n\n    def entry(self, key) -> dict:\n        if key not in self._cache:\n            self._cache[key] = {\"key\": key}\n        return self._cache[key]\n";
@@ -1394,6 +1401,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/tagger.py", TAGGER),
         ("pkg/pair.py", PAIR),
         ("pkg/pair_user.py", PAIR_USER),
+        ("pkg/ends.py", ENDS_LONGER),
+        ("pkg/ends_user.py", ENDS_USER),
         ("pkg/fields.py", FIELDS),
         ("pkg/fields_user.py", FIELDS_USER),
         ("pkg/memo_store.py", MEMO_STORE),
@@ -6569,6 +6578,16 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
             vec![save("pkg/pair.py", PAIR)],
         )
         .absent(&[("pkg/pair_user.py", "MUT114")]),
+        Step::new(
+            "a tuple in another module loses its last element, so `[-2]` reads the cached value",
+            vec![save("pkg/ends.py", ENDS)],
+        )
+        .present(&[("pkg/ends_user.py", "MUT114")]),
+        Step::new(
+            "the tuple gets its last element back",
+            vec![save("pkg/ends.py", ENDS_LONGER)],
+        )
+        .absent(&[("pkg/ends_user.py", "MUT114")]),
         Step::new(
             "a helper in another module stops calling the invalidator",
             vec![save("pkg/announce.py", ANNOUNCE_SILENT)],
