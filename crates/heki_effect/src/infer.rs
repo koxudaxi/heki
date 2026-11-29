@@ -2439,7 +2439,8 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
             }
             InstKind::AttrLoad { obj, attr, .. } => match self.need(*obj)? {
-                Some(recv @ (Ty::Ref(_) | Ty::Class(_))) => self.named_attribute(recv, attr),
+                Some(Ty::Ref(fqn)) => Some(self.named_attribute(fqn, false, attr)),
+                Some(Ty::Class(fqn)) => Some(self.named_attribute(fqn, true, attr)),
                 Some(recv) => return self.member(recv, attr),
                 None => None,
             },
@@ -3033,8 +3034,8 @@ impl<'e, 'a> Engine<'e, 'a> {
                 let recv = self.need(args[0])?;
                 let name = || (self.cx).str_constant_in(self.shape, args[1], &FxHashMap::default());
                 return Ok(match recv {
-                    Some(t @ Ty::Ref(fqn)) if !self.cx.project.is_project_class(fqn) => {
-                        name().and_then(|name| self.named_attribute(t, &name))
+                    Some(Ty::Ref(fqn)) if !self.cx.project.is_project_class(fqn) => {
+                        name().map(|name| self.named_attribute(fqn, false, &name))
                     }
                     _ => None,
                 }
@@ -3157,27 +3158,22 @@ impl<'e, 'a> Engine<'e, 'a> {
         })
     }
 
-    /// What reading `attr` on `recv`, a named object or a class object that may be a subclass,
-    /// gives: a member of an enumeration is an instance of it, a class attribute the catalog
-    /// types an instance of its class, and any other name the object it names.
-    fn named_attribute(&self, recv: &Ty, attr: &str) -> Option<Ty> {
+    /// What reading `attr` on the named object `fqn`, or on the class object `fqn` when
+    /// `subclasses` (it may be a subclass), gives: a member of an enumeration is an instance of
+    /// it, a class attribute the catalog types an instance of its class, and any other name the
+    /// object it names.
+    fn named_attribute(&self, fqn: &str, subclasses: bool, attr: &str) -> Ty {
         let cx = self.cx;
-        let (Ty::Ref(fqn) | Ty::Class(fqn)) = recv else {
-            return None;
-        };
         if cx.project.enum_member(fqn, attr) {
-            return Some(Ty::inst(fqn.as_str()));
+            return Ty::inst(fqn);
         }
-        let subclasses = matches!(recv, Ty::Class(_));
-        Some(
-            match cx
-                .project
-                .class_object_attribute(fqn, attr, subclasses, cx.kb)
-            {
-                Some(class) => Ty::inst(class),
-                None => cx.named(&format!("{fqn}.{attr}")),
-            },
-        )
+        match cx
+            .project
+            .class_object_attribute(fqn, attr, subclasses, cx.kb)
+        {
+            Some(class) => Ty::inst(class),
+            None => cx.named(&format!("{fqn}.{attr}")),
+        }
     }
 
     /// The module the `index` of `sys.modules`, the value of `obj`, names when it is a
