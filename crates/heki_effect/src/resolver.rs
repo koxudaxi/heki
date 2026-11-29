@@ -2800,8 +2800,6 @@ fn single<'s>(parts: &[&'s str]) -> Option<&'s str> {
     }
 }
 
-/// A decorator's head and the arguments of its call (`record` and `frozen=False` of
-/// `record(frozen=False)`; no arguments without a call).
 /// The positional and keyword arguments of the call `text` spells (`f(a, "b", new=c)`), as
 /// texts.
 pub(crate) fn call_text_args(text: &str) -> (Vec<&str>, Vec<(Option<&str>, &str)>) {
@@ -2842,6 +2840,8 @@ pub(crate) fn string_literal(text: &str) -> Option<&str> {
     (!inner.contains(['\\', quote])).then_some(inner)
 }
 
+/// A decorator's head and the arguments of its call (`record` and `frozen=False` of
+/// `record(frozen=False)`; no arguments without a call).
 fn decorator_parts(text: &str) -> (&str, &str) {
     match text.split_once('(') {
         Some((h, rest)) => (h.trim(), rest.trim_end().strip_suffix(')').unwrap_or(rest)),

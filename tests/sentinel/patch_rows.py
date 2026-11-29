@@ -1,0 +1,49 @@
+"""The check of a `[[patches]]` row, shared by the Layer 2 sentinels (`verify_stdlib_kb.py`, and
+the child interpreter of `verify_ecosystem_kb.py`, which receives this source): every position
+the row names is a positional parameter of the callable, named as the patching APIs name that
+role, and its value keyword is a parameter."""
+
+import inspect
+
+POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+
+# The parameter names of each role. The value of the dotted spelling has none: it goes where the
+# other spelling takes the name (`MonkeyPatch.setattr("pkg.api.run", f)`).
+ROLE_NAMES = {
+    "object": {"target", "obj", "dic", "in_dict"},
+    "name": {"name", "attribute"},
+    "value": {"value", "new"},
+    "dotted.target": {"target", "in_dict"},
+    "dotted.value": None,
+}
+
+
+def patch_row_failures(symbol, row, owner, name):
+    """The failures of the row `row` of `symbol`, the callable `name` of `owner`. A method read
+    on its class takes its receiver first, which no position of the row counts."""
+    parameters = list(inspect.signature(getattr(owner, name)).parameters.values())
+    if inspect.isclass(owner) and inspect.isfunction(inspect.getattr_static(owner, name)):
+        parameters = parameters[1:]
+    positional = [p.name for p in parameters if p.kind in POSITIONAL]
+    dotted = row.get("dotted", {})
+    positions = {
+        "object": row.get("object"),
+        "name": row.get("name"),
+        "value": row.get("value"),
+        "dotted.target": dotted.get("target"),
+        "dotted.value": dotted.get("value"),
+    }
+    failures = []
+    for field, at in positions.items():
+        if at is None:
+            continue
+        if at >= len(positional):
+            failures.append(
+                f"{symbol}: `{field} = {at}`, but it takes {len(positional)} positional parameter(s)"
+            )
+        elif ROLE_NAMES[field] is not None and positional[at] not in ROLE_NAMES[field]:
+            failures.append(f"{symbol}: `{field} = {at}` is the parameter `{positional[at]}`")
+    keyword = row.get("value-keyword")
+    if keyword is not None and keyword not in {p.name for p in parameters}:
+        failures.append(f"{symbol}: `value-keyword = {keyword!r}`, but it takes no such parameter")
+    return failures

@@ -3953,6 +3953,48 @@ fn steps_namespace_targets() -> Vec<Step> {
     ]
 }
 
+/// A patch call's dotted target names a project module only while that module exists
+/// (`patches::named`, by the project's modules): `mock.patch("pkg.patched_api.run")` writes the
+/// guarded `pkg.patched_api:run` once `pkg/patched_api.py` is created, and stops when it is
+/// deleted, without an edit of the patching file.
+fn steps_patch_targets() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"no-patching\"\ntargets = [\"pkg.patched_api:run\"]\nforbidden-writers = [\"pkg.patching.*\"]\n"
+    );
+    let patching = "from unittest import mock\n\n\ndef test_run():\n    with mock.patch(\"pkg.patched_api.run\"):\n        pass\n";
+    vec![
+        Step::new(
+            "a function patches a dotted name no module of the project binds",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/patching.py", patching.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/patching.py", "MUT201")]),
+        Step::new(
+            "the module the name starts with is created",
+            vec![Action::Create(
+                "pkg/patched_api.py",
+                "def run():\n    pass\n".to_owned(),
+            )],
+        )
+        .reported("pkg/patching.py", &[(5, "MUT201")]),
+        Step::new(
+            "the module is deleted again",
+            vec![Action::Delete("pkg/patched_api.py")],
+        )
+        .absent(&[("pkg/patching.py", "MUT201")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/patching.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/patching.py", "MUT201")]),
+    ]
+}
+
 /// The facts of a project enumeration that callers in other modules read: its members, the data
 /// type it mixes in (the class of `value`), without one the classes of the constants its body
 /// binds the members to (`ClassDecl::body_value_kinds`), and a `__new__` that may give the
@@ -9751,6 +9793,7 @@ sessions!(editing, Session::start, {
     unstarted_workers: steps_unstarted_workers,
     module_members: steps_module_members,
     namespace_targets: steps_namespace_targets,
+    patch_targets: steps_patch_targets,
     enum_facts: steps_enum_facts,
     container_items: steps_container_items,
     helper_keys: steps_helper_keys,
