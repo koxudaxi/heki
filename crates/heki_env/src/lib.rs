@@ -147,7 +147,8 @@ pub struct LintConfig {
     /// whatever their tier and severity, as `fail = true` does for the reports of a contract.
     pub fail: Vec<String>,
     /// Report the codes of suppression comments that suppressed no report of a rule that ran,
-    /// and the baseline entries that matched no report. Defaults to `false`.
+    /// the baseline entries that matched no report, and the decorators `exempt-decorators` lists
+    /// that hid none. Defaults to `false`.
     pub report_unused_suppressions: Option<bool>,
     /// Report `# heki: ignore` comments that name no rule. Defaults to `false`.
     pub require_suppression_codes: Option<bool>,
@@ -162,6 +163,9 @@ pub struct LintConfig {
     /// exact sites, a group of fewer modules) fails `heki check`, as one that matched no report
     /// does. Defaults to `false`: such an entry gets a note.
     pub baseline_exact: Option<bool>,
+    /// `"required"`: a baseline entry in no group (of a version 4 baseline, whose groups give
+    /// reasons) fails `heki check`. Defaults to `"optional"`.
+    pub baseline_reasons: Option<Reasons>,
 }
 
 impl LintConfig {
@@ -211,6 +215,83 @@ pub enum UnusedAllowances {
     Warning,
     /// An error: the run fails.
     Error,
+}
+
+/// An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it
+/// marks from the contract. With `reasons = "required"` (default), only a call with one
+/// non-empty string literal and no keywords exempts (`@pytest.mark.allow_fail("why")`); a bare
+/// one is reported (`exemption-without-reason`) and exempts nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ExemptDecorator {
+    pub name: String,
+    pub reasons: Option<Reasons>,
+}
+
+impl ExemptDecorator {
+    /// Whether the decorator exempts only with a reason.
+    pub fn requires_reason(&self) -> bool {
+        self.reasons.unwrap_or(Reasons::Required) == Reasons::Required
+    }
+}
+
+/// The `exempt-decorators` entries of every contract of `config`, each with the kind and index
+/// of its contract, in configuration order.
+pub fn exempt_decorators(
+    config: &HekiConfig,
+) -> impl Iterator<Item = (&'static str, usize, &ExemptDecorator)> {
+    fn of<'c, R>(
+        kind: &'static str,
+        rules: &'c [R],
+        entries: impl Fn(&'c R) -> &'c [ExemptDecorator] + 'c,
+    ) -> impl Iterator<Item = (&'static str, usize, &'c ExemptDecorator)> + 'c {
+        (rules.iter().enumerate())
+            .flat_map(move |(i, r)| entries(r).iter().map(move |e| (kind, i, e)))
+    }
+    of("write-owners", &config.write_owners, |r| {
+        &r.exempt_decorators[..]
+    })
+    .chain(of("read-owners", &config.read_owners, |r| {
+        &r.exempt_decorators[..]
+    }))
+    .chain(of("call-owners", &config.call_owners, |r| {
+        &r.exempt_decorators[..]
+    }))
+    .chain(of("effect-boundaries", &config.effect_boundaries, |r| {
+        &r.exempt_decorators[..]
+    }))
+    .chain(of("import-boundaries", &config.import_boundaries, |r| {
+        &r.exempt_decorators[..]
+    }))
+    .chain(of("invalidation", &config.invalidation, |r| {
+        &r.exempt_decorators[..]
+    }))
+}
+
+/// `config` with every contract's `exempt-decorators` emptied: what the contracts report with no
+/// decorator exempting anything.
+pub fn without_exempt_decorators(config: &HekiConfig) -> HekiConfig {
+    let mut bare = config.clone();
+    bare.write_owners
+        .iter_mut()
+        .for_each(|r| r.exempt_decorators.clear());
+    bare.read_owners
+        .iter_mut()
+        .for_each(|r| r.exempt_decorators.clear());
+    bare.call_owners
+        .iter_mut()
+        .for_each(|r| r.exempt_decorators.clear());
+    (bare.effect_boundaries.iter_mut()).for_each(|r| r.exempt_decorators.clear());
+    (bare.import_boundaries.iter_mut()).for_each(|r| r.exempt_decorators.clear());
+    bare.invalidation
+        .iter_mut()
+        .for_each(|r| r.exempt_decorators.clear());
+    bare
+}
+
+/// The decorator names `exempt-decorators` lists anywhere in `config`.
+pub fn exempt_decorator_names(config: &HekiConfig) -> impl Iterator<Item = &String> {
+    exempt_decorators(config).map(|(_, _, e)| &e.name)
 }
 
 /// The keys of a contract whose entries allow what the contract would report otherwise. With
@@ -336,6 +417,9 @@ pub struct WriteOwnerRule {
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
+    /// Decorators that exempt the scope they mark from the contract, each with whether it must
+    /// state a reason ([`ExemptDecorator`]).
+    pub exempt_decorators: Vec<ExemptDecorator>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -385,6 +469,9 @@ pub struct ReadOwnerRule {
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
+    /// Decorators that exempt the scope they mark from the contract, each with whether it must
+    /// state a reason ([`ExemptDecorator`]).
+    pub exempt_decorators: Vec<ExemptDecorator>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -455,6 +542,9 @@ pub struct CallOwnerRule {
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
+    /// Decorators that exempt the scope they mark from the contract, each with whether it must
+    /// state a reason ([`ExemptDecorator`]).
+    pub exempt_decorators: Vec<ExemptDecorator>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -504,9 +594,15 @@ pub struct ImportBoundaryRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
+    /// allowing keys that allowed no import; `"ignore"` (default) does not.
+    pub unused_allowances: Option<UnusedAllowances>,
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
+    /// Decorators that exempt the scope they mark from the contract, each with whether it must
+    /// state a reason ([`ExemptDecorator`]).
+    pub exempt_decorators: Vec<ExemptDecorator>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -635,6 +731,9 @@ pub struct EffectBoundaryRule {
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
+    /// Decorators that exempt the scope they mark from the contract, each with whether it must
+    /// state a reason ([`ExemptDecorator`]).
+    pub exempt_decorators: Vec<ExemptDecorator>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -726,9 +825,15 @@ pub struct InvalidationRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of
+    /// `exempt-writers` that let no write go unannounced; `"ignore"` (default) does not.
+    pub unused_allowances: Option<UnusedAllowances>,
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
+    /// Decorators that exempt the scope they mark from the contract, each with whether it must
+    /// state a reason ([`ExemptDecorator`]).
+    pub exempt_decorators: Vec<ExemptDecorator>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -1667,6 +1772,7 @@ import-probes = "report"
                 fail: None,
                 unused_allowances: None,
                 allowance_reasons: None,
+                exempt_decorators: Vec::new(),
                 source: None,
                 entry_sources: BTreeMap::new(),
             }
@@ -1692,6 +1798,7 @@ import-probes = "report"
                 fail: None,
                 unused_allowances: None,
                 allowance_reasons: None,
+                exempt_decorators: Vec::new(),
                 source: None,
                 entry_sources: BTreeMap::new(),
             }
@@ -1724,6 +1831,7 @@ import-probes = "report"
                 include_overrides: None,
                 fail: None,
                 allowance_reasons: None,
+                exempt_decorators: Vec::new(),
                 source: None,
                 entry_sources: BTreeMap::new(),
             }
@@ -1739,7 +1847,9 @@ import-probes = "report"
                 include_overrides: Some(true),
                 message: Some("announce the change to the store".into()),
                 fail: None,
+                unused_allowances: None,
                 allowance_reasons: None,
+                exempt_decorators: Vec::new(),
                 source: None,
                 entry_sources: BTreeMap::new(),
             }

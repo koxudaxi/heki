@@ -18,6 +18,8 @@ pub mod census;
 mod contracts;
 mod data_rules;
 mod eff_rules;
+mod exempt_scopes;
+pub mod exempted;
 pub mod experimental;
 mod gates;
 mod imp_rules;
@@ -1483,6 +1485,7 @@ pub fn check_project(
                 eff_rules::eff117(&cx, view, u, &mut d);
             }
             eff_rules::eff118(&cx, u, &mut d);
+            project::exemption_without_reason(&cx, u, &mut d);
             mut_rules::mut106(&cx, u, &mut d);
             mut_rules::mut202(&cx, u, &readonly, &mut d);
             mut_rules::mut119(&cx, u, &mut d);
@@ -1742,6 +1745,18 @@ impl<'a> CheckContext<'a> {
             .filter(|site| !site.is_read)
             .flat_map(|site| site.project_callees())
             .map(|bc| bc.callee.clone())
+            .collect()
+    }
+
+    /// The listed decorators each project function carries (`FileSummary::exempt_marks`), for
+    /// the contracts' `exempt-decorators`; empty while no contract lists one.
+    pub fn decorated_functions(
+        &self,
+    ) -> FxHashMap<FuncKey, Vec<heki_effect::exempt_marks::ExemptMark>> {
+        let files = self.index.files.values();
+        let marks = files.flat_map(|file| file.exempt_marks());
+        marks
+            .map(|(key, marks)| (key.clone(), marks.to_vec()))
             .collect()
     }
 

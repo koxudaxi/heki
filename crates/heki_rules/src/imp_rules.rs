@@ -18,15 +18,17 @@ pub use dependencies::dependency_report_files;
 pub(crate) use dependencies::imp301_imp302;
 pub(crate) use development::imp104;
 
-use crate::mut_rules::{contract_places, mode, reports_unresolved};
+use crate::allowance_uses::{AllowanceUses, EntryMarks};
+use crate::exempt_scopes::ExemptScopes;
+use crate::mut_rules::{contract_places, decorated_for, mode, reports_unresolved};
 use crate::patterns::PartIndex;
 use crate::{CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection};
 use heki_diagnostics::{ContractEntry, Diagnostic, RelatedLocation};
-use heki_effect::AccessKind;
 use heki_effect::imports::{
     ChainStep, ImportForm, ImportGraph, ImportSite, ModuleRef, Named, ReadTime, Target, Timing,
     path_cuts,
 };
+use heki_effect::{AccessKind, FuncKey};
 use heki_env::{HekiConfig, ImportBoundaryRule};
 use heki_ir::walk::{Answer, Budget, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -228,13 +230,6 @@ impl Imports {
         self.is_set() && (self.patterns.iter()).all(|p| matches!(p, ImportPattern::Name { .. }))
     }
 
-    fn groups(&self) -> impl Iterator<Item = Group> + '_ {
-        self.patterns.iter().filter_map(|p| match p {
-            ImportPattern::Group(group) => Some(*group),
-            ImportPattern::Module(_) | ImportPattern::Name { .. } => None,
-        })
-    }
-
     /// The place of the first pattern matching the import of `module`, of which `indexed` is
     /// the first module pattern the index of module patterns finds: a group or a name of a
     /// module before it, else `indexed`.
@@ -320,6 +315,32 @@ struct ImportContract<'c> {
     /// The modules an importer reaches by value count as imports of them (`module-reads =
     /// "report"`).
     module_reads: bool,
+    marks: ImportMarks,
+    /// `exempt-decorators`: the contract accepts the imports in the body of a function carrying
+    /// one, and in the scopes nested in it.
+    exempt: ExemptScopes,
+}
+
+/// Where the entries of a contract's allowing keys that allowed an import are marked
+/// (`unused-allowances`).
+#[derive(Debug, Default)]
+struct ImportMarks {
+    allowed: EntryMarks,
+    exempt: EntryMarks,
+    ignored: EntryMarks,
+    decorators: EntryMarks,
+}
+
+impl ImportMarks {
+    fn of(uses: Option<&AllowanceUses>, c: usize) -> Self {
+        let marks = |key| AllowanceUses::marks(uses, SECTION, c, key);
+        Self {
+            allowed: marks("allowed-imports"),
+            exempt: marks("exempt-importers"),
+            ignored: marks("ignored-imports"),
+            decorators: marks("exempt-decorators"),
+        }
+    }
 }
 
 impl ImportContract<'_> {
@@ -401,9 +422,11 @@ impl ImportContract<'_> {
     }
 }
 
-/// An `ignored-imports` pair: an importer pattern (indexed) and the imported one.
+/// An `ignored-imports` pair: an importer pattern (indexed) and the imported one, with its
+/// contract and its place in the list.
 struct IgnoredPair {
     contract: usize,
+    position: usize,
     imported: ImportPattern,
 }
 
@@ -414,7 +437,8 @@ struct ImportContracts<'c> {
     /// every module.
     importers: (PartIndex, Vec<usize>),
     every_module: Vec<usize>,
-    exempt: (PartIndex, Vec<usize>),
+    /// The `exempt-importers` patterns, with their contracts and places in the list.
+    exempt: (PartIndex, Vec<(usize, usize)>),
     /// The module patterns of `allowed-imports`, `forbidden-imports`, and `relative-imports`.
     imports: (PartIndex, Vec<Matched>),
     /// The importer sides of `ignored-imports`, each with its pair.
@@ -435,7 +459,11 @@ fn module_part(text: &str, context: &'static str) -> Result<NamePart, RuleConfig
 }
 
 impl<'c> ImportContracts<'c> {
-    fn new(rules: &'c [ImportBoundaryRule]) -> Result<Self, RuleConfigError> {
+    /// The contracts of `rules`, marking the allowances that allow an import in `uses`.
+    fn new(
+        rules: &'c [ImportBoundaryRule],
+        uses: Option<&AllowanceUses>,
+    ) -> Result<Self, RuleConfigError> {
         let mut contracts = Vec::new();
         let (mut importers, mut every_module, mut exempt) = (Vec::new(), Vec::new(), Vec::new());
         let (mut imports, mut ignored) = (Vec::new(), Vec::new());
@@ -448,8 +476,9 @@ impl<'c> ImportContracts<'c> {
                     }
                 }
             }
-            for text in &rule.exempt_importers {
-                exempt.push((module_part(text, "import-boundaries.exempt-importers")?, c));
+            for (position, text) in rule.exempt_importers.iter().enumerate() {
+                let part = module_part(text, "import-boundaries.exempt-importers")?;
+                exempt.push((part, (c, position)));
             }
             let mut sides = [Imports::default(), Imports::default(), Imports::default()];
             for (side, texts, context) in [
@@ -489,7 +518,7 @@ impl<'c> ImportContracts<'c> {
                     sides[side as usize].patterns.push(pattern);
                 }
             }
-            for text in &rule.ignored_imports {
+            for (position, text) in rule.ignored_imports.iter().enumerate() {
                 let context = "import-boundaries.ignored-imports";
                 let (importer, imported) = text
                     .split_once("->")
@@ -504,6 +533,7 @@ impl<'c> ImportContracts<'c> {
                     module_part(importer, context)?,
                     IgnoredPair {
                         contract: c,
+                        position,
                         imported,
                     },
                 ));
@@ -548,6 +578,8 @@ impl<'c> ImportContracts<'c> {
                     &rule.name,
                     "module-reads",
                 )? == "report",
+                marks: ImportMarks::of(uses, c),
+                exempt: ExemptScopes::default(),
             });
         }
         Ok(Self {
@@ -562,19 +594,31 @@ impl<'c> ImportContracts<'c> {
 
     /// The contracts judging the module `importer`, ascending.
     fn judging(&self, importer: &str) -> Vec<usize> {
-        let found = |(index, owners): &(PartIndex, Vec<usize>)| {
-            let mut ids = Vec::new();
-            index.find(importer, &mut ids);
-            ids.into_iter().map(|i| owners[i]).collect::<Vec<usize>>()
-        };
-        let exempt = found(&self.exempt);
-        let mut out: Vec<usize> = (found(&self.importers).into_iter())
+        let exempt: Vec<usize> = self.exempting(importer).map(|(c, _)| c).collect();
+        let mut out = self.importing(importer);
+        out.retain(|c| !exempt.contains(c));
+        out
+    }
+
+    /// The contracts whose importers `importer` is, exempt or not, ascending.
+    fn importing(&self, importer: &str) -> Vec<usize> {
+        let (index, owners) = &self.importers;
+        let mut ids = Vec::new();
+        index.find(importer, &mut ids);
+        let mut out: Vec<usize> = (ids.into_iter().map(|i| owners[i]))
             .chain(self.every_module.iter().copied())
-            .filter(|c| !exempt.contains(c))
             .collect();
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// The `exempt-importers` entries naming `importer`: their contracts and places.
+    fn exempting(&self, importer: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let (index, owners) = &self.exempt;
+        let mut ids = Vec::new();
+        index.find(importer, &mut ids);
+        ids.into_iter().map(|i| owners[i])
     }
 
     /// The contracts' module patterns that `name` matches.
@@ -586,15 +630,32 @@ impl<'c> ImportContracts<'c> {
     }
 
     /// Whether contract `c` allows `module` by what it lists as allowed (`allowed-imports`,
-    /// `relative-imports`), by the module patterns it `matched`.
+    /// `relative-imports`), by the module patterns it `matched`. It is asked where the module
+    /// would break the contract otherwise, so the `allowed-imports` entries allowing a module
+    /// that no `relative-imports` entry names are marked.
     fn allows(&self, c: usize, module: Imported<'_>, matched: &[Matched]) -> bool {
         let contract = &self.contracts[c];
-        let allowed = &contract.allowed;
-        (allowed.is_set()
-            && (allowed.groups().any(|g| g == Group::of(module))
-                || first_matched(matched, c, Side::Allowed).is_some()
-                || allowed.patterns.iter().any(|p| p.names(module))))
-            || first_matched(matched, c, Side::Relative).is_some()
+        let group = Group::of(module);
+        let listed = (contract.allowed.patterns.iter().enumerate()).filter(|(_, p)| match p {
+            ImportPattern::Group(g) => *g == group,
+            ImportPattern::Name { .. } => p.names(module),
+            ImportPattern::Module(_) => false,
+        });
+        let indexed = (matched.iter()).filter(|m| m.contract == c && m.side == Side::Allowed);
+        let mut allowing =
+            (listed.map(|(position, _)| position)).chain(indexed.map(|m| m.position));
+        if first_matched(matched, c, Side::Relative).is_some() {
+            return true;
+        }
+        if !contract.marks.allowed.is_on() {
+            return allowing.next().is_some();
+        }
+        let mut allowed = false;
+        for position in allowing {
+            contract.marks.allowed.set(position);
+            allowed = true;
+        }
+        allowed
     }
 
     /// Why importing `module` breaks contract `c`, by the module patterns it `matched`; `None`
@@ -628,31 +689,66 @@ impl<'c> ImportContracts<'c> {
         })
     }
 
-    /// Whether contract `c` accepts the import of `module` by `importer` (`ignored-imports`).
-    fn ignores(&self, c: usize, importer: &str, module: Imported<'_>) -> bool {
-        self.ignores_by(c, importer, |p| p.matches(module))
-    }
-
-    /// Whether an `ignored-imports` pair of contract `c` for `importer` has an imported side
-    /// that `accepts`.
-    fn ignores_by(
+    /// The places of the `ignored-imports` pairs of contract `c` for `importer` whose imported
+    /// side `accepts`.
+    fn ignoring(
         &self,
         c: usize,
         importer: &str,
         accepts: impl Fn(&ImportPattern) -> bool,
-    ) -> bool {
+    ) -> Vec<usize> {
         let (index, pairs) = &self.ignored;
         let mut ids = Vec::new();
         index.find(importer, &mut ids);
-        (ids.into_iter().map(|i| &pairs[i])).any(|p| p.contract == c && accepts(&p.imported))
+        (ids.into_iter().map(|i| &pairs[i]))
+            .filter(|p| p.contract == c && accepts(&p.imported))
+            .map(|p| p.position)
+            .collect()
+    }
+
+    /// Whether contract `c` accepts the import of `module` by `importer` (`ignored-imports`) on
+    /// a walk's step, or names the name the import takes ([`Self::names_taken`]): the walk does
+    /// not follow it. The entries are marked without following the chain past them.
+    fn cuts(&self, c: usize, importer: &str, module: Imported<'_>) -> bool {
+        let pairs = self.ignoring(c, importer, |p| p.matches(module));
+        let marks = &self.contracts[c].marks;
+        pairs.iter().for_each(|&p| marks.ignored.set(p));
+        !pairs.is_empty() || self.names_taken(c, importer, module)
     }
 
     /// Whether contract `c` names the name that the import of `module` takes, as an allowed
     /// import or as an accepted one of `importer`: the import is the contract's own, whatever
-    /// it takes the module to be (a submodule or a name of it).
+    /// it takes the module to be (a submodule or a name of it). The entries naming it are
+    /// marked.
     fn names_taken(&self, c: usize, importer: &str, module: Imported<'_>) -> bool {
-        (self.contracts[c].allowed.patterns.iter()).any(|p| p.names(module))
-            || self.ignores_by(c, importer, |p| p.names(module))
+        let contract = &self.contracts[c];
+        let names = (contract.allowed.patterns.iter().enumerate()).filter(|(_, p)| p.names(module));
+        let pairs = self.ignoring(c, importer, |p| p.names(module));
+        let mut named = !pairs.is_empty();
+        for (position, _) in names {
+            contract.marks.allowed.set(position);
+            named = true;
+        }
+        pairs.iter().for_each(|&p| contract.marks.ignored.set(p));
+        named
+    }
+
+    /// Whether an import of `module` would break contract `c` if it allowed and accepted none
+    /// ([`Self::judge`] with its allowing keys empty, where the contract judges whether it allows
+    /// the module).
+    fn breaks_without_allowances(
+        &self,
+        c: usize,
+        module: Imported<'_>,
+        matched: &[Matched],
+        absolute: bool,
+    ) -> bool {
+        if first_matched(matched, c, Side::Relative).is_some() {
+            return absolute;
+        }
+        let forbidden = &self.contracts[c].forbidden;
+        let indexed = first_matched(matched, c, Side::Forbidden);
+        !forbidden.is_set() || forbidden.first_matching(module, indexed).is_some()
     }
 
     /// Why an import of `module` written in `importer` breaks contract `c`, unless it accepts
@@ -668,10 +764,20 @@ impl<'c> ImportContracts<'c> {
         absolute: bool,
         loading: bool,
     ) -> Option<Breach> {
-        if self.ignores(c, importer, module) {
+        let pairs = self.ignoring(c, importer, |p| p.matches(module));
+        let matched = self.matched(module.name);
+        if !pairs.is_empty() {
+            let marks = &self.contracts[c].marks.ignored;
+            // A walk marks the pair of each step it cuts ([`Self::cuts`]), so a site judged for
+            // the names it takes (`!loading`) has its pair marked already.
+            if marks.is_on()
+                && loading
+                && self.breaks_without_allowances(c, module, &matched, absolute)
+            {
+                pairs.iter().for_each(|&p| marks.set(p));
+            }
             return None;
         }
-        let matched = self.matched(module.name);
         if let Some(position) = first_matched(&matched, c, Side::Relative) {
             return absolute.then_some(Breach {
                 why: Why::Absolute,
@@ -694,11 +800,21 @@ impl<'c> ImportContracts<'c> {
         let (allowed, forbidden, relative) =
             (&contract.allowed, &contract.forbidden, &contract.relative);
         let spelled = absolute && (relative.patterns.iter()).any(|p| p.may_match_under(head));
+        let covering: Vec<usize> = (allowed.patterns.iter().enumerate())
+            .filter(|(_, p)| p.matches_all_under(head))
+            .map(|(position, _)| position)
+            .collect();
         let loaded = if !contract.lists_allowed() && !forbidden.is_set() {
             Some(Why::AllowsNone)
-        } else if (allowed.patterns.iter().chain(&relative.patterns))
-            .any(|p| p.matches_all_under(head))
-        {
+        } else if relative.patterns.iter().any(|p| p.matches_all_under(head)) {
+            None
+        } else if !covering.is_empty() {
+            // An open import is reported only with `unresolved = "report"`.
+            let may_break =
+                !forbidden.is_set() || (forbidden.patterns.iter()).any(|p| p.may_match_under(head));
+            if contract.report_unresolved && may_break {
+                covering.iter().for_each(|&p| contract.marks.allowed.set(p));
+            }
             None
         } else if !forbidden.is_set() {
             Some(Why::NotAllowed)
@@ -824,7 +940,16 @@ pub(crate) fn imp201_imp202(
     if !judges_imports(cx.config, cx.selection) {
         return Ok(());
     }
-    let contracts = ImportContracts::new(&cx.config.import_boundaries)?;
+    let mut contracts = ImportContracts::new(&cx.config.import_boundaries, cx.allowance_uses)?;
+    let decorated = std::cell::OnceCell::new();
+    for (contract, rule) in contracts
+        .contracts
+        .iter_mut()
+        .zip(&cx.config.import_boundaries)
+    {
+        let marks = decorated_for(cx, &rule.exempt_decorators, &decorated);
+        contract.exempt = ExemptScopes::new(&rule.exempt_decorators, marks);
+    }
     let walks = (contracts.contracts.iter()).any(|c| c.reach != Reach::Statement);
     let checked: FxHashSet<&str> = (cx.units.iter())
         .map(|u| u.input.module_name.as_str())
@@ -873,8 +998,76 @@ pub(crate) fn imp201_imp202(
             if contracts
                 .judging(graph.name(ModuleRef::Project(m)))
                 .contains(&c)
+                && !run.walk(c, m, &budget, ids.binary_search(&m).is_ok())
             {
-                run.walk(c, m, &budget, ids.binary_search(&m).is_ok());
+                // A walk that cannot tell where it leads cannot tell which entries it needs.
+                contract.marks.allowed.set_all();
+                contract.marks.ignored.set_all();
+            }
+        }
+    }
+    mark_exempt_importers(cx, &contracts, &graph, &ids)
+}
+
+/// Mark the `exempt-importers` entries of each contract that judges its allowances whose
+/// checked importers the contract would report something of with its allowing keys empty: each
+/// is judged by that contract once, with the same statements, walk, and module reads, its reports
+/// dropped.
+fn mark_exempt_importers(
+    cx: &CheckContext<'_>,
+    contracts: &ImportContracts<'_>,
+    graph: &ImportGraph<'_>,
+    ids: &[u32],
+) -> Result<(), RuleConfigError> {
+    let probed: Vec<usize> = (contracts.contracts.iter().enumerate())
+        .filter(|(_, contract)| contract.marks.exempt.is_on())
+        .map(|(c, _)| c)
+        .collect();
+    if probed.is_empty() {
+        return Ok(());
+    }
+    let rules = &cx.config.import_boundaries;
+    let bare_rules: Vec<ImportBoundaryRule> = (rules.iter())
+        .map(|r| ImportBoundaryRule {
+            allowed_imports: Vec::new(),
+            exempt_importers: Vec::new(),
+            ignored_imports: Vec::new(),
+            ..r.clone()
+        })
+        .collect();
+    let bare = ImportContracts::new(&bare_rules, None)?;
+    let mut dropped = Vec::new();
+    for c in probed {
+        let marks = &contracts.contracts[c].marks.exempt;
+        let budget = graph.budget("import_boundaries");
+        for &m in ids {
+            let importer = graph.name(ModuleRef::Project(m));
+            let exempting: Vec<usize> = (contracts.exempting(importer))
+                .filter(|&(k, _)| k == c)
+                .map(|(_, position)| position)
+                .collect();
+            if exempting.is_empty() || !contracts.importing(importer).contains(&c) {
+                continue;
+            }
+            dropped.clear();
+            let mut run = Run {
+                cx,
+                contracts: &bare,
+                graph,
+                out: &mut dropped,
+            };
+            let judged = match bare.contracts[c].reach {
+                Reach::Statement => {
+                    run.statements(c, m);
+                    true
+                }
+                _ => run.walk(c, m, &budget, true),
+            };
+            if bare.contracts[c].module_reads {
+                run.module_reads(c, m);
+            }
+            if !judged || !dropped.is_empty() {
+                exempting.iter().for_each(|&p| marks.set(p));
             }
         }
     }
@@ -887,9 +1080,35 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let contract = &self.contracts.contracts[c];
         let graph: &'r ImportGraph<'g> = self.graph;
         (graph.sites(m).into_iter().flatten().enumerate())
-            .filter(|(_, (site, _))| contract.counts(site.timing))
+            .filter(|(_, (site, target))| {
+                contract.counts(site.timing)
+                    && !self.decorated(c, m, &site.qualname, || {
+                        !matches!(self.verdict(c, m, site, target, true, false), Verdict::Fine)
+                    })
+            })
             .map(|(j, (site, target))| (j, *site, target))
             .collect()
+    }
+
+    /// Whether contract `c` accepts an import or a module read in the function `qualname` of
+    /// module `m` because it carries an `exempt-decorators` entry ([`ExemptScopes::exempting`]).
+    /// The entries are marked when the contract `breaks` otherwise; a walk's step marks them
+    /// whatever it leads to.
+    fn decorated(&self, c: usize, m: u32, qualname: &str, breaks: impl FnOnce() -> bool) -> bool {
+        let contract = &self.contracts.contracts[c];
+        let key = FuncKey {
+            module: self.graph.name(ModuleRef::Project(m)).to_owned(),
+            qualname: qualname.to_owned(),
+        };
+        let exempting = contract.exempt.exempting(&key);
+        if exempting.is_empty() {
+            return false;
+        }
+        let marks = &contract.marks.decorators;
+        if marks.is_on() && breaks() {
+            exempting.into_iter().for_each(|p| marks.set(p));
+        }
+        true
     }
 
     /// Contract `c` on the statements of module `m`: each import site it counts.
@@ -936,7 +1155,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 project: graph.module(&read.name).is_some(),
                 taken: None,
             };
-            let Some(breach) = contracts.judge(c, importer, module, false, true) else {
+            let judged = || contracts.judge(c, importer, module, false, true);
+            if self.decorated(c, m, qualname, || judged().is_some()) {
+                continue;
+            }
+            let Some(breach) = judged() else {
                 continue;
             };
             let broken = [(read.name.clone(), breach)];
@@ -1117,8 +1340,8 @@ impl<'r, 'g> Run<'r, '_, 'g> {
 
     /// The walk of contract `c` from the importer `m`: every module a counted import of `m`
     /// leads to through the project's modules, each by a shortest chain. `report`: `m` is
-    /// checked, so its findings are reported.
-    fn walk(&mut self, c: usize, m: u32, budget: &Budget, report: bool) {
+    /// checked, so its findings are reported. `false` when the walk ran out of `budget`.
+    fn walk(&mut self, c: usize, m: u32, budget: &Budget, report: bool) -> bool {
         let (contracts, graph) = (self.contracts, self.graph);
         let contract = &contracts.contracts[c];
         // The step into each module from the first module listing it: the nearest one.
@@ -1142,7 +1365,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             },
         );
         if walked.is_open() || !report {
-            return;
+            return !walked.is_open();
         }
         // The hops from `m` to `module`, each with the module it enters.
         let hops_to = |module: ModuleRef| {
@@ -1225,6 +1448,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 }
             }
         }
+        true
     }
 
     /// The steps of the walk of contract `c` from the importer `m` out of the module `k`: each
@@ -1241,10 +1465,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             let Some(t) = target.certain().filter(|_| contract.counts(site.timing)) else {
                 continue;
             };
+            if self.decorated(c, from, &site.qualname, || true) {
+                continue;
+            }
             let imported = Imported::of(graph, t).at(site);
-            if contracts.ignores(c, from_name, imported)
-                || contracts.names_taken(c, from_name, imported)
-            {
+            if contracts.cuts(c, from_name, imported) {
                 continue;
             }
             for w in graph.parents(t).into_iter().chain([t]) {
@@ -1566,7 +1791,7 @@ pub fn walking_importers<'m, T>(
     config: &HekiConfig,
     modules: impl IntoIterator<Item = (&'m str, T)>,
 ) -> Result<Vec<T>, RuleConfigError> {
-    let contracts = ImportContracts::new(&config.import_boundaries)?;
+    let contracts = ImportContracts::new(&config.import_boundaries, None)?;
     let walking = |c: &usize| contracts.contracts[*c].reach != Reach::Statement;
     Ok((modules.into_iter())
         .filter(|(module, _)| contracts.judging(module).iter().any(walking))

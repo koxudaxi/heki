@@ -379,7 +379,7 @@ Missed findings close as heki learns more:
   A change of an item it holds (`d[k].append(x)`) is not seen.
 - A function a value holds is known where the code that makes the value shows it: a field of a
   `NamedTuple`, a dataclass, or a class a `dataclass_transform` of the project builds through a
-  decorator function or a base class (R8) whose generated constructor the code calls (also
+  decorator function, a base class, or a metaclass (R8) whose generated constructor the code calls (also
   through a table of such instances bound once), the function a factory returns when every
   `return` gives one, and the tuple of functions when every `return` gives the same tuple
   (unpacked or indexed by a constant), a class attribute bound to `functools.partial` of a
@@ -390,10 +390,18 @@ Missed findings close as heki learns more:
   the project stores the field through a receiver of the class or of unknown class. Where the
   construction is not in view (a parameter, `self`), an instance of a private class (R5: its
   name, or a module along its dotted name, starts with an underscore, and so does every
-  subclass's) holds in such a field, or in an attribute its `__init__` stores a parameter in on
-  every path, what every construction of the project passes there joined with what every other
-  store of the attribute binds through a receiver of the class or of a base (`self` in a method
-  or a closure, a parameter typed with the class in any module, a global, `setattr` or
+  subclass's, and no public name of a public module binds it by an import, a star import, or an
+  assignment; and the project's code uses the class object, or a class object that may be one of
+  the family (`cls` of a class method, the class `__init_subclass__` is called for, `type(obj)`),
+  only to call it, read its attributes, compare or test it (`isinstance`, `issubclass`, `super`,
+  the type of `typing.cast`), subclass it, annotate with it, or decorate it with a decorator that
+  builds it (`dataclass`, `total_ordering`, a `dataclass_transform` of the project): a class
+  object passed to a function, stored, returned, held in a display or a parameter default, or
+  given to another decorator may be constructed where heki does not see it) holds in such a
+  field, or in an attribute its `__init__` stores a parameter in on every path, what every
+  construction of the project passes there joined with what every other store of the attribute
+  binds through a receiver of the class or of a base (`self` in a method or a closure, a
+  parameter typed with the class in any module, a global, `setattr` or
   `object.__setattr__` with a constant name; `None`, also as one input of a choice, adds
   nothing), up to the candidate limit. A
   value that is a parameter of the storing or constructing function (`def use(self, fn):
@@ -403,10 +411,10 @@ Missed findings close as heki learns more:
   method), or on a receiver of a known class (every project implementation; through `super()`,
   what the MRO of the class and of each subclass finds after the class it is written in, unknown
   for a subclass whose MRO heki reads without that class), where heki sees every call (R5: a
-  private function or a method of a private class, no dunder method, no decorator replacing it,
-  no static or class method, every definition of the name taking the same parameters, and no
-  public name of a public module bound to it by an import or an
-  assignment). A call passing a value of no named object, `*` or `**` unpacking, a default other
+  private function or a method of a private class with no public subclass, no dunder method, no
+  decorator replacing it, no static or class method, every definition of the name taking the
+  same parameters, and no public name of a public module bound to it or to a class whose MRO
+  holds it, by an import, a star import, or an assignment). A call passing a value of no named object, `*` or `**` unpacking, a default other
   than `None` left, the function named other than as a call's callee (`keep = store.use`, a list
   of handlers), a call or a load of a method of the name (a private method by its mangled name)
   through a receiver of unknown class, `getattr` with a computed name or an unpacked object or

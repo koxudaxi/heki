@@ -7,11 +7,11 @@
 //! decided from these facts and the summaries alone, also for a method of a file that is not
 //! checked (the language server checks one file).
 
-use crate::readonly::ContainerKind;
+use crate::readonly::{ContainerKind, ReturnStep, Shared};
 use crate::resolver::namespace_load;
 use crate::{CallSite, FuncKey, TypeCtx, Val, aliases_of, container_mutator, guards, self_aliases};
 use heki_ast::Span;
-use heki_ir::walk::{self, Answer, Budget, FnShape, Visit};
+use heki_ir::walk::{self, Answer, Budget, Def, FnShape, Use, Visit};
 use heki_ir::{
     BlockId, BuiltinKind, CompareOpKind, ConstLiteral, InstKind, IrFunction, Terminator, VarId,
 };
@@ -165,13 +165,20 @@ impl SelfAttrWrite {
 }
 
 /// Memo / cache dictionaries by name: a word of the attribute's name is `cache...` or `memo...`
-/// (`self._cache`, `self.memo`, `self._resultCache`, `self.memoized`), not `memory`.
+/// (`self._cache`, `self.memo`, `self._resultCache`, `self.memoized`, `_CACHE`,
+/// `HTTPCache`), not `memory`. A capital starts a word after a small letter, and after a
+/// capital when a small letter follows it: a run of capitals is one word.
 pub fn is_memo_name(attr: &str) -> bool {
     let mut words: Vec<String> = Vec::new();
     for part in attr.split('_') {
+        let chars: Vec<char> = part.chars().collect();
         let mut word = String::new();
-        for c in part.chars() {
-            if c.is_ascii_uppercase() && !word.is_empty() {
+        for (i, c) in chars.iter().enumerate() {
+            let after_small = i > 0 && chars[i - 1].is_ascii_lowercase();
+            let ends_capitals = i > 0
+                && chars[i - 1].is_ascii_uppercase()
+                && chars.get(i + 1).is_some_and(char::is_ascii_lowercase);
+            if c.is_ascii_uppercase() && (after_small || ends_capitals) {
                 words.push(std::mem::take(&mut word));
             }
             word.push(c.to_ascii_lowercase());
@@ -181,6 +188,624 @@ pub fn is_memo_name(attr: &str) -> bool {
     words
         .iter()
         .any(|w| w.starts_with("cache") || w.starts_with("memo") && !w.starts_with("memor"))
+}
+
+/// A container a function fills with results computed from its arguments and hands them out
+/// from again, as `functools.cache` keeps them ([`hand_memo`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandMemo {
+    /// The container as the function names it: `self._cache`, `cls._cache`, `Configs._cache`,
+    /// `_CACHE`.
+    pub container: String,
+    /// What a returned value shares with a kept one, joined over the returns that hand one out.
+    pub shared: Shared,
+}
+
+/// A [`HandMemo`], and whether the memo keeps every result of its function.
+pub(crate) struct MemoFound {
+    pub memo: HandMemo,
+    /// Every return a run can reach hands out, through copies and phis, an object the memo
+    /// holds under one key when the function returns (read there, or stored there on the way,
+    /// with no change of the container after it), and the container is typed a builtin `dict`
+    /// wherever the function reads or fills it.
+    pub exact: bool,
+}
+
+/// The holder number of a module global that is itself a memo container ([`hand_memo`]).
+const GLOBAL_CONTAINER: u32 = u32::MAX;
+/// The holder number of a method's receiver (`self`, `cls`) ([`hand_memo`]).
+const RECEIVER: u32 = 0;
+
+/// How a returned value reads a container under a key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lookup {
+    /// `c[k]`.
+    Item,
+    /// `c.get(k)`.
+    Get,
+    /// `c.get(k, default)`: the default is no kept object.
+    GetOr,
+    /// `c.setdefault(k, v)`: the kept value, after storing `v` when `k` was missing.
+    SetDefault,
+}
+
+/// Where a value is read from a container under a key: the instruction's block and index, the
+/// container, the key, and the lookup ([`container_read`]).
+type ContainerRead = ((BlockId, u32), VarId, VarId, Lookup);
+
+/// A value the function returns that reads a container that outlives the call under a key.
+struct MemoRead<'f> {
+    value: VarId,
+    /// The block and index of the instruction reading it.
+    at: (BlockId, u32),
+    /// The variable holding the container at the read.
+    container: VarId,
+    held: Held<'f>,
+    key: VarId,
+}
+
+/// A store of a computed value into a container under a key derived from the arguments.
+struct MemoFill<'f> {
+    /// The variable holding the container at the store.
+    container: VarId,
+    held: Held<'f>,
+    key: VarId,
+    value: VarId,
+    at: (BlockId, u32),
+}
+
+/// The memo `f` keeps its results in, when it is a cache by hand: what it returns on some path
+/// is read from a container that outlives the call (an attribute of the method's receiver, an
+/// attribute of a module global such as a class, or a module global) and is named as a cache or
+/// memo ([`is_memo_name`]), under a key derived from its arguments, where the function also
+/// stores into that container, under the same key, a value computed from them, and a later call
+/// with the same arguments gets the kept object ([`reused`]): a store is followed on some path
+/// by a `return`, and the read is reached from the entry on some path, with no store before it
+/// and no change dropping the key (`clear()`, `del`, `pop`, a rebinding) on either.
+///
+/// The name decides because the code does not: a get-or-create registry, a pool, or a
+/// singleton holder has the same shape as a memo, and its callers are meant to change the
+/// objects it hands out.
+///
+/// Not a memo: a container the function only reads (a cache object's accessor), one it fills
+/// with a new object built from none of its arguments or with an argument as it is (a registry
+/// of state the callers share on purpose), one it clears or rebinds before every read or after
+/// every store (a container made per call), a key derived from none of the arguments, and
+/// returns that only copy the kept value. `receiver` says whether the first parameter is the
+/// method's `self` / `cls`; `returned` is [`crate::readonly::returned_values`], and `class_of`
+/// the class of a value's inferred type. Past the function's budget, none.
+pub(crate) fn hand_memo<'t>(
+    shape: &FnShape<'_>,
+    live: &crate::ownership::Live,
+    receiver: bool,
+    returned: &FxHashMap<VarId, ReturnStep>,
+    class_of: impl Fn(VarId) -> Option<&'t str>,
+) -> Option<MemoFound> {
+    let f = shape.f;
+    // Most functions return no item of a container.
+    let mut reads: Vec<(VarId, ContainerRead)> = returned
+        .keys()
+        .filter_map(|v| Some((*v, container_read(shape, *v)?)))
+        .collect();
+    if reads.is_empty() {
+        return None;
+    }
+    reads.sort_by_key(|(v, _)| shape.inst(*v).map(|i| i.span));
+    let key_params: FxHashSet<VarId> = f
+        .params
+        .iter()
+        .skip(usize::from(receiver))
+        .map(|p| p.var)
+        .collect();
+    if key_params.is_empty() {
+        return None;
+    }
+    let mut objects: FxHashMap<VarId, u32> = FxHashMap::default();
+    if receiver {
+        objects.extend(self_vars(f).into_iter().map(|v| (v, RECEIVER)));
+    }
+    let mut globals: Vec<&str> = Vec::new();
+    let mut containers: Vec<(VarId, Held<'_>)> = Vec::new();
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let InstKind::LoadGlobal { dst, name, .. } = &inst.kind {
+            let n = globals.iter().position(|g| *g == name).unwrap_or_else(|| {
+                globals.push(name);
+                globals.len() - 1
+            });
+            objects.insert(*dst, u32::try_from(n + 1).unwrap_or(GLOBAL_CONTAINER - 1));
+            containers.push((*dst, (GLOBAL_CONTAINER, name.as_str())));
+        }
+    }
+    let alias = holders(shape, &objects, &containers);
+    let reads: Vec<MemoRead<'_>> = reads
+        .into_iter()
+        .filter_map(|(value, (at, container, key, _))| {
+            let held = *alias.get(&container)?;
+            is_memo_name(held.1).then_some(MemoRead {
+                value,
+                at,
+                container,
+                held,
+                key,
+            })
+        })
+        .collect();
+    if reads.is_empty() {
+        return None;
+    }
+    let budget = Budget::of_function("cache_flow::hand_memo", f);
+    let derived = derived_from(shape, &budget, &key_params)?;
+    // A result computed from the arguments (`Schema(raw)`, `{"name": key}`), not an argument as
+    // it is nor a new object built from none of them (`[]`, `State()`).
+    let computed =
+        |v: VarId| derived.contains(&v) && !matches!(shape.def(shape.copy_root(v)), Def::Param);
+    let writes = memo_writes(shape, &objects, &alias);
+    let fills: Vec<MemoFill<'_>> = writes
+        .iter()
+        .filter_map(|w| {
+            let (MemoChange::Store { key, value } | MemoChange::Default { key, value }) = w.change
+            else {
+                return None;
+            };
+            (derived.contains(&key) && computed(value)).then_some(MemoFill {
+                container: w.container?,
+                held: w.held,
+                key,
+                value,
+                at: w.at,
+            })
+        })
+        .collect();
+    let hits: Vec<(&MemoRead<'_>, Shared)> = reads
+        .iter()
+        .filter(|r| {
+            derived.contains(&r.key) && reused(shape, live, &budget, &alias, &writes, &fills, r)
+        })
+        .filter_map(|r| {
+            let shared = returned.get(&r.value)?.apply(Shared::produced(true));
+            shared.object.then_some((r, shared))
+        })
+        .collect();
+    let (first, _) = hits.first()?;
+    let held = first.held;
+    let stored: Vec<&MemoFill<'_>> = fills.iter().filter(|w| w.held == held).collect();
+    let shared = (hits.iter().filter(|(r, _)| r.held == held).map(|(_, s)| *s))
+        .chain(
+            stored
+                .iter()
+                .filter_map(|w| Some(returned.get(&w.value)?.apply(Shared::produced(true)))),
+        )
+        .fold(Shared::default(), Shared::join);
+    let (holder, name) = held;
+    let container = match holder {
+        GLOBAL_CONTAINER => name.to_owned(),
+        RECEIVER => format!("{}.{name}", f.params.first().map_or("self", |p| &p.name)),
+        n => format!("{}.{name}", globals[n as usize - 1]),
+    };
+    // A builtin dict hands out the object stored under a key; another mapping may keep a copy
+    // (a shelf pickles what it stores) or build a new object on each read.
+    let dict = |v: VarId| {
+        class_of(v).and_then(crate::readonly::ContainerFamily::level_of)
+            == Some((ContainerKind::Dict, crate::readonly::FamilyLevel::Builtin))
+    };
+    let in_dict = (hits.iter().filter(|(r, _)| r.held == held)).all(|(r, _)| dict(r.container))
+        && stored.iter().all(|w| dict(w.container));
+    // The objects kept under the first hit's key: the values read there and those stored there.
+    let kept = KeptUnder {
+        held,
+        alias: &alias,
+        one_key: |k: VarId| same_key(shape, &budget, first.key, k),
+        dict,
+    };
+    let exact = in_dict && every_return_kept(shape, live, &budget, &writes, &kept);
+    Some(MemoFound {
+        memo: HandMemo { container, shared },
+        exact,
+    })
+}
+
+/// Where `v` is read from a container under a key.
+fn container_read(shape: &FnShape<'_>, v: VarId) -> Option<ContainerRead> {
+    let Def::Inst(block, index) = shape.def(v) else {
+        return None;
+    };
+    let at = (block, index);
+    match &shape.f.block(block).insts[index as usize].kind {
+        InstKind::SubscriptLoad {
+            obj,
+            index,
+            is_slice: false,
+            ..
+        } => Some((at, *obj, *index, Lookup::Item)),
+        InstKind::MethodCall {
+            recv,
+            method,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } if kwargs.is_empty() => match (method.as_str(), args.as_slice()) {
+            ("get", [k]) => Some((at, *recv, *k, Lookup::Get)),
+            ("get", [k, _]) => Some((at, *recv, *k, Lookup::GetOr)),
+            ("setdefault", [k, _]) => Some((at, *recv, *k, Lookup::SetDefault)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What a write of a container that outlives the call does to the objects it keeps.
+#[derive(Clone, Copy)]
+enum MemoChange {
+    /// `c[k] = v`.
+    Store { key: VarId, value: VarId },
+    /// `c.setdefault(k, v)`: what `k` holds stays, else `v` is stored.
+    Default { key: VarId, value: VarId },
+    /// `del c[k]`, `c.pop(k)`.
+    Remove { key: VarId },
+    /// `c.clear()`, or a store or delete of the container itself (`self._cache = {}`, also a
+    /// lazy one): a later read finds none of what was kept.
+    Clear,
+    /// Another change (`update`, `popitem`, `c.setdefault(k)`): it may replace or remove any
+    /// kept object.
+    Other,
+}
+
+/// A write of a container that outlives the call, at the instruction's block and index.
+struct MemoWrite<'f> {
+    held: Held<'f>,
+    /// The variable holding the container, for a change made in place.
+    container: Option<VarId>,
+    at: (BlockId, u32),
+    change: MemoChange,
+}
+
+/// The writes of the containers `alias` holds ([`write_ops`]), and the stores of a module global
+/// itself.
+fn memo_writes<'f>(
+    shape: &FnShape<'f>,
+    objects: &FxHashMap<VarId, u32>,
+    alias: &Holders<'_, 'f>,
+) -> Vec<MemoWrite<'f>> {
+    let f = shape.f;
+    let mut writes: Vec<MemoWrite<'f>> = write_ops(shape, objects, alias)
+        .into_iter()
+        .map(|(held, w, op, _)| {
+            let inst = &f.block(w.block).insts[w.index as usize].kind;
+            let (container, change) = match op {
+                Some((container, method, _)) => (Some(container), memo_change(method, inst)),
+                None => (None, MemoChange::Clear),
+            };
+            MemoWrite {
+                held,
+                container,
+                at: (w.block, w.index),
+                change,
+            }
+        })
+        .collect();
+    for bb in &f.blocks {
+        for (index, inst) in bb.insts.iter().enumerate() {
+            if let InstKind::StoreGlobal { name, .. } = &inst.kind {
+                writes.push(MemoWrite {
+                    held: (GLOBAL_CONTAINER, name.as_str()),
+                    container: None,
+                    at: (bb.id, u32::try_from(index).unwrap_or(u32::MAX)),
+                    change: MemoChange::Clear,
+                });
+            }
+        }
+    }
+    writes
+}
+
+/// The [`MemoChange`] of `inst`, which changes a container in place by `method`.
+fn memo_change(method: &str, inst: &InstKind) -> MemoChange {
+    let args: &[VarId] = match inst {
+        InstKind::MethodCall {
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } if kwargs.is_empty() => args,
+        _ => &[],
+    };
+    match (method, inst, args) {
+        (
+            "__setitem__",
+            InstKind::SubscriptStore {
+                index,
+                value,
+                is_slice: false,
+                ..
+            },
+            _,
+        ) => MemoChange::Store {
+            key: *index,
+            value: *value,
+        },
+        ("__delitem__", InstKind::SubscriptDelete { index, .. }, _) => {
+            MemoChange::Remove { key: *index }
+        }
+        ("pop", _, [key, ..]) => MemoChange::Remove { key: *key },
+        ("setdefault", _, [key, value]) => MemoChange::Default {
+            key: *key,
+            value: *value,
+        },
+        ("clear", ..) => MemoChange::Clear,
+        _ => MemoChange::Other,
+    }
+}
+
+/// The call a part of [`reused`]'s path runs in.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Call {
+    /// The call that stored the value, after the store.
+    Storing,
+    /// A later call, from its entry.
+    Later,
+}
+
+/// Whether the memo holds the key a later call reads, as far as the path tells ([`reused`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Present {
+    Maybe,
+    Yes,
+    No,
+}
+
+/// What a write of the memo does on [`reused`]'s path.
+#[derive(Clone, Copy)]
+enum PathStep {
+    /// A fill under another key: a later call reaching it returns what it stores.
+    Fill,
+    /// A store under the key, a fill or not: what the key holds is no earlier call's.
+    Replace,
+    /// `clear()`, a store or delete of the container, `del` or `pop` of the key: it is gone.
+    Drop,
+}
+
+/// Whether a later call returns at `read` what an earlier call stored under its key: a path
+/// leads from a fill of `fills` under that key through the rest of the call to a `return`, and
+/// from the entry of a later call to the read. Neither part passes a store under the key, nor
+/// the first a change of `writes` that drops it (`clear()`, a store or delete of the container,
+/// `del` or `pop` of the key); the later call's part passes no other fill before the read, and
+/// finds the key there unless a drop or an `in` / `not in` test of the container says it is
+/// missing (a test contradicting what the path found is not taken). A conditional eviction
+/// leaves such a path, an invalidation on every path none. Blocks are left along live edges and
+/// their exception edge, a block stopping the path only through the latter; each block is
+/// visited once per call and finding, the fill's own block also from the fill.
+fn reused(
+    shape: &FnShape<'_>,
+    live: &crate::ownership::Live,
+    budget: &Budget,
+    alias: &Holders<'_, '_>,
+    writes: &[MemoWrite<'_>],
+    fills: &[MemoFill<'_>],
+    read: &MemoRead<'_>,
+) -> bool {
+    let f = shape.f;
+    let under_key = |key: VarId| same_key(shape, budget, key, read.key);
+    let mut steps: FxHashMap<BlockId, Vec<(u32, PathStep)>> = FxHashMap::default();
+    for w in writes.iter().filter(|w| w.held == read.held) {
+        let step = match w.change {
+            MemoChange::Store { key, .. } if under_key(key) => PathStep::Replace,
+            MemoChange::Clear => PathStep::Drop,
+            MemoChange::Remove { key } if under_key(key) => PathStep::Drop,
+            _ if fills.iter().any(|x| x.at == w.at) => PathStep::Fill,
+            _ => continue,
+        };
+        steps.entry(w.at.0).or_default().push((w.at.1, step));
+    }
+    for at in steps.values_mut() {
+        at.sort_by_key(|(i, _)| *i);
+    }
+    // The edges of an `in` / `not in` test of the key in the container, with what each finds.
+    let mut tested: FxHashMap<(BlockId, BlockId), Present> = FxHashMap::default();
+    for bb in &f.blocks {
+        if let Terminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+        } = bb.terminator
+            && let Some(InstKind::Compare { op, lhs, rhs, .. }) = shape.inst(cond).map(|i| &i.kind)
+            && matches!(op, CompareOpKind::In | CompareOpKind::NotIn)
+            && alias.get(rhs) == Some(&read.held)
+            && under_key(*lhs)
+        {
+            let (then, other) = match op {
+                CompareOpKind::In => (Present::Yes, Present::No),
+                _ => (Present::No, Present::Yes),
+            };
+            tested.insert((bb.id, then_bb), then);
+            tested.insert((bb.id, else_bb), other);
+        }
+    }
+    // What the key's holding is after the writes of `b` from index `from` up to `until`, or
+    // none when one of them stops the path.
+    let pass = |b: BlockId, call: Call, from: u32, until: u32, mut present: Present| {
+        let at = steps.get(&b).into_iter().flatten();
+        for (_, step) in at.filter(|(i, _)| (from..until).contains(i)) {
+            match (call, step) {
+                (Call::Later, PathStep::Drop) => present = Present::No,
+                (Call::Storing, PathStep::Fill) => {}
+                _ => return None,
+            }
+        }
+        Some(present)
+    };
+    let starts = fills
+        .iter()
+        .filter(|w| w.held == read.held && under_key(w.key))
+        .map(|w| (w.at.0, Call::Storing, w.at.1 + 1, Present::Maybe))
+        .collect::<Vec<_>>();
+    let entry = f.blocks.first().map(|b| b.id);
+    let (block, index) = read.at;
+    let found = walk::reach(
+        budget,
+        starts,
+        |(b, call, from, present), next| {
+            let bb = f.block(b);
+            if let Some(out) = pass(b, call, from, u32::MAX, present) {
+                for s in bb.terminator.successors() {
+                    let holding = match (call, tested.get(&(b, s))) {
+                        (Call::Storing, _) => Present::Maybe,
+                        (Call::Later, None) => out,
+                        (Call::Later, Some(&t)) if t != out && out != Present::Maybe => continue,
+                        (Call::Later, Some(&t)) => t,
+                    };
+                    if live.edge(b, s) {
+                        next.push((s, call, 0, holding));
+                    }
+                }
+                if call == Call::Storing && matches!(bb.terminator, Terminator::Return(_)) {
+                    next.extend(entry.map(|e| (e, Call::Later, 0, Present::Maybe)));
+                }
+            }
+            next.extend(bb.exc_target.map(|s| (s, call, 0, present)));
+        },
+        |(b, call, from, present)| {
+            // A `setdefault` read is its own fill: it reads before it stores.
+            let at_read = pass(b, call, from, index, present);
+            if call == Call::Later && b == block && at_read.is_some_and(|p| p != Present::No) {
+                Visit::Stop(())
+            } else {
+                Visit::Expand
+            }
+        },
+    );
+    found == Answer::Known(Some(()))
+}
+
+/// The objects a memo keeps under one key, by how a function reaches them: through `alias`, a
+/// variable holding the container `held`, under a key `one_key` accepts, in a container `dict`
+/// types a builtin dict.
+struct KeptUnder<'a, 'f, K, D> {
+    held: Held<'f>,
+    alias: &'a Holders<'a, 'f>,
+    one_key: K,
+    dict: D,
+}
+
+/// Whether every return a run can reach hands out, when it returns, an object the memo `kept`
+/// holds under its key: on each path back from the return, through copies and phis along live
+/// edges, a store of the value there or the value's own read from there (not `.get(k, d)`)
+/// comes before any other change of the container among `writes` (a `setdefault`, and a store
+/// of the value under another key, drop nothing kept). A value defined otherwise, a parameter,
+/// and a path entering by an exception edge hand out another object. Each block is visited once
+/// per value.
+fn every_return_kept<K: Fn(VarId) -> bool, D: Fn(VarId) -> bool>(
+    shape: &FnShape<'_>,
+    live: &crate::ownership::Live,
+    budget: &Budget,
+    writes: &[MemoWrite<'_>],
+    kept: &KeptUnder<'_, '_, K, D>,
+) -> bool {
+    let f = shape.f;
+    let mut returned = Vec::new();
+    for b in f.blocks.iter().filter(|b| live.block(b.id)) {
+        match b.terminator {
+            Terminator::Return(Some(v)) => returned.push((b.id, shape.copy_root(v))),
+            Terminator::Return(None) => return false,
+            _ => {}
+        }
+    }
+    let mut changes: FxHashMap<BlockId, Vec<&MemoWrite<'_>>> = FxHashMap::default();
+    for w in writes.iter().filter(|w| w.held == kept.held) {
+        changes.entry(w.at.0).or_default().push(w);
+    }
+    for at in changes.values_mut() {
+        at.sort_by_key(|w| w.at.1);
+    }
+    let read_there = |v: VarId| {
+        container_read(shape, v).is_some_and(|(_, container, key, lookup)| {
+            kept.alias.get(&container) == Some(&kept.held)
+                && lookup != Lookup::GetOr
+                && (kept.one_key)(key)
+                && (kept.dict)(container)
+        })
+    };
+    let entry = f.blocks.first().map(|b| b.id);
+    let walked = walk::reach(
+        budget,
+        returned,
+        |(b, v), next| match shape.def(v) {
+            Def::Phi(at, i) if at == b => {
+                let phi = &f.block(b).phis[i as usize];
+                let live_in = phi.incoming.iter().filter(|(from, _)| live.edge(*from, b));
+                next.extend(live_in.map(|(from, v)| (*from, shape.copy_root(*v))));
+            }
+            _ => {
+                let preds = shape.preds(b).iter().filter(|p| live.edge(**p, b));
+                next.extend(preds.map(|p| (*p, v)));
+            }
+        },
+        |(b, v)| {
+            let defined = match shape.def(v) {
+                Def::Inst(at, i) if at == b => Some(i),
+                _ => None,
+            };
+            let after = changes.get(&b).into_iter().flatten().rev();
+            for w in after.take_while(|w| defined.is_none_or(|d| w.at.1 > d)) {
+                let stored_under = match w.change {
+                    MemoChange::Store { key, value } if shape.copy_root(value) == v => Some(key),
+                    _ => None,
+                };
+                if stored_under
+                    .is_some_and(|key| (kept.one_key)(key) && w.container.is_some_and(&kept.dict))
+                {
+                    return Visit::Prune;
+                }
+                let neutral = matches!(w.change, MemoChange::Default { .. });
+                if stored_under.is_none() && !neutral {
+                    return Visit::Stop(());
+                }
+            }
+            if defined.is_some() {
+                return if read_there(v) {
+                    Visit::Prune
+                } else {
+                    Visit::Stop(())
+                };
+            }
+            let by_exception = (shape.preds(b).iter())
+                .any(|p| live.block(*p) && f.block(*p).exc_target == Some(b));
+            if Some(b) == entry || by_exception {
+                Visit::Stop(())
+            } else {
+                Visit::Expand
+            }
+        },
+    );
+    walked == Answer::Known(None)
+}
+
+/// The values derived from `params`: they themselves, and every value an instruction or a phi
+/// computes from one (`id(raw)`, `(a, b)`, `name.lower()`), each reached once. Past `budget`,
+/// none.
+fn derived_from(
+    shape: &FnShape<'_>,
+    budget: &Budget,
+    params: &FxHashSet<VarId>,
+) -> Option<FxHashSet<VarId>> {
+    let f = shape.f;
+    let mut derived: FxHashSet<VarId> = FxHashSet::default();
+    let walked = walk::reach(
+        budget,
+        params.iter().copied(),
+        |v, next| {
+            next.extend(shape.readers(v).iter().filter_map(|u| match *u {
+                Use::Inst(b, i) => f.block(b).insts[i as usize].kind.dst(),
+                Use::Phi(b, i) => Some(f.block(b).phis[i as usize].dst),
+                Use::Terminator(_) => None,
+            }));
+        },
+        |v| {
+            derived.insert(v);
+            Visit::<()>::Expand
+        },
+    );
+    (!walked.is_open()).then_some(derived)
 }
 
 /// One block of a method: its normal control flow and the points that invalidate or read a

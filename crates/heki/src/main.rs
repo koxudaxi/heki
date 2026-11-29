@@ -90,6 +90,9 @@ enum JsonSchemaTarget {
     /// A Ratchet baseline file, version 3 (counts sites and the heuristic ones).
     #[value(name = "baseline-3")]
     Baseline3,
+    /// A Ratchet baseline file, version 4 (version 3 with groups that give entries a reason).
+    #[value(name = "baseline-4")]
+    Baseline4,
     /// The output of `heki inspect --output-format json`.
     #[value(name = "inspect-1")]
     Inspect1,

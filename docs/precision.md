@@ -207,9 +207,12 @@ Exact claims hold in every run consistent with eight assumptions
   of an imported module, and building a `list` or `tuple` display, do not raise; other attribute
   loads, subscripts, `set` and `dict` displays, calls, awaits, and operators may.
 - **R8**: the constructor a `dataclass_transform` (PEP 681) of the project generates binds each
-  field to its argument unchanged, as the stdlib dataclass constructor does. A class with a field
-  specifier, a construction hook, a metaclass, or a decorator argument turning `init` off has no
-  such fields, and a field holds its value only while no code of the project stores it (of a
+  field to its argument unchanged, as the stdlib dataclass constructor does, also where a
+  metaclass carrying the transform builds the class, and reads a call of a field specifier the
+  transform lists as PEP 681 describes. A class with a field specifier passed another keyword
+  (`converter`), not listed, overloaded, or defaulting `init` to `False`, a construction hook, a
+  metaclass defining `__call__` or not carrying the transform, or a decorator argument or class
+  keyword turning `init` off has no such fields, and a field holds its value only while no code of the project stores it (of a
   private class, what its constructions and the other stores heki reads bind): the transform
   is not taken to guard it, frozen or not.
 - **R9**: pytest runs with the configuration in the project's files (options from the command
@@ -218,15 +221,21 @@ Exact claims hold in every run consistent with eight assumptions
   no annotation and no default reads as annotated with the type of the fixture pytest binds to
   its name: its return annotation or what its body gives, for a generator fixture what it
   yields. pytest's lookup decides the fixture: the test's class, its module, the nearest
-  `conftest.py` up to the project root, the project modules `pytest_plugins` names, then
-  pytest's own fixtures and those of the plugins the catalog lists where the project declares
-  the plugin's distribution (pytest-mock's `mocker`). A module registers a fixture it imports
+  `conftest.py` up to the project root, the plugins any `pytest_plugins` of the project loads
+  (pytest registers a plugin for the whole session, so one only another module loads may also
+  come after the test: its fixture is joined with what follows), then pytest's own fixtures and
+  those of the plugins the catalog lists where the project declares the plugin's distribution
+  (pytest-mock's `mocker`). A `pytest_plugins` heki cannot list (a comprehension, a list grown
+  by `.append` or `+=`, a call, a store in a function, an import) or an entry naming a module
+  outside the project (other than pytest's own plugins, such as `pytester`) leaves every name
+  not found before it open. A module registers a fixture it imports
   or aliases by that name (`from fixtures import other as db` is `db`), or by the fixture's
   `name=`. A fixture's parameter may be another fixture of the name for another test, so it is
   the join of them. Left open: settings that change discovery or load plugins (`python_files`,
   `python_classes`, `python_functions`, `addopts` with `-p`), `pytest_generate_tests` in the
   module, a conftest above it, or any other module (pytest may load it as a plugin, whose hook
-  sees every test), a name a parametrize mark of the module names, async tests and fixtures, a
+  sees every test), a name a parametrize mark of the module or one of its classes names (also
+  through a name the module binds to `parametrize`), async tests and fixtures, a
   test with a decorator other than pytest's marks, a fixture whose declaration gives no class,
   and a name heki does not find.
 

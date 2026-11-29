@@ -79,7 +79,7 @@ struct Indexes {
     binding_names: FxHashSet<String>,
     alias_names: FxHashSet<String>,
     frozen: FxHashSet<String>,
-    built: FxHashMap<String, Option<bool>>,
+    built: FxHashMap<String, Built>,
     typed_dicts: FxHashSet<String>,
     protocol_classes: FxHashSet<String>,
     protocols: FxHashMap<String, Option<Vec<String>>>,
@@ -628,6 +628,11 @@ pub struct StoresElsewhere {
     /// instance of any class ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
+    /// Those of them it stores past the `__setattr__` of the instance's class
+    /// (`object.__setattr__(obj, "db", v)`, `vars(obj)["db"] = v`), which a frozen dataclass
+    /// does not reject ([`ProjectDecls::field_holds_given`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub untyped_past_guard: BTreeSet<String>,
     /// It stores or deletes under a name heki cannot read through a receiver heki types as no
     /// project class and no project module (`setattr(obj, name, v)`, `delattr(obj, name)` with
     /// `obj` a parameter without an annotation): such a store may bind any attribute of an
@@ -635,6 +640,10 @@ pub struct StoresElsewhere {
     /// ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untyped_unnamed: bool,
+    /// One such store under a name heki cannot read gets past the `__setattr__` of the
+    /// instance's class (`object.__setattr__(obj, name, v)`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untyped_unnamed_past_guard: bool,
     /// The attributes, by name, it deletes through a receiver heki types as no project class
     /// and no project module (`del app.db` with `app` a parameter without an annotation): a
     /// read of the attribute on an instance of any class may then find what the class binds
@@ -686,6 +695,11 @@ pub struct StoredElsewhere {
     /// deletion alone is one into the name too, binding no type.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
+    /// A store gets past the `__setattr__` of the instance's class
+    /// (`object.__setattr__(obj, "client", v)`, `vars(obj)["client"] = v`), which a frozen
+    /// dataclass does not reject ([`ProjectDecls::field_holds_given`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub past_guard: bool,
 }
 
 impl StoredElsewhere {
@@ -871,11 +885,18 @@ pub struct ClassDecl {
     /// unknown ([`ProjectDecls::has_custom_metaclass`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub custom_metaclass: bool,
+    /// The class statement unpacks a mapping of keywords (`**options`), which may pass any.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpacks_keywords: bool,
     /// The `frozen=` keyword of the class statement (`class C(Base, frozen=False)`).
     pub frozen_keyword: Option<bool>,
     /// The `kw_only=` keyword of the class statement (`class C(Base, kw_only=True)`).
     #[serde(default, skip_serializing_if = "PassedFlag::is_absent")]
     pub kw_only_keyword: PassedFlag,
+    /// The `init=` keyword of the class statement (`class C(Base, init=False)`): a class a base or
+    /// metaclass transform builds keeps the constructor it inherits when it is `False` (PEP 681).
+    #[serde(default, skip_serializing_if = "PassedFlag::is_absent")]
+    pub init_keyword: PassedFlag,
     /// The class statement passes a keyword other than `metaclass=`, or unpacks a mapping of
     /// them (`class M(BaseModel, validate_assignment=True)`): a configuration of what a base or
     /// the metaclass makes of the class ([`ProjectDecls::attr_write_stores_value`]).
@@ -1164,6 +1185,10 @@ pub struct FunctionDecl {
     /// that bound the name, so the parameters listed here may not be those it binds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub definitions_differ: bool,
+    /// The module has `typing.overload` signatures of the name: the parameters and defaults
+    /// listed here are the implementation's, not those of the signature a call matches.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overloaded: bool,
     /// A property getter that reading the attribute on an instance runs: a method decorated
     /// with the builtin `property` or a `cached_property` (by the name of what the decorator is
     /// bound to, `decorators::Decorator::getter`) whose every definition is such a getter. A
@@ -2361,14 +2386,6 @@ impl ModuleDecls {
         {
             return NameBinding::Unknown;
         }
-        let typing_alias = |name: &str| match name {
-            "List" => Some("list"),
-            "Dict" | "DefaultDict" | "OrderedDict" => Some("dict"),
-            "Set" => Some("set"),
-            "FrozenSet" => Some("frozenset"),
-            "Tuple" => Some("tuple"),
-            _ => None,
-        };
         let builtin = |b: &str| NameBinding::Object(format!("builtins.{b}"));
         match self.lookup(head, true, locals) {
             NameBinding::Object(r) => match r.strip_prefix("typing.").and_then(typing_alias) {
@@ -2381,6 +2398,18 @@ impl ModuleDecls {
             },
             NameBinding::Unknown => NameBinding::Unknown,
         }
+    }
+}
+
+/// The builtin container a `typing` alias names (`Dict` and `DefaultDict` read as `dict`).
+fn typing_alias(name: &str) -> Option<&'static str> {
+    match name {
+        "List" => Some("list"),
+        "Dict" | "DefaultDict" | "OrderedDict" => Some("dict"),
+        "Set" => Some("set"),
+        "FrozenSet" => Some("frozenset"),
+        "Tuple" => Some("tuple"),
+        _ => None,
     }
 }
 
@@ -2917,18 +2946,23 @@ pub struct ClassDecorator {
 }
 
 /// The defaults a PEP 681 `dataclass_transform` sets for the classes it builds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transform {
     pub frozen_default: bool,
     /// Whether the fields of the classes it builds are keyword-only unless a class passes
     /// `kw_only=`: `None` for a value that is no literal.
     pub kw_only_default: Option<bool>,
+    /// The callables its `field_specifiers=` tuple display names, by the fqns its module gives
+    /// them, sorted: a field bound to a call of one is read as PEP 681 describes
+    /// ([`ProjectDecls::constructor_fields`]). Empty for any other value.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub field_specifiers: Box<[String]>,
 }
 
 impl Transform {
     /// The transform of a definition carrying `a` and one carrying `b` (an overload and the
     /// implementation of a decorator): a frozen default wins, keyword-only defaults that differ
-    /// are not known.
+    /// are not known, and a field specifier is one both list.
     fn join(a: Option<Transform>, b: Option<Transform>) -> Option<Transform> {
         match (a, b) {
             (Some(a), Some(b)) => Some(Transform {
@@ -2936,10 +2970,30 @@ impl Transform {
                 kw_only_default: (a.kw_only_default == b.kw_only_default)
                     .then_some(a.kw_only_default)
                     .flatten(),
+                field_specifiers: common_specifiers(&a.field_specifiers, &b.field_specifiers),
             }),
             (a, b) => a.or(b),
         }
     }
+}
+
+/// The settings the transforms building a project class build its own fields with
+/// (`ProjectDecls::built`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Built {
+    /// Whether they are keyword-only: `None` when the settings that may apply disagree or one is
+    /// no literal.
+    pub(crate) kw_only: Option<bool>,
+    /// The field specifiers every such transform lists, canonical and sorted.
+    pub(crate) field_specifiers: Box<[String]>,
+}
+
+/// The field specifiers both sorted lists `a` and `b` name.
+fn common_specifiers(a: &[String], b: &[String]) -> Box<[String]> {
+    (a.iter())
+        .filter(|s| b.binary_search(s).is_ok())
+        .cloned()
+        .collect()
 }
 
 /// Whether the class decorator `text` (its source) is `dataclass` / `dataclasses.dataclass`
@@ -2964,7 +3018,32 @@ pub(crate) fn transform_decorator(
     matches!(module, "typing" | "typing_extensions").then(|| Transform {
         frozen_default: keyword_bool(args, "frozen_default") == Some(true),
         kw_only_default: PassedFlag::of_args(args, "kw_only_default").or(Some(false)),
+        field_specifiers: field_specifiers(args, resolve),
     })
+}
+
+/// The callables the `field_specifiers=` keyword of the `dataclass_transform(...)` arguments
+/// `args` names in a tuple display (`(field, fields.model_field)`), resolved and sorted; none
+/// where a mapping unpacked into the call may pass it.
+fn field_specifiers(args: &str, resolve: &impl Fn(&str) -> Option<String>) -> Box<[String]> {
+    let args = split_top_level(args, ',');
+    if args.iter().any(|a| a.starts_with("**")) {
+        return Box::default();
+    }
+    let value = args.iter().find_map(|arg| {
+        let (k, v) = arg.split_once('=')?;
+        (k.trim() == "field_specifiers").then_some(v.trim())
+    });
+    let Some(items) = value.and_then(|v| v.strip_prefix('(')?.strip_suffix(')')) else {
+        return Box::default();
+    };
+    let mut out: Vec<String> = (split_top_level(items, ',').into_iter())
+        .filter(|item| !item.is_empty())
+        .filter_map(resolve)
+        .collect();
+    out.sort();
+    out.dedup();
+    out.into()
 }
 
 /// Bases that make a class a `NamedTuple` (frozen) or a `TypedDict`.
@@ -3231,9 +3310,8 @@ pub struct ProjectDecls {
     /// Every frozen project class (`Self::transform_builds`).
     frozen: FxHashSet<String>,
     /// Every project class a PEP 681 `dataclass_transform` builds (`Self::transform_builds`),
-    /// with whether the fields it declares itself are keyword-only: `None` when the settings that
-    /// may apply disagree or one is no literal.
-    built: FxHashMap<String, Option<bool>>,
+    /// with the settings it builds the class's own fields with.
+    built: FxHashMap<String, Built>,
     /// Every project protocol ([`Self::is_protocol`]).
     protocol_classes: FxHashSet<String>,
     /// Every project protocol with the project classes implementing it structurally
@@ -3301,6 +3379,8 @@ pub struct ProjectDecls {
     /// The answers of [`Self::overriding_definitions`] so far, by class and name; cleared with
     /// the indexes.
     overriding: KeptAnswers<(String, String), Arc<[FuncKey]>>,
+    /// The answers of [`Self::family_private`] so far, by class; cleared with the indexes.
+    private_families: KeptAnswers<String, bool>,
     /// The answers of [`Self::super_definitions`] so far, by owner and name; cleared with the
     /// indexes.
     super_runs: KeptAnswers<(String, String), Option<Vec<FuncKey>>>,
@@ -3749,6 +3829,7 @@ impl ProjectDecls {
         self.held_attrs.clear();
         self.constructed_values.clear();
         self.overriding.clear();
+        self.private_families.clear();
         self.super_runs.clear();
         self.copies.clear();
         self.capacities.clear();
@@ -4250,13 +4331,30 @@ impl ProjectDecls {
     /// `kw_only_default` says when it passes none. A class keyword of a base may also apply to a
     /// class deriving from it (the runtime decides): one other than the default leaves the
     /// setting unknown.
-    fn transform_builds(&self) -> (FxHashSet<String>, FxHashMap<String, Option<bool>>) {
+    fn transform_builds(&self) -> (FxHashSet<String>, FxHashMap<String, Built>) {
         let mut frozen = FxHashSet::default();
-        let mut built: FxHashMap<String, Option<bool>> = FxHashMap::default();
-        let mut build = |class: String, kw_only: Option<bool>| {
-            let setting = built.entry(class).or_insert(kw_only);
-            if *setting != kw_only {
-                *setting = None;
+        let mut built: FxHashMap<String, Built> = FxHashMap::default();
+        let mut build = |class: String, kw_only: Option<bool>, t: &Transform| {
+            let mut specifiers: Vec<String> = (t.field_specifiers.iter())
+                .map(|s| self.canonical(s))
+                .collect();
+            specifiers.sort();
+            specifiers.dedup();
+            match built.entry(class) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(Built {
+                        kw_only,
+                        field_specifiers: specifiers.into(),
+                    });
+                }
+                std::collections::hash_map::Entry::Occupied(mut e) => {
+                    let setting = e.get_mut();
+                    if setting.kw_only != kw_only {
+                        setting.kw_only = None;
+                    }
+                    setting.field_specifiers =
+                        common_specifiers(&setting.field_specifiers, &specifiers);
+                }
             }
         };
         let mut transforms = Vec::new();
@@ -4270,17 +4368,17 @@ impl ProjectDecls {
                     let Symbol::Function(_, d) = self.symbol(&self.canonical(&dec.head)) else {
                         continue;
                     };
-                    let Some(t) = d.transform else {
+                    let Some(t) = &d.transform else {
                         continue;
                     };
                     let frozen = dec.frozen.unwrap_or(t.frozen_default);
                     decorated = Some(decorated.unwrap_or(false) || frozen);
-                    build(fqn(), dec.kw_only.or(t.kw_only_default));
+                    build(fqn(), dec.kw_only.or(t.kw_only_default), t);
                 }
                 if c.is_frozen || decorated == Some(true) {
                     frozen.insert(fqn());
                 }
-                if let Some(t) = c.transform {
+                if let Some(t) = &c.transform {
                     transforms.push((fqn(), t));
                 }
                 if let Some(meta) = &c.metaclass {
@@ -4318,7 +4416,7 @@ impl ProjectDecls {
                     PassedFlag::Absent if !inherited => None,
                     own => own.or(default),
                 };
-                build(b, kw_only);
+                build(b, kw_only, transform);
             }
         }
         (frozen, built)
@@ -5427,13 +5525,33 @@ impl ProjectDecls {
 
     /// Whether `x op= y` changes `x`, an instance of `class`, in place and gives it back
     /// ([`crate::types::changes_in_place`]): an instance of a project `TypedDict` is a plain
-    /// dict, and its class body binds no method.
+    /// dict, and its class body binds no method. An instance of another project class runs the
+    /// in-place method of the first class outside the project along its MRO (`class
+    /// Imports(dict[str, set[str]])` updates itself on `|=`), unless a class it may be (R2)
+    /// binds the method in the project, whose own writes are then the method's, or a base
+    /// outside the project that may define it comes first.
     pub(crate) fn operator_changes_in_place(&self, class: &str, op: BinOpKind) -> bool {
-        let class = match self.is_typed_dict(&self.canonical(class)) {
-            true => TYPED_DICT_INSTANCE,
-            false => class,
+        let canonical = self.canonical(class);
+        if self.is_typed_dict(&canonical) {
+            return crate::types::changes_in_place(TYPED_DICT_INSTANCE, op);
+        }
+        if !self.is_project_class(&canonical) {
+            return crate::types::changes_in_place(class, op);
+        }
+        // A base subscripting a `typing` alias (`Dict[str, int]`) is the builtin at run time.
+        let in_place = |c: &str| match c.strip_prefix("typing.").and_then(typing_alias) {
+            Some(builtin) => crate::types::changes_in_place(&format!("builtins.{builtin}"), op),
+            None => crate::types::changes_in_place(c, op),
         };
-        crate::types::changes_in_place(class, op)
+        let inherited = match self.special_method_owner(&canonical, op.in_place_method()) {
+            MethodOwner::Project => return false,
+            MethodOwner::Library(owner) => in_place(&owner),
+            MethodOwner::Object | MethodOwner::Builtin => true,
+        };
+        let mro = self.declared_mro(&canonical);
+        let mut outside = (mro.iter())
+            .filter(|c| !self.is_project_class(c) && !PLAIN_BASES.contains(&c.as_str()));
+        inherited && outside.next().is_some_and(|c| in_place(c))
     }
 
     /// The keys a value of the project `TypedDict` `class` holds, sorted: the names the class
@@ -5587,6 +5705,52 @@ impl ProjectDecls {
             self.read(|k| note(&mut k.class_facts, &c));
             self.class(&c).is_some_and(|decl| decl.custom_metaclass)
         })
+    }
+
+    /// Whether the metaclass the class statement of `decl` names may run code heki does not
+    /// read when the class is called or its fields are read ([`ClassDecl::custom_metaclass`]),
+    /// where a metaclass carrying a `dataclass_transform` builds the class as R8 says: unless the
+    /// statement's only such cause is `metaclass=M` (no unpacked keywords, no unknown base), and M
+    /// carries a transform or derives from a class carrying one, every class along M's MRO is a
+    /// project class or `type`, `abc.ABCMeta`, `object`, and none defines or rebinds `__call__`
+    /// (which runs instead of the generated constructor) or has a metaclass of its own (which may
+    /// add one).
+    pub(crate) fn metaclass_runs_code(&self, decl: &ClassDecl) -> bool {
+        if !decl.custom_metaclass {
+            return false;
+        }
+        let Some(meta) = decl.metaclass.as_deref() else {
+            return true;
+        };
+        if decl.unpacks_keywords || decl.bases.iter().any(|b| is_unknown_base(b)) {
+            return true;
+        }
+        let mut carries_transform = false;
+        for c in self.mro(&self.canonical(meta)) {
+            self.read(|k| note(&mut k.class_facts, &c));
+            let Some(d) = self.class(&c) else {
+                let plain = [
+                    "type",
+                    "builtins.type",
+                    "abc.ABCMeta",
+                    "object",
+                    "builtins.object",
+                ];
+                if plain.contains(&c.as_str()) {
+                    continue;
+                }
+                return true;
+            };
+            if d.custom_metaclass
+                || d.members.contains("__call__")
+                || d.rebound_attrs.contains("__call__")
+                || self.rebound_elsewhere(&format!("{c}.__call__"))
+            {
+                return true;
+            }
+            carries_transform |= d.transform.is_some();
+        }
+        !carries_transform
     }
 
     /// Whether storing or deleting `attr` on an instance of the project class `class` may run
@@ -6407,6 +6571,38 @@ impl ProjectDecls {
         self.kept(&self.copies, (class.clone(), depth), || {
             self.find_copy_of(&class, depth, kb)
         })
+    }
+
+    /// Whether a replace (`how`, [`replace_protocol`]) of an instance of the project class
+    /// `class` calls the class itself, building a new instance of it: for `dataclasses.replace`,
+    /// a stdlib dataclass along its MRO gives the class its fields; for `copy.replace`, the first
+    /// class along the MRO that has `__replace__` is a stdlib dataclass or a `NamedTuple`, whose
+    /// generated method builds the copy. A `__replace__` (or a `NamedTuple`'s `_replace` /
+    /// `_make`) a project class defines decides what the call returns, and a base outside the
+    /// project may define one.
+    pub(crate) fn replace_constructs(&self, class: &str, how: Replace) -> bool {
+        let class = self.canonical(class);
+        for c in self.mro(&class) {
+            self.read(|k| note(&mut k.class_facts, &c));
+            let Some(d) = self.class(&c) else {
+                return false;
+            };
+            let named_tuple = || (d.bases.iter()).any(|b| NAMED_TUPLE_BASES.contains(&b.as_str()));
+            match how {
+                Replace::Dataclass if d.dataclass.is_some() => return true,
+                Replace::Dataclass => {}
+                Replace::Method => {
+                    let hooks = ["__replace__", "_replace", "_make"];
+                    if hooks.iter().any(|h| d.members.contains(*h)) {
+                        return false;
+                    }
+                    if d.dataclass.is_some() || named_tuple() {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// [`Self::copy_of`] of the canonical `class`, decided.
@@ -8187,13 +8383,20 @@ impl ProjectDecls {
     /// the project passes it, is what the function stores or passes on of them
     /// ([`FunctionDecl::passes_params`]), with the qualname it is declared under and its
     /// declaration: `None` for none, also where heki may not see every call
-    /// ([`callers_bind_params`]).
+    /// ([`callers_bind_params`]), a method of a class with a subclass code outside the checked
+    /// files can name and call it through among them ([`Self::family_private`]).
     pub(crate) fn bound_params(&self, fqn: &str) -> Option<(u64, &str, &FunctionDecl)> {
         let fqn = self.canonical(fqn);
         let (module, qualname) = self.split_module(&fqn)?;
         let (qualname, decl) = module.functions.get_key_value(qualname)?;
         let mask = callers_bind_params(&module.module_name, qualname, decl);
-        (mask != 0).then_some((mask, qualname.as_str(), decl.as_ref()))
+        let named_outside = || {
+            let owner = qualname.rsplit_once('.').filter(|_| decl.is_method);
+            owner.is_some_and(|(class, _)| {
+                !self.family_private(&format!("{}.{class}", module.module_name))
+            })
+        };
+        (mask != 0 && !named_outside()).then_some((mask, qualname.as_str(), decl.as_ref()))
     }
 
     /// Resolve reading `instance_of(class).attr` as calls of the property getters it may run
@@ -8675,7 +8878,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let stars = runtime_star_imports(input);
     let late = late_stars(&decls, &bindings, &stars);
     decls.late_stars = (!late.is_empty()).then(|| Box::new(late));
-    decls.pytest = fixtures::PytestDecls::of(input, &decls).map(Box::new);
+    decls.pytest = fixtures::PytestDecls::of(input, &decls, &stores).map(Box::new);
     decls.private_members = (decls.classes.keys())
         .chain(decls.functions.keys())
         .any(|qualname| mangling::member_path(qualname).is_some());
@@ -8777,8 +8980,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         let metaclass = metaclass_text.and_then(|m| decls.resolve_dotted(m, false));
         // `type` is no name the module binds: it stays the builtin unless the module rebinds it.
         // A mapping of keywords heki does not read (`**options`) may pass `metaclass`.
+        let unpacks_keywords = keyword("**").is_some();
         let custom_metaclass = unknown_base
-            || keyword("**").is_some()
+            || unpacks_keywords
             || metaclass_text.is_some_and(|text| {
                 !matches!(
                     metaclass.as_deref().unwrap_or(text),
@@ -8786,9 +8990,12 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 )
             });
         let frozen_keyword = keyword("frozen").and_then(bool_literal);
-        let kw_only_keyword = keyword("kw_only").map_or(PassedFlag::Absent, |v| {
-            bool_literal(v).map_or(PassedFlag::Unread, PassedFlag::Literal)
-        });
+        let flag = |name: &str| {
+            keyword(name).map_or(PassedFlag::Absent, |v| {
+                bool_literal(v).map_or(PassedFlag::Unread, PassedFlag::Literal)
+            })
+        };
+        let (kw_only_keyword, init_keyword) = (flag("kw_only"), flag("init"));
         let passes_keywords = class.keywords.iter().any(|(k, _)| k != "metaclass");
         let closed_keyword = keyword("closed").map(|v| bool_literal(v) == Some(true));
         let opens_typed_dict_keys = class
@@ -8816,8 +9023,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.bases = bases;
             c.metaclass = metaclass;
             c.custom_metaclass = custom_metaclass;
+            c.unpacks_keywords = unpacks_keywords;
             c.frozen_keyword = frozen_keyword;
             c.kw_only_keyword = kw_only_keyword;
+            c.init_keyword = init_keyword;
             c.passes_keywords = passes_keywords;
             c.closed_keyword = closed_keyword;
             c.opens_typed_dict_keys = opens_typed_dict_keys;
@@ -8910,7 +9119,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             .iter()
             .find_map(|d| transform_decorator(d, &resolve));
         let slot = transforms.entry(&f.qualname).or_insert(None);
-        *slot = Transform::join(*slot, t);
+        *slot = Transform::join(slot.take(), t);
     }
     // Definitions sharing a qualname (a property's setter, conditional definitions) must agree.
     let mut returned_params: FxHashMap<&str, Option<HandedBack>> = FxHashMap::default();
@@ -8973,6 +9182,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     }
     let captured_params = crate::infer::captured_params(input.ir);
     let differing = differing_definitions(input.ir, &decls);
+    let overloaded: FxHashSet<&str> = (input.ir.functions.iter())
+        .filter(|f| is_summarized_function(f) && is_overload(f))
+        .map(|f| f.qualname.as_str())
+        .collect();
     for f in &input.ir.functions {
         if !is_summarized_function(f) {
             continue;
@@ -9023,10 +9236,11 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             is_generator: is_generator_function(f, &decls),
             called_as_defined: is_called_as_defined(f, &decls),
             definitions_differ: differing.contains(f.qualname.as_str()),
+            overloaded: overloaded.contains(f.qualname.as_str()),
             is_property: getters_only[f.qualname.as_str()],
             readonly_params,
             mutable_params,
-            transform: transforms[f.qualname.as_str()],
+            transform: transforms[f.qualname.as_str()].clone(),
             offloaded_by: None,
             decorator_objects: (decorator_objects[f.qualname.as_str()].clone())
                 .map(Vec::into_boxed_slice),
@@ -11144,7 +11358,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             c.container_fields.extend(f.fields);
             c.readonly_attrs.extend(f.readonly);
             c.decorators.extend(f.decorators);
-            c.transform = Transform::join(c.transform, f.transform);
+            c.transform = Transform::join(c.transform.take(), f.transform);
         }
     }
     // `MUT120`: the classes defining nothing but property getters.
@@ -11633,6 +11847,28 @@ pub(crate) fn copy_protocol_depth(symbol: &str) -> Option<CopyDepth> {
         "copy.deepcopy" => Some(CopyDepth::Deep),
         _ => None,
     }
+}
+
+/// How a call of the library function `symbol` makes a new instance of its argument's class
+/// with some fields changed ([`ProjectDecls::replace_constructs`]): `dataclasses.replace` and
+/// `copy.replace`, each taking the original first and only by position.
+pub(crate) fn replace_protocol(symbol: &str) -> Option<Replace> {
+    match symbol {
+        "dataclasses.replace" => Some(Replace::Dataclass),
+        "copy.replace" => Some(Replace::Method),
+        _ => None,
+    }
+}
+
+/// [`replace_protocol`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Replace {
+    /// `dataclasses.replace`: it calls the class of a dataclass instance with the fields, and
+    /// raises `TypeError` for an instance of any other class.
+    Dataclass,
+    /// `copy.replace`: it calls `__replace__` of the original's class, which raises
+    /// `TypeError` where no class along the MRO defines it.
+    Method,
 }
 
 /// The variable a call passes at position `index` or by `keyword` ([`passed_arg`]).
@@ -12420,6 +12656,12 @@ pub struct TypeCtx<'a> {
     /// Per module and fixture name, the fixture renamed to that name by `name=` that the module
     /// binds to another name, built on first use (`fixtures::TypeCtx::renamed_binding`).
     fixture_renames: RefCell<FxHashMap<(String, String), fixtures::Step>>,
+    /// Per fixture name, the plugin modules giving a fixture of that name, with its type (`None`:
+    /// heki cannot tell), built on first use (`fixtures::TypeCtx::plugin_fixtures`).
+    fixture_plugins: RefCell<FxHashMap<String, Option<fixtures::PluginFixtures>>>,
+    /// The plugins pytest loads before it collects the module's tests, built on first use
+    /// (`fixtures::TypeCtx::loaded_plugins`).
+    loaded_plugins: OnceCell<FxHashSet<String>>,
     /// The type of the first parameter of the module's lambdas that a lambda scope selects
     /// ([`crate::lambdas::lambda_param_types`]).
     pub(crate) lambda_params: FxHashMap<heki_ir::FunctionId, Ty>,
@@ -12538,6 +12780,8 @@ impl<'a> TypeCtx<'a> {
             seeded: None,
             fixture_joins: RefCell::default(),
             fixture_renames: RefCell::default(),
+            fixture_plugins: RefCell::default(),
+            loaded_plugins: OnceCell::default(),
             lambda_params: FxHashMap::default(),
         }
     }
