@@ -255,6 +255,27 @@ fn reads_environment_does_not_forbid_writes_by_calls() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+#[test]
+fn both_environment_tokens_report_reads_and_writes_apart() {
+    let boundary = "[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"pkg.generate.reads_only\", \"pkg.generate.by_putenv\", \"pkg.generate.by_item\"]\nforbid = [\"reads-environment\", \"writes-environment\"]\n";
+    let found = reports(
+        "env_reads_and_writes",
+        "\"EFF201\"",
+        boundary,
+        &[("pkg/generate.py", GENERATE)],
+    );
+    let targets: Vec<(u64, &str)> = found.iter().map(|(_, l, t, _)| (*l, t.as_str())).collect();
+    assert_eq!(
+        targets,
+        [
+            (6, "env:reads-environment"),
+            (6, "env:writes-environment"),
+            (46, "env:writes-environment"),
+            (67, "env:reads-environment"),
+        ]
+    );
+}
+
 const TESTS: &str = r#"import os
 from unittest import mock
 

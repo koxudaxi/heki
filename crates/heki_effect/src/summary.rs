@@ -28,7 +28,7 @@ use crate::one_at_a_time;
 use crate::order_flow;
 use crate::ownership::{self, LocalOrigins, Origins, ParamRole, ReturnOrigins, Source};
 use crate::partial::Partial;
-use crate::patches::{self, Holder, Name, Named, PatchWrite};
+use crate::patches::{self, Holder, ItemContainer, Name, Named, PatchWrite};
 use crate::readonly::{
     self, ContainerKind, ContractSharing, Derivation, ItemFlow, ProtectedReturn, ResultCache,
     ReturnStep, ReturnedItems, container_mutator,
@@ -10311,7 +10311,7 @@ impl<'a> Extractor<'a> {
                 if let Some((container, key)) = patches::patch_item(patch, args) {
                     let key_const = self.resolved_str(key);
                     match container {
-                        Holder::Arg(container) => {
+                        ItemContainer::Arg(container) => {
                             let deletes = patch.deletes;
                             self.subscript_write(
                                 container,
@@ -10321,11 +10321,9 @@ impl<'a> Extractor<'a> {
                                 span,
                             );
                         }
-                        // The row names a library container by its full dotted name.
-                        Holder::Dotted(container) => {
+                        ItemContainer::Library(container) => {
                             self.external_write(container, key_const, WriteKind::ContainerMut, span)
                         }
-                        Holder::Unknown => {}
                     }
                 }
             }

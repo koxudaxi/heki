@@ -56,13 +56,21 @@ fn argument<A: Copy>(args: &[A], at: Option<usize>) -> Option<A> {
 /// The container and the key of the item a call of an item row replaces or deletes: an argument
 /// (`monkeypatch.setitem(d, k, v)`), or the library container the row names
 /// (`monkeypatch.setenv(k, v)` changes `os.environ`).
-pub(crate) fn patch_item<A: Copy>(patch: &Patch, args: &[A]) -> Option<(Holder<A>, A)> {
+pub(crate) fn patch_item<A: Copy>(patch: &Patch, args: &[A]) -> Option<(ItemContainer<A>, A)> {
     (patch.writes == PatchWrites::Item).then_some(())?;
     let container = match &patch.container {
-        Some(dotted) => Holder::Dotted(dotted.clone()),
-        None => Holder::Arg(argument(args, patch.object)?),
+        Some(dotted) => ItemContainer::Library(dotted.clone()),
+        None => ItemContainer::Arg(argument(args, patch.object)?),
     };
     Some((container, argument(args, patch.name)?))
+}
+
+/// The container whose item a call of an item row changes ([`patch_item`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ItemContainer<A> {
+    Arg(A),
+    /// A library container by its full dotted name (`os.environ`).
+    Library(String),
 }
 
 /// What the call of `patch`'s callable with `args` and `kwargs` replaces. `string` tells whether
