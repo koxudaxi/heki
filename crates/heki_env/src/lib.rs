@@ -728,6 +728,9 @@ pub struct EffectBoundaryRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
+    /// allowing keys that allowed no effect the boundary forbids; `"ignore"` (default) does not.
+    pub unused_allowances: Option<UnusedAllowances>,
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
@@ -1830,6 +1833,7 @@ import-probes = "report"
                 unresolved: None,
                 include_overrides: None,
                 fail: None,
+                unused_allowances: None,
                 allowance_reasons: None,
                 exempt_decorators: Vec::new(),
                 source: None,

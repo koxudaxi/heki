@@ -22,8 +22,9 @@
 //! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
 //! through hundreds of values an effect boundary allows, the copies of a list `__import__` takes
 //! names from, the methods and parameters a private class's attributes are joined through, over a
-//! wide class graph or hundreds of parameters, the classes thousands of `raise` statements
-//! construct, and the marks the class bodies around many nested methods pass on to them.
+//! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
+//! `raise` statements construct, and the marks the class bodies around many nested methods pass on
+//! to them.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -3588,6 +3589,110 @@ fn names_a_conftest_binds_stop_at_the_budget_of_the_test_module() {
     });
     assert!(found.is_empty(), "{found:#?}");
 }
+
+/// Six thousand tests each requesting a fixture of its own name: fixtures renamed by `name=` in
+/// the conftest, fixtures requesting fixtures, and fixtures of another module the conftest
+/// imports, plain or renamed. Each lookup reads the module's fixtures by the requested name and
+/// by function, and the names a module binds by their object once per module, never a scan of
+/// the module per name. A call-owners contract on `Db.save` shows every test typed.
+#[test]
+fn fixtures_of_many_names_are_looked_up_by_name() {
+    let fixture = |name: &str, function: &str, params: &str| {
+        let renamed = if name == function {
+            String::new()
+        } else {
+            format!("(name=\"{name}\")")
+        };
+        format!("\n\n@pytest.fixture{renamed}\ndef {function}({params}) -> Db:\n    return Db()\n")
+    };
+    let head = "import pytest\n\nfrom pkg.db import Db\n";
+    for shape in ["renamed", "requesting", "imported", "imported_renamed"] {
+        let found = check_linear(6_000, |n| {
+            let tests = |param: &str| -> String {
+                (0..n)
+                    .map(|i| format!("\n\ndef test_{i}({param}{i}):\n    {param}{i}.save()\n"))
+                    .collect()
+            };
+            let p = Project::new(&format!("bounds_fixture_names_{shape}_{n}"));
+            p.write("pyproject.toml", FIXTURE_CONTRACT)
+                .write("pkg/__init__.py", "")
+                .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n");
+            let defined = |renamed: bool| -> String {
+                let fixtures = (0..n).map(|i| {
+                    let name = if renamed {
+                        format!("f{i}")
+                    } else {
+                        format!("g{i}")
+                    };
+                    fixture(&name, &format!("g{i}"), "")
+                });
+                head.to_owned() + &fixtures.collect::<String>()
+            };
+            let imports: String = (0..n)
+                .map(|i| format!("from pkg.fx import g{i}\n"))
+                .collect();
+            match shape {
+                "renamed" => p
+                    .write("tests/conftest.py", &defined(true))
+                    .write("tests/test_many.py", &tests("f")),
+                "requesting" => {
+                    let fixtures = (0..n).map(|i| {
+                        fixture(&format!("a{i}"), &format!("a{i}"), "")
+                            + &fixture(&format!("b{i}"), &format!("b{i}"), &format!("a{i}"))
+                    });
+                    p.write(
+                        "tests/conftest.py",
+                        &(head.to_owned() + &fixtures.collect::<String>()),
+                    )
+                    .write("tests/test_many.py", &tests("b"))
+                }
+                renamed => p
+                    .write("pkg/fx.py", &defined(renamed == "imported_renamed"))
+                    .write("tests/conftest.py", &imports)
+                    .write(
+                        "tests/test_many.py",
+                        &tests(if renamed == "imported" { "g" } else { "f" }),
+                    ),
+            };
+            p
+        });
+        assert_eq!(found.len(), 6_000, "{shape}");
+    }
+}
+
+/// A test module renaming an imported module through six thousand copies, then calling a
+/// function of it through the last name six thousand times: the name each call reads is walked
+/// once per value, not once per call.
+#[test]
+fn calls_through_a_long_chain_of_names_read_it_once() {
+    let found = check_linear(6_000, |n| {
+        let mut lines = vec!["import pkg.marks as m0".to_owned()];
+        lines.extend((1..=n).map(|i| format!("m{i} = m{}", i - 1)));
+        lines.extend((0..n).map(|i| format!("m{n}.params(\"x{i}\", [{i}])")));
+        let p = Project::new(&format!("bounds_fixture_alias_chain_{n}"));
+        p.write("pkg/__init__.py", "")
+            .write(
+                "pkg/marks.py",
+                "import pytest\n\nparams = pytest.mark.parametrize\n",
+            )
+            .write("tests/test_chain.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A call-owners contract reporting each call of `Db.save` outside `pkg.db`.
+const FIXTURE_CONTRACT: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT204"]
+
+[[tool.heki.call-owners]]
+name = "guarded"
+targets = ["pkg.db.Db.save"]
+allowed-callers = ["pkg.db.*"]
+"#;
 
 /// Seventy plugin modules whose `pytest_plugins` each name all seventy: the entries are read as
 /// steps of the requesting module's budget, past which `fx` stays open.
@@ -10032,6 +10137,76 @@ fn calls_of_a_method_of_a_wide_class_graph_look_up_its_overrides_once() {
     assert_eq!(blocking_callers(&found), ["run"]);
 }
 
+/// A private class storing its method's parameter, a chain of `n` public classes each deriving
+/// the previous one, the first defining a method of the same name, and `n` functions each
+/// calling the method on an instance of the last class.
+fn deep_class_sites(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_deep_class_sites_{n}"));
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def quiet():".to_owned(),
+        "    pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class _Store:".to_owned(),
+        "    def __init__(self, hook):".to_owned(),
+        "        self.hook = hook".to_owned(),
+        String::new(),
+        "    def put(self, fn):".to_owned(),
+        "        self.hook = fn".to_owned(),
+        String::new(),
+        String::new(),
+        "STORE = _Store(quiet)".to_owned(),
+        String::new(),
+        String::new(),
+        "class P0:".to_owned(),
+        "    def put(self, fn):".to_owned(),
+        "        pass".to_owned(),
+    ];
+    for k in 1..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("class P{k}(P{}):", k - 1),
+            "    pass".to_owned(),
+        ]);
+    }
+    let last = format!("P{}", n - 1);
+    for k in 0..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def site{k}(c: {last}, s: _Store):"),
+            "    c.put(quiet)".to_owned(),
+        ]);
+        if k == 0 {
+            lines.push("    s.put(blocking)".to_owned());
+        }
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "async def run(s: _Store):".to_owned(),
+        "    s.hook()".to_owned(),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The definition a method call finds along the MRO is looked up once per receiver class and
+/// name: `n` call sites on a class at the end of a chain of `n` bases walk the chain once.
+#[test]
+fn calls_on_a_class_deep_in_a_chain_of_bases_look_up_its_definitions_once() {
+    let found = check_linear(400, deep_class_sites);
+    assert_eq!(blocking_callers(&found), ["run"]);
+}
+
 /// A private class whose constructor stores each of its `n` parameters, constructed with a
 /// function that waits for the last one.
 fn stored_constructor_parameters(n: usize) -> Project {
@@ -11238,6 +11413,39 @@ fn tuples_handed_along_a_loop_take_visits_per_value() {
     assert_eq!(reported(check_linear(400, shape)), 1);
 }
 
+/// A returned tuple of a call made once for each of `n` variables, handed around a ring by a loop
+/// (the first variable's tuple goes to the last, every other goes to the one before it), then
+/// read at a position, and a cached list unpacked.
+fn tuple_ring(n: usize) -> String {
+    let start: String = (1..=n).map(|k| format!("    v{k} = pair(key)\n")).collect();
+    let rotate: String = (1..n)
+        .map(|k| format!("        v{k} = v{}\n", k + 1))
+        .collect();
+    format!(
+        "from functools import cache\n\n\n@cache\ndef table(key):\n    return {{key: []}}\n\n\ndef pair(key):\n    return table(key), None\n\n\n@cache\ndef items(key):\n    return [[]]\n\n\ndef ring(key, flag):\n{start}    while flag:\n        first = v1\n{rotate}        v{n} = first\n    v1[0].pop(key)\n    head, _ = items(key)\n    head.pop(key)\n"
+    )
+}
+
+/// Each variable of a ring may be the tuple of every call, one more each time round: past the
+/// budget of the function the tuples are unknown: no position of a value is read, and unpacking
+/// reads nothing.
+#[test]
+fn tuples_handed_around_a_ring_are_unknown_past_the_budget() {
+    let reported = |found: Vec<Value>| -> usize {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "MUT114")
+            .count()
+    };
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_tuple_ring_{n}"));
+        p.write("m.py", &tuple_ring(n));
+        p
+    };
+    assert_eq!(reported(check(&shape(12))), 2);
+    let owners = ["heki_rules::mut_rules::Mut202Fn::tuple_facts"];
+    assert_eq!(reported(check_past_budgets(64, &owners, shape)), 0);
+}
+
 /// A path below the root `data` joined from `segments` names, read; and a path a loop joins
 /// again on each pass, read after it.
 fn joined_paths(segments: usize) -> String {
@@ -11303,4 +11511,50 @@ fn a_chain_of_joins_read_at_each_link_is_placed_once_per_value() {
     let within: Vec<u64> = (0..14).map(|k| 9 + 2 * k).collect();
     assert_eq!(lines(check(&shape(4))), within[..4]);
     assert_eq!(lines(check_linear(1600, shape)), within);
+}
+
+/// A scope calling `helpers` allowed helpers, each calling the next, the last one sleeping. A
+/// boundary judging its `allowed-callees` entries searches on past each of them to see whether
+/// the entry held a report back: the searches share one budget, not one search per helper over
+/// everything below it.
+fn allowed_helpers_calling_each_other(helpers: usize) -> Project {
+    let p = Project::new(&format!("bounds_allowed_helpers_{helpers}"));
+    let imports: Vec<String> = (0..helpers).map(|i| format!("h{i}")).collect();
+    let mut chain = vec!["import time\n".to_owned()];
+    for i in 0..helpers {
+        let call = if i + 1 < helpers {
+            format!("h{}()", i + 1)
+        } else {
+            "time.sleep(1)".to_owned()
+        };
+        chain.push(format!("\ndef h{i}() -> None:\n    {call}\n"));
+    }
+    let calls: String = imports.iter().map(|h| format!("    {h}()\n")).collect();
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope:*\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers:*\"]\nunused-allowances = \"warning\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/helpers.py", &chain.join(""))
+    .write(
+        "pkg/scope.py",
+        &format!(
+            "from pkg.helpers import {}\n\n\ndef entry() -> None:\n{calls}",
+            imports.join(", ")
+        ),
+    );
+    p
+}
+
+#[test]
+fn allowed_helpers_calling_each_other_share_one_budget_for_the_searches_past_them() {
+    let found = check_past_budgets(
+        2_000,
+        &["effect_boundaries_unused_allowances"],
+        allowed_helpers_calling_each_other,
+    );
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "EFF201"),
+        "{found:?}"
+    );
 }

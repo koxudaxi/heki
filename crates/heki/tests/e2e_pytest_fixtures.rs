@@ -873,6 +873,89 @@ fn parametrize_aliases_in_class_bodies_and_other_modules() {
     }
 }
 
+const MARKS_MODULE: &str = r#"import pytest
+
+params = pytest.mark.parametrize
+
+
+def other(names, values):
+    return pytest.mark.skip
+"#;
+
+#[test]
+fn parametrize_aliases_another_module_binds() {
+    // The conftest's `client(db, tmp_path)` gets `db` from a test parametrized through a name
+    // bound to `parametrize` in another module, imported under another name, read through a
+    // class body's name (also of the module's own alias), with argnames in a list, or called by
+    // keywords: `db` is open. Argnames that are no literals open every name. A function of that
+    // module that is no mark leaves `db` typed.
+    let imported = "from pkg.db import Db\nfrom pkg.marks import params as p\n\n\n";
+    let cases = [
+        ("imported", format!("{imported}@p(\"db\", [Db()])\ndef test_a(client):\n    pass\n")),
+        (
+            "module",
+            "import pkg.marks\nfrom pkg.db import Db\n\n\n@pkg.marks.params(\"db\", [Db()])\ndef test_a(client):\n    pass\n".to_owned(),
+        ),
+        (
+            "class_body",
+            "from pkg.db import Db\nfrom pkg.marks import params\n\n\nclass TestLocal:\n    local = params\n\n    @local(\"db\", [Db()])\n    def test_a(self, client):\n        pass\n".to_owned(),
+        ),
+        (
+            "class_defined",
+            "import pytest\n\nfrom pkg.db import Db\n\n\nclass TestLocal:\n    local = pytest.mark.parametrize\n\n    @local(\"db\", [Db()])\n    def test_a(self, client):\n        pass\n".to_owned(),
+        ),
+        (
+            "class_copy",
+            "import pytest\n\nfrom pkg.db import Db\n\nparams = pytest.mark.parametrize\n\n\nclass TestLocal:\n    local = params\n\n    @local(\"db\", [Db()])\n    def test_a(self, client):\n        pass\n".to_owned(),
+        ),
+        (
+            "names_list",
+            format!("{imported}@p([\"db\"], [Db()])\ndef test_a(client):\n    pass\n"),
+        ),
+        (
+            "keywords",
+            format!("{imported}@p(argvalues=[Db()], argnames=\"db\")\ndef test_a(client):\n    pass\n"),
+        ),
+        (
+            "pytestmark",
+            format!("{imported}pytestmark = p(\"db\", [Db()])\n\n\ndef test_a(db):\n    db.save()\n"),
+        ),
+        ("built", format!("{imported}@p(make(), [Db()])\ndef test_a(client):\n    pass\n")),
+        (
+            "other",
+            "from pkg.db import Db\nfrom pkg.marks import other\n\n\n@other(\"db\", [Db()])\ndef test_a(client):\n    pass\n\n\ndef test_b(shared):\n    shared.save()\n\n\ndef test_c(shared):\n    shared.save()\n".to_owned(),
+        ),
+    ];
+    let plugins = "tests/test_plugins.py";
+    let path = "pathlib.Path.write_text";
+    for (name, test) in cases {
+        let p = plugin_project(
+            &format!("pytest_fixtures_alias_{name}"),
+            "[project]\nname = \"t\"\n",
+        );
+        p.write("pkg/marks.py", MARKS_MODULE)
+            .write("tests/test_marks.py", &test);
+        let mut expected = vec![
+            calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
+            calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ];
+        match name {
+            "built" => {}
+            // Two tests of one module requesting a plugin's fixture look it up once.
+            "other" => expected.extend([
+                calls("tests/conftest.py", 15, "client", "pkg.db.Db.save"),
+                calls("tests/conftest.py", 16, "client", path),
+                calls("tests/test_marks.py", 11, "test_b", "pkg.db.Db.save"),
+                calls("tests/test_marks.py", 15, "test_c", "pkg.db.Db.save"),
+            ]),
+            _ => expected.push(calls("tests/conftest.py", 16, "client", path)),
+        }
+        expected.sort();
+        assert_eq!(reports(&p), expected, "{name}");
+    }
+}
+
 const CLASS_BODY_MARK: &str = r#"import pytest
 
 from pkg.db import Db

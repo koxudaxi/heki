@@ -18,6 +18,8 @@ The receiver typing reads these rows as the class of what a call or an attribute
      default it is passed where the receiver holds none.
   5. The `return_type` of an argument case: the call gives an instance of exactly that class when
      it is passed an instance of each class the case names.
+  6. `[[patches]]`: the positions a row names are positional parameters of the callable, and its
+     value keyword is a parameter (`patch_rows.py`).
 A function whose result may be an instance of a subclass (`SUBCLASSES`) gives an instance of the
 class or of one of its subclasses.
 Every row of kinds 1, 4, and `"Self"` has receivers here, or the check fails; a row of kinds 2 and
@@ -50,6 +52,8 @@ import urllib.parse
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
+
+from patch_rows import patch_row_failures
 
 KB = Path(__file__).resolve().parents[2] / "kb" / "ecosystem" / "stdlib.toml"
 
@@ -431,9 +435,15 @@ def run() -> int:
         if "returns_held" in entry:
             failures += checked(symbol, lambda: check_held(symbol, entry["returns_held"]))
             entries += 1
+    patches = data.get("patches", [])
+    for row in patches:
+        owner, _, name = row["symbol"].rpartition(".")
+        failures += checked(
+            row["symbol"], lambda: patch_row_failures(row["symbol"], row, resolve(owner), name)
+        )
     print(
         f"Python {sys.version.split()[0]}: {len(data.get('attributes', []))} attribute rows, "
-        f"{entries} typed entries checked"
+        f"{entries} typed entries, {len(patches)} patch rows checked"
     )
     for f in failures:
         print(f"  {f}")

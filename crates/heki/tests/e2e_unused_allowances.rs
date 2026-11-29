@@ -709,3 +709,353 @@ fn a_walk_past_its_budget_marks_every_allowance_of_its_contract() {
     let (_, _, stderr) = p.heki(&["check"]);
     assert!(unused(&stderr).is_empty(), "{stderr}");
 }
+
+/// A project with one `effect-boundaries` contract over `pkg.render` (`contract` is the rest of
+/// its keys, `forbid` among them) and the group `old` of `allow-reads` entries; `render` writes and reads
+/// `Model.name` and calls `tidy`, which sleeps through `slow`, and `quiet`, which does nothing;
+/// `warm`, which `allow_sleep` marks, calls `slow`.
+fn boundary_project(name: &str, contract: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+             [tool.heki.groups]\nold = {{ reason = \"Read by the 1.x views.\", entries = [\"Model.size\"] }}\n\n\
+             [[tool.heki.effect-boundaries]]\nname = \"pure-render\"\nscopes = [\"pkg.render:*\"]\n\
+             write-universe = [\"Model.*\"]\nread-universe = [\"Model.*\"]\n{contract}\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "class Model:\n    def __init__(self) -> None:\n        self.name = \"\"\n        self.size = 0\n",
+    )
+    .write(
+        "pkg/log.py",
+        "import time\n\n\ndef slow() -> None:\n    time.sleep(1)\n\n\ndef quiet() -> None:\n    pass\n",
+    )
+    .write(
+        "pkg/marks.py",
+        "def allow_sleep(reason):\n    return lambda f: f\n\n\ndef unused_mark(reason):\n    return lambda f: f\n",
+    )
+    .write("pkg/helpers.py", "from pkg.log import slow\n\n\ndef tidy() -> None:\n    slow()\n")
+    .write(
+        "pkg/render.py",
+        "from pkg.helpers import tidy\nfrom pkg.log import quiet, slow\nfrom pkg.marks import allow_sleep\n\
+         from pkg.model import Model\n\n\ndef render(m: Model) -> str:\n    m.name = \"x\"\n    tidy()\n\
+         \x20   quiet()\n    return m.name\n\n\n@allow_sleep(\"warms the cache\")\ndef warm() -> None:\n    slow()\n",
+    );
+    p
+}
+
+const BOUNDARY_KEYS: &str = "\
+forbid = [\"sleep\"]
+allow-writes = [\"Model.name\", \"Model.size\"]
+allow-reads = [\"Model.name\", \"@old\"]
+allowed-callees = [\"pkg.log:slow\", \"pkg.log:quiet\"]
+exempt-decorators = [{ name = \"pkg.marks.allow_sleep\" }, { name = \"pkg.marks.unused_mark\" }]
+unused-allowances = \"error\"
+";
+
+#[test]
+fn effect_boundaries_judge_their_allowing_keys() {
+    let p = boundary_project("unused_allowances_boundary", BOUNDARY_KEYS);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    // `pkg.log:slow` is used through the helper `tidy` and in the exempt `warm`.
+    assert_eq!(
+        unused(&stderr),
+        [
+            "error: `allowed-callees` entry `pkg.log:quiet` of effect-boundaries `pure-render` allowed no access",
+            "error: `allow-writes` entry `Model.size` of effect-boundaries `pure-render` allowed no access",
+            "error: `allow-reads` entry `Model.size` of effect-boundaries `pure-render` allowed no access",
+            "error: `exempt-decorators` entry `pkg.marks.unused_mark` of effect-boundaries `pure-render` \
+             (contract at pyproject.toml:10) allowed no access in the analyzed files",
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 1, "{stderr}");
+    assert!(!stdout.contains("EFF201"), "{stdout}");
+    let line = (stderr.lines())
+        .find(|l| l.contains("`allow-reads` entry `Model.size`"))
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(
+        line.contains("(from group `old` at pyproject.toml:")
+            && line.contains("reason \"Read by the 1.x views.\""),
+        "{line}"
+    );
+    // Without the key nothing is judged, and a run over some paths does not judge.
+    let p = boundary_project(
+        "unused_allowances_boundary_off",
+        &BOUNDARY_KEYS.replace("unused-allowances = \"error\"\n", ""),
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+    assert_eq!(code, 0, "{stderr}");
+    let p = boundary_project("unused_allowances_boundary_paths", BOUNDARY_KEYS);
+    p.write("pkg/other/__init__.py", "")
+        .write("pkg/other/tool.py", "def run() -> None:\n    pass\n");
+    let (_, _, stderr) = p.heki(&["check", "pkg/other"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+}
+
+#[test]
+fn an_allowed_callee_is_used_only_where_the_boundary_reaches_it() {
+    // `slow` is reached only from a caller outside the scopes: unused. `quiet` is a project
+    // function the scope calls that does nothing: unused too.
+    let p = boundary_project(
+        "unused_allowances_callee_outside",
+        "forbid = [\"sleep\"]\nallowed-callees = [\"pkg.log:slow\", \"pkg.log:quiet\", \"pkg.helpers:tidy\"]\n\
+         unused-allowances = \"warning\"\n",
+    );
+    p.write(
+        "pkg/render.py",
+        "from pkg.helpers import tidy\nfrom pkg.log import quiet\n\n\ndef render() -> None:\n    tidy()\n    quiet()\n\n\n\
+         def again() -> None:\n    tidy()\n",
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    // The boundary stops at `tidy` first: `slow` below it allowed nothing.
+    assert_eq!(
+        unused(&stderr),
+        [
+            "warning: `allowed-callees` entry `pkg.log:slow` of effect-boundaries `pure-render` allowed no access",
+            "warning: `allowed-callees` entry `pkg.log:quiet` of effect-boundaries `pure-render` allowed no access",
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
+fn an_allowed_callee_is_used_where_it_stops_a_symbol_a_call_or_a_helper_write() {
+    // `time.sleep` sleeps, `quiet` is a call target, and `rename` writes `Model.name` for
+    // `render` (its parameter has no type): each would be reported without its entry.
+    let p = boundary_project(
+        "unused_allowances_callee_stops",
+        "forbid = [\"sleep\", \"calls\"]\ncall-targets = [\"pkg.log.quiet\"]\n\
+         allowed-callees = [\"time.sleep\", \"time.monotonic\", \"pkg.log:quiet\", \"pkg.helpers:rename\"]\n\
+         unused-allowances = \"warning\"\n",
+    );
+    p.write("pkg/helpers.py", "def rename(m) -> None:\n    m.name = \"y\"\n")
+        .write(
+            "pkg/render.py",
+            "import time\n\nfrom pkg.helpers import rename\nfrom pkg.log import quiet\nfrom pkg.model import Model\n\n\n\
+             def render(m: Model) -> None:\n    time.sleep(1)\n    quiet()\n    rename(m)\n",
+        );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "warning: `allowed-callees` entry `time.monotonic` of effect-boundaries `pure-render` allowed no access"
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.contains("EFF201"), "{stdout}");
+    // Without the key the same entries stop the same reports.
+    let config = p
+        .read("pyproject.toml")
+        .replace("unused-allowances = \"warning\"\n", "");
+    p.write("pyproject.toml", &config);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!((code, unused(&stderr).len()), (0, 0), "{stderr}");
+    assert!(!stdout.contains("EFF201"), "{stdout}");
+}
+
+#[test]
+fn an_allowed_helper_changing_an_object_outside_the_universe_allowed_nothing() {
+    // `retouch` changes an `Other`, which `write-universe` does not name: the boundary would not
+    // report it without the entry.
+    let p = boundary_project(
+        "unused_allowances_helper_outside_universe",
+        "forbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers:retouch\"]\nunused-allowances = \"warning\"\n",
+    );
+    p.write(
+        "pkg/helpers.py",
+        "class Other:\n    def __init__(self) -> None:\n        self.flag = 0\n\n\ndef retouch(o) -> None:\n    o.flag = 1\n",
+    )
+    .write(
+        "pkg/render.py",
+        "from pkg.helpers import Other, retouch\n\n\ndef render(o: Other) -> None:\n    retouch(o)\n",
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "warning: `allowed-callees` entry `pkg.helpers:retouch` of effect-boundaries `pure-render` allowed no access"
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
+fn an_allowed_callee_below_a_helper_is_used() {
+    // `render` reaches `slow` through `tidy`, which the boundary follows.
+    let p = boundary_project(
+        "unused_allowances_callee_below_helper",
+        "forbid = [\"sleep\"]\nallowed-callees = [\"pkg.log:slow\"]\nunused-allowances = \"error\"\n",
+    );
+    p.write(
+        "pkg/render.py",
+        "from pkg.helpers import tidy\n\n\ndef render() -> None:\n    tidy()\n",
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+    assert_eq!(code, 0, "{stderr}");
+}
+
+const BOUNDARY_SHAPES: &str = "\
+import os
+import subprocess
+import time
+
+from pkg.log import Client, slow
+from pkg.marks import allow_lambda, allow_sleep
+from pkg.model import Model, Other
+
+
+def build() -> Client:
+    return Client()
+
+
+def env() -> str | None:
+    return os.getenv(\"X\")
+
+
+def clock() -> float:
+    return time.monotonic()
+
+
+def put(m: Model, k: str) -> None:
+    m.items[k] = 1
+
+
+def spawn() -> None:
+    subprocess.run([\"true\"])
+
+
+def show(x) -> str:
+    return x.name
+
+
+def flag(o: Other) -> int:
+    return o.flag
+
+
+@allow_sleep(\"warms the cache\")
+def warm() -> None:
+    f = lambda: slow()
+    f()
+
+
+@allow_lambda(\"holds a callback\")
+def held():
+    return lambda: slow()
+
+
+@allow_sleep(\"waits for nothing\")
+def idle() -> None:
+    pass
+";
+
+#[test]
+fn effect_boundary_entries_are_used_where_they_stop_a_report() {
+    // Each entry but `time.monotonic` (no forbidden effect) and `Other.flag` (outside the
+    // universe) stops a report: a construction of a call target, an environment read, an item
+    // write under a key heki cannot tell, a read on an object of unknown class, and a sleep in
+    // a lambda of an exempt function.
+    let p = Project::new("unused_allowances_boundary_shapes");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.render:build\", \"pkg.render:env\", \"pkg.render:clock\", \"pkg.render:put\", \"pkg.render:show\", \"pkg.render:flag\", \"pkg.render:warm\", \"pkg.render:idle\", \"pkg.render:spawn\", \"pkg.render:<lambda>\"]\n\
+         forbid = [\"sleep\", \"calls\", \"reads-environment\"]\ncall-targets = [\"pkg.log.Client\"]\n\
+         write-universe = [\"Model.items[\\\"a\\\"]\"]\nallow-writes = [\"Model.items\"]\n\
+         read-universe = [\"Model.*\"]\nallow-reads = [\"Model.name\", \"Other.flag\"]\n\
+         allowed-callees = [\"pkg.log.Client\", \"os.getenv\", \"time.monotonic\", \"subprocess.run\"]\n\
+         exempt-decorators = [{ name = \"pkg.marks.allow_sleep\" }, { name = \"pkg.marks.allow_lambda\" }]\nunresolved = \"report\"\n\
+         unused-allowances = \"warning\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "class Model:\n    def __init__(self) -> None:\n        self.name = \"\"\n        \
+         self.items: dict[str, int] = {}\n\n\nclass Other:\n    def __init__(self) -> None:\n        self.flag = 1\n",
+    )
+    .write(
+        "pkg/log.py",
+        "import time\n\n\nclass Client:\n    pass\n\n\ndef slow() -> None:\n    time.sleep(1)\n",
+    )
+    .write("pkg/marks.py", "def allow_sleep(reason):\n    return lambda f: f\n\n\ndef allow_lambda(reason):\n    return lambda f: f\n")
+    .write("pkg/render.py", BOUNDARY_SHAPES);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "warning: `allowed-callees` entry `time.monotonic` of effect-boundaries `b` allowed no access",
+            "warning: `allowed-callees` entry `subprocess.run` of effect-boundaries `b` allowed no access",
+            "warning: `allow-reads` entry `Other.flag` of effect-boundaries `b` allowed no access",
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
+    // Only the read of the container itself, which no entry allows, is reported.
+    let reports: Vec<&str> = stdout.lines().filter(|l| l.contains("EFF201 (")).collect();
+    assert_eq!(reports.len(), 1, "{stdout}");
+    assert!(reports[0].contains("`put` reads `Model.items`"), "{stdout}");
+}
+
+/// A scope calling `helpers` helpers, each calling the next, the last one sleeping, and then
+/// `quiet`, which does nothing. The contract allows the chain and `quiet` by separate entries.
+fn allowed_helper_chain(name: &str, helpers: usize) -> Project {
+    let p = Project::new(name);
+    let mut chain = String::from("import time\n\n\ndef quiet() -> None:\n    pass\n");
+    for i in 0..helpers {
+        let call = if i + 1 < helpers {
+            format!("h{}()", i + 1)
+        } else {
+            "time.sleep(1)".to_owned()
+        };
+        chain.push_str(&format!("\n\ndef h{i}() -> None:\n    {call}\n"));
+    }
+    let mut names: Vec<String> = (0..helpers).map(|i| format!("h{i}")).collect();
+    names.push("quiet".to_owned());
+    let calls: String = names.iter().map(|h| format!("    {h}()\n")).collect();
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope:*\"]\nforbid = [\"sleep\"]\n\
+         allowed-callees = [\"pkg.helpers:h*\", \"pkg.helpers:quiet\"]\nunused-allowances = \"warning\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/helpers.py", &chain)
+    .write(
+        "pkg/scope.py",
+        &format!(
+            "from pkg.helpers import {}\n\n\ndef entry() -> None:\n{calls}",
+            names.join(", ")
+        ),
+    );
+    p
+}
+
+#[test]
+fn searches_past_allowed_helpers_share_a_budget_past_which_their_entries_are_used() {
+    // `quiet` stops nothing: its entry is reported while the searches past the helpers before it
+    // fit the budget, and counts as used where they do not (the search it would need is skipped).
+    let few = allowed_helper_chain("unused_allowances_helpers_few", 20);
+    let (_, _, stderr) = few.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "warning: `allowed-callees` entry `pkg.helpers:quiet` of effect-boundaries `quiet` allowed no access"
+        ],
+        "{stderr}"
+    );
+    // Each of the 600 helpers is searched past, down the rest of the chain: more than the
+    // boundary's budget.
+    let many = allowed_helper_chain("unused_allowances_helpers_many", 600);
+    let (code, _, stderr) = many.heki(&["check"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+    assert_eq!(code, 0, "{stderr}");
+}
