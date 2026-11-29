@@ -13,6 +13,7 @@ use super::{
     implemented_within, matched_name, named_protocols, place_functions, project_classes,
     reports_unresolved, targets_call_each_other,
 };
+use crate::allowance_uses::AllowanceUses;
 use crate::patterns::{ModuleIndex, PartIndex};
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, SitesByCaller, def_spellings, has_glob_syntax,
@@ -1030,7 +1031,12 @@ pub(crate) fn mut204<'c>(
                 (&rule.allowed_protocols, rule.protocol_subclasses),
                 "call-owners.allowed-protocols",
             )?)
-            .with_escaping(escaping_for(cx, report_unresolved, &escaping)),
+            .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_marks(AllowanceUses::owner(
+                cx.allowance_uses,
+                "call-owners",
+                index,
+            )),
             note: rule.message.as_deref(),
             report_unresolved,
             references: counts_references(rule.references.as_deref(), "call-owners", &rule.name)?,
