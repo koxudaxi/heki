@@ -7,15 +7,13 @@ configuration keys, diagnostics, and output formats, except what the
 [stability policy](docs/adoption.md#stability-on-the-way-to-10) keeps stable; each change is listed
 under "Breaking changes".
 
-## [0.12.0] - 2026-11-28
-
-CORPUS_PARAGRAPH
+## [0.12.0] - 2026-11-29
 
 ### Breaking changes
 
 - `EFF102` (`loop-unpooled-client`) is on by default (see Changed), so a default run can show new
-  reports: CORPUS_COUNT. Its reports are warnings. To turn it off, write `ignore = ["EFF102"]` in
-  `[tool.heki.lint]`, or run with `--ignore EFF102` (#704).
+  reports: on the corpus of 378 projects, 54 in 17 of them. Its reports are warnings. To turn it
+  off, write `ignore = ["EFF102"]` in `[tool.heki.lint]`, or run with `--ignore EFF102` (#704).
 - A class attribute bound to a function of its module under the attribute's own name, such as `copy
   = staticmethod(partial(copy, deep=True))` or `helper = staticmethod(helper)`, now holds that
   function: a class body reads a name it has not bound yet from the module, as Python does. Calls
@@ -187,6 +185,12 @@ CORPUS_PARAGRAPH
   finds that binding. A deletion under a name heki cannot read through a class with a base outside
   the project leaves every attribute of the instance untyped, as a store under such a name does.
   Calls through such attributes may now be unresolved (#756).
+- On the corpus of 378 projects, the default output of 0.12.0 holds 475 reports where 0.11.0 held
+  275. The 200 new ones are exact: 142 `EFF101`, 54 `EFF102` (on by default, see above), and 4
+  `EFF103`; 6 `EFF101` reports change their text, and none is removed. With every rule selected, the
+  reports go from 17,405 to 19,850: besides the default ones, 1,014 exact `EFF105` reports are added
+  and 973 heuristic `EFF105` reports become exact, and the other differences are heuristic reports
+  of opt-in rules.
 
 ### Added
 
@@ -3671,6 +3675,7 @@ The first public preview.
 - Wheels for Linux (x86_64 and aarch64 with glibc, x86_64 with musl), macOS (arm64 and x86_64),
   and Windows (x86_64), and a source distribution.
 
+[0.12.0]: https://github.com/koxudaxi/heki/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/koxudaxi/heki/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/koxudaxi/heki/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/koxudaxi/heki/compare/v0.8.0...v0.9.0
