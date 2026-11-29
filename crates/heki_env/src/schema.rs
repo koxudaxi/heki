@@ -215,6 +215,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     ("import-boundaries.type-checking", r#""report""#),
     ("import-boundaries.reach", r#""import-time""#),
+    ("import-boundaries.module-reads", r#""report""#),
     ("imports.cycle-edges", r#"["body", "lazy"]"#),
     ("imports.module-distributions", r#"{ yaml = ["PyYAML"] }"#),
     ("imports.module-distributions.*", r#"["PyYAML"]"#),

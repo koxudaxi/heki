@@ -213,6 +213,10 @@ pub trait Contracts: Debug + Send + Sync {
     /// (`import-probes = "report"`).
     fn import_probes(&self) -> bool;
 
+    /// Whether an `import-boundaries` contract counts the modules an importer reaches by value
+    /// (`module-reads = "report"`): they are kept (`AccessKind::ModuleRead`).
+    fn reads_modules(&self) -> bool;
+
     /// Whether a `call-owners` contract allows the calls through the receiver of the method
     /// making them (`own-receiver = "allow"`): the call sites then keep the parameters their
     /// receiver may be (`Dispatch::recv_params`).

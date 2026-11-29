@@ -9,7 +9,7 @@ use crate::environment::absolute_module_name;
 use crate::imports::{ImportForm, ImportHandlers, ImportSite, Named, Spelling, Timing};
 use crate::resolver;
 use heki_ir::walk::Answer;
-use heki_ir::{BlockId, InstKind, LastBindings, VarId};
+use heki_ir::{BlockId, LastBindings, VarId};
 use heki_kb::ArgSlot;
 use std::sync::Arc;
 
@@ -187,24 +187,10 @@ impl Extractor<'_> {
         }
     }
 
-    /// The package `value` names when it reads the module's own `__name__` or `__package__`,
-    /// where the module binds no such global. Run as the main module, its `__name__` is
-    /// `"__main__"`, and run from a path, its `__package__` is empty or `None`: a relative name
-    /// raises against either, so an import goes on only with the module's own names.
+    /// The package `value` names when it reads the module's own `__name__` or `__package__`
+    /// ([`resolver::TypeCtx::own_name`]).
     fn own_name(&self, value: VarId) -> Option<&str> {
-        let module = self.cx.module;
-        let global = match self.defs.get(&self.shape.copy_root(value)).map(|i| &i.kind) {
-            Some(InstKind::LoadGlobal { name, .. }) if !module.unknown_globals.contains(name) => {
-                name.as_str()
-            }
-            _ => return None,
-        };
-        let own = self.cx.module_name();
-        match global {
-            "__name__" => Some(own),
-            "__package__" if module.is_package => Some(own),
-            "__package__" => Some(own.rsplit_once('.').map_or("", |(parent, _)| parent)),
-            _ => None,
-        }
+        let def = self.defs.get(&self.shape.copy_root(value)).copied();
+        self.cx.own_name(def)
     }
 }

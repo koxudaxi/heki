@@ -1333,7 +1333,8 @@ impl<'r> Boundary<'r> {
                 // The catalog tags no write, and a project module's names are no environment.
                 AccessKind::Write(_)
                 | AccessKind::NamespaceRead(_)
-                | AccessKind::NamespaceWrite(_) => false,
+                | AccessKind::NamespaceWrite(_)
+                | AccessKind::ModuleRead => false,
             }
     }
 }
@@ -3140,7 +3141,8 @@ impl<'a> Reach<'a> {
                 // An environment access is one of the three above.
                 AccessKind::Write(_)
                 | AccessKind::NamespaceRead(_)
-                | AccessKind::NamespaceWrite(_) => {
+                | AccessKind::NamespaceWrite(_)
+                | AccessKind::ModuleRead => {
                     format!("accesses `{name}`")
                 }
             };

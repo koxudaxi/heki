@@ -3313,6 +3313,7 @@ impl<'a> Extractor<'a> {
         }
         let reads_external = self.contracts.is_some_and(|c| c.reads_external());
         let names_namespaces = self.contracts.is_some_and(|c| c.names_namespaces());
+        let reads_modules = self.contracts.is_some_and(|c| c.reads_modules());
         let computed_reads = self.contracts.is_some_and(|c| c.computed_reads());
         for bb in &f.blocks {
             for (index, inst) in bb.insts.iter().enumerate() {
@@ -3323,6 +3324,9 @@ impl<'a> Extractor<'a> {
                 }
                 if names_namespaces {
                     self.imported_namespace_read(&inst.kind, inst.span);
+                }
+                if reads_modules {
+                    self.module_read(&inst.kind, inst.span);
                 }
                 if computed_reads {
                     self.namespace_read(&inst.kind, inst.span);
@@ -4411,6 +4415,45 @@ impl<'a> Extractor<'a> {
             && self.cx.project.module(module).is_some()
         {
             self.namespace_access(module, name, AccessKind::NamespaceRead(None), span);
+        }
+    }
+
+    /// Record `inst` when its value is a project module it reaches without importing it
+    /// ([`AccessKind::ModuleRead`]): an attribute (`pkg._impl`, `pkg.helpers.impl` holding
+    /// it), a subscript, or a call giving the module (`getattr(pkg, "_impl")`), and an import
+    /// of a name holding another module than the one it names (`from pkg.helpers import
+    /// impl`). `sys.modules["m"]` reaches any module heki can name. A call importing a module
+    /// by name is an import ([`Self::import_by_name`]), and a load of a name or a copy reaches
+    /// nothing: the import or the read binding it does.
+    fn module_read(&mut self, inst: &InstKind, span: Span) {
+        let Some(Val::Ref(module)) = inst.dst().and_then(|d| self.val(d)) else {
+            return;
+        };
+        let project = self.cx.project;
+        let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
+        let reached = match inst {
+            InstKind::SubscriptLoad { obj, .. }
+                if matches!(self.val(*obj), Some(Val::Ref(h)) if h == "sys.modules") =>
+            {
+                true
+            }
+            InstKind::Import { .. } => {
+                self.cx
+                    .import_target(span)
+                    .is_some_and(|named| project.canonical(named) != *module)
+                    && of_project()
+            }
+            InstKind::AttrLoad { .. } | InstKind::SubscriptLoad { .. } => of_project(),
+            // A call that recorded an import site of its own (`Self::import_by_name`) is that
+            // import, which its report already counts.
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => {
+                !self.imports.last().is_some_and(|site| site.span == span) && of_project()
+            }
+            _ => false,
+        };
+        if reached {
+            let read = ExternalAccess::new(AccessKind::ModuleRead, module.clone(), span);
+            self.external.push(read);
         }
     }
 

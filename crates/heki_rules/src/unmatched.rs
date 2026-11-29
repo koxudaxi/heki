@@ -681,7 +681,8 @@ impl<'a> ProjectNames<'a> {
                     AccessKind::Write(_) => outside_writes.insert(a.name.as_str()),
                     AccessKind::ImportProbe
                     | AccessKind::NamespaceRead(_)
-                    | AccessKind::NamespaceWrite(_) => false,
+                    | AccessKind::NamespaceWrite(_)
+                    | AccessKind::ModuleRead => false,
                 };
             }
         }

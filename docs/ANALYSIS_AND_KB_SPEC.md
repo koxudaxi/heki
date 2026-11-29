@@ -2910,7 +2910,13 @@ deep = true   # changes to attributes and nested containers below are forbidden 
    `NamespaceWrite`, named `module:name`, `Contracts::names_namespace`): an access through a
    value `Val::Ref(module)` of a project module (in `typed_read` and `write_owner_attr`, so
    every spelling those see), an import of the name and each load of the name it binds (judged
-   at the canonical definition), and a store under `global` outside the module body. An access
+   at the canonical definition), and a store under `global` outside the module body. With an
+   `import-boundaries` contract setting `module-reads = "report"` (`Contracts::reads_modules`)
+   it also holds the modules reached by value (`AccessKind::ModuleRead`, named by the module):
+   an `AttrLoad`, `SubscriptLoad`, `Call`, or `MethodCall` whose value is `Val::Ref(module)` of
+   a project module (not a call recording a by-name import site, which is the import), an
+   `Import` whose value is another module than the one it names, and a `sys.modules[c]`
+   subscript of any module. An access
    is kept only when a boundary forbids it
    (`Contracts::external_call`, `external_read`, `import_probes`): a `call-targets` or
    `read-targets` entry names it by its full dotted name (its first name not a glob), or
@@ -3408,8 +3414,10 @@ finds the module its argument `name` names, a relative name anchored at its argu
 forbids; such an entry has no other fact but `loads_module`), `loads_module` (calling the function
 imports the module its arguments name, an import site of the caller (2.6): the argument holding
 the name, the one a relative name is anchored at, and the one giving how many packages up a
-relative name starts, which must be absent or `0`; `importlib.import_module`, `__import__`;
-`importlib.util.find_spec` only finds one), and
+relative name starts, which must be absent or `0`, and `fromlist`, the names to take: with it
+the call gives the top-level package of the name unless the argument is a non-empty display;
+`importlib.import_module`, `__import__`; `importlib.util.find_spec` only finds one; the call's
+value is the module named, `TypeCtx::module_loaded`), and
 `opaque_to_layer3` (reserved for Layer 3), and `cases`: what the call does instead when one
 argument (by position, the receiver not counted, or by keyword) is a given literal (an
 argument is the literal it is, or the one a module constant bound once holds:

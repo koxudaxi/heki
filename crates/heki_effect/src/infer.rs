@@ -2425,20 +2425,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
             }
             InstKind::AttrLoad { obj, attr, .. } => match self.need(*obj)? {
-                // A member of an enumeration is an instance of it.
-                Some(Ty::Ref(fqn) | Ty::Class(fqn)) if cx.project.enum_member(fqn, attr) => {
-                    Some(Ty::inst(fqn.as_str()))
-                }
-                Some(recv @ (Ty::Ref(fqn) | Ty::Class(fqn))) => {
-                    let subclasses = matches!(recv, Ty::Class(_));
-                    match cx
-                        .project
-                        .class_object_attribute(fqn, attr, subclasses, cx.kb)
-                    {
-                        Some(class) => Some(Ty::inst(class)),
-                        None => Some(cx.named(&format!("{fqn}.{attr}"))),
-                    }
-                }
+                Some(recv @ (Ty::Ref(_) | Ty::Class(_))) => self.named_attribute(recv, attr),
                 Some(recv) => return self.member(recv, attr),
                 None => None,
             },
@@ -2626,6 +2613,9 @@ impl<'e, 'a> Engine<'e, 'a> {
         let container = self.need(obj)?;
         if !is_slice && let Some(item) = self.table_item(obj, index) {
             return Ok(item);
+        }
+        if !is_slice && let Some(module) = self.loaded_entry(container, index) {
+            return Ok(Some(module));
         }
         // A builtin container class subscripted with types (`frozenset[str]`) is an alias of the
         // class: calling it constructs the class, and its attributes are the class's.
@@ -3020,6 +3010,30 @@ impl<'e, 'a> Engine<'e, 'a> {
             "builtins.type" if args.len() == 1 && call.star_from.is_none() => {
                 return Ok(self.need(args[0])?.and_then(|t| self.class_of(t)));
             }
+            // `getattr(m, "name")` on a module or another named object outside the project
+            // reads `m.name`, as the methods called on such a value are its members
+            // (`Self::module_member`).
+            "builtins.getattr"
+                if args.len() == 2 && call.kwargs.is_empty() && call.star_from.is_none() =>
+            {
+                let recv = self.need(args[0])?;
+                let name = || {
+                    (self.cx).str_constant_in(self.shape, args[1], &FxHashMap::default())
+                };
+                return Ok(match recv {
+                    Some(t @ Ty::Ref(fqn)) if !self.cx.project.is_project_class(fqn) => {
+                        name().and_then(|name| self.named_attribute(t, &name))
+                    }
+                    _ => None,
+                }
+                .or_else(result));
+            }
+            // A call importing a module by a constant name gives the module.
+            _ if let Some(module) =
+                (self.cx).module_loaded(fqn, self.shape, (args, call.kwargs, call.star_from)) =>
+            {
+                self.cx.named(&module)
+            }
             "builtins.sorted" => Ty::container("builtins.list", Args::items(items(0))),
             "builtins.list" | "builtins.set" | "builtins.frozenset" => {
                 Ty::container(fqn, Args::items(items(0)))
@@ -3133,6 +3147,43 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// The member `name` of the module or library class `recv` names (`os.listdir`), by its
     /// canonical name.
+    /// What reading `attr` on `recv`, a named object or a class object that may be a subclass,
+    /// gives: a member of an enumeration is an instance of it, a class attribute the catalog
+    /// types an instance of its class, and any other name the object it names.
+    fn named_attribute(&self, recv: &Ty, attr: &str) -> Option<Ty> {
+        let cx = self.cx;
+        let (Ty::Ref(fqn) | Ty::Class(fqn)) = recv else {
+            return None;
+        };
+        if cx.project.enum_member(fqn, attr) {
+            return Some(Ty::inst(fqn.as_str()));
+        }
+        let subclasses = matches!(recv, Ty::Class(_));
+        Some(
+            match cx
+                .project
+                .class_object_attribute(fqn, attr, subclasses, cx.kb)
+            {
+                Some(class) => Ty::inst(class),
+                None => cx.named(&format!("{fqn}.{attr}")),
+            },
+        )
+    }
+
+    /// The module the `index` of `sys.modules`, the value of `obj`, names when it is a
+    /// constant: the import protocol keeps each module loaded under its name there.
+    fn loaded_entry(&self, obj: Option<&Ty>, index: VarId) -> Option<Ty> {
+        let Some(Ty::Ref(holder)) = obj else {
+            return None;
+        };
+        if holder != "sys.modules" {
+            return None;
+        }
+        let name = (self.cx).str_constant_in(self.shape, index, &FxHashMap::default())?;
+        let project = &self.cx.project;
+        project.names_module(&name).then(|| self.cx.named(&name))
+    }
+
     fn module_member(&self, recv: Option<&Ty>, name: &str) -> Option<String> {
         let project = &self.cx.project;
         match recv? {
