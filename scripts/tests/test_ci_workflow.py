@@ -244,6 +244,15 @@ def test_the_gate(workflow: dict[str, Any]) -> None:
     assert run_gate(workflow, always - {"changes"}, stack_full=True, change="") == 1
 
 
+def test_the_pre_commit_hook_is_installed_once(workflow: dict[str, Any]) -> None:
+    """Every run of the job uses one store, as a project's runs do; `pre-commit try-repo` installs
+    into a new temporary store, and so builds heki again, on each call."""
+    step = next(step for step in workflow["jobs"]["pre-commit-hook"]["steps"] if "run" in step)
+    assert step["env"]["PRE_COMMIT_HOME"] == "${{ runner.temp }}/pre-commit"
+    assert "pre-commit run heki" in step["run"]
+    assert "try-repo" not in step["run"]
+
+
 DOCS_WORKFLOW_PATH = ROOT / ".github/workflows/docs.yml"
 
 
