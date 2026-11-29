@@ -205,33 +205,32 @@ impl AllowanceUses {
 
     /// The entries no access used, by contract kind, contract, key, and position.
     pub fn unused(&self, config: &HekiConfig) -> Vec<UnusedAllowance> {
-        let contracts = owner_contracts(config);
         let sources = &config.sources;
         let mut out = Vec::new();
-        for k in &self.keys {
-            let Some(c) = (contracts.iter()).find(|c| c.kind == k.kind && c.index == k.contract)
-            else {
-                continue;
-            };
-            let Some((_, entries)) = c.lists.iter().find(|(key, _)| *key == k.key) else {
-                continue;
-            };
-            let unmarked = (k.marks.iter().enumerate()).filter(|(_, m)| !m.load(Ordering::Relaxed));
-            for (position, _) in unmarked {
-                let defined = sources.entry_at(k.kind, k.contract, k.key, position);
-                out.push(UnusedAllowance {
-                    kind: k.kind,
-                    key: k.key,
-                    entry: defined
-                        .map_or_else(|| entries[position].clone(), |(text, _)| text.to_owned()),
-                    contract: match heki_env::contract_label(k.kind, k.contract, c.name) {
-                        label if c.name.is_empty() => label,
-                        label => format!("{} {label}", k.kind),
-                    },
-                    error: c.judged == Some(UnusedAllowances::Error),
-                    entry_at: defined.map(|(_, at)| at.place.clone()),
-                    contract_at: (sources.contract(k.kind, k.contract)).map(|t| t.place.clone()),
-                });
+        for c in owner_contracts(config) {
+            for (key, entries) in c.lists {
+                // A contract that does not judge its allowances, or an empty key, has no marks.
+                let EntryMarks(Some(marks)) = self.key(c.kind, c.index, key) else {
+                    continue;
+                };
+                let unmarked =
+                    (marks.iter().enumerate()).filter(|(_, m)| !m.load(Ordering::Relaxed));
+                for (position, _) in unmarked {
+                    let defined = sources.entry_at(c.kind, c.index, key, position);
+                    out.push(UnusedAllowance {
+                        kind: c.kind,
+                        key,
+                        entry: defined
+                            .map_or_else(|| entries[position].clone(), |(text, _)| text.to_owned()),
+                        contract: match heki_env::contract_label(c.kind, c.index, c.name) {
+                            label if c.name.is_empty() => label,
+                            label => format!("{} {label}", c.kind),
+                        },
+                        error: c.judged == Some(UnusedAllowances::Error),
+                        entry_at: defined.map(|(_, at)| at.place.clone()),
+                        contract_at: (sources.contract(c.kind, c.index)).map(|t| t.place.clone()),
+                    });
+                }
             }
         }
         out

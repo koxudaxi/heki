@@ -68,7 +68,7 @@ fn project(name: &str, key: &str, lint: &str) -> Project {
              [tool.heki.groups]\nold = {{ reason = \"Kept for the 1.x data.\", entries = [\"pkg.setup:migrate\"] }}\n\n\
              [[tool.heki.write-owners]]\nname = \"config-writes\"\ntargets = [\"pkg.config.Config.debug\"]\n\
              allowed-writers = [\"pkg.setup:load\", \"pkg.setup:main\", \"@old\", \"pkg.setup:audit\"]\n\
-             exempt-methods = [\"reset\", \"__deepcopy__\"]\n{key}\n"
+             exempt-methods = [\"reset\", \"Config.reset\", \"__deepcopy__\"]\n{key}\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -184,6 +184,36 @@ fn only_a_run_over_the_whole_project_judges() {
     assert_eq!(code, 1, "{stderr}");
 }
 
+/// A run over some paths whose count of the files below the root stops early cannot tell
+/// whether the paths leave a file out, so it judges neither unused allowances nor entries that
+/// match nothing.
+#[test]
+fn a_run_whose_count_of_files_stops_early_does_not_judge() {
+    let p = project(
+        "unused_allowances_census",
+        "unused-allowances = \"error\"",
+        "",
+    );
+    let text = p.read("pyproject.toml");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "{text}\n[[tool.heki.write-owners]]\nname = \"gone-writes\"\n\
+             targets = [\"pkg.config.Config.gone\"]\n"
+        ),
+    );
+    for i in 0..10_000 {
+        p.write(&format!("aa/f{i:05}.txt"), "");
+    }
+    let (_, _, stderr) = p.heki(&["check", "pkg"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+    assert!(!stderr.contains("`pkg.config.Config.gone`"), "{stderr}");
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(unused(&stderr).len(), 3, "{stderr}");
+    assert!(stderr.contains("`pkg.config.Config.gone`"), "{stderr}");
+    assert_eq!(code, 1, "{stderr}");
+}
+
 /// A contract whose rule does not run allows nothing, so it is not judged.
 #[test]
 fn a_contract_whose_rule_does_not_run_is_not_judged() {
@@ -259,4 +289,93 @@ fn read_and_call_contracts_judge_their_allowing_keys() {
         "{stderr}"
     );
     assert_eq!(code, 1, "{stderr}");
+}
+
+const STRICT_MODEL: &str = "\
+class Config:
+    debug = False
+
+    def show(self) -> str:
+        return \"\"
+
+
+class Other:
+    other = 0
+
+    def ping(self) -> None:
+        pass
+";
+
+/// `Host` declares the members of both classes. Through a class object typed `type[Host]` the
+/// class is unknown, so the accesses are the strict rules' (`MUT205`, `MUT206`, `MUT207`).
+const STRICT_HOSTS: &str = "\
+from typing import Protocol
+
+
+class Host(Protocol):
+    debug: bool
+    other: int
+
+    def show(self) -> str: ...
+
+    def ping(self) -> None: ...
+
+
+def reads_debug(cls: type[Host]) -> bool:
+    return cls.debug
+
+
+def reads_other(cls: type[Host]) -> int:
+    return cls.other
+
+
+def writes_other(cls: type[Host]) -> None:
+    cls.other = 1
+
+
+def calls_ping(cls: type[Host]) -> None:
+    cls.ping()
+";
+
+/// An access through a protocol marks its `allowed-protocols` entry only in a contract whose
+/// target it accesses: `Host` allowed the read of `Config.debug`, and no write or call of a
+/// `Config` target, although it declares the members `Other` has, which other strict contracts
+/// guard.
+#[test]
+fn an_access_through_a_protocol_marks_only_the_contracts_whose_target_it_accesses() {
+    let contracts = |kind: &str, config: &str, other: &str| {
+        format!(
+            "[[tool.heki.{kind}]]\nname = \"config-{kind}\"\ntargets = [\"pkg.model.Config.{config}\"]\n\
+             allowed-protocols = [\"pkg.hosts.Host\"]\nunresolved = \"report\"\nunused-allowances = \"error\"\n\n\
+             [[tool.heki.{kind}]]\nname = \"other-{kind}\"\ntargets = [\"pkg.model.Other.{other}\"]\n\
+             unresolved = \"report\"\n\n"
+        )
+    };
+    let p = Project::new("unused_allowances_strict_protocols");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\n\
+             select = [\"MUT201\", \"MUT203\", \"MUT204\", \"MUT205\", \"MUT206\", \"MUT207\"]\n\n{}{}{}",
+            contracts("read-owners", "debug", "other"),
+            contracts("write-owners", "debug", "other"),
+            contracts("call-owners", "show", "ping"),
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", STRICT_MODEL)
+    .write("pkg/hosts.py", STRICT_HOSTS);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "error: `allowed-protocols` entry `pkg.hosts.Host` of write-owners `config-write-owners` allowed no access",
+            "error: `allowed-protocols` entry `pkg.hosts.Host` of call-owners `config-call-owners` allowed no access",
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 1, "{stderr}");
+    for code in ["MUT205", "MUT206", "MUT207"] {
+        assert!(stdout.contains(code), "{code}: {stdout}");
+    }
 }

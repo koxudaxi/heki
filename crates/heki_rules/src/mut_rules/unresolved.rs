@@ -52,11 +52,6 @@ pub(super) fn mut205(
     for (key, s) in cx.defined_functions() {
         for w in &s.unresolved_write_sites {
             for (r, &(contract, rule)) in strict.iter().enumerate() {
-                if let Unresolved::Receiver(attr) = &w.what
-                    && through_allowed_protocol(cx, &rule.allowance, w.protocol.as_deref(), attr)
-                {
-                    continue;
-                }
                 let hits: Vec<_> = rule
                     .targets
                     .iter()
@@ -83,6 +78,12 @@ pub(super) fn mut205(
                 };
                 if hits.is_empty() && unlisted.is_none()
                     || rule.allow_fresh && w.construction == Construction::Yes
+                {
+                    continue;
+                }
+                // Asked for a write the rule judges only: it marks the protocol's entries.
+                if let Unresolved::Receiver(attr) = &w.what
+                    && through_allowed_protocol(cx, &rule.allowance, w.protocol.as_deref(), attr)
                 {
                     continue;
                 }
@@ -273,9 +274,6 @@ pub(super) fn mut206(
                 continue;
             };
             for (r, &(contract, rule)) in strict.iter().enumerate() {
-                if through_allowed_protocol(cx, &rule.allowance, a.protocol.as_deref(), &a.name) {
-                    continue;
-                }
                 let (hits, family) = matched.entry((r, a.name.as_str())).or_insert_with(|| {
                     let hits: Vec<&ContractTarget> = (rule.targets.iter().enumerate())
                         .filter(|(k, t)| {
@@ -298,7 +296,9 @@ pub(super) fn mut206(
                     obj: a.obj_params,
                 };
                 let callers = Callers::LeaveTargetClasses(&reads_target);
+                // Asked for a read of a target only: it marks the protocol's entries.
                 if hits.is_empty()
+                    || through_allowed_protocol(cx, &rule.allowance, a.protocol.as_deref(), &a.name)
                     || !*classified
                         .entry((r, key, a.obj_params, a.name.as_str()))
                         .or_insert_with(|| {
@@ -376,9 +376,6 @@ pub(super) fn mut207(
             .filter(|a| a.access == Access::Call)
         {
             for (r, &(contract, rule)) in strict.iter().enumerate() {
-                if through_allowed_protocol(cx, &rule.allowance, a.protocol.as_deref(), &a.name) {
-                    continue;
-                }
                 let hits = matched.entry((r, a.name.as_str())).or_insert_with(|| {
                     let patterns = rule.targets.patterns.iter().enumerate();
                     let matching = patterns.filter(|(i, p)| {
@@ -399,6 +396,12 @@ pub(super) fn mut207(
                     });
                     matching.map(|(i, _)| i).collect()
                 });
+                // Asked for a call of a target only: it marks the protocol's entries.
+                if hits.is_empty()
+                    || through_allowed_protocol(cx, &rule.allowance, a.protocol.as_deref(), &a.name)
+                {
+                    continue;
+                }
                 let access = Unseen {
                     func: key,
                     obj: a.obj_params,

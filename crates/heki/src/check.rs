@@ -1244,12 +1244,8 @@ fn report_unmatched_entries(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
     let fails = severity == Severity::Error;
     // Without the key, only a run over the whole project judges: an entry naming code in a file
     // the paths leave out would look unmatched.
-    if configured.is_none() {
-        let limit = recommend::MAX_CENSUS_ENTRIES;
-        let (left_out, _) = paths_leave_out(&analyzed.project, 1, limit)?;
-        if !left_out.is_empty() {
-            return Ok(fails && !unused_groups.is_empty());
-        }
+    if configured.is_none() && !analyzes_whole_project(&analyzed.project)? {
+        return Ok(fails && !unused_groups.is_empty());
     }
     let entries = heki_rules::unmatched_entries(env, &analyzed.index, &analyzed.selection)?;
     for entry in &entries {
@@ -1270,8 +1266,7 @@ fn report_unused_allowances(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
     let Some(uses) = &analyzed.allowance_uses else {
         return Ok(false);
     };
-    let (left_out, _) = paths_leave_out(&analyzed.project, 1, recommend::MAX_CENSUS_ENTRIES)?;
-    if !left_out.is_empty() {
+    if !analyzes_whole_project(&analyzed.project)? {
         return Ok(false);
     }
     let unused = uses.unused(&analyzed.project.env.cfg);
@@ -1289,6 +1284,14 @@ fn report_unused_allowances(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
         );
     }
     Ok(unused.iter().any(|e| e.error))
+}
+
+/// Whether the run analyzes every Python file of the project: its paths leave none out, and
+/// the census of the files saw every entry below the root (one that stops at its cap or at an
+/// entry it cannot read may have missed a file the paths leave out).
+fn analyzes_whole_project(project: &Project) -> Result<bool> {
+    let (left_out, complete) = paths_leave_out(project, 1, recommend::MAX_CENSUS_ENTRIES)?;
+    Ok(left_out.is_empty() && complete)
 }
 
 /// Note the project modules the analyzed files import and the paths of the run leave out

@@ -533,7 +533,8 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
 - The report names the entry's place, its group and reason, and the contract's table, as for
   [entries that match nothing](#entries-that-match-nothing).
 - Only a run over the whole project judges: a file the paths leave out may hold the access an
-  entry allows. `--touched` analyzes the whole project, so an entry used outside the touched
+  entry allows. A run over some paths that cannot tell (the count of the files below the root
+  stops at 10,000 entries, or at one it cannot read) does not judge. `--touched` analyzes the whole project, so an entry used outside the touched
   files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, or `MUT204`
   left out of the selection) is not judged. `--watch` and the language server do not report
   them.
@@ -1683,7 +1684,9 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   hide them.
 - Without the key, only a run over the whole project judges: one whose paths leave out Python
   files below the project root (`heki check pkg/stores`) would find unmatched the entries naming
-  code in the others. A file given is checked in its project, so its run judges. With the key
+  code in the others, and a run over some paths that cannot tell (the count of the files below
+  the root stops at 10,000 entries, or at one it cannot read) does not judge either. A file
+  given is checked in its project, so its run judges. With the key
   set, every run judges the files it analyzes.
 - An entry written in a file `include` lists, or in a group, is judged as one written in the
   contract (braces first, a glob holder by its written-out prefix). Each warning names where
