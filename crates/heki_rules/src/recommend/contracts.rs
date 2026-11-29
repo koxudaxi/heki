@@ -650,7 +650,9 @@ pub fn allowed_pattern(
 /// and the rules `current` ignores leave to propose. `tests`: the files holding test code
 /// ([`heki_effect::code_kind::is_test_code`]: a test file, or one defining a test function), which no
 /// contract is drawn from and no effect boundary covers: a boundary is about the program's
-/// layers. A module whose name a pattern cannot spell ([`names_module_literally`]) gets no
+/// layers. `apart`: those files and the files of samples and vendored code (docs/recommend.md,
+/// "What heki cannot see"), which no contract is drawn from either and no effect boundary
+/// covers: they are not the program's code. A module whose name a pattern cannot spell ([`names_module_literally`]) gets no
 /// candidate either. An ownership candidate is judged by the accesses of its class's family (the
 /// class and its project subclasses), which its target covers.
 pub(super) fn generate(
@@ -658,7 +660,7 @@ pub(super) fn generate(
     cfg: &HekiConfig,
     declared: &Declared,
     current: &RuleSelection,
-    tests: &FxHashSet<&Path>,
+    (tests, apart): (&FxHashSet<&Path>, &FxHashSet<&Path>),
 ) -> Generated {
     let ignored: Vec<ContractKind> = ContractKind::ALL
         .into_iter()
@@ -683,9 +685,10 @@ pub(super) fn generate(
     let mut families: FxHashMap<&str, Vec<String>> = FxHashMap::default();
     let mut by_kind: BTreeMap<ContractKind, Vec<Candidate>> = BTreeMap::new();
     // A protocol's member is no attribute of one class: the classes implementing it hold it.
-    // A contract on test scaffolding (a recorder, a fake) guards nothing of the program.
+    // A contract on test scaffolding (a recorder, a fake), or on code beside the program,
+    // guards nothing of the program.
     let test_modules: FxHashSet<&str> = (census.modules.iter())
-        .filter(|m| tests.contains(m.path))
+        .filter(|m| apart.contains(m.path))
         .map(|m| m.module)
         .collect();
     let attributes = (census.attributes.iter())
@@ -722,7 +725,7 @@ pub(super) fn generate(
     }
     if proposes(ContractKind::EffectBoundaries) {
         let modules: Vec<&ModuleUse<'_>> = (census.modules.iter())
-            .filter(|m| !tests.contains(m.path))
+            .filter(|m| !apart.contains(m.path))
             .collect();
         by_kind.insert(
             ContractKind::EffectBoundaries,
@@ -1044,7 +1047,8 @@ fn read_owner(
 /// The `effect-boundaries` candidates: each module whose functions reach no blocking effect,
 /// a package whose every module does as one scope, with at least [`MIN_SCOPE_FUNCTIONS`]
 /// functions; none for the modules a declared boundary forbidding every blocking effect covers,
-/// nor for one whose name a pattern cannot spell. `modules` leave out the modules holding test
+/// for one each function of which reaches code heki does not see, nor for one whose name a
+/// pattern cannot spell. `modules` leave out the modules holding test
 /// code, `test_modules`.
 fn effect_boundaries(
     index: &ProjectIndex,
@@ -1052,8 +1056,12 @@ fn effect_boundaries(
     test_modules: &FxHashSet<&str>,
     declared: &Declared,
 ) -> Vec<Candidate> {
+    // A module each function of which reaches code heki does not see gives no ground for the
+    // claim: the wall would rest on nothing heki saw.
     let qualifies = |m: &ModuleUse<'_>| {
         m.blocking.is_empty()
+            && (m.functions.is_empty()
+                || (m.functions.iter()).any(|f| m.unseen.binary_search(f).is_err()))
             && !m.functions.iter().any(|f| declared.bounds(f))
             && names_module_literally(m.module)
     };

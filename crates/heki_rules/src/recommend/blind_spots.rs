@@ -14,9 +14,10 @@ use crate::contracts::{ConfiguredName, configured_names};
 use crate::project::{ParsedFile, Project, display_path, module_of, parse_source, rel_posix};
 use heki_ast::LineIndex;
 use heki_diagnostics::{Certainty, RatchetBaseline};
+use heki_effect::code_kind::{is_sample, is_test_code, is_vendored};
 use heki_effect::{
-    ModuleLayout, ProjectIndex, is_source_dir, is_stub, module_name_for_path, module_precedence,
-    module_prefix, resolve_relative_module,
+    BLOCKING_EFFECTS, FuncKey, ModuleLayout, ProjectIndex, is_source_dir, is_stub,
+    module_name_for_path, module_precedence, module_prefix, resolve_relative_module,
 };
 use heki_env::EcosystemOverride;
 use heki_semantic::ModuleImport;
@@ -123,6 +124,9 @@ pub struct SymbolCalls {
     /// Spelled as an entry of `[[tool.heki.ecosystem]]` needs it: entries are looked up by this
     /// exact name, without inheritance or aliases.
     pub symbol: String,
+    /// `own` when a call of the name is in the project's own code; otherwise where its first
+    /// call is.
+    pub code: Code,
     #[serde(flatten)]
     pub counts: Counts,
     /// The `EFF101` reports `heki check` would print if the call waited on the network, from
@@ -133,6 +137,14 @@ pub struct SymbolCalls {
     pub if_queries: Option<TrialReports>,
     /// The first 50 calls.
     pub examples: Vec<Site>,
+}
+
+impl SymbolCalls {
+    /// The order of the lists of names: those the project's own code calls first, then by
+    /// reach.
+    fn order(&self) -> impl Ord + '_ {
+        (self.code != Code::Own, self.counts.reach(), &self.symbol)
+    }
 }
 
 /// The reports of one rule the hypothetical-catalog run printed, by certainty.
@@ -173,10 +185,46 @@ pub struct UnresolvedCalls {
     pub parameter: Option<String>,
     /// The methods and names called, each once, sorted.
     pub names: Vec<String>,
+    /// Where the function is.
+    pub code: Code,
+    /// Whether the function reaches a blocking effect heki sees: the calls are at an I/O
+    /// boundary.
+    pub reaches_blocking: bool,
     #[serde(flatten)]
     pub counts: Counts,
     /// The first 50 calls.
     pub examples: Vec<Site>,
+}
+
+/// Where a blind call is: in the project's own code, or in code beside it that the section lists
+/// apart, after the project's own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Code {
+    /// The project's own code: none of the others.
+    #[default]
+    Own,
+    /// Test code, as `relax-async-in-tests` finds it.
+    Test,
+    /// Examples and documentation code (`examples/`, `docs/`).
+    Sample,
+    /// Code copied in from another project (`_vendor/`, `third_party/`).
+    Vendored,
+}
+
+impl Code {
+    /// Where the function `qualname` in the project file `rel` is.
+    pub(super) fn of(rel: &str, qualname: &str) -> Self {
+        if is_test_code(qualname, rel) {
+            Self::Test
+        } else if is_vendored(rel) {
+            Self::Vendored
+        } else if is_sample(rel) {
+            Self::Sample
+        } else {
+            Self::Own
+        }
+    }
 }
 
 /// A directory that, made a source root, resolves imports that name no project module now.
@@ -241,6 +289,32 @@ pub struct Totals {
     pub not_tried: usize,
 }
 
+/// Orders the unresolved calls as the section lists them: the project's own code first, then by
+/// function, those with a call on an event loop (awaited or not) first, then
+/// those with the most groups (values heki gives no class), then those with the most calls. A
+/// function's groups stay together. No weight: each key only breaks the ties of the one before.
+fn sort_unresolved(unresolved: &mut [UnresolvedCalls]) {
+    let mut functions: FxHashMap<String, (bool, usize, usize)> = FxHashMap::default();
+    for u in unresolved.iter() {
+        let f = functions.entry(u.function.clone()).or_default();
+        f.0 |= on_event_loop(&u.counts);
+        f.1 += 1;
+        f.2 += u.counts.calls;
+    }
+    unresolved.sort_by_cached_key(|u| {
+        let (boundary, groups, calls) = functions[&u.function];
+        (
+            u.code != Code::Own,
+            !boundary,
+            std::cmp::Reverse(groups),
+            std::cmp::Reverse(calls),
+            u.function.clone(),
+            u.reason.clone(),
+            u.parameter.clone(),
+        )
+    });
+}
+
 /// The blind calls of the discovery run's index, as the section lists them, before the trials.
 pub(super) struct Discovered {
     /// Every library name without an entry, registered package or not, by package then name.
@@ -253,6 +327,20 @@ impl Discovered {
     /// The blind calls `index` records ([`crate::recommend_facts`]) in `files`, with paths
     /// written by `shown`.
     pub fn of(index: &ProjectIndex, files: &[ParsedFile], shown: &dyn Fn(&Path) -> String) -> Self {
+        let rels: FxHashMap<&Path, &str> = (files.iter())
+            .map(|f| (f.path.as_path(), f.rel.as_str()))
+            .collect();
+        let code = |path: &Path, function: &FuncKey| {
+            let rel = rels.get(path).copied().unwrap_or_default();
+            Code::of(rel, &function.qualname)
+        };
+        let reaches_blocking = |function: &FuncKey| {
+            index.summary(function).is_some_and(|s| {
+                (s.direct_exec_effects.iter())
+                    .chain(&s.transitive_exec_effects)
+                    .any(|e| BLOCKING_EFFECTS.contains(e))
+            })
+        };
         let lines: FxHashMap<&Path, LineIndex> = files
             .iter()
             .map(|f| (f.path.as_path(), LineIndex::from_source(&f.source)))
@@ -278,6 +366,11 @@ impl Discovered {
                     package.registered,
                     SymbolCalls {
                         symbol: s.symbol.to_owned(),
+                        code: (s.sites.iter())
+                            .map(|site| code(site.path, site.function))
+                            .find(|c| *c == Code::Own)
+                            .or_else(|| s.sites.first().map(|site| code(site.path, site.function)))
+                            .unwrap_or_default(),
                         counts: s.counts.into(),
                         if_waits: None,
                         if_queries: None,
@@ -295,17 +388,13 @@ impl Discovered {
                 reason: u.reason.as_str().to_owned(),
                 parameter: u.reason.parameter().map(str::to_owned),
                 names: u.names.iter().map(|n| (*n).to_owned()).collect(),
+                code: code(u.path, u.function),
+                reaches_blocking: reaches_blocking(u.function),
                 counts: u.counts.into(),
                 examples: examples(&u.sites),
             })
             .collect();
-        unresolved.sort_by(|a, b| {
-            (a.counts.reach(), &a.function, &a.reason).cmp(&(
-                b.counts.reach(),
-                &b.function,
-                &b.reason,
-            ))
-        });
+        sort_unresolved(&mut unresolved);
         let unresolved_total = unresolved.len();
         unresolved.truncate(MAX_LISTED);
         let totals = Totals {
@@ -338,8 +427,9 @@ impl Discovered {
         }
     }
 
-    /// The names the hypothetical-catalog run tries: the first [`MAX_TRIED_SYMBOLS`] by reach,
-    /// leaving out the names of the project's files below a directory of `roots`.
+    /// The names the hypothetical-catalog run tries: the first [`MAX_TRIED_SYMBOLS`], those the
+    /// project's own code calls before the rest, each by reach, leaving out the names of the
+    /// project's files below a directory of `roots`.
     pub fn to_try(&self, roots: &SourceRoots) -> Vec<String> {
         let mut ranked: Vec<&SymbolCalls> = self
             .symbols
@@ -347,7 +437,7 @@ impl Discovered {
             .map(|(_, s)| s)
             .filter(|s| !roots.names_project_file(&s.symbol))
             .collect();
-        ranked.sort_by(|a, b| (a.counts.reach(), &a.symbol).cmp(&(b.counts.reach(), &b.symbol)));
+        ranked.sort_by(|a, b| a.order().cmp(&b.order()));
         ranked
             .into_iter()
             .take(MAX_TRIED_SYMBOLS)
@@ -449,9 +539,7 @@ impl Discovered {
         let mut uncatalogued: Vec<PackageCalls> = packages
             .into_iter()
             .map(|(package, mut symbols)| {
-                symbols.sort_by(|a, b| {
-                    (a.counts.reach(), &a.symbol).cmp(&(b.counts.reach(), &b.symbol))
-                });
+                symbols.sort_by(|a, b| a.order().cmp(&b.order()));
                 let mut counts = Counts::default();
                 for s in &symbols {
                     counts.calls += s.counts.calls;
@@ -1248,58 +1336,196 @@ fn hypothetical(code: &str, counts: Option<TrialReports>) -> String {
     }
 }
 
-/// The order of the rows of a table of library names: the most exact reports the trial found
-/// through the name first, then the most heuristic ones, then by reach.
-fn trial_order(s: &SymbolCalls) -> impl Ord + '_ {
-    let (waits, queries) = (
-        s.if_waits.unwrap_or_default(),
-        s.if_queries.unwrap_or_default(),
-    );
+/// Whether calls of a name may hold up an event loop or wait in one: an execution boundary.
+fn on_event_loop(c: &Counts) -> bool {
+    c.on_event_loop + c.awaited > 0
+}
+
+/// The order of the names of a table and of the takeaway (docs/recommend.md, "What heki cannot
+/// see"): those whose trial changes a report first, then those the project's own code calls,
+/// then those called on an event loop, then the most calls. No weight: each key only breaks the
+/// ties of the one before, and the trial's counts are no key, since they say what heki would
+/// report if the name waited, not whether it does.
+fn name_order(s: &SymbolCalls) -> impl Ord + '_ {
     (
-        std::cmp::Reverse(waits.exact + queries.exact),
-        std::cmp::Reverse(waits.heuristic + queries.heuristic),
-        s.counts.reach(),
+        hypothetical_reports(s) == 0,
+        s.code != Code::Own,
+        !on_event_loop(&s.counts),
+        std::cmp::Reverse(s.counts.calls),
         &s.symbol,
     )
 }
 
-/// The library name without a catalog entry the text lists first: the first whose trial changes
-/// a report ([`trial_order`]), or else the one with the most reach.
+/// The library name without a catalog entry the takeaway names ([`name_order`]).
 pub(super) fn first_uncatalogued(section: &BlindSpotsSection) -> Option<&str> {
     (section.uncatalogued.iter())
         .flat_map(|p| &p.symbols)
-        .min_by(|a, b| trial_order(a).cmp(&trial_order(b)))
+        .min_by(|a, b| name_order(a).cmp(&name_order(b)))
         .map(|s| s.symbol.as_str())
 }
 
-/// The name heki's catalog lacks in a package it covers that the text lists first.
+/// The name heki's catalog lacks in a package it covers that the takeaway names.
 pub(super) fn first_catalog_may_miss(section: &BlindSpotsSection) -> Option<&str> {
     (section.catalog_may_miss.iter())
-        .min_by(|a, b| trial_order(a).cmp(&trial_order(b)))
+        .min_by(|a, b| name_order(a).cmp(&name_order(b)))
         .map(|s| s.symbol.as_str())
+}
+
+/// One row of a table of library names: a receiver, a class with the methods of it called or a
+/// module with the functions of it called, or a name alone.
+struct Receiver<'s> {
+    name: &'s str,
+    symbols: Vec<&'s SymbolCalls>,
+    counts: Counts,
+    waits: TrialReports,
+    queries: TrialReports,
+}
+
+impl Receiver<'_> {
+    /// The order of the rows: called on an event loop first, then the most calls.
+    fn order(&self) -> impl Ord + '_ {
+        (
+            !on_event_loop(&self.counts),
+            std::cmp::Reverse(self.counts.calls),
+            self.name,
+        )
+    }
+
+    /// The name column: the name itself when the row has one, so that it is spelled as a
+    /// catalog entry needs it.
+    fn shown(&self) -> String {
+        match self.symbols.as_slice() {
+            [one] => one.symbol.clone(),
+            many => format!("{} ({} names)", self.name, many.len()),
+        }
+    }
+}
+
+/// `symbols` as rows, one per receiver: a name another of them extends is a class, the receiver
+/// of its methods and of itself (its constructor); any other name's receiver is the name before
+/// its last dot, its class or its module.
+fn receivers<'s>(symbols: &[&'s SymbolCalls]) -> Vec<Receiver<'s>> {
+    let names: BTreeSet<&str> = symbols.iter().map(|s| s.symbol.as_str()).collect();
+    let mut rows: BTreeMap<&str, Receiver<'s>> = BTreeMap::new();
+    for s in symbols {
+        let name = s.symbol.as_str();
+        let extended = (names
+            .range::<str, _>((std::ops::Bound::Excluded(name), std::ops::Bound::Unbounded)))
+        .next()
+        .is_some_and(|next| next.strip_prefix(name).is_some_and(|m| m.starts_with('.')));
+        let receiver = match name.rsplit_once('.') {
+            Some((parent, _)) if !extended => parent,
+            _ => name,
+        };
+        let row = rows.entry(receiver).or_insert_with(|| Receiver {
+            name: receiver,
+            symbols: Vec::new(),
+            counts: Counts::default(),
+            waits: TrialReports::default(),
+            queries: TrialReports::default(),
+        });
+        row.symbols.push(s);
+        row.counts.calls += s.counts.calls;
+        row.counts.awaited += s.counts.awaited;
+        row.counts.on_event_loop += s.counts.on_event_loop;
+        row.counts.in_loops += s.counts.in_loops;
+        let (waits, queries) = (
+            s.if_waits.unwrap_or_default(),
+            s.if_queries.unwrap_or_default(),
+        );
+        row.waits.exact += waits.exact;
+        row.waits.heuristic += waits.heuristic;
+        row.queries.exact += queries.exact;
+        row.queries.heuristic += queries.heuristic;
+    }
+    let mut rows: Vec<Receiver<'s>> = rows.into_values().collect();
+    rows.sort_by(|a, b| a.order().cmp(&b.order()));
+    rows
+}
+
+/// The first few of `names`, as the text lists them in parentheses.
+fn first_names<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let mut names: Vec<&str> = names.collect();
+    let more = names.len() > MAX_EXAMPLES;
+    names.truncate(MAX_EXAMPLES);
+    if more {
+        names.push("...");
+    }
+    names.join(", ")
+}
+
+/// The line on the rows of code the section lists apart, after the project's own.
+const APART: &str = "in tests, samples or vendored code";
+
+/// A table of the library names `symbols` whose trial changes a report, one row per receiver
+/// ([`receivers`]): those the project's own code calls, then a line on the others ([`APART`]).
+/// Returns whether it printed a table.
+fn names_table(out: &mut String, symbols: &[&SymbolCalls]) -> bool {
+    let (own, apart): (Vec<&SymbolCalls>, Vec<&SymbolCalls>) =
+        symbols.iter().partition(|s| s.code == Code::Own);
+    let rows = receivers(&own);
+    let shown = &rows[..rows.len().min(MAX_TEXT_ROWS)];
+    if !shown.is_empty() {
+        let names: Vec<String> = shown.iter().map(Receiver::shown).collect();
+        let width = (names.iter().map(String::len).max())
+            .unwrap_or_default()
+            .max("name".len());
+        let trials: Vec<(String, String)> = (shown.iter())
+            .map(|r| {
+                (
+                    hypothetical("EFF101", Some(r.waits)),
+                    hypothetical("EFF103", Some(r.queries)),
+                )
+            })
+            .collect();
+        let waits_width = (trials.iter().map(|(w, _)| w.len()).max())
+            .unwrap_or_default()
+            .max("if it waits".len());
+        let _ = writeln!(
+            out,
+            "    {:<width$}  calls  async  loops  {:<waits_width$}  if it sends a query",
+            "name", "if it waits"
+        );
+        for ((r, name), (waits, queries)) in shown.iter().zip(&names).zip(&trials) {
+            let c = r.counts;
+            let _ = writeln!(
+                out,
+                "    {name:<width$}  {:>5}  {:>5}  {:>5}  {waits:<waits_width$}  {queries}",
+                c.calls, c.on_event_loop, c.in_loops
+            );
+        }
+        if rows.len() > shown.len() {
+            let _ = writeln!(
+                out,
+                "    and {} more receiver(s) whose trial changes a report",
+                rows.len() - shown.len()
+            );
+        }
+    }
+    if !apart.is_empty() {
+        let mut apart = apart;
+        apart.sort_by(|a, b| name_order(a).cmp(&name_order(b)));
+        let _ = writeln!(
+            out,
+            "    {} name(s) whose trial changes a report, called only {APART} ({})",
+            apart.len(),
+            first_names(apart.iter().map(|s| s.symbol.as_str()))
+        );
+    }
+    !shown.is_empty()
 }
 
 /// The names of the packages the catalog does not cover, as the text prints them: those whose
-/// trial changes a report in a table ([`trial_order`]), then those whose trial changes none and
-/// those not tried, each counted on a line. Returns whether it printed a table.
+/// trial changes a report ([`names_table`]), then those whose trial changes none and those not
+/// tried, each counted on a line. Returns whether it printed a table.
 fn uncatalogued_names(out: &mut String, section: &BlindSpotsSection) -> bool {
     let listed: Vec<&SymbolCalls> = (section.uncatalogued.iter())
         .flat_map(|p| &p.symbols)
         .collect();
-    let mut reporting: Vec<&SymbolCalls> = (listed.iter().copied())
+    let reporting: Vec<&SymbolCalls> = (listed.iter().copied())
         .filter(|s| hypothetical_reports(s) > 0)
         .collect();
-    reporting.sort_by(|a, b| trial_order(a).cmp(&trial_order(b)));
-    let reporting_total = reporting.len();
-    reporting.truncate(MAX_TEXT_ROWS);
-    if !reporting.is_empty() {
-        names_table(
-            out,
-            &reporting,
-            reporting_total,
-            " name(s) whose trial changes a report",
-        );
-    }
+    let table = names_table(out, &reporting);
     let more = |n: usize| {
         if reporting.is_empty() {
             n.to_string()
@@ -1311,18 +1537,12 @@ fn uncatalogued_names(out: &mut String, section: &BlindSpotsSection) -> bool {
         .filter(|s| s.if_waits.is_some() && hypothetical_reports(s) == 0)
         .collect();
     if !quiet.is_empty() {
-        quiet.sort_by(|a, b| (a.counts.reach(), &a.symbol).cmp(&(b.counts.reach(), &b.symbol)));
-        let mut names: Vec<&str> = (quiet.iter().take(MAX_EXAMPLES))
-            .map(|s| s.symbol.as_str())
-            .collect();
-        if quiet.len() > MAX_EXAMPLES {
-            names.push("...");
-        }
+        quiet.sort_by(|a, b| a.order().cmp(&b.order()));
         let _ = writeln!(
             out,
             "    {} name(s) whose trial changes no report ({})",
             more(quiet.len()),
-            names.join(", ")
+            first_names(quiet.iter().map(|s| s.symbol.as_str()))
         );
     }
     let not_tried = listed.iter().filter(|s| s.if_waits.is_none()).count();
@@ -1337,76 +1557,130 @@ fn uncatalogued_names(out: &mut String, section: &BlindSpotsSection) -> bool {
     if unlisted > 0 {
         let _ = writeln!(out, "    and {unlisted} more name(s), not listed");
     }
-    !reporting.is_empty()
+    table
 }
 
-/// A table of library names, as the text prints it; `more` says what the names past it are.
-fn names_table(out: &mut String, symbols: &[&SymbolCalls], total: usize, more: &str) {
-    let width = symbols
-        .iter()
-        .map(|s| s.symbol.len())
-        .max()
-        .unwrap_or_default()
-        .max("name".len());
-    let rows: Vec<(String, String)> = symbols
-        .iter()
-        .map(|s| {
-            (
-                hypothetical("EFF101", s.if_waits),
-                hypothetical("EFF103", s.if_queries),
-            )
+/// The unresolved calls as rows: a function's groups are one row, and the rows of one file
+/// whose groups say the same (the same receiver, as far as the facts tell) are one row, in the
+/// order of the first.
+fn unresolved_rows(listed: &[UnresolvedCalls]) -> Vec<(Vec<&str>, Vec<&UnresolvedCalls>)> {
+    let mut by_function: Vec<(&str, Vec<&UnresolvedCalls>)> = Vec::new();
+    for u in listed {
+        match by_function.iter_mut().find(|(f, _)| *f == u.function) {
+            Some((_, groups)) => groups.push(u),
+            None => by_function.push((&u.function, vec![u])),
+        }
+    }
+    let says = |groups: &[&UnresolvedCalls]| -> Vec<(String, Option<String>, Vec<String>)> {
+        (groups.iter())
+            .map(|u| (u.reason.clone(), u.parameter.clone(), u.names.clone()))
+            .collect()
+    };
+    let mut rows: Vec<(Vec<&str>, Vec<&UnresolvedCalls>)> = Vec::new();
+    for (function, groups) in by_function {
+        let same = rows.iter_mut().find(|(_, g)| {
+            g[0].path == groups[0].path && g[0].code == groups[0].code && {
+                let first: Vec<&UnresolvedCalls> = g
+                    .iter()
+                    .copied()
+                    .filter(|u| u.function == g[0].function)
+                    .collect();
+                says(&first) == says(&groups)
+            }
+        });
+        match same {
+            Some((functions, g)) => {
+                functions.push(function);
+                g.extend(groups);
+            }
+            None => rows.push((vec![function], groups)),
+        }
+    }
+    rows
+}
+
+/// The `why` of a row: each distinct reason of its groups.
+fn row_why(groups: &[&UnresolvedCalls]) -> String {
+    let mut whys: Vec<String> = Vec::new();
+    for u in groups {
+        let w = why(u);
+        if !whys.contains(&w) {
+            whys.push(w);
+        }
+    }
+    whys.join("; ")
+}
+
+/// The calls heki does not resolve, as the text prints them: the rows of the project's own code
+/// ([`unresolved_rows`]), then a line on the others ([`APART`]).
+fn unresolved_table(out: &mut String, section: &BlindSpotsSection) {
+    let t = &section.totals;
+    let rows = unresolved_rows(&section.unresolved);
+    let (own, apart): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|(_, groups)| groups[0].code == Code::Own);
+    let shown = &own[..own.len().min(MAX_TEXT_ROWS)];
+    let functions: Vec<String> = (shown.iter())
+        .map(|(functions, _)| match functions.as_slice() {
+            [one] => (*one).to_owned(),
+            [first, rest @ ..] => format!("{first} and {} more", rest.len()),
+            [] => String::new(),
         })
         .collect();
-    let waits_width = rows
-        .iter()
-        .map(|(w, _)| w.len())
-        .max()
-        .unwrap_or_default()
-        .max("if it waits".len());
-    let _ = writeln!(
-        out,
-        "    {:<width$}  calls  async  loops  {:<waits_width$}  if it sends a query",
-        "name", "if it waits"
-    );
-    for (s, (waits, queries)) in symbols.iter().zip(rows) {
-        let c = s.counts;
+    if !shown.is_empty() {
+        let width = (functions.iter().map(String::len).max())
+            .unwrap_or_default()
+            .max("function".len());
         let _ = writeln!(
             out,
-            "    {:<width$}  {:>5}  {:>5}  {:>5}  {waits:<waits_width$}  {queries}",
-            s.symbol, c.calls, c.on_event_loop, c.in_loops
+            "    {:<width$}  calls  async  loops  blocking  why",
+            "function"
+        );
+        for ((_, groups), function) in shown.iter().zip(&functions) {
+            let mut c = Counts::default();
+            for u in groups {
+                c.calls += u.counts.calls;
+                c.on_event_loop += u.counts.on_event_loop;
+                c.in_loops += u.counts.in_loops;
+            }
+            let blocking = if groups.iter().any(|u| u.reaches_blocking) {
+                "yes"
+            } else {
+                "-"
+            };
+            let _ = writeln!(
+                out,
+                "    {function:<width$}  {:>5}  {:>5}  {:>5}  {blocking:<8}  {}",
+                c.calls,
+                c.on_event_loop,
+                c.in_loops,
+                row_why(groups)
+            );
+        }
+    }
+    if own.len() > shown.len() {
+        let _ = writeln!(out, "    and {} more row(s)", own.len() - shown.len());
+    }
+    if !apart.is_empty() {
+        let functions = apart
+            .iter()
+            .flat_map(|(functions, _)| functions.iter().copied());
+        let _ = writeln!(
+            out,
+            "    {} row(s) {APART} ({})",
+            apart.len(),
+            first_names(functions)
         );
     }
-    if total > symbols.len() {
-        let _ = writeln!(out, "    and {} more{more}", total - symbols.len());
+    // Past the list, nothing is known of where the calls are.
+    let unlisted = t.unresolved_groups - section.unresolved.len();
+    if unlisted > 0 {
+        let _ = writeln!(out, "    and {unlisted} more group(s), not listed");
     }
-}
-
-/// Whether the calls are in test code, as `relax-async-in-tests` judges it
-/// ([`heki_effect::code_kind::is_test_code`]), from the function's dotted name and its file's
-/// path as the output writes them below `root`. The module is the file's path below a source
-/// root, so it is the longest run of the path's last names that starts the dotted name.
-fn in_test_code(u: &UnresolvedCalls, root: &str) -> bool {
-    let path = u.path.replace('\\', "/");
-    let rel = (root != ".")
-        .then(|| path.strip_prefix(root)?.strip_prefix('/'))
-        .flatten()
-        .unwrap_or(&path);
-    let file: Vec<&str> = rel
-        .strip_suffix(".py")
-        .unwrap_or(rel)
-        .split('/')
-        .filter(|name| *name != "__init__")
-        .collect();
-    let dotted: Vec<&str> = u.function.split('.').collect();
-    let module = (1..=file.len().min(dotted.len()))
-        .rev()
-        .find(|&n| file[file.len() - n..] == dotted[..n])
-        .unwrap_or_default();
-    heki_effect::code_kind::is_test_code(&dotted[module..].join("."), rel)
 }
 
 /// The section as the text prints it. `root` is the project root as the output writes it.
-pub(super) fn render(out: &mut String, section: &BlindSpotsSection, root: &str) {
+pub(super) fn render(out: &mut String, section: &BlindSpotsSection) {
     out.push_str("\nWhat heki cannot see (no report either way)\n");
     let t = &section.totals;
     let mut empty = true;
@@ -1460,11 +1734,8 @@ pub(super) fn render(out: &mut String, section: &BlindSpotsSection, root: &str) 
             "  names heki's catalog lacks in packages it covers, which heki would report through \
              if they waited or sent a query (if they do, report them at {ISSUES_URL})"
         );
-        let mut symbols: Vec<&SymbolCalls> = section.catalog_may_miss.iter().collect();
-        symbols.sort_by(|a, b| trial_order(a).cmp(&trial_order(b)));
-        symbols.truncate(MAX_TEXT_ROWS);
-        names_table(out, &symbols, section.catalog_may_miss.len(), "");
-        tables = true;
+        let symbols: Vec<&SymbolCalls> = section.catalog_may_miss.iter().collect();
+        tables |= names_table(out, &symbols);
     }
     if tables {
         out.push_str(
@@ -1479,51 +1750,7 @@ pub(super) fn render(out: &mut String, section: &BlindSpotsSection, root: &str) 
             "  calls heki does not resolve: {} call(s) in {} function(s)",
             t.unresolved.calls, t.unresolved_functions
         );
-        // Test code after the rest, each by reach as the list is.
-        let mut listed: Vec<(bool, &UnresolvedCalls)> = (section.unresolved.iter())
-            .map(|u| (in_test_code(u, root), u))
-            .collect();
-        listed.sort_by_key(|(test, _)| *test);
-        let (rows, past): (Vec<_>, Vec<_>) =
-            (listed.iter().enumerate()).partition(|(i, _)| *i < MAX_TEXT_ROWS);
-        let rows: Vec<&UnresolvedCalls> = rows.into_iter().map(|(_, (_, u))| *u).collect();
-        let tests_past = past.iter().filter(|(_, (test, _))| *test).count();
-        let width = rows
-            .iter()
-            .map(|u| u.function.len())
-            .max()
-            .unwrap_or_default()
-            .max("function".len());
-        let _ = writeln!(out, "    {:<width$}  calls  async  loops  why", "function");
-        for u in &rows {
-            let c = u.counts;
-            let _ = writeln!(
-                out,
-                "    {:<width$}  {:>5}  {:>5}  {:>5}  {}",
-                u.function,
-                c.calls,
-                c.on_event_loop,
-                c.in_loops,
-                why(u)
-            );
-        }
-        if t.unresolved_groups > rows.len() {
-            // Past the list, nothing is known of where the calls are.
-            let at_least = if t.unresolved_groups > listed.len() {
-                "at least "
-            } else {
-                ""
-            };
-            let in_tests = match tests_past {
-                0 => String::new(),
-                n => format!(", {at_least}{n} of them in test code"),
-            };
-            let _ = writeln!(
-                out,
-                "    and {} more{in_tests}",
-                t.unresolved_groups - rows.len()
-            );
-        }
+        unresolved_table(out, section);
     }
     let a1 = section.a1_hazards;
     if a1.functions > 0 {
@@ -1625,6 +1852,8 @@ mod tests {
                 reason: reason.into(),
                 parameter: parameter.map(str::to_owned),
                 names: names.into_iter().map(str::to_owned).collect(),
+                code: Code::Own,
+                reaches_blocking: false,
                 counts: Counts::default(),
                 examples: Vec::new(),
             };

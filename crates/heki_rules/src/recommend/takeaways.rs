@@ -24,6 +24,7 @@ pub(super) fn lines(report: &RecommendReport, text: TextOptions) -> Vec<String> 
     (first.into_iter())
         .chain(safety_win(report))
         .chain(wall(&report.contracts, text.ask_fail))
+        .chain(types(report))
         .chain(last)
         .collect()
 }
@@ -145,6 +146,19 @@ fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
          {fail} {failure} (Contract candidates; the table is in the keys at the end)",
         block.kind.key()
     ))
+}
+
+/// The exact type suggestions, with the command that applies them: an edit of the code, never
+/// part of the block, so the line is the way to it.
+fn types(report: &RecommendReport) -> Option<String> {
+    let (exact, _) = report.suggestions.totals();
+    (exact > 0).then(|| {
+        format!(
+            "Types to apply: {exact} exact group(s) of read-only parameters whose annotation can \
+             say so; heki recommend --focus types --diff | git apply adds them (Types the code \
+             already keeps)"
+        )
+    })
 }
 
 /// The line on the largest part of "What heki cannot see" that a setting, a catalog row, or an

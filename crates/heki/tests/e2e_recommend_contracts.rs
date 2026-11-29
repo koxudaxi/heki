@@ -1387,23 +1387,28 @@ fn reports_an_inline_suppression_drops_are_counted_apart() {
 #[test]
 fn a_scope_of_many_functions_lists_the_first_fifty() {
     let p = Project::new("recommend_contract_many_functions");
+    // 55 functions reach a library name heki has no catalog entry for; the 5 it sees whole give
+    // the wall its ground.
     let functions: String = (0..60)
-        .map(|i| format!("def f{i:02}() -> None:\n    stripe.f{i:02}()\n\n\n"))
+        .map(|i| match i {
+            0..55 => format!("def f{i:02}() -> None:\n    stripe.f{i:02}()\n\n\n"),
+            _ => format!("def f{i:02}() -> None:\n    return None\n\n\n"),
+        })
         .collect();
     p.write("wide.py", &format!("import stripe\n\n\n{functions}"));
     let report = recommend_json(&p, &[]);
     let evidence = &candidate(&report, "effect-boundaries", "wide")["evidence"];
-    for list in ["functions", "unseen"] {
+    for (list, count) in [("functions", 60), ("unseen", 55)] {
         assert_eq!(
             (&evidence[list]["count"], &evidence[list]["truncated"]),
-            (&json!(60), &json!(true))
+            (&json!(count), &json!(true))
         );
         assert_eq!(evidence[list]["items"].as_array().unwrap().len(), 50);
     }
     let (_, out, _) = p.heki(&["recommend"]);
     assert!(
         section(&out).contains(
-            "    60 function(s) in 1 module(s) reach no blocking call heki sees; 60 reach code heki \
+            "    60 function(s) in 1 module(s) reach no blocking call heki sees; 55 reach code heki \
              does not see (wide.f00, wide.f01, wide.f02, ...)\n"
         ),
         "{out}"

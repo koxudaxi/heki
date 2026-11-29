@@ -2667,3 +2667,20 @@ fn a_project_implementer_of_the_read_only_type_opens_the_reads_it_may_run() {
         assert_eq!(found.causes, [(cause.to_owned(), 1)], "{classes}");
     }
 }
+
+#[test]
+fn the_takeaways_name_the_types_path_when_exact_groups_exist() {
+    let line = "Types to apply: 7 exact group(s) of read-only parameters whose annotation can say \
+                so; heki recommend --focus types --diff | git apply adds them (Types the code \
+                already keeps)";
+    let (_, out, _) = project("recommend_types_takeaway").heki(&["recommend"]);
+    let takeaways = out.split("\n\nReports now").next().unwrap();
+    assert!(takeaways.contains(line), "{out}");
+    let none = Project::new("recommend_types_takeaway_none");
+    none.write(
+        "app.py",
+        "def f(rows: list[int]) -> None:\n    rows.append(1)\n",
+    );
+    let (_, out, _) = none.heki(&["recommend"]);
+    assert!(!out.contains("Types to apply"), "{out}");
+}
