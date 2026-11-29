@@ -68,6 +68,7 @@ docs_pages! {
     Invalidation => "configuration/#invalidation",
     ImportBoundaries => "configuration/#import-boundaries",
     Groups => "configuration/#named-groups",
+    AllowanceReasons => "configuration/#reasons-for-allowances",
     Include => "configuration/#several-configuration-files",
     DefinedAt => "configuration/#where-a-contract-is-defined",
     Imports => "configuration/#imports-toolhekiimports",

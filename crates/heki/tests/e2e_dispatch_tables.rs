@@ -2241,11 +2241,18 @@ fn a_field_the_request_builds_through_a_table_value_is_new() {
 const LIBRARY_PARTIAL_TABLES: &str = r#"import socket
 from functools import partial
 
+
+def flags_of() -> int:
+    return socket.AI_CANONNAME
+
+
 KEYWORD = {"lookup": partial(socket.getaddrinfo, flags=socket.AI_NUMERICHOST)}
 BARE = {"lookup": partial(socket.getaddrinfo)}
+ZERO = {"lookup": partial(socket.getaddrinfo, flags=0)}
+COMPUTED = {"lookup": partial(socket.getaddrinfo, flags=flags_of())}
 "#;
 
-const LIBRARY_PARTIAL_CALLS: &str = r#"from pkg.tables import BARE, KEYWORD
+const LIBRARY_PARTIAL_CALLS: &str = r#"from pkg.tables import BARE, COMPUTED, KEYWORD, ZERO
 
 
 async def keyword_decides_the_case() -> None:
@@ -2254,6 +2261,14 @@ async def keyword_decides_the_case() -> None:
 
 async def nothing_held() -> None:
     BARE["lookup"]("example.com", 80)
+
+
+async def a_constant_selecting_no_case() -> None:
+    ZERO["lookup"]("example.com", 80)
+
+
+async def a_value_heki_does_not_know() -> None:
+    COMPUTED["lookup"]("example.com", 80)
 "#;
 
 /// `(line, rule)` of every `EFF101` report of `pkg/calls.py`.
@@ -2270,14 +2285,65 @@ fn blocking_lines(p: &Project) -> Vec<u64> {
     lines
 }
 
+/// A library call through a partial object passes the constant keywords it holds, as the call
+/// written out does: `AI_NUMERICHOST` selects the case that waits for nothing, and `flags=0`
+/// selects none. A value heki does not know may select a case, or be a callable the library
+/// calls: that call stays unresolved.
 #[test]
-fn a_library_partial_holding_keywords_is_not_resolved_by_the_visible_arguments() {
+fn a_library_partial_passes_the_constant_keywords_it_holds() {
     let p = Project::new("dispatch_library_partial_tables");
     p.write("pyproject.toml", "[project]\nname = \"t\"\n");
     p.write("pkg/__init__.py", "");
     p.write("pkg/tables.py", LIBRARY_PARTIAL_TABLES);
     p.write("pkg/calls.py", LIBRARY_PARTIAL_CALLS);
-    // Only the object holding nothing is the library call it wraps: `AI_NUMERICHOST` held by
-    // the other decides the case, and the call shows no flag.
-    assert_eq!(blocking_lines(&p), vec![9]);
+    assert_eq!(blocking_lines(&p), vec![9, 13]);
+}
+
+const CONSTRUCTOR_TABLES: &str = r#"from dataclasses import dataclass
+from functools import partial
+
+
+@dataclass
+class Field:
+    name: str
+    data_type: object = None
+    flag: bool = False
+
+
+def default_type() -> object:
+    return object()
+
+
+BUILDERS = {"plain": partial(Field, data_type=None)}
+COMPUTED = {"plain": partial(Field, data_type=default_type())}
+"#;
+
+const CONSTRUCTOR_PASSES: &str = r#"from pkg.tables import BUILDERS, COMPUTED, Field
+
+
+def a_constant_keyword(kind: str, name: str) -> None:
+    built: Field = BUILDERS[kind](name)
+    built.flag = True
+
+
+def a_keyword_heki_does_not_know(kind: str, name: str) -> None:
+    built: Field = COMPUTED[kind](name)
+    built.flag = True
+"#;
+
+/// A partial object of a project class without an `__init__` of its own constructs the class
+/// whatever keywords it holds: the object a call of it returns is new.
+#[test]
+fn a_partial_of_a_project_class_holding_keywords_constructs_it() {
+    let files = [
+        ("pkg/tables.py", CONSTRUCTOR_TABLES),
+        ("pkg/passes.py", CONSTRUCTOR_PASSES),
+    ];
+    let p = Project::new("dispatch_constructor_tables");
+    p.write("pyproject.toml", FRESH_TABLE_CONFIG);
+    p.write("pkg/__init__.py", "");
+    for (path, text) in files {
+        p.write(path, text);
+    }
+    assert_eq!(reported(&p), marked(&files));
 }

@@ -71,7 +71,7 @@ pub struct CallsByCaller<'i> {
 
 impl<'i> CallsByCaller<'i> {
     /// The call sites of `func`, a summarized function, in its defining file.
-    fn of(&mut self, func: &FuncKey) -> &[&'i CallSite] {
+    pub fn of(&mut self, func: &FuncKey) -> &[&'i CallSite] {
         let path = self
             .index
             .file_of(func)

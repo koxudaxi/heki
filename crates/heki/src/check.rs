@@ -15,6 +15,7 @@ use heki_diagnostics::{
 };
 use heki_effect::ProjectIndex;
 use heki_env::{Docs, LintConfig, Problem, Setting, Severity, UnmatchedEntries};
+use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedFile, Project, ProjectEnv,
     ProjectOptions, RulesRun, baseline_key, canonical, canonical_allowing_missing,
@@ -163,6 +164,8 @@ struct Analyzed {
     snapshot: bool,
     /// The files of `--touched`, when it is given.
     touched: Option<Touched>,
+    /// The allowance entries the rules found allowing an access (`unused-allowances`).
+    allowance_uses: Option<AllowanceUses>,
 }
 
 impl Analyzed {
@@ -200,6 +203,7 @@ fn analyze(
         index,
         selection,
         snapshot,
+        allowance_uses,
     } = indexed;
     let touched = Touched::of_run(args, paths, &project)?;
     Ok(Analyzed {
@@ -212,6 +216,7 @@ fn analyze(
         selection,
         snapshot: snapshot.is_some(),
         touched,
+        allowance_uses,
     })
 }
 
@@ -977,8 +982,9 @@ fn report(
     let mut regressions = 0;
     // The update the run was asked for did not happen: it fails whatever the reports' severity.
     let mut refused_update = false;
-    // A baseline entry matched no report (`lint.report-unused-suppressions`): an error.
-    let mut unused_entries = false;
+    // A baseline entry matched no report (`lint.report-unused-suppressions`), or can shrink
+    // (`lint.baseline-exact`): an error.
+    let mut failing_entries = false;
     // A run over part of the project knows nothing of the other files' reports: it leaves their
     // entries as they are.
     let covered = project.covers_entry();
@@ -1004,33 +1010,42 @@ fn report(
             // A report withheld because `lint.heuristic` is off still matches its entry.
             let judged =
                 (cmp.stale_entries.iter()).filter(|e| covered(&e.key) && shown(&e.key, &e.within));
-            for StaleEntry {
-                key,
-                allowed,
-                found,
-                within,
-            } in judged
-            {
+            for entry in judged {
+                let StaleEntry {
+                    key,
+                    allowed,
+                    found,
+                    within,
+                } = entry;
                 let (files, _) = project.entry_files(key);
-                let matched = (*found + key.found_in(&withheld)).count;
-                if run.unused_entry(key, matched, &files, &checked) {
+                let matched = *found + key.found_in(&withheld);
+                if run.unused_entry(key, matched.count, &files, &checked) {
                     log!(
                         fmt,
                         "error: baseline entry {key} matched no report (`--update-baseline` removes it)"
                     );
-                    unused_entries = true;
+                    failing_entries = true;
                     continue;
                 }
+                // An exact baseline holds every report of the key, the withheld ones among them.
+                let fails = run.shrinking_entry_fails(key, &files, &checked)
+                    && baseline.shrinks(entry, matched);
+                failing_entries |= fails;
+                let (level, found) = if fails {
+                    ("error", matched)
+                } else {
+                    ("note", *found)
+                };
                 if within.is_empty() {
-                    let (allowed, found) = tallies(*allowed, *found, "");
+                    let (allowed, found) = tallies(*allowed, found, "");
                     log!(
                         fmt,
-                        "note: baseline entry {key} can shrink {allowed} -> {found} (`--update-baseline`)"
+                        "{level}: baseline entry {key} can shrink {allowed} -> {found} (`--update-baseline`)"
                     );
                 } else {
                     log!(
                         fmt,
-                        "note: baseline entry {key} can shrink to {} (`--update-baseline`)",
+                        "{level}: baseline entry {key} can shrink to {} (`--update-baseline`)",
                         targets(within)
                     );
                 }
@@ -1119,6 +1134,7 @@ fn report(
     }
 
     let unmatched_entries = report_unmatched_entries(args, analyzed)?;
+    let unused_allowances = report_unused_allowances(args, analyzed)?;
     note_imports_left_out(project, fmt)?;
     let errors = Touched::errors(touched, &project.errors, fmt);
     let fail_on = fail_on(args, &project.env.cfg.lint);
@@ -1163,7 +1179,7 @@ fn report(
         summary(
             &diags,
             errors.len(),
-            refused_update || unused_entries || unmatched_entries,
+            refused_update || failing_entries || unmatched_entries || unused_allowances,
             project.files.len(),
             baseline_path.is_some(),
             touched.map(Touched::file_count),
@@ -1190,12 +1206,16 @@ fn report(
     if matches!(args.output_format, OutputFormat::Full) {
         rule_pages(&diags);
     }
-    let code =
-        if refused_update || unused_entries || unmatched_entries || any_failing(&diags, fail_on) {
-            ExitCode::from(1)
-        } else {
-            ExitCode::SUCCESS
-        };
+    let code = if refused_update
+        || failing_entries
+        || unmatched_entries
+        || unused_allowances
+        || any_failing(&diags, fail_on)
+    {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    };
     finish(args.output_format, &failure::of_files(errors), code)
 }
 
@@ -1224,12 +1244,8 @@ fn report_unmatched_entries(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
     let fails = severity == Severity::Error;
     // Without the key, only a run over the whole project judges: an entry naming code in a file
     // the paths leave out would look unmatched.
-    if configured.is_none() {
-        let limit = recommend::MAX_CENSUS_ENTRIES;
-        let (left_out, _) = paths_leave_out(&analyzed.project, 1, limit)?;
-        if !left_out.is_empty() {
-            return Ok(fails && !unused_groups.is_empty());
-        }
+    if configured.is_none() && !analyzes_whole_project(&analyzed.project)? {
+        return Ok(fails && !unused_groups.is_empty());
     }
     let entries = heki_rules::unmatched_entries(env, &analyzed.index, &analyzed.selection)?;
     for entry in &entries {
@@ -1241,6 +1257,41 @@ fn report_unmatched_entries(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
         );
     }
     Ok(fails && !(entries.is_empty() && unused_groups.is_empty()))
+}
+
+/// Print the allowance entries that allowed no access (`unused-allowances`), in a run over the
+/// whole project only: a file the paths leave out may hold the access an entry allows. Whether
+/// one of them makes the run fail (`"error"`).
+fn report_unused_allowances(args: &CheckArgs, analyzed: &Analyzed) -> Result<bool> {
+    let Some(uses) = &analyzed.allowance_uses else {
+        return Ok(false);
+    };
+    if !analyzes_whole_project(&analyzed.project)? {
+        return Ok(false);
+    }
+    let unused = uses.unused(&analyzed.project.env.cfg);
+    for entry in &unused {
+        let severity = if entry.error {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
+        log!(
+            args.output_format,
+            "{}: {}",
+            severity.word(),
+            entry.message()
+        );
+    }
+    Ok(unused.iter().any(|e| e.error))
+}
+
+/// Whether the run analyzes every Python file of the project: its paths leave none out, and
+/// the census of the files saw every entry below the root (one that stops at its cap or at an
+/// entry it cannot read may have missed a file the paths leave out).
+fn analyzes_whole_project(project: &Project) -> Result<bool> {
+    let (left_out, complete) = paths_leave_out(project, 1, recommend::MAX_CENSUS_ENTRIES)?;
+    Ok(left_out.is_empty() && complete)
 }
 
 /// Note the project modules the analyzed files import and the paths of the run leave out
