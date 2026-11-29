@@ -14,11 +14,11 @@ use crate::scc::tarjan_scc;
 use crate::witness;
 use crate::{
     ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallHop, CallSite, CallTarget, CallTests,
-    CellChange, Construction, ContractSharing, Delivery, EffectSummary, EntryKey, Facts, FuncKey,
-    KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins,
-    PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ProjectIndex, ProtectedReturn, Provided, ResultCache,
-    ReturnsNew, Runner, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite,
-    TypedFieldWriteSite, UnresolvedWriteSite, WriteKind, cache_flow, readonly,
+    CellChange, Construction, Delivery, EffectSummary, EntryKey, Facts, FuncKey, KeptBy,
+    LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins, PROVIDED_CHAIN_LIMIT,
+    PROVIDED_LIMIT, ProjectIndex, ProtectedReturn, Provided, ReturnsNew, Runner, SharedChain,
+    SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite, UnresolvedWriteSite,
+    WriteKind, cache_flow, readonly,
 };
 use heki_ast::Span;
 use heki_kb::ExecEffectKind;
@@ -1268,43 +1268,17 @@ fn return_flow_edge(
         path: path.to_path_buf(),
     });
     // The callee's returned value, its chains starting below the call (`relabel` adds the call).
-    let kept_by = |cache: &ResultCache| ProtectedReturn {
-        producer: fqn.clone(),
-        shared: cache.shared(),
-        chain: Vec::new(),
-        declared: false,
-        contracts: ContractSharing::default(),
-    };
     let declared = || contracts.and_then(|c| c.readonly_producer(&fqn, &bc.callee.qualname));
-    // A `functools` cache goes before a declared producer, which goes before a memo the
-    // function fills itself: a contract naming such a function reports under its own rule.
-    let (produced, items) = match &callee.result_cache {
-        Some(cache @ ResultCache::Decorator) => (Some(kept_by(cache)), None),
-        memo => {
-            if let Some(contracts) = declared() {
-                let produced = ProtectedReturn {
-                    producer: fqn,
-                    shared: contracts.shared(),
-                    chain: Vec::new(),
-                    declared: true,
-                    contracts,
-                };
-                (Some(produced), None)
-            } else if let Some(memo) = memo {
-                (Some(kept_by(memo)), None)
-            } else {
-                let root = callee.returns_protected.as_deref().cloned();
-                (root, callee.returned_items.as_deref())
-            }
-        }
-    };
+    let (produced, items) = readonly::call_result(Some(callee), &fqn, declared);
     if produced.is_none() && items.is_none() {
         return;
     }
     let relabel = |r: &ProtectedReturn| {
-        let mut chain = vec![hop.clone()];
-        chain.extend(r.chain.iter().cloned());
-        ProtectedReturn { chain, ..r.clone() }
+        let mut r = r.clone();
+        for origin in r.origins_mut() {
+            origin.chain.insert(0, hop.clone());
+        }
+        r
     };
     let whole = (site.returned).map(|step| readonly::ItemFlow {
         read: readonly::Projection::NONE,

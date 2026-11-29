@@ -895,6 +895,103 @@ fn mut114_leaves_a_declared_memo_producer_to_its_contract() {
     assert_eq!(rule_at(8), "MUT114");
 }
 
+const MEMO_OR_DECLARED: &str = r#"_CACHE = {}
+
+
+def declared(k):
+    return [k]
+
+
+def choose(k, use_contract):
+    if use_contract:
+        return declared(k)
+    return _CACHE.setdefault(k, [k])
+
+
+def relay(k, flag):
+    return choose(k, flag)
+"#;
+
+const MEMO_OR_DECLARED_USES: &str = r#"from memo_or_declared import choose, relay
+
+
+def direct(k):
+    choose(k, True).append(1)
+
+
+def through(k, flag):
+    relay(k, flag).append(1)
+"#;
+
+/// `(line, rule, message)` of every report.
+fn reported(diags: &[Value]) -> Vec<(u64, String, String)> {
+    let field = |d: &Value, f: &str| d[f].as_str().unwrap().to_owned();
+    (diags.iter())
+        .map(|d| {
+            let line = d["line"].as_u64().unwrap();
+            (line, field(d, "rule_code"), field(d, "message"))
+        })
+        .collect()
+}
+
+/// A function returning a declared producer's result on one path and its memo's entry on the
+/// other returns both: a change of what it (or a wrapper of it) returns is a change of the
+/// contract's value under `MUT202` and of the memo's under `MUT114`, each rule on its own.
+#[test]
+fn a_memo_function_returning_a_declared_producers_value_keeps_both_origins() {
+    let p = Project::new("mut114_memo_or_declared");
+    p.write("memo_or_declared.py", MEMO_OR_DECLARED)
+        .write("uses.py", MEMO_OR_DECLARED_USES)
+        .write(
+            "pyproject.toml",
+            "[[tool.heki.readonly-returns]]\nname = \"r\"\nproducers = [\"memo_or_declared.declared\"]\n",
+        );
+    let declared = |line: u64, f: &str, wrapper: &str| {
+        let message = format!(
+            "`{f}` mutates the shared object returned by read-only producer `memo_or_declared.declared` through `memo_or_declared.{wrapper}`"
+        );
+        (line, "MUT202".to_owned(), message)
+    };
+    let cached = |line: u64, f: &str, through: &str| {
+        let message = format!(
+            "`{f}` mutates the shared object returned by cached function `memo_or_declared.choose`{through}"
+        );
+        (line, "MUT114".to_owned(), message)
+    };
+    let contract = vec![
+        declared(5, "direct", "choose"),
+        declared(9, "through", "relay"),
+    ];
+    let memo = vec![
+        cached(5, "direct", ""),
+        cached(9, "through", " through `memo_or_declared.relay`"),
+    ];
+    let mut both = vec![memo[0].clone(), contract[0].clone()];
+    both.extend([memo[1].clone(), contract[1].clone()]);
+    assert_eq!(
+        reported(&diagnostics(&p, &["--select", "MUT202"])),
+        contract
+    );
+    assert_eq!(reported(&diagnostics(&p, &["--select", "MUT114"])), memo);
+    assert_eq!(
+        reported(&diagnostics(&p, &["--select", "MUT114,MUT202"])),
+        both
+    );
+    // The chain of the contract's report reaches the producer through the memo function.
+    let diags = diagnostics(&p, &["--select", "MUT202"]);
+    let related: Vec<&str> = (diags[1]["related"].as_array().unwrap().iter())
+        .map(|r| r["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        related,
+        [
+            "`through` calls `memo_or_declared.relay`",
+            "`relay` calls `memo_or_declared.choose`",
+            "`choose` calls `memo_or_declared.declared`",
+        ]
+    );
+}
+
 const MEMO_CHANGES: &str = r#"_CACHE = {}
 _MEMO = {}
 

@@ -2189,7 +2189,7 @@ impl EffectSummary {
             (out.exclusive).map(|uses| Box::new(one_at_a_time::without_locations(&uses)));
         out.iterated = out.iterated.map(|i| Box::new(i.without_locations()));
         if let Some(r) = &mut out.returns_protected {
-            zero_hop_spans(&mut r.chain);
+            r.origins_mut().for_each(|o| zero_hop_spans(&mut o.chain));
         }
         if let Some(items) = &mut out.returned_items {
             items.without_locations();

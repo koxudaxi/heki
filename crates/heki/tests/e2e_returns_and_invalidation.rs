@@ -1996,3 +1996,83 @@ fn the_former_code_of_the_invalidation_rule_names_no_rule() {
         "{stderr}"
     );
 }
+
+const DECLARED_OR_CACHED: &str = r#"import functools
+
+
+def get_settings():
+    return {"a": 1}
+
+
+@functools.lru_cache
+def cached_list():
+    return [1]
+
+
+def pair(flag):
+    if flag:
+        return (get_settings(),)
+    return (cached_list(),)
+
+
+def either(flag):
+    if flag:
+        return get_settings()
+    return cached_list()
+
+
+def cached_first(flag):
+    if flag:
+        return cached_list()
+    return get_settings()
+"#;
+
+const DECLARED_OR_CACHED_USES: &str = r#"from declared_or_cached import cached_first, either, pair
+
+
+def first(flag):
+    pair(flag)[0].clear()
+
+
+def root(flag):
+    either(flag).clear()
+
+
+def reversed_root(flag):
+    cached_first(flag).clear()
+"#;
+
+/// Two exits that return a declared producer's value and a cached function's value at one place
+/// (the value itself, or one position of a returned tuple) give a value that is both: a change of
+/// it is reported under `MUT202` and under `MUT114`, whichever rules are selected and in either
+/// order of the exits.
+#[test]
+fn a_declared_and_a_cached_value_at_one_place_keep_both_origins() {
+    let p = Project::new("mut202_declared_or_cached");
+    p.write("declared_or_cached.py", DECLARED_OR_CACHED)
+        .write("uses.py", DECLARED_OR_CACHED_USES)
+        .write(
+            "pyproject.toml",
+            "[[tool.heki.readonly-returns]]\nname = \"r\"\nproducers = [\"declared_or_cached.get_settings\"]\n",
+        );
+    let lines = |select: &str, rule: &str| -> Vec<(u64, String)> {
+        (diagnostics(&p, &["--select", select]).iter())
+            .filter(|d| d["rule_code"] == rule)
+            .map(|d| {
+                let producer = d["message"].as_str().unwrap().split('`').nth(3).unwrap();
+                (d["line"].as_u64().unwrap(), producer.to_owned())
+            })
+            .collect()
+    };
+    let at = |producer: &str| -> Vec<(u64, String)> {
+        [5, 9, 13]
+            .map(|l| (l, format!("declared_or_cached.{producer}")))
+            .to_vec()
+    };
+    for select in ["MUT202", "MUT114,MUT202"] {
+        assert_eq!(lines(select, "MUT202"), at("get_settings"), "{select}");
+    }
+    for select in ["MUT114", "MUT114,MUT202"] {
+        assert_eq!(lines(select, "MUT114"), at("cached_list"), "{select}");
+    }
+}
