@@ -3771,8 +3771,11 @@ The type a builtin or standard-library call returns, and the type of an attribut
 a standard-library instance, come from typeshed's stubs. `scripts/build_typeshed_kb.py` reads the
 `stdlib/` stubs at the revision it pins and writes the table, which is checked in: heki has no
 run-time dependency on typeshed, and CI runs the script with `--check`. The rows (`C` MRO, `A`
-spelling, `F` call result, `R` read, `P` positional parameters) and their type text are
-described in the script's docstring. The `P` rows bind the arguments of a library call to the
+spelling, `F` call result, `R` read, `P` positional parameters, `V` module variable) and their
+type text are described in the script's docstring. A `V` row is the annotation of a module
+variable (`sys.stdout: TextIO`); the variables of `typing` and `typing_extensions`, the special
+forms of annotations, have none. `X | MaybeNone`, typeshed's `Any` for a value that may be
+`None`, is read as `X`: a call or a read on `None` raises before any code of the member runs. The `P` rows bind the arguments of a library call to the
 parameters a call target's argument list names (`builtins.str.split("#")`, by position or by
 keyword: `StubTable::signature`). Every `sys.version_info` and `sys.platform` branch is read and joined, so a row holds
 on every Python and platform; a class defined in a private module is spelled by its public

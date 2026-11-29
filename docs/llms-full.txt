@@ -174,10 +174,11 @@ too, but opt-in. The other rules are heuristic or opt-in ([Rules](https://heki.k
 
 A call on the result of a builtin or standard-library call is followed too
 (`text.strip().lower()`, `shlex.split(line)[0].upper()`), with result types from typeshed's
-stubs: heki infers a method's or function's result, a library attribute, an enumeration member and
-its value, and a `match` class pattern's subject. It stays unresolved where overloads join to no
-single type (`d.get(key).upper()`), for module variables, and for packages outside the standard
-library ([How a call is resolved](https://heki.koxudaxi.dev/scope/#how-a-call-is-resolved)).
+stubs: heki infers a method's or function's result, a library attribute, a module variable
+(`sys.stdout.write(...)`, `logging.root`), an enumeration member and its value, and a `match` class
+pattern's subject. It stays unresolved where overloads join to no single type
+(`d.get(key).upper()`) and for packages outside the standard library
+([How a call is resolved](https://heki.koxudaxi.dev/scope/#how-a-call-is-resolved)).
 
 `heki check --fix` applies an `OPT` rewrite only when it proves, under CPython's semantics, that
 the program behaves the same ([Fixes and safety](https://heki.koxudaxi.dev/fixes/)). More by problem:
@@ -1071,6 +1072,8 @@ Two rules run by default only when you pass `--heuristic` (or set `lint.heuristi
 The knowledge base names the calls that wait. Besides `requests` and `httpx.Client`, it lists the synchronous clients of Xinference (`xinference_client.RESTfulClient` and the handles of its models) and of Supabase and PostgREST (`supabase.Client`, `postgrest.SyncPostgrestClient`): building a table query, including through `.not_`, sends nothing, and `execute()` waits for the server, so `EFF101` and `EFF103` report it there. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/), [`EFF103`](https://heki.koxudaxi.dev/rules/loop-db-query/)).
 
 A call through a module object resolves as the same call through an import of the module: `importlib.import_module("time")` and `__import__("time")` with a constant name (a relative one anchored at a constant package or at `__package__`), `sys.modules["time"]` with a constant key, and `getattr(m, "sleep")` on such a module. `__import__("a.b")` gives the package `a`, and the module `a.b` when it takes names: a tuple, or a list nothing changes before the call, fixes that. So `importlib.import_module("time").sleep(1)` in an `async def` is reported as `time.sleep(1)` is. A name, a package, or names to take that heki cannot fix leave the call unresolved, and `sys.modules["m"]` is taken to hold the module `m`. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
+
+A module variable of the standard library is an instance of the class its stub annotation declares, so a call through it resolves: `sys.stdout.write(...)`, `logging.root.getChild(...)`, `sys.modules[name].__name__`, and the names `from sys import stderr` binds. A catalog row for the variable's own member answers first (`os.environ.copy`, `unittest.mock.patch.dict`), a project module that stores the variable's name (`sys.stdout = Tee()`) keeps it unresolved, and the stubs give types only, never an effect: a method of the declared class gets one from a catalog row under its exact name, or from a `[[tool.heki.ecosystem]]` entry for it (`typing.TextIO.write`). An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
 `DATA101` (exact, default, [`loop-carried-concat`](https://heki.koxudaxi.dev/rules/loop-carried-concat/)) also reports an array grown through `numpy.r_[...]` or `numpy.c_[...]` on every iteration (`arr = np.r_[arr, chunk]`), also when a helper returns that concatenation (`arr = grow(arr, chunk)`), as it does for `numpy.hstack`.
 
@@ -7742,6 +7745,13 @@ heki infers:
 - a standard-library attribute, property, or named-tuple field (`datetime.year`,
   `shutil.disk_usage(path).free`), and a method a base class declares (`bool.bit_length`, from
   `int`; `asyncio.Task.done`, from `asyncio.Future`);
+- a module variable of the standard library as an instance of the class its stub annotation
+  declares, followed once to that class's members (`sys.stdout.write(...)` calls
+  `typing.TextIO.write`, `logging.root.getChild(...)` gives a `Logger`, `sys.modules[name]` a
+  module), unless the catalog lists the member under the variable's own name
+  (`os.environ.copy`), which answers first, or a project module stores the variable's name
+  through a receiver of no class heki knows (`sys.stdout = Tee()`); a variable of either of two
+  classes, or annotated with no class (`Final` alone), stays the object it names;
 - `bytes[0]` as an `int`, a member of a project enumeration as an instance of it, and its `value`
   as the data type the enumeration mixes in (`class Version(str, Enum)`), or, without one, as the
   classes of the constants and displays its body binds the members to (`A = "3.12"`, `B = 1`),
@@ -7758,9 +7768,13 @@ heki infers:
 
 Its limits: a method with several overloads gets the join of their results, and no result when
 one is `Any`, `object`, or a type variable of the function itself, so `d.get(key).upper()` on a
-`dict` stays unresolved, as does `json.loads(text).get(...)`. Module-level variables of the
-standard library are not typed yet, and neither is anything from a package outside the standard
-library. An instance of a project class keeps the project's own facts; only library classes read
+`dict` stays unresolved, as does `json.loads(text).get(...)`. Nothing from a package outside the
+standard library is typed.
+
+A call the stubs resolve is a call of a library function by name: the catalog answers for the
+method of the declared class by its exact name (`typing.TextIO.write`), and a method it does not
+list has no known effect, as any library call it does not list. The stubs give types and
+parameters, never an effect. An instance of a project class keeps the project's own facts; only library classes read
 the stubs, and the container base of a project class. A method a standard-library class declares
 itself (`OrderedDict.popitem`) stays unresolved on a project subclass, as does one the stubs give
 the builtin type no result for (`dict.setdefault` on a `defaultdict` subclass).

@@ -205,6 +205,22 @@ pub(crate) fn method_result(
     )
 }
 
+/// The instance the library module variable `fqn` holds by its annotation (`sys.stdout`, a
+/// `typing.TextIO`), when it names one class. Read through
+/// [`ProjectDecls::followed_module_variable`], which decides when the annotation holds.
+///
+/// [`ProjectDecls::followed_module_variable`]: crate::resolver::ProjectDecls::followed_module_variable
+pub(crate) fn module_variable(stubs: &StubTable, fqn: &str) -> Option<Obj> {
+    let unbound = Binding {
+        self_ty: None,
+        params: Vec::new(),
+    };
+    match unbound.decode(stubs.variable(fqn)?)? {
+        Ty::Inst(o) => Some(o),
+        _ => None,
+    }
+}
+
 /// What reading the attribute or property `attr` on `recv`, an instance of the library class
 /// `class`, gives.
 pub(crate) fn attribute_result(

@@ -15,6 +15,8 @@ Rows, one per line, tab separated:
   `c` (a class or static method). A result of `__getitem__` may start with `i:` (the subscript is
   no slice) or `s:` (a slice); the results of one row are joined.
 - `R <fqn> <type>`: what reading an attribute or a property gives.
+- `V <fqn> <type>`: what a module variable holds, by its annotation (`sys.stdout`,
+  `os.environ`); a read of the variable is followed once, to the members of that type.
 - `P <fqn> <kind> <name>...`: the positional parameters of a function or method, the receiver of
   an instance or class method left out, in order, with `/` after the positional-only ones; kind as
   for `F`. Definitions (overloads, version branches) taking fewer positions than another take the
@@ -56,6 +58,10 @@ NEVER_NAMES = {
     "typing_extensions.NoReturn",
     "typing_extensions.Never",
 }
+# `X | MaybeNone`: typeshed's `Any` for a value that may be `None` where checking it would burden
+# every caller. A call or a read on `None` raises before any code of the member runs, so the
+# member found on `X` is the one that runs.
+MAYBE_NONE_NAMES = {"_typeshed.MaybeNone"}
 SELF_NAMES = {"typing.Self", "typing_extensions.Self"}
 STR_NAMES = {"typing.LiteralString", "typing_extensions.LiteralString"}
 BOOL_FORMS = {
@@ -69,6 +75,9 @@ WRAPPERS = {
     for m in ("typing", "typing_extensions")
     for n in ("Annotated", "ClassVar", "Final", "Required", "NotRequired", "ReadOnly")
 }
+# The typing modules' variables are the special forms of annotations, which `Converter` reads
+# by name; no program calls a method of one.
+TYPING_MODULES = {"typing", "typing_extensions"}
 TYPE_FORMS = {"builtins.type", "typing.Type", "typing_extensions.Type"}
 CALLABLE_FORMS = {
     "typing.Callable",
@@ -134,6 +143,7 @@ class Module:
     functions: dict[str, list[FuncDef]] = field(default_factory=dict)
     aliases: dict[str, ast.expr] = field(default_factory=dict)
     typevars: set[str] = field(default_factory=set)
+    variables: dict[str, list[ast.expr]] = field(default_factory=dict)
 
     def defines(self, name: str) -> bool:
         return (
@@ -141,6 +151,7 @@ class Module:
             or name in self.functions
             or name in self.aliases
             or name in self.typevars
+            or name in self.variables
         )
 
 
@@ -274,8 +285,11 @@ def collect(module: Module, body: list[ast.stmt], cls: ClassInfo | None) -> None
             if stmt.target.id == "__all__":
                 module.all_names = names_in(stmt.value) | (module.all_names or set())
         elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            if is_type_alias_annotation(stmt.annotation) and stmt.value is not None:
-                module.aliases.setdefault(stmt.target.id, stmt.value)
+            if is_type_alias_annotation(stmt.annotation):
+                if stmt.value is not None:
+                    module.aliases.setdefault(stmt.target.id, stmt.value)
+            elif module.name not in TYPING_MODULES:
+                module.variables.setdefault(stmt.target.id, []).append(stmt.annotation)
 
 
 def names_in(value: ast.expr) -> set[str]:
@@ -321,6 +335,11 @@ class Stubs:
         self.classes = {c.fqn: c for m in modules.values() for c in m.classes.values()}
         self.functions = {
             f"{m.name}.{n}": defs for m in modules.values() for n, defs in m.functions.items()
+        }
+        self.variables = {
+            f"{m.name}.{n}": annotations
+            for m in modules.values()
+            for n, annotations in m.variables.items()
         }
         self._definitions: dict[str, str] = {}
 
@@ -428,6 +447,8 @@ class Converter:
     def name(self, fqn: str | None, scope: Scope) -> tuple:
         if fqn is None or fqn in ANY_NAMES:
             return UNKNOWN
+        if fqn in MAYBE_NONE_NAMES:
+            return NONE
         if fqn in self.stubs.typevars:
             return ("param", scope.params.index(fqn)) if fqn in scope.params else UNKNOWN
         if fqn in SELF_NAMES:
@@ -636,7 +657,7 @@ class Table:
         for spelling, target in self.canonical.items():
             if spelling != target:
                 out.add(f"A\t{spelling}\t{target}")
-        for alias, target in aliases_of_functions(self.stubs).items():
+        for alias, target in aliases_of_functions_and_variables(self.stubs).items():
             out.add(f"A\t{alias}\t{target}")
         for fqn, info in self.stubs.classes.items():
             name = self.canonical.get(fqn, fqn)
@@ -672,6 +693,11 @@ class Table:
             alts = self.result(defs, Scope(module, ()), False)
             if alts:
                 out.add("\t".join(["F", fqn, "f", *alts]))
+        for fqn, annotations in self.stubs.variables.items():
+            scope = Scope(self.stubs.modules[fqn.rpartition(".")[0]], ())
+            t = union([self.convert.convert(a, scope) for a in annotations])
+            if t not in (UNKNOWN, NONE, NEVER):
+                out.add(f"V\t{fqn}\t{serialize(t)}")
         return sorted(out)
 
 
@@ -738,7 +764,7 @@ def public(fqn: str) -> bool:
 
 
 def spellings(stubs: Stubs) -> dict[str, set[str]]:
-    """Every exported spelling of each class and function, by its definition."""
+    """Every exported spelling of each class, function and module variable, by its definition."""
     found: dict[str, set[str]] = {}
     for module in stubs.modules.values():
         names = set(module.exported) | (module.all_names or set())
@@ -746,17 +772,17 @@ def spellings(stubs: Stubs) -> dict[str, set[str]]:
             if module.defines(name) or name not in module.bindings:
                 continue
             target = stubs.definition(module.bindings[name])
-            if target in stubs.classes or target in stubs.functions:
+            if target in stubs.classes or target in stubs.functions or target in stubs.variables:
                 found.setdefault(target, set()).add(f"{module.name}.{name}")
         for source in module.star_from:
             star = stubs.modules.get(source)
             if star is None:
                 continue
-            for name in star.all_names or {n for n in star.classes} | set(star.functions):
+            for name in star.all_names or set(star.classes) | set(star.functions) | set(star.variables):
                 if name.startswith("_") and star.all_names is None:
                     continue
                 target = stubs.definition(f"{source}.{name}")
-                if target in stubs.classes or target in stubs.functions:
+                if target in stubs.classes or target in stubs.functions or target in stubs.variables:
                     found.setdefault(target, set()).add(f"{module.name}.{name}")
     return found
 
@@ -782,10 +808,10 @@ def canonical_names(stubs: Stubs) -> dict[str, str]:
     return canonical
 
 
-def aliases_of_functions(stubs: Stubs) -> dict[str, str]:
+def aliases_of_functions_and_variables(stubs: Stubs) -> dict[str, str]:
     found = {}
     for definition, names in spellings(stubs).items():
-        if definition in stubs.functions:
+        if definition in stubs.functions or definition in stubs.variables:
             for name in names - {definition}:
                 found[name] = definition
     return found

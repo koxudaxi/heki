@@ -90,6 +90,10 @@ allowed-callees = ["requests.get"]
 symbol = "pkg.natives.fetch"
 effects = ["blocking_net"]
 
+[[tool.heki.ecosystem]]
+symbol = "typing.TextIO.write"
+effects = ["blocking_net"]
+
 [[tool.heki.readonly-returns]]
 name = "catalog"
 producers = ["pkg.catalog.Catalog.entry"]
@@ -164,6 +168,9 @@ write-universe = ["Ticket.flag", "Part.flag", "Holder.flag"]
 "#;
 
 // An `async def` two modules above a sync helper (`EFF101` with its chain).
+const STDOUT_USE: &str =
+    "import sys\n\n\nasync def emit(text: str) -> None:\n    sys.stdout.write(text)\n";
+const STDOUT_TEE: &str = "import sys\n\n\nclass Tee:\n    def write(self, text: str) -> int:\n        return 0\n\n\nsys.stdout = Tee()\n";
 const LOW: &str = "import requests\n\n\ndef fetch(url):\n    return url\n";
 const LOW_BLOCKING: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
 const MID: &str = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
@@ -2202,6 +2209,8 @@ fn steps_returned_types() -> Vec<Step> {
 /// name at run time; and a class based on a name another module's `__getattr__` serves, exact
 /// while no file rebinds what the hook reads and heuristic while it serves a class object, also
 /// where the hook is what a factory of a third module makes, while that hook stores nothing.
+/// A call on a module variable of the standard library is a call on an instance of the class
+/// its stub declares, while no file stores the variable's name through a receiver of no class.
 fn steps_declared_types() -> Vec<Step> {
     const SITE: &[(&str, &str)] = &[("pkg/generic_site_use.py", "EFF101")];
     const LAZY: &[(&str, &str)] = &[("pkg/lazy_use.py", "EFF101 [heuristic]")];
@@ -2209,7 +2218,23 @@ fn steps_declared_types() -> Vec<Step> {
     const SERVED: &[(&str, &str)] = &[("pkg/served_use.py", "EFF101")];
     const SERVED_HEURISTIC: &[(&str, &str)] = &[("pkg/served_use.py", "EFF101 [heuristic]")];
     const MADE: &[(&str, &str)] = &[("pkg/made_use.py", "EFF101")];
+    const WRITTEN: &[(&str, &str)] = &[("pkg/stdout_use.py", "EFF101")];
     vec![
+        Step::new(
+            "a coroutine writes to the standard output the stub declares a text stream",
+            vec![Action::Create("pkg/stdout_use.py", STDOUT_USE.to_owned())],
+        )
+        .present(WRITTEN),
+        Step::new(
+            "another file replaces the standard output",
+            vec![Action::Create("pkg/stdout_tee.py", STDOUT_TEE.to_owned())],
+        )
+        .absent(WRITTEN),
+        Step::new(
+            "the file replacing it is deleted",
+            vec![Action::Delete("pkg/stdout_tee.py")],
+        )
+        .present(WRITTEN),
         Step::new(
             "an attribute typed by the class's type parameter holds the waiting class",
             vec![

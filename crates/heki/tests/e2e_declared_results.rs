@@ -695,15 +695,100 @@ def derived(entries: Derived) -> object:
     return entries["absent"].union(set())
 "#;
 
-/// The lines of `pkg/m.py` with a call the boundary reports heki cannot resolve.
-fn unresolved_lines(source: &str, name: &str) -> Vec<u64> {
+/// Module variables of the standard library are instances of the class their stub annotation
+/// declares, followed once to its members: a method's result (`sys.stdout.write`, also through
+/// the name `from sys import stderr` binds), an attribute (`sys.stdout.buffer`), a logger
+/// (`logging.root`, a `RootLogger`, and `asyncio.log.logger`, a `Logger`), and a subscript
+/// (`sys.modules`, `sys.argv`); the catalog's row for a member of the variable answers first
+/// (`os.environ.copy`).
+const MODULE_VARIABLES: &str = r#"import logging
+import os
+import sys
+from asyncio.log import logger
+from sys import stderr
+
+
+def run_stream(text: str) -> int:
+    return sys.stdout.write(text).bit_length() + stderr.write(text).bit_length()
+
+
+def run_buffer() -> int:
+    return sys.stdout.buffer.write(b"").bit_length()
+
+
+def run_loggers() -> int:
+    root = logging.root.getChild("a").getEffectiveLevel().bit_length()
+    return root + logger.getChild("b").getEffectiveLevel().bit_length()
+
+
+def run_items(name: str) -> str:
+    module = sys.modules[name].__name__.upper()
+    return module + sys.argv[0].upper()
+
+
+def run_catalog_first() -> object:
+    return os.environ.copy().keys()
+"#;
+
+/// What a module variable does not type: a variable its stub annotates with no class
+/// (`Final` alone), one of a library outside the standard library, one a project module
+/// replaces (in `pkg/tee.py`), through which the call may reach another object, one of either
+/// of two classes (`opcode.opmap`), and an item of
+/// an instance of a class that is no generic container, whose type arguments are not kept
+/// (`os.environ`, an `os._Environ[str]`), as for an annotation.
+const MODULE_VARIABLE_LIMITS: &str = r#"import lzma
+import opcode
+import os
+import sys
+
+import vendor
+
+
+def unannotated() -> object:
+    return lzma.FORMAT_XZ.bit_length().to_bytes(1, "big")  # unresolved
+
+
+def outside_the_standard_library() -> object:
+    return vendor.logger.getChild("a").getEffectiveLevel()  # unresolved
+
+
+def replaced(text: str) -> int:
+    return sys.stdout.write(text).bit_length()  # unresolved
+
+
+def either_class() -> object:
+    return opcode.opmap.copy().keys()  # unresolved
+
+
+def environment_item() -> str:
+    return os.environ["HOME"].upper()  # unresolved
+"#;
+
+/// The diagnostics of a project of `files` under `config`.
+fn diagnostics(config: &str, files: &[(&str, &str)], name: &str) -> Vec<Value> {
     let p = Project::new(name);
-    p.write("pyproject.toml", CONFIG);
+    p.write("pyproject.toml", config);
     p.write("pkg/__init__.py", "");
-    p.write("pkg/m.py", source);
+    for (path, text) in files {
+        p.write(path, text);
+    }
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    serde_json::from_str(&stdout).unwrap()
+}
+
+/// The lines of `pkg/m.py` with a call the boundary reports heki cannot resolve.
+fn unresolved_lines(source: &str, name: &str) -> Vec<u64> {
+    unresolved_lines_beside(source, &[], name)
+}
+
+/// [`unresolved_lines`] with the other modules `others` beside `pkg/m.py`.
+fn unresolved_lines_beside(source: &str, others: &[(&str, &str)], name: &str) -> Vec<u64> {
+    let files: Vec<(&str, &str)> = [("pkg/m.py", source)]
+        .into_iter()
+        .chain(others.iter().copied())
+        .collect();
+    let diags = diagnostics(CONFIG, &files, name);
     let mut lines: Vec<u64> = diags
         .iter()
         .filter(|d| d["rule_code"] == "EFF201")
@@ -729,6 +814,105 @@ fn a_call_on_a_declared_result_resolves() {
     assert_eq!(
         unresolved_lines(SHAPES, "declared_results"),
         Vec::<u64>::new()
+    );
+}
+
+#[test]
+fn a_call_on_a_module_variable_resolves() {
+    assert_eq!(
+        unresolved_lines(MODULE_VARIABLES, "declared_module_variables"),
+        Vec::<u64>::new()
+    );
+}
+
+#[test]
+fn module_variables_without_a_declared_class_stay_unresolved() {
+    for (i, store) in ["sys.stdout = Tee()", "setattr(sys, \"stdout\", Tee())"]
+        .into_iter()
+        .enumerate()
+    {
+        let tee = format!(
+            "import sys\n\n\nclass Tee:\n    def write(self, text: str) -> str:\n        return text\n\n\n{store}\n"
+        );
+        assert_eq!(
+            unresolved_lines_beside(
+                MODULE_VARIABLE_LIMITS,
+                &[("pkg/tee.py", &tee)],
+                &format!("declared_module_variable_limits_{i}")
+            ),
+            marked(MODULE_VARIABLE_LIMITS),
+            "{store}"
+        );
+    }
+}
+
+/// A call on a module variable runs the method of the class its stub declares, which the
+/// catalog then answers for by that class's name (`typing.TextIO.write`); a catalog row for the
+/// variable's own member answers first (`sys.stderr.write`). Neither gives the call an effect
+/// of its own: without a row, it has none, as any library call the catalog does not list.
+#[test]
+fn a_call_on_a_module_variable_reaches_the_declared_class_in_the_catalog() {
+    const SOURCE: &str = r#"import sys
+from asyncio.log import logger
+
+
+async def out(text: str) -> None:
+    sys.stdout.write(text)
+
+
+async def err(text: str) -> None:
+    sys.stderr.write(text)
+
+
+async def child() -> None:
+    logger.getChild("a")
+"#;
+    let config = r#"[project]
+name = "pkg"
+version = "0"
+
+[[tool.heki.ecosystem]]
+symbol = "typing.TextIO.write"
+effects = ["blocking_net"]
+
+[[tool.heki.ecosystem]]
+symbol = "sys.stderr.write"
+effects = ["blocking_net"]
+"#;
+    let waits = |others: &[(&str, &str)], name: &str| -> Vec<(u64, String)> {
+        let files: Vec<(&str, &str)> = [("pkg/m.py", SOURCE)]
+            .into_iter()
+            .chain(others.iter().copied())
+            .collect();
+        let mut found: Vec<(u64, String)> = diagnostics(config, &files, name)
+            .iter()
+            .filter(|d| d["rule_code"] == "EFF101")
+            .map(|d| {
+                let message = d["message"].as_str().unwrap();
+                let symbol = message.split('`').nth(3).unwrap_or_default().to_owned();
+                (d["line"].as_u64().unwrap(), symbol)
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(
+        waits(&[], "module_variable_targets"),
+        [
+            (6, "typing.TextIO.write".to_owned()),
+            (10, "sys.stderr.write".to_owned())
+        ]
+    );
+    // Replaced in another module, the standard output is the object the name holds.
+    assert_eq!(
+        waits(
+            &[(
+                "pkg/tee.py",
+                "import sys\n\nsys.stdout = open(\"log.txt\", \"w\")\n"
+            )],
+            "module_variable_targets_replaced"
+        ),
+        [(10, "sys.stderr.write".to_owned())]
     );
 }
 
