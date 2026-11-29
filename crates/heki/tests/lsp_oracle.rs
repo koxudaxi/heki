@@ -12191,6 +12191,57 @@ fn lsp_diagnostics_equal_a_full_check_for_plugins_other_modules_load() {
     s.lsp.stop(true);
 }
 
+const PYTEST_ALIAS_CONFTEST: &str = "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(db):\n    db.save()\n    return db\n";
+const PYTEST_ALIAS_MARKS: &str = "import pytest\n\nparams = pytest.mark.parametrize\n";
+const PYTEST_ALIAS_TEST: &str =
+    "from pkg.marks import params as p\n\n\n@p(\"db\", [1])\ndef test_a(client):\n    pass\n";
+
+/// A test parametrized through a name another module binds to `parametrize` opens the fixture
+/// parameter of that name: the conftest's `client(db)` follows what `pkg.marks.params` is.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_parametrize_aliases() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/db.py", FIXTURES_DB.to_owned()),
+        ("pkg/marks.py", PYTEST_ALIAS_MARKS.to_owned()),
+        ("tests/conftest.py", PYTEST_ALIAS_CONFTEST.to_owned()),
+    ];
+    let mut s = Session::start_with(
+        "lsp_oracle_parametrize_alias",
+        FIXTURES_CONFIG,
+        files,
+        false,
+    );
+    let skipping = PYTEST_ALIAS_MARKS.replace("parametrize", "skipif");
+    let steps = [
+        Step::new("initial index", Vec::new()).present(&[("tests/conftest.py", "MUT204")]),
+        Step::new(
+            "a test is parametrized through the imported alias",
+            vec![Action::Create(
+                "tests/test_a.py",
+                PYTEST_ALIAS_TEST.to_owned(),
+            )],
+        )
+        .absent(&[("tests/conftest.py", "MUT204")]),
+        Step::new(
+            "the alias names another mark",
+            vec![save("pkg/marks.py", &skipping)],
+        )
+        .present(&[("tests/conftest.py", "MUT204")]),
+        Step::new(
+            "it names parametrize again",
+            vec![save("pkg/marks.py", PYTEST_ALIAS_MARKS)],
+        )
+        .absent(&[("tests/conftest.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
 // --------------------------------------------------------------------- reads of a guarded class
 
 const READS_CONFIG: &str = r#"[project]

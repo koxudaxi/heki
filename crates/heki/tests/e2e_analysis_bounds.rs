@@ -3575,6 +3575,89 @@ fn names_a_conftest_binds_stop_at_the_budget_of_the_test_module() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Six thousand tests each requesting a fixture of its own name: fixtures renamed by `name=` in
+/// the conftest, fixtures requesting fixtures, and fixtures of another module the conftest
+/// imports, plain or renamed. Each lookup reads the module's fixtures by the requested name and
+/// by function, and the names a module binds by their object once per module, never a scan of
+/// the module per name. A call-owners contract on `Db.save` shows every test typed.
+#[test]
+fn fixtures_of_many_names_are_looked_up_by_name() {
+    let fixture = |name: &str, function: &str, params: &str| {
+        let renamed = if name == function {
+            String::new()
+        } else {
+            format!("(name=\"{name}\")")
+        };
+        format!("\n\n@pytest.fixture{renamed}\ndef {function}({params}) -> Db:\n    return Db()\n")
+    };
+    let head = "import pytest\n\nfrom pkg.db import Db\n";
+    for shape in ["renamed", "requesting", "imported", "imported_renamed"] {
+        let found = check_linear(6_000, |n| {
+            let tests = |param: &str| -> String {
+                (0..n)
+                    .map(|i| format!("\n\ndef test_{i}({param}{i}):\n    {param}{i}.save()\n"))
+                    .collect()
+            };
+            let p = Project::new(&format!("bounds_fixture_names_{shape}_{n}"));
+            p.write("pyproject.toml", FIXTURE_CONTRACT)
+                .write("pkg/__init__.py", "")
+                .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n");
+            let defined = |renamed: bool| -> String {
+                let fixtures = (0..n).map(|i| {
+                    let name = if renamed {
+                        format!("f{i}")
+                    } else {
+                        format!("g{i}")
+                    };
+                    fixture(&name, &format!("g{i}"), "")
+                });
+                head.to_owned() + &fixtures.collect::<String>()
+            };
+            let imports: String = (0..n)
+                .map(|i| format!("from pkg.fx import g{i}\n"))
+                .collect();
+            match shape {
+                "renamed" => p
+                    .write("tests/conftest.py", &defined(true))
+                    .write("tests/test_many.py", &tests("f")),
+                "requesting" => {
+                    let fixtures = (0..n).map(|i| {
+                        fixture(&format!("a{i}"), &format!("a{i}"), "")
+                            + &fixture(&format!("b{i}"), &format!("b{i}"), &format!("a{i}"))
+                    });
+                    p.write(
+                        "tests/conftest.py",
+                        &(head.to_owned() + &fixtures.collect::<String>()),
+                    )
+                    .write("tests/test_many.py", &tests("b"))
+                }
+                renamed => p
+                    .write("pkg/fx.py", &defined(renamed == "imported_renamed"))
+                    .write("tests/conftest.py", &imports)
+                    .write(
+                        "tests/test_many.py",
+                        &tests(if renamed == "imported" { "g" } else { "f" }),
+                    ),
+            };
+            p
+        });
+        assert_eq!(found.len(), 6_000, "{shape}");
+    }
+}
+
+/// A call-owners contract reporting each call of `Db.save` outside `pkg.db`.
+const FIXTURE_CONTRACT: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT204"]
+
+[[tool.heki.call-owners]]
+name = "guarded"
+targets = ["pkg.db.Db.save"]
+allowed-callers = ["pkg.db.*"]
+"#;
+
 /// Seventy plugin modules whose `pytest_plugins` each name all seventy: the entries are read as
 /// steps of the requesting module's budget, past which `fx` stays open.
 #[test]
