@@ -157,7 +157,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             };
             for (key, path, s) in place_functions(cx, |_| true) {
                 // An exempt writer's writes need no announcement of their own.
-                if exempt[c].exempts(cx, key) {
+                if exempt[c].exempts_writer(cx, key) {
                     let own = s
                         .typed_field_write_sites
                         .iter()
@@ -204,7 +204,7 @@ struct Exemption<'n> {
 }
 
 impl Exemption<'_> {
-    fn exempts(&self, cx: &CheckContext<'_>, key: &FuncKey) -> bool {
+    fn exempts_writer(&self, cx: &CheckContext<'_>, key: &FuncKey) -> bool {
         self.names.exempts(cx.decls, key) || !self.decorated.exempting_exactly(key).is_empty()
     }
 
@@ -283,7 +283,7 @@ fn announced_by_callers<'i>(
         let mut callers: Vec<&FuncKey> = callers.iter().collect();
         callers.sort();
         for caller in callers {
-            if exempt.exempts(cx, caller) {
+            if exempt.exempts_writer(cx, caller) {
                 exempt_callers.push(caller);
                 announced = true;
                 continue;
