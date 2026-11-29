@@ -70,9 +70,9 @@ fn exempt_from_below(code: &str) -> bool {
 /// The reports of `bare` (the contract reports of a run with every `exempt-decorators` emptied)
 /// that `real` (the same run with them) does not have, each put down to an exempting decorator
 /// of `index` (the real run's), and, with `unused`, the exempting decorators that hid none.
-pub(crate) fn exempted<'i>(
+pub(crate) fn exempted(
     config: &HekiConfig,
-    index: &'i ProjectIndex,
+    index: &ProjectIndex,
     real: &[Diagnostic],
     bare: Vec<Diagnostic>,
     unused: bool,
