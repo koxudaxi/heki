@@ -7,7 +7,9 @@
 
 use crate::defaults::SUFFIX;
 use crate::problem::{LineStarts, line_column, settings_root, tables_at};
-use crate::{ConfigError, ConfigLayout, Docs, HekiConfig, Problem, Setting};
+use crate::{
+    ALLOWING_KEYS, ConfigError, ConfigLayout, Docs, HekiConfig, Problem, Reasons, Setting,
+};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -22,6 +24,13 @@ pub(crate) const INCLUDE: &str = "include";
 /// The table of the named groups.
 pub(crate) const GROUPS: &str = "groups";
 
+/// The keys of a group written as a table ([`crate::GroupTable`]).
+const GROUP_ENTRIES: &str = "entries";
+const GROUP_REASON: &str = "reason";
+
+/// The key of a contract table that asks each entry of its allowing keys for a reason.
+const ALLOWANCE_REASONS: &str = "allowance-reasons";
+
 /// A place of the configuration: where a file writes a contract table or an entry of one (in a
 /// table, or in a group), or the place the table's `source` or `entry-sources` names instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -34,6 +43,18 @@ pub struct EntryPlace {
     /// The group that holds the entry, when it comes from one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Why the entry is listed: the reason of the innermost group with one that the entry
+    /// comes through.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl EntryPlace {
+    /// `, reason "..."` when the entry has a reason, as a message names it after the entry's
+    /// group or place; quoted as a Rust string, so a reason of several lines stays on one.
+    pub fn reason_suffix(&self) -> String {
+        (self.reason.as_ref()).map_or_else(String::new, |r| format!(", reason {r:?}"))
+    }
 }
 
 impl fmt::Display for EntryPlace {
@@ -41,7 +62,7 @@ impl fmt::Display for EntryPlace {
         if let Some(group) = &self.group {
             write!(f, "group `{group}` at ")?;
         }
-        write!(f, "{}:{}", self.file, self.line)
+        write!(f, "{}:{}{}", self.file, self.line, self.reason_suffix())
     }
 }
 
@@ -166,6 +187,15 @@ pub enum FoldProblem {
     NamedPlace { key: &'static str, value: String },
     #[error("`entry-sources` names `{0}`, which no list of the contract holds")]
     UnknownEntrySource(String),
+    #[error("the group `{0}` has an empty reason")]
+    EmptyReason(String),
+    #[error("`{key}` entry `{entry}` of {contract} comes from no group with a reason")]
+    UnreasonedEntry {
+        key: &'static str,
+        entry: String,
+        /// The contract, as a message names it (`write-owners `fields``).
+        contract: String,
+    },
 }
 
 impl FoldProblem {
@@ -224,6 +254,14 @@ impl FoldProblem {
             Self::UnknownEntrySource(_) => (
                 "name an entry as the contract's lists write it out, or remove it from `entry-sources`".to_owned(),
                 Docs::DefinedAt,
+            ),
+            Self::EmptyReason(_) => (
+                "say why the group's entries are listed, or remove `reason`".to_owned(),
+                Docs::AllowanceReasons,
+            ),
+            Self::UnreasonedEntry { .. } => (
+                "the contract has `allowance-reasons = \"required\"`: list the entry in a group with a reason (`name = { reason = \"...\", entries = [...] }`) and use `@name` here, or give a reason to the group it comes from".to_owned(),
+                Docs::AllowanceReasons,
             ),
         };
         problem.help(help).docs(docs)
@@ -395,6 +433,9 @@ struct Entry {
     offset: Option<usize>,
     /// The group whose list holds the entry.
     group: Option<String>,
+    /// The reason of the innermost group with one that the entry comes through, once it is
+    /// written out into a list ([`Groups::write_out`]).
+    reason: Option<String>,
 }
 
 /// What an entry stands for.
@@ -434,7 +475,12 @@ struct Group {
     file: usize,
     offset: Option<usize>,
     entries: Vec<Entry>,
+    /// The `reason` of a group written as a table.
+    reason: Option<Placed>,
 }
+
+/// A string value and the byte offset where its file writes it.
+type Placed = (String, Option<usize>);
 
 /// Where a contract table is written, and the places it names for itself and its entries.
 #[derive(Debug, Clone, Default)]
@@ -508,9 +554,28 @@ fn entries(file: usize, item: &toml_edit::Item) -> Option<Vec<Entry>> {
                 file,
                 offset: v.span().map(|s| s.start),
                 group: None,
+                reason: None,
             })
         })
         .collect()
+}
+
+/// The entries of the group `item`, of the file at `file`, with their places, and its reason
+/// with the place of its value: a list, or a table of `entries` and `reason` (a table without
+/// `entries` is an empty group).
+fn group_of(file: usize, item: &toml_edit::Item) -> Option<(Vec<Entry>, Option<Placed>)> {
+    let Some(table) = item.as_table_like() else {
+        return Some((entries(file, item)?, None));
+    };
+    let listed = match table.get(GROUP_ENTRIES) {
+        Some(listed) => entries(file, listed)?,
+        None => Vec::new(),
+    };
+    let reason = table.get(GROUP_REASON).and_then(|item| {
+        let value = item.as_value()?;
+        Some((value.as_str()?.to_owned(), value.span().map(|s| s.start)))
+    });
+    Some((listed, reason))
 }
 
 /// The keys of the contract or defaults table `value`, of the file at `file`, with the places
@@ -571,10 +636,10 @@ fn settings_of(index: usize, file: &File) -> Settings {
     let groups = (groups.into_iter().flat_map(|t| {
         t.iter().filter_map(|(name, item)| {
             let offset = t.get_key_value(name)?.0.span().map(|s| s.start);
-            Some((name, offset, entries(index, item)?))
+            Some((name, offset, group_of(index, item)?))
         })
     }))
-    .map(|(name, offset, listed)| Group {
+    .map(|(name, offset, (listed, reason))| Group {
         name: name.to_owned(),
         file: index,
         offset,
@@ -584,6 +649,7 @@ fn settings_of(index: usize, file: &File) -> Settings {
                 ..e
             })
             .collect(),
+        reason,
     })
     .collect();
     Settings {
@@ -628,6 +694,11 @@ impl<'s> Groups<'s> {
             }
             if group.entries.is_empty() {
                 return Err(file.error(group.offset, FoldProblem::EmptyGroup(group.name.clone())));
+            }
+            if let Some((reason, at)) = &group.reason
+                && reason.trim().is_empty()
+            {
+                return Err(file.error(*at, FoldProblem::EmptyReason(group.name.clone())));
             }
             by_name.insert(group.name.as_str(), defs.len());
             defs.push(group);
@@ -716,21 +787,34 @@ impl<'s> Groups<'s> {
         }
         let mut out = Vec::new();
         for entry in entries {
-            self.write_out(entry, &mut out, used);
+            self.write_out(entry, None, &mut out, used);
         }
         Ok(Field::List(out))
     }
 
-    /// `entry`, or the entries of the group it names, onto `out`; the groups it reaches join
-    /// `used`. Every reference is known and acyclic ([`Groups::new`]).
-    fn write_out(&self, entry: &Entry, out: &mut Vec<Entry>, used: &mut BTreeSet<usize>) {
+    /// `entry`, or the entries of the group it names, onto `out`, each with its reason: that of
+    /// the innermost group with one on its way, `reason` being the one of the groups around
+    /// `entry`. The groups it reaches join `used`. Every reference is known and acyclic
+    /// ([`Groups::new`]).
+    fn write_out(
+        &self,
+        entry: &Entry,
+        reason: Option<&str>,
+        out: &mut Vec<Entry>,
+        used: &mut BTreeSet<usize>,
+    ) {
         match entry.meaning() {
-            Meaning::Text => out.push(entry.clone()),
+            Meaning::Text => out.push(Entry {
+                reason: reason.map(str::to_owned),
+                ..entry.clone()
+            }),
             Meaning::Group(name) => {
                 let g = self.by_name[name];
                 used.insert(g);
-                for inner in &self.defs[g].entries {
-                    self.write_out(inner, out, used);
+                let group = self.defs[g];
+                let reason = (group.reason.as_ref()).map_or(reason, |(r, _)| Some(r.as_str()));
+                for inner in &group.entries {
+                    self.write_out(inner, reason, out, used);
                 }
             }
         }
@@ -761,6 +845,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         main_defaults,
         used,
     } = merge(files, &settings, &groups)?;
+    check_reasons(files, &merged)?;
     let kinds = HekiConfig::CONTRACT_KEYS;
     let mut sources = ConfigSources {
         included: files[1..].iter().map(|f| f.path.clone()).collect(),
@@ -793,15 +878,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
                 };
                 let places: Vec<Option<EntryPlace>> = entries
                     .iter()
-                    .map(|e| {
-                        (e.file != 0 || e.group.is_some()).then(|| EntryPlace {
-                            file: shown[e.file].clone(),
-                            line: e.offset.map_or(1, |o| {
-                                defined.starts[e.file].line_column(&files[e.file].text, o).0
-                            }),
-                            group: e.group.clone(),
-                        })
-                    })
+                    .map(|e| (e.file != 0 || e.group.is_some()).then(|| defined.entry(e).place))
                     .collect();
                 if places.iter().any(Option::is_some) {
                     sources
@@ -817,6 +894,49 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
             .any(|s| !s.groups.is_empty() || s.defaults.iter().any(Option::is_some));
     let text = folds.then(|| written_out(&files[0], &merged, &main_defaults));
     Ok(Folded { text, sources })
+}
+
+/// Under `allowance-reasons = "required"` (a table's own, or its defaults table's), every entry
+/// of the allowing keys of the table has a reason: the first that has none is the error, at the
+/// table, defaults table, or group that writes it.
+fn check_reasons(files: &[File], merged: &[Vec<Table>]) -> Result<(), ConfigError> {
+    for (kind, tables) in HekiConfig::CONTRACT_KEYS.iter().zip(merged) {
+        for (i, table) in tables.iter().enumerate() {
+            let required = match table.get(ALLOWANCE_REASONS) {
+                Some(Field::Value(value)) => {
+                    value.clone().try_into().ok() == Some(Reasons::Required)
+                }
+                _ => false,
+            };
+            if !required {
+                continue;
+            }
+            let unreasoned = ALLOWING_KEYS.iter().find_map(|key| {
+                let Some(Field::List(entries)) = table.get(*key) else {
+                    return None;
+                };
+                Some((*key, entries.iter().find(|e| e.reason.is_none())?))
+            });
+            let Some((key, entry)) = unreasoned else {
+                continue;
+            };
+            let name = match table.get("name") {
+                Some(Field::Value(toml::Value::String(name))) => name.as_str(),
+                _ => "",
+            };
+            let contract = match crate::contract_label(kind, i, name) {
+                label if name.is_empty() => label,
+                label => format!("{kind} {label}"),
+            };
+            let problem = FoldProblem::UnreasonedEntry {
+                key,
+                entry: entry.text.clone(),
+                contract,
+            };
+            return Err(files[entry.file].error(entry.offset, problem));
+        }
+    }
+    Ok(())
 }
 
 /// The contract tables of every file with their lists written out.
@@ -900,7 +1020,7 @@ impl Defined<'_> {
             Some((value, at)) => self
                 .named(SOURCE, value)
                 .map_err(|problem| file.error(*at, problem))?,
-            None => self.written(origin.file, origin.offset, None),
+            None => self.written(origin.file, origin.offset),
         };
         let mut named: HashMap<&str, DefinedAt> = HashMap::new();
         let held: HashSet<&str> = (table.values())
@@ -926,10 +1046,14 @@ impl Defined<'_> {
             .map(|(key, entries)| {
                 let places = (entries.iter())
                     .map(|e| {
-                        let at = named
-                            .get(e.text.as_str())
-                            .cloned()
-                            .unwrap_or_else(|| self.written(e.file, e.offset, e.group.clone()));
+                        let at = match named.get(e.text.as_str()) {
+                            Some(named) => {
+                                let mut at = named.clone();
+                                at.place.reason.clone_from(&e.reason);
+                                at
+                            }
+                            None => self.entry(e),
+                        };
                         (e.text.clone(), at)
                     })
                     .collect();
@@ -942,8 +1066,8 @@ impl Defined<'_> {
         })
     }
 
-    /// The place at `offset` of the file at `file`, in the group `group`.
-    fn written(&self, file: usize, offset: Option<usize>, group: Option<String>) -> DefinedAt {
+    /// The place at `offset` of the file at `file`.
+    fn written(&self, file: usize, offset: Option<usize>) -> DefinedAt {
         let (line, column) = offset.map_or((1, 1), |o| {
             self.starts[file].line_column(&self.files[file].text, o)
         });
@@ -953,9 +1077,18 @@ impl Defined<'_> {
             place: EntryPlace {
                 file: self.shown[file].clone(),
                 line,
-                group,
+                group: None,
+                reason: None,
             },
         }
+    }
+
+    /// Where the entry `e` is written, with the group that lists it and its reason.
+    fn entry(&self, e: &Entry) -> DefinedAt {
+        let mut at = self.written(e.file, e.offset);
+        at.place.group.clone_from(&e.group);
+        at.place.reason.clone_from(&e.reason);
+        at
     }
 
     /// The place `value` of `key` names: `path:line`, the path relative to the project root.
@@ -976,6 +1109,7 @@ impl Defined<'_> {
                 file: file.to_owned(),
                 line,
                 group: None,
+                reason: None,
             },
         })
     }

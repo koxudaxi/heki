@@ -45,13 +45,21 @@ def test_a_test_the_table_lacks_is_in_exactly_one_shard(count: int) -> None:
 
 
 def test_the_plan_is_a_nextest_configuration(tmp_path: Path) -> None:
-    text = shards.plan(TABLE, 2, 5, "binary_id(=heki::lsp_oracle)")
-    config = tomllib.loads(text)["profile"]["default"]
-    assert config["default-filter"].endswith("& not (binary_id(=heki::lsp_oracle))")
+    config = tomllib.loads(shards.plan(TABLE, 2, 5, ""))["profile"]["default"]
     priorities = [o["priority"] for o in config["overrides"]]
     assert priorities == sorted(priorities, reverse=True)
     assert len(priorities) == len(shards.assign(TABLE, 5)[1])
     assert all(1 <= p <= 100 for p in priorities)
+
+
+def test_a_skipped_binary_takes_no_part_in_the_split() -> None:
+    """The shards of a run that leaves `lsp_oracle` out split the other slow tests evenly."""
+    config = tomllib.loads(shards.plan(TABLE, 1, 2, "heki::lsp_oracle"))["profile"]["default"]
+    assert config["default-filter"].endswith(") & not binary_id(=heki::lsp_oracle)")
+    kept = [t for t in TABLE if t[1] != "heki::lsp_oracle"]
+    assert kept and len(kept) < len(TABLE)
+    filters = [o["filter"] for o in config["overrides"]]
+    assert filters == [shards.selector(t) for t in shards.assign(kept, 2)[0]]
 
 
 def test_an_empty_table_leaves_every_test_to_the_name_length() -> None:

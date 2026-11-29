@@ -160,7 +160,7 @@ the same file is `services.api.app` and the import is not resolved. Put a `pypro
 | `extend-exclude` | `[]` | Adds excluded paths. |
 | `src` | the detected source roots | Source roots, relative to the project root: the module names of the files below each are relative to it (`src = ["lib"]` names `lib/pkg/net.py` `pkg.net`). See [Module names follow the source roots](#module-names-follow-the-source-roots). |
 | `include` | `[]` | Further TOML files of contract tables, their defaults tables, and groups, relative to this file. See [Several configuration files](#several-configuration-files). |
-| `groups` | none | Named lists of entries that a list uses as `@name`. See [Named groups](#named-groups). |
+| `groups` | none | Named lists of entries that a list uses as `@name`, each with an optional reason. See [Named groups](#named-groups). |
 | `baseline` | none | Ratchet baseline file, relative to the project root, used when `--baseline` is not given: by `heki check`, `--watch`, and the language server. See [Ratchet baselines](adoption.md#ratchet-baselines). |
 
 ### The default target version
@@ -242,6 +242,7 @@ the installed release changed, and the changelog on GitHub lists every release.
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](#suppressions-that-name-no-rule). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](cli-reference.md#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](#entries-that-match-nothing). |
+| `baseline-exact` | `false` | `true`: a [baseline](adoption.md#ratchet-baselines) entry that can shrink fails `heki check` with exit code 1, as one that matched no report does with `report-unused-suppressions`: a smaller count, fewer exact sites, a group of fewer modules. See [Exact baselines](adoption.md#exact-baselines). |
 
 - A rule is named by its code (`EFF101`), its name (`async-blocking-call`), a code prefix
   (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error.
@@ -433,8 +434,9 @@ allowed-callers = ["@parser", "tests.*"]
   them in its own grammar (module patterns in `import-boundaries`, dotted patterns elsewhere). The
   configuration reports, and keys a baseline, exactly as the lists written out do:
   `allowed-writers` above is `["pkg.parser.*", "pkg.cli:parse", "pkg.store.*"]`.
-- A group is a list of strings. Its entries are neither sorted nor merged: an entry listed twice
-  stays twice.
+- A group is a list of strings, or a table of them with the reason they are listed
+  (`{ reason = "...", entries = [...] }`, [below](#reasons-for-allowances)). Its entries are
+  neither sorted nor merged: an entry listed twice stays twice.
 - Only a whole entry that starts with `@` names a group. An `@` anywhere else is part of the
   entry, as in the item key of `'pkg.model:Model.fields["user@example.com"]'`.
 - The groups of one list write at most 10,000 entries into it. A group that names another twice
@@ -449,6 +451,94 @@ allowed-callers = ["@parser", "tests.*"]
   which would empty every key that uses it (and an empty `forbidden-*` key means every
   function); groups that write more than 10,000 entries into one list; and a group name defined
   twice.
+
+### Reasons for allowances
+
+A group written as a table holds a `reason` beside its `entries`: why the code it names may do
+what the contracts using it would report.
+
+```toml
+[tool.heki.groups]
+fixtures-as-user-code = { reason = "Modules that stand in for user code inside a fixture.", entries = ["tests.data.plugin:*", "tests.fixtures.loader"] }
+
+[tool.heki.groups.legacy-writers]
+reason = "Writers from before the store; remove with the old loader."
+entries = ["pkg.old.load", "@fixtures-as-user-code"]
+
+[tool.heki.write-owners-defaults]
+allowance-reasons = "required"
+
+[[tool.heki.write-owners]]
+name = "fields"
+targets = ["pkg.model:Model.fields"]
+allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*` has no reason
+```
+
+- An entry's reason is the reason of the innermost group it comes through that has one: the
+  group that lists it, else the group that names that group, and so on. In the example,
+  `tests.fixtures.loader` has the reason of `fixtures-as-user-code`, and an entry of a group
+  without a reason that `legacy-writers` names would have the reason of `legacy-writers`. An
+  entry written in a contract or a defaults table has none.
+- Every report of an entry shows its reason after its group:
+  [entries that match nothing](#entries-that-match-nothing) (``from group `legacy-writers` at
+  pyproject.toml:6, reason "Writers from before the store; remove with the old loader."``), the
+  place a contract report points at (``from group `g`, reason "..."``), and the JSON of
+  `heki recommend` (`reason` beside `group` in `written_at` and `entry_at`). A reason of several
+  lines is shown on one, escaped.
+- `allowance-reasons = "required"` on a contract, or in its
+  [defaults table](#defaults-for-the-tables-of-a-kind), makes every entry of its allowing keys
+  come from a group with a reason: `allowed-writers`, `allowed-readers`, `allowed-callers`,
+  `allowed-imports`, `allowed-protocols`, `allowed-callees`, `exempt-methods`,
+  `exempt-importers`, `ignored-imports`, `allow-writes`, `allow-reads`, and `exempt-writers`.
+  The other keys (`targets`, `forbidden-*`, `scopes`, ...) allow nothing and are written as
+  before. The
+  default, `"optional"`, asks for no reason. A table `heki recommend` suggests lists its
+  entries in the table, so under `"required"` move them into a group with a reason when you add
+  it.
+- A reason is metadata: it changes no match, no report, and no baseline key.
+- Errors (exit code 2), each at its file and line: an entry of an allowing key that comes from
+  no group with a reason, under `"required"`, at the table, defaults table, or group that
+  writes it; a reason that is empty or only blanks; a group table with a key other than
+  `reason` and `entries`. A group table without `entries` is an empty group.
+
+### Unused allowances
+
+An entry of an allowing key stays after the code it allowed is gone: a function that no longer
+writes the target keeps its place in `allowed-writers`, and a later write there is allowed
+unseen. `unused-allowances` on a `write-owners`, `read-owners`, or `call-owners` contract, or
+in its [defaults table](#defaults-for-the-tables-of-a-kind), reports each entry of
+`allowed-writers`, `allowed-readers`, `allowed-callers`, `exempt-methods`, and
+`allowed-protocols` that allowed no access of the contract's targets:
+
+```toml
+[[tool.heki.write-owners]]
+name = "config-writes"
+targets = ["app.Config.*"]
+allowed-writers = ["app.setup.load", "app.old.migrate"]   # app.old.migrate writes nothing now
+unused-allowances = "error"
+```
+
+```text
+error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes` (from pyproject.toml:4; contract at pyproject.toml:1) allowed no access in the analyzed files
+```
+
+- `"warning"` reports each entry, `"error"` also makes the run fail (exit code 1), and
+  `"ignore"`, the default, reports nothing.
+- An entry allowed an access when the contract stopped at it for an access of a target: the
+  entry names the function the access is judged in, a helper the access is handed through,
+  or an allowed caller of a function that only runs inside allowed functions; an
+  `exempt-methods` entry, the method; an `allowed-protocols` entry, the protocol the access
+  goes through. A caller of a function that is reported anyway allowed nothing.
+- Each contract is judged by itself: a group several contracts use is judged in each that
+  opts in, and its entry is reported for each contract it allowed nothing in.
+- The report names the entry's place, its group and reason, and the contract's table, as for
+  [entries that match nothing](#entries-that-match-nothing).
+- Only a run over the whole project judges: a file the paths leave out may hold the access an
+  entry allows. A run over some paths that cannot tell (the count of the files below the root
+  stops at 10,000 entries, or at one it cannot read) does not judge. `--touched` analyzes the whole project, so an entry used outside the touched
+  files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, or `MUT204`
+  left out of the selection) is not judged. `--watch` and the language server do not report
+  them.
 
 ### Several configuration files
 
@@ -546,6 +636,8 @@ unresolved = "report"
 | `forbid-cached-property-on` | `[]` | Classes on which defining a `@cached_property` is itself reported. |
 | `message` | none | The help of every report of the contract: where to write instead. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-writers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, `exempt-methods`, and `allowed-protocols` that allowed no write; see [Unused allowances](#unused-allowances). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes is reported. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](rules/unresolved-guarded-write.md). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`: which function a write is judged in. See [How contracts report](#how-contracts-report). |
@@ -794,6 +886,8 @@ report](#how-contracts-report)).
 | `exempt-methods` | `[]` | Methods allowed to read the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-readers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, `exempt-methods`, and `allowed-protocols` that allowed no read; see [Unused allowances](#unused-allowances). |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the reads of a target's attribute name on an object of unknown class are reported under [`MUT206`](rules/unresolved-guarded-read.md). A target ending in a glob (`Context._*`) matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
@@ -829,6 +923,8 @@ The call side of `write-owners`.
 | `exempt-methods` | `[]` | Methods allowed to call the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-callers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, `exempt-methods`, and `allowed-protocols` that allowed no call; see [Unused allowances](#unused-allowances). |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the calls of a method named like a target (its last name) on an object of unknown class are reported under [`MUT207`](rules/unresolved-guarded-call.md). A target ending in a glob matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`: whether a reference handing a target on to be called later counts as a call of it (`[decide]`, `return decide`, `partial(decide)`, `field(default_factory=Rule)`, `obj.callback = self.decide`), with `"calls-and-bases"` a class statement naming a class target among its bases too (`class Derived(Base)`), and with `"reads"` every other use of a target's value as well (`Keys.of(...)`, `Code.OK`, `isinstance(x, Keys)`, `case Keys():`, `tuple[Keys, int]`). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
@@ -893,7 +989,8 @@ The call side of `write-owners`.
   keywords, which a keyword the call writes replaces: after `make = partial(DataType,
   is_dict=True)`, `make()` constructs `DataType(is_dict=True)`, reported at `make()`, where the
   class is constructed (a call unpacking a mapping with `**` over keywords the object holds is not
-  followed). A pydantic model's `model_construct` passes its keywords to the fields,
+  followed). A `functools.partial` object read from a table, a module global, or a class
+  attribute passes the constants it holds the same way. A pydantic model's `model_construct` passes its keywords to the fields,
   `model_validate` the entries of the dict it is passed, and `model_copy` those of `update`. A
   call that raises `TypeError` instead of running the function passes nothing: two keywords of one
   name (written and in such a display, or in two displays), a keyword binding a parameter a
@@ -1086,6 +1183,11 @@ allowed-readers = ["pkg.parser.index.*"]
   `attribution = "lexical"`, the function holding the access).
 - `allowed-*` and `exempt-methods` win wherever they apply on that path, as does the rule for
   functions that [only run inside allowed functions](#how-contracts-report).
+- A whole module is allowed with `module:*`: in `allowed-writers`, `allowed-readers`, and
+  `allowed-callers` it names every function of the module and its body (`<module>`). An
+  `import-boundaries` contract takes modules in `exempt-importers`, and
+  [`per-file-ignores`](#rule-selection-toolhekilint) turns a rule off for files across every
+  contract.
 
 ### `effect-boundaries`
 
@@ -1135,9 +1237,10 @@ import-probes = "report"
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`, as for `call-owners`: whether a reference handing a `call-targets` entry on (and a class statement naming one among its bases, and any other use of its value) counts for `calls`. |
 | `import-probes` | `"allow"` | `"allow"` or `"report"`: whether `reads-environment` also forbids an import probe, an `import` inside a `try` with an `except` clause naming `ImportError` or `ModuleNotFoundError`. `"report"` without `reads-environment` is a configuration error. |
 | `include-overrides` | `false` | `true`: a `scopes` or `allowed-callees` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`, with the scopes nested in them. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
-| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function, a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain; the JSON output lists every site of a call or write report ([Output Formats](output-formats.md#what-an-effect-boundary-cannot-judge)). |
+| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain; the JSON output lists every site of a call or write report ([Output Formats](output-formats.md#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allow-writes` and `allowed-callees` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 
 | `forbid` token | Forbids |
 | -------------- | ------- |
@@ -1268,6 +1371,7 @@ message = "tell the store which models changed"
 | `include-overrides` | `false` | `true`: an `invalidators` or `exempt-writers` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-writers` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 
 An invalidator call counts when it runs on every path from the write to the function's normal
 return:
@@ -1328,6 +1432,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the imports whose module heki cannot name are reported under [`IMP202`](rules/unresolved-guarded-import.md): a name the code does not fix, a call that may be `importlib.import_module` or `__import__` (a method of that name on an object of unknown class, a name bound to one on some path), and a relative import that climbs past the top-level package. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 
 - An import counts wherever it runs: in the module body, a class body, a function, or lazily,
   with or without an `ImportError` handler around it. `importlib.import_module` and
@@ -1629,7 +1734,9 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   hide them.
 - Without the key, only a run over the whole project judges: one whose paths leave out Python
   files below the project root (`heki check pkg/stores`) would find unmatched the entries naming
-  code in the others. A file given is checked in its project, so its run judges. With the key
+  code in the others, and a run over some paths that cannot tell (the count of the files below
+  the root stops at 10,000 entries, or at one it cannot read) does not judge either. A file
+  given is checked in its project, so its run judges. With the key
   set, every run judges the files it analyzes.
 - An entry written in a file `include` lists, or in a group, is judged as one written in the
   contract (braces first, a glob holder by its written-out prefix). Each warning names where
@@ -1794,7 +1901,8 @@ a.py:6:12: unused-suppression No `EFF101` report on this line to suppress
   matched no report of a rule that ran on its file, when the file was checked, and exits with
   code 1: `error: baseline entry a.py::handler EFF101 `time.sleep` matched no report
   (`--update-baseline` removes it)`. A heuristic report that the run withholds still matches its
-  entry. Without the setting, the entry gets a note that it can shrink.
+  entry. Without the setting (or [`baseline-exact`](adoption.md#exact-baselines), which reports
+  them too), the entry gets a note that it can shrink.
 
 ### Suppressions that name no rule
 

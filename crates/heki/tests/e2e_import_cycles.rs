@@ -602,6 +602,31 @@ fn a_group_that_loses_modules_is_covered_and_its_entry_can_shrink() {
     assert_eq!(p.read("b.toml"), group_entries(&[]));
 }
 
+/// With `lint.baseline-exact`, the entry of a group that lost modules fails the run.
+#[test]
+fn an_exact_baseline_fails_on_a_group_that_lost_modules() {
+    let p = package(
+        "import_cycles_baseline_exact",
+        &[("a", &["b"]), ("b", &["c"]), ("c", &["a"])],
+    );
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nbaseline-exact = true\n",
+    );
+    record(&p);
+    modules(&p, &[("b", &["a"]), ("c", &[])]);
+    let (code, err) = ratchet(&p, &[]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains(
+            "error: baseline entry IMP101 `pkg.a, pkg.b, pkg.c` can shrink to `pkg.a, pkg.b` (`--update-baseline`)"
+        ),
+        "{err}"
+    );
+    record(&p);
+    assert_eq!(ratchet(&p, &[]).0, 0);
+}
+
 /// A group that splits into two is covered by its entry, which can shrink to both.
 #[test]
 fn a_group_that_splits_is_covered_and_its_entry_can_shrink() {

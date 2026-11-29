@@ -624,3 +624,126 @@ fn an_object_a_helper_hands_back_is_the_one_it_was_handed() {
     found.sort();
     assert_eq!(found, expected);
 }
+
+const KEPT_MODEL: &str = r#"class Node:
+    def __init__(self) -> None:
+        self.flag = False
+
+
+REGISTRY: list["Node"] = []
+
+
+def copy_kept(node: Node, *, register: bool = True, tag: str = "") -> Node:
+    copied = Node()
+    if register:
+        REGISTRY.append(copied)
+    return copied
+"#;
+
+const KEPT_HELPERS: &str = r#"from functools import partial
+
+from pkg.model import copy_kept
+
+KEEP = partial(copy_kept, register=False)
+REGISTER = partial(copy_kept, register=True)
+BARE = partial(copy_kept)
+TABLE = {"keep": partial(copy_kept, register=False)}
+"#;
+
+const KEPT_PASSES: &str = r#"from functools import partial
+
+from pkg import helpers
+from pkg.helpers import BARE, KEEP, TABLE
+from pkg.model import Node, copy_kept
+from pkg.model import copy_kept as copy_node
+
+
+class Keeper:
+    copy_kept = staticmethod(partial(copy_kept, register=False))
+    registered = staticmethod(partial(copy_node, register=True))
+
+    def through_the_attribute(self, node: Node) -> Node:
+        copied = self.copy_kept(node)
+        copied.flag = True
+        return copied
+
+    def registered_through_the_attribute(self, node: Node) -> Node:
+        copied = self.registered(node)
+        copied.flag = True
+        return copied
+
+
+def written_out(node: Node) -> Node:
+    copied = copy_kept(node, register=False)
+    copied.flag = True
+    return copied
+
+
+def through_a_global(node: Node) -> Node:
+    copied = KEEP(node)
+    copied.flag = True
+    return copied
+
+
+def registered_through_a_global(node: Node) -> Node:
+    copied = helpers.REGISTER(node)
+    copied.flag = True
+    return copied
+
+
+def holding_nothing(node: Node) -> Node:
+    copied = BARE(node)
+    copied.flag = True
+    return copied
+
+
+def through_a_table(node: Node) -> Node:
+    copied = TABLE["keep"](node)
+    copied.flag = True
+    return copied
+
+
+def written_over_at_the_call(node: Node) -> Node:
+    copied = TABLE["keep"](node, register=True)
+    copied.flag = True
+    return copied
+
+
+def one_of_two_agreeing_on_the_keyword(node: Node, flag: bool) -> Node:
+    chosen = partial(copy_kept, register=False, tag="a") if flag else partial(copy_kept, register=False, tag="b")
+    copied = chosen(node)
+    copied.flag = True
+    return copied
+"#;
+
+/// A call through a `functools.partial` object passes the keywords it holds, as the call
+/// written out does: `register=False` makes the copy new on the path it takes, through a class
+/// attribute, a module global of another module called by name, or a table's item. A held
+/// `register=True`, a partial holding nothing (the default), and a keyword the call writes over
+/// the held one keep the copy registered. One of two partials of the same function that agree
+/// on `register=False` and differ in another keyword keeps the agreed keyword.
+#[test]
+fn a_partial_object_passes_the_keywords_it_holds_to_the_fresh_judgement() {
+    let p = Project::new("fresh_through_calls_partial_keywords");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pass\"\nscopes = [\"pkg.passes:*\"]\nwrite-universe = [\"Node.flag\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", KEPT_MODEL)
+    .write("pkg/helpers.py", KEPT_HELPERS)
+    .write("pkg/passes.py", KEPT_PASSES);
+    let found: Vec<String> = reports(&diagnostics(&p))
+        .into_iter()
+        .map(|(q, _, _)| q)
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "Keeper.registered_through_the_attribute",
+            "holding_nothing",
+            "registered_through_a_global",
+            "written_over_at_the_call",
+        ]
+    );
+}

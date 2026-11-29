@@ -7,6 +7,7 @@
 //! `object.__setattr__`, which the stores of its class show; a field of any other such class
 //! holds it while no code of the project stores it ([`ProjectDecls::field_holds_given`]).
 
+use super::binding::{self, Arguments, Bound};
 use super::sentinels::{field_default, init_left_on, named_value};
 use super::stores::{AttrName, AttrOp, attr_op};
 use super::{
@@ -1460,14 +1461,9 @@ impl Values<'_, '_> {
     /// through copies and one choice, a literal `None` adding nothing (a call of it raises);
     /// else nothing heki can name.
     fn held(&self, v: VarId) -> BoundObjects {
-        let root = self.shape.copy_root(v);
-        let heki_ir::walk::Def::Phi(block, i) = self.shape.def(root) else {
-            return self.held_as_itself(root);
-        };
         let mut out = BoundObjects::nothing();
-        let incoming = &self.f.block(block).phis[i as usize].incoming;
-        for (_, x) in incoming {
-            out.join(self.held_as_itself(self.shape.copy_root(*x)));
+        for x in binding::choices(&self.shape, self.f, v) {
+            out.join(self.held_as_itself(x));
         }
         out
     }
@@ -1506,11 +1502,11 @@ impl Values<'_, '_> {
     /// The position of the parameter of the function `v` is, other than `*args`, `**kwargs`,
     /// and a method's receiver (which no argument of a call binds).
     fn param_of(&self, v: VarId) -> Option<u8> {
-        let i = (self.f.params.iter()).position(|p| p.var == v && !p.is_vararg && !p.is_kwarg)?;
+        let i = binding::own_param(self.f, v)?;
         let receiver = i == 0
             && self.f.owner_class_qualname.is_some()
             && !self.f.has_decorator(&["staticmethod"]);
-        u8::try_from(i).ok().filter(|i| *i < 64 && !receiver)
+        (!receiver).then_some(i)
     }
 
     /// What the function's calls pass for the parameters whose calls the join reads
@@ -1771,31 +1767,31 @@ impl Values<'_, '_> {
     }
 
     /// What `call` passes for the parameters of `fqn` whose calls the join reads: the value of
-    /// each, as [`Self::held`] reads it; a `*` or `**` unpacking may pass anything, as a default
-    /// other than `None` may; a required parameter left unbound raises `TypeError`.
+    /// the argument [`Arguments::bound`] binds to each, as [`Self::held`] reads it; a `*` or `**`
+    /// unpacking may pass anything, as a default other than `None` may; a required parameter
+    /// left unbound raises `TypeError`.
     fn pass_to(&self, fqn: &str, call: &Passing<'_>, out: &mut FieldValues) {
         let Some((mask, _, decl)) = self.cx.project.bound_params(fqn) else {
             return;
         };
         let unpacked = call.star_from.is_some() || call.kwargs.iter().any(|(k, _)| k.is_none());
-        let offset = usize::from(call.receiver_bound);
+        let before_star = call
+            .star_from
+            .map_or(call.args.len(), |s| call.args.len().min(usize::from(s)));
+        let arguments = Arguments {
+            positional: before_star,
+            first: u8::from(call.receiver_bound),
+            keywords: call.kwargs,
+            unpacked,
+        };
         for k in (0..64u8).filter(|k| mask & (1u64 << k) != 0) {
-            let i = usize::from(k);
-            let at = (i.checked_sub(offset))
-                .filter(|_| i < usize::from(decl.positional_params))
-                .and_then(|p| call.args.get(p));
-            let by_keyword = (decl.param_names.get(i))
-                .filter(|name| decl.keyword_param(name) == Some(i))
-                .and_then(|name| {
-                    (call.kwargs.iter())
-                        .find_map(|(kw, v)| (kw.as_deref() == Some(name.as_str())).then_some(v))
-                });
-            let value = match (at, by_keyword) {
+            let value = match arguments.bound(decl, k) {
                 _ if unpacked => BoundObjects::Open,
-                (Some(v), None) | (None, Some(v)) => self.held(*v),
-                // Bound twice: the call raises `TypeError`.
-                (Some(_), Some(_)) => continue,
-                (None, None) => default_passed(decl, k),
+                Bound::Position(p) => self.held(call.args[p]),
+                Bound::Keyword(i) => self.held(call.kwargs[i].1),
+                // The call raises `TypeError`.
+                Bound::Twice => continue,
+                Bound::Unbound | Bound::Unpacked => default_passed(decl, k),
             };
             out.pass(fqn, k, value);
         }
