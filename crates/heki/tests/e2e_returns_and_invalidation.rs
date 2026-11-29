@@ -916,6 +916,133 @@ fn mut114_a_subscript_of_a_cached_dict_or_a_copied_tuple_reaches_the_dict_items(
     }
 }
 
+/// A helper that returns a cached dict on one path and a tuple holding another cached value on the
+/// other, read at a position by a wrapper: the wrapper's value is what the tuple holds at the
+/// position and the dict's items.
+const POSITION_OF_EITHER: &str = r#"from functools import lru_cache
+
+
+@lru_cache
+def cached_dict(k):
+    return {0: [1]}
+
+
+@lru_cache
+def cached_list(k):
+    return [[1]]
+
+
+def holding_tuple(k):
+    return (cached_list(k),)
+
+
+def helper(k, flag):
+    if flag:
+        return cached_dict(k)
+    return holding_tuple(k)
+
+
+def wrapper(k, flag):
+    return helper(k, flag)[0]
+
+
+def use(k, flag):
+    wrapper(k, flag).append(2)
+"#;
+
+#[test]
+fn mut114_a_wrapper_reading_a_position_of_either_value_keeps_both() {
+    let p = Project::new("mut114_position_of_either");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/either.py", POSITION_OF_EITHER);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    assert_eq!(
+        found(&diags),
+        [d("pkg/either.py", 29, "MUT114", "use")],
+        "{diags:#?}"
+    );
+    assert_eq!(diags[0]["target"], "pkg.either.cached_dict", "{diags:#?}");
+    let chain: Vec<String> = related(&diags[0]).into_iter().map(|(s, _)| s).collect();
+    assert_eq!(
+        chain,
+        [
+            "`use` calls `pkg.either.wrapper`",
+            "`wrapper` calls `pkg.either.helper`",
+            "`helper` calls `pkg.either.cached_dict`",
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// A value that two returned tuples may be: when each has positions, a read at a position reaches
+/// both; a callee whose tuple has more positions than are kept makes every position unknown.
+const JOINED_TUPLES: &str = r#"from functools import cache
+
+
+@cache
+def table(key):
+    return {key: []}
+
+
+def pair(key):
+    return table(key), None
+
+
+def wide(key):
+    t = table(key)
+    return (
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+    )
+
+
+def known(key, flag):
+    x = pair(key) if flag else pair(key)
+    x[0].pop(key)  # MUT114
+
+
+def wide_first(key, flag):
+    x = wide(key) if flag else pair(key)
+    x[0].pop(key)
+
+
+def wide_second(key, flag):
+    x = pair(key) if flag else wide(key)
+    x[0].pop(key)
+
+
+def looped(key, flag):
+    x = pair(key)
+    while flag:
+        y = x
+        x = y
+    x[0].pop(key)  # MUT114
+"#;
+
+#[test]
+fn mut114_a_position_of_joined_tuples_is_unknown_once_one_has_too_many_positions() {
+    let p = Project::new("mut114_joined_tuples");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/joined.py", JOINED_TUPLES);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let lines: Vec<u64> = (JOINED_TUPLES.lines().zip(1..))
+        .filter(|(line, _)| line.ends_with("# MUT114"))
+        .map(|(_, n)| n)
+        .collect();
+    let mut reported: Vec<u64> = (diags.iter())
+        .map(|x| x["line"].as_u64().unwrap())
+        .collect();
+    reported.sort_unstable();
+    assert_eq!(reported, lines, "{diags:#?}");
+    for diag in &diags {
+        assert_eq!(diag["target"], "pkg.joined.table", "{diag:#?}");
+    }
+}
+
 /// Comprehensions collecting what wrappers of a shared value return.
 const COLLECTING: &str = r#"from __future__ import annotations
 
