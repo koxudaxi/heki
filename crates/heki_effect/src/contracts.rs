@@ -197,6 +197,24 @@ pub trait Contracts: Debug + Send + Sync {
     /// (`sys.platform`): a `read-owners` target or a boundary's `read-targets` entry.
     fn external_read(&self, fqn: &str) -> bool;
 
+    /// Whether a contract names writing `fqn`, an attribute of a module or class outside the
+    /// project (`sys.stdin`, `pathlib.Path.home`) or a value there whose entries it writes
+    /// (`sys.modules`): a `write-owners` target names it.
+    fn external_write(&self, fqn: &str) -> bool;
+
+    /// Whether some `write-owners` target names a name outside the project: without one, no
+    /// write is looked at for it.
+    fn writes_external(&self) -> bool;
+
+    /// Whether a `read-owners` or `write-owners` target has a module part naming a name of a
+    /// module's namespace (`pkg.api:LIMIT`, `pkg.api:*`): without one, no import is looked at
+    /// for its names.
+    fn names_namespaces(&self) -> bool;
+
+    /// Whether such a target names `name` of the project module `module`: its reads and writes
+    /// are kept (`AccessKind::NamespaceRead`, `AccessKind::NamespaceWrite`).
+    fn names_namespace(&self, module: &str, name: &str) -> bool;
+
     /// Whether an effect boundary reports the imports that probe whether a module is installed
     /// (`import-probes = "report"`).
     fn import_probes(&self) -> bool;

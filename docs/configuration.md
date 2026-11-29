@@ -324,7 +324,9 @@ Contracts declare what no type can say. Each kind is an array of tables with its
   every function, method, and class of `pkg`). Such a name never matches an external symbol, and
   `unresolved = "report"` counts its last name (`decide` of `pkg:decide`). A module part that
   names no project module is no error: the name matches nothing, which `heki check` warns
-  about ([Entries that match nothing](#entries-that-match-nothing)).
+  about ([Entries that match nothing](#entries-that-match-nothing)). A `write-owners` or
+  `read-owners` target whose qualified name has no dot (`pkg.api:LIMIT`, `pkg.api:*`) names
+  the names of the module's namespace ([below](#names-of-a-modules-namespace)).
 - A report of a glob target names the member it matched (`reads
   `pkg.types.DataType._flag``, and through a protocol the member the protocol declares); one
   report standing for several members lists the others.
@@ -346,7 +348,8 @@ Contracts declare what no type can say. Each kind is an array of tables with its
   counts in both spellings (`__run`, and `_Parser__run` for a class the target names); a
   target without a class (`__run`) names the member of any class (`other.__run()` in class
   `Driver` calls `_Driver__run`).
-- A contract heki cannot use is a configuration error: a target that is not `Class.attr`, an
+- A contract heki cannot use is a configuration error: a target that is not `Class.attr` (or
+  `module:name` in `write-owners` and `read-owners`), an
   invalid glob, a name with more than one colon or an empty module or qualified name, call
   targets whose globs are too many to match together (tens of thousands of complex ones), an
   argument list heki cannot read, an invalid glob in `allowed-protocols`, an unknown group, a
@@ -631,7 +634,7 @@ unresolved = "report"
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). |
+| `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api:run`, [below](#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](#symbols-outside-the-project)). |
 | `allowed-writers` | `[]` | Functions allowed to write the targets. |
 | `forbidden-writers` | `[]` | When set, only writes by these functions are reported: see [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `exempt-methods` | `[]` | Construction and copy methods allowed to write the targets. A plain name (`__deepcopy__`) matches any method of that name; a name with a dot or a glob (`DataModel.copy_deep`, `create_*`) is a pattern, as in `allowed-writers`. |
@@ -882,7 +885,7 @@ report](#how-contracts-report)).
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name attributes of modules outside the project ([below](#symbols-outside-the-project)). |
+| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api:LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). |
 | `allowed-readers` | `[]` | Functions allowed to read the targets. |
 | `forbidden-readers` | `[]` | When set, only reads by these functions are reported. |
 | `exempt-methods` | `[]` | Methods allowed to read the targets, matched as in `write-owners`. |
@@ -1085,11 +1088,53 @@ The call side of `write-owners`.
   construction is, so a subclass counts unless `subclasses = false`; an instance of the class is
   no read of it.
 
+### Names of a module's namespace
+
+A `read-owners` or `write-owners` target `module:name`, whose name has no dot, names a name the
+module's namespace binds: a global, a function, a class, an imported name, or a submodule bound
+on its package. `pkg.api:*` names every name of `pkg.api`, and the module part may be a glob
+(`pkg.*:LIMIT`).
+
+```toml
+[[tool.heki.read-owners]]
+name = "limit"
+targets = ["pkg.api:LIMIT"]
+forbidden-readers = ["tests.*"]
+
+[[tool.heki.write-owners]]
+name = "no-patching"
+targets = ["pkg.api:run"]
+forbidden-writers = ["tests.*"]
+```
+
+- A read is `pkg.api.LIMIT`, `getattr(module, "LIMIT")`, `hasattr`, `vars(module)["LIMIT"]`,
+  or `module.__dict__["LIMIT"]`, through any value heki knows holds the module (`import pkg.api`,
+  `import pkg.api as api`, `from pkg import api`), judged at that module. An import of the name
+  (`from pkg.api import LIMIT`, at the import, in the function or the module body running it)
+  and each load of the name the import binds in the importing module are reads too, judged at
+  the module defining the name, which the import's re-exports lead to, as `call-owners` judges
+  an imported name. A name loaded only to be called there (`run()`, `pkg.api.run()`) is a call,
+  not a read, and the module's own code using its names reads none.
+- A write is an assignment, `del`, `setattr`, `delattr`, or a store or deletion through the
+  module's namespace (`vars(module)["run"] = f`) through such a value, and a store or `del` in a
+  function that declares the name `global`. The module body binding its own names defines them
+  and writes none, as a class's own initialization does.
+- A store through an object heki cannot type (`def patch(m): m.run = g`) is `MUT205` with
+  `unresolved = "report"`, and a read `MUT206`, as for attributes: a written-out name (`run`)
+  counts there, and a glob (`pkg.api:*`) names no member of an object of unknown class.
+- A report names the target as configured (`pkg.api:run`), or for a glob the name accessed
+  (`pkg.api.run`). The rest of the contract applies as for attributes: the allowed and
+  forbidden functions, the exempt methods, `attribution`, and the reports of private helpers at
+  their callers. `own-receiver` and `fresh-objects` allow none of these accesses.
+- A target naming no name the analyzed modules bind is an unmatched entry
+  ([Entries that match nothing](#entries-that-match-nothing)).
+
 ### Symbols outside the project
 
 The `targets` of `call-owners` and `read-owners` can also name functions, classes, and module
 attributes outside the project, as an effect boundary's `call-targets` and `read-targets` do, so
-one contract guards the private members of both:
+one contract guards the private members of both. The `targets` of `write-owners` name the
+attributes of modules and classes outside the project by full name too:
 
 ```toml
 [[tool.heki.call-owners]]
@@ -1116,6 +1161,13 @@ forbidden-readers = ["pkg.parser.*"]
   `collections.namedtuple`, the names ruff's `flake8-self` does not report either. A name written
   out (`<external>._replace`) matches as written. `<external>` takes one name after it; any other
   spelling is a configuration error.
+- A `write-owners` target counts an assignment, `del`, `setattr`, and `delattr` of the
+  attribute through the module or class object (`sys.stdin = f`, `pathlib.Path.home = g`;
+  `pathlib.Path.*` names every attribute of the class), not through an instance of the class.
+  An entry target (`sys.modules["pkg.*"]`) counts a store or deletion of an entry under a
+  constant key its key glob matches (`sys.modules["pkg.api"] = m`, `del sys.modules[KEY]`); a
+  target without a key (`sys.modules`) counts these too, as a `Class.attr` target counts the
+  changes of the container the attribute holds.
 - A `call-owners` target counts the calls of the symbol, a `read-owners` target every other load
   of it: `return sys._getframe`, `getframe = sys._getframe`, and an import binding it (`from sys
   import _getframe`, at the import, in the function or the module body running it). A name

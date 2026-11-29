@@ -2923,7 +2923,15 @@ deep = true   # changes to attributes and nested containers below are forbidden 
    `Val::Ref(fqn)` of no project symbol: `sys.platform`, `from sys import platform`), and the
    import probes (an `Import` whose block's exception edge reaches an `except` clause naming
    `ImportError` or `ModuleNotFoundError`, through the clauses of each `try` and the re-raise to
-   the enclosing handler). An access is kept only when a boundary forbids it
+   the enclosing handler). The same table holds what the owner contracts judge by name: the
+   writes of attributes of modules and classes outside the project and of the entries under a
+   constant key of a value there (`AccessKind::Write`, `Contracts::external_write`), and the
+   reads and writes of the names of a project module's namespace (`AccessKind::NamespaceRead`,
+   `NamespaceWrite`, named `module:name`, `Contracts::names_namespace`): an access through a
+   value `Val::Ref(module)` of a project module (in `typed_read` and `write_owner_attr`, so
+   every spelling those see), an import of the name and each load of the name it binds (judged
+   at the canonical definition), and a store under `global` outside the module body. An access
+   is kept only when a boundary forbids it
    (`Contracts::external_call`, `external_read`, `import_probes`): a `call-targets` or
    `read-targets` entry names it by its full dotted name (its first name not a glob), or
    `reads-environment` and the Layer 2 tag `environment` name it. A call of a function tagged

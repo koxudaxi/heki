@@ -3909,6 +3909,50 @@ fn steps_module_members() -> Vec<Step> {
     ]
 }
 
+/// A `read-owners` target naming a module's name judges an import of the name at the module
+/// defining it, which the re-exports of another file lead to: the import reads
+/// `pkg.ns_api:LIMIT` while the module it imports from re-exports it, and stops when that
+/// module binds a global of its own instead.
+fn steps_namespace_targets() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-readers = [\"pkg.ns_use:*\"]\n"
+    );
+    let reexport = "from pkg.ns_api import LIMIT\n";
+    let using = "from pkg.ns_reexp import LIMIT\n\n\ndef first():\n    return LIMIT\n";
+    vec![
+        Step::new(
+            "a module imports the name through a re-export",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/ns_api.py", "LIMIT = 1\n".to_owned()),
+                Action::Create("pkg/ns_reexp.py", reexport.to_owned()),
+                Action::Create("pkg/ns_use.py", using.to_owned()),
+            ],
+        )
+        .reported("pkg/ns_use.py", &[(1, "MUT203"), (5, "MUT203")]),
+        Step::new(
+            "the re-exporting module binds a global of its own",
+            vec![save("pkg/ns_reexp.py", "LIMIT = 2\n")],
+        )
+        .absent(&[("pkg/ns_use.py", "MUT203")]),
+        Step::new(
+            "it re-exports the name again",
+            vec![save("pkg/ns_reexp.py", reexport)],
+        )
+        .present(&[("pkg/ns_use.py", "MUT203")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/ns_use.py"),
+                Action::Delete("pkg/ns_reexp.py"),
+                Action::Delete("pkg/ns_api.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/ns_use.py", "MUT203")]),
+    ]
+}
+
 /// The facts of a project enumeration that callers in other modules read: its members, the data
 /// type it mixes in (the class of `value`), without one the classes of the constants its body
 /// binds the members to (`ClassDecl::body_value_kinds`), and a `__new__` that may give the
@@ -9667,6 +9711,7 @@ sessions!(editing, Session::start, {
     unbound_helpers: steps_unbound_helpers,
     unstarted_workers: steps_unstarted_workers,
     module_members: steps_module_members,
+    namespace_targets: steps_namespace_targets,
     enum_facts: steps_enum_facts,
     container_items: steps_container_items,
     helper_keys: steps_helper_keys,

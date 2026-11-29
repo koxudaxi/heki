@@ -17,7 +17,8 @@
 
 use crate::mut_rules::{
     Allowance, AllowanceKeys, FunctionMatcher, Overrides, Subclasses, class_set, is_position,
-    items_target, parse_targets, project_classes, split_arguments, split_item,
+    items_target, named_part, names_namespace, parse_targets, project_classes, split_arguments,
+    split_item,
 };
 use crate::selection::RuleSelection;
 use crate::{
@@ -513,6 +514,8 @@ struct ProjectNames<'a> {
     /// ([`heki_effect::FileSummary::external_accesses`]).
     outside_calls: FxHashSet<&'a str>,
     outside_reads: FxHashSet<&'a str>,
+    /// The names outside the project the analyzed files write.
+    outside_writes: FxHashSet<&'a str>,
     /// The forms of the functions and of the classes ([`WrittenForms`]) and the last parts of
     /// the functions' qualnames, sorted and each once: what the names like an entry that matches
     /// nothing are found among, built when an entry first needs them.
@@ -668,13 +671,18 @@ impl<'a> ProjectNames<'a> {
                 classes_by_last.entry(last).or_default().push(i);
             }
         }
-        let (mut outside_calls, mut outside_reads) = (FxHashSet::default(), FxHashSet::default());
+        let mut outside_calls = FxHashSet::default();
+        let mut outside_reads = FxHashSet::default();
+        let mut outside_writes = FxHashSet::default();
         for &(key, _) in &defined {
             for (_, a) in cx.external_accesses(key) {
                 match a.kind {
                     AccessKind::Call => outside_calls.insert(a.name.as_str()),
                     AccessKind::Read => outside_reads.insert(a.name.as_str()),
-                    AccessKind::ImportProbe => false,
+                    AccessKind::Write(_) => outside_writes.insert(a.name.as_str()),
+                    AccessKind::ImportProbe
+                    | AccessKind::NamespaceRead(_)
+                    | AccessKind::NamespaceWrite(_) => false,
                 };
             }
         }
@@ -699,6 +707,7 @@ impl<'a> ProjectNames<'a> {
             imported_outside,
             outside_calls,
             outside_reads,
+            outside_writes,
             functions: defined.into_iter().map(|(key, _)| key).collect(),
             functions_by_last,
             functions_within,
@@ -782,12 +791,15 @@ impl<'a> ProjectNames<'a> {
         let used = match context {
             "call-owners.targets" => &self.outside_calls,
             "read-owners.targets" => &self.outside_reads,
+            "write-owners.targets" => &self.outside_writes,
             _ if JUDGED_BY_FIRST_NAME.contains(&context) => {
                 let first = entry.split(['.', ':']).next().unwrap_or(entry);
                 return Ok(!self.project_modules.contains(first));
             }
             _ => return Ok(false),
         };
+        // A write target naming entries names them under the name holding them.
+        let entry = named_part(entry);
         let (name, _) = split_arguments(entry, context)?;
         let first = name.split('.').next().unwrap_or(name);
         if name.contains(':') || self.project_modules.contains(first) {
@@ -1060,6 +1072,7 @@ fn judge<'a>(
             return Ok(None);
         }
         _ if names.names_outside(context, entry)? => return Ok(None),
+        Shape::Attribute if names_namespace(entry) => return judge_namespace(cx, context, entry),
         Shape::Attribute => return judge_attribute(cx, names, (section, context), entry),
         Shape::Producer => return judge_producer(cx, names, (section, context), entry),
         Shape::Module => return judge_module(names, entry, context),
@@ -1413,6 +1426,59 @@ fn judge_attribute<'a>(
         nearest,
         named_at_run_time,
     }))
+}
+
+/// [`judge`] of a target naming a name of a module's namespace (`pkg.api:LIMIT`, `pkg.api:*`):
+/// it names something when a project module its module part names binds a name it matches (an
+/// import, a definition, any other store of the module itself, [`heki_effect::ModuleDecls::binds`]), or has
+/// a submodule of that name, which an import binds on it.
+fn judge_namespace(
+    cx: &CheckContext<'_>,
+    context: &'static str,
+    entry: &str,
+) -> Result<Option<Missing>, RuleConfigError> {
+    let pattern = DottedPattern::new(entry, context)?;
+    let module_part = (pattern.module()).expect("a namespace target has a module part");
+    let modules: Vec<&str> = (cx.index.files.values())
+        .map(|f| f.module_name.as_str())
+        .collect();
+    let named_modules: Vec<&str> = (modules.iter().copied())
+        .filter(|m| module_part.is_match(m))
+        .collect();
+    let mut known: Vec<&str> = Vec::new();
+    // A module without declarations binds no name.
+    let declared = named_modules
+        .iter()
+        .filter_map(|&m| Some((m, cx.decls.module(m)?)));
+    for (module, decls) in declared {
+        let defined =
+            (decls.classes.keys().chain(decls.functions.keys())).filter(|q| !q.contains('.'));
+        let bound = (decls.imports.keys().chain(decls.aliases.keys()))
+            .chain(&decls.unknown_globals)
+            .chain(defined)
+            .map(String::as_str);
+        let submodules = modules.iter().filter_map(|m| {
+            let rest = m.strip_prefix(module)?.strip_prefix('.')?;
+            (!rest.contains('.')).then_some(rest)
+        });
+        for name in bound.chain(submodules) {
+            if pattern.matches_def(&format!("{module}.{name}"), name) {
+                return Ok(None);
+            }
+            known.push(name);
+        }
+    }
+    if named_modules.is_empty() {
+        return Ok(Some(Missing::new("project module".to_owned(), Vec::new())));
+    }
+    known.sort_unstable();
+    known.dedup();
+    let module = module_part.text();
+    let name = last_name(entry);
+    let nearest = (heki_env::problem::nearest(name, known).into_iter())
+        .map(|n| format!("{module}:{n}"))
+        .collect();
+    Ok(Some(Missing::new(format!("name of `{module}`"), nearest)))
 }
 
 /// The forms a class may be written in: its qualname, its fqn, and `module:qualname`.
