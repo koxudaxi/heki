@@ -424,8 +424,11 @@ Missed findings close as heki learns more:
   field bound to a call (a field specifier heki does not read), through a value of a public class
   handed in as a parameter (a view or a callback a caller passes), through a plain `partial`
   attribute read on an instance (Python 3.14 binds the instance to it, older versions do not),
-  through a `partial` holding a positional argument, and through a global another module or a
-  `global` statement binds to a value heki does not know is a call heki cannot resolve.
+  through a `partial` holding a positional argument, through a `partial` of a library function
+  holding a keyword value that is no constant (the value may choose a catalog case, or be a
+  callable the library calls), and through a global another module or a `global` statement binds
+  to a value heki does not know is a call heki cannot resolve. A `partial` passes the keywords it
+  holds, as the call written out does.
 - The type of a module global or an instance attribute joins every store of it through a
   receiver whose type heki knows: `self`, an instance of the class (a parameter `obj: Helper`,
   `cls()` in a class method, one the storing module keeps in its own attribute or global, as

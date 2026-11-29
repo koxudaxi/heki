@@ -196,6 +196,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("effect-boundaries.allow-reads", r#"["Config.debug"]"#),
     ("effect-boundaries.read-universe", r#"["Config.*"]"#),
     ("effect-boundaries.allowed-callees", r#"["pkg.logging.*"]"#),
+    ("effect-boundaries.self-type", r#""pkg.parser.Parser""#),
     ("effect-boundaries.import-probes", r#""report""#),
     (
         "readonly-returns.producers",
