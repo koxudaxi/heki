@@ -217,7 +217,7 @@ in its instructions, but not a contract that `heki check` enforces:
 - With `unused-allowances = "error"`, an exception in an owner, `import-boundaries`, or
   `invalidation` contract that no longer allows any access fails the run, so it cannot hide a later break ([Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances)).
 - Run `heki check --report-suppressed <PATH>` in CI: it lists every inline `# heki: ignore` and `# noqa`
-  that silences a report, so a change that goes around a wall shows in review ([details](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)).
+  that silences a report, and every report a contract's `exempt-decorators` hid, so a change that goes around a wall shows in review ([details](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)).
 - A contract's `message` starts the help line of its reports, so the agent reads it as the fix.
 - A [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) sends a failing check back before
   the agent ends its turn.
@@ -696,7 +696,7 @@ Each exception an `allowed-*` or `exempt-*` list grants can say why: list it in 
 
 An exception outlives the code it allowed: a function that no longer writes the target keeps its place in `allowed-writers`, and a later write there passes unseen. Set [`unused-allowances = "warning"` or `"error"`](https://heki.koxudaxi.dev/configuration/#unused-allowances) (opt-in, default `"ignore"`) on a `write-owners`, `read-owners`, or `call-owners` contract or its defaults table, and `heki check` over the whole project reports each `allowed-*`, `exempt-methods`, and `allowed-protocols` entry that allowed no access of the targets.
 
-An exception can also live in the code, one function at a time: [`exempt-decorators`](https://heki.koxudaxi.dev/configuration/#exempting-decorators) names decorators (a pytest marker such as `pytest.mark.allow_fail`) that exempt the functions they mark from the contract when they state a reason (`@pytest.mark.allow_fail("the plugin under test calls fail")`). A listed decorator without a reason exempts nothing and is reported.
+An exception can also live in the code, one function at a time: [`exempt-decorators`](https://heki.koxudaxi.dev/configuration/#exempting-decorators) names decorators (a pytest marker such as `pytest.mark.allow_fail`) that exempt the functions they mark from the contract when they state a reason (`@pytest.mark.allow_fail("the plugin under test calls fail")`). A listed decorator without a reason exempts nothing and is reported. An `invalidation` contract takes the key too: a decorated function is an exempt writer. `--report-suppressed` lists what each decorator hid, and `report-unused-suppressions` reports a decorator that hid nothing.
 
 ### Only the store changes the order
 
@@ -1279,6 +1279,8 @@ With `unresolved = "report"`, a write or a read on an object of unknown class, o
 
 The boundary follows a function a worker runs like a call of it, since what the function does still happens, on another thread or process: `pool.submit(step.execute, x)`, `executor.map(f, xs)`, `loop.run_in_executor(None, f)`, `asyncio.to_thread(f)`, `anyio.to_thread.run_sync(f)`, and a call of a function `@sync_to_async` decorates (heuristic, contract). What the function writes, changes of its arguments, reads, calls, and its I/O count for the scope. Its blocking calls (`blocking`, `blocking-net`, `sleep`, ...) do not: they make the worker's thread wait, not the scope's. A process worker (`ProcessPoolExecutor`, `anyio.to_process.run_sync`) works on copies of its arguments and on module state of its own process, so what it writes and changes stays there and does not count either; what it runs (its reads, calls, I/O, and environment reads) does. `asyncio.to_thread(f)`, the `run_sync` APIs, and a call of a decorated function return a coroutine that starts the worker only once it runs: a scope that builds it without awaiting it, or only returns it, starts no worker, so `f` is not searched there, while one awaited, gathered (`asyncio.gather`), or made a task is. A pool's `submit` and `map` and `loop.run_in_executor` start the worker at the call. With `unresolved = "report"`, a function handed to a worker or to a builtin that calls it (`map(f, xs)`, `xs.sort(key=f)`) that heki resolves to no function is a call the boundary cannot judge, and `allowed-callees` naming the worker function stops the search there.
 
+[`exempt-decorators`](https://heki.koxudaxi.dev/configuration/#exempting-decorators) makes a function that carries a listed decorator stating a reason an allowed callee of the boundary: a scope function carrying it is not searched, and a search does not go into a callee carrying it.
+
 A call that heki resolves to many functions, such as one through a table of more than eight entries, is judged by `allowed-callees` when the list names every function it may reach. The call no longer stays unresolved past the candidate limit.
 
 An `allowed-callees`, `allow-writes`, or `allow-reads` entry can say why it is allowed: list it in a [group with a `reason`](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances), and set `allowance-reasons = "required"` on the boundary or its defaults table so that an entry without one is a configuration error.
@@ -1442,6 +1444,8 @@ Found 1 diagnostic(s) in 5 file(s).
 The run exits with code 1. A table can also list `allowed-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"`, an import whose module heki cannot name is reported as `IMP202`.
 
 An `allowed-imports`, `exempt-importers`, or `ignored-imports` entry can say why it is there: list it in a [group with a `reason`](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`unused-allowances = "warning"` or `"error"`](https://heki.koxudaxi.dev/configuration/#unused-allowances) (opt-in, default `"ignore"`), `heki check` over the whole project reports each of these entries that allowed no import the contract would report without them.
+
+[`exempt-decorators`](https://heki.koxudaxi.dev/configuration/#exempting-decorators) accepts the imports in the body of a function that carries a listed decorator stating a reason (`@pytest.mark.allow_json("reads a fixture")`), so one test can import what the contract forbids without an entry naming it.
 
 ## 🔬 Inspecting the module load graph
 
@@ -3024,7 +3028,7 @@ the installed release changed, and the changelog on GitHub lists every release.
 | `heuristic` | `false` | Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`, as the exact rules do. `--heuristic` and `--no-heuristic` override it. |
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report counts as a warning, whatever its severity: it can be wrong about the code, so at `"error"` only exact errors fail the run. Warnings and heuristic reports are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract) fails the run at either value. |
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier and severity, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract) on a contract, it leaves `fail-on`, the severities, and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
-| `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, and the baseline entries that matched none. See [Unused suppressions](https://heki.koxudaxi.dev/configuration/#unused-suppressions). |
+| `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, the baseline entries that matched none, and the exempting decorators that hid none. See [Unused suppressions](https://heki.koxudaxi.dev/configuration/#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing). |
@@ -3343,9 +3347,10 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
 
 ### Exempting decorators
 
-A decorator the project writes on its functions can exempt them from an owner contract
-(`write-owners`, `read-owners`, `call-owners`) when it states why. heki ships no decorator: the
-contract names the decorators that exempt, here a pytest marker:
+A decorator the project writes on its functions can exempt them from a contract
+(`write-owners`, `read-owners`, `call-owners`, `effect-boundaries`, `import-boundaries`,
+`invalidation`) when it states why. heki ships no decorator: the contract names the decorators
+that exempt, here a pytest marker:
 
 ```toml
 [[tool.heki.call-owners]]
@@ -3387,12 +3392,35 @@ def test_bad():
 - The function counts as an allowed function of the contract, with the same path rules as
   `allowed-*`: a nested scope that only runs inside it is judged with it, and a helper that only
   runs inside exempt functions is allowed, in another module too.
+- For an `effect-boundaries` contract the function is an allowed callee (`allowed-callees`):
+  a scope function carrying the decorator, and the scopes nested in it, are not searched, and
+  a search does not go into a callee carrying it. For `import-boundaries`, the imports in the
+  function's body and in the scopes nested in it are accepted. For `invalidation`, the function
+  is an exempt writer (`exempt-writers`).
+- `heki check --report-suppressed` lists each report a decorator hid, with
+  `directive.kind = "decorator"` at the decorator: the one on the report's function, or on the
+  nearest function whose exemption reaches it (the exempt caller of a helper, the exempt callee
+  of an effect boundary's scope function). The reports are found by a second analysis with
+  every `exempt-decorators` emptied, made only when a contract lists one.
+- With [`lint.report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), `heki check` over the whole
+  project reports each exempting decorator that hid no report of a contract listing it, and
+  fails:
+
+  ```text
+  error: `pytest.mark.allow_fail` at tests/test_x.py:13:2 exempted no report of a contract that lists it (`lint.report-unused-suppressions`)
+  ```
+
+  A decorator counts as used when a hidden report is in a function carrying it, in a scope
+  nested in one, or in a function one runs (for an effect boundary, a function running one).
+  `--watch` and the language server do not report it.
 - The report of a decorator without a reason is made whatever rules run, wherever a contract
   lists it under `"required"`. Like `suppression-without-code`, a suppression comment cannot hide
   it and a baseline can record it.
+- `heki inspect` shows the role `exempt-by-decorator` of a function a contract's decorators
+  exempt.
 - The key can be set in a [defaults table](https://heki.koxudaxi.dev/configuration/#defaults-for-the-tables-of-a-kind), and
-  `unused-allowances` reports an entry that exempted no access. The other contract kinds do not
-  take it yet.
+  `unused-allowances` reports an entry that exempted no access (`effect-boundaries` does not
+  take `unused-allowances`).
 
 ### Several configuration files
 
@@ -4090,6 +4118,7 @@ import-probes = "report"
 | `read-universe` | `[]` | `Class.attr` entries: a reached read of one that `allow-reads` does not name is reported, once per read `Class.attr`, in every form `reads-targets` follows. |
 | `allow-reads` | `[]` | `Class.attr` reads the boundary allows, exempt from `read-targets` too. Needs `read-universe`. |
 | `allowed-callees` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `calls` violation. |
+| `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: they are allowed callees, and a scope function carrying one is not searched; see [Exempting decorators](https://heki.koxudaxi.dev/configuration/#exempting-decorators). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary. |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`, as for `call-owners`: whether a reference handing a `call-targets` entry on (and a class statement naming one among its bases, and any other use of its value) counts for `calls`. |
 | `import-probes` | `"allow"` | `"allow"` or `"report"`: whether `reads-environment` also forbids an import probe, an `import` inside a `try` with an `except` clause naming `ImportError` or `ModuleNotFoundError`. `"report"` without `reads-environment` is a configuration error. |
@@ -4263,7 +4292,8 @@ message = "tell the store which models changed"
 | `include-overrides` | `false` | `true`: an `invalidators` or `exempt-writers` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](https://heki.koxudaxi.dev/configuration/#allowed-and-forbidden-functions). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-writers` that let no write go unannounced; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-writers` and `exempt-decorators` that let no write go unannounced; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
+| `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: they are exempt writers; see [Exempting decorators](https://heki.koxudaxi.dev/configuration/#exempting-decorators). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-writers` comes from a group with a reason; see [Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances). |
 
 An invalidator call counts when it runs on every path from the write to the function's normal
@@ -4325,7 +4355,8 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the imports whose module heki cannot name are reported under [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/): a name the code does not fix, a call that may be `importlib.import_module` or `__import__` (a method of that name on an object of unknown class, a name bound to one on some path), and a relative import that climbs past the top-level package. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` that allowed no import; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-importers`, `allowed-imports`, `ignored-imports`, and `exempt-decorators` that allowed no import; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
+| `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: the contract accepts the imports in their bodies; see [Exempting decorators](https://heki.koxudaxi.dev/configuration/#exempting-decorators). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` comes from a group with a reason; see [Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances). |
 
 - An import counts wherever it runs: in the module body, a class body, a function, or lazily,
@@ -4797,6 +4828,8 @@ a.py:6:12: unused-suppression No `EFF101` report on this line to suppress
   (`--update-baseline` removes it)`. A heuristic report that the run withholds still matches its
   entry. Without the setting (or [`baseline-exact`](https://heki.koxudaxi.dev/adoption/#exact-baselines), which reports
   them too), the entry gets a note that it can shrink.
+- `heki check` over the whole project also reports a decorator a contract's
+  [`exempt-decorators`](https://heki.koxudaxi.dev/configuration/#exempting-decorators) lists that hid no report, and exits with code 1.
 
 ### Suppressions that name no rule
 
@@ -5464,8 +5497,10 @@ JSON file, next to any `--output-format`:
   [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines), so a change of line numbers does not change what a CI job
   compares. Compare the entries as a multiset of those four fields: one removed entry does not
   offset an added one.
-- `directive.kind` is `heki-ignore`, `heki-ignore-bare`, `noqa-code`, or `noqa-bare`. When several
-  suppressions on a line hide the same report, the first one in the source is named.
+- `directive.kind` is `heki-ignore`, `heki-ignore-bare`, `noqa-code`, `noqa-bare`, or `decorator`
+  (a decorator a contract's [`exempt-decorators`](https://heki.koxudaxi.dev/configuration/#exempting-decorators) lists,
+  at the decorator). When several suppressions on a line hide the same report, the first one in
+  the source is named.
 - Only reports that a suppression hid are listed. A `# noqa: F401` that Ruff reads hides no heki
   report, and a suppression that hid nothing is not listed (`report-unused-suppressions`
   reports it).
@@ -11092,6 +11127,9 @@ count for a read.
 Each scope function is searched breadth first over the project call graph, so the reported
 chain is a shortest one. The search does not enter:
 
+- a function carrying a decorator the boundary's `exempt-decorators` lists, with a reason
+  (`@pytest.mark.allow_post("why")`): it is an allowed callee, and a scope function carrying
+  one, or nested in one that does, is not searched at all;
 - `allowed-callees` (project functions or ecosystem symbols, matched like `scopes`): their
   effects are allowed, also when a helper hands them a field it was given
   (`helper(model.fields)` writes nothing when `helper` only passes `fields` to an allowed
@@ -11852,7 +11890,9 @@ runs, or, with `reach`, that an import of it leads to the module.
 Its premises:
 
 - **Judged importer**: the module holding the import is one the contract's `importers` names
-  (every module without the key) and `exempt-importers` does not. Established from the contract.
+  (every module without the key) and `exempt-importers` does not, and the import is not in the
+  body of a function carrying a decorator `exempt-decorators` lists with a reason (or nested in
+  one). Established from the contract.
 - **Module loaded**: the import loads that module: the name it gives, made absolute and resolved
   against the project's modules, a `from` import of a name the package binds before any import of
   the submodule taken as an import of the package; with `reach`, a chain of imports of the
@@ -16663,7 +16703,8 @@ does.
 It does not report:
 
 - a function named in `exempt-writers` (the owner's operations announce or batch the change
-  themselves), nor calls from one;
+  themselves), or carrying a decorator `exempt-decorators` lists with a reason, nor calls from
+  one;
 - writes to objects that did not exist before the call: the class's own initialization (an
   initializer writing its own `self`, directly or through a helper it hands `self` to; an
   object reached through `self`'s attributes, such as a model it was given, existed before)
