@@ -16,8 +16,9 @@
 //! `import-boundaries`) are judged when an entry's first name is a module of the project.
 
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, FunctionMatcher, Overrides, Subclasses, class_set, items_target,
-    named_part, names_namespace, parse_targets, project_classes, split_arguments, split_item,
+    Allowance, AllowanceKeys, FunctionMatcher, Overrides, Subclasses, class_set, is_position,
+    items_target, named_part, names_namespace, parse_targets, project_classes, split_arguments,
+    split_item,
 };
 use crate::selection::RuleSelection;
 use crate::{
@@ -25,7 +26,7 @@ use crate::{
     has_glob_syntax, last_name, split_last_dot,
 };
 use heki_effect::{AccessKind, ContractClass, FuncKey, ReadKind, Unresolved};
-use heki_env::{EntryPlace, HekiConfig, UnmatchedEntries};
+use heki_env::{EntryPlace, HekiConfig, LambdaScope, UnmatchedEntries};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -798,12 +799,11 @@ impl<'a> ProjectNames<'a> {
             }
             _ => return Ok(false),
         };
-        // A call target with an argument list names project functions only; a write target
-        // naming entries names them under the name holding them.
+        // A write target naming entries names them under the name holding them.
         let entry = named_part(entry);
-        let (name, arguments) = split_arguments(entry, context)?;
+        let (name, _) = split_arguments(entry, context)?;
         let first = name.split('.').next().unwrap_or(name);
-        if arguments.is_some() || name.contains(':') || self.project_modules.contains(first) {
+        if name.contains(':') || self.project_modules.contains(first) {
             return Ok(false);
         }
         let matcher = FunctionMatcher::named(name, context)?;
@@ -1054,6 +1054,13 @@ fn judge<'a>(
     (section, context): (&'static str, &'static str),
     entry: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
+    if context == "effect-boundaries.scopes"
+        && let Some(scope) = LambdaScope::parse(entry)
+    {
+        // A lambda scope naming no module is a configuration error of `EFF201`.
+        let selects = scope.is_none_or(|scope| selects_lambdas(cx, names, &scope));
+        return Ok((!selects).then(|| Missing::new("lambda".to_owned(), Vec::new())));
+    }
     let definition = match shape {
         // Each side is a module pattern, whose first name says whether it is judged.
         Shape::ModulePair => {
@@ -1081,7 +1088,11 @@ fn judge<'a>(
         None => names_definition(cx, names, definition, name, context)?,
     };
     if matched {
-        let parameters: Vec<String> = arguments.into_iter().flatten().map(|(p, _)| p).collect();
+        // A position is bound to whatever parameter the callee has there.
+        let parameters: Vec<String> = (arguments.into_iter().flatten())
+            .map(|(p, _)| p)
+            .filter(|p| !is_position(p))
+            .collect();
         if parameters.is_empty() || takes_parameters(cx, names, name, &parameters, context)? {
             return Ok(None);
         }
@@ -1100,6 +1111,18 @@ fn judge<'a>(
         definition.names_no().to_owned(),
         nearest,
     )))
+}
+
+/// Whether the lambda scope selects a lambda: one of its module, or one that the displays of the
+/// value it names hold ([`heki_effect::FileSummary::lambda_holders`]).
+fn selects_lambdas(cx: &CheckContext<'_>, names: &ProjectNames<'_>, scope: &LambdaScope) -> bool {
+    match &scope.holder {
+        None => (names.functions.iter())
+            .any(|k| k.module == scope.module && k.qualname.ends_with("<lambda>")),
+        Some(holder) => (cx.index.files.values())
+            .filter(|f| f.module_name == scope.module)
+            .any(|f| f.lambda_holders().any(|h| h == holder)),
+    }
 }
 
 /// [`judge`] of a `readonly-returns` producer, which names a function or method as a function

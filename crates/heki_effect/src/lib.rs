@@ -43,6 +43,7 @@ mod infer;
 mod invalidation;
 mod invokes;
 pub mod iterations;
+pub mod lambdas;
 pub mod locks;
 pub mod one_at_a_time;
 mod only_read;
@@ -1295,6 +1296,15 @@ pub struct EffectSummary {
     /// (`MUT202`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memo_param_paths: Option<Box<BTreeMap<u8, BTreeSet<String>>>>,
+    /// `param index -> keys`: how the function changes the argument itself (path `""` of
+    /// `mutated_param_paths`), in its body and through its calls: the constant key of each item
+    /// it stores or removes (`p["k"] = v`, `del p[KEY]`, `p.pop("k")`, `p.setdefault("k", v)`),
+    /// and `None` for any other change (`p.clear()`, `p[key] = v`). A helper handed a typed
+    /// field's container or an instance holding items writes the entries of these keys
+    /// ([`TypedFieldWriteSite::key`]). Recorded only with an ownership contract
+    /// ([`Contracts::ownership`]), and then for every changed parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_store_keys: Option<Box<BTreeMap<u8, BTreeSet<Option<String>>>>>,
     /// `param index -> attributes` of the argument whose objects are changed, in place or
     /// deeper (`p.a.append(...)`, `p.a.b = v`), also through local copies and calls: the
     /// `mutated_param_paths` that are not just a rebinding of the attribute (`p.a = v`), and
@@ -1755,14 +1765,17 @@ pub struct ConstArg {
     pub positive: Option<bool>,
 }
 
-/// A constant a call passes for a parameter ([`CallSite::arguments`]), in the kinds a call
-/// target's argument list names.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// What a call passes for a parameter ([`CallSite::arguments`]): a constant, in the kinds a
+/// call target's argument list names, or a value heki cannot bound.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ArgValue {
     None,
     Bool(bool),
     Int(i64),
     Str(String),
+    /// No constant heki establishes (`depth + 2`, a parameter, a call), or constants that
+    /// differ between the ways the call may run.
+    Dynamic,
 }
 
 impl ArgValue {
@@ -1804,12 +1817,17 @@ impl ArgValue {
 }
 
 /// [`CallSite::arguments`]: each parameter a call target's argument list names
-/// ([`Contracts::marked_params`]) that the call binds to a constant it establishes, with it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// ([`Contracts::marked_params`]) that the call binds, with what it passes there; a parameter
+/// left to a default heki cannot decide, or bound to a constant of another kind (a float),
+/// has no entry.
+/// A parameter is keyed by its name, and also by its position (`"0"`, the receiver not
+/// counted) when the list names one: the position a constant is passed at, or that of the
+/// parameter a keyword binds where heki knows the callee's parameters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ArgumentValues(pub Vec<(String, ArgValue)>);
 
 impl ArgumentValues {
-    /// The constant passed for parameter `name`.
+    /// What the call passes for the parameter or position `name`.
     pub fn get(&self, name: &str) -> Option<&ArgValue> {
         self.0.iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
@@ -2320,6 +2338,28 @@ impl EffectSummary {
     /// `memo`: this change only fills a memo or initializes lazily. A path stays in
     /// `memo_param_paths` only while every change of it does.
     pub(crate) fn note_param_change(&mut self, p: u8, path: String, memo: bool) {
+        self.note_keyed_param_change(p, path, memo, None);
+    }
+
+    /// [`Self::note_param_change`]; `keys`: what a change of the argument itself (`path` `""`)
+    /// stores or removes ([`Self::param_store_keys`]), `None` when that is not recorded.
+    pub(crate) fn note_keyed_param_change(
+        &mut self,
+        p: u8,
+        path: String,
+        memo: bool,
+        keys: Option<&BTreeSet<Option<String>>>,
+    ) {
+        // Every change of the argument itself carries its keys exactly when the run has an
+        // ownership contract.
+        if path.is_empty()
+            && let Some(keys) = keys
+        {
+            (self.param_store_keys.get_or_insert_with(Box::default))
+                .entry(p)
+                .or_default()
+                .extend(keys.iter().cloned());
+        }
         let paths = self.mutated_param_paths.entry(p).or_default();
         let all_memos = self.memo_param_paths.get_or_insert_with(Box::default);
         let memos = all_memos.entry(p).or_default();
@@ -2350,6 +2390,11 @@ impl EffectSummary {
     /// leaving out the changes of the objects it holds as items or elements.
     pub fn changes_param_object(&self, p: u8) -> bool {
         self.changes_param_paths(p, |path| path != ELEMENTS_PATH)
+    }
+
+    /// What the changes of argument `p` itself store or remove ([`Self::param_store_keys`]).
+    pub(crate) fn store_keys(&self, p: u8) -> Option<&BTreeSet<Option<String>>> {
+        self.param_store_keys.as_deref().and_then(|k| k.get(&p))
     }
 
     fn changes_param_paths(&self, p: u8, counts: impl Fn(&str) -> bool) -> bool {
@@ -2773,7 +2818,7 @@ pub struct CallSite {
     /// (`Keys.of(...)`, `isinstance(x, Keys)`, `case Keys():`, [`Contracts::reference_reads`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_read: bool,
-    /// The constants the call passes for the parameters a call target's argument list names
+    /// What the call passes for the parameters a call target's argument list names
     /// (computed only for those, [`Contracts::marked_params`]; boxed: few calls have any).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Box<ArgumentValues>>,
@@ -3008,7 +3053,7 @@ impl CallSite {
         self.dispatch.as_ref()?.declared.as_ref()
     }
 
-    /// The constant the call passes for the parameter `name` ([`Self::arguments`]).
+    /// What the call passes for the parameter or position `name` ([`Self::arguments`]).
     pub fn argument(&self, name: &str) -> Option<&ArgValue> {
         self.arguments.as_ref()?.get(name)
     }
@@ -3162,6 +3207,11 @@ pub struct OptInTables {
     /// one needs besides its summary ([`OptInFacts::suggestions`]; [`AnnotationFacts`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub annotation_facts: BTreeMap<String, AnnotationFacts>,
+    /// The module-level values whose displays hold lambdas ([`lambdas::held_lambdas`]; empty
+    /// unless an effect boundary has a lambda scope, [`Contracts::lambda_scopes`]). Read through
+    /// [`FileSummary::lambda_holders`].
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub lambda_holders: BTreeSet<String>,
 }
 
 /// A call heki binds to no project function or class: of a function or class outside the
@@ -3172,7 +3222,7 @@ pub struct OptInTables {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnboundCall {
     pub span: Span,
-    /// The constants it passes so for the parameters the argument lists of call targets name.
+    /// What it passes for the parameters and positions the argument lists of call targets name.
     pub arguments: ArgumentValues,
 }
 
@@ -3237,6 +3287,14 @@ impl FileSummary {
         self.opt_in_tables
             .iter()
             .flat_map(|t| &t.kept_removals)
+            .map(String::as_str)
+    }
+
+    /// [`OptInTables::lambda_holders`] (none while the facts are not computed).
+    pub fn lambda_holders(&self) -> impl Iterator<Item = &str> {
+        self.opt_in_tables
+            .iter()
+            .flat_map(|t| &t.lambda_holders)
             .map(String::as_str)
     }
 
