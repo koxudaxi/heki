@@ -561,6 +561,32 @@ pub struct EcosystemEntry {
     /// follows the `mode` and `buffering` it passes ([`FileArgs::class`]). Boxed: three
     /// entries have one, and every entry holds the field.
     pub file_object: Option<Box<FileArgs>>,
+    /// What the call does to the file or directory a path names, for `path-boundaries`, and
+    /// where it takes the path. Boxed: few entries have one.
+    pub path_access: Option<Box<PathAccess>>,
+}
+
+/// The operation of a call on the path it is given (`EcosystemEntry::path_access`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathOp {
+    /// Reads the file's contents (`open` in a reading mode, `Path.read_text`).
+    Read,
+    /// Copies the file or the tree (`shutil.copy`, `shutil.copytree`): the path is the source.
+    Copy,
+    /// Lists the directory (`os.listdir`, `Path.glob`).
+    List,
+}
+
+/// The operation of a call and the argument naming its path. Unset `path`: the receiver
+/// (`pathlib.Path.read_text`). A call that also has `file_object` reads only in a mode that
+/// reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathAccess {
+    pub op: PathOp,
+    #[serde(default)]
+    pub path: ArgSlot,
 }
 
 /// Where a call opening a file as `io.open` does (`EcosystemEntry::file_object`) takes its
@@ -6527,6 +6553,63 @@ mod tests {
         (Some(0), &["contextvars.ContextVar.get"]),
     ];
 
+    /// `(op, the argument naming the path or none for the receiver, symbols)` of [`PathAccess`].
+    type PathAccessRow = (PathOp, Option<(u8, &'static str)>, &'static [&'static str]);
+
+    /// The calls reading, copying, or listing what a path names.
+    const PATH_ACCESSES: &[PathAccessRow] = &[
+        (
+            PathOp::Read,
+            Some((0, "file")),
+            &["builtins.open", "io.open"],
+        ),
+        (
+            PathOp::Read,
+            None,
+            &[
+                "pathlib.Path.read_text",
+                "pathlib.Path.read_bytes",
+                "pathlib.Path.open",
+            ],
+        ),
+        (
+            PathOp::List,
+            Some((0, "path")),
+            &["os.listdir", "os.scandir"],
+        ),
+        (PathOp::List, Some((0, "top")), &["os.walk"]),
+        (
+            PathOp::List,
+            Some((0, "pathname")),
+            &["glob.glob", "glob.iglob"],
+        ),
+        (
+            PathOp::List,
+            None,
+            &[
+                "pathlib.Path.iterdir",
+                "pathlib.Path.glob",
+                "pathlib.Path.rglob",
+                "pathlib.Path.walk",
+            ],
+        ),
+        (
+            PathOp::Copy,
+            Some((0, "src")),
+            &[
+                "shutil.copy",
+                "shutil.copy2",
+                "shutil.copyfile",
+                "shutil.copytree",
+            ],
+        ),
+        (
+            PathOp::Copy,
+            None,
+            &["pathlib.Path.copy", "pathlib.Path.copy_into"],
+        ),
+    ];
+
     const RESULTS_OF: &[(u8, bool, &[&str])] = &[
         (
             0,
@@ -6742,6 +6825,18 @@ mod tests {
                             sorted_by_default: *sorted_by_default,
                         },
                     );
+                let path_access = PATH_ACCESSES
+                    .iter()
+                    .find(|(.., symbols)| symbols.contains(&symbol.as_str()))
+                    .map(|(op, path, _)| {
+                        Box::new(PathAccess {
+                            op: *op,
+                            path: path.map_or_else(ArgSlot::default, |(arg, param)| ArgSlot {
+                                arg: Some(arg),
+                                param: Some(param.to_owned()),
+                            }),
+                        })
+                    });
                 let delegates_to =
                     queryset_delegates(&symbol).unwrap_or_else(|| expected.delegates_to.clone());
                 let effect_through = (SAVES_THROUGH_MODEL.contains(&symbol.as_str()))
@@ -6758,6 +6853,7 @@ mod tests {
                     writes_in_order,
                     result_of,
                     returns_held,
+                    path_access,
                     ..expected.clone()
                 };
                 assert_eq!(kb.lookup(&symbol), Some(&expected), "{symbol}");

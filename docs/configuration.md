@@ -286,6 +286,7 @@ Contracts declare what no type can say. Each kind is an array of tables with its
 | [`readonly-returns`](#readonly-returns) | results every caller shares | `MUT202` | heuristic |
 | [`invalidation`](#invalidation) | writes that must be announced | `MUT208` | heuristic |
 | [`import-boundaries`](#import-boundaries) | which modules a module may import (experimental) | `IMP201`; `IMP202` with `unresolved = "report"` | heuristic |
+| [`path-boundaries`](#path-boundaries) | which files below a directory a scope must not read, copy, or list (experimental) | `EFF202` | heuristic |
 
 - An `*-owners` contract protects its `targets` and lists who may touch them. A
   `*-boundaries` contract is drawn around the code it names (`scopes`, `importers`) and lists
@@ -371,7 +372,8 @@ Contracts declare what no type can say. Each kind is an array of tables with its
 A configuration with many tables of one kind repeats the same values in each. A defaults table
 per kind, named `<kind>-defaults` (`[tool.heki.call-owners-defaults]`,
 `[tool.heki.effect-boundaries-defaults]`, and one for each of `write-owners`, `read-owners`,
-`call-owners`, `effect-boundaries`, `readonly-returns`, `invalidation`, and `import-boundaries`),
+`call-owners`, `effect-boundaries`, `readonly-returns`, `invalidation`, `import-boundaries`, and
+`path-boundaries`),
 sets the keys that every table of its kind takes when it does not set them:
 
 ```toml
@@ -1697,6 +1699,35 @@ from pkg._runtime import c  # IMP201: allowed only through a relative import
   run while it loads): how the modules on a chain import each other is theirs, and a module of the
   key that a chain reaches is allowed.
 - A report's target is the module imported, as for the other reports of the contract.
+
+### `path-boundaries`
+
+```toml
+[[tool.heki.path-boundaries]]
+name = "expected-outputs"
+roots = ["tests/data/expected"]
+scopes = ["tests.*"]
+exempt-scopes = ["tests.conftest.*"]
+forbid = ["read", "copy", "list"]
+sanitizers = ["tests.conftest.stored_expected"]
+```
+
+Which files and directories below `roots` the functions of `scopes` must not read, copy, or list,
+checked by [`EFF202`](rules/path-boundary-violation.md) (experimental: the table's keys and what
+it counts can still change). A call is reported when heki builds its path from a constant path at
+or below a root: `__file__`, module constants (also imported ones), locals, `/`, `joinpath`,
+`os.path.join`, `.parent`, a loop over a tuple or list display.
+
+| Key | Default | Meaning |
+| --- | ------- | ------- |
+| `roots` | `[]` | directories relative to the project root, with `/` between their names |
+| `scopes` | `[]` | the functions checked (dotted patterns, as for `effect-boundaries`) |
+| `exempt-scopes` | `[]` | the functions of `scopes` that are not checked |
+| `forbid` | `[]` | the operations reported: `read`, `copy`, `list` |
+| `sanitizers` | `[]` | project functions whose result may be read or copied, though it names a file below a root; listing it is reported |
+| `unresolved` | `"ignore"` | `"report"`: also report a call on a path heki cannot place (a parameter, another call's result, a path relative to the working directory) |
+| `message` | none | the help of every report |
+| `fail` | `false` | as for the other contracts ([below](#failing-on-a-contract)) |
 
 ### Failing on a contract
 

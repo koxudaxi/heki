@@ -713,6 +713,19 @@ pub const CORE_RULES: &[RuleMeta] = &[
         doc: include_str!("../rule-docs/EFF201.md"),
     },
     RuleMeta {
+        code: "EFF202",
+        slug: "path-boundary-violation",
+        family: RuleFamily::Eff,
+        certainty: Certainty::Heuristic,
+        activation: Activation::Contract,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        summary: "Reading, copying, or listing a file whose path is built from a constant path below a root of a declared `path-boundaries` contract, in one of its scopes.",
+        doc: include_str!("../rule-docs/EFF202.md"),
+    },
+    RuleMeta {
         code: "DATA101",
         slug: "loop-carried-concat",
         family: RuleFamily::Data,
@@ -1117,6 +1130,16 @@ pub enum RuleConfigError {
     },
     #[error("{0} `invalidation` contracts declared; at most {MAX_INVALIDATIONS} are supported")]
     TooManyInvalidations(usize),
+    /// A `forbid` token or a `roots` entry of a path boundary heki cannot read.
+    #[error(
+        "invalid `{key}` entry `{value}` in path-boundaries `{contract}` (expected {expected})"
+    )]
+    PathBoundaryEntry {
+        contract: String,
+        key: &'static str,
+        value: String,
+        expected: &'static str,
+    },
 }
 
 impl Explain for RuleConfigError {
@@ -1153,6 +1176,13 @@ impl Explain for RuleConfigError {
             Self::UnknownForbid { boundary: name, token, values, .. } => (
                 problem.did_you_mean(near(token, values)),
                 boundary(name, "forbid", Some(token)),
+            ),
+            Self::PathBoundaryEntry { contract, key, value, .. } => (
+                match *key {
+                    "forbid" => problem.did_you_mean(near(value, eff_rules::PATH_OPERATIONS)),
+                    _ => problem.help("write a root as a directory relative to the project root, with `/` between its names: `\"tests/data/expected\"`"),
+                },
+                in_table("path-boundaries", contract, Some(key), Some(value)),
             ),
             Self::MissingTargets { boundary: name, token, key } => (
                 problem.help(format!("add `{key}` to the boundary, or take `{token}` out of `forbid`")),
@@ -1434,6 +1464,7 @@ pub fn check_project(
         snapshot::mut103(&cx, snap, &mut out);
     }
     let readonly = mut_rules::ReadOnlyReturns::new(&cx)?;
+    let path_boundaries = eff_rules::PathBoundaries::new(&cx)?;
     // Assumption A1(b) is project-wide: one module patching `builtins` taints them all.
     let opt_opts = heki_soundness::AnalysisOptions {
         project_patches_builtins: extras.project_patches_builtins.unwrap_or_else(|| {
@@ -1467,6 +1498,7 @@ pub fn check_project(
             eff_rules::eff114(&cx, u, &mut d);
             eff_rules::eff115(&cx, u, &mut d);
             eff_rules::eff116(&cx, u, &mut d);
+            eff_rules::eff202(&cx, &path_boundaries, u, &mut d);
             data_rules::data101(&cx, u, &mut d);
             opt_rules::opt(&cx, u, &opt_opts, &mut d);
             opt_rules::opt112(&cx, u, &mut d);

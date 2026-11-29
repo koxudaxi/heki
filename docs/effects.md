@@ -1,6 +1,6 @@
 # Async and Execution Effects
 
-heki finds blocking calls in async code, database queries and clients in loops, and lock and task hazards, keeps scopes free of an effect with `effect-boundaries`, and reports functions that gained an effect with `heki snapshot`.
+heki finds blocking calls in async code, database queries and clients in loops, and lock and task hazards, keeps scopes free of an effect with `effect-boundaries` and away from the files below a directory with `path-boundaries` (experimental), and reports functions that gained an effect with `heki snapshot`.
 
 An effect is what a call does besides returning a value: it waits on the network, sends a query, takes a lock, writes a field. heki follows effects through helper calls and across files, so a report names the function that does the work and the chain of calls that leads to it. [Rules](rules/index.md) has one page per rule, and [Contracts](configuration.md#contracts) has every contract key.
 
@@ -296,6 +296,19 @@ A call that heki resolves to many functions, such as one through a table of more
 
 An `allowed-callees`, `allow-writes`, or `allow-reads` entry can say why it is allowed: list it in a [group with a `reason`](configuration.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the boundary or its defaults table so that an entry without one is a configuration error.
 
+`path-boundaries` (experimental) keeps scopes from reading, copying, or listing the files below a directory: tests that must not read the expected outputs they are compared with, except through the helper that stores them. A call that reads, copies, or lists a path heki builds from a constant path at or below a root (`__file__`, module constants, also imported ones, locals, `/`, `joinpath`, `os.path.join`, `.parent`) is reported as [`EFF202`](rules/path-boundary-violation.md) (heuristic, contract, experimental). The result of a `sanitizers` function may be read or copied, not listed, and a path heki cannot place (a parameter, another call's result) is reported only with `unresolved = "report"`.
+
+```toml
+# heki.toml
+[[path-boundaries]]
+name = "expected-outputs"
+roots = ["tests/data/expected"]
+scopes = ["tests.*"]
+exempt-scopes = ["tests.conftest.*"]
+forbid = ["read", "copy", "list"]
+sanitizers = ["tests.conftest.stored_expected"]
+```
+
 ## 📸 Public API effect changes across pull requests
 
 A change in what a public function does is worth a review even when no rule fires: it starts changing an argument, or doing network I/O. `heki snapshot` saves the effect summaries of the project, and `MUT103` ([`summary-effect-regression`](rules/summary-effect-regression.md), heuristic, opt-in) reports each function that gained an effect since.
@@ -327,7 +340,7 @@ The run exits with code 1. When the new effect is intended, refresh the snapshot
 
 ## 👉 Next steps
 
-- [Configuration: effect-boundaries](configuration.md#effect-boundaries) lists every key and `forbid` token.
+- [Configuration: effect-boundaries](configuration.md#effect-boundaries) lists every key and `forbid` token, and [path-boundaries](configuration.md#path-boundaries) the keys of a path boundary.
 - [Adopting heki in a code base](adoption.md) shows how to start with a baseline, and has the [blocking and database-write contracts of a web service](adoption.md#an-async-web-or-database-service) to copy.
 - `heki inspect app.render.render_page` (experimental) shows what one function reaches, with the call chains. See [Coding agents](coding-agents.md#what-a-function-does-heki-inspect-experimental).
 - [State Ownership and Mutation](ownership.md) covers the contracts about who may change, read, or call a thing, and the rules for borrowed, shared, and single-use values.
