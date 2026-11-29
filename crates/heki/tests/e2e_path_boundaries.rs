@@ -335,6 +335,7 @@ def test_g(name: str, raw: bytes, paths: list[Path]):
     parts[LAST].read_text()
     (EXPECTED / name).with_suffix(".txt").read_text()
     Path(__file__).parent.parent.parent.joinpath("x").read_text()
+    open(os.path.join(EXPECTED, os.path.join("a", __file__))).read()
 "#;
     assert_eq!(reports("path_unplaced_ignored", "", test), []);
     let found = reports("path_unplaced", "unresolved = \"report\"\n", test);

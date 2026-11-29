@@ -441,10 +441,9 @@ where
 
     /// The items of the display a loop's iterator iterates.
     fn display_of_iterator(&self, iter: VarId) -> Option<&'i [VarId]> {
-        match &(self.def)(iter)?.kind {
-            InstKind::MakeIter { iterable, .. } => self.display(*iterable),
-            _ => None,
-        }
+        // The iterator of a loop is its `MakeIter`, whose one operand is the iterable.
+        let iterable = (self.def)(iter)?.kind.operands().first().copied()?;
+        self.display(iterable)
     }
 
     fn index(&self, var: VarId) -> Option<i64> {
