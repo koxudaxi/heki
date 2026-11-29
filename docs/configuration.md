@@ -1418,8 +1418,10 @@ or without the key; what it gives is not counted again.
 A read names no module by its spelling, so a module of `relative-imports` is allowed. A read
 loads nothing: with `reach`, it is judged in its importer only. The report's target is the
 module, so an import and a read of the same module in one function share one baseline entry,
-which counts both. A load of a name bound to the module (`impl.helper()` after `impl =
-pkg._impl`) is no further read. `sys.modules["m"]` is taken to hold the module `m`: a module
+which counts both. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:`
+it counts only with `type-checking = "report"` (`` reads `pkg._impl` by value under
+`TYPE_CHECKING` ``), and `reach = "import-time"` counts only the reads of the module body. A load
+of a name bound to the module (`impl.helper()` after `impl = pkg._impl`) is no further read. `sys.modules["m"]` is taken to hold the module `m`: a module
 that puts another object there is not modelled.
 - With `reach`, each module reached is reported once per importer, at the import of the importer
   that starts a shortest chain to it, with the other steps as related locations. A step through

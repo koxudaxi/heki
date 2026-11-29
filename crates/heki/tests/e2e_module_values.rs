@@ -133,6 +133,11 @@ async def no_names_taken():
 
 async def submodule_by_getattr():
     getattr(pkg, "slow").wait()
+
+
+async def held_names():
+    names = ["wait"]
+    __import__("pkg.slow", fromlist=names).wait()
 "#,
     );
     p.write(
@@ -147,14 +152,16 @@ async def submodule_by_getattr():
             "app/run.py:14 names_taken",
             "app/run.py:18 no_names_taken",
             "app/run.py:22 submodule_by_getattr",
+            "app/run.py:27 held_names",
             "pkg/own.py:5 own_package",
         ]
     );
 }
 
 /// What heki cannot name stays unresolved: a name or package that is not constant, a `level`
-/// other than `0`, names to take that are not constant, a key that is not constant, and the
-/// package `__import__` gives, which binds no `wait`.
+/// other than `0`, names to take that are not constant or held in a list that changes before
+/// the call, a key that is not constant, and the package `__import__` gives, which binds no
+/// `wait`.
 #[test]
 fn values_heki_cannot_name_stay_unknown() {
     let p = project(
@@ -185,6 +192,18 @@ async def computed_key(key):
 
 async def package_only():
     __import__("pkg.slow").wait()
+
+
+async def names_cleared():
+    names = ["wait"]
+    names.clear()
+    __import__("pkg.slow", fromlist=names).wait()
+
+
+async def names_added():
+    names = []
+    names.append("wait")
+    __import__("pkg.slow", fromlist=names).slow.wait()
 "#,
     );
     assert_eq!(blocking(&p), Vec::<String>::new());

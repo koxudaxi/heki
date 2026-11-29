@@ -4475,7 +4475,8 @@ impl<'a> Extractor<'a> {
             _ => false,
         };
         if reached {
-            let read = ExternalAccess::new(AccessKind::ModuleRead, module.clone(), span);
+            let timing = AccessKind::ModuleRead(self.timing_at(span));
+            let read = ExternalAccess::new(timing, module.clone(), span);
             self.external.push(read);
         }
     }

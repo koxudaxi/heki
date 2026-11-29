@@ -22,7 +22,7 @@ use crate::types::{Added, Args, Elem, Held, Ty, generic, typing_generic};
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
 use heki_env::HekiConfig;
-use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Visit, reach};
+use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Use, Visit, reach};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, ConstLiteral, FnIndex, FunctionId, FunctionKind, GlobalStores,
     Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator, VarId,
@@ -11320,21 +11320,64 @@ pub(crate) fn passed_var(
 
 /// Whether the value `names` holds, passed as the names an import takes from its module
 /// (`__import__`'s `fromlist`), is empty: `None` or an empty display, against a display of
-/// elements none of which unpacks an iterable. `None` for any other value.
+/// elements none of which unpacks an iterable. A list counts only when the call is all that
+/// reads it ([`read_once`]). `None` for any other value.
 fn takes_no_names(shape: &FnShape<'_>, names: VarId) -> Option<bool> {
     let root = shape.copy_root(names);
+    let displayed =
+        |elems: &[VarId]| (shape.first_starred(root).is_none()).then_some(elems.is_empty());
     match &shape.inst(root)?.kind {
         InstKind::Const {
             literal: ConstLiteral::None,
             ..
         } => Some(true),
         InstKind::AllocBuiltin {
-            kind: BuiltinKind::List | BuiltinKind::Tuple,
+            kind: BuiltinKind::Tuple,
             elems,
             ..
-        } if shape.first_starred(root).is_none() => Some(elems.is_empty()),
+        } => displayed(elems),
+        InstKind::AllocBuiltin {
+            kind: BuiltinKind::List,
+            elems,
+            ..
+        } if read_once(shape, root) => displayed(elems),
         _ => None,
     }
+}
+
+/// Whether one instruction, and copies, are all that read the value `root`: the call passing
+/// it then gets the object as it was made. Another reader may change it first
+/// (`names.clear()`, `names.append(n)`, a callee or a closure holding it), and a phi or a
+/// terminator hands it on.
+fn read_once(shape: &FnShape<'_>, root: VarId) -> bool {
+    let f = shape.f;
+    let copied = |read: &Use| match *read {
+        Use::Inst(b, i) => match &f.block(b).insts[i as usize].kind {
+            InstKind::Copy { dst, .. } => Some(Some(*dst)),
+            _ => Some(None),
+        },
+        Use::Phi(..) | Use::Terminator(_) => None,
+    };
+    let copies = |v: VarId, out: &mut Vec<VarId>| {
+        out.extend(shape.readers(v).iter().filter_map(|r| copied(r).flatten()));
+    };
+    let budget = Budget::of_function("heki_effect::resolver::read_once", f);
+    let mut reads = 0;
+    let walked = reach(&budget, [root], copies, |v| {
+        let only_once = shape.readers(v).iter().all(|r| match copied(r) {
+            Some(Some(_)) => true,
+            Some(None) => {
+                reads += 1;
+                reads == 1
+            }
+            None => false,
+        });
+        match only_once {
+            true => Visit::Expand,
+            false => Visit::Stop(()),
+        }
+    });
+    walked == Answer::Known(None) && reads == 1
 }
 
 /// What a call binds to a parameter of the callable ([`bound_arg`]).
@@ -11974,6 +12017,7 @@ pub struct TypeCtx<'a> {
     pub layer1: Option<&'a EffectiveSoundnessKb>,
     module_name: String,
     ir: &'a ModuleIr,
+    pub(crate) semantic: &'a SemanticModel,
     /// `Import` instruction span -> bound fqn (relative imports resolved).
     import_by_span: FxHashMap<Span, String>,
     /// Inference state shared by the functions of the module (child scopes and their parents).
@@ -12095,6 +12139,7 @@ impl<'a> TypeCtx<'a> {
             layer1: None,
             module_name: input.module_name.clone(),
             ir: input.ir,
+            semantic: input.semantic,
             import_by_span,
             scopes: crate::infer::Scopes::default(),
             captured: std::sync::OnceLock::new(),

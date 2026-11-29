@@ -8,6 +8,7 @@ use super::{Call, Extractor, Passed, Val, is_dotted_name};
 use crate::environment::absolute_module_name;
 use crate::imports::{ImportForm, ImportHandlers, ImportSite, Named, Spelling, Timing};
 use crate::resolver;
+use heki_ast::Span;
 use heki_ir::walk::Answer;
 use heki_ir::{BlockId, LastBindings, VarId};
 use heki_kb::ArgSlot;
@@ -91,6 +92,19 @@ impl Extractor<'_> {
         }
     }
 
+    /// When code of the function at `span` runs, as an import statement there would: never
+    /// under `if TYPE_CHECKING:` (`heki_semantic::SemanticModel::in_type_checking`), else while
+    /// the module loads in its body, and when the function runs elsewhere.
+    pub(super) fn timing_at(&self, span: Span) -> Timing {
+        if self.cx.semantic.in_type_checking(span.start) {
+            Timing::TypeChecking
+        } else if self.key.qualname == "<module>" {
+            Timing::Body
+        } else {
+            Timing::Function
+        }
+    }
+
     /// Record a call in block `bb` as an import site of `form`.
     fn push_import_site(
         &mut self,
@@ -99,7 +113,6 @@ impl Extractor<'_> {
         form: ImportForm,
         (modules, spelling): (Answer<Vec<Named>>, Spelling),
     ) {
-        let in_module_body = self.key.qualname == "<module>";
         // A class body's own paths say nothing of whether its class statement runs.
         let unconditional =
             !self.f.is_class_body && LastBindings::of(self.shape).always_runs(self.shape, bb);
@@ -109,11 +122,7 @@ impl Extractor<'_> {
             form,
             modules,
             spelling,
-            timing: Answer::Known(if in_module_body {
-                Timing::Body
-            } else {
-                Timing::Function
-            }),
+            timing: Answer::Known(self.timing_at(call.span)),
             handled: (self.import_handlers)
                 .get_or_init(|| ImportHandlers::new(self.shape, &self.cx.ir().constants.shadowed))
                 .taken_at(bb),

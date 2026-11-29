@@ -903,7 +903,8 @@ impl<'r, 'g> Run<'r, '_, 'g> {
     /// Contract `c` on the modules that module `m` reaches by value (`module-reads`,
     /// `heki_effect::AccessKind::ModuleRead`): each read is judged as an import of its module
     /// that names no module by its spelling, so a module of `relative-imports` is allowed. A
-    /// read loads nothing, so a `reach` contract judges it in its importer alone. Its report's
+    /// read loads nothing, so a `reach` contract judges it in its importer alone, counted by the
+    /// timing an import there would have (`type-checking`, `reach = "import-time"`). Its report's
     /// target is the module, as an import's is: an import and a read of one module in one
     /// function share one baseline entry.
     fn module_reads(&mut self, c: usize, m: u32) {
@@ -914,24 +915,21 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let Some(file) = self.cx.index.files.get(path) else {
             return;
         };
-        let mut reads: Vec<(&str, &heki_effect::ExternalAccess)> = (file.external_accesses.iter())
-            .filter(|(key, _)| key.module == importer)
-            .flat_map(|(key, accesses)| {
-                (accesses.iter())
-                    .filter(|a| a.kind == AccessKind::ModuleRead)
-                    .map(|a| (key.qualname.as_str(), a))
-            })
-            .collect();
+        let mut reads: Vec<(&str, &heki_effect::ExternalAccess, Timing)> =
+            (file.external_accesses.iter())
+                .filter(|(key, _)| key.module == importer)
+                .flat_map(|(key, accesses)| {
+                    accesses.iter().filter_map(|a| match a.kind {
+                        AccessKind::ModuleRead(timing) => Some((key.qualname.as_str(), a, timing)),
+                        _ => None,
+                    })
+                })
+                .collect();
         reads.sort_by(|a, b| {
             (a.1.span.start, a.0, &a.1.name).cmp(&(b.1.span.start, b.0, &b.1.name))
         });
         let unit = (self.cx.unit(path)).expect("reports are of checked modules");
-        for (qualname, read) in reads {
-            let timing = if qualname == "<module>" {
-                Timing::Body
-            } else {
-                Timing::Function
-            };
+        for (qualname, read, timing) in reads {
             if !contract.counts(Answer::Known(timing)) {
                 continue;
             }
@@ -944,10 +942,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 continue;
             };
             let broken = [(read.name.clone(), breach)];
-            let message = format!(
-                "`{qualname}` reads {}",
-                contract.breaks_text(&broken, " by value")
-            );
+            let how = match timing {
+                Timing::TypeChecking => " by value under `TYPE_CHECKING`",
+                _ => " by value",
+            };
+            let message = format!("`{qualname}` reads {}", contract.breaks_text(&broken, how));
             let entries: Vec<ContractEntry> = (breach.entry.into_iter())
                 .map(|(list, position)| ContractEntry::new(c, list, position))
                 .collect();
