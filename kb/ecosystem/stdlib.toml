@@ -4662,3 +4662,39 @@ versions = "CPython 3.11, 3.14"
 decorators = ["dataclasses.dataclass"]
 reads = "fields"
 versions = "CPython 3.11, 3.14"
+
+# --- Calls replacing an attribute or an item (`[[patches]]`) ---
+# `unittest.mock.patch` and its attributes make patchers: each replaces its target where it is
+# applied (a `with`, the function it decorates, `start()`), with `new` or, without it, a
+# `MagicMock` (an `AsyncMock` for an `async def`). A string target names the object by the
+# longest prefix that is a module, then attributes (`pkgutil.resolve_name`).
+
+[[patches]]
+symbol = "unittest.mock.patch"
+writes = "attribute"
+value-keyword = "new"
+dotted = { target = 0, value = 1 }
+patcher = true
+
+[[patches]]
+symbol = "unittest.mock.patch.object"
+writes = "attribute"
+object = 0
+name = 1
+value = 2
+value-keyword = "new"
+patcher = true
+
+[[patches]]
+symbol = "unittest.mock.patch.dict"
+writes = "items"
+object = 0
+dotted = { target = 0 }
+patcher = true
+
+[[patches]]
+symbol = "unittest.mock.patch.multiple"
+writes = "attributes"
+object = 0
+dotted = { target = 0 }
+patcher = true

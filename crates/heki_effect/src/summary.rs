@@ -28,6 +28,7 @@ use crate::one_at_a_time;
 use crate::order_flow;
 use crate::ownership::{self, LocalOrigins, Origins, ParamRole, ReturnOrigins, Source};
 use crate::partial::Partial;
+use crate::patches::{self, Holder, Name, Named, PatchWrite};
 use crate::readonly::{
     self, ContainerKind, ContractSharing, Derivation, ProtectedReturn, ReturnStep,
     container_mutator,
@@ -844,7 +845,7 @@ struct CellAlias {
 type CellAliases = FxHashMap<CellKey, CellAlias>;
 
 /// The object a typed write changes, as its write site records it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Written {
     /// `TypedFieldWriteSite::obj_params`.
     params: u64,
@@ -3386,6 +3387,9 @@ impl<'a> Extractor<'a> {
         self.construct_raised(raised);
         self.must_through_one_of();
         self.param_call_facts();
+        if self.contracts.is_some() {
+            self.decorator_patches();
+        }
         if self.contracts.is_some_and(|c| c.import_probes()) {
             self.import_probes();
         }
@@ -10028,6 +10032,156 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// The writes of the patchers decorating the function (`@mock.patch("pkg.api.run")`), which
+    /// replace their targets while it runs: written at its definition, from the decorator's
+    /// text, which names the target by a string constant or by a name its module binds.
+    fn decorator_patches(&mut self) {
+        let module = self.cx.module;
+        for text in &self.f.decorators {
+            let Some(patch) = (module.decorator_symbol(text)).and_then(|s| self.cx.kb.patch(&s))
+            else {
+                continue;
+            };
+            if !patch.patcher {
+                continue;
+            }
+            let (args, kwargs) = resolver::call_text_args(text);
+            let constant = |a: &str| resolver::string_literal(a).map(str::to_owned);
+            let string = |a: &str| match constant(a) {
+                Some(text) => Some(Some(text)),
+                None => resolver::spells_string(a).then_some(None),
+            };
+            let writes = patches::patch_writes(patch, &args, &kwargs, string);
+            for write in writes {
+                let (holder, name) = match write {
+                    PatchWrite::Attr { holder, name, .. } => {
+                        let name = match name {
+                            Name::Arg(a) => constant(a),
+                            Name::Named(n) => Some(n),
+                            Name::Unknown => None,
+                        };
+                        (holder, name)
+                    }
+                    PatchWrite::Items { holder, name } => (holder, name),
+                    PatchWrite::Item { .. } => continue,
+                };
+                let holder = match holder {
+                    Holder::Arg(a) => module
+                        .resolve_dotted(a, false)
+                        .map_or(Holder::Unknown, Holder::Dotted),
+                    Holder::Dotted(d) => Holder::Dotted(d),
+                    Holder::Unknown => Holder::Unknown,
+                };
+                let kind = if patch.writes == heki_kb::PatchWrites::Items {
+                    WriteKind::ContainerMut
+                } else {
+                    WriteKind::SetAttr
+                };
+                self.named_patch(&holder, name.as_deref(), kind, self.f.span);
+            }
+        }
+    }
+
+    /// Whether the call at `span` is a decorator of a statement of the function.
+    fn decorates(&self, span: Span) -> bool {
+        (self.cx.ir().statement_uses_of(self.f.id)).any(|(_, at)| at == span)
+    }
+
+    /// Record a write a patch call makes at `span` ([`patches::patch_writes`]), as the
+    /// assignment, `del`, or item store it stands for.
+    fn patch_write(&mut self, write: PatchWrite<VarId>, deletes: bool, span: Span) {
+        let kind = if deletes {
+            WriteKind::AttrDelete
+        } else {
+            WriteKind::SetAttr
+        };
+        match write {
+            // A module or class the argument names is the object a dotted string names.
+            PatchWrite::Attr {
+                holder: Holder::Arg(obj),
+                name,
+                ..
+            } if let Some(Val::Ref(fqn)) = self.val(obj) => {
+                let holder = Holder::Dotted(fqn.clone());
+                let name = match name {
+                    Name::Arg(n) => self.resolved_str(n),
+                    Name::Named(n) => Some(n),
+                    Name::Unknown => None,
+                };
+                self.named_patch(&holder, name.as_deref(), kind, span);
+            }
+            PatchWrite::Attr {
+                holder: Holder::Arg(obj),
+                name,
+                ..
+            } => {
+                let name = match name {
+                    Name::Arg(n) => self.key_name(n),
+                    Name::Named(n) => AttrName::Named(n.into()),
+                    Name::Unknown => AttrName::Unknown,
+                };
+                let owner = self.owner_of(obj);
+                self.write_named(owner, &name, deletes, kind, span);
+            }
+            PatchWrite::Attr { holder, name, .. } => {
+                let name = match name {
+                    Name::Named(n) => Some(n),
+                    _ => None,
+                };
+                self.named_patch(&holder, name.as_deref(), kind, span);
+            }
+            PatchWrite::Item { container, key } => {
+                let key_const = self.resolved_str(key);
+                self.subscript_write(container, key_const.as_deref(), key, deletes, span);
+            }
+            PatchWrite::Items {
+                holder: Holder::Arg(obj),
+                ..
+            } => {
+                let key = (None, EntryKey::Written);
+                self.container_mut(obj, "update", true, None, key, span);
+            }
+            PatchWrite::Items { holder, name } => {
+                self.named_patch(&holder, name.as_deref(), WriteKind::ContainerMut, span);
+            }
+        }
+    }
+
+    /// A write of `kind` of the attribute `name` of the object a dotted string or a decorator
+    /// names (`holder`): a module's global, a class attribute, a name outside the project, or,
+    /// when heki cannot name the object or the attribute, an unresolved write.
+    fn named_patch(
+        &mut self,
+        holder: &Holder<VarId>,
+        name: Option<&str>,
+        kind: WriteKind,
+        span: Span,
+    ) {
+        let named = match holder {
+            Holder::Dotted(text) => patches::named(self.cx.project, text),
+            _ => Named::Unknown,
+        };
+        let Some(name) = name else {
+            return self.unresolved(Unresolved::Anything, None, kind, span);
+        };
+        match named {
+            Named::Module(module) => {
+                let access = AccessKind::NamespaceWrite(Some(kind));
+                self.namespace_access(&module, name, access, span);
+            }
+            Named::Class(class) => {
+                let key = (None, EntryKey::Written);
+                self.typed_site(class, name, key, kind, span, Written::default());
+            }
+            Named::Outside(holder) => {
+                self.external_write(format!("{holder}.{name}"), None, kind, span)
+            }
+            Named::Unknown => {
+                self.unresolved(Unresolved::Receiver(name.to_owned()), None, kind, span)
+            }
+        }
+    }
+
     /// The call of the library's `symbol` at `span`; `own` when the instruction at [`Self::pos`]
     /// makes it, whose targets are then complete when the instruction's are
     /// ([`Self::targets_complete`]).
@@ -10041,6 +10195,23 @@ impl<'a> Extractor<'a> {
         own: bool,
     ) {
         let args = passed.args;
+        if let Some(patch) = self.cx.kb.patch(&symbol) {
+            // A patcher used as a decorator replaces its target in the function it decorates.
+            if !(patch.patcher && self.decorates(span)) {
+                let kwargs: Vec<(Option<&str>, VarId)> = (passed.kwargs.iter())
+                    .map(|(k, v)| (k.as_deref(), *v))
+                    .collect();
+                let string = |v: VarId| match self.resolved_str(v) {
+                    Some(text) => Some(Some(text)),
+                    None => matches!(self.val(v), Some(Val::Inst(c, _)) if c == "builtins.str")
+                        .then_some(None),
+                };
+                let writes = patches::patch_writes(patch, args, &kwargs, string);
+                for write in writes {
+                    self.patch_write(write, patch.deletes, span);
+                }
+            }
+        }
         if symbol == "builtins.setattr" || symbol == "builtins.object.__setattr__" {
             let Some(obj) = args.first() else { return };
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));

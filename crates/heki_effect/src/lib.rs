@@ -55,6 +55,7 @@ pub mod dispatch;
 pub mod order_flow;
 pub mod ownership;
 mod partial;
+mod patches;
 mod query;
 pub mod readonly;
 mod report;

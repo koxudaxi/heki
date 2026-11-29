@@ -2802,6 +2802,46 @@ fn single<'s>(parts: &[&'s str]) -> Option<&'s str> {
 
 /// A decorator's head and the arguments of its call (`record` and `frozen=False` of
 /// `record(frozen=False)`; no arguments without a call).
+/// The positional and keyword arguments of the call `text` spells (`f(a, "b", new=c)`), as
+/// texts.
+pub(crate) fn call_text_args(text: &str) -> (Vec<&str>, Vec<(Option<&str>, &str)>) {
+    let (_, inner) = decorator_parts(text);
+    let mut args = Vec::new();
+    let mut kwargs = Vec::new();
+    for arg in split_top_level(inner, ',').into_iter().map(str::trim) {
+        if arg.is_empty() {
+            continue;
+        }
+        if let Some(rest) = arg.strip_prefix("**") {
+            kwargs.push((None, rest));
+        } else if let Some((k, v)) = arg.split_once('=')
+            && k.trim().chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !v.starts_with('=')
+        {
+            kwargs.push((Some(k.trim()), v.trim()));
+        } else {
+            args.push(arg);
+        }
+    }
+    (args, kwargs)
+}
+
+/// Whether `text` spells a string literal of any kind (`"a"`, `f"pkg.{name}"`, `r"a"`).
+pub(crate) fn spells_string(text: &str) -> bool {
+    let body = text
+        .trim()
+        .trim_start_matches(|c: char| "rRbBuUfFtT".contains(c));
+    body.starts_with(['"', '\''])
+}
+
+/// The text of the string literal `text` spells, when it is a plain one (no prefix, no escape).
+pub(crate) fn string_literal(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let quote = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let inner = text.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!inner.contains(['\\', quote])).then_some(inner)
+}
+
 fn decorator_parts(text: &str) -> (&str, &str) {
     match text.split_once('(') {
         Some((h, rest)) => (h.trim(), rest.trim_end().strip_suffix(')').unwrap_or(rest)),
