@@ -2890,7 +2890,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             .filter(|f| !f.kw_only)
             .map(|f| &*f.name)
             .collect();
-        let named = |k: &Option<String>| fields.iter().any(|f| Some(&*f.name) == k.as_deref());
+        let named = |k: &Option<String>| fields.iter().any(|f| Some(f.keyword()) == k.as_deref());
         if call.args.len() > positional.len() || !call.kwargs.iter().all(|(k, _)| named(k)) {
             return None;
         }
@@ -2901,7 +2901,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             let by_keyword = call
                 .kwargs
                 .iter()
-                .find_map(|(k, v)| (k.as_deref() == Some(&*field.name)).then_some(v));
+                .find_map(|(k, v)| (k.as_deref() == Some(field.keyword())).then_some(v));
             let held = match (by_position, by_keyword) {
                 (Some(_), Some(_)) => return None,
                 (Some(v), None) | (None, Some(v)) => self.fact(*v).elem(),

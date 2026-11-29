@@ -14,8 +14,9 @@
 //! Each premise changed leaves the call unresolved: a dataclass with a `__post_init__`, a field
 //! a method stores through `object.__setattr__`, a field of a class nothing guards that some code
 //! stores, a copy given other values (`dataclasses.replace`), a table something adds values of
-//! unknown type to, `**` unpacking, a subclass of a named tuple, a field specifier of a
-//! transform, a metaclass transform, a factory that may return `None` or is annotated with a
+//! unknown type to, `**` unpacking, a subclass of a named tuple, a field specifier the transform
+//! does not list or passed a keyword heki does not read, a metaclass transform defining
+//! `__call__`, a factory that may return `None` or is annotated with a
 //! class, a plain `partial` read on an instance (Python 3.14 binds the instance to it, older
 //! versions do not), and a `partial` holding a positional argument.
 //!
@@ -900,6 +901,297 @@ fn a_dataclass_or_transform_field_holds_what_its_constructions_pass() {
     check_marks("function_values_generated", GENERATED_DEFS, GENERATED_CALLS);
 }
 
+const BUILT_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, dataclass_transform
+
+from ext.meta import ExternalMeta
+from pkg.model import Field, noop, require
+
+OPTIONS: dict[str, Any] = {}
+KW = True
+NAME = "hook"
+
+
+def model_field(
+    *,
+    default: Any = None,
+    init: bool = True,
+    kw_only: bool = False,
+    alias: str | None = None,
+    converter: Any = None,
+) -> Any:
+    return default
+
+
+def other_field(*, default: Any = None) -> Any:
+    return default
+
+
+@dataclass_transform(field_specifiers=(model_field,))
+def model(cls: Any) -> Any:
+    return cls
+
+
+@dataclass_transform(kw_only_default=True)
+class ModelMeta(type):
+    pass
+
+
+class CallingMeta(ModelMeta):
+    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+        return super().__call__(*args, **kwargs)
+
+
+@dataclass_transform()
+class ForeignMeta(ExternalMeta):
+    pass
+
+
+class LayerMeta(type):
+    pass
+
+
+class LayeredMeta(ModelMeta, metaclass=LayerMeta):
+    pass
+
+
+class RebindMeta(ModelMeta):
+    pass
+
+
+def _call(cls: Any, *args: Any, **kwargs: Any) -> Any:
+    return None
+
+
+RebindMeta.__call__ = _call
+
+
+def make_base() -> type:
+    return object
+
+
+class ModelBase(metaclass=ModelMeta):
+    pass
+
+
+class _Item(ModelBase):
+    run: Callable[[Field], bool]
+
+
+class _Called(metaclass=CallingMeta):
+    run: Callable[[Field], bool]
+
+
+class _Foreign(metaclass=ForeignMeta):
+    run: Callable[[Field], bool]
+
+
+class _Unpacked(ModelBase, **OPTIONS):
+    run: Callable[[Field], bool]
+
+
+class _Layered(metaclass=LayeredMeta):
+    run: Callable[[Field], bool]
+
+
+class _Rebound(metaclass=RebindMeta):
+    run: Callable[[Field], bool]
+
+
+class _Made(make_base(), metaclass=ModelMeta):
+    run: Callable[[Field], bool]
+
+
+class _Watched(ModelBase):
+    run: Callable[[Field], bool]
+
+
+class _Calling(_Watched, metaclass=CallingMeta):
+    pass
+
+
+@model
+class _Aliased:
+    run: Callable[[Field], bool] = model_field(alias="hook")
+
+
+@model
+class _Ordered:
+    first: Callable[[Field], bool] = model_field(kw_only=True, default=noop)
+    second: Callable[[Field], bool] = model_field(default=noop)
+
+
+@model
+class _Defaulted:
+    hook: Callable[[Field], bool] = model_field(default_factory=list)
+    other: Callable[[Field], bool] = model_field(factory=list)
+
+
+@model
+class _Colliding:
+    run: Callable[[Field], bool] = model_field(alias="hook")
+    hook: Callable[[Field], bool] = model_field(default=noop)
+
+
+@model
+class _Unread:
+    run: Callable[[Field], bool] = model_field(kw_only=KW)
+
+
+@model
+class _Renamed:
+    run: Callable[[Field], bool] = model_field(alias=NAME)
+
+
+@model
+class _Converted:
+    run: Callable[[Field], bool] = model_field(converter=str)
+
+
+@model
+class _Hidden:
+    run: Callable[[Field], bool] = model_field(init=False, default=noop)
+
+
+@model
+class _Unlisted:
+    run: Callable[[Field], bool] = other_field(default=noop)
+
+
+ITEMS = (
+    _Item(run=require),
+    _Called(run=require),
+    _Foreign(require),
+    _Unpacked(run=require),
+    _Layered(run=require),
+    _Rebound(run=require),
+    _Made(run=require),
+    _Watched(run=require),
+    _Calling(run=require),
+    _Defaulted(),
+    _Colliding(hook=require),
+    _Unread(run=require),
+    _Renamed(hook=require),
+    _Aliased(hook=require),
+    _Ordered(require),
+    _Converted(run=require),
+    _Hidden(),
+    _Unlisted(run=require),
+)
+"#;
+
+const BUILT_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import (
+    _Aliased,
+    _Called,
+    _Colliding,
+    _Converted,
+    _Foreign,
+    _Hidden,
+    _Item,
+    _Layered,
+    _Made,
+    _Ordered,
+    _Rebound,
+    _Renamed,
+    _Unlisted,
+    _Unpacked,
+    _Unread,
+    _Watched,
+)
+from pkg.model import Field, noop, require
+
+
+def metaclass_transform(item: _Item, field: Field) -> None:
+    item.run(field)  # writes
+
+
+def metaclass_in_view(field: Field) -> bool:
+    return _Item(run=noop).run(field)
+
+
+def metaclass_call(item: _Called, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def foreign_metaclass(item: _Foreign, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def unpacked_keywords(item: _Unpacked, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def layered_metaclass(item: _Layered, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def rebound_call(item: _Rebound, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def unknown_base(item: _Made, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def subclass_metaclass_call(item: _Watched, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def colliding_keywords(item: _Colliding, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def unread_keyword_only(item: _Unread, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def unread_alias(item: _Renamed, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def aliased(item: _Aliased, field: Field) -> None:
+    item.run(field)  # writes
+
+
+def aliased_in_view(field: Field) -> bool:
+    return _Aliased(hook=require).run(field)  # writes
+
+
+def ordered(item: _Ordered, field: Field) -> None:
+    item.second(field)  # writes
+    item.first(field)
+
+
+def converted(item: _Converted, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def hidden(item: _Hidden, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def unlisted(item: _Unlisted, field: Field) -> None:
+    item.run(field)  # unresolved
+"#;
+
+/// A class a metaclass carrying `dataclass_transform` builds (named by a base) holds in its
+/// fields what its constructions pass, while no class along the metaclass's MRO defines or
+/// rebinds `__call__`, is outside the project, or has a metaclass of its own, the class
+/// statement unpacks no keywords and names no unknown base, and no subclass's metaclass defines
+/// `__call__`. A field bound to a field specifier the transform lists, passed only literals of
+/// `default`, `default_factory` / `factory`, `kw_only` and `alias`, is a field: `alias` names
+/// the keyword binding it, and `kw_only` takes it out of the positions. `converter`,
+/// `init=False`, a value that is no literal, two fields one keyword binds, and a specifier the
+/// transform does not list leave the class without fields.
+#[test]
+fn a_metaclass_transform_or_a_listed_field_specifier_builds_constructor_fields() {
+    check_marks("function_values_built", BUILT_DEFS, BUILT_CALLS);
+}
+
 const KEYWORD_ONLY_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable
@@ -1385,7 +1677,7 @@ def swapped(item: _Swapped, field: Field) -> None:
 
 
 def specified(item: _Specified, field: Field) -> None:
-    item.specified(field)  # unresolved
+    item.specified(field)
 
 
 def no_init(item: _NoInit, field: Field) -> None:
@@ -1393,7 +1685,7 @@ def no_init(item: _NoInit, field: Field) -> None:
 
 
 def metaclass(item: _Meta, field: Field) -> None:
-    item.meta(field)  # unresolved
+    item.meta(field)
 
 
 def carried(item: _Carried, field: Field) -> None:

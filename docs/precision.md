@@ -207,9 +207,11 @@ Exact claims hold in every run consistent with eight assumptions
   of an imported module, and building a `list` or `tuple` display, do not raise; other attribute
   loads, subscripts, `set` and `dict` displays, calls, awaits, and operators may.
 - **R8**: the constructor a `dataclass_transform` (PEP 681) of the project generates binds each
-  field to its argument unchanged, as the stdlib dataclass constructor does. A class with a field
-  specifier, a construction hook, a metaclass, or a decorator argument turning `init` off has no
-  such fields, and a field holds its value only while no code of the project stores it (of a
+  field to its argument unchanged, as the stdlib dataclass constructor does, also where a
+  metaclass carrying the transform builds the class, and reads a call of a field specifier the
+  transform lists as PEP 681 describes. A class with a field specifier passed another keyword
+  (`converter`) or not listed, a construction hook, a metaclass defining `__call__` or not
+  carrying the transform, or a decorator argument turning `init` off has no such fields, and a field holds its value only while no code of the project stores it (of a
   private class, what its constructions and the other stores heki reads bind): the transform
   is not taken to guard it, frozen or not.
 

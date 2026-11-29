@@ -905,6 +905,12 @@ const GENERATED_MODELED_USE: &str = "from pkg.generated_defs import _Modeled\n\n
 const GENERATED_MAKE_QUIET: &str = "from pkg.generated_defs import _Loose, _Modeled, rest\n\nALSO_QUIET = (_Loose(rest), _Modeled(rest))\n";
 const GENERATED_MAKE: &str = "from pkg.generated_defs import _Loose, _Modeled, nap\n\nWAITING = (_Loose(nap), _Modeled(nap))\n";
 const GENERATED_MAKE_REBINDS: &str = "from pkg.generated_defs import _Loose, _Modeled, nap, rest\n\nWAITING = (_Loose(nap), _Modeled(nap))\n\n\ndef rebind(target) -> None:\n    target.act = rest\n    target.run = rest\n";
+// A metaclass carrying `dataclass_transform` builds the class's fields until it defines
+// `__call__`, which runs instead of the generated constructor.
+const META_MODEL: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform()\nclass ModelMeta(type):\n    pass\n";
+const META_MODEL_CALLING: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform()\nclass ModelMeta(type):\n    def __call__(cls, *args: Any, **kwargs: Any) -> Any:\n        return super().__call__(*args, **kwargs)\n";
+const META_DEFS: &str = "import time\nfrom collections.abc import Callable\n\nfrom pkg.meta_model import ModelMeta\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\nclass _Metaed(metaclass=ModelMeta):\n    build: Callable[[], None]\n\n\nWAITING = _Metaed(nap)\n";
+const META_USE: &str = "from pkg.meta_defs import _Metaed\n\n\nasync def through_meta(item: _Metaed) -> None:\n    item.build()\n";
 const HELD_FIELD: &str = "from pkg.held_defs import View, nap\n\n\nasync def through_field() -> None:\n    View(nap).run()\n";
 const HELD_PARTIAL: &str = "from pkg.held_defs import Holder\n\n\nasync def through_partial() -> None:\n    Holder().run()\n";
 const HELD_TABLE: &str = "from pkg.held_defs import TABLE\n\n\nasync def through_table(kind: str) -> None:\n    TABLE[kind]()\n";
@@ -1488,6 +1494,9 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/generated_loose_use.py", GENERATED_LOOSE_USE),
         ("pkg/generated_modeled_use.py", GENERATED_MODELED_USE),
         ("pkg/generated_make.py", GENERATED_MAKE_QUIET),
+        ("pkg/meta_model.py", META_MODEL),
+        ("pkg/meta_defs.py", META_DEFS),
+        ("pkg/meta_use.py", META_USE),
         ("pkg/joined_sub.py", JOINED_SUB_NONE),
         ("pkg/held_partial.py", HELD_PARTIAL),
         ("pkg/held_table.py", HELD_TABLE),
@@ -2265,7 +2274,9 @@ fn steps_declared_types() -> Vec<Step> {
 /// that waits), and a store through a receiver of unknown class leaves it unknown. A field of a dataclass
 /// that is not frozen and of a class a `dataclass_transform` in a third module builds holds it
 /// the same way, until the decorator no longer carries the transform; a position binds nothing
-/// to the built class's field while the transform makes its fields keyword-only.
+/// to the built class's field while the transform makes its fields keyword-only. A class a
+/// metaclass in another module carrying the transform builds holds it while the metaclass
+/// defines no `__call__`.
 fn steps_held_functions() -> Vec<Step> {
     const FACTORY: &[(&str, &str)] = &[("pkg/held_factory.py", "EFF101")];
     const FIELD: &[(&str, &str)] = &[("pkg/held_field.py", "EFF101 [heuristic]")];
@@ -2278,6 +2289,7 @@ fn steps_held_functions() -> Vec<Step> {
         ("pkg/generated_loose_use.py", "EFF101 [heuristic]"),
         ("pkg/generated_modeled_use.py", "EFF101 [heuristic]"),
     ];
+    const META: &[(&str, &str)] = &[("pkg/meta_use.py", "EFF101 [heuristic]")];
     const CONSTANT: &[(&str, &str)] = &[("pkg/held_const_use.py", "EFF101 [heuristic]")];
     const PAIR: &[(&str, &str)] = &[("pkg/held_pair_use.py", "EFF101")];
     const CONSTANT_AND_PAIR: &[(&str, &str)] = &[
@@ -2517,6 +2529,16 @@ fn steps_held_functions() -> Vec<Step> {
             vec![save("pkg/generated_make.py", GENERATED_MAKE_REBINDS)],
         )
         .absent(GENERATED),
+        Step::new(
+            "the metaclass carrying the transform defines `__call__`",
+            vec![save("pkg/meta_model.py", META_MODEL_CALLING)],
+        )
+        .absent(META),
+        Step::new(
+            "the metaclass defines no `__call__` again",
+            vec![save("pkg/meta_model.py", META_MODEL)],
+        )
+        .present(META),
         Step::new(
             "the partial object in the table holds a position",
             vec![save("pkg/held_defs.py", HELD_DEFS_POSITIONED_TABLE)],

@@ -75,7 +75,7 @@ struct Indexes {
     binding_names: FxHashSet<String>,
     alias_names: FxHashSet<String>,
     frozen: FxHashSet<String>,
-    built: FxHashMap<String, Option<bool>>,
+    built: FxHashMap<String, Built>,
     typed_dicts: FxHashSet<String>,
     protocol_classes: FxHashSet<String>,
     protocols: FxHashMap<String, Option<Vec<String>>>,
@@ -866,6 +866,9 @@ pub struct ClassDecl {
     /// unknown ([`ProjectDecls::has_custom_metaclass`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub custom_metaclass: bool,
+    /// The class statement unpacks a mapping of keywords (`**options`), which may pass any.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpacks_keywords: bool,
     /// The `frozen=` keyword of the class statement (`class C(Base, frozen=False)`).
     pub frozen_keyword: Option<bool>,
     /// The `kw_only=` keyword of the class statement (`class C(Base, kw_only=True)`).
@@ -2791,18 +2794,23 @@ pub struct ClassDecorator {
 }
 
 /// The defaults a PEP 681 `dataclass_transform` sets for the classes it builds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transform {
     pub frozen_default: bool,
     /// Whether the fields of the classes it builds are keyword-only unless a class passes
     /// `kw_only=`: `None` for a value that is no literal.
     pub kw_only_default: Option<bool>,
+    /// The callables its `field_specifiers=` tuple display names, by the fqns its module gives
+    /// them, sorted: a field bound to a call of one is read as PEP 681 describes
+    /// ([`ProjectDecls::constructor_fields`]). Empty for any other value.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub field_specifiers: Box<[String]>,
 }
 
 impl Transform {
     /// The transform of a definition carrying `a` and one carrying `b` (an overload and the
     /// implementation of a decorator): a frozen default wins, keyword-only defaults that differ
-    /// are not known.
+    /// are not known, and a field specifier is one both list.
     fn join(a: Option<Transform>, b: Option<Transform>) -> Option<Transform> {
         match (a, b) {
             (Some(a), Some(b)) => Some(Transform {
@@ -2810,10 +2818,30 @@ impl Transform {
                 kw_only_default: (a.kw_only_default == b.kw_only_default)
                     .then_some(a.kw_only_default)
                     .flatten(),
+                field_specifiers: common_specifiers(&a.field_specifiers, &b.field_specifiers),
             }),
             (a, b) => a.or(b),
         }
     }
+}
+
+/// The settings the transforms building a project class build its own fields with
+/// (`ProjectDecls::built`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Built {
+    /// Whether they are keyword-only: `None` when the settings that may apply disagree or one is
+    /// no literal.
+    pub(crate) kw_only: Option<bool>,
+    /// The field specifiers every such transform lists, canonical and sorted.
+    pub(crate) field_specifiers: Box<[String]>,
+}
+
+/// The field specifiers both sorted lists `a` and `b` name.
+fn common_specifiers(a: &[String], b: &[String]) -> Box<[String]> {
+    (a.iter())
+        .filter(|s| b.binary_search(s).is_ok())
+        .cloned()
+        .collect()
 }
 
 /// Whether the class decorator `text` (its source) is `dataclass` / `dataclasses.dataclass`
@@ -2838,7 +2866,32 @@ pub(crate) fn transform_decorator(
     matches!(module, "typing" | "typing_extensions").then(|| Transform {
         frozen_default: keyword_bool(args, "frozen_default") == Some(true),
         kw_only_default: PassedFlag::of_args(args, "kw_only_default").or(Some(false)),
+        field_specifiers: field_specifiers(args, resolve),
     })
+}
+
+/// The callables the `field_specifiers=` keyword of the `dataclass_transform(...)` arguments
+/// `args` names in a tuple display (`(field, fields.model_field)`), resolved and sorted; none
+/// where a mapping unpacked into the call may pass it.
+fn field_specifiers(args: &str, resolve: &impl Fn(&str) -> Option<String>) -> Box<[String]> {
+    let args = split_top_level(args, ',');
+    if args.iter().any(|a| a.starts_with("**")) {
+        return Box::default();
+    }
+    let value = args.iter().find_map(|arg| {
+        let (k, v) = arg.split_once('=')?;
+        (k.trim() == "field_specifiers").then_some(v.trim())
+    });
+    let Some(items) = value.and_then(|v| v.strip_prefix('(')?.strip_suffix(')')) else {
+        return Box::default();
+    };
+    let mut out: Vec<String> = (split_top_level(items, ',').into_iter())
+        .filter(|item| !item.is_empty())
+        .filter_map(resolve)
+        .collect();
+    out.sort();
+    out.dedup();
+    out.into()
 }
 
 /// Bases that make a class a `NamedTuple` (frozen) or a `TypedDict`.
@@ -3095,9 +3148,8 @@ pub struct ProjectDecls {
     /// Every frozen project class (`Self::transform_builds`).
     frozen: FxHashSet<String>,
     /// Every project class a PEP 681 `dataclass_transform` builds (`Self::transform_builds`),
-    /// with whether the fields it declares itself are keyword-only: `None` when the settings that
-    /// may apply disagree or one is no literal.
-    built: FxHashMap<String, Option<bool>>,
+    /// with the settings it builds the class's own fields with.
+    built: FxHashMap<String, Built>,
     /// Every project protocol ([`Self::is_protocol`]).
     protocol_classes: FxHashSet<String>,
     /// Every project protocol with the project classes implementing it structurally
@@ -4101,13 +4153,30 @@ impl ProjectDecls {
     /// `kw_only_default` says when it passes none. A class keyword of a base may also apply to a
     /// class deriving from it (the runtime decides): one other than the default leaves the
     /// setting unknown.
-    fn transform_builds(&self) -> (FxHashSet<String>, FxHashMap<String, Option<bool>>) {
+    fn transform_builds(&self) -> (FxHashSet<String>, FxHashMap<String, Built>) {
         let mut frozen = FxHashSet::default();
-        let mut built: FxHashMap<String, Option<bool>> = FxHashMap::default();
-        let mut build = |class: String, kw_only: Option<bool>| {
-            let setting = built.entry(class).or_insert(kw_only);
-            if *setting != kw_only {
-                *setting = None;
+        let mut built: FxHashMap<String, Built> = FxHashMap::default();
+        let mut build = |class: String, kw_only: Option<bool>, t: &Transform| {
+            let mut specifiers: Vec<String> = (t.field_specifiers.iter())
+                .map(|s| self.canonical(s))
+                .collect();
+            specifiers.sort();
+            specifiers.dedup();
+            match built.entry(class) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(Built {
+                        kw_only,
+                        field_specifiers: specifiers.into(),
+                    });
+                }
+                std::collections::hash_map::Entry::Occupied(mut e) => {
+                    let setting = e.get_mut();
+                    if setting.kw_only != kw_only {
+                        setting.kw_only = None;
+                    }
+                    setting.field_specifiers =
+                        common_specifiers(&setting.field_specifiers, &specifiers);
+                }
             }
         };
         let mut transforms = Vec::new();
@@ -4121,17 +4190,17 @@ impl ProjectDecls {
                     let Symbol::Function(_, d) = self.symbol(&self.canonical(&dec.head)) else {
                         continue;
                     };
-                    let Some(t) = d.transform else {
+                    let Some(t) = &d.transform else {
                         continue;
                     };
                     let frozen = dec.frozen.unwrap_or(t.frozen_default);
                     decorated = Some(decorated.unwrap_or(false) || frozen);
-                    build(fqn(), dec.kw_only.or(t.kw_only_default));
+                    build(fqn(), dec.kw_only.or(t.kw_only_default), t);
                 }
                 if c.is_frozen || decorated == Some(true) {
                     frozen.insert(fqn());
                 }
-                if let Some(t) = c.transform {
+                if let Some(t) = &c.transform {
                     transforms.push((fqn(), t));
                 }
                 if let Some(meta) = &c.metaclass {
@@ -4169,7 +4238,7 @@ impl ProjectDecls {
                     PassedFlag::Absent if !inherited => None,
                     own => own.or(default),
                 };
-                build(b, kw_only);
+                build(b, kw_only, transform);
             }
         }
         (frozen, built)
@@ -5405,6 +5474,52 @@ impl ProjectDecls {
             self.read(|k| note(&mut k.class_facts, &c));
             self.class(&c).is_some_and(|decl| decl.custom_metaclass)
         })
+    }
+
+    /// Whether the metaclass the class statement of `decl` names may run code heki does not
+    /// read when the class is called or its fields are read ([`ClassDecl::custom_metaclass`]),
+    /// where a metaclass carrying a `dataclass_transform` builds the class as R8 says: unless the
+    /// statement's only such cause is `metaclass=M` (no unpacked keywords, no unknown base), and M
+    /// carries a transform or derives from a class carrying one, every class along M's MRO is a
+    /// project class or `type`, `abc.ABCMeta`, `object`, and none defines or rebinds `__call__`
+    /// (which runs instead of the generated constructor) or has a metaclass of its own (which may
+    /// add one).
+    pub(crate) fn metaclass_runs_code(&self, decl: &ClassDecl) -> bool {
+        if !decl.custom_metaclass {
+            return false;
+        }
+        let Some(meta) = decl.metaclass.as_deref() else {
+            return true;
+        };
+        if decl.unpacks_keywords || decl.bases.iter().any(|b| is_unknown_base(b)) {
+            return true;
+        }
+        let mut carries_transform = false;
+        for c in self.mro(&self.canonical(meta)) {
+            self.read(|k| note(&mut k.class_facts, &c));
+            let Some(d) = self.class(&c) else {
+                let plain = [
+                    "type",
+                    "builtins.type",
+                    "abc.ABCMeta",
+                    "object",
+                    "builtins.object",
+                ];
+                if plain.contains(&c.as_str()) {
+                    continue;
+                }
+                return true;
+            };
+            if d.custom_metaclass
+                || d.members.contains("__call__")
+                || d.rebound_attrs.contains("__call__")
+                || self.rebound_elsewhere(&format!("{c}.__call__"))
+            {
+                return true;
+            }
+            carries_transform |= d.transform.is_some();
+        }
+        !carries_transform
     }
 
     /// Whether storing or deleting `attr` on an instance of the project class `class` may run
@@ -8591,8 +8706,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         let metaclass = metaclass_text.and_then(|m| decls.resolve_dotted(m, false));
         // `type` is no name the module binds: it stays the builtin unless the module rebinds it.
         // A mapping of keywords heki does not read (`**options`) may pass `metaclass`.
+        let unpacks_keywords = keyword("**").is_some();
         let custom_metaclass = unknown_base
-            || keyword("**").is_some()
+            || unpacks_keywords
             || metaclass_text.is_some_and(|text| {
                 !matches!(
                     metaclass.as_deref().unwrap_or(text),
@@ -8630,6 +8746,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.bases = bases;
             c.metaclass = metaclass;
             c.custom_metaclass = custom_metaclass;
+            c.unpacks_keywords = unpacks_keywords;
             c.frozen_keyword = frozen_keyword;
             c.kw_only_keyword = kw_only_keyword;
             c.passes_keywords = passes_keywords;
@@ -8724,7 +8841,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             .iter()
             .find_map(|d| transform_decorator(d, &resolve));
         let slot = transforms.entry(&f.qualname).or_insert(None);
-        *slot = Transform::join(*slot, t);
+        *slot = Transform::join(slot.take(), t);
     }
     // Definitions sharing a qualname (a property's setter, conditional definitions) must agree.
     let mut returned_params: FxHashMap<&str, Option<HandedBack>> = FxHashMap::default();
@@ -8840,7 +8957,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             is_property: getters_only[f.qualname.as_str()],
             readonly_params,
             mutable_params,
-            transform: transforms[f.qualname.as_str()],
+            transform: transforms[f.qualname.as_str()].clone(),
             offloaded_by: None,
             decorator_objects: (decorator_objects[f.qualname.as_str()].clone())
                 .map(Vec::into_boxed_slice),
@@ -10883,7 +11000,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             c.container_fields.extend(f.fields);
             c.readonly_attrs.extend(f.readonly);
             c.decorators.extend(f.decorators);
-            c.transform = Transform::join(c.transform, f.transform);
+            c.transform = Transform::join(c.transform.take(), f.transform);
         }
     }
     // `MUT120`: the classes defining nothing but property getters.
