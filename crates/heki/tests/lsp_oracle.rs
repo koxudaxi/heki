@@ -892,6 +892,8 @@ const JOINED_STORE_BY_METHOD_QUIET: &str = "from pkg.joined_defs import _Store, 
 const JOINED_STORE_HANDED_ON: &str = "from pkg.joined_defs import _Store, nap\n\n\ndef _arm(store: _Store, hook) -> None:\n    store.use(hook)\n\n\ndef arm(store: _Store) -> None:\n    _arm(store, nap)\n";
 // A public name another module binds to the private function handing the parameter on lets code
 // outside the project call it with anything; a private name does not.
+const JOINED_EXPORT_PUBLIC: &str = "from pkg.joined_defs import _Store as Store\n";
+const JOINED_EXPORT_PRIVATE: &str = "from pkg.joined_defs import _Store as _Exported\n";
 const JOINED_API_PUBLIC: &str = "from pkg.joined_store import _arm as arm_hook\n";
 const JOINED_API_PRIVATE: &str = "from pkg.joined_store import _arm as _arm_hook\n";
 // Another module calls the private function through a module alias of it, which may name another
@@ -2276,8 +2278,8 @@ fn steps_declared_types() -> Vec<Step> {
 /// modules, and the definitions written back bring it back; so does a partial object of a table
 /// or a module constant holding `seconds=0`, a keyword the call passes. An attribute of a private class
 /// holds what every construction passes: a construction in another module adds a function that
-/// waits, a public subclass defined there leaves the attribute unknown and a private one does
-/// not; a store through a receiver of the class in another module joins what it binds (a
+/// waits, a public name another module binds to the class and a public subclass defined there
+/// leave the attribute unknown, and a private name and a private subclass do not; a store through a receiver of the class in another module joins what it binds (a
 /// function that waits, then one that does not), a deletion of it there or through a receiver
 /// of unknown class joins what the class binds at class level (nothing, then a static function
 /// that waits), and a store through a receiver of unknown class leaves it unknown. A field of a dataclass
@@ -2343,6 +2345,20 @@ fn steps_held_functions() -> Vec<Step> {
         Step::new(
             "another module constructs the private class with a function that waits",
             vec![save("pkg/joined_make.py", JOINED_MAKE)],
+        )
+        .present(JOINED),
+        Step::new(
+            "another module binds the private class to a public name, under which unchecked code \
+             may construct it",
+            vec![Action::Create(
+                "pkg/joined_export.py",
+                JOINED_EXPORT_PUBLIC.to_owned(),
+            )],
+        )
+        .absent(JOINED),
+        Step::new(
+            "the other module binds it to a private name",
+            vec![save("pkg/joined_export.py", JOINED_EXPORT_PRIVATE)],
         )
         .present(JOINED),
         Step::new(

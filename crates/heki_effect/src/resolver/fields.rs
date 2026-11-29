@@ -31,6 +31,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// ([`ProjectDecls::resolve_passed`]).
 const OWNER: &str = "heki_effect::resolver::fields";
 
+/// The owner of the walk over the modules a module's star imports read
+/// ([`star_reached_outside`]).
+const STAR_OWNER: &str = "heki_effect::resolver::fields::star_reached_outside";
+
 /// The parameters the generated constructor of a class takes for its own fields, in order
 /// ([`super::ClassDecl::init_fields`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -546,7 +550,8 @@ pub struct FieldValues {
     pub bound: BTreeMap<String, BTreeMap<Box<str>, Changeable>>,
     /// Of an attribute of a private class that its constructor binds to an argument
     /// ([`HeldParam`]): the objects the module's constructions and other stores bind there
-    /// ([`Values::other_stores`]).
+    /// ([`Values::other_stores`]); [`ANY_FIELD`] `Open` for a class a public name of the module
+    /// binds ([`reached_outside`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub held: BTreeMap<String, BTreeMap<Box<str>, BoundObjects>>,
     /// What the module's calls pass for the parameters of project functions whose calls the
@@ -679,6 +684,7 @@ pub(super) fn field_values(
     let mut out = FieldValues::default();
     let mut tracked: FxHashMap<String, Tracked> = FxHashMap::default();
     let held_names = held_names_stored_elsewhere(cx, decls, &mut tracked);
+    star_reached_outside(cx.project, decls, &mut out);
     for f in &input.ir.functions {
         let makes = may_make_instances(f, cx, &mut tracked);
         let stores = StoreScope::of(f, cx, &held_names, &mut tracked);
@@ -957,11 +963,19 @@ fn may_pass_params(f: &IrFunction, ir: &heki_ir::ModuleIr, cx: &TypeCtx<'_>) -> 
             project.may_bind_params(name)
                 || dotted_text(&defs, *obj).is_some_and(|text| names(&format!("{text}.{name}")))
         }
+        // A public name of a public module bound to a private class lets code outside the
+        // project construct it.
+        InstKind::StoreGlobal { name, value } => {
+            names(name)
+                || read_outside(cx.module_name(), name)
+                    && (resolves(name).into_iter())
+                        .chain(dotted_text(&defs, *value).and_then(|text| resolves(&text)))
+                        .any(|fqn| private_project_class(project, &project.object_named(&fqn)))
+        }
         // An import binds a module global to the function without loading it.
         InstKind::LoadGlobal { name, .. }
         | InstKind::LoadName { name, .. }
-        | InstKind::LoadDeref { name, .. }
-        | InstKind::StoreGlobal { name, .. } => names(name),
+        | InstKind::LoadDeref { name, .. } => names(name),
         _ => false,
     })
 }
@@ -1181,6 +1195,134 @@ fn unbound_field(project: &ProjectDecls, default: &FieldDefault) -> BoundObjects
 /// module along its dotted name, is private.
 pub(crate) fn is_private_class(class: &str) -> bool {
     class.split('.').any(crate::callgraph::is_private_name)
+}
+
+/// Whether code outside the project may read the module global `name` of `module` (R5): a
+/// public name of a module whose dotted name has no private part. An object bound to one (`from
+/// ._impl import _make as make`, `Store = _Store`, a star import of a private module) may be
+/// called, constructed, or have its methods called with anything ([`reached_outside`]).
+fn read_outside(module: &str, name: &str) -> bool {
+    !crate::callgraph::is_private_name(name) && !private_module(module)
+}
+
+/// Whether a part of the dotted name of the module `module` is private (R5).
+fn private_module(module: &str) -> bool {
+    module.split('.').any(crate::callgraph::is_private_name)
+}
+
+/// The reads of a value [`Values::reaches`] looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Any read other than as a call's callee.
+    HandedOn,
+    /// A store to a module global code outside the project reads ([`read_outside`]).
+    PublicName,
+}
+
+/// Whether `fqn` names a project class code outside the project cannot name by its dotted name
+/// ([`is_private_class`]).
+fn private_project_class(project: &ProjectDecls, fqn: &str) -> bool {
+    let class = project.canonical(fqn);
+    is_private_class(&class) && project.is_project_class(&class)
+}
+
+/// Record that code outside the project may reach the object `fqn`: a project function whose
+/// calls the join reads ([`ProjectDecls::bound_params`]) may be called with anything; a private
+/// project class may be constructed with anything (each attribute the join reads, through
+/// [`ANY_FIELD`]), and each method along its MRO whose calls the join reads called with
+/// anything, also through a subclass defined outside.
+fn reached_outside(project: &ProjectDecls, fqn: &str, out: &mut FieldValues) {
+    let fqn = project.canonical(fqn);
+    if project.bound_params(&fqn).is_some() {
+        out.pass(&fqn, ANY_PARAM, BoundObjects::Open);
+        return;
+    }
+    if !private_project_class(project, &fqn) {
+        return;
+    }
+    out.hold(&fqn, ANY_FIELD, BoundObjects::Open);
+    for c in project.mro(&fqn) {
+        let Some(d) = project.class(&c) else {
+            continue;
+        };
+        for name in &d.members {
+            let method = project.own_method(&c, name).map(|k| k.fqn());
+            if let Some(method) = method.filter(|m| project.bound_params(m).is_some()) {
+                out.pass(&method, ANY_PARAM, BoundObjects::Open);
+            }
+        }
+    }
+}
+
+/// The objects the star imports of the public module `decls` bind public names to, which no
+/// instruction of the module binds ([`read_outside`]): each name the namespace of a star
+/// imported private project module holds by `__all__` or by its own bindings, through the star
+/// imports of private modules it makes in turn, as [`ProjectDecls::star_binding`] reads it; where that is open (an
+/// `__all__` heki cannot read, a choice between star imports), the object each of those modules
+/// binds the name to.
+fn star_reached_outside(project: &ProjectDecls, decls: &ModuleDecls, out: &mut FieldValues) {
+    let module = decls.module_name.as_str();
+    if decls.star_imports.is_none() || private_module(module) {
+        return;
+    }
+    let mut names: BTreeSet<&str> = BTreeSet::new();
+    let mut sources: Vec<&ModuleDecls> = Vec::new();
+    // What a public module's namespace holds under a public name, which is all a star import
+    // of it binds here, that module's own scan records: only private ones are read through.
+    // Unmetered: the walk ends, visiting each private project module once.
+    let _ = reach(
+        &Budget::unmetered(STAR_OWNER),
+        private_star_sources(decls),
+        |source, out| {
+            out.extend(
+                project
+                    .module(source)
+                    .into_iter()
+                    .flat_map(private_star_sources),
+            );
+        },
+        |source| {
+            if let Some(s) = project.module(source) {
+                match s.exports.as_deref() {
+                    Some(listed) => names.extend(listed.iter().map(String::as_str)),
+                    None => names.extend(own_bindings(s)),
+                }
+                sources.push(s);
+            }
+            Visit::<()>::Expand
+        },
+    );
+    for name in names.into_iter().filter(|n| read_outside(module, n)) {
+        let origins: Vec<String> = match project.star_binding(decls, name) {
+            super::StarBinding::Bound { origin, .. } => vec![origin],
+            super::StarBinding::Open => (sources.iter())
+                .filter(|s| s.binds(name))
+                .map(|s| format!("{}.{name}", s.module_name))
+                .collect(),
+            super::StarBinding::Unbound => Vec::new(),
+        };
+        for fqn in origins.iter().flat_map(|o| objects_named(project, o)) {
+            reached_outside(project, &fqn, out);
+        }
+    }
+}
+
+/// The private modules the star imports of the module `m` import.
+fn private_star_sources(m: &ModuleDecls) -> impl Iterator<Item = &str> {
+    (m.star_imports.iter().flatten())
+        .map(String::as_str)
+        .filter(|s| private_module(s))
+}
+
+/// The names the statements of the module `m` bind at module level ([`ModuleDecls::binds`]).
+fn own_bindings(m: &ModuleDecls) -> impl Iterator<Item = &str> {
+    let top = |q: &&String| !q.contains('.');
+    (m.imports.keys())
+        .chain(m.aliases.keys())
+        .chain(m.classes.keys().filter(top))
+        .chain(m.functions.keys().filter(top))
+        .chain(&m.unknown_globals)
+        .map(String::as_str)
 }
 
 /// A copy of `original` with the fields `kwargs` names replaced, or (`by_position`) fields heki
@@ -1515,7 +1657,8 @@ impl Values<'_, '_> {
     /// receiver's classes and their subclasses may run); and the functions it may call where
     /// heki does not see the call ([`ANY_PARAM`]): one named other than as a call's callee
     /// (bound to a public name of a public module among them), a method called or named through
-    /// a receiver of unknown class, or `getattr`.
+    /// a receiver of unknown class, or `getattr`; and the private classes a public name of a
+    /// public module binds ([`reached_outside`]).
     fn passed(&self, out: &mut FieldValues) {
         let project = self.cx.project;
         for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
@@ -1593,15 +1736,24 @@ impl Values<'_, '_> {
             let Some(dst) = inst.kind.dst().filter(|_| loads) else {
                 continue;
             };
-            let binding: Vec<&String> = (self.types.ty(dst).map(named_objects).into_iter())
-                .flatten()
-                .filter(|fqn| project.bound_params(fqn).is_some())
-                .collect();
-            if !binding.is_empty() && !self.called_only(dst) {
-                for fqn in binding {
-                    out.pass(&project.canonical(fqn), ANY_PARAM, BoundObjects::Open);
+            let objects = self.types.ty(dst).map_or(&[][..], named_objects);
+            let (functions, classes): (Vec<&String>, Vec<&String>) = (objects.iter())
+                .filter(|fqn| {
+                    project.bound_params(fqn).is_some() || private_project_class(project, fqn)
+                })
+                .partition(|fqn| project.bound_params(fqn).is_some());
+            // A function named other than as a call's callee may be called with anything; a
+            // class, only once a public name binds it (code heki checks constructing it, or
+            // calling its methods, is in view).
+            let mut reached = |fqns: Vec<&String>, stop: Reach| {
+                if !fqns.is_empty() && self.reaches(dst, stop) {
+                    for fqn in fqns {
+                        reached_outside(project, fqn, out);
+                    }
                 }
-            }
+            };
+            reached(functions, Reach::HandedOn);
+            reached(classes, Reach::PublicName);
         }
     }
 
@@ -1713,16 +1865,19 @@ impl Values<'_, '_> {
         }
     }
 
-    /// Whether every read of `v`, through copies, is as the callee of a call that does not
-    /// also pass it, or binds a name whose loads are read in turn: a cell, or a module global
-    /// no code outside the project reads ([`Self::read_outside`]).
-    fn called_only(&self, v: VarId) -> bool {
+    /// Whether a read of `v`, through copies, is one `stop` names: for [`Reach::HandedOn`],
+    /// any read other than as the callee of a call that does not also pass it, a copy, or a
+    /// store binding a name whose loads are read in turn (a cell, or a module global no code
+    /// outside the project reads, [`read_outside`]); for [`Reach::PublicName`], only a store
+    /// to a module global code outside the project reads.
+    fn reaches(&self, v: VarId, stop: Reach) -> bool {
         let reader = |u: &heki_ir::walk::Use| match u {
             heki_ir::walk::Use::Inst(block, i) => {
                 Some(&self.f.block(*block).insts[*i as usize].kind)
             }
             _ => None,
         };
+        let module = self.cx.module_name();
         let budget = Budget::of_function(OWNER, self.f);
         let walked = reach(
             &budget,
@@ -1735,35 +1890,26 @@ impl Values<'_, '_> {
                 }
             },
             |x| {
-                let handed_on = self.shape.readers(x).iter().any(|u| match reader(u) {
+                let found = self.shape.readers(x).iter().any(|u| match reader(u) {
+                    Some(InstKind::StoreGlobal { name, .. }) => read_outside(module, name),
+                    Some(InstKind::Copy { .. } | InstKind::StoreDeref { .. }) => false,
+                    _ if stop == Reach::PublicName => false,
                     Some(InstKind::Call {
                         callee_var: Some(c),
                         args,
                         kwargs,
                         ..
                     }) => *c != x || args.contains(&x) || kwargs.iter().any(|(_, a)| *a == x),
-                    Some(InstKind::StoreGlobal { name, .. }) => self.read_outside(name),
-                    Some(InstKind::Copy { .. } | InstKind::StoreDeref { .. }) => false,
                     _ => true,
                 });
-                if handed_on {
+                if found {
                     Visit::Stop(())
                 } else {
                     Visit::Expand
                 }
             },
         );
-        matches!(walked, Answer::Known(None))
-    }
-
-    /// Whether code outside the project may read the module global `name` of the function's
-    /// module (R5): a public name of a module whose dotted name has no private part. A private
-    /// function bound to one (`from ._impl import _make as make`, `make = _make`) may be called
-    /// with anything.
-    fn read_outside(&self, name: &str) -> bool {
-        let module = self.cx.module_name();
-        !crate::callgraph::is_private_name(name)
-            && !module.split('.').any(crate::callgraph::is_private_name)
+        !matches!(walked, Answer::Known(None))
     }
 
     /// What `call` passes for the parameters of `fqn` whose calls the join reads: the value of
@@ -2152,12 +2298,30 @@ impl ProjectDecls {
             .collect()
     }
 
+    /// Whether code outside the checked files can name neither the class `class` nor any project
+    /// subclass of it by its dotted name (R5, [`is_private_class`]), so it neither constructs
+    /// one nor calls the class's methods through one. A public name bound to one of them joins
+    /// in where the join reads what the class's code is passed ([`reached_outside`]). Kept per
+    /// class for the life of the indexes.
+    pub(super) fn family_private(&self, class: &str) -> bool {
+        let class = self.canonical(class);
+        if !is_private_class(&class) {
+            return false;
+        }
+        self.kept(&self.private_families, class.clone(), || {
+            self.subclasses_of(&class)
+                .iter()
+                .all(|c| is_private_class(c))
+        })
+    }
+
     /// What the attribute `attr` of an instance of the project class `class` holds where the
     /// call constructing the instance is not in view (a parameter, `self`): the join of what
     /// every construction of the project binds there and what every other store through a
     /// receiver of the class binds ([`FieldValues::held`]), which are all of them when the
-    /// class and each of its subclasses are private under R5 and bind the attribute from their
-    /// constructors ([`Self::binds_from_constructor`]). Copies with the field replaced and
+    /// class and each of its subclasses are private under R5 ([`Self::family_private`]; a
+    /// public name binding one leaves the attribute open, [`reached_outside`]) and bind the
+    /// attribute from their constructors ([`Self::binds_from_constructor`]). Copies with the field replaced and
     /// calls through a class object join in under each class they may make, as does what a
     /// callee of unknown value is passed under the attribute's name, and a store through a
     /// receiver of unknown class. `None` when a value is no named object or heki does not see it, or no construction
@@ -2172,8 +2336,8 @@ impl ProjectDecls {
             let mut family = self.subclasses_of(&class);
             family.push(class.clone());
             // A public subclass may be constructed by code heki does not check.
-            let closed = (family.iter())
-                .all(|c| is_private_class(c) && self.binds_from_constructor(c, attr));
+            let closed = self.family_private(&class)
+                && (family.iter()).all(|c| self.binds_from_constructor(c, attr));
             if !closed {
                 return None;
             }
