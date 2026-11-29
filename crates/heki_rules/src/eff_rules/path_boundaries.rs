@@ -285,12 +285,11 @@ fn place(cx: &CheckContext<'_>, b: &Boundary<'_>, path: &SymPath) -> Place {
                 module: module.clone(),
                 qualname: "<module>".to_owned(),
             };
-            let Some(file) = cx.index.file_of(&module_body) else {
-                return Place::Unknown;
-            };
-            (cx.rel_path(file).split('/'))
-                .map(|n| Some(n.to_owned()))
-                .collect()
+            // A module whose file heki does not find is one name it does not know: no root is
+            // placed against it.
+            let file = cx.index.file_of(&module_body).map(|f| cx.rel_path(f));
+            let names = file.as_deref().unwrap_or_default().split('/');
+            (names.map(|n| file.is_some().then(|| n.to_owned()))).collect()
         }
         PathBase::Result(fqn) if sanitizes(cx, b, fqn) => return Place::Sanitized,
         // A path from the file system's root is not placed against the project's.
@@ -424,7 +423,7 @@ fn report(
         _ => return,
     };
     let help = b.rule.message.clone().unwrap_or_else(|| help.to_owned());
-    let Some(d) = cx.emit(
+    if let Some(d) = cx.emit(
         out,
         CODE,
         unit,
@@ -434,8 +433,7 @@ fn report(
         message,
         Some(help),
         &[],
-    ) else {
-        return;
-    };
-    d.contracts = contract_places([b.index]);
+    ) {
+        d.contracts = contract_places([b.index]);
+    }
 }

@@ -22,6 +22,11 @@ def stored_expected(name: str) -> Path:
 /// Line and message of each `EFF202` report of `test` (`tests/test_a.py`, beside the conftest
 /// above) under one boundary with the keys `boundary`.
 fn reports(name: &str, boundary: &str, test: &str) -> Vec<(u64, String)> {
+    reports_of(&project(name, boundary, test))
+}
+
+/// The project [`reports`] checks, for a test that adds modules to it.
+fn project(name: &str, boundary: &str, test: &str) -> Project {
     let p = Project::new(name);
     p.write(
         "pyproject.toml",
@@ -32,6 +37,11 @@ fn reports(name: &str, boundary: &str, test: &str) -> Vec<(u64, String)> {
     .write("tests/__init__.py", "")
     .write("tests/conftest.py", CONFTEST)
     .write("tests/test_a.py", test);
+    p
+}
+
+/// Line and message of each `EFF202` report of `tests/test_a.py` in `p`.
+fn reports_of(p: &Project) -> Vec<(u64, String)> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
@@ -246,6 +256,10 @@ fn invalid_entries_are_configuration_errors() {
             "roots = [\"../outside\"]\nforbid = [\"read\"]",
             "invalid `roots` entry `../outside`",
         ),
+        (
+            "roots = [\"data\"]\nforbid = [\"read\"]\nunresolved = \"always\"",
+            "unknown `unresolved` value `always` in path-boundaries `b`",
+        ),
     ] {
         let p = Project::new("path_invalid");
         p.write(
@@ -259,4 +273,132 @@ fn invalid_entries_are_configuration_errors() {
         assert_eq!(code, 2, "{stdout}{stderr}");
         assert!(stderr.contains(said), "{stderr}");
     }
+}
+
+#[test]
+fn module_attributes_branches_and_operands_that_replace_the_path() {
+    let test = r#"from pathlib import Path
+
+from tests import conftest
+from tests.conftest import DATA, EXPECTED, stored_expected
+
+SUB = "b"
+
+
+def test_f(flag: bool, name: str):
+    (conftest.EXPECTED / "a.txt").read_text()
+    if flag:
+        p = EXPECTED / SUB
+    else:
+        p = EXPECTED / SUB / "x.txt"
+    p.read_text()
+    (EXPECTED / "a.txt").with_name(name).read_text()
+    list((DATA / stored_expected("d")).iterdir())
+    (DATA / stored_expected("a.txt")).read_text()
+    here = __file__ if flag else __file__
+    (EXPECTED / here).read_text()
+    (EXPECTED / "a.txt").read_text()  # heki: ignore[EFF202]
+"#;
+    let found = reports("path_attributes", "", test);
+    assert_eq!(lines(&found), [10, 15, 16, 17], "{found:?}");
+    let says = |i: usize, text: &str| assert!(found[i].1.contains(text), "{found:?}");
+    says(0, "the file of `tests.conftest` / `../data/expected/a.txt`");
+    says(1, "the file of `tests.conftest` / `../data/expected/b/*`");
+    says(
+        2,
+        "the file of `tests.conftest` / `../data/expected/a.txt/../*`",
+    );
+    says(3, "lists the result of a sanitizer");
+}
+
+#[test]
+fn bases_and_modes_heki_cannot_place() {
+    let test = r#"import os
+from importlib.resources import files
+from pathlib import Path
+
+from tests.conftest import EXPECTED
+
+MODE = "r"
+FD = 3
+LAST = 1
+
+
+def test_g(name: str, raw: bytes, paths: list[Path]):
+    open(EXPECTED / "a.txt", MODE).read()
+    open(FD).read()
+    open(str(raw, "utf-8")).read()
+    open(os.path.join(files("tests"), "data", "a.txt")).read()
+    for p in paths:
+        p.read_text()
+    parts = (EXPECTED / "a.txt", EXPECTED / "b.txt")
+    parts[LAST].read_text()
+    (EXPECTED / name).with_suffix(".txt").read_text()
+    Path(__file__).parent.parent.parent.joinpath("x").read_text()
+"#;
+    assert_eq!(reports("path_unplaced_ignored", "", test), []);
+    let found = reports("path_unplaced", "unresolved = \"report\"\n", test);
+    assert_eq!(lines(&found), [13, 14, 15, 16, 18, 20, 21], "{found:?}");
+    assert!(
+        found.iter().all(|(_, m)| m.contains("cannot place")),
+        "{found:?}"
+    );
+    assert!(
+        found[3]
+            .1
+            .contains("the result of `importlib.resources.files` / `data/a.txt`")
+            && found[6]
+                .1
+                .contains("the file of `tests.conftest` / `../data/expected/*/../*`"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_constant_another_module_rebinds_is_not_placed() {
+    let test = r#"from tests.conftest import DATA, EXPECTED
+
+
+def test_h():
+    (DATA / "expected" / "a.txt").read_text()
+    (EXPECTED / "a.txt").read_text()
+"#;
+    assert_eq!(lines(&reports("path_not_rebound", "", test)), [5, 6]);
+    let p = project("path_rebound", "", test);
+    p.write(
+        "tests/other.py",
+        "from pathlib import Path\n\nfrom tests import conftest\n\nconftest.DATA = Path(\"elsewhere\")\n",
+    );
+    assert_eq!(lines(&reports_of(&p)), [6]);
+}
+
+#[test]
+fn constants_built_past_the_hop_bound_are_not_placed() {
+    let test = r#"from tests import c8, c9
+
+
+def test_i():
+    open(c8.B8)
+    open(c9.B9)
+"#;
+    let p = project("path_constant_hops", "", test);
+    p.write(
+        "tests/c0.py",
+        "from pathlib import Path\n\nB0 = Path(__file__).parent / \"data\" / \"expected\"\n",
+    );
+    for i in 1..=9 {
+        let below = i - 1;
+        p.write(
+            &format!("tests/c{i}.py"),
+            &format!("from tests.c{below} import B{below}\n\nB{i} = B{below} / \"s{i}\"\n"),
+        );
+    }
+    let found = reports_of(&p);
+    assert_eq!(lines(&found), [5], "{found:?}");
+    assert!(
+        found[0]
+            .1
+            .contains("the file of `tests.c0` / `../data/expected/s1/s2/s3/s4/s5/s6/s7/s8`"),
+        "{found:?}"
+    );
 }
