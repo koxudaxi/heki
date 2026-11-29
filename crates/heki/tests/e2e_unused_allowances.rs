@@ -880,7 +880,9 @@ fn an_allowed_helper_changing_an_object_outside_the_universe_allowed_nothing() {
     let (code, _, stderr) = p.heki(&["check"]);
     assert_eq!(
         unused(&stderr),
-        ["warning: `allowed-callees` entry `pkg.helpers:retouch` of effect-boundaries `pure-render` allowed no access"],
+        [
+            "warning: `allowed-callees` entry `pkg.helpers:retouch` of effect-boundaries `pure-render` allowed no access"
+        ],
         "{stderr}"
     );
     assert_eq!(code, 0, "{stderr}");
