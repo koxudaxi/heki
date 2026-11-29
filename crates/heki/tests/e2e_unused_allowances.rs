@@ -1020,7 +1020,9 @@ fn searches_past_allowed_helpers_share_a_budget_past_which_their_entries_are_use
     let (_, _, stderr) = few.heki(&["check"]);
     assert_eq!(
         unused(&stderr),
-        ["warning: `allowed-callees` entry `pkg.helpers:quiet` of effect-boundaries `quiet` allowed no access"],
+        [
+            "warning: `allowed-callees` entry `pkg.helpers:quiet` of effect-boundaries `quiet` allowed no access"
+        ],
         "{stderr}"
     );
     // Each of the 600 helpers is searched past, down the rest of the chain: more than the

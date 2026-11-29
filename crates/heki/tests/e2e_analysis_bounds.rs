@@ -11277,5 +11277,8 @@ fn allowed_helpers_calling_each_other_share_one_budget_for_the_searches_past_the
         &["effect_boundaries_unused_allowances"],
         allowed_helpers_calling_each_other,
     );
-    assert!(found.iter().all(|d| d["rule_code"] != "EFF201"), "{found:?}");
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "EFF201"),
+        "{found:?}"
+    );
 }
