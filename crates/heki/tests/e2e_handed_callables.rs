@@ -117,13 +117,17 @@ def marks(field: Field):
 
 async def mark_async(field: Field) -> None:
     field.required = True
+
+
+def keyword_only(fields: list[Field], *, visit) -> None:
+    each(fields, visit)
 "#;
 
 const PASSES: &str = r#"from functools import partial
 
 from pkg.helpers import (
-    chosen, deep, drain, each, each_async, generated, keep, mapped, mark, mark_async, marks,
-    nested, rebinds, run_all, start, stores,
+    chosen, deep, drain, each, each_async, generated, keep, keyword_only, mapped, mark,
+    mark_async, marks, nested, rebinds, run_all, start, stores,
 )
 from pkg.model import Field, Marker
 
@@ -194,6 +198,14 @@ def run_drained(fields: list[Field]) -> None:
 
 async def run_started(fields: list[Field]) -> None:
     await start(partial(mark_async, fields[0]))
+
+
+def run_past_positions(fields: list[Field]) -> None:
+    keyword_only(fields, mark)
+
+
+def run_twice(fields: list[Field]) -> None:
+    each(fields, mark, visit=mark)
 "#;
 
 const BLOCKING: &str = r#"import asyncio
@@ -366,6 +378,9 @@ fn a_function_handed_to_a_helper_that_calls_it_runs_there() {
         unresolved("run_started", "fn"),
         // `*` unpacking hides which value binds the parameter.
         unresolved("run_unpacked", "visit"),
+        // Nothing for `run_past_positions` (a position binds no keyword-only parameter) and
+        // `run_twice` (a position and a keyword bind one parameter): each call raises
+        // `TypeError` before the helper runs.
         // Nothing for `run_stored` (the helper keeps the function), `run_generator` (a
         // generator's body does not run at the call handing it the function),
         // `through_register` (the helper does not call its parameter), or `through_thread` and

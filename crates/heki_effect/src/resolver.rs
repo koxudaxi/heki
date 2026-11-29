@@ -44,6 +44,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
+mod binding;
 mod chained_methods;
 mod fields;
 mod forwarded;
@@ -7080,6 +7081,24 @@ impl ProjectDecls {
         overrides: bool,
         keep: impl Fn(&FuncKey) -> bool,
     ) -> Vec<FuncKey> {
+        let budget = Budget::unmetered(DEFINITIONS_OWNER);
+        let found = self.definitions_within(&budget, mro, class, name, skip_self, overrides, keep);
+        found.unwrap_or_default()
+    }
+
+    /// [`Self::definitions_along`], the walk over the overriding subclasses taking one step of
+    /// `budget` per class: `None` past it.
+    #[allow(clippy::too_many_arguments)]
+    fn definitions_within(
+        &self,
+        budget: &Budget,
+        mro: &[String],
+        class: &str,
+        name: &str,
+        skip_self: bool,
+        overrides: bool,
+        keep: impl Fn(&FuncKey) -> bool,
+    ) -> Option<Vec<FuncKey>> {
         let start = usize::from(skip_self);
         let mut found = Vec::new();
         if let Some(k) = mro
@@ -7091,24 +7110,40 @@ impl ProjectDecls {
             found.push(k);
         }
         if overrides {
-            let mut stack = vec![class.to_owned()];
-            let mut seen = FxHashSet::default();
-            while let Some(c) = stack.pop() {
-                for sub in self.direct_subclasses(&c) {
-                    if seen.insert(sub.clone()) {
-                        if let Some(k) = self.own_method(sub, name)
-                            && keep(&k)
-                        {
-                            found.push(k);
-                        }
-                        stack.push(sub.clone());
+            let walked = reach(
+                budget,
+                [class],
+                |c, out| out.extend(self.direct_subclasses(c).iter().map(String::as_str)),
+                |c| {
+                    if c != class
+                        && let Some(k) = self.own_method(c, name)
+                        && keep(&k)
+                    {
+                        found.push(k);
                     }
-                }
+                    Visit::<()>::Expand
+                },
+            );
+            if walked.is_open() {
+                return None;
             }
         }
         found.sort();
         found.dedup();
-        found
+        Some(found)
+    }
+
+    /// [`Self::definitions`] of the canonical project class `class` without `super()`'s skip,
+    /// within `budget` ([`Self::definitions_within`]).
+    pub(crate) fn definitions_metered(
+        &self,
+        budget: &Budget,
+        class: &str,
+        name: &str,
+        overrides: bool,
+    ) -> Option<Vec<FuncKey>> {
+        let mro = self.mro(class);
+        self.definitions_within(budget, &mro, class, name, false, overrides, |_| true)
     }
 
     /// Where a project class with the MRO `mro` takes `name` from, past the class itself with
@@ -7756,21 +7791,24 @@ impl ProjectDecls {
     /// for the owner and each project subclass, the first definition along its MRO after the
     /// owner, which in a diamond is a class the owner does not derive from (sorted, each once).
     /// `None` where a subclass's MRO does not have the owner ([`after_owner`]).
-    pub(crate) fn super_definitions(&self, owner: &str, name: &str) -> Option<Vec<FuncKey>> {
+    /// The project classes that may run `super()` in `owner` differently from the owner's own
+    /// MRO are `classes` (its subclasses with more than one base): a class with one base finds
+    /// what that base finds after the owner.
+    pub(crate) fn super_definitions<'c>(
+        &self,
+        owner: &str,
+        name: &str,
+        classes: impl IntoIterator<Item = &'c str>,
+    ) -> Option<Vec<FuncKey>> {
         let owner = self.canonical(owner);
-        // A class with one base finds what that base finds after the owner: only the owner and
-        // the subclasses with more bases are looked up.
-        let mut classes = self.subclasses_of(&owner);
-        classes.retain(|c| {
-            self.read(|k| note(&mut k.class_facts, c));
-            self.class(c).is_none_or(|d| d.bases.len() > 1)
-        });
-        classes.push(owner.clone());
-        let mut found = Vec::new();
-        for c in &classes {
+        let finds = |c: &str| {
             let mro = self.mro(c);
             let after = &mro[after_owner(&mro, &owner)?..];
-            found.extend(after.iter().find_map(|m| self.own_method(m, name)));
+            Some(after.iter().find_map(|m| self.own_method(m, name)))
+        };
+        let mut found: Vec<FuncKey> = finds(&owner)?.into_iter().collect();
+        for c in classes {
+            found.extend(finds(c)?);
         }
         found.sort();
         found.dedup();
@@ -9722,6 +9760,10 @@ fn handed_back(f: &IrFunction, decls: &ModuleDecls) -> Option<HandedBack> {
 
 /// The owner of the budget of [`rebinds_after_reads`].
 const AFTER_READS_OWNER: &str = "heki_effect::resolver::rebinds_after_reads";
+
+/// The owner of the budget of the lookups of a method's overrides that no walk budget bounds
+/// ([`ProjectDecls::definitions_along`]): they read the project's class graph once per call.
+const DEFINITIONS_OWNER: &str = "heki_effect::resolver::ProjectDecls::definitions_along";
 
 /// Whether `f` may rebind an attribute ([`may_rebind_attrs`]) on some path from one of `reads`
 /// (a value and the block returning it, in the order of the values) to that return: after the
