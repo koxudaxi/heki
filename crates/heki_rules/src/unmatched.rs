@@ -60,6 +60,10 @@ pub struct UnmatchedEntry {
     /// (`Base.c` of `Base.{a,c}`); empty when the entry is one name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<String>,
+    /// The classes that declare the attribute the entry names where the class it names does not
+    /// (`lint.inherited-contract-entries`): its project bases. Empty for every other entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_on: Vec<String>,
     /// The class family gets attributes named at run time, which may include the entry's:
     /// heki cannot tell whether it names one (judged only with
     /// `unmatched-contract-entries = "error"`).
@@ -125,6 +129,10 @@ impl UnmatchedEntry {
             );
         }
         let _ = write!(out, "{verb} no {} in the analyzed files", self.names_no);
+        if !self.declared_on.is_empty() {
+            let declaring = listed(&self.declared_on, |c| format!("`{c}`"));
+            let _ = write!(out, " (declared on {declaring})");
+        }
         if self.named_at_run_time {
             let _ = write!(out, ", unless {they} the code names at run time");
         }
@@ -157,7 +165,7 @@ fn listed(items: &[String], quote: impl Fn(&str) -> String) -> String {
 }
 
 /// How the entries of a key are matched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Shape {
     /// `Class.attr` or `Class.attr["key"]`: an attribute, method, or `__dict__` key of a class
     /// family.
@@ -189,10 +197,14 @@ const JUDGED_BY_FIRST_NAME: [&str; 10] = [
 ];
 
 /// How an entry naming a definition is matched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Definition {
     /// A function pattern, as `allowed-*` and `forbidden-*` match it.
     Function,
+    /// The `allowed-writers` pattern of the `write-owners` contract at this position, which
+    /// restricts them to marked functions (`allowed-writers-marked-by`,
+    /// `allowed-writers-decorated-by`): a function pattern that also names one of them.
+    Marked(usize),
     /// A function, method, or class, as call targets match it (an argument list included).
     CallTarget,
     /// A method name or pattern, as `exempt-methods` matches it.
@@ -206,7 +218,7 @@ enum Definition {
 impl Definition {
     fn names_no(self) -> &'static str {
         match self {
-            Self::Function => "function or method",
+            Self::Function | Self::Marked(_) => "function or method",
             Self::CallTarget => "function, method, or class",
             Self::Exempt => "method",
             Self::Scope => "module, class, or function",
@@ -284,7 +296,11 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
             (
                 "write-owners.allowed-writers",
                 &r.allowed_writers[..],
-                Def(Function),
+                if r.marks_writers() {
+                    Def(Definition::Marked(i))
+                } else {
+                    Def(Function)
+                },
             ),
             (
                 "write-owners.forbidden-writers",
@@ -522,8 +538,59 @@ struct ProjectNames<'a> {
     function_forms: Option<WrittenForms>,
     class_forms: Option<WrittenForms>,
     method_names: Option<Vec<&'a str>>,
+    /// The functions each `write-owners` contract (by position) accepts as writers of an
+    /// `allowed-writers` entry, for the contracts that restrict them.
+    marked: FxHashMap<usize, MarkedWriters>,
     /// The comparisons finding names like the entries may still take.
     nearest_left: NearestBudget,
+}
+
+/// What a `write-owners` contract with `allowed-writers-marked-by` or
+/// `allowed-writers-decorated-by` accepts as a writer: a function a pattern names, or one a
+/// listed decorator marks.
+struct MarkedWriters {
+    by_name: Allowance,
+    decorated: FxHashSet<FuncKey>,
+}
+
+impl MarkedWriters {
+    fn marks(&self, key: &FuncKey) -> bool {
+        self.by_name.names_allowed(key) || self.decorated.contains(key)
+    }
+}
+
+/// [`MarkedWriters`] of each `write-owners` contract that restricts its writers. A pattern of
+/// `allowed-writers-marked-by` that does not compile is a configuration error: no other rule
+/// reads that key.
+fn marked_writers(
+    cx: &CheckContext<'_>,
+    classes: &[ContractClass],
+) -> Result<FxHashMap<usize, MarkedWriters>, RuleConfigError> {
+    let mut out = FxHashMap::default();
+    for (i, rule) in cx.config.write_owners.iter().enumerate() {
+        if !rule.marks_writers() {
+            continue;
+        }
+        let context = "write-owners.allowed-writers-marked-by";
+        let keys = AllowanceKeys {
+            allowed: (&rule.allowed_writers_marked_by, context),
+            forbidden: (&[], context),
+            exempt: (&[], context),
+        };
+        let overrides = Overrides::of(rule.include_overrides, cx, classes);
+        let by_name = Allowance::new(&keys, overrides)?;
+        // The decorators `allowed-writers-decorated-by` lists are among those the summaries
+        // record ([`heki_effect::exempt_marks`]).
+        let listed: FxHashSet<&str> = (rule.allowed_writers_decorated_by.iter())
+            .map(String::as_str)
+            .collect();
+        let marks = cx.index.files.values().flat_map(|file| file.exempt_marks());
+        let carrying =
+            marks.filter(|(_, marks)| marks.iter().any(|m| listed.contains(m.decorator.as_str())));
+        let decorated = carrying.map(|(key, _)| key.clone()).collect();
+        out.insert(i, MarkedWriters { by_name, decorated });
+    }
+    Ok(out)
 }
 
 /// The comparisons that finding the names like the entries that match nothing
@@ -723,6 +790,7 @@ impl<'a> ProjectNames<'a> {
             function_forms: None,
             class_forms: None,
             method_names: None,
+            marked: FxHashMap::default(),
             nearest_left: NearestBudget(
                 (NEAREST_COMPARISONS_PER_DEFINITION * definitions).max(MIN_NEAREST_COMPARISONS),
             ),
@@ -869,6 +937,46 @@ impl<'a> ProjectNames<'a> {
             .any(|c| self.computed.contains(c.as_str()) || cx.decls.adds_unnamed_attrs(&c))
     }
 
+    /// The project bases that declare the attribute `target` names (`Child.name`) when none of
+    /// the classes the target's class part names declares one itself, written as their
+    /// qualnames; `None` when one of them does, when none of their bases does, or when the
+    /// code gives one of them attributes named at run time.
+    fn declared_only_on_bases(
+        &self,
+        cx: &CheckContext<'a>,
+        (context, class_part): (&'static str, &str),
+        target: &crate::mut_rules::ContractTarget,
+    ) -> Result<Option<Vec<String>>, RuleConfigError> {
+        let pattern = DottedPattern::new(class_part, context)?;
+        let mut bases: Vec<String> = Vec::new();
+        for class in self.candidate_classes(class_part) {
+            if !pattern.matches_class(class) {
+                continue;
+            }
+            let declares = |c: &str| {
+                cx.decls
+                    .declared_names(c)
+                    .into_iter()
+                    .any(|n| target.matches_attr(n))
+            };
+            if declares(&class.fqn) || self.has_unnamed(cx, &class.fqn) {
+                return Ok(None);
+            }
+            for base in cx
+                .decls
+                .ancestors_of(&class.fqn)
+                .iter()
+                .filter(|b| declares(b))
+            {
+                let written = cx.decls.class_qualname(base).unwrap_or(base).to_owned();
+                if !bases.contains(&written) {
+                    bases.push(written);
+                }
+            }
+        }
+        Ok((!bases.is_empty()).then_some(bases))
+    }
+
     /// The names `class` has: those it and its project bases declare, and those the code
     /// accesses on objects typed with it. A `__dict__` key the code only reads counts when
     /// `with_dict_reads`.
@@ -921,12 +1029,13 @@ pub(crate) fn unmatched_entries(
         return Ok(Vec::new());
     }
     let mut names = ProjectNames::new(cx);
+    names.marked = marked_writers(cx, &names.classes)?;
     let mut found: Vec<UnmatchedEntry> = Vec::new();
-    let mut judged: FxHashMap<(&str, &str), Vec<usize>> = FxHashMap::default();
+    let mut judged: FxHashMap<(&str, &str, Shape), Vec<usize>> = FxHashMap::default();
     for key in keys {
         let (kind, name) = (key.kind(), key.key());
         for (position, entry) in key.entries.iter().enumerate() {
-            let at = match judged.entry((key.context, entry.as_str())) {
+            let at = match judged.entry((key.context, entry.as_str(), key.shape)) {
                 Entry::Occupied(at) => at.into_mut(),
                 Entry::Vacant(at) => {
                     let unmatched =
@@ -988,6 +1097,7 @@ fn record(
                 names_no: missing.names_no,
                 nearest: Vec::new(),
                 alternatives: Vec::new(),
+                declared_on: Vec::new(),
                 named_at_run_time: missing.named_at_run_time,
                 written_at: Vec::new(),
                 entry_at: Vec::new(),
@@ -998,6 +1108,11 @@ fn record(
         });
         let found = &mut found[i];
         found.alternatives.extend(alternative);
+        for class in missing.declared_on {
+            if !found.declared_on.contains(&class) {
+                found.declared_on.push(class);
+            }
+        }
         for nearest in missing.nearest {
             if found.nearest.len() < MAX_NAMED && !found.nearest.contains(&nearest) {
                 found.nearest.push(nearest);
@@ -1055,6 +1170,7 @@ struct Missing {
     names_no: String,
     nearest: Vec<String>,
     named_at_run_time: bool,
+    declared_on: Vec<String>,
 }
 
 impl Missing {
@@ -1063,6 +1179,7 @@ impl Missing {
             names_no,
             nearest,
             named_at_run_time: false,
+            declared_on: Vec::new(),
         }
     }
 }
@@ -1098,8 +1215,10 @@ fn judge<'a>(
             return Ok(None);
         }
         _ if names.names_outside(context, entry)? => return names.only_called(context, entry),
-        Shape::Attribute if names_namespace(entry) => return judge_namespace(cx, context, entry),
-        Shape::Attribute => return judge_attribute(cx, names, (section, context), entry),
+        Shape::Attribute if names_namespace(entry) => {
+            return judge_namespace(cx, names, context, entry);
+        }
+        Shape::Attribute => return judge_attribute(cx, names, (section, context), (entry, true)),
         Shape::Producer => return judge_producer(cx, names, (section, context), entry),
         Shape::Module => return judge_module(names, entry, context),
         Shape::Definition(definition) => definition,
@@ -1112,6 +1231,14 @@ fn judge<'a>(
         Some(held) => held,
         None => names_definition(cx, names, definition, name, context)?,
     };
+    if matched
+        && let Definition::Marked(contract) = definition
+        && !names_marked_function(cx, names, contract, name, context)?
+    {
+        let names_no = "function or method marked by `allowed-writers-marked-by` or \
+                        `allowed-writers-decorated-by`";
+        return Ok(Some(Missing::new(names_no.to_owned(), Vec::new())));
+    }
     if matched {
         // A position is bound to whatever parameter the callee has there.
         let parameters: Vec<String> = (arguments.into_iter().flatten())
@@ -1164,15 +1291,14 @@ fn judge_producer<'a>(
     };
     let mut named_at_run_time = false;
     if split_last_dot(entry).is_some() {
-        match judge_attribute(cx, names, (section, context), entry)? {
+        match judge_attribute(cx, names, (section, context), (entry, false))? {
             None => return Ok(None),
             Some(attribute) => named_at_run_time = attribute.named_at_run_time,
         }
     }
     Ok(Some(Missing {
-        names_no: "function, method, or attribute".to_owned(),
-        nearest: missing.nearest,
         named_at_run_time,
+        ..Missing::new("function, method, or attribute".to_owned(), missing.nearest)
     }))
 }
 
@@ -1204,7 +1330,7 @@ fn names_definition<'a>(
     let functions = names.candidates(name);
     let classes = || names.candidate_classes(name);
     Ok(match definition {
-        Definition::Function => {
+        Definition::Function | Definition::Marked(_) => {
             let keys = AllowanceKeys {
                 allowed: (&one, context),
                 forbidden: (&[], context),
@@ -1239,6 +1365,40 @@ fn names_definition<'a>(
             !class_set(cx, &p, &names.classes, Subclasses::Excluded).is_empty()
         }
     })
+}
+
+/// Whether an `allowed-writers` entry `name`, which names some function or class of the project,
+/// names a function the contract at `contract` marks. An entry naming a class, or a function
+/// the project does not define, is not judged.
+fn names_marked_function(
+    cx: &CheckContext<'_>,
+    names: &ProjectNames<'_>,
+    contract: usize,
+    name: &str,
+    context: &'static str,
+) -> Result<bool, RuleConfigError> {
+    // `Definition::Marked` is built only for a contract that restricts its writers, which
+    // `marked_writers` lists.
+    let marked = &names.marked[&contract];
+    let one = [name.to_owned()];
+    let keys = AllowanceKeys {
+        allowed: (&one, context),
+        forbidden: (&[], context),
+        exempt: (&[], context),
+    };
+    let overrides = Overrides::of(
+        cx.config.write_owners[contract].include_overrides,
+        cx,
+        &names.classes,
+    );
+    let entry = Allowance::new(&keys, overrides)?;
+    let pool: &[&FuncKey] = if has_glob_syntax(last_name(name)) {
+        &names.functions
+    } else {
+        names.candidates(name)
+    };
+    let mut named = pool.iter().filter(|k| entry.names_allowed(k)).peekable();
+    Ok(named.peek().is_none() || named.any(|k| marked.marks(k)))
 }
 
 /// Whether a function or class the call target `name` names may be called with every one of
@@ -1380,7 +1540,7 @@ fn judge_attribute<'a>(
     cx: &CheckContext<'a>,
     names: &mut ProjectNames<'a>,
     (section, context): (&'static str, &'static str),
-    entry: &str,
+    (entry, report_inherited): (&str, bool),
 ) -> Result<Option<Missing>, RuleConfigError> {
     let names_class = |base: &str| {
         DottedPattern::new(base, context)
@@ -1424,6 +1584,18 @@ fn judge_attribute<'a>(
         }
         return Ok(Some(Missing::new("class".to_owned(), nearest)));
     }
+    if report_inherited
+        && cx.config.lint.inherited_contract_entries == Some(true)
+        && let Some(bases) = names.declared_only_on_bases(cx, (context, class_part), target)?
+    {
+        let names_no = format!("attribute, method, or `__dict__` key declared on `{class_part}`");
+        let nearest = bases.iter().map(|b| format!("{b}.{attr}{item}")).collect();
+        return Ok(Some(Missing {
+            nearest,
+            declared_on: bases,
+            ..Missing::new(names_no, Vec::new())
+        }));
+    }
     if names.on_unknown.contains(attr) {
         return Ok(None);
     }
@@ -1448,42 +1620,43 @@ fn judge_attribute<'a>(
             .collect()
     });
     Ok(Some(Missing {
-        names_no: format!("attribute, method, or `__dict__` key of `{class_part}`"),
-        nearest,
         named_at_run_time,
+        ..Missing::new(
+            format!("attribute, method, or `__dict__` key of `{class_part}`"),
+            nearest,
+        )
     }))
 }
 
 /// [`judge`] of a target naming a name of a module's namespace (`pkg.api:LIMIT`, `pkg.api:*`):
-/// it names something when a project module its module part names binds a name it matches (an
-/// import, a definition, any other store of the module itself, [`heki_effect::ModuleDecls::binds`]), or has
-/// a submodule of that name, which an import binds on it.
+/// it names something when a module its module part names binds a name it matches (an import,
+/// a definition, any other store of the module itself, [`heki_effect::ModuleDecls::binds`]), or
+/// has a submodule of that name, which an import binds on it. The modules are those of the
+/// analyzed files and the packages holding them ([`ProjectNames::modules`]), so a namespace
+/// package, which has no file and no declarations, names its direct submodules.
 fn judge_namespace(
     cx: &CheckContext<'_>,
+    names: &ProjectNames<'_>,
     context: &'static str,
     entry: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
     let pattern = DottedPattern::new(entry, context)?;
     let module_part = (pattern.module()).expect("a namespace target has a module part");
-    let modules: Vec<&str> = (cx.index.files.values())
-        .map(|f| f.module_name.as_str())
-        .collect();
-    let named_modules: Vec<&str> = (modules.iter().copied())
+    let named_modules: Vec<&str> = (names.modules.iter().copied())
         .filter(|m| module_part.is_match(m))
         .collect();
     let mut known: Vec<&str> = Vec::new();
-    // A module without declarations binds no name.
-    let declared = named_modules
-        .iter()
-        .filter_map(|&m| Some((m, cx.decls.module(m)?)));
-    for (module, decls) in declared {
-        let defined =
-            (decls.classes.keys().chain(decls.functions.keys())).filter(|q| !q.contains('.'));
-        let bound = (decls.imports.keys().chain(decls.aliases.keys()))
-            .chain(&decls.unknown_globals)
-            .chain(defined)
-            .map(String::as_str);
-        let submodules = modules.iter().filter_map(|m| {
+    for &module in &named_modules {
+        // A module without declarations binds no name.
+        let bound = cx.decls.module(module).into_iter().flat_map(|decls| {
+            let defined =
+                (decls.classes.keys().chain(decls.functions.keys())).filter(|q| !q.contains('.'));
+            (decls.imports.keys().chain(decls.aliases.keys()))
+                .chain(&decls.unknown_globals)
+                .chain(defined)
+                .map(String::as_str)
+        });
+        let submodules = names.modules.iter().filter_map(|m| {
             let rest = m.strip_prefix(module)?.strip_prefix('.')?;
             (!rest.contains('.')).then_some(rest)
         });
