@@ -3719,7 +3719,8 @@ fn steps_enum_facts() -> Vec<Step> {
 /// which type the items its instances hold for callers in other modules, and a subclass in a
 /// third module that reads items itself (`__missing__`, by a `def` or by an assignment), which
 /// leaves them untyped: a call on an item is unresolved while the base names `Any` or the
-/// subclass exists.
+/// subclass exists, or while a class decorator in a fourth module binds `__missing__` on the
+/// class it is handed (`ProjectDecls::bound_after_body`).
 fn steps_container_items() -> Vec<Step> {
     const KINDS: &str = "from collections import defaultdict\nfrom typing import Any\n\n\nclass Imports(defaultdict[str, set[str]]):\n    pass\n";
     const USE: &str = "from pkg.items_kinds import Imports\n\n\ndef first(imports: Imports):\n    return imports[\"typing\"].union(set())\n";
@@ -3728,6 +3729,8 @@ fn steps_container_items() -> Vec<Step> {
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"item-calls\"\nscopes = [\"pkg.items_use.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
     );
     const ASSIGNED: &str = "from pkg.items_kinds import Imports\n\n\ndef missing(self, key):\n    return None\n\n\nclass Defaulted(Imports):\n    __missing__ = missing\n";
+    const HOOKS: &str = "def missing(self, key):\n    return None\n\n\ndef hooked(cls):\n    cls.__missing__ = missing\n    return cls\n";
+    let unrelated = HOOKS.replace("cls.__missing__ = missing", "cls.registered = True");
     let open = KINDS.replace("set[str]]", "Any]");
     let unresolved: Reported = &[(5, "EFF201")];
     vec![
@@ -3763,6 +3766,26 @@ fn steps_container_items() -> Vec<Step> {
         Step::new(
             "the subclass is deleted",
             vec![Action::Delete("pkg/items_more.py")],
+        )
+        .reported("pkg/items_use.py", &[]),
+        Step::new(
+            "a class decorator in another module binds `__missing__` on the class it is handed",
+            vec![Action::Create("pkg/items_hooks.py", HOOKS.to_owned())],
+        )
+        .reported("pkg/items_use.py", unresolved),
+        Step::new(
+            "the decorator binds an unrelated attribute instead",
+            vec![save("pkg/items_hooks.py", &unrelated)],
+        )
+        .reported("pkg/items_use.py", &[]),
+        Step::new(
+            "the decorator binds `__missing__` again",
+            vec![save("pkg/items_hooks.py", HOOKS)],
+        )
+        .reported("pkg/items_use.py", unresolved),
+        Step::new(
+            "the decorator module is deleted",
+            vec![Action::Delete("pkg/items_hooks.py")],
         )
         .reported("pkg/items_use.py", &[]),
         Step::new(

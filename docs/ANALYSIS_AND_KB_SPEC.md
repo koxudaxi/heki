@@ -3664,7 +3664,10 @@ container class with arguments is, for the library methods it inherits, an insta
 class with those arguments (`ClassDecl::container_base`, the type the base's text names as an
 annotation; `ProjectDecls::library_view`), unless a project class of its family binds
 `__getitem__`, `__missing__`, `__iter__` or the method called (`ClassDecl::members`, any
-class-body binding, or a store after the class). A standard-library class defines the members its
+class-body binding, or a store after the class), or a store through a receiver that may be any
+class object binds one (a class decorator's `cls.__missing__ = f`,
+`ProjectDecls::bound_after_body`). A default that `*` unpacking may pass to `get`, `pop` or
+`setdefault` (`d.get(*arguments)`) leaves the result unknown. A standard-library class defines the members its
 stubs find at a builtin type along its MRO (`external_defines`: `collections.defaultdict.get`),
 as a builtin type defines its public members.
 

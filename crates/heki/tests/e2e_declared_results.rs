@@ -378,6 +378,10 @@ def run_get(imports: Imports) -> object:
     return imports.get("os", set()).union(set())
 
 
+def run_get_without_default(imports: Imports) -> object:
+    return imports.get("os").union(set())
+
+
 def run_subclass(own: Own) -> object:
     return own["typing"].union(set())
 
@@ -411,7 +415,8 @@ def run_ordered(ordered: Ordered) -> str:
 /// naming no class (`Any`, a type variable), and a class two statements make. A class body
 /// binds such a name otherwise than by a `def` too: an assignment, an alias of another class's
 /// method, `staticmethod(...)`, a decorator's result, in a subclass or a subclass's mixin, or a
-/// store after the class statement. A method a
+/// store after the class statement. A default that `*` unpacking may pass (`get(*arguments)`,
+/// `get(key, *rest)`) may be any object, also on a plain dict. A method a
 /// standard-library base declares itself, or one its stubs give the builtin type no result
 /// for, stays a call heki cannot resolve, as before.
 const SUBCLASS_LIMITS: &str = r#"import json
@@ -633,6 +638,61 @@ def any_item_of_a_method(o: Open) -> object:
 
 def unknown_default_of_a_method(d: Defaults, default) -> object:
     return d.get("k", default).union(set())  # unresolved
+
+
+def unpacked_default(d: Defaults, arguments: tuple[str, list[str]]) -> object:
+    return d.get(*arguments).union(set())  # unresolved
+
+
+def unpacked_default_of_pop(d: Defaults, arguments: tuple[str, list[str]]) -> object:
+    return d.pop(*arguments).union(set())  # unresolved
+
+
+def unpacked_after_the_key(d: Defaults, rest: tuple[list[str]]) -> object:
+    return d.get("k", *rest).union(set())  # unresolved
+
+
+def plain_dict(d: dict[str, set[str]], arguments: tuple[str, list[str]]) -> object:
+    return d.get(*arguments).union(set())  # unresolved
+"#;
+
+/// A container subclass a class decorator or a base's `__init_subclass__` is handed; `HOOK` is
+/// the store it makes on the class. An item hook or the method called bound through that class
+/// parameter keeps the items untyped, as one bound on the class by name does.
+const SUBCLASS_HOOKED: &str = r#"def missing(self: object, key: str) -> list[str]:
+    return []
+
+
+def hooked(cls):
+    HOOK
+    return cls
+
+
+class Base(dict[str, set[str]]):
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        SUBCLASS_HOOK
+
+
+@hooked
+class Entries(dict[str, set[str]]):
+    pass
+
+
+class Derived(Base):
+    pass
+
+
+def absent(entries: Entries) -> object:
+    return entries["absent"].union(set())
+
+
+def got(entries: Entries) -> object:
+    return entries.get("k", set()).union(set())
+
+
+def derived(entries: Derived) -> object:
+    return entries["absent"].union(set())
 "#;
 
 /// The lines of `pkg/m.py` with a call the boundary reports heki cannot resolve.
@@ -691,4 +751,32 @@ fn container_subclasses_reading_their_own_items_stay_unresolved() {
         unresolved_lines(SUBCLASS_LIMITS, "declared_subclass_limits"),
         marked(SUBCLASS_LIMITS)
     );
+}
+
+#[test]
+fn hooks_stored_through_a_class_parameter_keep_the_items_untyped() {
+    // The lines of `absent`, `got` and `derived`.
+    let (absent, got, derived) = (26, 30, 34);
+    let cases: [(&str, &str, &[u64]); 6] = [
+        ("cls.__missing__ = missing", "pass", &[absent, got, derived]),
+        (
+            "setattr(cls, \"__missing__\", missing)",
+            "pass",
+            &[absent, got, derived],
+        ),
+        ("pass", "cls.__missing__ = missing", &[absent, got, derived]),
+        ("cls.get = missing", "pass", &[got]),
+        ("cls.registered = True", "cls.registered = True", &[]),
+        ("pass", "pass", &[]),
+    ];
+    for (i, (hook, subclass_hook, expected)) in cases.into_iter().enumerate() {
+        let source = SUBCLASS_HOOKED
+            .replace("SUBCLASS_HOOK", subclass_hook)
+            .replace("HOOK", hook);
+        assert_eq!(
+            unresolved_lines(&source, &format!("declared_subclass_hooked_{i}")),
+            expected,
+            "{hook} / {subclass_hook}"
+        );
+    }
 }
