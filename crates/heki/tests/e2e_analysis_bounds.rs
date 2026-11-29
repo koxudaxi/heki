@@ -20,8 +20,9 @@
 //! and casts spell, the names a module `__getattr__` serves, and the parameters functions return
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
 //! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
-//! through hundreds of values an effect boundary allows, and the methods and parameters a private
-//! class's attributes are joined through, over a wide class graph or hundreds of parameters.
+//! through hundreds of values an effect boundary allows, the methods and parameters a private
+//! class's attributes are joined through, over a wide class graph or hundreds of parameters, and
+//! the classes thousands of `raise` statements construct.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -3447,6 +3448,133 @@ fn module_names_bound_along_a_long_attribute_chain_take_a_bounded_walk() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Six thousand test classes each defining a fixture `fx` that requests `fx`: a fixture's
+/// parameter joins every fixture of its name (a test below may see any of them), which the
+/// module joins once, not once per fixture, and each lookup finds a class's fixture by its key.
+#[test]
+fn fixtures_of_one_name_requesting_it_join_once_per_module() {
+    let found = check_linear(6_000, |classes| {
+        let mut lines = vec![
+            "import pytest".to_owned(),
+            String::new(),
+            "from pkg.db import Db".to_owned(),
+        ];
+        for i in 0..classes {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Test{i}:"),
+                "    @pytest.fixture".to_owned(),
+                "    def fx(self, fx) -> Db:".to_owned(),
+                "        return fx".to_owned(),
+                String::new(),
+                "    def test_a(self, fx):".to_owned(),
+                "        fx.save()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fixture_joins_{classes}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "tests/conftest.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n",
+            )
+            .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Six thousand tests requesting a fixture renamed `fx` by `name=`, in a module binding six
+/// thousand names by imports: pytest registers a renamed fixture by its `name=` whatever name a
+/// module binds it to, so the lookup of `fx` reads the names a module binds, once per module and
+/// name, not once per test.
+#[test]
+fn names_a_module_binds_are_read_once_per_fixture_name() {
+    let found = check_linear(6_000, |tests| {
+        let mut lines = Vec::new();
+        for i in 0..tests {
+            lines.push(format!("from pkg.db import Db as D{i}"));
+        }
+        for i in 0..tests {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def test_{i}(fx):"),
+                "    fx.save()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fixture_bindings_{tests}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "tests/conftest.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture(name=\"fx\")\ndef _fx() -> Db:\n    return Db()\n",
+            )
+            .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A conftest fixture `client(fx)` while a test module defines six thousand class fixtures `fx`:
+/// the join of every fixture of the name a fixture parameter takes is a step per fixture of the
+/// conftest's budget, past which `fx` stays open.
+#[test]
+fn fixtures_joined_for_a_small_module_stop_at_its_budget() {
+    let found = check_past_budgets(6_000, &["fixture joins"], |classes| {
+        let mut lines = vec![
+            "import pytest".to_owned(),
+            String::new(),
+            "from pkg.db import Db".to_owned(),
+        ];
+        for i in 0..classes {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Test{i}:"),
+                "    @pytest.fixture".to_owned(),
+                "    def fx(self) -> Db:".to_owned(),
+                "        return Db()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fixture_joins_small_{classes}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "tests/conftest.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(fx):\n    fx.save()\n    return fx\n",
+            )
+            .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A test module requesting a fixture renamed `fx` by `name=` from a conftest binding six
+/// thousand names: the names a module binds are read for a renamed fixture as steps of the
+/// requesting module's budget, past which `fx` stays open.
+#[test]
+fn names_a_conftest_binds_stop_at_the_budget_of_the_test_module() {
+    let found = check_past_budgets(6_000, &["fixture bindings"], |names| {
+        let mut lines: Vec<String> = (0..names)
+            .map(|i| format!("from pkg.db import Db as D{i}"))
+            .collect();
+        lines.push("from pkg.fx import _fx".to_owned());
+        let p = Project::new(&format!("bounds_fixture_conftest_bindings_{names}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "pkg/fx.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture(name=\"fx\")\ndef _fx() -> Db:\n    return Db()\n",
+            )
+            .write("tests/conftest.py", &(lines.join("\n") + "\n"))
+            .write("tests/test_one.py", "def test_one(fx):\n    fx.save()\n");
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// One function making twenty thousand project calls (`Base.reset(obj, ...)` with eight
 /// operands each), about as many as its IR budget models: `MUT202` maps each call instruction
 /// to its call site and tests its operands' definitions, which it looks up in the function's
@@ -4505,6 +4633,48 @@ fn references_carried_by_a_long_phi_chain_are_found_in_one_walk() {
             .count();
         assert_eq!(taken, 2000, "{references}");
     }
+}
+
+/// Thousands of `raise` statements in one function, each constructing a `call-owners` target by
+/// raising it or naming it as the cause (with `references = "reads"`): each statement and each
+/// cause finds the classes it constructs in one lookup, not by scanning every other `raise`.
+#[test]
+fn raised_classes_are_looked_up_once_per_statement() {
+    let found = check_linear(2000, |raises| {
+        let mut lines = vec![
+            "class Failed(Exception):".to_owned(),
+            "    pass".to_owned(),
+            String::new(),
+            String::new(),
+            "def check(flags, items):".to_owned(),
+        ];
+        for i in 0..raises {
+            lines.push(format!("    if flags[{i}]:"));
+            lines.push(if i % 2 == 0 {
+                "        raise Failed".to_owned()
+            } else {
+                format!("        raise ValueError(items[{i}]) from Failed")
+            });
+        }
+        let p = Project::new(&format!("bounds_raised_classes_{raises}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n\
+             [[tool.heki.call-owners]]\nname = \"failures\"\ntargets = [\"m.Failed\"]\n\
+             allowed-callers = [\"m.Failed\"]\nreferences = \"reads\"\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let messages: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .filter_map(|d| d["message"].as_str())
+        .collect();
+    assert_eq!(messages.len(), 2000, "{messages:#?}");
+    assert!(
+        messages.iter().all(|m| m.contains("constructs")),
+        "{messages:#?}"
+    );
 }
 
 /// Puts after each of many branches that may build a new unbounded queue: the queue of each put
