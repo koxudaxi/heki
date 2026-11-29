@@ -11413,6 +11413,39 @@ fn tuples_handed_along_a_loop_take_visits_per_value() {
     assert_eq!(reported(check_linear(400, shape)), 1);
 }
 
+/// A returned tuple of a call made once for each of `n` variables, handed around a ring by a loop
+/// (the first variable's tuple goes to the last, every other goes to the one before it), then
+/// read at a position, and a cached list unpacked.
+fn tuple_ring(n: usize) -> String {
+    let start: String = (1..=n).map(|k| format!("    v{k} = pair(key)\n")).collect();
+    let rotate: String = (1..n)
+        .map(|k| format!("        v{k} = v{}\n", k + 1))
+        .collect();
+    format!(
+        "from functools import cache\n\n\n@cache\ndef table(key):\n    return {{key: []}}\n\n\ndef pair(key):\n    return table(key), None\n\n\n@cache\ndef items(key):\n    return [[]]\n\n\ndef ring(key, flag):\n{start}    while flag:\n        first = v1\n{rotate}        v{n} = first\n    v1[0].pop(key)\n    head, _ = items(key)\n    head.pop(key)\n"
+    )
+}
+
+/// Each variable of a ring may be the tuple of every call, one more each time round: past the
+/// budget of the function the tuples are unknown: no position of a value is read, and unpacking
+/// reads nothing.
+#[test]
+fn tuples_handed_around_a_ring_are_unknown_past_the_budget() {
+    let reported = |found: Vec<Value>| -> usize {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "MUT114")
+            .count()
+    };
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_tuple_ring_{n}"));
+        p.write("m.py", &tuple_ring(n));
+        p
+    };
+    assert_eq!(reported(check(&shape(12))), 2);
+    let owners = ["heki_rules::mut_rules::Mut202Fn::tuple_facts"];
+    assert_eq!(reported(check_past_budgets(64, &owners, shape)), 0);
+}
+
 /// A path below the root `data` joined from `segments` names, read; and a path a loop joins
 /// again on each pass, read after it.
 fn joined_paths(segments: usize) -> String {
