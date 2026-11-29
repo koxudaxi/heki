@@ -1212,7 +1212,8 @@ impl<'r> Boundary<'r> {
     /// callee whose body runs nor the function iterating its result (`SiteRole::Through`). A
     /// function returning a generator is not checked itself: its own body does not run there.
     /// A callee run on a worker (`Runner::Worker`) counts: what it does happens, on another
-    /// thread or process; only its blocking calls do not ([`Place::hides`]).
+    /// thread or process; only its blocking calls do not ([`Place::hides`]). A worker whose
+    /// coroutine the caller never runs never starts (`CallSite::worker_unstarted`).
     fn counts<'s>(
         &self,
         cx: &CheckContext<'_>,
@@ -1220,6 +1221,9 @@ impl<'r> Boundary<'r> {
         callee: &FuncKey,
         into: Facts,
     ) -> Option<heki_effect::Delivery<'s>> {
+        if site.worker_unstarted {
+            return None;
+        }
         let s = cx.index.summary(callee)?;
         let d = cx.index.delivery(site, s).filter(|d| d.into == into)?;
         let runs_body = d.from == s.body_facts();

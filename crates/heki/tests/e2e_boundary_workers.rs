@@ -353,6 +353,120 @@ def sleeps_here() -> None:
     );
 }
 
+/// `asyncio.to_thread` and a function an offloading decorator wraps return a coroutine that
+/// starts the worker once it runs: a scope that only builds or returns it (or a copy of it)
+/// starts no worker, and neither what the function writes nor a callable heki cannot resolve
+/// counts there. Awaited, at once or later (also where branches join), gathered, or made a task,
+/// it runs; a call of `run_in_executor` submits the function at once, awaited or not.
+#[test]
+fn a_worker_whose_coroutine_never_runs_never_starts() {
+    let boundaries = r#"[[tool.heki.effect-boundaries]]
+name = "workers"
+scopes = ["app.run.*"]
+write-universe = ["Model.*"]
+unresolved = "report"
+"#;
+    let work = r#"from asgiref.sync import sync_to_async
+
+
+class Model:
+    def __init__(self) -> None:
+        self.n = 0
+
+
+def touch(m: Model) -> None:
+    m.n = 1
+
+
+@sync_to_async
+def touch_later(m: Model) -> None:
+    m.n = 2
+"#;
+    let run = r#"import asyncio
+
+from app.work import Model, touch, touch_later
+
+
+def builds(m: Model):
+    return asyncio.to_thread(touch, m)
+
+
+def drops(m: Model) -> None:
+    asyncio.to_thread(touch, m)
+
+
+async def awaits(m: Model) -> None:
+    await asyncio.to_thread(touch, m)
+
+
+async def awaits_later(m: Model) -> None:
+    pending = asyncio.to_thread(touch, m)
+    await pending
+
+
+async def gathers(ms: list[Model]) -> None:
+    await asyncio.gather(*[asyncio.to_thread(touch, m) for m in ms])
+
+
+async def schedules(m: Model) -> None:
+    task = asyncio.create_task(asyncio.to_thread(touch, m))
+    await task
+
+
+def builds_decorated(m: Model):
+    return touch_later(m)
+
+
+async def awaits_decorated(m: Model) -> None:
+    await touch_later(m)
+
+
+def submits_to_the_loop(m: Model) -> None:
+    asyncio.get_running_loop().run_in_executor(None, touch, m)
+
+
+def builds_unknown(job):
+    return asyncio.to_thread(job)
+
+
+async def awaits_unknown(job) -> None:
+    await asyncio.to_thread(job)
+
+
+async def awaits_either(m: Model, flag: bool) -> None:
+    if flag:
+        pending = asyncio.to_thread(touch, m)
+    else:
+        pending = asyncio.to_thread(touch, m)
+    await pending
+
+
+def returns_a_copy(m: Model):
+    pending = asyncio.to_thread(touch, m)
+    kept = pending
+    return kept
+"#;
+    let found = reports(
+        "boundary_workers_unstarted",
+        boundaries,
+        &[("app/work.py", work), ("app/run.py", run)],
+    );
+    assert_eq!(
+        summaries(&found),
+        [
+            (15, "awaits", "writes `Model.n`"),
+            (19, "awaits_later", "writes `Model.n`"),
+            (24, "gathers", "writes `Model.n`"),
+            (28, "schedules", "writes `Model.n`"),
+            (37, "awaits_decorated", "writes `Model.n`"),
+            (41, "submits_to_the_loop", "writes `Model.n`"),
+            (49, "awaits_unknown", "reaches a call heki cannot resolve"),
+            (54, "awaits_either", "writes `Model.n`"),
+        ],
+        "{found:#?}"
+    );
+}
+
 /// A callable a worker runs that heki resolves to no function is a call heki is blind to, named
 /// by the variable or the method; run on a worker, it holds up no event loop. One a builtin
 /// calls once per item runs on the caller's thread.

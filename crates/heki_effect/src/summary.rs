@@ -4338,6 +4338,7 @@ impl<'a> Extractor<'a> {
             once_loops: 0,
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,
+            worker_unstarted: false,
             binds_recv: false,
             handed_callable: None,
             per_item: None,
@@ -7953,6 +7954,7 @@ impl<'a> Extractor<'a> {
                         once_loops: 0,
                         runner: Runner::Caller,
                         offloads_to: OffloadsTo::Thread,
+                        worker_unstarted: false,
                         binds_recv: false,
                         handed_callable: None,
                         per_item: None,
@@ -8469,7 +8471,9 @@ impl<'a> Extractor<'a> {
     }
 
     /// The site of `callees` an offloading API runs on a worker thread for `call`
-    /// (`Runner::Worker`).
+    /// (`Runner::Worker`). The offloading decorators wrap the function in an `async` callable
+    /// (`sync_to_async`, `asyncify`): calling it returns a coroutine, which starts the worker
+    /// once it runs.
     fn worker_site(&mut self, bb: BlockId, callees: Vec<BoundCallee>, call: &Call<'_>) {
         if callees.is_empty() {
             return;
@@ -8483,8 +8487,51 @@ impl<'a> Extractor<'a> {
         self.sites.push(CallSite {
             recv_is_self: call.recv_is_self,
             runner: Runner::Worker,
+            worker_unstarted: self.never_runs(call),
             ..site
         });
+    }
+
+    /// Whether the caller never runs the coroutine `call` returns: the call is not awaited, and
+    /// nothing reads its value but copies of it and the caller's `return`. Any other use (an
+    /// `await` later, `asyncio.gather`, a task, a list of coroutines, a callee it is passed to)
+    /// may run it.
+    fn never_runs(&self, call: &Call<'_>) -> bool {
+        if call.is_awaited {
+            return false;
+        }
+        let uses = |v: VarId| self.uses.get(&v).into_iter().flatten();
+        let read = heki_ir::walk::reach(
+            &self.walk_budget,
+            call.dst,
+            |v, next| {
+                next.extend(uses(v).filter_map(|u| match u {
+                    InstKind::Copy { dst, .. } => Some(*dst),
+                    _ => None,
+                }));
+            },
+            |v| {
+                let used = uses(v).any(|u| !matches!(u, InstKind::Copy { .. }));
+                if used || self.flow_uses().contains(&v) && !self.only_returned(v) {
+                    heki_ir::walk::Visit::Stop(())
+                } else {
+                    heki_ir::walk::Visit::Expand
+                }
+            },
+        );
+        read == Answer::Known(None)
+    }
+
+    /// Whether no phi and no terminator but a `return` reads `v`.
+    fn only_returned(&self, v: VarId) -> bool {
+        self.f.blocks.iter().all(|b| {
+            let merged = (b.phis.iter()).any(|p| p.incoming.iter().any(|(_, x)| *x == v));
+            let tested = matches!(
+                b.terminator,
+                Terminator::Branch { cond, .. } | Terminator::Raise(Some(cond)) if cond == v
+            );
+            !merged && !tested
+        })
     }
 
     /// A callable the callees of `call` run at the call ([`Handing`]), when it is a project
@@ -8548,6 +8595,11 @@ impl<'a> Extractor<'a> {
                 (callable, passed, runner, per_item, symbol, false)
             }
         };
+        // An API returning a coroutine starts the worker once the coroutine runs
+        // (`asyncio.to_thread(f)`); a pool's `submit` and `map` start it at the call.
+        let worker_unstarted = runner == Runner::Worker
+            && (self.cx.kb.lookup(api)).is_some_and(|e| e.returns_coroutine())
+            && self.never_runs(call);
         // An API's callable is one of the call's arguments.
         let position = (runner != Runner::Helper)
             .then(|| call.args.iter().position(|a| *a == callable))
@@ -8574,7 +8626,11 @@ impl<'a> Extractor<'a> {
             None => self.callable_callee(target),
         };
         let Callee::Project(targets, _) = &callee else {
-            if member.is_none() && runner != Runner::Helper && self.opt_in.blind_spots {
+            if member.is_none()
+                && runner != Runner::Helper
+                && !worker_unstarted
+                && self.opt_in.blind_spots
+            {
                 self.note_blind_callable(bb, target, &callee, (call, runner));
             }
             return None;
@@ -8672,6 +8728,7 @@ impl<'a> Extractor<'a> {
         handed_site.handed_callable = position;
         handed_site.per_item = per_item;
         handed_site.offloads_to = offloads_to;
+        handed_site.worker_unstarted = worker_unstarted;
         bind_pickled_copies(handed_site);
         // The callables the callees call of what they are handed run where the callees run.
         if runner == Runner::Worker {
@@ -8679,6 +8736,7 @@ impl<'a> Extractor<'a> {
                 if run_by_callee.runner == Runner::Helper {
                     run_by_callee.runner = Runner::Worker;
                     run_by_callee.offloads_to = offloads_to;
+                    run_by_callee.worker_unstarted = worker_unstarted;
                     bind_pickled_copies(run_by_callee);
                 }
             }
@@ -8982,6 +9040,7 @@ impl<'a> Extractor<'a> {
             once_loops: self.guards.once_loops_at(&cx, bb, self.loops_around(bb)),
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,
+            worker_unstarted: false,
             binds_recv: false,
             handed_callable: None,
             per_item: None,
@@ -10412,6 +10471,7 @@ fn role_site(
         once_loops: 0,
         runner: site.runner,
         offloads_to: site.offloads_to,
+        worker_unstarted: site.worker_unstarted,
         binds_recv: site.binds_recv,
         handed_callable: site.handed_callable,
         per_item: site.per_item.clone(),

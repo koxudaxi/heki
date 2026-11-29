@@ -131,7 +131,11 @@ searched like a call of it: what it does happens, on another thread or process. 
 calls are no blocking effect of the scope: they make the worker's thread wait, not the scope's.
 A process worker (`ProcessPoolExecutor`) works on copies of the arguments and on module state of
 its own process, so its writes and the changes of what it is handed do not count either; what it
-runs (its reads, calls, I/O, and environment reads) does.
+runs (its reads, calls, I/O, and environment reads) does. `asyncio.to_thread(f)` and a call of a
+function an offloading decorator wraps return a coroutine that starts the worker once it runs: a
+scope that builds it without awaiting it, or only returns it, starts no worker, so `f` is not
+searched there; one awaited, gathered, or made a task is. A pool's `submit` and `map` and
+`loop.run_in_executor` start the worker at the call.
 
 A call or a read outside the project counts only when heki resolves it to the name: through
 imports and aliases of the module, never by an attribute name computed at run time or on an

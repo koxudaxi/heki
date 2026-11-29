@@ -2705,6 +2705,12 @@ pub struct CallSite {
     /// another process, the bound parameters are copies ([`ArgOrigin::pickled`]).
     #[serde(default, skip_serializing_if = "heki_kb::OffloadsTo::is_thread")]
     pub offloads_to: heki_kb::OffloadsTo,
+    /// For a callable an API runs on a worker once the coroutine the call returns runs
+    /// (`asyncio.to_thread(f)`, a call of a function `@sync_to_async` wraps): the caller never
+    /// runs that coroutine, so the worker never starts here. The call is not awaited, and
+    /// nothing reads what it returns but copies of it and the caller's `return`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worker_unstarted: bool,
     /// The callees bind the receiver of a method call (or the object a constructor makes) to
     /// their first parameter (a static method's binding aside), as the resolution of the call
     /// says (`Callee::Project`).

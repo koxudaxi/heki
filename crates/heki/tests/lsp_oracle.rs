@@ -3536,6 +3536,56 @@ fn steps_unbound_helpers() -> Vec<Step> {
     ]
 }
 
+/// A scope calling a helper of another module that hands a writing function to
+/// `asyncio.to_thread` (`EFF201`, `CallSite::worker_unstarted`): the helper only returning the
+/// coroutine starts no worker, so the write does not count; the helper making it a task does.
+fn steps_unstarted_workers() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-touch\"\nscopes = [\"pkg.uw_scope.run\"]\nwrite-universe = [\"Dial.*\"]\n"
+    );
+    let helper = |body: &str| {
+        format!(
+            "import asyncio\n\n\nclass Dial:\n    def __init__(self) -> None:\n        self.level = 0\n\n\ndef touch(d: Dial) -> None:\n    d.level = 1\n\n\n{body}"
+        )
+    };
+    let returned = helper("def later(d: Dial):\n    return asyncio.to_thread(touch, d)\n");
+    let scheduled = helper(
+        "def later(d: Dial):\n    return asyncio.ensure_future(asyncio.to_thread(touch, d))\n",
+    );
+    let scope = "from pkg.uw_ops import Dial, later\n\n\ndef run(d: Dial) -> None:\n    later(d)\n";
+    const REPORTS: &[(&str, &str)] = &[("pkg/uw_scope.py", "EFF201")];
+    vec![
+        Step::new(
+            "a helper of another module returns the coroutine of a writing worker",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/uw_ops.py", returned.clone()),
+                Action::Create("pkg/uw_scope.py", scope.to_owned()),
+            ],
+        )
+        .absent(REPORTS),
+        Step::new(
+            "the helper makes it a task",
+            vec![save("pkg/uw_ops.py", &scheduled)],
+        )
+        .present(REPORTS),
+        Step::new(
+            "the helper returns it again",
+            vec![save("pkg/uw_ops.py", &returned)],
+        )
+        .absent(REPORTS),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/uw_scope.py"),
+                Action::Delete("pkg/uw_ops.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(REPORTS),
+    ]
+}
+
 /// A call target with a module part naming a name the package binds to a class of another
 /// module: a read of it through the package object is reported while the package imports the
 /// class, not once the package stops binding it, and again when it binds it back.
@@ -9241,6 +9291,7 @@ sessions!(editing, Session::start, {
     argument_lists: steps_argument_lists,
     callee_globs: steps_callee_globs,
     unbound_helpers: steps_unbound_helpers,
+    unstarted_workers: steps_unstarted_workers,
     module_members: steps_module_members,
     enum_facts: steps_enum_facts,
     container_items: steps_container_items,
