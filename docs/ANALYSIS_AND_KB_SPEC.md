@@ -3518,6 +3518,18 @@ for them. A call of a catalogued library without such an entry runs code of the 
 when it is handed a value not established as an instance of a library class that is not
 callable; `eval`, `exec`, `__import__`, `importlib.import_module`, and `pickle.loads` always may.
 
+A table `[[getattr_objects]]` (`heki_kb::GetattrObject`) names library objects whose class
+serves attribute names through `__getattr__` (`symbol = "pytest.mark"`, `class =
+"_pytest.mark.structures.MarkGenerator"`). `EffectiveEcosystemKb::getattr_object_serves` is
+the one answer to whether such an object serves a name (`skip`; a name starting with an
+underscore never). The owner contracts' outside reads count a call looking a served name up on
+the object (`pytest.mark.skip(...)`) as a read of it too, since the lookup runs the hook that
+makes the object called; a load not called is a read already. The standard library's stubs
+have `__getattr__` rows of classes but no module values, and heki names no read through an
+instance of a library class, so no stub class reaches a dotted target yet. The sentinel checks
+each row under a distribution's packages: the object is an instance of exactly `class`, which
+defines `__getattr__`.
+
 A table `[[class_attributes]]` (`heki_kb::ClassAttribute`) gives what reading an attribute on a
 class object deriving from a library base gives (`base = "django.db.models.Model"`, `attribute =
 "objects"`, `type = "django.db.models.Manager"`): the base keeps instances of `type` as class
