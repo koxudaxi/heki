@@ -2057,8 +2057,9 @@ impl Values<'_, '_> {
                 let bases = (self.ir.class_base_values(&self.shape))
                     .filter(|b| b.class == *dst && b.value == x)
                     .count();
-                let annotations = (self.shape.inst(*dst))
-                    .map_or(&[][..], |made| self.ir.annotation_values(self.f.id, made));
+                let annotations = (self.shape.inst(*dst)).map_or(&[][..], |made| {
+                    (self.ir).annotation_values(self.f.id, captured, made.span)
+                });
                 let annotated = annotations.iter().filter(|v| **v == x).count();
                 bases + annotated == captured.iter().filter(|v| **v == x).count()
             }

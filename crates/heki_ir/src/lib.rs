@@ -1271,14 +1271,15 @@ impl ModuleIr {
         }
     }
 
-    /// The captures of `made`, a `MakeClosure` of function `id`, that are the annotations it
-    /// evaluates for the `def` it makes ([`Self::annotations`]): the builder appends them after
-    /// the cells and the defaults, which the object made holds too.
-    pub fn annotation_values<'i>(&self, id: FunctionId, made: &'i Inst) -> &'i [VarId] {
-        let InstKind::MakeClosure { captured, .. } = &made.kind else {
-            return &[];
-        };
-        let span = made.span;
+    /// The captures `captured` of a `MakeClosure` of function `id` at `span` that are the
+    /// annotations it evaluates for the `def` it makes ([`Self::annotations`]): the builder
+    /// appends them after the cells and the defaults, which the object made holds too.
+    pub fn annotation_values<'c>(
+        &self,
+        id: FunctionId,
+        captured: &'c [VarId],
+        span: Span,
+    ) -> &'c [VarId] {
         let start = (self.annotations).partition_point(|a| (a.0, a.1.start) < (id, span.start));
         let count = (self.annotations[start..].iter())
             .take_while(|a| a.0 == id && a.1.end <= span.end)

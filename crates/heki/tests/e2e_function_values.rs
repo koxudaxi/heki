@@ -3048,6 +3048,11 @@ class _Typed:
         self.hook = hook
 
 
+class _Paired:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
 class _Checked:
     def __init__(self, hook: Callable[[Field], bool]) -> None:
         self.hook = hook
@@ -3091,6 +3096,7 @@ class _Data:
 
 _ALIAS = _Aliased
 TABLE = {"listed": _Listed}
+PAIRED = (_Paired, noop)
 
 
 def make(factory=_Defaulted):
@@ -3130,6 +3136,7 @@ ITEMS = (
     _Sub(require),
     _Decorated(require),
     _Typed(require),
+    _Paired(require),
     _Checked(require),
     _Tested(require),
     _Annotated(require),
@@ -3154,6 +3161,7 @@ from pkg.defs import (
     _Listed,
     _Mapped,
     _Partial,
+    _Paired,
     _Passed,
     _Returned,
     _Sub,
@@ -3207,6 +3215,10 @@ def type_of(item: _Typed, field: Field) -> None:
     item.hook(field)  # unresolved
 
 
+def paired(item: _Paired, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
 def checked(item: _Checked, field: Field) -> None:
     item.hook(field)  # writes
 
@@ -3233,11 +3245,11 @@ def dataclass_field(item: _Data, field: Field) -> None:
 
 /// A private class object handed to code heki does not follow may be constructed there with
 /// positions no construction in view passes: passed to a function that calls it (also under a
-/// private alias), to `map` or `functools.partial`, held in a display, a parameter default,
-/// returned, returned as `cls` by a class method, registered by a base's `__init_subclass__`,
-/// received by a class decorator, or as `type(obj)`. A class only tested (`isinstance` with a
-/// tuple, `issubclass`, `is`, `super`), annotated, subclassed, called through a class method,
-/// or built by `@dataclass` keeps the join.
+/// private alias), to `map` or `functools.partial`, held in a display (a dict, a stored
+/// tuple), a parameter default, returned, returned as `cls` by a class method, registered by a
+/// base's `__init_subclass__`, received by a class decorator, or as `type(obj)`. A class only
+/// tested (`isinstance` with a tuple, `issubclass`, `is`, `super`), annotated, subclassed,
+/// called through a class method, or built by `@dataclass` keeps the join.
 #[test]
 fn a_private_class_attribute_stays_unknown_where_the_class_object_is_handed_on() {
     check_marks("function_values_handed_on", HANDED_ON_DEFS, HANDED_ON_CALLS);
