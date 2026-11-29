@@ -1755,14 +1755,17 @@ pub struct ConstArg {
     pub positive: Option<bool>,
 }
 
-/// A constant a call passes for a parameter ([`CallSite::arguments`]), in the kinds a call
-/// target's argument list names.
+/// What a call passes for a parameter ([`CallSite::arguments`]): a constant, in the kinds a
+/// call target's argument list names, or a value heki cannot bound.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ArgValue {
     None,
     Bool(bool),
     Int(i64),
     Str(String),
+    /// No constant heki establishes (`depth + 2`, a parameter, a call), or constants that
+    /// differ between the ways the call may run.
+    Dynamic,
 }
 
 impl ArgValue {
@@ -1791,7 +1794,9 @@ impl ArgValue {
 }
 
 /// [`CallSite::arguments`]: each parameter a call target's argument list names
-/// ([`Contracts::marked_params`]) that the call binds to a constant it establishes, with it.
+/// ([`Contracts::marked_params`]) that the call binds, with what it passes there; a parameter
+/// left to a default heki cannot decide, or bound to a constant of another kind (a float),
+/// has no entry.
 /// A parameter is keyed by its name, and also by its position (`"0"`, the receiver not
 /// counted) when the list names one: the position a constant is passed at, or that of the
 /// parameter a keyword binds where heki knows the callee's parameters.
@@ -1799,7 +1804,7 @@ impl ArgValue {
 pub struct ArgumentValues(pub Vec<(String, ArgValue)>);
 
 impl ArgumentValues {
-    /// The constant passed for the parameter or position `name`.
+    /// What the call passes for the parameter or position `name`.
     pub fn get(&self, name: &str) -> Option<&ArgValue> {
         self.0.iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
@@ -2757,7 +2762,7 @@ pub struct CallSite {
     /// (`Keys.of(...)`, `isinstance(x, Keys)`, `case Keys():`, [`Contracts::reference_reads`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_read: bool,
-    /// The constants the call passes for the parameters a call target's argument list names
+    /// What the call passes for the parameters a call target's argument list names
     /// (computed only for those, [`Contracts::marked_params`]; boxed: few calls have any).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Box<ArgumentValues>>,
@@ -2992,7 +2997,7 @@ impl CallSite {
         self.dispatch.as_ref()?.declared.as_ref()
     }
 
-    /// The constant the call passes for the parameter `name` ([`Self::arguments`]).
+    /// What the call passes for the parameter or position `name` ([`Self::arguments`]).
     pub fn argument(&self, name: &str) -> Option<&ArgValue> {
         self.arguments.as_ref()?.get(name)
     }
@@ -3156,8 +3161,7 @@ pub struct OptInTables {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnboundCall {
     pub span: Span,
-    /// The constants it passes for the parameters and positions the argument lists of call
-    /// targets name.
+    /// What it passes for the parameters and positions the argument lists of call targets name.
     pub arguments: ArgumentValues,
 }
 

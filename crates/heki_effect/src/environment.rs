@@ -48,14 +48,14 @@ pub struct ExternalAccess {
     /// of the environment.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub imports_project_module: bool,
-    /// For a call: the constants it passes for the parameters and positions the argument lists
+    /// For a call: what it passes for the parameters and positions the argument lists
     /// of call targets name ([`crate::CallSite::arguments`]; boxed: few calls have any).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Box<crate::ArgumentValues>>,
 }
 
 impl ExternalAccess {
-    /// The constant the call passes for the parameter or position `key` ([`Self::arguments`]).
+    /// What the call passes for the parameter or position `key` ([`Self::arguments`]).
     pub fn argument(&self, key: &str) -> Option<&crate::ArgValue> {
         self.arguments.as_deref()?.get(key)
     }
