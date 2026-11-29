@@ -932,11 +932,8 @@ fn may_pass_params(f: &IrFunction, ir: &heki_ir::ModuleIr, cx: &TypeCtx<'_>) -> 
         .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
         .collect();
     let binds = |fqn: &str| {
-        let objects = match project.named_on_paths(fqn) {
-            Some(t) => named_objects(&t).to_vec(),
-            None => vec![project.object_named(fqn)],
-        };
-        (objects.iter()).any(|fqn| fqn == GETATTR || project.bound_params(fqn).is_some())
+        (objects_named(project, fqn).iter())
+            .any(|fqn| fqn == GETATTR || project.bound_params(fqn).is_some())
     };
     let resolves = |text: &str| cx.module.resolve_dotted(text, false);
     let names = |text: &str| {
@@ -974,6 +971,16 @@ fn named_objects(t: &Ty) -> &[String] {
         Ty::Ref(fqn) => std::slice::from_ref(fqn),
         Ty::OneOf(fqns) => fqns,
         _ => &[],
+    }
+}
+
+/// The objects the name `fqn` may stand for at module scope: each one its module binds it to
+/// on different paths ([`ProjectDecls::named_on_paths`]), else the one through re-exports and
+/// module aliases ([`ProjectDecls::object_named`]).
+fn objects_named(project: &ProjectDecls, fqn: &str) -> Vec<String> {
+    match project.named_on_paths(fqn) {
+        Some(t) => named_objects(&t).to_vec(),
+        None => vec![project.object_named(fqn)],
     }
 }
 
@@ -1523,31 +1530,32 @@ impl Values<'_, '_> {
                     kwargs,
                     star_from,
                     ..
-                } => match self.types.ty(*callee) {
-                    Some(Ty::Ref(fqn)) if fqn == GETATTR => self.got(args, *star_from, out),
-                    // A name bound to different functions on different paths calls one of them.
-                    Some(t @ (Ty::Ref(_) | Ty::OneOf(_))) => {
-                        let call = Passing {
-                            receiver_bound: false,
-                            args,
-                            kwargs,
-                            star_from: *star_from,
-                        };
-                        for fqn in named_objects(t) {
-                            self.pass_to(&project.canonical(fqn), &call, out);
-                        }
-                    }
-                    _ => {}
-                },
-                // `builtins.getattr(obj, name)` calls the builtin through its module.
+                } => {
+                    let call = Passing {
+                        receiver_bound: false,
+                        args,
+                        kwargs,
+                        star_from: *star_from,
+                    };
+                    let objects = self.types.ty(*callee).map_or(&[][..], named_objects);
+                    self.call_objects(objects, &call, out);
+                }
+                // A function of a module binds no receiver (`builtins.getattr(obj, name)`).
                 InstKind::MethodCall {
                     recv,
                     method,
                     args,
+                    kwargs,
                     star_from,
                     ..
-                } if self.module_function(*recv, method).as_deref() == Some(GETATTR) => {
-                    self.got(args, *star_from, out);
+                } if let Some(objects) = self.module_objects(*recv, method) => {
+                    let call = Passing {
+                        receiver_bound: false,
+                        args,
+                        kwargs,
+                        star_from: *star_from,
+                    };
+                    self.call_objects(&objects, &call, out);
                 }
                 InstKind::MethodCall {
                     recv,
@@ -1556,7 +1564,7 @@ impl Values<'_, '_> {
                     kwargs,
                     star_from,
                     ..
-                } if self.may_bind(*recv, method) => match self.implementations(*recv, method) {
+                } if project.may_bind_params(method) => match self.implementations(*recv, method) {
                     Some((found, receiver_bound)) => {
                         let call = Passing {
                             receiver_bound,
@@ -1601,6 +1609,19 @@ impl Values<'_, '_> {
         }
     }
 
+    /// A call of one of `objects` (a name bound to different functions on different paths
+    /// calls one of them): of `getattr`, as [`Self::got`] reads it; of a project function,
+    /// with what `call` passes.
+    fn call_objects(&self, objects: &[String], call: &Passing<'_>, out: &mut FieldValues) {
+        for fqn in objects {
+            if fqn == GETATTR {
+                self.got(call.args, call.star_from, out);
+            } else {
+                self.pass_to(&self.cx.project.canonical(fqn), call, out);
+            }
+        }
+    }
+
     /// The project functions `recv.method(...)` may run, and whether the call binds the
     /// receiver itself (a method of an instance, `self`, `super()`) rather than passing it (a
     /// class object, whose method takes it as its first argument; a module's function). The
@@ -1618,11 +1639,11 @@ impl Values<'_, '_> {
         };
         match self.types.ty(recv)? {
             Ty::Ref(m) if project.module(m).is_some() => {
-                Some((vec![project.canonical(&format!("{m}.{method}"))], false))
+                Some((objects_named(project, &format!("{m}.{method}")), false))
             }
             Ty::Ref(c) if project.is_project_class(c) => Some((along(c, false), false)),
             Ty::Class(c) if project.is_project_class(c) => Some((along(c, true), false)),
-            Ty::Super(c) => Some((fqns(project.super_definitions(c, method)), true)),
+            Ty::Super(c) => Some((fqns(project.super_definitions(c, method)?), true)),
             t @ (Ty::Inst(_) | Ty::Union(_)) => {
                 let mut found = Vec::new();
                 for o in t.members() {
@@ -1643,22 +1664,22 @@ impl Values<'_, '_> {
     }
 
     /// Whether `recv.name` may be a project function whose calls the join reads: by its name
-    /// ([`ProjectDecls::may_bind_params`]), or, on a module, by the function it resolves to (a
-    /// re-export under another name).
+    /// ([`ProjectDecls::may_bind_params`]), or, on a module, by an object it resolves to (a
+    /// re-export or a module alias under another name).
     fn may_bind(&self, recv: VarId, name: &str) -> bool {
         let project = self.cx.project;
         project.may_bind_params(name)
-            || (self.module_function(recv, name))
-                .is_some_and(|f| project.bound_params(&f).is_some())
+            || (self.module_objects(recv, name).into_iter().flatten())
+                .any(|f| project.bound_params(&f).is_some())
     }
 
-    /// The function, canonical, that `recv.name` reads when `recv` is a module (a project one,
-    /// or `builtins`).
-    fn module_function(&self, recv: VarId, name: &str) -> Option<String> {
+    /// The objects `recv.name` may read when `recv` is a module (a project one, or
+    /// `builtins`), as [`objects_named`] gives them.
+    fn module_objects(&self, recv: VarId, name: &str) -> Option<Vec<String>> {
         let project = self.cx.project;
         match self.types.ty(recv)? {
             Ty::Ref(m) if project.module(m).is_some() || m == "builtins" => {
-                Some(project.canonical(&format!("{m}.{name}")))
+                Some(objects_named(project, &format!("{m}.{name}")))
             }
             _ => None,
         }
@@ -1753,7 +1774,7 @@ impl Values<'_, '_> {
     /// each, as [`Self::held`] reads it; a `*` or `**` unpacking may pass anything, as a default
     /// other than `None` may; a required parameter left unbound raises `TypeError`.
     fn pass_to(&self, fqn: &str, call: &Passing<'_>, out: &mut FieldValues) {
-        let Some((mask, decl)) = self.cx.project.bound_params(fqn) else {
+        let Some((mask, _, decl)) = self.cx.project.bound_params(fqn) else {
             return;
         };
         let unpacked = call.star_from.is_some() || call.kwargs.iter().any(|(k, _)| k.is_none());
@@ -2051,21 +2072,19 @@ impl ProjectDecls {
             .sum();
         let budget = Budget::of_graph(OWNER, passed.len() + edges);
         let unseen = |function: &str, param: u8| {
+            let Some((mask, qualname, _)) = self.bound_params(function) else {
+                return true;
+            };
             // A call through a receiver of unknown class names the member as its class holds it
             // (`_Store__wire` of `def __wire`).
-            let last = match self.split_module(function) {
-                Some((_, qualname)) => super::mangling::member_name(qualname),
-                None => Cow::Borrowed(function.rsplit('.').next().unwrap_or(function)),
-            };
+            let last = super::mangling::member_name(qualname);
             let open = |f: &str| {
                 matches!(
                     passed.get(&(Box::from(f), ANY_PARAM)),
                     Some(BoundObjects::Open)
                 )
             };
-            let recorded = self
-                .bound_params(function)
-                .is_some_and(|(mask, _)| param < 64 && mask & (1u64 << param) != 0);
+            let recorded = param < 64 && mask & (1u64 << param) != 0;
             !recorded || open(function) || open(&any_named(&last)) || open(&any_named(ANY_FIELD))
         };
         // Attributes the same parameters bind share their answer.

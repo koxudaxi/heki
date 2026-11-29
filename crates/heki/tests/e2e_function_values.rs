@@ -2771,6 +2771,24 @@ class _Kept:
         self.kept = kept
 
 
+class _Qualified:
+    def __init__(self, qualified: Callable[[Field], bool]) -> None:
+        self.qualified = qualified
+
+
+def _qualify(fn: Callable[[Field], bool]) -> _Qualified:
+    return _Qualified(fn)
+
+
+class _Handed:
+    def __init__(self, handed: Callable[[Field], bool]) -> None:
+        self.handed = handed
+
+
+def _hand(fn: Callable[[Field], bool]) -> _Handed:
+    return _Handed(fn)
+
+
 def _make(fn: Callable[[Field], bool]) -> _Made:
     return _Made(fn)
 
@@ -2797,18 +2815,20 @@ def _kept(fn: Callable[[Field], bool]) -> _Kept:
 
 _create = _make
 _spared = _spare
+_qualified = _qualify
 if os.environ.get("PICK"):
     _pick = _picked
     _keep = _kept
 
-ITEMS = (_Made(noop), _Spare(noop), _Picked(noop), _Kept(noop))
+ITEMS = (_Made(noop), _Spare(noop), _Picked(noop), _Kept(noop), _Qualified(noop), _Handed(noop))
 "#;
 
 const ALIAS_CALLS: &str = r#"from __future__ import annotations
 
 from typing import Any
 
-from pkg.defs import _create, _Kept, _keep, _Made, _Picked, _pick, _Spare, _spared
+from pkg import defs
+from pkg.defs import _create, _Handed, _Kept, _keep, _Made, _Picked, _pick, _Qualified, _Spare, _spared
 from pkg.model import Field, noop, require
 
 HANDLERS: list[Any] = []
@@ -2819,6 +2839,8 @@ def wire() -> None:
     _spared(noop)
     _pick(require)
     HANDLERS.append(_keep)
+    defs._qualified(require)
+    HANDLERS.append(defs._hand)
 
 
 def through_an_alias(item: _Made, field: Field) -> None:
@@ -2835,10 +2857,18 @@ def one_of_the_functions_a_name_holds(item: _Picked, field: Field) -> None:
 
 def handed_on_through_such_a_name(item: _Kept, field: Field) -> None:
     item.kept(field)  # unresolved
+
+
+def through_an_alias_read_on_its_module(item: _Qualified, field: Field) -> None:
+    item.qualified(field)  # writes
+
+
+def handed_on_from_its_module(item: _Handed, field: Field) -> None:
+    item.handed(field)  # unresolved
 "#;
 
-/// A module alias of a private function (`_create = _make`), called from another module,
-/// passes its arguments to the function, and a name the module binds to different functions
+/// A module alias of a private function (`_create = _make`), called from another module (also
+/// on the module, `defs._qualified(fn)`), passes its arguments to the function, and a name the module binds to different functions
 /// on different paths passes them to each; handed on as a value, any function it holds may be
 /// called with anything.
 #[test]
@@ -2907,18 +2937,36 @@ class _Child(_Base):
         self.extra = fn
 
 
+class _Kind:
+    def __init__(self, step: Callable[[Field], bool], extra: Callable[[Field], bool]) -> None:
+        self.step = step
+        self.extra = extra
+
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.step = fn
+
+    @classmethod
+    def wire(cls, kind: _Kind) -> None:
+        cls.put(kind, require)
+
+
+class _SubKind(_Kind):
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.extra = fn
+
+
 def wire(diamond: _Diamond, leaf: _Leaf, base: _Base) -> None:
     diamond.put(require)
     _Mid.put(leaf, require)
     _Base.put(base, require)
 
 
-ITEMS = (_Diamond(noop), _Leaf(noop, noop), _Child(noop, noop))
+ITEMS = (_Diamond(noop), _Leaf(noop, noop), _Child(noop, noop), _SubKind(noop, noop))
 "#;
 
 const SUPER_CALLS: &str = r#"from __future__ import annotations
 
-from pkg.defs import _Child, _Diamond, _Leaf
+from pkg.defs import _Child, _Diamond, _Leaf, _SubKind
 from pkg.model import Field
 
 
@@ -2940,13 +2988,22 @@ def the_method_of_the_class_called(item: _Child, field: Field) -> None:
 
 def an_override_the_class_call_does_not_run(item: _Child, field: Field) -> None:
     item.extra(field)
+
+
+def the_method_of_a_class_object_that_may_be_a_subclass(item: _SubKind, field: Field) -> None:
+    item.step(field)  # writes
+
+
+def an_override_such_a_class_object_may_run(item: _SubKind, field: Field) -> None:
+    item.extra(field)  # writes
 "#;
 
 /// `super().put(fn)` runs the method the MRO of the instance's class finds after the class it
 /// is written in: in `_Diamond(_Left, _Right)`, `_Right.put` for `_Left`'s; a subclass's
 /// override comes before that class and never runs. A method called on the class object
 /// itself (`_Base.put(base, fn)`) runs that class's method, not a subclass's override, though
-/// the instance may be of the subclass.
+/// the instance may be of the subclass; called on a class object that may be a subclass
+/// (`cls.put(kind, fn)`), also every override.
 #[test]
 fn a_private_class_attribute_joins_the_methods_super_and_a_class_call_run() {
     check_marks("function_values_param_super", SUPER_DEFS, SUPER_CALLS);
@@ -3139,6 +3196,36 @@ def wire(store: _Store) -> None:
 ITEMS = (_Store(noop),)
 "#;
 
+const CHOSEN_GETATTR_DEFS: &str = r#"from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from typing import Any
+
+from pkg.model import Field, noop, require
+
+
+class _Store:
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+    def use(self, fn: Callable[[Field], bool]) -> None:
+        self.run = fn
+
+
+def _lookup(obj: Any, name: str) -> Any:
+    return None
+
+
+def wire(store: _Store) -> None:
+    store.use(noop)
+    get = getattr if os.environ.get("PLAIN") else _lookup
+    get(store, "use")(require)
+
+
+ITEMS = (_Store(noop),)
+"#;
+
 const STARRED_DEFAULT_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable
@@ -3211,6 +3298,98 @@ fn a_private_class_attribute_stays_unknown_where_a_starred_getattr_may_call_its_
         STARRED_DEFAULT_DEFS,
         STARRED_DEFAULT_CALLS,
     );
+}
+
+/// A callee that may be `getattr` (`get = getattr if flag else _lookup`) loads the method its
+/// constant name gives, as `getattr` itself does.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_a_callee_may_be_getattr() {
+    check_marks(
+        "function_values_param_chosen_getattr",
+        CHOSEN_GETATTR_DEFS,
+        STARRED_CALLS,
+    );
+}
+
+const HINTED_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.hint import Base
+from pkg.model import Field, noop
+
+
+class _Made:
+    def __init__(self, made: Callable[[Field], bool]) -> None:
+        self.made = made
+
+
+class _Back:
+    def hand(self, fn: Callable[[Field], bool]) -> _Made:
+        return _Made(fn)
+
+
+class _Hinted(_Back, Base):
+    pass
+
+
+ITEMS = (_Made(noop),)
+"#;
+
+const HINTED_HINT: &str = r#"from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from pkg.front import _Front as Base
+
+
+def __getattr__(name: str) -> Any:
+    return getattr(importlib.import_module("pkg.front"), "_Front")
+"#;
+
+const HINTED_FRONT: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, require
+
+
+class _Front:
+    def hand(self, fn: Callable[[Field], bool]) -> None:
+        super().hand(fn)  # type: ignore[misc]
+
+
+def wire(front: _Front) -> None:
+    front.hand(require)
+"#;
+
+const HINTED_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Made
+from pkg.model import Field
+
+
+def made_after_a_base_only_a_type_checker_reads(item: _Made, field: Field) -> None:
+    item.made(field)  # unresolved
+"#;
+
+/// `super().hand(fn)` in `_Front`, for a subclass whose base is `_Front` only as a type checker
+/// reads it (`if TYPE_CHECKING:`, served at run time by a module `__getattr__` heki does not
+/// follow), may run anything: what that subclass's MRO holds at run time is unknown, and a
+/// method along the one heki reads, which lacks `_Front`, is no candidate.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_super_runs_on_a_class_of_unknown_bases() {
+    let p = Project::new("function_values_param_super_hinted");
+    p.write("pyproject.toml", CONFIG);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/model.py", MODEL);
+    p.write("pkg/defs.py", HINTED_DEFS);
+    p.write("pkg/hint.py", HINTED_HINT);
+    p.write("pkg/front.py", HINTED_FRONT);
+    p.write("pkg/passes.py", HINTED_CALLS);
+    assert_eq!(reported(&p), marked(HINTED_CALLS));
 }
 
 const NONE_CHOICE_DEFS: &str = r#"from __future__ import annotations

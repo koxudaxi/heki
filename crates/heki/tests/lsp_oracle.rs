@@ -891,6 +891,7 @@ const JOINED_API_PRIVATE: &str = "from pkg.joined_store import _arm as _arm_hook
 const JOINED_STORE_ALIASED: &str = "from pkg.joined_defs import _Store\n\n\ndef _arm(store: _Store, hook) -> None:\n    store.use(hook)\n\n\ndef _skip(store: _Store, hook) -> None:\n    pass\n\n\n_hand = _arm\n";
 const JOINED_STORE_ALIASED_SKIP: &str = "from pkg.joined_defs import _Store\n\n\ndef _arm(store: _Store, hook) -> None:\n    store.use(hook)\n\n\ndef _skip(store: _Store, hook) -> None:\n    pass\n\n\n_hand = _skip\n";
 const JOINED_API_THROUGH_ALIAS: &str = "from pkg.joined_defs import _Store, nap\nfrom pkg.joined_store import _hand\n\n\ndef arm(store: _Store) -> None:\n    _hand(store, nap)\n";
+const JOINED_API_THROUGH_MODULE: &str = "from pkg import joined_store\nfrom pkg.joined_defs import _Store, nap\n\n\ndef arm(store: _Store) -> None:\n    joined_store._hand(store, nap)\n";
 const JOINED_MAKE_REBINDS: &str = "from pkg.joined_defs import _Store, nap, rest\n\nWAITING = _Store(nap)\n\n\ndef rebind(target) -> None:\n    target.hook = rest\n";
 const GENERATED_MODEL: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform()\ndef model(cls: Any) -> Any:\n    return cls\n";
 const GENERATED_MODEL_KEYWORD_ONLY: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform(kw_only_default=True)\ndef model(cls: Any) -> Any:\n    return cls\n";
@@ -2412,6 +2413,21 @@ fn steps_held_functions() -> Vec<Step> {
         .absent(JOINED),
         Step::new(
             "the alias names the storing function again",
+            vec![save("pkg/joined_store.py", JOINED_STORE_ALIASED)],
+        )
+        .present(JOINED),
+        Step::new(
+            "the other module calls the alias on its module",
+            vec![save("pkg/joined_api.py", JOINED_API_THROUGH_MODULE)],
+        )
+        .present(JOINED),
+        Step::new(
+            "the alias on its module names a function that does not store its parameter",
+            vec![save("pkg/joined_store.py", JOINED_STORE_ALIASED_SKIP)],
+        )
+        .absent(JOINED),
+        Step::new(
+            "the alias on its module names the storing function again",
             vec![save("pkg/joined_store.py", JOINED_STORE_ALIASED)],
         )
         .present(JOINED),

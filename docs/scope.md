@@ -394,10 +394,11 @@ Missed findings close as heki learns more:
   functions handing their own parameter on, by name (also through a module alias, or a name
   bound to different functions on different paths), on a module, on a class object (its own
   method), or on a receiver of a known class (every project implementation; through `super()`,
-  what the MRO of the class and of each subclass finds after the class it is written in), where
-  heki sees every call (R5: a private function or a method of a private class, no dunder method,
-  no decorator replacing it, no static or class method, every definition of the name taking the
-  same parameters, and no public name of a public module bound to it by an import or an
+  what the MRO of the class and of each subclass finds after the class it is written in, unknown
+  for a subclass whose MRO heki reads without that class), where heki sees every call (R5: a
+  private function or a method of a private class, no dunder method, no decorator replacing it,
+  no static or class method, every definition of the name taking the same parameters, and no
+  public name of a public module bound to it by an import or an
   assignment). A call passing a value of no named object, `*` or `**` unpacking, a default other
   than `None` left, the function named other than as a call's callee (`keep = store.use`, a list
   of handlers), a call or a load of a method of the name (a private method by its mangled name)

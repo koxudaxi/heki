@@ -1284,10 +1284,10 @@ fn callers_bind_params(module: &str, qualname: &str, decl: &FunctionDecl) -> u64
 }
 
 /// Where in `mro`, the MRO of an instance's class, `super()` in the class `owner` starts looking:
-/// past the owner, or from the start where the owner is not along it (a class a type checker
-/// reads as a subclass that is none at run time).
-fn after_owner(mro: &[String], owner: &str) -> usize {
-    mro.iter().position(|m| m == owner).map_or(0, |i| i + 1)
+/// past the owner. `None` where the owner is not along it: a class a type checker reads as a
+/// subclass, whose base at run time heki does not know, so what `super()` finds is unknown.
+fn after_owner(mro: &[String], owner: &str) -> Option<usize> {
+    mro.iter().position(|m| m == owner).map(|i| i + 1)
 }
 
 /// The parameters of the functions enclosing a nested scope (a comprehension or generator
@@ -7748,14 +7748,15 @@ impl ProjectDecls {
         let owner = self.canonical(owner);
         self.every_class_finds(&owner, keys, |c| {
             let mro = self.mro(c);
-            self.function_taken_along(&mro[after_owner(&mro, &owner)..], attr)
+            after_owner(&mro, &owner).and_then(|at| self.function_taken_along(&mro[at..], attr))
         })
     }
 
     /// The project functions calling `super().name(...)` in the project class `owner` may run:
     /// for the owner and each project subclass, the first definition along its MRO after the
     /// owner, which in a diamond is a class the owner does not derive from (sorted, each once).
-    pub(crate) fn super_definitions(&self, owner: &str, name: &str) -> Vec<FuncKey> {
+    /// `None` where a subclass's MRO does not have the owner ([`after_owner`]).
+    pub(crate) fn super_definitions(&self, owner: &str, name: &str) -> Option<Vec<FuncKey>> {
         let owner = self.canonical(owner);
         // A class with one base finds what that base finds after the owner: only the owner and
         // the subclasses with more bases are looked up.
@@ -7765,16 +7766,15 @@ impl ProjectDecls {
             self.class(c).is_none_or(|d| d.bases.len() > 1)
         });
         classes.push(owner.clone());
-        let mut found: Vec<FuncKey> = (classes.iter())
-            .filter_map(|c| {
-                let mro = self.mro(c);
-                let after = &mro[after_owner(&mro, &owner)..];
-                after.iter().find_map(|m| self.own_method(m, name))
-            })
-            .collect();
+        let mut found = Vec::new();
+        for c in &classes {
+            let mro = self.mro(c);
+            let after = &mro[after_owner(&mro, &owner)?..];
+            found.extend(after.iter().find_map(|m| self.own_method(m, name)));
+        }
         found.sort();
         found.dedup();
-        found
+        Some(found)
     }
 
     /// Whether `find` gives one of `keys` for the project class `class` and for each of its
@@ -7962,14 +7962,15 @@ impl ProjectDecls {
 
     /// The parameters (bit `i`) of the project function `fqn` whose value, as every call of
     /// the project passes it, is what the function stores or passes on of them
-    /// ([`FunctionDecl::passes_params`]), with its declaration: `None` for none, also where
-    /// heki may not see every call ([`callers_bind_params`]).
-    pub(crate) fn bound_params(&self, fqn: &str) -> Option<(u64, &FunctionDecl)> {
+    /// ([`FunctionDecl::passes_params`]), with the qualname it is declared under and its
+    /// declaration: `None` for none, also where heki may not see every call
+    /// ([`callers_bind_params`]).
+    pub(crate) fn bound_params(&self, fqn: &str) -> Option<(u64, &str, &FunctionDecl)> {
         let fqn = self.canonical(fqn);
         let (module, qualname) = self.split_module(&fqn)?;
-        let decl = module.functions.get(qualname)?;
+        let (qualname, decl) = module.functions.get_key_value(qualname)?;
         let mask = callers_bind_params(&module.module_name, qualname, decl);
-        (mask != 0).then_some((mask, decl.as_ref()))
+        (mask != 0).then_some((mask, qualname.as_str(), decl.as_ref()))
     }
 
     /// Resolve reading `instance_of(class).attr` as calls of the property getters it may run
