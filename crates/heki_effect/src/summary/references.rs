@@ -159,7 +159,7 @@ impl Taking {
 
 /// How the values of a function reach the uses taking their objects
 /// ([`Extractor::reference_sites`]).
-struct HandedValues {
+struct HandedValues<'a> {
     /// Where each value comes from: the values it copies, or the phi inputs it merges.
     from: FxHashMap<VarId, Vec<VarId>>,
     /// The values each display holds.
@@ -175,8 +175,9 @@ struct HandedValues {
     plain: FxHashSet<VarId>,
     /// The uses are kept for reads too ([`Usage::Reads`], [`Held::Key`]).
     reads: bool,
-    /// The annotations the function evaluates, in order: an annotation is no read.
-    annotations: Vec<Span>,
+    /// With reads, the module and the function, whose annotations are no read
+    /// ([`ModuleIr::in_annotation`]).
+    annotations: Option<(&'a ModuleIr, heki_ir::FunctionId)>,
     /// Built on first use.
     onward: OnceCell<Onward>,
 }
@@ -184,7 +185,7 @@ struct HandedValues {
 /// What each value flows to: a copy or phi (`None`), or a display holding it.
 type Onward = FxHashMap<VarId, Vec<(VarId, Option<Held>)>>;
 
-impl HandedValues {
+impl<'a> HandedValues<'a> {
     /// The flow of `f`'s values; `names_only_at` tells the calls that hand nothing on,
     /// `handed_back_at` the argument a call hands back as itself (`typing.cast(T, value)`,
     /// [`ownership::handed_back`]), which flows into its result and is not handed on there,
@@ -192,7 +193,7 @@ impl HandedValues {
     /// `raise` constructs, calls already. Given `f`'s module, the other uses are kept too, with
     /// the values its statements use without an instruction ([`ModuleIr::statement_uses`]).
     fn of(
-        (f, ir): (&IrFunction, &ModuleIr),
+        (f, ir): (&IrFunction, &'a ModuleIr),
         names_only_at: impl Fn(Position) -> bool,
         handed_back_at: impl Fn(Position, &[VarId], Option<u8>) -> Option<VarId>,
         handed: &FxHashSet<(VarId, VarId)>,
@@ -207,7 +208,7 @@ impl HandedValues {
             loads: Vec::new(),
             plain: FxHashSet::default(),
             reads: reads.is_some(),
-            annotations: reads.map_or_else(Vec::new, |ir| ir.annotations_of(f.id).collect()),
+            annotations: reads.map(|ir| (ir, f.id)),
             onward: OnceCell::new(),
         };
         let binding = if f.is_module_body {
@@ -431,8 +432,7 @@ impl HandedValues {
 
     /// Whether `span` lies inside an annotation the function evaluates.
     fn in_annotation(&self, span: Span) -> bool {
-        let before = self.annotations.partition_point(|a| a.start <= span.start);
-        before > 0 && span.end <= self.annotations[before - 1].end
+        (self.annotations).is_some_and(|(ir, id)| ir.in_annotation(id, span))
     }
 
     fn hold(&mut self, display: VarId, var: VarId, held: Held) {

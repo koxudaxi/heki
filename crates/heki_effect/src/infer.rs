@@ -2439,20 +2439,8 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
             }
             InstKind::AttrLoad { obj, attr, .. } => match self.need(*obj)? {
-                // A member of an enumeration is an instance of it.
-                Some(Ty::Ref(fqn) | Ty::Class(fqn)) if cx.project.enum_member(fqn, attr) => {
-                    Some(Ty::inst(fqn.as_str()))
-                }
-                Some(recv @ (Ty::Ref(fqn) | Ty::Class(fqn))) => {
-                    let subclasses = matches!(recv, Ty::Class(_));
-                    match cx
-                        .project
-                        .class_object_attribute(fqn, attr, subclasses, cx.kb)
-                    {
-                        Some(class) => Some(Ty::inst(class)),
-                        None => Some(cx.named(&format!("{fqn}.{attr}"))),
-                    }
-                }
+                Some(Ty::Ref(fqn)) => Some(self.named_attribute(fqn, false, attr)),
+                Some(Ty::Class(fqn)) => Some(self.named_attribute(fqn, true, attr)),
                 Some(recv) => return self.member(recv, attr),
                 None => None,
             },
@@ -2640,6 +2628,9 @@ impl<'e, 'a> Engine<'e, 'a> {
         let container = self.need(obj)?;
         if !is_slice && let Some(item) = self.table_item(obj, index) {
             return Ok(item);
+        }
+        if !is_slice && let Some(module) = self.loaded_entry(container, index) {
+            return Ok(Some(module));
         }
         // A builtin container class subscripted with types (`frozenset[str]`) is an alias of the
         // class: calling it constructs the class, and its attributes are the class's.
@@ -2904,7 +2895,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             .filter(|f| !f.kw_only)
             .map(|f| &*f.name)
             .collect();
-        let named = |k: &Option<String>| fields.iter().any(|f| Some(&*f.name) == k.as_deref());
+        let named = |k: &Option<String>| fields.iter().any(|f| Some(f.keyword()) == k.as_deref());
         if call.args.len() > positional.len() || !call.kwargs.iter().all(|(k, _)| named(k)) {
             return None;
         }
@@ -2915,7 +2906,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             let by_keyword = call
                 .kwargs
                 .iter()
-                .find_map(|(k, v)| (k.as_deref() == Some(&*field.name)).then_some(v));
+                .find_map(|(k, v)| (k.as_deref() == Some(field.keyword())).then_some(v));
             let held = match (by_position, by_keyword) {
                 (Some(_), Some(_)) => return None,
                 (Some(v), None) | (None, Some(v)) => self.fact(*v).elem(),
@@ -3034,6 +3025,28 @@ impl<'e, 'a> Engine<'e, 'a> {
             "builtins.type" if args.len() == 1 && call.star_from.is_none() => {
                 return Ok(self.need(args[0])?.and_then(|t| self.class_of(t)));
             }
+            // `getattr(m, "name")` on a module or another named object outside the project
+            // reads `m.name`, as the methods called on such a value are its members
+            // (`Self::module_member`).
+            "builtins.getattr"
+                if args.len() == 2 && call.kwargs.is_empty() && call.star_from.is_none() =>
+            {
+                let recv = self.need(args[0])?;
+                let name = || (self.cx).str_constant_in(self.shape, args[1], &FxHashMap::default());
+                return Ok(match recv {
+                    Some(Ty::Ref(fqn)) if !self.cx.project.is_project_class(fqn) => {
+                        name().map(|name| self.named_attribute(fqn, false, &name))
+                    }
+                    _ => None,
+                }
+                .or_else(result));
+            }
+            // A call importing a module by a constant name gives the module.
+            _ if let Some(module) =
+                (self.cx).module_loaded(fqn, self.shape, args, call.kwargs, call.star_from) =>
+            {
+                self.cx.named(&module)
+            }
             "builtins.sorted" => Ty::container("builtins.list", Args::items(items(0))),
             "builtins.list" | "builtins.set" | "builtins.frozenset" => {
                 Ty::container(fqn, Args::items(items(0)))
@@ -3143,6 +3156,38 @@ impl<'e, 'a> Engine<'e, 'a> {
             !matches!(o.args, Args::Fields(_))
                 || cx.project.copy_of(&o.class, depth, cx.kb) == CopyMade::Attributes
         })
+    }
+
+    /// What reading `attr` on the named object `fqn`, or on the class object `fqn` when
+    /// `subclasses` (it may be a subclass), gives: a member of an enumeration is an instance of
+    /// it, a class attribute the catalog types an instance of its class, and any other name the
+    /// object it names.
+    fn named_attribute(&self, fqn: &str, subclasses: bool, attr: &str) -> Ty {
+        let cx = self.cx;
+        if cx.project.enum_member(fqn, attr) {
+            return Ty::inst(fqn);
+        }
+        match cx
+            .project
+            .class_object_attribute(fqn, attr, subclasses, cx.kb)
+        {
+            Some(class) => Ty::inst(class),
+            None => cx.named(&format!("{fqn}.{attr}")),
+        }
+    }
+
+    /// The module the `index` of `sys.modules`, the value of `obj`, names when it is a
+    /// constant: the import protocol keeps each module loaded under its name there.
+    fn loaded_entry(&self, obj: Option<&Ty>, index: VarId) -> Option<Ty> {
+        let Some(Ty::Ref(holder)) = obj else {
+            return None;
+        };
+        if holder != "sys.modules" {
+            return None;
+        }
+        let name = (self.cx).str_constant_in(self.shape, index, &FxHashMap::default())?;
+        let project = &self.cx.project;
+        project.names_module(&name).then(|| self.cx.named(&name))
     }
 
     /// The member `name` of the module or library class `recv` names (`os.listdir`), by its

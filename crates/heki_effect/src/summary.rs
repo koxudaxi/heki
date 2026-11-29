@@ -29,8 +29,8 @@ use crate::order_flow;
 use crate::ownership::{self, LocalOrigins, Origins, ParamRole, ReturnOrigins, Source};
 use crate::partial::Partial;
 use crate::readonly::{
-    self, ContainerKind, ContractSharing, Derivation, ProtectedReturn, ReturnStep,
-    container_mutator,
+    self, ContainerKind, ContractSharing, Derivation, ItemFlow, ProtectedReturn, ResultCache,
+    ReturnStep, ReturnedItems, container_mutator,
 };
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
@@ -135,6 +135,7 @@ fn bind_pickled_copies(site: &mut CallSite) {
     }
     site.recv_is_self = false;
     site.returned = None;
+    site.returned_flows = None;
     for bc in site.project_callees_mut().into_iter().flatten() {
         for param in &mut bc.params {
             *param = param.pickled();
@@ -703,6 +704,9 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     if let Some(o) = other.returns_protected {
         ProtectedReturn::add(&mut into.returns_protected, *o, ReturnStep::ITSELF);
     }
+    if let Some(o) = other.returned_items {
+        into.returned_items.get_or_insert_default().join(&o);
+    }
     // A must-fact: a new object only when both definitions return one.
     into.returns_new = match (std::mem::take(&mut into.returns_new), other.returns_new) {
         (
@@ -1053,6 +1057,11 @@ struct Extractor<'a> {
     /// Call results and attribute reads the function may return, with the step from each to the
     /// returned value (`MUT202` return flow).
     returned: FxHashMap<VarId, ReturnStep>,
+    /// The flows of the values the returned value holds or reads at a position
+    /// ([`readonly::Returned::flows`]).
+    returned_flows: FxHashMap<VarId, Vec<ItemFlow>>,
+    /// The positions where the function returns tuple displays.
+    returned_tuples: ReturnedItems,
     /// Position (block, instruction index) of the instruction being visited.
     pos: (BlockId, usize),
     /// The blocks the entry reaches without an exception edge (`Self::in_cleanup`).
@@ -1463,7 +1472,8 @@ impl<'a> Extractor<'a> {
                         ..KeptFacts::default()
                     })
                 }),
-            is_lru_cache: decorated_as(cx.module, f, &["lru_cache", "cache"]),
+            result_cache: decorated_as(cx.module, f, &["lru_cache", "cache"])
+                .then_some(ResultCache::Decorator),
             owner_class_qualname: f.owner_class_qualname.clone(),
             decorators: f.decorators.clone(),
             decorator_may_replace: !keeps_returned_value(&f.decorators, cx.module),
@@ -1530,6 +1540,8 @@ impl<'a> Extractor<'a> {
             lambdas: OnceCell::new(),
             contracts,
             returned: FxHashMap::default(),
+            returned_flows: FxHashMap::default(),
+            returned_tuples: ReturnedItems::default(),
             pos: (BlockId(0), 0),
             normal_blocks: OnceCell::new(),
             events: contracts
@@ -1594,7 +1606,7 @@ impl<'a> Extractor<'a> {
             Some(Val::Inst(class, _)) => Some(class.as_str()),
             _ => None,
         };
-        if ex.summary.is_lru_cache {
+        if ex.summary.result_cache.is_some() {
             let module = ex.cx.module;
             ex.summary.cached_result =
                 readonly::cached_result(f, module, &ex.defs, &ex.live, class_of);
@@ -1606,12 +1618,45 @@ impl<'a> Extractor<'a> {
             |kind| ex.derivations(kind),
             class_of,
         );
-        ex.returned = returned;
+        ex.returned = returned.steps;
+        ex.returned_flows = returned.flows;
+        ex.returned_tuples = returned.tuples;
+        ex.find_hand_memo();
         ex.summary.typed_params = (0..64u32)
             .zip(&f.params)
             .filter(|(_, p)| ex.project_class(p.var).is_some())
             .fold(0, |acc, (i, _)| acc | 1u64 << i);
         ex
+    }
+
+    /// The memo a function fills and reads its results back from ([`cache_flow::hand_memo`]),
+    /// as [`EffectSummary::result_cache`], and its exact [`EffectSummary::cached_result`]. A
+    /// decorator that may not run the body or may hand out another object leaves the body
+    /// telling nothing of what a call returns.
+    fn find_hand_memo(&mut self) {
+        let f = self.f;
+        if self.summary.result_cache.is_some()
+            || self.summary.decorator_may_replace
+            || self.summary.is_generator
+            || f.kind != FunctionKind::Sync
+            || f.is_module_body
+        {
+            return;
+        }
+        let receiver = f.owner_class_qualname.is_some() && !f.has_decorator(&["staticmethod"]);
+        let class_of = |v: VarId| match self.types.get(&v) {
+            Some(Val::Inst(class, _)) => Some(class.as_str()),
+            _ => None,
+        };
+        let found =
+            cache_flow::hand_memo(self.shape, &self.live, receiver, &self.returned, class_of);
+        let Some(found) = found else {
+            return;
+        };
+        if found.exact {
+            self.summary.cached_result = readonly::memo_cached_result(f, self.cx.module);
+        }
+        self.summary.result_cache = Some(ResultCache::Memo(Box::new(found.memo)));
     }
 
     fn guard_inputs(&self) -> GuardInputs<'_, 'a> {
@@ -2786,6 +2831,8 @@ impl<'a> Extractor<'a> {
     fn bind_global(&mut self, name: &str, span: Span) {
         if !self.f.is_module_body {
             self.change_global(name, span);
+            let module = self.key.module.clone();
+            self.namespace_access(&module, name, AccessKind::NamespaceWrite(None), span);
         }
     }
 
@@ -3358,10 +3405,10 @@ impl<'a> Extractor<'a> {
         {
             out.push((r, d));
         }
-        if let Some(a) = args.first()
+        if let Some((a, own_items)) = readonly::first_operand(&callee, args, kwargs)
             && let Some(d) = readonly::call_derivation(None, &callee, self.cx.kb, deep, own_items)
         {
-            out.push((*a, d));
+            out.push((a, d));
         }
         out
     }
@@ -3378,6 +3425,8 @@ impl<'a> Extractor<'a> {
             self.path_facts();
         }
         let reads_external = self.contracts.is_some_and(|c| c.reads_external());
+        let names_namespaces = self.contracts.is_some_and(|c| c.names_namespaces());
+        let reads_modules = self.contracts.is_some_and(|c| c.reads_modules());
         let computed_reads = self.contracts.is_some_and(|c| c.computed_reads());
         for bb in &f.blocks {
             for (index, inst) in bb.insts.iter().enumerate() {
@@ -3385,6 +3434,12 @@ impl<'a> Extractor<'a> {
                 self.visit(bb.id, index, &inst.kind, inst.span);
                 if reads_external {
                     self.external_read(&inst.kind, inst.span);
+                }
+                if names_namespaces {
+                    self.imported_namespace_read(&inst.kind, inst.span);
+                }
+                if reads_modules {
+                    self.module_read(&inst.kind, inst.span);
                 }
                 if computed_reads {
                     self.namespace_read(&inst.kind, inst.span);
@@ -3485,6 +3540,7 @@ impl<'a> Extractor<'a> {
             let hashed = self.hashed_whole_self_attrs();
             self.summary.hashed_whole_self_attrs = (!hashed.is_empty()).then(|| Box::new(hashed));
         }
+        self.keep_returned_tuples();
         self.summary.refresh_typed_field_writes(self.key);
         if let Some(state) = &mut self.summary.shared_state {
             Arc::make_mut(state).normalize();
@@ -4495,6 +4551,7 @@ impl<'a> Extractor<'a> {
             constructs,
             role: SiteRole::Call,
             returned: None,
+            returned_flows: None,
             flow: None,
             guards: Vec::new(),
             once_per: None,
@@ -4529,26 +4586,167 @@ impl<'a> Extractor<'a> {
     /// names (`sys.platform`, or `platform` bound by `from sys import platform`). The value
     /// read must be that object by name: a value of unknown origin reads nothing, nor does a
     /// closure cell (`LoadDeref`), whose value is not typed. A name loaded only to be called
-    /// there (`getframe(1)` of an imported function) is the call's, as `sys._getframe(1)` is.
+    /// there (`getframe(1)` of an imported function) is the call's, as `sys._getframe(1)` is,
+    /// unless a library object's `__getattr__` serves the name (`@pytest.mark.skip(...)`): the
+    /// read runs the hook, which makes the object the call calls.
     fn external_read(&mut self, inst: &InstKind, span: Span) {
-        let (InstKind::AttrLoad { dst, .. }
-        | InstKind::LoadGlobal { dst, .. }
-        | InstKind::LoadName { dst, .. }
-        | InstKind::Import { dst, .. }) = inst
-        else {
+        let read = match inst {
+            InstKind::AttrLoad { dst, .. }
+            | InstKind::LoadGlobal { dst, .. }
+            | InstKind::LoadName { dst, .. }
+            | InstKind::Import { dst, .. } => match self.types.get(dst) {
+                Some(Val::Ref(fqn))
+                    if matches!(inst, InstKind::Import { .. }) || !self.only_called(*dst) =>
+                {
+                    Cow::Borrowed(fqn.as_str())
+                }
+                _ => return,
+            },
+            // `pytest.mark.skip(...)`, also with `*args`, looks the name up on the object as it
+            // calls it, with no load of its own.
+            InstKind::MethodCall { recv, method, .. } => match self.types.get(recv) {
+                Some(Val::Ref(object)) if self.cx.kb.getattr_object_serves(object, method) => {
+                    Cow::Owned(format!("{object}.{method}"))
+                }
+                _ => return,
+            },
+            _ => return,
+        };
+        if self.contracts.is_some_and(|c| c.external_read(&read))
+            && matches!(self.cx.project.symbol(&read), resolver::Symbol::External)
+        {
+            let read = ExternalAccess::new(AccessKind::Read, read.into_owned(), span);
+            self.external.push(read);
+        }
+    }
+
+    /// Record `inst` when it imports a name of a project module's namespace that a contract
+    /// names (`from pkg.api import LIMIT`), or loads a name such an import binds in this module
+    /// (`LIMIT` in a function), not to call it there. The name is judged at its definition, the
+    /// module binding it that the import's re-exports lead to, as `call-owners` judges an
+    /// imported name. A name the module binds again after importing it may hold another object.
+    fn imported_namespace_read(&mut self, inst: &InstKind, span: Span) {
+        let imported = match inst {
+            InstKind::Import { .. } => self.cx.import_target(span),
+            InstKind::LoadGlobal { dst, name, .. } if !self.only_called(*dst) => {
+                self.cx.module.fixed_import(name).map(String::as_str)
+            }
+            // Only a class body falls back from its own names to the module's. In a function a
+            // `LoadName` is a local read before its binding or the unbound value a `del` of the
+            // local leaves, in the module body the name before its import or after its `del`.
+            // The value a `del` leaves is read only where a later load uses it.
+            InstKind::LoadName { dst, name }
+                if self.f.is_class_body
+                    && !self.shape.readers(*dst).is_empty()
+                    && !self.only_called(*dst) =>
+            {
+                self.cx.module.fixed_import(name).map(String::as_str)
+            }
+            _ => None,
+        };
+        let Some(imported) = imported else {
             return;
         };
-        if let Some(Val::Ref(fqn)) = self.types.get(dst)
-            && self.contracts.is_some_and(|c| c.external_read(fqn))
-            && matches!(self.cx.project.symbol(fqn), resolver::Symbol::External)
-            && (matches!(inst, InstKind::Import { .. }) || !self.only_called(*dst))
+        let definition = self.cx.project.canonical(imported);
+        if let Some((module, name)) = definition.rsplit_once('.')
+            && self.cx.project.module(module).is_some()
         {
+            self.namespace_access(module, name, AccessKind::NamespaceRead(None), span);
+        }
+    }
+
+    /// Record `inst` when its value is a project module it reaches without importing it
+    /// ([`AccessKind::ModuleRead`]): an attribute (`pkg._impl`, `pkg.helpers.impl` holding
+    /// it), a subscript, or a call giving the module (`getattr(pkg, "_impl")`), and an import
+    /// of a name holding another module than the one it names (`from pkg.helpers import
+    /// impl`). `sys.modules["m"]` reaches any module heki can name. A call importing a module
+    /// by name is an import ([`Self::import_by_name`]), and a load of a name or a copy reaches
+    /// nothing: the import or the read binding it does.
+    fn module_read(&mut self, inst: &InstKind, span: Span) {
+        let Some(Val::Ref(module)) = inst.dst().and_then(|d| self.val(d)) else {
+            return;
+        };
+        let project = self.cx.project;
+        let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
+        let reached = match inst {
+            InstKind::SubscriptLoad { obj, .. } if matches!(self.val(*obj), Some(Val::Ref(h)) if h == "sys.modules") => {
+                true
+            }
+            InstKind::Import { .. } => {
+                self.cx
+                    .import_target(span)
+                    .is_some_and(|named| named != module)
+                    && of_project()
+            }
+            InstKind::AttrLoad { .. } | InstKind::SubscriptLoad { .. } => of_project(),
+            // A call that recorded an import site of its own (`Self::import_by_name`) is that
+            // import, which its report already counts.
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => {
+                !self.imports.last().is_some_and(|site| site.span == span) && of_project()
+            }
+            _ => false,
+        };
+        if reached {
+            let timing = AccessKind::ModuleRead(self.timing_at(span));
+            let read = ExternalAccess::new(timing, module.clone(), span);
+            self.external.push(read);
+        }
+    }
+
+    /// Record the access `kind` of `name` of the project module `module`'s namespace when a
+    /// contract names it ([`AccessKind::NamespaceRead`], [`AccessKind::NamespaceWrite`]).
+    fn namespace_access(&mut self, module: &str, name: &str, kind: AccessKind, span: Span) {
+        if self
+            .contracts
+            .is_some_and(|c| c.names_namespace(module, name))
+        {
+            let named = format!("{module}:{name}");
+            self.external.push(ExternalAccess::new(kind, named, span));
+        }
+    }
+
+    /// The project module (`Some(true)`) or the module or class outside the project
+    /// (`Some(false)`) `var` holds by name (`pkg.api`, `sys`, `pathlib.Path`), whose names an
+    /// access through it reads or writes.
+    fn named_holder(&self, var: VarId) -> Option<(&str, bool)> {
+        let c = self.contracts?;
+        let Some(Val::Ref(fqn)) = self.val(var) else {
+            return None;
+        };
+        if !c.names_namespaces() && !c.writes_external() {
+            return None;
+        }
+        match self.cx.project.symbol(fqn) {
+            resolver::Symbol::Module => Some((fqn, true)),
+            resolver::Symbol::External => Some((fqn, false)),
+            _ => None,
+        }
+    }
+
+    /// Record a write of `kind` of the name `attr` on `var`'s object, when it is a project
+    /// module or a module or class outside the project and a contract names the name. A
+    /// module's own body binding its names defines them: it writes through no module object.
+    fn named_write(&mut self, var: VarId, attr: &str, kind: WriteKind, span: Span) {
+        match self.named_holder(var) {
+            Some((module, true)) => {
+                let module = module.to_owned();
+                self.namespace_access(&module, attr, AccessKind::NamespaceWrite(Some(kind)), span);
+            }
+            Some((holder, false)) => {
+                let fqn = format!("{holder}.{attr}");
+                self.external_write(fqn, None, kind, span);
+            }
+            None => {}
+        }
+    }
+
+    /// Record a write of `kind` of `fqn`, a name outside the project (of the entry `key` under
+    /// it), when a contract names it.
+    fn external_write(&mut self, fqn: String, key: Option<String>, kind: WriteKind, span: Span) {
+        if self.contracts.is_some_and(|c| c.external_write(&fqn)) {
             self.external.push(ExternalAccess {
-                kind: AccessKind::Read,
-                name: fqn.clone(),
-                span,
-                imports_project_module: false,
-                arguments: None,
+                key,
+                ..ExternalAccess::new(AccessKind::Write(kind), fqn, span)
             });
         }
     }
@@ -4585,13 +4783,7 @@ impl<'a> Extractor<'a> {
                 None if name.contains('.') => written,
                 _ => self.cx.import_target(span).map_or(written, str::to_owned),
             };
-            self.external.push(ExternalAccess {
-                kind: AccessKind::ImportProbe,
-                name,
-                span,
-                imports_project_module: false,
-                arguments: None,
-            });
+            (self.external).push(ExternalAccess::new(AccessKind::ImportProbe, name, span));
         }
     }
 
@@ -5066,7 +5258,7 @@ impl<'a> Extractor<'a> {
         if f.kind != FunctionKind::Sync || f.is_module_body {
             return;
         }
-        if self.summary.is_lru_cache {
+        if matches!(self.summary.result_cache, Some(ResultCache::Decorator)) {
             self.summary.return_origins = Some(Box::new(ReturnOrigins {
                 returned: LocalOrigins {
                     known: Origins {
@@ -5833,14 +6025,14 @@ impl<'a> Extractor<'a> {
                 let owner = self.owner_of(*obj);
                 self.typed_read(owner, attr, ReadKind::DirectAttr, span);
                 // A returned attribute that `readonly-returns` names (`Class.attr`).
-                if let Some(step) = self.returned.get(dst).copied()
+                if self.may_return(*dst)
                     && let Some(Val::Inst(class, _)) = self.val(*obj)
                     && let Some(c) = self.contracts
                 {
                     let class = ContractClass::with_qualname(self.cx.project, class.clone());
                     let (fqn, qualname) = class.member(attr);
                     if let Some(produced) = c.readonly_producer(&fqn, &qualname) {
-                        self.seed_protected(fqn, produced, step, span);
+                        self.seed_protected(*dst, fqn, produced, span);
                     }
                 }
                 self.property_read(bb, index, Some(*dst), *obj, attr, span);
@@ -5905,9 +6097,13 @@ impl<'a> Extractor<'a> {
                 in_place: true,
                 ..
             } if self.has_in_place_operator(*lhs, *op) => {
+                let (method, key) = (op.in_place_method(), (None, EntryKey::Written));
                 if self.changes_in_place(*dst, *lhs, *op) {
-                    let key = (None, EntryKey::Written);
-                    self.container_mut(*lhs, op.in_place_method(), false, None, key, span);
+                    self.container_mut(*lhs, method, false, None, key, span);
+                } else {
+                    // `self.imports |= other` stores the instance back to the attribute, whose
+                    // store is the attribute's write, after changing its items.
+                    self.instance_items_change(*lhs, method, false, key, span);
                 }
                 // `self.items |= other` changes the container before storing it back.
                 self.container_change(*lhs, ContainerChange::Resizes, span);
@@ -6797,6 +6993,10 @@ impl<'a> Extractor<'a> {
     fn typed_read(&mut self, owner: Owner, attr: &str, kind: ReadKind, span: Span) {
         if let Some(var) = owner.var {
             self.unresolved_access(attr, Access::Read(kind), var, span);
+            if let Some((module, true)) = self.named_holder(var) {
+                let module = module.to_owned();
+                self.namespace_access(&module, attr, AccessKind::NamespaceRead(Some(kind)), span);
+            }
         }
         let val = owner.var.and_then(|v| self.val(v));
         // A read through a protocol declaring the attribute is one of every class implementing
@@ -6907,6 +7107,7 @@ impl<'a> Extractor<'a> {
     fn write_owner_attr(&mut self, owner: Owner, attr: &str, kind: WriteKind, span: Span) {
         if let Some(var) = owner.var {
             self.change_object(var, span);
+            self.named_write(var, attr, kind, span);
         }
         let written = owner.written();
         if owner.is_self {
@@ -7532,9 +7733,21 @@ impl<'a> Extractor<'a> {
             };
             self.unresolved(Unresolved::Receiver(attr), obj, kind, span);
         }
-        // The items of an instance, also one an attribute holds: unless a project method along
-        // the class's MRO replaces the implicit item store or deletion, which is that method's
-        // write.
+        self.instance_items_change(var, method, by_name, item_key, span);
+    }
+
+    /// The change of the items of the instance `var` holds, also one an attribute holds, by
+    /// `method` ([`Self::container_mut`]): unless a project method along the class's MRO
+    /// replaces the implicit item store, deletion, or in-place operator, which is that method's
+    /// write.
+    fn instance_items_change(
+        &mut self,
+        var: VarId,
+        method: &str,
+        by_name: bool,
+        item_key: (Option<String>, EntryKey),
+        span: Span,
+    ) {
         if let Some(a) = self.items_of(var) {
             let written = a.written();
             for class in a.classes {
@@ -7578,6 +7791,25 @@ impl<'a> Extractor<'a> {
         } else {
             "__setitem__"
         };
+        // `sys.modules["pkg.api"] = m`: an entry of a constant key under a name outside the
+        // project.
+        if let Some((holder, false)) = self.named_holder(obj)
+            && let Some(key) = key_const
+                .map(str::to_owned)
+                .or_else(|| self.resolved_str(index))
+        {
+            let holder = holder.to_owned();
+            self.external_write(holder, Some(key), WriteKind::ContainerMut, span);
+        }
+        if self.unknown_class(obj) {
+            let key = self.key_of(key_const, index);
+            self.unresolved(
+                Unresolved::Items(key),
+                Some(obj),
+                WriteKind::ContainerMut,
+                span,
+            );
+        }
         self.container_mut(obj, method, false, key_const, item_key, span);
     }
 
@@ -8091,19 +8323,17 @@ impl<'a> Extractor<'a> {
                         let imports = self.cx.catalog(symbol).and_then(|e| e.environment_access())
                             == Some(EnvironmentAccess::Import);
                         self.external.push(ExternalAccess {
-                            kind: AccessKind::Call,
-                            name: symbol.clone(),
-                            span: call.span,
                             imports_project_module: imports
                                 && !environment::guarded_against_import_errors(self.f, bb)
                                 && self.imports_project_module(&call.passed()),
                             arguments: self.library_marks(call, symbol),
+                            ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
                         });
                     }
-                    if let Some(step) = call.dst.and_then(|d| self.returned.get(&d).copied())
+                    if let Some(dst) = call.dst.filter(|d| self.may_return(*d))
                         && let Some(produced) = c.readonly_producer(symbol, symbol)
                     {
-                        self.seed_protected(symbol.clone(), produced, step, call.span);
+                        self.seed_protected(dst, symbol.clone(), produced, call.span);
                     }
                     let mask = c.invalidator_of(symbol, symbol);
                     if let Some(events) = self.events.as_mut()
@@ -8154,6 +8384,7 @@ impl<'a> Extractor<'a> {
                         constructs: Some(class),
                         role: SiteRole::Call,
                         returned: None,
+                        returned_flows: None,
                         flow: None,
                         guards: Vec::new(),
                         once_per: None,
@@ -8517,6 +8748,12 @@ impl<'a> Extractor<'a> {
                         None
                     } else {
                         call.dst.and_then(|d| self.returned.get(&d).copied())
+                    },
+                    returned_flows: if constructor || call.per_item.is_some() {
+                        None
+                    } else {
+                        (call.dst.and_then(|d| self.returned_flows.get(&d)))
+                            .map(|flows| Box::new(flows.clone()))
                     },
                     // The instruction's completeness is its own call's (`Self::targets_complete`):
                     // the getters a call of a property's value runs, as a read of the property,
@@ -9318,6 +9555,7 @@ impl<'a> Extractor<'a> {
             constructs: None,
             role: SiteRole::Call,
             returned: None,
+            returned_flows: None,
             flow: None,
             guards: self.guards.facts_at(&cx, bb),
             once_per: self.guards.once_per_at(&cx, bb),
@@ -9919,6 +10157,13 @@ impl<'a> Extractor<'a> {
             self.write_named(owner, &name, false, WriteKind::SetAttr, span);
             return;
         }
+        if symbol == "builtins.delattr" || symbol == "builtins.object.__delattr__" {
+            let Some(obj) = args.first() else { return };
+            let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
+            let owner = self.owner_of(*obj);
+            self.write_named(owner, &name, true, WriteKind::AttrDelete, span);
+            return;
+        }
         let read_kind = match symbol.as_str() {
             "builtins.getattr" | "builtins.object.__getattribute__" => Some(ReadKind::GetAttr),
             "builtins.hasattr" => Some(ReadKind::HasAttr),
@@ -10402,9 +10647,9 @@ impl<'a> Extractor<'a> {
     /// the producer protect its result).
     fn seed_protected(
         &mut self,
+        var: VarId,
         producer: String,
         produced: ContractSharing,
-        step: ReturnStep,
         span: Span,
     ) {
         let chain = vec![Arc::new(self.hop(producer.clone(), span))];
@@ -10415,7 +10660,36 @@ impl<'a> Extractor<'a> {
             declared: true,
             contracts: produced,
         };
-        ProtectedReturn::add(&mut self.summary.returns_protected, produced, step);
+        let s = &mut self.summary;
+        if let Some(flows) = self.returned_flows.get(&var) {
+            for flow in flows {
+                let (root, items) = (&mut s.returns_protected, &mut s.returned_items);
+                readonly::returned_into(root, items, Some(&produced), None, *flow, &Clone::clone);
+            }
+        } else if let Some(step) = self.returned.get(&var) {
+            ProtectedReturn::add(&mut s.returns_protected, produced, *step);
+        }
+    }
+
+    /// Whether the function may return `var`, a part of it, or a value derived from it.
+    fn may_return(&self, var: VarId) -> bool {
+        self.returned.contains_key(&var) || self.returned_flows.contains_key(&var)
+    }
+
+    /// Keep the positions where the function returns tuple displays when a value it returns may
+    /// be shared (a call's result, a producer's value): a caller reading a position of the tuple
+    /// then reads no other exit's value there.
+    fn keep_returned_tuples(&mut self) {
+        let tuples = std::mem::take(&mut self.returned_tuples);
+        if tuples.tuples.is_empty() && !tuples.open {
+            return;
+        }
+        let sourced = self.summary.returns_protected.is_some()
+            || self.summary.returned_items.is_some()
+            || (self.sites.iter()).any(|s| s.returned.is_some() || s.returned_flows.is_some());
+        if sourced {
+            (self.summary.returned_items.get_or_insert_default()).join(&tuples);
+        }
     }
 }
 
@@ -10820,6 +11094,7 @@ fn role_site(
         constructs: None,
         role,
         returned: None,
+        returned_flows: None,
         flow: None,
         // The callees' facts run only where the object was made: under the guards of its call.
         // A lazy initialization of the caller around the call bounds them per call, not per
@@ -10907,7 +11182,12 @@ fn names_only(callee: &Callee) -> bool {
     let Callee::External(symbol) = callee else {
         return false;
     };
-    NAMING_CALLS.contains(&symbol.as_str()) || inspecting_builtin(symbol, false)
+    names_only_symbol(symbol)
+}
+
+/// [`names_only`] of the library function `symbol`.
+pub(crate) fn names_only_symbol(symbol: &str) -> bool {
+    NAMING_CALLS.contains(&symbol) || inspecting_builtin(symbol, false)
 }
 
 /// The construction of a write (`rebinds`: it rebinds an attribute) of an object the answer

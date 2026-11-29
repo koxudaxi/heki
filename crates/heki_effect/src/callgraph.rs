@@ -16,9 +16,9 @@ use crate::{
     ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallHop, CallSite, CallTarget, CallTests,
     CellChange, Construction, ContractSharing, Delivery, EffectSummary, EntryKey, Facts, FuncKey,
     KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins,
-    PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ProjectIndex, ProtectedReturn, Provided, ReturnsNew,
-    Runner, Shared, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite,
-    UnresolvedWriteSite, WriteKind, cache_flow,
+    PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ProjectIndex, ProtectedReturn, Provided, ResultCache,
+    ReturnsNew, Runner, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite,
+    TypedFieldWriteSite, UnresolvedWriteSite, WriteKind, cache_flow, readonly,
 };
 use heki_ast::Span;
 use heki_kb::ExecEffectKind;
@@ -384,6 +384,13 @@ fn recompute(
             return_flow_edge(&mut s, contracts, func, site, bc, callee, site_path);
         }
         s.consumes_params |= consumed.unwrap_or(0) & s.unconditional_forwards;
+    }
+    // Tuple positions holding nothing shared tell a caller nothing when no exit returns a shared
+    // value either.
+    if s.returns_protected.is_none()
+        && (s.returned_items.as_deref()).is_some_and(|i| !i.has_shared() && !i.open)
+    {
+        s.returned_items = None;
     }
     if index.opt_in.return_origins {
         returned_results(
@@ -1250,10 +1257,7 @@ fn return_flow_edge(
     callee: &EffectSummary,
     path: &Path,
 ) {
-    let Some(step) = site.returned else {
-        return;
-    };
-    if !runs_at_call(callee, site) {
+    if site.returned.is_none() && site.returned_flows.is_none() || !runs_at_call(callee, site) {
         return;
     }
     let fqn = bc.callee.fqn();
@@ -1263,38 +1267,55 @@ fn return_flow_edge(
         span: site.span,
         path: path.to_path_buf(),
     });
-    let produced = if callee.is_lru_cache {
-        ProtectedReturn {
-            producer: fqn,
-            shared: Shared::produced(true),
-            chain: vec![hop],
-            declared: false,
-            contracts: ContractSharing::default(),
-        }
-    } else if let Some(contracts) =
-        contracts.and_then(|c| c.readonly_producer(&fqn, &bc.callee.qualname))
-    {
-        ProtectedReturn {
-            producer: fqn,
-            shared: contracts.shared(),
-            chain: vec![hop],
-            declared: true,
-            contracts,
-        }
-    } else if let Some(r) = &callee.returns_protected {
-        let mut chain = vec![hop];
-        chain.extend(r.chain.iter().cloned());
-        ProtectedReturn {
-            producer: r.producer.clone(),
-            shared: r.shared,
-            chain,
-            declared: r.declared,
-            contracts: r.contracts.clone(),
-        }
-    } else {
-        return;
+    // The callee's returned value, its chains starting below the call (`relabel` adds the call).
+    let kept_by = |cache: &ResultCache| ProtectedReturn {
+        producer: fqn.clone(),
+        shared: cache.shared(),
+        chain: Vec::new(),
+        declared: false,
+        contracts: ContractSharing::default(),
     };
-    ProtectedReturn::add(&mut s.returns_protected, produced, step);
+    let declared = || contracts.and_then(|c| c.readonly_producer(&fqn, &bc.callee.qualname));
+    // A `functools` cache goes before a declared producer, which goes before a memo the
+    // function fills itself: a contract naming such a function reports under its own rule.
+    let (produced, items) = match &callee.result_cache {
+        Some(cache @ ResultCache::Decorator) => (Some(kept_by(cache)), None),
+        memo => {
+            if let Some(contracts) = declared() {
+                let produced = ProtectedReturn {
+                    producer: fqn,
+                    shared: contracts.shared(),
+                    chain: Vec::new(),
+                    declared: true,
+                    contracts,
+                };
+                (Some(produced), None)
+            } else if let Some(memo) = memo {
+                (Some(kept_by(memo)), None)
+            } else {
+                let root = callee.returns_protected.as_deref().cloned();
+                (root, callee.returned_items.as_deref())
+            }
+        }
+    };
+    if produced.is_none() && items.is_none() {
+        return;
+    }
+    let relabel = |r: &ProtectedReturn| {
+        let mut chain = vec![hop.clone()];
+        chain.extend(r.chain.iter().cloned());
+        ProtectedReturn { chain, ..r.clone() }
+    };
+    let whole = (site.returned).map(|step| readonly::ItemFlow {
+        read: readonly::Projection::NONE,
+        into: readonly::ItemPath::ROOT,
+        step,
+    });
+    let flows = (site.returned_flows.as_deref()).map_or(whole.as_slice(), Vec::as_slice);
+    for flow in flows {
+        let (root, into) = (&mut s.returns_protected, &mut s.returned_items);
+        readonly::returned_into(root, into, produced.as_ref(), items, *flow, &relabel);
+    }
 }
 
 /// `MUT112` return flow: what the project calls whose results the function may return

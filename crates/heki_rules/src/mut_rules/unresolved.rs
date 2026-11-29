@@ -82,10 +82,10 @@ pub(super) fn mut205(
                 // A computed name may be a class's own initialization (`setattr(self, name, v)`
                 // in `__init__`, also through a helper it hands `self` to), as for `MUT201`: of
                 // a class of the targets it may write, every target for an object of unknown
-                // class. An attribute on an object of unknown class is tied to the classes its
-                // callers bind, which `MUT201` reports at those callers. A computed name on an
-                // object of unknown class is tied to the other classes its callers bind;
-                // `MUT201` sees no name at a caller binding a target class, so such a caller
+                // class. An attribute or an item on an object of unknown class is tied to the
+                // classes its callers bind, which `MUT201` reports at those callers. A computed
+                // name on an object of unknown class is tied to the other classes its callers
+                // bind; `MUT201` sees no name at a caller binding a target class, so such a caller
                 // leaves the write to this rule. A member no target names is new to the
                 // classes `unlisted` holds, and `MUT201` sees no such write at a caller
                 // handing one of them to a helper that never sees its class: such a caller
@@ -98,7 +98,9 @@ pub(super) fn mut205(
                         name_family = families(&hits);
                         (&name_family, Callers::Ignored)
                     }
-                    (Unresolved::Receiver(_), None) => (&no_class, Callers::TieEveryClass),
+                    (Unresolved::Receiver(_) | Unresolved::Items(_), None) => {
+                        (&no_class, Callers::TieEveryClass)
+                    }
                     (Unresolved::Anything, None) => (
                         every_family[r].get_or_insert_with(|| families(&hits)),
                         Callers::LeaveTargetClasses(&writes_target),
@@ -120,6 +122,7 @@ pub(super) fn mut205(
                         cx.decls.class_qualname(class).unwrap_or(class).to_owned()
                     }
                     Unresolved::Anything => "*".to_owned(),
+                    Unresolved::Items(_) => heki_effect::ITEMS_ATTR.to_owned(),
                 };
                 let guarded = match unlisted {
                     Some(classes) => listed(
@@ -145,6 +148,10 @@ pub(super) fn mut205(
                     ),
                     Unresolved::Anything => format!(
                         "writes an attribute named at run time ({}) on an object of unknown class",
+                        w.kind.describe()
+                    ),
+                    Unresolved::Items(_) => format!(
+                        "changes an item ({}) of an object of unknown class",
                         w.kind.describe()
                     ),
                 };
