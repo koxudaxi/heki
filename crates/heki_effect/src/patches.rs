@@ -105,6 +105,7 @@ pub(crate) fn patch_writes<A: Copy>(
             value,
         }],
         PatchWrites::Attributes => (kwargs.iter())
+            .filter(|(k, _)| k.is_none_or(|k| !patch.options.iter().any(|o| o == k)))
             .map(|(k, v)| PatchWrite::Attr {
                 holder: holder.clone(),
                 name: k.map_or(Name::Unknown, |k| Name::Named(k.to_owned())),

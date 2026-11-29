@@ -9586,6 +9586,7 @@ symbol = "pytest_mock.MockerFixture._Patcher.multiple"
 writes = "attributes"
 object = 0
 dotted = { target = 0 }
+options = ["spec", "spec_set", "create", "autospec", "new_callable"]
 
 [[patches]]
 symbol = "pytest_mock.MockerFixture.spy"

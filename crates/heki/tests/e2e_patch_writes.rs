@@ -178,3 +178,29 @@ fn a_patch_heki_cannot_tie_is_unresolved_under_report() {
         ]
     );
 }
+
+const MULTIPLE: &str = r#"from unittest import mock
+
+
+def f():
+    pass
+
+
+def test_multiple(mocker):
+    with mock.patch.multiple("pkg.api", create=True, autospec=True):
+        pass
+    mocker.patch.multiple("pkg.api", spec=True, new_callable=None, spec_set=True)
+    mocker.patch.multiple("pkg.api", run=f, create=True)
+"#;
+
+/// The keywords configuring `patch.multiple` (`create`, `spec`, `spec_set`, `autospec`,
+/// `new_callable`) name no attribute: a module binding a name like that keeps it unwritten.
+#[test]
+fn the_options_of_patch_multiple_write_no_attribute() {
+    let contract = CONTRACT.replace("targets = [\"pkg.api:run\",", "targets = [\"pkg.api:*\",");
+    let p = project("patch_multiple", &contract, MULTIPLE);
+    let names = ["run", "create", "spec", "spec_set", "autospec", "new_callable"];
+    let api: String = names.iter().map(|n| format!("def {n}():\n    pass\n\n\n")).collect();
+    p.write("pkg/api.py", &api);
+    assert_eq!(found(&p), vec![at(12, "MUT201", "test_multiple")]);
+}

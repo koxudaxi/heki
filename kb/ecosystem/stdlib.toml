@@ -4698,3 +4698,4 @@ writes = "attributes"
 object = 0
 dotted = { target = 0 }
 patcher = true
+options = ["spec", "spec_set", "create", "autospec", "new_callable"]

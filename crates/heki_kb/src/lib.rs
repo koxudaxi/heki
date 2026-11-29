@@ -1485,6 +1485,10 @@ pub struct Patch {
     /// the function it decorates, or from `start()` (`unittest.mock.patch`).
     #[serde(default)]
     pub patcher: bool,
+    /// The keywords configuring the call, which name no attribute it replaces where `writes` is
+    /// `attributes` (`create`, `spec` of `patch.multiple`).
+    #[serde(default)]
+    pub options: Vec<String>,
 }
 
 /// What a [`Patch`] replaces.

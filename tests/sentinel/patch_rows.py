@@ -1,7 +1,7 @@
 """The check of a `[[patches]]` row, shared by the Layer 2 sentinels (`verify_stdlib_kb.py`, and
 the child interpreter of `verify_ecosystem_kb.py`, which receives this source): every position
 the row names is a positional parameter of the callable, named as the patching APIs name that
-role, and its value keyword is a parameter."""
+role, and its value keyword and its options are parameters."""
 
 import inspect
 
@@ -46,4 +46,10 @@ def patch_row_failures(symbol, row, owner, name):
     keyword = row.get("value-keyword")
     if keyword is not None and keyword not in {p.name for p in parameters}:
         failures.append(f"{symbol}: `value-keyword = {keyword!r}`, but it takes no such parameter")
+    named = {p.name for p in parameters if p.kind != inspect.Parameter.VAR_KEYWORD}
+    failures += [
+        f"{symbol}: the option `{option}` is no parameter of it"
+        for option in row.get("options", [])
+        if option not in named
+    ]
     return failures
