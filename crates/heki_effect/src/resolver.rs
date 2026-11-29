@@ -13519,7 +13519,18 @@ impl<'a> TypeCtx<'a> {
     /// Resolve `recv.method(...)`.
     pub fn resolve_method(&self, recv: Option<&Val>, method: &str) -> Callee {
         if let Some(Val::OneOf(fqns)) = recv {
-            return named_targets(fqns, |f| {
+            // A project class with no such member adds no target, as in a union of instances
+            // (`union_targets`): the call fails on it and runs the others.
+            let with_member: Vec<String> = (fqns.iter())
+                .filter(|f| !self.project.lacks_member(f, method, self.kb))
+                .cloned()
+                .collect();
+            let among: &[String] = if with_member.is_empty() {
+                fqns
+            } else {
+                &with_member
+            };
+            return named_targets(among, |f| {
                 self.method_call_targets(Some(Recv::Ref(f)), method)
             });
         }
