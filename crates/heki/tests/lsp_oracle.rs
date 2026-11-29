@@ -11932,6 +11932,52 @@ fn lsp_diagnostics_equal_a_full_check_for_fixtures_modules_bind() {
     s.lsp.stop(true);
 }
 
+const PYTEST_PLUGIN_TEST: &str = "def test_a(monkeypatch):\n    monkeypatch.setattr(object, \"x\", 1)\n";
+
+/// Plugins any module's `pytest_plugins` loads reach every test: another test module naming a
+/// plugin outside the project opens `monkeypatch`, naming a project module that gives none
+/// leaves it typed, and a list heki cannot read opens it again.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_plugins_other_modules_load() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/db.py", FIXTURES_DB.to_owned()),
+        ("tests/conftest.py", FIXTURES_CONFTEST.to_owned()),
+        ("tests/sub/test_a.py", PYTEST_PLUGIN_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_pytest_plugins", FIXTURES_CONFIG, files, false);
+    let outside = "pytest_plugins = [\"outside_plugin\"]\n";
+    let project = "pytest_plugins = [\"pkg.plugin\"]\n";
+    let built = "pytest_plugins = [m for m in [\"pkg.plugin\"]]\n";
+    let steps = [
+        Step::new("initial index", Vec::new()).present(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "another test module names a plugin outside the project",
+            vec![Action::Create("tests/other/test_b.py", outside.to_owned())],
+        )
+        .absent(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "it names a project module instead",
+            vec![
+                Action::Create("pkg/plugin.py", String::new()),
+                save("tests/other/test_b.py", project),
+            ],
+        )
+        .present(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "its list is built by a comprehension",
+            vec![save("tests/other/test_b.py", built)],
+        )
+        .absent(&[("tests/sub/test_a.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
 // --------------------------------------------------------------------- reads of a guarded class
 
 const READS_CONFIG: &str = r#"[project]

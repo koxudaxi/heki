@@ -218,15 +218,21 @@ Exact claims hold in every run consistent with eight assumptions
   no annotation and no default reads as annotated with the type of the fixture pytest binds to
   its name: its return annotation or what its body gives, for a generator fixture what it
   yields. pytest's lookup decides the fixture: the test's class, its module, the nearest
-  `conftest.py` up to the project root, the project modules `pytest_plugins` names, then
-  pytest's own fixtures and those of the plugins the catalog lists where the project declares
-  the plugin's distribution (pytest-mock's `mocker`). A module registers a fixture it imports
+  `conftest.py` up to the project root, the plugins any `pytest_plugins` of the project loads
+  (pytest registers a plugin for the whole session, so one only another module loads may also
+  come after the test: its fixture is joined with what follows), then pytest's own fixtures and
+  those of the plugins the catalog lists where the project declares the plugin's distribution
+  (pytest-mock's `mocker`). A `pytest_plugins` heki cannot list (a comprehension, a list grown
+  by `.append` or `+=`, a call, a store in a function, an import) or an entry naming a module
+  outside the project (other than pytest's own plugins, such as `pytester`) leaves every name
+  not found before it open. A module registers a fixture it imports
   or aliases by that name (`from fixtures import other as db` is `db`), or by the fixture's
   `name=`. A fixture's parameter may be another fixture of the name for another test, so it is
   the join of them. Left open: settings that change discovery or load plugins (`python_files`,
   `python_classes`, `python_functions`, `addopts` with `-p`), `pytest_generate_tests` in the
   module, a conftest above it, or any other module (pytest may load it as a plugin, whose hook
-  sees every test), a name a parametrize mark of the module names, async tests and fixtures, a
+  sees every test), a name a parametrize mark of the module or one of its classes names (also
+  through a name the module binds to `parametrize`), async tests and fixtures, a
   test with a decorator other than pytest's marks, a fixture whose declaration gives no class,
   and a name heki does not find.
 

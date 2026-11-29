@@ -3354,6 +3354,22 @@ fn module_constants(
         .filter(|(_, d)| !d.is_immutable())
         .map(|(n, _)| n.as_str())
         .collect();
+    let changed = grown_by_functions(functions, module_fn, &out, &names);
+    out.displays = candidates
+        .into_iter()
+        .filter(|(n, _)| !changed.contains(n))
+        .collect();
+    out
+}
+
+/// The module globals of `names` whose object a function of the module other than its body
+/// `module_fn` may grow through a load of the name ([`FnIndex::grown_vars`]).
+pub fn grown_by_functions(
+    functions: &[IrFunction],
+    module_fn: FunctionId,
+    constants: &ModuleConstants,
+    names: &FxHashSet<&str>,
+) -> FxHashSet<String> {
     let mut changed: FxHashSet<String> = FxHashSet::default();
     for f in functions {
         if f.id == module_fn {
@@ -3375,18 +3391,14 @@ fn module_constants(
         if loads.is_empty() {
             continue;
         }
-        let grown = FnIndex::new(f, &out).grown_vars();
+        let grown = FnIndex::new(f, constants).grown_vars();
         for (dst, name) in loads {
             if grown.contains(&dst) {
                 changed.insert(name.to_owned());
             }
         }
     }
-    out.displays = candidates
-        .into_iter()
-        .filter(|(n, _)| !changed.contains(n))
-        .collect();
-    out
+    changed
 }
 
 /// Whether `value` holds what another module binds ([`ModuleConstants::imported`]): an import

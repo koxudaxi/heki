@@ -3531,6 +3531,25 @@ fn names_a_conftest_binds_stop_at_the_budget_of_the_test_module() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Seventy plugin modules whose `pytest_plugins` each name all seventy: the entries are read as
+/// steps of the requesting module's budget, past which `fx` stays open.
+#[test]
+fn plugin_entries_stop_at_the_budget_of_the_test_module() {
+    let found = check_past_budgets(70, &["fixture plugins"], |plugins| {
+        let names: Vec<String> = (0..plugins).map(|i| format!("\"pkg.p{i}\"")).collect();
+        let listed = format!("pytest_plugins = [{}]\n", names.join(", "));
+        let p = Project::new(&format!("bounds_fixture_plugin_entries_{plugins}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write("tests/test_one.py", "def test_one(fx):\n    fx.save()\n");
+        for i in 0..plugins {
+            p.write(&format!("pkg/p{i}.py"), &listed);
+        }
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// One function making twenty thousand project calls (`Base.reset(obj, ...)` with eight
 /// operands each), about as many as its IR budget models: `MUT202` maps each call instruction
 /// to its call site and tests its operands' definitions, which it looks up in the function's

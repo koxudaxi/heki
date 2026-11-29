@@ -8523,7 +8523,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let stars = runtime_star_imports(input);
     let late = late_stars(&decls, &bindings, &stars);
     decls.late_stars = (!late.is_empty()).then(|| Box::new(late));
-    decls.pytest = fixtures::PytestDecls::of(input, &decls).map(Box::new);
+    decls.pytest = fixtures::PytestDecls::of(input, &decls, &stores).map(Box::new);
     decls.private_members = (decls.classes.keys())
         .chain(decls.functions.keys())
         .any(|qualname| mangling::member_path(qualname).is_some());
@@ -12083,6 +12083,12 @@ pub struct TypeCtx<'a> {
     /// Per module and fixture name, the fixture renamed to that name by `name=` that the module
     /// binds to another name, built on first use (`fixtures::TypeCtx::renamed_binding`).
     fixture_renames: RefCell<FxHashMap<(String, String), fixtures::Step>>,
+    /// Per fixture name, the plugin modules giving a fixture of that name, with its type (`None`:
+    /// heki cannot tell), built on first use (`fixtures::TypeCtx::plugin_fixtures`).
+    fixture_plugins: RefCell<FxHashMap<String, Option<Vec<(String, Ty)>>>>,
+    /// The plugins pytest loads before it collects the module's tests, built on first use
+    /// (`fixtures::TypeCtx::loaded_plugins`).
+    loaded_plugins: OnceCell<FxHashSet<String>>,
 }
 
 /// The parameter types one registration context assumes, by function qualname and position.
@@ -12196,6 +12202,8 @@ impl<'a> TypeCtx<'a> {
             seeded: None,
             fixture_joins: RefCell::default(),
             fixture_renames: RefCell::default(),
+            fixture_plugins: RefCell::default(),
+            loaded_plugins: OnceCell::default(),
         }
     }
 
