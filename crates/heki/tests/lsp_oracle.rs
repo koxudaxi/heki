@@ -9583,17 +9583,42 @@ impl Session {
         Self::start_in(p, None, files, snapshot)
     }
 
-    /// A session over `files` in `proj/` of a Git working tree without any configuration file:
-    /// the server, like `heki check` run there, takes the workspace folder as the project root.
-    fn start_below_working_tree(name: &str, files: Vec<(&'static str, String)>) -> Self {
-        let tree = Project::new(name);
-        std::fs::remove_file(tree.dir.join("pyproject.toml")).unwrap();
-        std::fs::create_dir_all(tree.dir.join(".git")).unwrap();
+    /// A session over `files` in `proj/` of a Git working tree `repo/` without any configuration
+    /// file: the server, like `heki check` run there, takes the workspace folder as the project
+    /// root. `around` is written first, relative to the directory that holds `repo/`.
+    fn start_below_working_tree(
+        name: &str,
+        around: &[(&str, &str)],
+        files: Vec<(&'static str, String)>,
+    ) -> Self {
+        let outside = Project::new(name);
+        std::fs::remove_file(outside.dir.join("pyproject.toml")).unwrap();
+        for (rel, text) in around {
+            outside.write(rel, text);
+        }
+        common::init_repository(&outside.dir.join("repo"));
         let p = Project {
-            dir: tree.dir.join("proj"),
+            dir: outside.dir.join("repo/proj"),
         };
         std::fs::create_dir_all(&p.dir).unwrap();
-        Self::start_in(p, Some(tree), files, false)
+        Self::start_in(p, Some(outside), files, false)
+    }
+
+    /// A session over `files` in a project without any configuration file and outside any Git
+    /// working tree, with the working tree `repository` below it; `around` is written first.
+    fn start_outside_working_tree(
+        name: &str,
+        repository: &str,
+        around: &[(&str, &str)],
+        files: Vec<(&'static str, String)>,
+    ) -> Self {
+        let p = Project::new(name);
+        std::fs::remove_file(p.dir.join("pyproject.toml")).unwrap();
+        for (rel, text) in around {
+            p.write(rel, text);
+        }
+        common::init_repository(&p.dir.join(repository));
+        Self::start_in(p, None, files, false)
     }
 
     fn start_in(
@@ -10488,7 +10513,7 @@ fn lsp_diagnostics_equal_a_full_check_below_a_git_working_tree() {
         ("src/defs.py", DEFS.to_owned()),
         ("b_func.py", JOIN.to_owned()),
     ];
-    let s = Session::start_below_working_tree("lsp_oracle_working_tree", files);
+    let s = Session::start_below_working_tree("lsp_oracle_working_tree", &[], files);
     let steps = [
         Step::new("initial index", Vec::new()).absent(&[("b_func.py", "OPT113")]),
         Step::new(
@@ -10501,6 +10526,73 @@ fn lsp_diagnostics_equal_a_full_check_below_a_git_working_tree() {
             vec![Action::Delete("src/__init__.py")],
         )
         .absent(&[("b_func.py", "OPT113")]),
+    ];
+    run_steps(s, &steps);
+}
+
+// The ignore files of the working tree hide files from the server as from `heki check`, and an
+// ignore file above the top of the working tree hides nothing.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_with_ignore_files_around_the_working_tree() {
+    let files = vec![
+        ("generated/m.py", GENERATED.to_owned()),
+        ("kept/m.py", GENERATED.to_owned()),
+    ];
+    let around = [(".ignore", "kept/\n"), ("repo/.gitignore", "generated/\n")];
+    let s = Session::start_below_working_tree("lsp_oracle_ignore_scope", &around, files);
+    let steps = [
+        Step::new("initial index", Vec::new())
+            .present(&[("kept/m.py", "EFF101")])
+            .absent(&[("generated/m.py", "EFF101")]),
+        Step::new(
+            "a module is created where the working tree ignores files",
+            vec![Action::Create("generated/new.py", GENERATED.to_owned())],
+        )
+        .absent(&[("generated/new.py", "EFF101")]),
+        Step::new(
+            "a module is created where an ignore file above the working tree lists files",
+            vec![Action::Create("kept/new.py", GENERATED.to_owned())],
+        )
+        .present(&[("kept/new.py", "EFF101")]),
+    ];
+    run_steps(s, &steps);
+}
+
+// A working tree below a project that is outside any working tree has its own ignore files for
+// the server as for `heki check`, and the project's own `.gitignore` is no one's.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_with_a_working_tree_below_the_project() {
+    let files = vec![
+        ("vendor/repo/generated/m.py", GENERATED.to_owned()),
+        ("generated/m.py", GENERATED.to_owned()),
+    ];
+    let around = [
+        ("vendor/repo/.gitignore", "generated/\n"),
+        (".gitignore", "generated/\n"),
+    ];
+    let s = Session::start_outside_working_tree(
+        "lsp_oracle_nested_tree",
+        "vendor/repo",
+        &around,
+        files,
+    );
+    let steps = [
+        Step::new("initial index", Vec::new())
+            .present(&[("generated/m.py", "EFF101")])
+            .absent(&[("vendor/repo/generated/m.py", "EFF101")]),
+        Step::new(
+            "a module is created where the nested working tree ignores files",
+            vec![Action::Create(
+                "vendor/repo/generated/new.py",
+                GENERATED.to_owned(),
+            )],
+        )
+        .absent(&[("vendor/repo/generated/new.py", "EFF101")]),
+        Step::new(
+            "a module is created where only the project's own .gitignore lists files",
+            vec![Action::Create("generated/new.py", GENERATED.to_owned())],
+        )
+        .present(&[("generated/new.py", "EFF101")]),
     ];
     run_steps(s, &steps);
 }

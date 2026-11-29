@@ -28,7 +28,7 @@ use heki_semantic::SemanticModel;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 
 /// Directories skipped during discovery unless `exclude` replaces this list (Ruff-style).
@@ -254,8 +254,8 @@ pub fn display_path(path: &Path) -> PathBuf {
 
 /// The project root of a run from `working_dir` whose first path is `start` (a file or a
 /// directory): the nearest directory at or above `start` holding a configuration file
-/// ([`CONFIG_MARKERS`]), searched up to the top of the enclosing Git working tree (the directory
-/// holding `.git`; a configuration above it belongs to another project). Without one, the root is
+/// ([`CONFIG_MARKERS`]), searched up to the top of the enclosing Git working tree
+/// ([`working_tree_top`]; a configuration above it belongs to another project). Without one, the root is
 /// `working_dir` when that holds `start`, as Ruff and ty take it, but never a directory above the
 /// top of the working tree: then the top itself. Outside both, it is `start`'s own directory.
 pub fn find_root(start: &Path, working_dir: &Path) -> PathBuf {
@@ -270,6 +270,23 @@ struct FoundRoot {
     marked: bool,
 }
 
+/// Whether `dir` holds a repository as Git tells one: a `.git` directory with `HEAD`, `objects`,
+/// and `refs`, or a `.git` file naming the repository of a worktree or a submodule. Git takes any
+/// other `.git` for no repository, and so does heki.
+fn holds_repository(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    if git.is_file() {
+        return std::fs::read(&git).is_ok_and(|text| text.starts_with(b"gitdir: "));
+    }
+    git.join("HEAD").is_file() && git.join("objects").is_dir() && git.join("refs").is_dir()
+}
+
+/// The top of the Git working tree that holds `dir`: the nearest directory at or above it that
+/// holds a repository ([`holds_repository`]).
+fn working_tree_top(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|d| holds_repository(d))
+}
+
 fn locate_root(start: &Path, working_dir: &Path) -> FoundRoot {
     let start = canonical_or_given(start);
     let dir = if start.is_dir() {
@@ -277,7 +294,7 @@ fn locate_root(start: &Path, working_dir: &Path) -> FoundRoot {
     } else {
         start.parent().map(Path::to_path_buf).unwrap_or_default()
     };
-    let mut git_top = None;
+    let git_top = working_tree_top(&dir);
     for d in dir.ancestors() {
         if CONFIG_MARKERS.iter().any(|m| d.join(m).exists()) {
             return FoundRoot {
@@ -285,8 +302,7 @@ fn locate_root(start: &Path, working_dir: &Path) -> FoundRoot {
                 marked: true,
             };
         }
-        if d.join(".git").exists() {
-            git_top = Some(d);
+        if Some(d) == git_top {
             break;
         }
     }
@@ -393,24 +409,210 @@ pub fn exclude_set(cfg: &HekiConfig) -> Result<GlobSet, ProjectError> {
 /// files the walk reads besides it).
 pub const IGNORE_FILES: &[&str] = &[".gitignore", ".ignore", ".hekiignore"];
 
-/// The walk of a directory `collect_files` makes: hidden files and directories, `.gitignore`
-/// (inside a Git repository), `.ignore`, and `.hekiignore` files leave entries out.
-fn walk(dir: &Path) -> ignore::WalkBuilder {
-    let mut builder = ignore::WalkBuilder::new(dir);
-    builder.add_custom_ignore_filename(".hekiignore");
+/// Where the ignore files that apply to a walk of the directory `dir` (canonical) start, and
+/// whether that is in a Git working tree: the top of the working tree that holds the project root
+/// `root`, as Git reads the ignore files of a working tree up to its top, and outside one the root
+/// itself (`dir` itself when it is outside the root).
+fn ignore_scope(dir: &Path, root: &Path) -> (PathBuf, bool) {
+    let base = if dir.starts_with(root) { root } else { dir };
+    match working_tree_top(base) {
+        Some(top) => (top.to_path_buf(), true),
+        None => (base.to_path_buf(), false),
+    }
+}
+
+/// The ignore files a walk of `dir` reads, from `dir` down: `.ignore` and `.hekiignore`, and in a
+/// Git working tree (`in_working_tree`) `.gitignore`, `.git/info/exclude`, and the global
+/// excludes file (`core.excludesFile`, whose patterns are relative to `dir`), as Git reads them.
+/// A `.git` above `dir` does not make a working tree: [`working_tree_top`] decides.
+fn read_ignore_files(builder: &mut ignore::WalkBuilder, dir: &Path, in_working_tree: bool) {
     builder
+        .add_custom_ignore_filename(".hekiignore")
+        .parents(false)
+        .git_ignore(in_working_tree)
+        .git_exclude(in_working_tree)
+        .git_global(in_working_tree)
+        .current_dir(dir);
+}
+
+/// What the ignore files of `scope` and below say of a path relative to it, as a walk of `scope`
+/// judges it (the directories on the way included).
+fn ignore_rules(scope: &Path, in_working_tree: bool) -> ignore::IncrementalIgnore {
+    let mut builder = ignore::WalkBuilder::new(scope);
+    read_ignore_files(&mut builder, scope, in_working_tree);
+    builder.build_matchers().swap_remove(0)
+}
+
+/// The ignore files that apply to a walk of the directory `dir` (canonical) besides those of
+/// `dir` and below: those of `scope` ([`ignore_scope`]) and of the directories on the way from it
+/// to `dir`, with that way, and the working trees below a scope outside any ([`NestedTrees`]). A
+/// directory on the way, or `dir`, that those ignore files leave out (or a hidden one) starts the
+/// scope itself: the walk was given what is below it. The rules are `None` when the scope is
+/// `dir`.
+fn ignore_rules_above(
+    dir: &Path,
+    mut scope: PathBuf,
+    in_working_tree: bool,
+) -> (
+    Option<NestedTrees>,
+    Option<(ignore::IncrementalIgnore, PathBuf)>,
+) {
+    loop {
+        let on_the_way = dir
+            .strip_prefix(&scope)
+            .unwrap_or(Path::new(""))
+            .to_path_buf();
+        let mut nested = (!in_working_tree).then(|| NestedTrees::new(scope.clone()));
+        if on_the_way.as_os_str().is_empty() {
+            return (nested, None);
+        }
+        let mut rules = ignore_rules(&scope, in_working_tree);
+        let mut walked = PathBuf::new();
+        let left_out = on_the_way.components().find_map(|c| {
+            walked.push(c);
+            let left_out = rules.matched(&walked, true).is_ignore()
+                || nested.as_mut().is_some_and(|n| n.ignores(&walked, true));
+            left_out.then(|| walked.clone())
+        });
+        match left_out {
+            Some(left_out) => scope.push(left_out),
+            None => return (nested, Some((rules, on_the_way))),
+        }
+    }
+}
+
+/// The Git working trees below the scope of a walk that is outside any working tree. The ignore
+/// crate takes a `.git` above the walk for a repository, so the walk itself reads no Git ignore
+/// file; a working tree it enters ([`holds_repository`]) judges what is below it with its own
+/// files, those of `.git/info/exclude` and the global excludes file included, as Git reads them.
+/// Working trees inside it are the crate's to tell apart.
+struct NestedTrees {
+    scope: PathBuf,
+    /// The outermost working tree that holds each directory seen, relative to `scope` (empty for
+    /// the scope itself).
+    tree_of: FxHashMap<PathBuf, Option<PathBuf>>,
+    /// The rules of a working tree, from its top.
+    rules: FxHashMap<PathBuf, ignore::IncrementalIgnore>,
+}
+
+impl NestedTrees {
+    fn new(scope: PathBuf) -> Self {
+        Self {
+            scope,
+            tree_of: FxHashMap::default(),
+            rules: FxHashMap::default(),
+        }
+    }
+
+    /// The outermost working tree holding the directory `dir` (relative to the scope).
+    fn tree_holding(&mut self, dir: &Path) -> Option<PathBuf> {
+        if let Some(known) = self.tree_of.get(dir) {
+            return known.clone();
+        }
+        let tree = match dir.parent().and_then(|parent| self.tree_holding(parent)) {
+            Some(outer) => Some(outer),
+            None => holds_repository(&self.scope.join(dir)).then(|| dir.to_path_buf()),
+        };
+        self.tree_of.insert(dir.to_path_buf(), tree.clone());
+        tree
+    }
+
+    /// Whether the working tree that holds the parent of `rel` (relative to the scope) leaves it
+    /// out.
+    fn ignores(&mut self, rel: &Path, is_dir: bool) -> bool {
+        let parent = rel.parent().unwrap_or(Path::new(""));
+        let Some(tree) = self.tree_holding(parent) else {
+            return false;
+        };
+        let scope = &self.scope;
+        self.rules
+            .entry(tree.clone())
+            .or_insert_with(|| ignore_rules(&scope.join(&tree), true))
+            .matched(rel.strip_prefix(&tree).unwrap_or(rel), is_dir)
+            .is_ignore()
+    }
+}
+
+/// The walk of the directory `dir` that `collect_files` makes (`root`: the project root), by
+/// name when `sorted`: hidden files and directories, the entries of the ignore files of `dir` and
+/// below ([`read_ignore_files`]) and of those above it that apply ([`ignore_rules_above`]), those
+/// of the working trees below a scope that is outside any ([`NestedTrees`]), and the entries
+/// `keep` rejects are left out.
+fn walk(
+    dir: &Path,
+    root: &Path,
+    sorted: bool,
+    keep: impl Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static,
+) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
+    let mut builder = ignore::WalkBuilder::new(dir);
+    if sorted {
+        builder.sort_by_file_name(|a, b| a.cmp(b));
+    }
+    let canonical_dir = canonical_or_given(dir);
+    let (scope, in_working_tree) = ignore_scope(&canonical_dir, root);
+    let (nested, above) = ignore_rules_above(&canonical_dir, scope, in_working_tree);
+    let nested = nested.map(Mutex::new);
+    match above {
+        None if nested.is_none() => {
+            read_ignore_files(&mut builder, dir, in_working_tree);
+            builder.filter_entry(keep);
+        }
+        above => {
+            let (rules, on_the_way) = match above {
+                Some((rules, on_the_way)) => {
+                    // Every entry is judged as a walk of the scope judges it, the ignore files
+                    // of the directories on the way included.
+                    builder.standard_filters(false);
+                    (Some(Mutex::new(rules)), on_the_way)
+                }
+                None => {
+                    read_ignore_files(&mut builder, dir, in_working_tree);
+                    (None, PathBuf::new())
+                }
+            };
+            let dir = dir.to_path_buf();
+            builder.filter_entry(move |e| {
+                let rel = on_the_way.join(e.path().strip_prefix(&dir).unwrap_or(e.path()));
+                let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+                keep(e)
+                    && !rules.as_ref().is_some_and(|rules| {
+                        rules
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .matched(&rel, is_dir)
+                            .is_ignore()
+                    })
+                    && !nested.as_ref().is_some_and(|nested| {
+                        nested
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .ignores(&rel, is_dir)
+                    })
+            });
+        }
+    }
+    // Before its first entry, the walk reports the ignore files above `dir` it could not read;
+    // none of them applies.
+    let mut started = false;
+    builder.build().filter(move |entry| {
+        started |= entry.is_ok();
+        started
+    })
 }
 
 /// [`walk`] of `dir` that never enters a directory `exclude` leaves out (it may not even be
 /// readable).
-fn walk_project(dir: &Path, root: &Path, exclude: &GlobSet) -> ignore::WalkBuilder {
-    let mut builder = walk(dir);
+fn walk_project(
+    dir: &Path,
+    root: &Path,
+    exclude: &GlobSet,
+    sorted: bool,
+) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
     let (dir_root, dir_exclude) = (root.to_path_buf(), exclude.clone());
-    builder.filter_entry(move |e| {
+    walk(dir, root, sorted, move |e| {
         !e.file_type().is_some_and(|t| t.is_dir())
             || !is_excluded(&rel_posix(e.path(), &dir_root), &dir_exclude)
-    });
-    builder
+    })
 }
 
 /// A file the walk keeps when no ignore file or `exclude` leaves it out.
@@ -434,7 +636,7 @@ pub fn collect_files(
             files.push(p.clone());
             continue;
         }
-        for entry in walk_project(p, root, exclude).build() {
+        for entry in walk_project(p, root, exclude, false) {
             let entry = entry.map_err(|cause| ProjectError::Walk {
                 path: p.clone(),
                 cause,
@@ -462,11 +664,9 @@ pub fn files_left_out(
     limit: usize,
     max_entries: usize,
 ) -> (Vec<PathBuf>, bool) {
-    let mut builder = walk_project(root, root, exclude);
-    builder.sort_by_file_name(|a, b| a.cmp(b));
     let mut found = Vec::new();
     let mut complete = true;
-    for (seen, entry) in builder.build().enumerate() {
+    for (seen, entry) in walk_project(root, root, exclude, true).enumerate() {
         if seen == max_entries || found.len() == limit {
             return (found, false);
         }
@@ -640,10 +840,7 @@ pub fn discovers(dir: &Path, root: &Path, exclude: &GlobSet, file: &Path) -> boo
         return true;
     }
     let target = on_disk.clone();
-    let mut builder = walk(dir);
-    builder.filter_entry(move |e| target.starts_with(e.path()));
-    builder
-        .build()
+    walk(dir, root, false, move |e| target.starts_with(e.path()))
         .flatten()
         .any(|e| e.path() == on_disk && e.depth() > 0)
 }
