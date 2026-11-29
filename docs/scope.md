@@ -392,10 +392,11 @@ Missed findings close as heki learns more:
   the type of `typing.cast`), subclass it, annotate with it, or decorate it with a decorator that
   builds it (`dataclass`, `total_ordering`, a `dataclass_transform` of the project): a class
   object passed to a function, stored, returned, held in a display or a parameter default, or
-  given to another decorator may be constructed where heki does not see it) holds in such a field, or in an attribute its `__init__` stores a parameter in on
-  every path, what every construction of the project passes there joined with what every other
-  store of the attribute binds through a receiver of the class or of a base (`self` in a method
-  or a closure, a parameter typed with the class in any module, a global, `setattr` or
+  given to another decorator may be constructed where heki does not see it) holds in such a
+  field, or in an attribute its `__init__` stores a parameter in on every path, what every
+  construction of the project passes there joined with what every other store of the attribute
+  binds through a receiver of the class or of a base (`self` in a method or a closure, a
+  parameter typed with the class in any module, a global, `setattr` or
   `object.__setattr__` with a constant name; `None`, also as one input of a choice, adds
   nothing), up to the candidate limit. A
   value that is a parameter of the storing or constructing function (`def use(self, fn):
