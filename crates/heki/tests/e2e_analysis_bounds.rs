@@ -10853,3 +10853,70 @@ fn the_marks_of_nested_classes_are_decided_once_per_body() {
     let plain_call = (chains * (2 + 3 * depth) + 4) as u64;
     assert_eq!(reported, [("test_plain", plain_call)], "{found:#?}");
 }
+
+/// A path below the root `data` joined from `segments` names, read; and a path a loop joins
+/// again on each pass, read after it.
+fn joined_paths(segments: usize) -> String {
+    let names: String = (0..segments).map(|k| format!(" / \"s{k}\"")).collect();
+    format!(
+        "from pathlib import Path\n\nROOT = Path(__file__).parent / \"data\"\n\n\ndef deep(flag):\n    p = ROOT{names}\n    p.read_text()\n    q = ROOT\n    while flag:\n        q = q / \"x\"\n    q.read_text()\n"
+    )
+}
+
+/// A path keeps a bounded number of segments: past them the path is unknown and `EFF202` does not
+/// report it; a path a loop joins again is unknown.
+#[test]
+fn path_segments_past_their_bound_are_unknown() {
+    let shape = |segments: usize| {
+        let p = Project::new(&format!("bounds_path_segments_{segments}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
+        )
+        .write("m.py", &joined_paths(segments));
+        p
+    };
+    let lines = |found: Vec<Value>| -> Vec<u64> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF202")
+            .map(|d| d["line"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(lines(check(&shape(4))), [8]);
+    assert_eq!(lines(check_linear(400, shape)), Vec::<u64>::new());
+}
+
+/// A path joined again before each of `reads` reads of it.
+fn reads_along_a_chain(reads: usize) -> String {
+    let body: String = (0..reads)
+        .map(|_| "    p = p / \"a\"\n    p.read_text()\n")
+        .collect();
+    format!(
+        "from pathlib import Path\n\nROOT = Path(__file__).parent / \"data\"\n\n\ndef deep():\n    p = ROOT\n{body}"
+    )
+}
+
+/// Each value of a chain of joins is placed once, not once per read further down the chain: the
+/// reads within the segment bound are reported, the rest are unknown.
+#[test]
+fn a_chain_of_joins_read_at_each_link_is_placed_once_per_value() {
+    let shape = |reads: usize| {
+        let p = Project::new(&format!("bounds_path_chain_{reads}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
+        )
+        .write("m.py", &reads_along_a_chain(reads));
+        p
+    };
+    let lines = |found: Vec<Value>| -> Vec<u64> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF202")
+            .map(|d| d["line"].as_u64().unwrap())
+            .collect()
+    };
+    // `ROOT` has two segments (`..`, `data`), each join one more, up to `MAX_PATH_SEGMENTS`.
+    let within: Vec<u64> = (0..14).map(|k| 9 + 2 * k).collect();
+    assert_eq!(lines(check(&shape(4))), within[..4]);
+    assert_eq!(lines(check_linear(1600, shape)), within);
+}

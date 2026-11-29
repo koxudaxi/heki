@@ -703,6 +703,43 @@ pub struct EffectBoundaryRule {
     pub entry_sources: BTreeMap<String, String>,
 }
 
+/// `[[tool.heki.path-boundaries]]` contract for `EFF202` (experimental): the functions of `scopes`
+/// must not read, copy, or list (`forbid`) files whose path is built from a constant path below
+/// one of `roots`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct PathBoundaryRule {
+    pub name: String,
+    /// Directories relative to the project root (`tests/data/expected`), `/`-separated.
+    pub roots: Vec<String>,
+    /// Modules, classes, or functions (dotted patterns) whose functions are checked.
+    pub scopes: Vec<String>,
+    /// The functions of `scopes` that are not checked.
+    pub exempt_scopes: Vec<String>,
+    /// The forbidden operations: `read`, `copy`, `list`.
+    pub forbid: Vec<String>,
+    /// Project functions (dotted patterns) whose result may be read or copied, though it names a
+    /// file below a root; listing it is still forbidden.
+    pub sanitizers: Vec<String>,
+    /// `"report"`: also report the operations on a path heki cannot place (a parameter, a call
+    /// result, a path relative to the working directory); `"ignore"` (default) does not.
+    pub unresolved: Option<String>,
+    /// The help of every `EFF202` report of this contract.
+    pub message: Option<String>,
+    /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their
+    /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
+    /// (default): they fail the run only as `lint.fail-on` says.
+    pub fail: Option<bool>,
+    /// Where the contract is defined, as `"path:line"` with the path relative to the project
+    /// root, when the table is generated from another file: reports point there instead of at
+    /// the table. Metadata only.
+    pub source: Option<String>,
+    /// Where entries of the table's lists are defined, by entry (`"path:line"` as for
+    /// `source`), when the table holds entries of several origins: reports point there instead
+    /// of at the entry. Metadata only.
+    pub entry_sources: BTreeMap<String, String>,
+}
+
 /// `[[tool.heki.readonly-returns]]` contract for `MUT202`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
@@ -850,6 +887,7 @@ pub struct HekiConfig {
     pub invalidation: Vec<InvalidationRule>,
     pub effect_boundaries: Vec<EffectBoundaryRule>,
     pub import_boundaries: Vec<ImportBoundaryRule>,
+    pub path_boundaries: Vec<PathBoundaryRule>,
     /// The `<contract>-defaults` tables of the main file, their groups expanded. The loaders
     /// have folded each into the tables of its contract, so the contracts above hold the
     /// effective values. A table a tool adds to the configuration afterwards takes them through
@@ -861,6 +899,7 @@ pub struct HekiConfig {
     pub invalidation_defaults: Option<InvalidationRule>,
     pub effect_boundaries_defaults: Option<EffectBoundaryRule>,
     pub import_boundaries_defaults: Option<ImportBoundaryRule>,
+    pub path_boundaries_defaults: Option<PathBoundaryRule>,
     pub imports: ImportsConfig,
     pub ecosystem: Vec<EcosystemOverride>,
     /// Further files of contract tables, their defaults tables, and groups, relative to this
@@ -1464,6 +1503,7 @@ impl HekiConfig {
         "invalidation",
         "effect-boundaries",
         "import-boundaries",
+        "path-boundaries",
         "write-owners-defaults",
         "read-owners-defaults",
         "call-owners-defaults",
@@ -1471,6 +1511,7 @@ impl HekiConfig {
         "invalidation-defaults",
         "effect-boundaries-defaults",
         "import-boundaries-defaults",
+        "path-boundaries-defaults",
         "imports",
         "ecosystem",
         "include",
@@ -1486,6 +1527,7 @@ impl HekiConfig {
         "readonly-returns",
         "invalidation",
         "import-boundaries",
+        "path-boundaries",
     ];
 
     /// Whether a contract is declared: a table of one of [`Self::CONTRACT_KEYS`].
@@ -1496,7 +1538,8 @@ impl HekiConfig {
             && self.effect_boundaries.is_empty()
             && self.readonly_returns.is_empty()
             && self.invalidation.is_empty()
-            && self.import_boundaries.is_empty())
+            && self.import_boundaries.is_empty()
+            && self.path_boundaries.is_empty())
     }
 
     /// Load a configuration file ([`ConfigLayout`]) of the project rooted at `root`: the
@@ -1967,6 +2010,7 @@ writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
             invalidation: Vec::new(),
             effect_boundaries: Vec::new(),
             import_boundaries: Vec::new(),
+            path_boundaries: Vec::new(),
             write_owners_defaults: Some(WriteOwnerRule::default()),
             read_owners_defaults: Some(ReadOwnerRule::default()),
             call_owners_defaults: Some(CallOwnerRule::default()),
@@ -1974,6 +2018,7 @@ writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
             invalidation_defaults: Some(InvalidationRule::default()),
             effect_boundaries_defaults: Some(EffectBoundaryRule::default()),
             import_boundaries_defaults: Some(ImportBoundaryRule::default()),
+            path_boundaries_defaults: Some(PathBoundaryRule::default()),
             imports: ImportsConfig::default(),
             ecosystem: Vec::new(),
             include: Vec::new(),
