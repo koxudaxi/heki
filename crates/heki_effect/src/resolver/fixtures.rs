@@ -497,6 +497,10 @@ struct Requester<'f> {
     overriding: Option<&'f Fixture>,
 }
 
+/// The plugin modules giving a fixture of one name, with its type
+/// ([`TypeCtx::plugin_fixtures`]).
+pub(super) type PluginFixtures = Vec<(String, Ty)>;
+
 /// What one place of the lookup gives for a name.
 #[derive(Clone)]
 pub(super) enum Step {
@@ -788,7 +792,7 @@ impl TypeCtx<'_> {
     /// binding heki cannot tell is no fixture, or a fixture heki cannot type. Each entry of each
     /// `pytest_plugins` is a step of a budget proportional to the module, past which the name is
     /// open.
-    fn plugin_fixtures(&self, name: &str) -> Option<Vec<(String, Ty)>> {
+    fn plugin_fixtures(&self, name: &str) -> Option<PluginFixtures> {
         if let Some(found) = self.fixture_plugins.borrow().get(name) {
             return found.clone();
         }
@@ -809,9 +813,7 @@ impl TypeCtx<'_> {
                     if pytest_own(entry) || !seen.insert(entry) {
                         continue;
                     }
-                    if self.project.module(entry).is_none() {
-                        return None;
-                    }
+                    self.project.module(entry)?;
                     match self.module_step(entry, name) {
                         Step::Found(m, f) => found.push((entry.clone(), self.fixture_ty(&m, &f)?)),
                         Step::Open => return None,

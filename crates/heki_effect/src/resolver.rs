@@ -12161,7 +12161,7 @@ pub struct TypeCtx<'a> {
     fixture_renames: RefCell<FxHashMap<(String, String), fixtures::Step>>,
     /// Per fixture name, the plugin modules giving a fixture of that name, with its type (`None`:
     /// heki cannot tell), built on first use (`fixtures::TypeCtx::plugin_fixtures`).
-    fixture_plugins: RefCell<FxHashMap<String, Option<Vec<(String, Ty)>>>>,
+    fixture_plugins: RefCell<FxHashMap<String, Option<fixtures::PluginFixtures>>>,
     /// The plugins pytest loads before it collects the module's tests, built on first use
     /// (`fixtures::TypeCtx::loaded_plugins`).
     loaded_plugins: OnceCell<FxHashSet<String>>,
