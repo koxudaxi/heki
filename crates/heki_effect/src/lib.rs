@@ -237,7 +237,22 @@ pub type SharedLine = Arc<ClassLine>;
 pub struct Need {
     /// The parameter (a method's `self` is 0).
     pub param: u8,
+    /// The attribute of the parameter the call is on (`self.loader.load()`: `loader`), when the
+    /// call is on what the parameter holds there rather than on the parameter itself: a call
+    /// passing an instance whose construction in view bound the attribute
+    /// ([`ArgOrigin::held`]) decides the way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<Box<str>>,
     pub provider: SharedLine,
+}
+
+/// What the construction of an argument in view bound to one of its attributes
+/// ([`ArgOrigin::held`]): an instance of one of `classes` (or of a subclass).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HeldClasses {
+    pub attr: Box<str>,
+    /// Never empty.
+    pub classes: Vec<SharedLine>,
 }
 
 /// One way a function reaches an execution effect only through implementations that subclasses
@@ -540,6 +555,10 @@ pub struct Dispatch {
     /// The parameter of the caller the receiver is when there are `providers` (`self`: 0).
     #[serde(default)]
     pub receiver_param: u8,
+    /// The attribute of [`Self::receiver_param`] the receiver is, when it is what the parameter
+    /// holds there (`self.client.send()`: `client`) rather than the parameter itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver_field: Option<Box<str>>,
     /// The method a project protocol declares, when the receiver is typed with the protocol
     /// (`h._helper()` with `h: Host`): the call contracts judge the call by that declaration,
     /// the type the code calls it through, while the callees are the implementations it runs.
@@ -2582,6 +2601,12 @@ pub struct ArgOrigin {
     /// subclass. `None` for the caller's parameter passed as itself, whose callers decide.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<SharedLine>,
+    /// The attributes holding instances of project classes that the construction of the
+    /// argument in view bound (`crate::types::Args::Fields`), sorted by attribute: a way of the
+    /// callee that needs a subclass of another class there does not run
+    /// ([`callgraph::arrival`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldClasses>,
     /// The argument is an instance of exactly [`Self::class`], never a subclass's: the caller
     /// constructs it by calling the class by name, or it is the object a construction of the
     /// class named so binds to its `__init__`.
@@ -3143,9 +3168,10 @@ impl CallSite {
         self.dispatch.as_ref()?.receiver.as_deref()
     }
 
-    /// The parameter of the caller the receiver is and the class of the subclass providing the
-    /// callee `bc`, for a call on a parameter of the caller ([`Dispatch::providers`]).
-    pub fn provider(&self, bc: &BoundCallee) -> Option<(u8, &SharedLine)> {
+    /// What the caller's parameter the receiver is (or the attribute of it the receiver is)
+    /// must be for the callee `bc` to run: an instance of the subclass providing it, for a call
+    /// on a parameter of the caller ([`Dispatch::providers`]).
+    pub fn provider(&self, bc: &BoundCallee) -> Option<Need> {
         let i = self
             .project_callees()
             .iter()
@@ -3155,7 +3181,11 @@ impl CallSite {
             .providers
             .iter()
             .find(|(k, _)| usize::from(*k) == i)
-            .map(|(_, line)| (dispatch.receiver_param, line))
+            .map(|(_, line)| Need {
+                param: dispatch.receiver_param,
+                field: dispatch.receiver_field.clone(),
+                provider: Arc::clone(line),
+            })
     }
 
     /// The resolved project callees (none for a Layer 2 API).

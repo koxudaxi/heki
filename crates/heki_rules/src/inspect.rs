@@ -568,7 +568,7 @@ pub struct SubclassChain {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SubclassOf {
-    /// The parameter the subclass's method is called on.
+    /// The parameter the subclass's method is called on, or its attribute (`self.loader`).
     pub param: String,
     /// The subclass.
     pub class: String,
@@ -1342,7 +1342,12 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
                     .flatten()
                     .filter_map(|way| {
                         let subclass_of = |need: &Need| SubclassOf {
-                            param: param_name(need.param, params),
+                            param: match need.field.as_deref() {
+                                Some(field) => {
+                                    format!("{}.{field}", param_name(need.param, params))
+                                }
+                                None => param_name(need.param, params),
+                            },
                             class: need.provider.class().to_owned(),
                         };
                         let (first, also) = way.needs.split_first()?;

@@ -2911,11 +2911,10 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// position binds, a field without a default left unbound), and when the name `fqn` may
     /// hold another object than the class ([`ProjectDecls::holds_definition`]).
     fn constructed_fields(&self, fqn: &str, call: Passed<'_>) -> Option<Args> {
-        let fields = self.cx.project.constructor_fields(fqn)?;
-        if !self.cx.project.holds_definition(fqn) {
-            return None;
-        }
-        if call.star_from.is_some() || call.kwargs.iter().any(|(k, _)| k.is_none()) {
+        let Some(fields) = self.cx.project.constructor_fields(fqn) else {
+            return self.injected_fields(fqn, call);
+        };
+        if !self.cx.project.holds_definition(fqn) || unpacks(&call) {
             return None;
         }
         let positional: Vec<&str> = fields
@@ -2945,16 +2944,71 @@ impl<'e, 'a> Engine<'e, 'a> {
                     resolver::FieldDefault::Value | resolver::FieldDefault::Other => Elem::Unknown,
                 },
             };
-            let tracked = match &held {
-                Elem::Empty => true,
-                Elem::Of(t) => !t.named().is_empty(),
-                Elem::Unknown => false,
-            };
-            if tracked {
+            if let Some(held) = self.held_elem(held) {
                 out.push((field.name.clone(), held));
             }
         }
         Some(Args::fields(out.into_boxed_slice()))
+    }
+
+    /// What a construction's type carries of a value bound to a field ([`Args::Fields`]): a
+    /// named object or `None`, or an instance of project classes, as its classes alone (what its
+    /// own construction holds is left out, so the type stays one construction deep). `None` for
+    /// a value heki tracks no further.
+    fn held_elem(&self, held: Elem) -> Option<Elem> {
+        let project = self.cx.project;
+        match held {
+            Elem::Empty => Some(Elem::Empty),
+            Elem::Of(t) if !t.named().is_empty() => Some(Elem::Of(t)),
+            Elem::Of(t @ (Ty::Inst(_) | Ty::Union(_)))
+                if t.members()
+                    .iter()
+                    .all(|o| project.is_project_class(&o.class)) =>
+            {
+                let classes = t.map_members(|o| {
+                    Some(Obj {
+                        class: o.class.clone(),
+                        args: Args::None,
+                    })
+                });
+                Some(Elem::Of(classes?))
+            }
+            Elem::Of(_) | Elem::Unknown => None,
+        }
+    }
+
+    /// What the instance a call of exactly the class `fqn`, whose constructor `__init__` is
+    /// written by hand, holds in the attributes `__init__` stores a parameter in as passed and
+    /// no other code stores ([`ProjectDecls::injected_params`]): the argument bound to the
+    /// parameter, by its position or keyword. An attribute the call binds nothing to holds the
+    /// parameter's default, which is not tracked. `None` when the call tracks no attribute.
+    fn injected_fields(&self, fqn: &str, call: Passed<'_>) -> Option<Args> {
+        let params = self.cx.project.injected_params(fqn);
+        if params.is_empty()
+            || call.unknown
+            || !self.cx.project.holds_definition(fqn)
+            || unpacks(&call)
+        {
+            return None;
+        }
+        let mut out: Vec<(Box<str>, Elem)> = Vec::new();
+        for param in params {
+            let by_position = param.position.and_then(|i| call.args.get(i));
+            let by_keyword = (call.kwargs.iter()).find_map(|(k, v)| {
+                (k.is_some() && k.as_deref() == param.keyword.as_deref()).then_some(v)
+            });
+            let held = match (by_position, by_keyword) {
+                // Binding the parameter twice raises `TypeError`: no instance is made.
+                (Some(_), Some(_)) => return None,
+                (Some(v), None) | (None, Some(v)) => self.fact(*v).elem(),
+                (None, None) => continue,
+            };
+            if let Some(held) = self.held_elem(held) {
+                out.push((param.attr, held));
+            }
+        }
+        // A call tracking nothing is typed as any other call of the callee.
+        (!out.is_empty()).then(|| Args::fields(out.into_boxed_slice()))
     }
 
     /// The [`crate::partial::parts`] of the call making `object`, when it calls
@@ -3726,6 +3780,12 @@ impl<'e, 'a> Engine<'e, 'a> {
             _ => return None,
         })
     }
+}
+
+/// Whether `call` unpacks arguments (`*args`, `**kwargs`), which may bind parameters heki does not
+/// see.
+fn unpacks(call: &Passed<'_>) -> bool {
+    call.star_from.is_some() || call.kwargs.iter().any(|(k, _)| k.is_none())
 }
 
 #[cfg(test)]

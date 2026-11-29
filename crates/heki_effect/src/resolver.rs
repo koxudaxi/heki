@@ -928,6 +928,10 @@ pub struct ClassDecl {
     /// ([`ProjectDecls::constructed_value`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub init_params: Box<[(Box<str>, u8)]>,
+    /// The attributes of [`Self::init_params`] that no other code of the module stores, through
+    /// any receiver or name (`ProjectDecls::init_holds_given`), sorted.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub init_alone: Box<[Box<str>]>,
     /// What the class's own body and methods store in its attributes (`attr = [...]` in the
     /// body, `self.attr = ...` in a method): `Some` when every store is a small display that
     /// none of them grows (`heki_ir::FnIndex::stored_display`), `None` when an attribute is
