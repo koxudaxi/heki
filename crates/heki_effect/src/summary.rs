@@ -3154,7 +3154,7 @@ impl<'a> Extractor<'a> {
 
     /// [`ArgOrigin::held`] of `var`: of an instance of one class whose type carries what its
     /// construction bound (`Args::Fields`), the attributes holding instances of project
-    /// classes.
+    /// classes, where no other store changes the attribute ([`ProjectDecls::field_holds_given`]).
     fn held_classes(&self, var: VarId) -> Vec<HeldClasses> {
         let Some(Ty::Inst(o)) = self.inferred.ty(var) else {
             return Vec::new();
@@ -3163,13 +3163,20 @@ impl<'a> Extractor<'a> {
             return Vec::new();
         };
         let mut out: Vec<HeldClasses> = (fields.iter())
+            .filter(|(attr, _)| self.cx.project.field_holds_given(&o.class, attr))
             .filter_map(|(attr, held)| match held {
-                Elem::Of(t @ (Ty::Inst(_) | Ty::Union(_))) => Some(HeldClasses {
-                    attr: attr.clone(),
-                    classes: (t.members().iter())
-                        .map(|m| self.cx.project.lineage(&m.class, false))
-                        .collect(),
-                }),
+                // An object typed as a protocol may be of a class that does not derive from it.
+                Elem::Of(t @ (Ty::Inst(_) | Ty::Union(_)))
+                    if (t.members().iter())
+                        .all(|m| self.cx.project.protocol(&m.class).is_none()) =>
+                {
+                    Some(HeldClasses {
+                        attr: attr.clone(),
+                        classes: (t.members().iter())
+                            .map(|m| self.cx.project.lineage(&m.class, false))
+                            .collect(),
+                    })
+                }
                 _ => None,
             })
             .collect();

@@ -292,6 +292,112 @@ async def render_memory(name):
     );
 }
 
+/// A construction binding the parameter by position and by keyword raises `TypeError` and makes
+/// no instance: it holds nothing, so a method read on it may run any loader.
+#[test]
+fn a_parameter_bound_twice_holds_nothing() {
+    let env = r#"from pkg.loaders import BaseLoader, DictLoader, FileSystemLoader
+
+
+class _Environment:
+    def __init__(self, loader: BaseLoader):
+        self.loader = loader
+
+    def get_template(self, name):
+        return self.loader.load(name)
+
+
+MEMORY = _Environment(DictLoader({}), loader=FileSystemLoader("/"))
+
+
+async def render_memory(name):
+    return MEMORY.get_template(name)  # EFF105
+"#;
+    check_marks(
+        "bound_twice",
+        &[("loaders.py", LOADERS), ("env.py", env)],
+        "EFF105",
+    );
+}
+
+/// A field of a dataclass another store changes after the construction holds more than the
+/// construction passed: the way through the other class stays.
+#[test]
+fn a_dataclass_field_stored_after_the_construction_keeps_every_class() {
+    let service = r#"import time
+from dataclasses import dataclass
+
+
+class BaseClient:
+    def send(self):
+        raise NotImplementedError
+
+
+class Quiet(BaseClient):
+    def send(self):
+        return None
+
+
+class Blocking(BaseClient):
+    def send(self):
+        time.sleep(1)
+
+
+@dataclass
+class _Holder:
+    client: BaseClient
+
+    def send(self):
+        return self.client.send()
+
+
+async def swapped():
+    holder = _Holder(Quiet())
+    holder.client = Blocking()
+    return holder.send()  # EFF101
+"#;
+    check_marks("swapped_field", &[("service.py", service)], "EFF101");
+}
+
+/// A parameter typed as a protocol may be of a class that does not derive from it: a way
+/// needing such a class stays.
+#[test]
+fn a_parameter_typed_as_a_protocol_may_be_any_implementer() {
+    let service = r#"import time
+from typing import Protocol
+
+
+class Store(Protocol):
+    def read(self, key): ...
+
+
+class Slow:
+    def read(self, key):
+        time.sleep(1)
+
+
+class _Archive:
+    def __init__(self, store: Store):
+        self.store = store
+
+    def get(self, key):
+        return self.store.read(key)
+
+
+class _Run:
+    def __init__(self, store: Store):
+        self.archive = _Archive(store)
+
+    def go(self, key):
+        return self.archive.get(key)
+
+
+async def serve(store: Store):
+    return _Run(store).go("k")  # EFF101
+"#;
+    check_marks("protocol_param", &[("service.py", service)], "EFF101");
+}
+
 /// A synchronous and an asynchronous client injected through the same constructor stay apart:
 /// only the synchronous one blocks the event loop.
 #[test]
