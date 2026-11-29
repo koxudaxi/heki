@@ -1924,6 +1924,18 @@ impl EffectiveEcosystemKb {
         self.entries.get(symbol)
     }
 
+    /// Whether any row of the catalog names the library name `symbol`: an entry, or a row of
+    /// one of the tables keyed by symbol ([`Patch`], [`Invokes`], [`CachedPropertyDecorator`],
+    /// [`UnawaitedCall`], [`HeldClass`]).
+    pub fn names_symbol(&self, symbol: &str) -> bool {
+        self.entries.contains_key(symbol)
+            || self.patches.contains_key(symbol)
+            || self.invokes.contains_key(symbol)
+            || self.cached_properties.contains_key(symbol)
+            || self.calls_unawaited.contains_key(symbol)
+            || self.held_classes.contains_key(symbol)
+    }
+
     pub fn is_opaque_to_layer3(&self, top_level_package: &str) -> bool {
         self.opaque_packages.iter().any(|p| p == top_level_package)
     }

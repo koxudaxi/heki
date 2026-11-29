@@ -5499,8 +5499,9 @@ impl ProjectDecls {
     /// `member` (`sys.stdout.write`): one of the class its stub annotation declares
     /// (`typing.TextIO`), followed once. The one rule of a member of a module variable outside
     /// the project, for result types and call targets alike. `None`, the variable staying the
-    /// object it names, under a project module; when the catalog lists `fqn.member`
-    /// (`os.environ.copy`), which answers first as for any name; and when a project module stores
+    /// object it names, under a project module; when the catalog names `fqn.member` in any of
+    /// its tables (`os.environ.copy`, `unittest.mock.patch.dict`), which answers first as for
+    /// any name; and when a project module stores
     /// the variable's name through a receiver of no class heki knows (`sys.stdout = Tee()`),
     /// which may bind it to an object of another class.
     pub(crate) fn followed_module_variable(
@@ -5509,7 +5510,8 @@ impl ProjectDecls {
         member: &str,
         kb: &EffectiveEcosystemKb,
     ) -> Option<crate::types::Obj> {
-        if self.in_project_module(fqn) || self.catalog(kb, &format!("{fqn}.{member}")).is_some() {
+        let name = format!("{fqn}.{member}");
+        if self.in_project_module(fqn) || (!self.under_unread(&name) && kb.names_symbol(&name)) {
             return None;
         }
         let declared = crate::stub_types::module_variable(kb.stubs(), fqn)?;
