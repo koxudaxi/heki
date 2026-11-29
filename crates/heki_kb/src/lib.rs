@@ -7842,6 +7842,7 @@ mod tests {
                 class == SELF_RETURN_TYPE
                     || kb.entries.keys().any(|k| k.starts_with(&members))
                     || kb.attributes.keys().any(|k| k.starts_with(&members))
+                    || kb.patches.keys().any(|k| k.starts_with(&members))
                     || class.starts_with("builtins.")
                     || class.starts_with("typing.")
             };
