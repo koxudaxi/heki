@@ -170,6 +170,7 @@ Options:
           - baseline-1:          A Ratchet baseline file, version 1 (counts diagnostics)
           - baseline-2:          A Ratchet baseline file, version 2 (counts violation sites)
           - baseline-3:          A Ratchet baseline file, version 3 (counts sites and the heuristic ones)
+          - baseline-4:          A Ratchet baseline file, version 4 (version 3 with groups that give entries a reason)
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
           - rule-1:              The output of `heki rule --output-format json`

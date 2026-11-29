@@ -205,6 +205,8 @@ can miss a rule written in its instructions, but not a contract that `heki check
   group that says why ([Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances)).
 - With `baseline-exact = true`, a baseline entry that can shrink fails the run, so a fixed finding
   cannot come back unnoticed ([Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines)).
+- With `baseline-reasons = "required"`, every baseline entry is in a group that says why it is
+  still there ([Reasons for entries](https://heki.koxudaxi.dev/adoption/#reasons-for-entries)).
 - With `unused-allowances = "error"`, an exception in an owner contract that no longer allows
   any access fails the run, so it cannot hide a later break ([Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances)).
 - Run `heki check --report-suppressed <PATH>` in CI: it lists every inline `# heki: ignore` and `# noqa`

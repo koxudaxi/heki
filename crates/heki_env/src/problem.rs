@@ -75,6 +75,7 @@ docs_pages! {
     Ecosystem => "configuration/#ecosystem-knowledge-toolhekiecosystem",
     Rules => "rules/",
     Baselines => "adoption/#ratchet-baselines",
+    BaselineReasons => "adoption/#reasons-for-entries",
     Snapshots => "adoption/#effect-snapshots-mut103",
     Fixes => "fixes/#how-fix-applies-fixes",
     CliCheck => "cli-reference/#heki-check",

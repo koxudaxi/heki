@@ -828,6 +828,7 @@ fail-on = "warning"                  # warnings and heuristic reports fail heki 
 fail = ["IMP101"]                    # the reports of these rules fail heki check whatever their tier (default: none)
 unmatched-paths = "error"            # a --touched path or file PATH that names no analyzed file stops heki check (default: "warning")
 baseline-exact = true                # a baseline entry that can shrink fails heki check (default: false, a note)
+baseline-reasons = "required"        # a baseline entry in no group fails heki check (default: "optional")
 
 [tool.heki.lint.severity]
 MUT101 = "warning"

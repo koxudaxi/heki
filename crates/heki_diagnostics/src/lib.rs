@@ -1012,9 +1012,13 @@ pub enum BaselineVersion {
     /// Counts violation sites, without telling the heuristic ones apart: any of them may be
     /// exact.
     V2,
-    /// Counts violation sites, and how many of them were heuristic ([`BASELINE_VERSION`]).
+    /// Counts violation sites, and how many of them were heuristic: what this heki writes for a
+    /// file without groups.
     #[default]
     V3,
+    /// Version 3 with groups that give entries a reason ([`BaselineGroups`]): what this heki
+    /// writes for a file with a group.
+    V4,
 }
 
 impl BaselineVersion {
@@ -1023,7 +1027,8 @@ impl BaselineVersion {
         match number {
             None | Some(1) => Some(Self::V1),
             Some(2) => Some(Self::V2),
-            Some(BASELINE_VERSION) => Some(Self::V3),
+            Some(3) => Some(Self::V3),
+            Some(BASELINE_VERSION) => Some(Self::V4),
             Some(_) => None,
         }
     }
@@ -1033,7 +1038,8 @@ impl BaselineVersion {
         match self {
             Self::V1 => 1,
             Self::V2 => 2,
-            Self::V3 => BASELINE_VERSION,
+            Self::V3 => 3,
+            Self::V4 => BASELINE_VERSION,
         }
     }
 
@@ -1041,26 +1047,30 @@ impl BaselineVersion {
     pub fn unit(self) -> CountUnit {
         match self {
             Self::V1 => CountUnit::Diagnostics,
-            Self::V2 | Self::V3 => CountUnit::Sites,
+            Self::V2 | Self::V3 | Self::V4 => CountUnit::Sites,
         }
     }
 
     /// Whether an entry records how many of its sites were heuristic.
     pub fn records_heuristic(self) -> bool {
-        self == Self::V3
+        self >= Self::V3
     }
 
     /// Whether a report whose shortest chain ends in another call than the one it names
     /// ([`Diagnostic::key_target`]) is keyed by the chain's call. Earlier files keyed it by the
     /// call it names.
     fn keys_by_chain_call(self) -> bool {
-        self == Self::V3
+        self >= Self::V3
+    }
+
+    /// Whether entries can be in groups.
+    fn has_groups(self) -> bool {
+        self == Self::V4
     }
 }
 
-/// The baseline format this version writes: counts are violation sites, with the heuristic ones
-/// among them.
-pub const BASELINE_VERSION: u32 = 3;
+/// The newest baseline format this heki reads and writes ([`BaselineVersion::V4`]).
+pub const BASELINE_VERSION: u32 = 4;
 
 /// The sites (or diagnostics) of a baseline key: an entry's allowance, or what a run found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1112,6 +1122,17 @@ impl std::iter::Sum for Tally {
 pub struct RatchetBaseline {
     pub counts: BTreeMap<BaselineKey, Tally>,
     pub version: BaselineVersion,
+    pub groups: BaselineGroups,
+}
+
+/// The groups of a baseline of version 4: each says why its entries are allowed. They are no
+/// part of a key or a count.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineGroups {
+    /// The reason of each group, by name.
+    pub reasons: BTreeMap<String, String>,
+    /// The group of each entry that is in one.
+    pub of: BTreeMap<BaselineKey, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1165,6 +1186,20 @@ pub enum BaselineError {
     Version { path: PathBuf, version: u32 },
     #[error("baseline {path} lists {key} more than once; keep one entry")]
     Duplicate { path: PathBuf, key: BaselineKey },
+    #[error(
+        "baseline {path} has groups, which version {version} does not have; set `version = {BASELINE_VERSION}`"
+    )]
+    GroupsBeforeV4 { path: PathBuf, version: u32 },
+    #[error("baseline {path} declares group `{name}` more than once")]
+    DuplicateGroup { path: PathBuf, name: String },
+    #[error("baseline {path} gives group `{name}` a blank reason")]
+    BlankReason { path: PathBuf, name: String },
+    #[error("baseline {path} puts {key} in group `{name}`, which no `[[groups]]` declares")]
+    UnknownGroup {
+        path: PathBuf,
+        key: Box<BaselineKey>,
+        name: String,
+    },
 }
 
 impl heki_env::Explain for BaselineError {
@@ -1202,11 +1237,40 @@ impl heki_env::Explain for BaselineError {
                 format!("the baseline lists {key} more than once"),
                 "keep one of the entries",
             ),
+            Self::GroupsBeforeV4 { path, version } => (
+                path,
+                format!("the baseline has groups, which version {version} does not have"),
+                "set `version = 4`, or remove the groups",
+            ),
+            Self::DuplicateGroup { path, name } => (
+                path,
+                format!("the baseline declares group `{name}` more than once"),
+                "keep one `[[groups]]` of the name",
+            ),
+            Self::BlankReason { path, name } => (
+                path,
+                format!("baseline group `{name}` has a blank reason"),
+                "say why the entries of the group are allowed",
+            ),
+            Self::UnknownGroup { path, key, name } => (
+                path,
+                format!(
+                    "baseline entry {key} is in group `{name}`, which no `[[groups]]` declares"
+                ),
+                "declare the group with a `name` and a `reason`, or name a declared one",
+            ),
+        };
+        let docs = match self {
+            Self::GroupsBeforeV4 { .. }
+            | Self::DuplicateGroup { .. }
+            | Self::BlankReason { .. }
+            | Self::UnknownGroup { .. } => heki_env::Docs::BaselineReasons,
+            _ => heki_env::Docs::Baselines,
         };
         heki_env::Problem::new(message)
             .at_file(path)
             .help(help)
-            .docs(heki_env::Docs::Baselines)
+            .docs(docs)
     }
 }
 
@@ -1219,9 +1283,24 @@ struct BaselineFile {
     /// ([`BaselineVersion`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     version: Option<u32>,
+    /// The groups entries can be in, each with the reason its entries are allowed, sorted by
+    /// name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<BaselineGroup>,
     /// The reports the baseline allows, sorted by path, qualified name, rule code, and target.
     #[serde(default)]
     entries: Vec<BaselineEntry>,
+}
+
+/// A group of baseline entries.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+struct BaselineGroup {
+    /// The name entries give in `group`; no two groups share one.
+    name: String,
+    /// Why the entries of the group are allowed; not blank.
+    reason: String,
 }
 
 /// The entry of a group names no file or function. One written before a group was keyed by its
@@ -1248,12 +1327,16 @@ struct BaselineEntry {
     /// version 3.
     #[serde(default, skip_serializing_if = "is_zero")]
     heuristic: u32,
+    /// The name of the group the entry is in, one of `groups`; left out for an entry in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    group: Option<String>,
 }
 
 /// The JSON Schema of a baseline file of `version`, for its contents read as JSON (the file is
 /// TOML, and a TOML parser gives the same values). Each version keeps the meaning its files
 /// were written with: version 1 counts diagnostics and has no `version`, or 1; version 2 counts
-/// sites; version 3 also counts the heuristic ones.
+/// sites; version 3 also counts the heuristic ones; version 4 adds groups.
 pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
     let number = version.number();
     let mut schema = heki_env::published_schema::<BaselineFile>(
@@ -1273,6 +1356,10 @@ pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
             "3: the counts are violation sites, and `heuristic` says how many of them were heuristic.",
             "How many violation sites the entry allows.",
         ),
+        BaselineVersion::V4 => (
+            "4: version 3, with groups that give entries a reason.",
+            "How many violation sites the entry allows.",
+        ),
     };
     schema["properties"]["version"] = serde_json::json!({
         "description": version_note,
@@ -1284,11 +1371,22 @@ pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
     }
     let entry = &mut schema["$defs"]["BaselineEntry"]["properties"];
     entry["count"]["description"] = count_note.into();
+    let entry = entry.as_object_mut().expect("an entry has properties");
     if !version.records_heuristic() {
-        entry
+        entry.remove("heuristic");
+    }
+    if version.has_groups() {
+        schema["$defs"]["BaselineGroup"]["properties"]["reason"]["pattern"] = r"\S".into();
+    } else {
+        entry.remove("group");
+        let file = schema["properties"]
             .as_object_mut()
-            .expect("an entry has properties")
-            .remove("heuristic");
+            .expect("a file has properties");
+        file.remove("groups");
+        let defs = schema["$defs"]
+            .as_object_mut()
+            .expect("a file has definitions");
+        defs.remove("BaselineGroup");
     }
     schema
 }
@@ -1305,7 +1403,46 @@ impl RatchetBaseline {
         Self {
             counts: counts.into_iter().filter(|(_, c)| c.count > 0).collect(),
             version: BaselineVersion::V3,
+            groups: BaselineGroups::default(),
         }
+    }
+
+    /// This baseline rewritten to allow `counts` ([`Self::from_counts`]), each entry in the group
+    /// of the entry it comes from ([`Self::group_passed_to`]): a new report is in no group. A
+    /// group left without entries is dropped, and the file has version 4 only while it has a
+    /// group.
+    pub fn rewritten(&self, counts: BTreeMap<BaselineKey, Tally>) -> Self {
+        let mut out = Self::from_counts(counts);
+        out.groups.of = (out.counts.keys())
+            .filter_map(|key| Some((key.clone(), self.group_passed_to(key)?.clone())))
+            .collect();
+        let used: BTreeSet<&String> = out.groups.of.values().collect();
+        out.groups.reasons = (self.groups.reasons.iter())
+            .filter(|(name, _)| used.contains(name))
+            .map(|(name, reason)| (name.clone(), reason.clone()))
+            .collect();
+        if !out.groups.reasons.is_empty() {
+            out.version = BaselineVersion::V4;
+        }
+        out
+    }
+
+    /// The group a rewrite puts the entry `key` in: the group of its own entry; for an import
+    /// cycle group, the one named by every entry holding it (the entry it shrank or split from).
+    fn group_passed_to(&self, key: &BaselineKey) -> Option<&String> {
+        if !key.is_group() {
+            return self.groups.of.get(key);
+        }
+        let mut holders = (self.counts.keys())
+            .filter(|entry| entry.holds(key))
+            .map(|entry| self.groups.of.get(entry));
+        let first = holders.next()??;
+        holders.all(|group| group == Some(first)).then_some(first)
+    }
+
+    /// The entries in no group.
+    pub fn ungrouped(&self) -> impl Iterator<Item = &BaselineKey> {
+        (self.counts.keys()).filter(|key| !self.groups.of.contains_key(key))
     }
 
     /// Compare current diagnostic counts against baseline (monotonic shrink). A group is
@@ -1436,6 +1573,30 @@ impl RatchetBaseline {
             path: path.to_path_buf(),
             version: file.version.unwrap_or_default(),
         })?;
+        let groups_before_v4 =
+            !file.groups.is_empty() || file.entries.iter().any(|e| e.group.is_some());
+        if groups_before_v4 && !version.has_groups() {
+            return Err(BaselineError::GroupsBeforeV4 {
+                path: path.to_path_buf(),
+                version: version.number(),
+            });
+        }
+        let mut groups = BaselineGroups::default();
+        for g in file.groups {
+            if g.reason.trim().is_empty() {
+                return Err(BaselineError::BlankReason {
+                    path: path.to_path_buf(),
+                    name: g.name,
+                });
+            }
+            if groups.reasons.contains_key(&g.name) {
+                return Err(BaselineError::DuplicateGroup {
+                    path: path.to_path_buf(),
+                    name: g.name,
+                });
+            }
+            groups.reasons.insert(g.name, g.reason);
+        }
         // heki writes one entry per key; two (a hand merge of two baselines) would add their
         // allowances up, while each recorded the same findings.
         let mut counts = BTreeMap::new();
@@ -1458,18 +1619,38 @@ impl RatchetBaseline {
                     key,
                 });
             }
+            if let Some(name) = e.group {
+                if !groups.reasons.contains_key(&name) {
+                    return Err(BaselineError::UnknownGroup {
+                        path: path.to_path_buf(),
+                        key: Box::new(key),
+                        name,
+                    });
+                }
+                groups.of.insert(key.clone(), name);
+            }
             let tally = Tally {
                 count: e.count,
                 heuristic: e.heuristic,
             };
             counts.insert(key, tally);
         }
-        Ok(Self { counts, version })
+        Ok(Self {
+            counts,
+            version,
+            groups,
+        })
     }
 
     pub fn to_toml_string(&self) -> String {
         let file = BaselineFile {
             version: Some(self.version.number()),
+            groups: (self.groups.reasons.iter())
+                .map(|(name, reason)| BaselineGroup {
+                    name: name.clone(),
+                    reason: reason.clone(),
+                })
+                .collect(),
             entries: self
                 .counts
                 .iter()
@@ -1480,6 +1661,7 @@ impl RatchetBaseline {
                     target: k.target.clone(),
                     count,
                     heuristic,
+                    group: self.groups.of.get(k).cloned(),
                 })
                 .collect(),
         };
@@ -1631,6 +1813,7 @@ mod tests {
         let baseline = RatchetBaseline {
             counts: BTreeMap::from([(k1.clone(), sites(1, 0)), (k2.clone(), sites(2, 0))]),
             version: BaselineVersion::V3,
+            groups: BaselineGroups::default(),
         };
         let current = BTreeMap::from([(k1.clone(), sites(2, 0)), (k2.clone(), sites(1, 0))]);
         let cmp = baseline.compare(&current);
@@ -1661,6 +1844,7 @@ mod tests {
             let baseline = RatchetBaseline {
                 counts: BTreeMap::from([(k.clone(), allowed)]),
                 version,
+                groups: BaselineGroups::default(),
             };
             let cmp = baseline.compare(&BTreeMap::from([(k.clone(), found)]));
             (!cmp.regressions.is_empty(), !cmp.stale_entries.is_empty())
@@ -1791,7 +1975,7 @@ mod tests {
             .to_string();
         assert_eq!(
             err,
-            "baseline b.toml has version 7; this heki reads versions 1 to 3"
+            "baseline b.toml has version 7; this heki reads versions 1 to 4"
         );
     }
 

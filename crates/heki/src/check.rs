@@ -9,12 +9,12 @@ use crate::{AnalysisArgs, CheckArgs, ColorChoice, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BASELINE_VERSION, BaselineKey, BaselineVersion, CountUnit, Diagnostic, FileFailure,
-    RatchetBaseline, Regression, StaleEntry, Stylesheet, Tally, TextEdit, baseline_counts,
-    fix_python_source, github_escape, path_text, render, unified_diff,
+    BaselineKey, BaselineVersion, CountUnit, Diagnostic, FileFailure, RatchetBaseline, Regression,
+    StaleEntry, Stylesheet, Tally, TextEdit, baseline_counts, fix_python_source, github_escape,
+    path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
-use heki_env::{Docs, LintConfig, Problem, Setting, Severity, UnmatchedEntries};
+use heki_env::{Docs, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries};
 use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedFile, Project, ProjectEnv,
@@ -930,8 +930,8 @@ fn regression_note(regression: &Regression, unit: CountUnit) -> String {
     format!("note: {key} is a new group: {how}")
 }
 
-/// The note of a run compared with a baseline written before [`BASELINE_VERSION`]: what its
-/// entries allow that the current format does not, until `--update-baseline` rewrites it.
+/// The note of a run compared with a baseline written before version 3: what its entries allow
+/// that the current format does not, until `--update-baseline` rewrites it.
 fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputFormat) {
     let path = path.display();
     match version {
@@ -942,9 +942,10 @@ fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputForm
         ),
         BaselineVersion::V2 => log!(
             fmt,
-            "note: baseline {path} does not record which sites were heuristic (written before version {BASELINE_VERSION}), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them"
+            "note: baseline {path} does not record which sites were heuristic (written before version {}), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them",
+            BaselineVersion::V3.number()
         ),
-        BaselineVersion::V3 => {}
+        BaselineVersion::V3 | BaselineVersion::V4 => {}
     }
 }
 
@@ -1000,6 +1001,15 @@ fn report(
         let unit = baseline.version.unit();
         if !args.update_baseline {
             outdated_baseline_note(bp, baseline.version, fmt);
+            if project.env.cfg.lint.baseline_reasons == Some(Reasons::Required) {
+                for key in baseline.ungrouped() {
+                    log!(
+                        fmt,
+                        "error: baseline entry {key} is in no group (`lint.baseline-reasons = \"required\"`)"
+                    );
+                    failing_entries = true;
+                }
+            }
         }
         // Legacy entries compare in their own unit, before `--update-baseline` rewrites them.
         let cmp = baseline.keep_regressions(&mut diags, &key_path);
@@ -1121,7 +1131,10 @@ fn report(
                 covered(key)
             });
             counts.extend(kept.into_iter().map(|(key, count)| (key.clone(), *count)));
-            let baseline = RatchetBaseline::from_counts(counts);
+            let baseline = match &recorded {
+                Some(recorded) => recorded.rewritten(counts),
+                None => RatchetBaseline::from_counts(counts),
+            };
             baseline.save(bp)?;
             log!(
                 fmt,
