@@ -9387,3 +9387,13 @@ symbol = "fastapi.concurrency.run_in_threadpool"
 arg = 0
 hands_back = true
 runs_on = "thread"
+
+# --- Library objects whose class serves attribute names through `__getattr__` ---
+# `pytest.mark` is `_pytest.mark.structures.MARK_GEN` (`from _pytest.mark import MARK_GEN as
+# mark`), a `MarkGenerator`, whose `__getattr__` makes a `MarkDecorator` for any name that does
+# not start with an underscore (it raises for one): `pytest.mark.skip` is no attribute any class
+# declares.
+
+[[getattr_objects]]
+symbol = "pytest.mark"
+class = "_pytest.mark.structures.MarkGenerator"

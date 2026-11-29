@@ -813,6 +813,31 @@ impl<'a> ProjectNames<'a> {
                 && (heki_env::is_stdlib_module(first) || self.imported_outside.contains(first)))
     }
 
+    /// What a literal `read-owners` target naming code outside the project ([`Self::names_outside`])
+    /// names none of when the analyzed files call what it names and never read it, judged only
+    /// with `unmatched-contract-entries = "error"`: a call reads the name only where a library
+    /// `__getattr__` serves it (`pytest.mark.skip`), so a target naming a function outside the
+    /// project (`pytest.skip`) that the files only call can never match. A glob is a rule
+    /// about any use, now or later.
+    fn only_called(
+        &self,
+        context: &'static str,
+        entry: &str,
+    ) -> Result<Option<Missing>, RuleConfigError> {
+        let name = named_part(entry);
+        if context != "read-owners.targets" || !self.strict || has_glob_syntax(name) {
+            return Ok(None);
+        }
+        let matcher = FunctionMatcher::named(name, context)?;
+        let used = |names: &FxHashSet<&str>| names.iter().any(|s| matcher.names_external(s));
+        if used(&self.outside_reads) || !used(&self.outside_calls) {
+            return Ok(None);
+        }
+        let names_no = "read outside the project (only calls of it, and no library \
+                        `__getattr__` heki knows serves it)";
+        Ok(Some(Missing::new(names_no.to_owned(), Vec::new())))
+    }
+
     /// The functions a pattern whose last part is literal may name: those whose qualname ends
     /// in that part, as every name it matches does.
     fn candidates(&self, text: &str) -> &[&'a FuncKey] {
@@ -1065,7 +1090,7 @@ fn judge<'a>(
             }
             return Ok(None);
         }
-        _ if names.names_outside(context, entry)? => return Ok(None),
+        _ if names.names_outside(context, entry)? => return names.only_called(context, entry),
         Shape::Attribute if names_namespace(entry) => return judge_namespace(cx, context, entry),
         Shape::Attribute => return judge_attribute(cx, names, (section, context), entry),
         Shape::Producer => return judge_producer(cx, names, (section, context), entry),

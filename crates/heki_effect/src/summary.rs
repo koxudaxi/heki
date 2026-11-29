@@ -4374,21 +4374,37 @@ impl<'a> Extractor<'a> {
     /// names (`sys.platform`, or `platform` bound by `from sys import platform`). The value
     /// read must be that object by name: a value of unknown origin reads nothing, nor does a
     /// closure cell (`LoadDeref`), whose value is not typed. A name loaded only to be called
-    /// there (`getframe(1)` of an imported function) is the call's, as `sys._getframe(1)` is.
+    /// there (`getframe(1)` of an imported function) is the call's, as `sys._getframe(1)` is,
+    /// unless a library object's `__getattr__` serves the name (`@pytest.mark.skip(...)`): the
+    /// read runs the hook, which makes the object the call calls.
     fn external_read(&mut self, inst: &InstKind, span: Span) {
-        let (InstKind::AttrLoad { dst, .. }
-        | InstKind::LoadGlobal { dst, .. }
-        | InstKind::LoadName { dst, .. }
-        | InstKind::Import { dst, .. }) = inst
-        else {
-            return;
+        let read = match inst {
+            InstKind::AttrLoad { dst, .. }
+            | InstKind::LoadGlobal { dst, .. }
+            | InstKind::LoadName { dst, .. }
+            | InstKind::Import { dst, .. } => match self.types.get(dst) {
+                Some(Val::Ref(fqn))
+                    if matches!(inst, InstKind::Import { .. }) || !self.only_called(*dst) =>
+                {
+                    Cow::Borrowed(fqn.as_str())
+                }
+                _ => return,
+            },
+            // `pytest.mark.skip(...)`, also with `*args`, looks the name up on the object as it
+            // calls it, with no load of its own.
+            InstKind::MethodCall { recv, method, .. } => match self.types.get(recv) {
+                Some(Val::Ref(object)) if self.cx.kb.getattr_object_serves(object, method) => {
+                    Cow::Owned(format!("{object}.{method}"))
+                }
+                _ => return,
+            },
+            _ => return,
         };
-        if let Some(Val::Ref(fqn)) = self.types.get(dst)
-            && self.contracts.is_some_and(|c| c.external_read(fqn))
-            && matches!(self.cx.project.symbol(fqn), resolver::Symbol::External)
-            && (matches!(inst, InstKind::Import { .. }) || !self.only_called(*dst))
+        if self.contracts.is_some_and(|c| c.external_read(&read))
+            && matches!(self.cx.project.symbol(&read), resolver::Symbol::External)
         {
-            (self.external).push(ExternalAccess::new(AccessKind::Read, fqn.clone(), span));
+            let read = ExternalAccess::new(AccessKind::Read, read.into_owned(), span);
+            self.external.push(read);
         }
     }
 

@@ -527,13 +527,14 @@ impl Contracts for ConfigContracts {
     }
 
     fn external_call(&self, symbol: &str) -> bool {
+        let names = |m: &Option<FunctionMatchers>| {
+            m.as_ref()
+                .is_some_and(|m| !m.naming_external(symbol).is_empty())
+        };
         self.external.environment(symbol, EnvironmentAccess::Call)
             || self.external.environment(symbol, EnvironmentAccess::Import)
-            || self
-                .external
-                .calls
-                .as_ref()
-                .is_some_and(|m| !m.naming_external(symbol).is_empty())
+            || names(&self.external.calls)
+            || names(&self.external.reads)
     }
 
     fn reads_external(&self) -> bool {
