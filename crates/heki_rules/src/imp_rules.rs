@@ -712,24 +712,21 @@ impl<'c> ImportContracts<'c> {
     }
 
     /// Whether an import of `module` would break contract `c` if it allowed and accepted none
-    /// ([`Self::judge`] with its allowing keys empty).
+    /// ([`Self::judge`] with its allowing keys empty, where the contract judges whether it allows
+    /// the module).
     fn breaks_without_allowances(
         &self,
         c: usize,
         module: Imported<'_>,
         matched: &[Matched],
-        (absolute, loading): (bool, bool),
+        absolute: bool,
     ) -> bool {
         if first_matched(matched, c, Side::Relative).is_some() {
             return absolute;
         }
         let forbidden = &self.contracts[c].forbidden;
-        if loading {
-            let indexed = first_matched(matched, c, Side::Forbidden);
-            !forbidden.is_set() || forbidden.first_matching(module, indexed).is_some()
-        } else {
-            forbidden.patterns.iter().any(|p| p.names(module))
-        }
+        let indexed = first_matched(matched, c, Side::Forbidden);
+        !forbidden.is_set() || forbidden.first_matching(module, indexed).is_some()
     }
 
     /// Why an import of `module` written in `importer` breaks contract `c`, unless it accepts
@@ -749,8 +746,11 @@ impl<'c> ImportContracts<'c> {
         let matched = self.matched(module.name);
         if !pairs.is_empty() {
             let marks = &self.contracts[c].marks.ignored;
+            // A walk marks the pair of each step it cuts ([`Self::cuts`]), so a site judged for
+            // the names it takes (`!loading`) has its pair marked already.
             if marks.is_on()
-                && self.breaks_without_allowances(c, module, &matched, (absolute, loading))
+                && loading
+                && self.breaks_without_allowances(c, module, &matched, absolute)
             {
                 pairs.iter().for_each(|&p| marks.set(p));
             }
