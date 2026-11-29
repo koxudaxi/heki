@@ -243,11 +243,12 @@ impl<'a> Extractor<'a> {
             InstKind::MakeIter { iterable, .. } => Some(Made::Iter(*iterable)),
             InstKind::IterNext { iter, .. } => Some(Made::Next(*iter)),
             InstKind::Call {
+                callee_var: Some(callee),
                 args,
                 star_from: None,
                 ..
             } => {
-                let Callee::External(symbol) = self.callee_of(kind) else {
+                let Some(Val::Ref(symbol)) = self.val(*callee) else {
                     return None;
                 };
                 let pairs = match (symbol.as_str(), args.len()) {
