@@ -34,6 +34,7 @@ pub mod project;
 pub mod recommend;
 pub mod selection;
 pub mod snapshot;
+pub mod state_view;
 pub mod unmatched;
 
 pub use contracts::{

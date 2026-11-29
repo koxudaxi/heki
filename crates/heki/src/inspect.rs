@@ -79,6 +79,8 @@ pub(crate) fn run(args: &InspectArgs) -> Result<ExitCode> {
     crate::check::recording_steps(args.walk_steps.as_deref(), || {
         if args.imports {
             run_imports(args)
+        } else if args.states {
+            run_states(args)
         } else {
             run_function(args)
         }
@@ -126,6 +128,37 @@ fn run_imports(args: &InspectArgs) -> Result<ExitCode> {
     } else {
         print!("{}", render_imports_text(&report));
     }
+    crate::check::finish(OutputFormat::Full, &problems, ExitCode::SUCCESS)
+}
+
+/// `--states` (prototype): the state candidates of the classes and modules the symbol names,
+/// as JSON. Exit 2 when it names nothing, or a file could not be analyzed.
+fn run_states(args: &InspectArgs) -> Result<ExitCode> {
+    let started = std::time::Instant::now();
+    let paths = CommandPaths::of(&args.paths);
+    let indexed = load_and_index(
+        &paths.analyzed,
+        &args.analysis,
+        &selectors(&args.analysis),
+        OutputFormat::Full,
+        None,
+        Facts::States,
+    )?;
+    warn_files_not_analyzed(&paths, &indexed.project, OutputFormat::Full);
+    let problems = crate::failure::of_files(&indexed.project.errors);
+    let indexed_ms = started.elapsed().as_millis();
+    let Some(mut report) = heki_rules::state_view::states_report(&indexed, &args.symbol) else {
+        eprintln!(
+            "error: `{}` names no class or module of the project",
+            args.symbol
+        );
+        return crate::check::finish(OutputFormat::Full, &problems, ExitCode::from(2));
+    };
+    report.timing = heki_rules::state_view::Timing {
+        index_ms: indexed_ms,
+        total_ms: started.elapsed().as_millis(),
+    };
+    println!("{}", serde_json::to_string_pretty(&report)?);
     crate::check::finish(OutputFormat::Full, &problems, ExitCode::SUCCESS)
 }
 

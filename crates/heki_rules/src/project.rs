@@ -1270,6 +1270,8 @@ pub enum Facts {
     Recommend,
     /// Also the import facts ([`crate::import_facts`]): `heki inspect --imports`.
     Imports,
+    /// Also the state facts, with typed writes propagated: `heki inspect --states` (prototype).
+    States,
 }
 
 /// What an index is built with: the contracts its summaries depend on, whether typed writes
@@ -1293,6 +1295,10 @@ impl IndexFacts {
             Facts::Inspect => crate::inspect_facts(selection),
             Facts::Recommend => crate::recommend_facts(selection),
             Facts::Imports => crate::import_facts(selection),
+            Facts::States => heki_effect::OptInFacts {
+                state_facts: true,
+                ..crate::inspect_facts(selection)
+            },
         };
         // The calls an effect boundary reporting what it cannot judge names (`EFF201`).
         opt_in.blind_spots |= selection.is_enabled("EFF201")
@@ -1304,7 +1310,11 @@ impl IndexFacts {
         opt_in.imports |= crate::judges_imports(config, selection);
         Ok(Self {
             contracts: crate::summary_contracts(config, kb)?,
-            typed_writes: crate::typed_writes(config, selection),
+            typed_writes: if matches!(facts, Facts::States) {
+                TypedWrites::Propagated
+            } else {
+                crate::typed_writes(config, selection)
+            },
             opt_in,
         })
     }

@@ -806,6 +806,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         only_read: false,
         suggestions: false,
         dispatch: false,
+        state_facts: false,
     }
 }
 

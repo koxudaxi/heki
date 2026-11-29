@@ -284,6 +284,13 @@ fn extract_module(
         .run();
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
+        if opt_in.state_facts {
+            let owner = summary.owner_class_qualname.as_deref();
+            let global = |name: &str| cx.global_fqn(name);
+            if let Some(facts) = crate::state_facts::extract(&shape, &types, owner, &global) {
+                (file.opt_in_tables_mut().state_facts).insert(key.clone(), facts);
+            }
+        }
         if !marks.is_empty() {
             let slot = file.opt_in_tables_mut().exempt_marks.entry(key.clone());
             slot.or_default().extend(marks);

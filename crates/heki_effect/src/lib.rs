@@ -61,6 +61,7 @@ pub mod readonly;
 mod report;
 pub mod resolver;
 mod scc;
+pub mod state_facts;
 mod stub_types;
 mod summary;
 pub mod types;
@@ -3278,6 +3279,9 @@ pub struct OptInTables {
     /// [`FileSummary::lambda_holders`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub lambda_holders: BTreeSet<String>,
+    /// What each function tests and rebinds ([`OptInFacts::state_facts`]; local, IR-free).
+    #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
+    pub state_facts: FxHashMap<FuncKey, state_facts::StateFacts>,
 }
 
 /// A call heki binds to no project function or class: of a function or class outside the
@@ -3346,6 +3350,11 @@ impl FileSummary {
     /// The opt-in tables of the file, made when it first has one of their facts.
     pub(crate) fn opt_in_tables_mut(&mut self) -> &mut OptInTables {
         self.opt_in_tables.get_or_insert_with(Box::default)
+    }
+
+    /// [`OptInTables::state_facts`].
+    pub fn state_facts(&self) -> impl Iterator<Item = (&FuncKey, &state_facts::StateFacts)> {
+        (self.opt_in_tables.iter()).flat_map(|t| &t.state_facts)
     }
 
     /// [`OptInTables::exempt_marks`].
@@ -3685,6 +3694,8 @@ pub struct OptInFacts {
     /// [`EffectSummary::dispatch`], which `heki inspect`'s registration contexts read and the
     /// language server keeps current.
     pub dispatch: bool,
+    /// [`OptInTables::state_facts`] (`heki inspect --states`, prototype).
+    pub state_facts: bool,
 }
 
 impl OptInFacts {
@@ -3709,6 +3720,7 @@ impl OptInFacts {
         only_read: true,
         suggestions: false,
         dispatch: false,
+        state_facts: false,
     };
 
     /// Whether the call sites carry [`CallSite::complete`] and [`CallSite::on_every_return`]

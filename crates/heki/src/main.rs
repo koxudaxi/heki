@@ -355,6 +355,12 @@ struct InspectArgs {
     /// module loads while it loads.
     #[arg(long, conflicts_with = "callers")]
     imports: bool,
+    /// Experimental prototype: the attributes and module globals that SYMBOL's classes and
+    /// modules (a glob over qualified names, `'*'` for all) change after construction and
+    /// test in conditions, grouped by the conditions and functions that test or write them
+    /// together. JSON only.
+    #[arg(long, conflicts_with_all = ["callers", "imports"])]
+    states: bool,
     #[command(flatten)]
     analysis: AnalysisArgs,
     /// Internal: write the steps each owner's walks took to this JSON file

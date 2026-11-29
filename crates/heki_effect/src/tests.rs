@@ -694,6 +694,7 @@ fn an_edit_of_registration_facts_alone_reaches_no_caller() {
     let inputs: Vec<ModuleInput<'_>> = built.iter().map(input).collect();
     let opt_in = OptInFacts {
         dispatch: true,
+        state_facts: false,
         ..OptInFacts::ALL
     };
     let mut index = analyze_project_for(
