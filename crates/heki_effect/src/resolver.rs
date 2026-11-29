@@ -628,6 +628,11 @@ pub struct StoresElsewhere {
     /// instance of any class ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
+    /// Those of them it stores past the `__setattr__` of the instance's class
+    /// (`object.__setattr__(obj, "db", v)`, `vars(obj)["db"] = v`), which a frozen dataclass
+    /// does not reject ([`ProjectDecls::field_holds_given`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub untyped_past_guard: BTreeSet<String>,
     /// It stores or deletes under a name heki cannot read through a receiver heki types as no
     /// project class and no project module (`setattr(obj, name, v)`, `delattr(obj, name)` with
     /// `obj` a parameter without an annotation): such a store may bind any attribute of an
@@ -635,6 +640,10 @@ pub struct StoresElsewhere {
     /// ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untyped_unnamed: bool,
+    /// One such store under a name heki cannot read gets past the `__setattr__` of the
+    /// instance's class (`object.__setattr__(obj, name, v)`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untyped_unnamed_past_guard: bool,
     /// The attributes, by name, it deletes through a receiver heki types as no project class
     /// and no project module (`del app.db` with `app` a parameter without an annotation): a
     /// read of the attribute on an instance of any class may then find what the class binds
@@ -686,6 +695,11 @@ pub struct StoredElsewhere {
     /// deletion alone is one into the name too, binding no type.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
+    /// A store gets past the `__setattr__` of the instance's class
+    /// (`object.__setattr__(obj, "client", v)`, `vars(obj)["client"] = v`), which a frozen
+    /// dataclass does not reject ([`ProjectDecls::field_holds_given`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub past_guard: bool,
 }
 
 impl StoredElsewhere {
@@ -6502,6 +6516,38 @@ impl ProjectDecls {
         })
     }
 
+    /// Whether a replace (`how`, [`replace_protocol`]) of an instance of the project class
+    /// `class` calls the class itself, building a new instance of it: for `dataclasses.replace`,
+    /// a stdlib dataclass along its MRO gives the class its fields; for `copy.replace`, the first
+    /// class along the MRO that has `__replace__` is a stdlib dataclass or a `NamedTuple`, whose
+    /// generated method builds the copy. A `__replace__` (or a `NamedTuple`'s `_replace` /
+    /// `_make`) a project class defines decides what the call returns, and a base outside the
+    /// project may define one.
+    pub(crate) fn replace_constructs(&self, class: &str, how: Replace) -> bool {
+        let class = self.canonical(class);
+        for c in self.mro(&class) {
+            self.read(|k| note(&mut k.class_facts, &c));
+            let Some(d) = self.class(&c) else {
+                return false;
+            };
+            let named_tuple = || (d.bases.iter()).any(|b| NAMED_TUPLE_BASES.contains(&b.as_str()));
+            match how {
+                Replace::Dataclass if d.dataclass.is_some() => return true,
+                Replace::Dataclass => {}
+                Replace::Method => {
+                    let hooks = ["__replace__", "_replace", "_make"];
+                    if hooks.iter().any(|h| d.members.contains(*h)) {
+                        return false;
+                    }
+                    if d.dataclass.is_some() || named_tuple() {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// [`Self::copy_of`] of the canonical `class`, decided.
     fn find_copy_of(&self, class: &str, depth: CopyDepth, kb: &EffectiveEcosystemKb) -> CopyMade {
         let hooks = copy_hooks(depth);
@@ -11744,6 +11790,28 @@ pub(crate) fn copy_protocol_depth(symbol: &str) -> Option<CopyDepth> {
         "copy.deepcopy" => Some(CopyDepth::Deep),
         _ => None,
     }
+}
+
+/// How a call of the library function `symbol` makes a new instance of its argument's class
+/// with some fields changed ([`ProjectDecls::replace_constructs`]): `dataclasses.replace` and
+/// `copy.replace`, each taking the original first and only by position.
+pub(crate) fn replace_protocol(symbol: &str) -> Option<Replace> {
+    match symbol {
+        "dataclasses.replace" => Some(Replace::Dataclass),
+        "copy.replace" => Some(Replace::Method),
+        _ => None,
+    }
+}
+
+/// [`replace_protocol`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Replace {
+    /// `dataclasses.replace`: it calls the class of a dataclass instance with the fields, and
+    /// raises `TypeError` for an instance of any other class.
+    Dataclass,
+    /// `copy.replace`: it calls `__replace__` of the original's class, which raises
+    /// `TypeError` where no class along the MRO defines it.
+    Method,
 }
 
 /// The variable a call passes at position `index` or by `keyword` ([`passed_arg`]).
