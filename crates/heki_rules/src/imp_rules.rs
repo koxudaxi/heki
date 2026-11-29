@@ -23,6 +23,7 @@ use crate::mut_rules::{contract_places, mode, reports_unresolved};
 use crate::patterns::PartIndex;
 use crate::{CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection};
 use heki_diagnostics::{ContractEntry, Diagnostic, RelatedLocation};
+use heki_effect::AccessKind;
 use heki_effect::imports::{
     ChainStep, ImportForm, ImportGraph, ImportSite, ModuleRef, Named, ReadTime, Target, Timing,
     path_cuts,
@@ -38,6 +39,9 @@ const REACH: &[&str] = &["statement", "import-time", "all"];
 
 /// `type-checking` values; the first is the default (imports under `TYPE_CHECKING` never run).
 const TYPE_CHECKING: &[&str] = &["ignore", "report"];
+
+/// `module-reads` values; the first is the default (a read of a loaded module imports nothing).
+const MODULE_READS: &[&str] = &["ignore", "report"];
 
 /// The groups a module pattern can name instead of modules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,6 +311,9 @@ struct ImportContract<'c> {
     type_checking: bool,
     reach: Reach,
     report_unresolved: bool,
+    /// The modules an importer reaches by value count as imports of them (`module-reads =
+    /// "report"`).
+    module_reads: bool,
     marks: ImportMarks,
 }
 
@@ -557,6 +564,14 @@ impl<'c> ImportContracts<'c> {
                     SECTION,
                     &rule.name,
                 )?,
+                module_reads: mode(
+                    rule.module_reads.as_deref(),
+                    MODULE_READS,
+                    "`ignore` or `report`",
+                    SECTION,
+                    &rule.name,
+                    "module-reads",
+                )? == "report",
                 marks: ImportMarks::of(uses, c),
             });
         }
@@ -950,6 +965,9 @@ pub(crate) fn imp201_imp202(
             if contracts.contracts[c].reach == Reach::Statement {
                 run.statements(c, m);
             }
+            if contracts.contracts[c].module_reads {
+                run.module_reads(c, m);
+            }
         }
     }
     for (c, contract) in contracts.contracts.iter().enumerate() {
@@ -977,7 +995,8 @@ pub(crate) fn imp201_imp202(
 
 /// Mark the `exempt-importers` entries of each contract that judges its allowances whose
 /// checked importers the contract would report something of with its allowing keys empty: each
-/// is judged by that contract once, with the same statements or walk, its reports dropped.
+/// is judged by that contract once, with the same statements, walk, and module reads, its reports
+/// dropped.
 fn mark_exempt_importers(
     cx: &CheckContext<'_>,
     contracts: &ImportContracts<'_>,
@@ -1028,6 +1047,9 @@ fn mark_exempt_importers(
                 }
                 _ => run.walk(c, m, &budget, true),
             };
+            if bare.contracts[c].module_reads {
+                run.module_reads(c, m);
+            }
             if !judged || !dropped.is_empty() {
                 exempting.iter().for_each(|&p| marks.set(p));
             }
@@ -1052,6 +1074,73 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         for (_, site, target) in self.counted(c, m) {
             let verdict = self.verdict(c, m, site, target, true, false);
             self.emit(c, m, (site, target), &[], verdict, None);
+        }
+    }
+
+    /// Contract `c` on the modules that module `m` reaches by value (`module-reads`,
+    /// `heki_effect::AccessKind::ModuleRead`): each read is judged as an import of its module
+    /// that names no module by its spelling, so a module of `relative-imports` is allowed. A
+    /// read loads nothing, so a `reach` contract judges it in its importer alone, counted by the
+    /// timing an import there would have (`type-checking`, `reach = "import-time"`). Its report's
+    /// target is the module, as an import's is: an import and a read of one module in one
+    /// function share one baseline entry.
+    fn module_reads(&mut self, c: usize, m: u32) {
+        let (contracts, graph) = (self.contracts, self.graph);
+        let contract = &contracts.contracts[c];
+        let importer = graph.name(ModuleRef::Project(m));
+        let path = graph.path(m);
+        let file = self.cx.index.files.get(path);
+        let mut reads: Vec<(&str, &heki_effect::ExternalAccess, Timing)> =
+            (file.into_iter().flat_map(|f| &f.external_accesses))
+                .filter(|(key, _)| key.module == importer)
+                .flat_map(|(key, accesses)| {
+                    accesses.iter().filter_map(|a| match a.kind {
+                        AccessKind::ModuleRead(timing) => Some((key.qualname.as_str(), a, timing)),
+                        _ => None,
+                    })
+                })
+                .collect();
+        reads.sort_by(|a, b| {
+            (a.1.span.start, a.0, &a.1.name).cmp(&(b.1.span.start, b.0, &b.1.name))
+        });
+        let unit = (self.cx.unit(path)).expect("reports are of checked modules");
+        for (qualname, read, timing) in reads {
+            if !contract.counts(Answer::Known(timing)) {
+                continue;
+            }
+            let module = Imported {
+                name: &read.name,
+                project: graph.module(&read.name).is_some(),
+                taken: None,
+            };
+            let Some(breach) = contracts.judge(c, importer, module, false, true) else {
+                continue;
+            };
+            let broken = [(read.name.clone(), breach)];
+            let how = read.kind.describe();
+            let how = match timing {
+                Timing::TypeChecking => format!(" {how} under `TYPE_CHECKING`"),
+                _ => format!(" {how}"),
+            };
+            let message = format!("`{qualname}` reads {}", contract.breaks_text(&broken, &how));
+            let entries: Vec<ContractEntry> = (breach.entry.into_iter())
+                .map(|(list, position)| ContractEntry::new(c, list, position))
+                .collect();
+            let help = contract.note.map(str::to_owned);
+            if let Some(d) = self.cx.emit(
+                self.out,
+                "IMP201",
+                unit,
+                read.span,
+                qualname,
+                read.name.clone(),
+                message,
+                help,
+                &[],
+            ) {
+                d.contracts = contract_places([c]);
+                d.contract_entries = entries;
+            }
         }
     }
 

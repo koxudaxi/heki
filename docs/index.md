@@ -185,6 +185,7 @@ Contract reports are heuristic, so they are warnings until the table sets `fail 
 | --------------------- | -------- | --------- |
 | Only `app.store` changes `Order.items` | `write-owners` | `targets = ["Order.items"]`, `allowed-writers = ["app.store.*"]` |
 | Only `app.billing` reads `Order.card_token` | `read-owners` | `targets = ["Order.card_token"]`, `allowed-readers = ["app.billing.*"]` |
+| Only `app.setup` rebinds `app.api.run` or `sys.stdin` | `write-owners` | `targets = ["app.api:run", "sys.stdin"]`, `allowed-writers = ["app.setup.*"]` |
 | Only `app.admin` calls `app.db.reset` | `call-owners` | `targets = ["app.db.reset"]`, `allowed-callers = ["app.admin.*"]` |
 | No caller changes the settings `load_settings` returns to everyone | `readonly-returns` | `producers = ["app.config.load_settings"]`, `deep = true` |
 | Every change of `Order.items` is followed by `order_changed()` | `invalidation` | `targets = ["Order.items"]`, `invalidators = ["app.cache.order_changed"]` |

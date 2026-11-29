@@ -22,7 +22,7 @@ use crate::types::{Added, Args, Elem, Held, HeldKeywords, Ty, generic, typing_ge
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
 use heki_env::HekiConfig;
-use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Visit, reach};
+use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Use, Visit, reach};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, ConstLiteral, FnIndex, FunctionId, FunctionKind, GlobalStores,
     Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator, VarId,
@@ -5288,6 +5288,14 @@ impl ProjectDecls {
         } else {
             Symbol::External
         }
+    }
+
+    /// Whether `name`, given as a module's name (`importlib.import_module(name)`,
+    /// `sys.modules[name]`), is one heki can take for a module: a project module, or a name
+    /// outside the project's definitions (a module outside the project, or one under a project
+    /// package that heki does not index), not a class, function, or global of a project module.
+    pub(crate) fn names_module(&self, name: &str) -> bool {
+        matches!(self.symbol(name), Symbol::Module | Symbol::External)
     }
 
     /// Whether `fqn` is a name under a project module heki could not read.
@@ -11607,6 +11615,68 @@ pub(crate) fn passed_var(
     }
 }
 
+/// Whether the value `names` holds, passed as the names an import takes from its module
+/// (`__import__`'s `fromlist`), is empty: `None` or an empty display, against a display of
+/// elements none of which unpacks an iterable. A list counts only when the call is all that
+/// reads it ([`read_once`]). `None` for any other value.
+fn takes_no_names(shape: &FnShape<'_>, names: VarId) -> Option<bool> {
+    let root = shape.copy_root(names);
+    let displayed =
+        |elems: &[VarId]| (shape.first_starred(root).is_none()).then_some(elems.is_empty());
+    match &shape.inst(root)?.kind {
+        InstKind::Const {
+            literal: ConstLiteral::None,
+            ..
+        } => Some(true),
+        InstKind::AllocBuiltin {
+            kind: BuiltinKind::Tuple,
+            elems,
+            ..
+        } => displayed(elems),
+        InstKind::AllocBuiltin {
+            kind: BuiltinKind::List,
+            elems,
+            ..
+        } if read_once(shape, root) => displayed(elems),
+        _ => None,
+    }
+}
+
+/// Whether one instruction, and copies, are all that read the value `root`: the call passing
+/// it then gets the object as it was made. Another reader may change it first
+/// (`names.clear()`, `names.append(n)`, a callee or a closure holding it), and a phi or a
+/// terminator hands it on.
+fn read_once(shape: &FnShape<'_>, root: VarId) -> bool {
+    let f = shape.f;
+    let copied = |read: &Use| match *read {
+        Use::Inst(b, i) => match &f.block(b).insts[i as usize].kind {
+            InstKind::Copy { dst, .. } => Some(Some(*dst)),
+            _ => Some(None),
+        },
+        Use::Phi(..) | Use::Terminator(_) => None,
+    };
+    let copies = |v: VarId, out: &mut Vec<VarId>| {
+        out.extend(shape.readers(v).iter().filter_map(|r| copied(r).flatten()));
+    };
+    let budget = Budget::of_function("heki_effect::resolver::read_once", f);
+    let mut reads = 0;
+    let walked = reach(&budget, [root], copies, |v| {
+        let only_once = shape.readers(v).iter().all(|r| match copied(r) {
+            Some(Some(_)) => true,
+            Some(None) => {
+                reads += 1;
+                reads == 1
+            }
+            None => false,
+        });
+        match only_once {
+            true => Visit::Expand,
+            false => Visit::Stop(()),
+        }
+    });
+    walked == Answer::Known(None) && reads == 1
+}
+
 /// What a call binds to a parameter of the callable ([`bound_arg`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoundArg {
@@ -12291,6 +12361,7 @@ pub struct TypeCtx<'a> {
     pub layer1: Option<&'a EffectiveSoundnessKb>,
     module_name: String,
     ir: &'a ModuleIr,
+    pub(crate) semantic: &'a SemanticModel,
     /// `Import` instruction span -> bound fqn (relative imports resolved).
     import_by_span: FxHashMap<Span, String>,
     /// Inference state shared by the functions of the module (child scopes and their parents).
@@ -12424,6 +12495,7 @@ impl<'a> TypeCtx<'a> {
             layer1: None,
             module_name: input.module_name.clone(),
             ir: input.ir,
+            semantic: input.semantic,
             import_by_span,
             scopes: crate::infer::Scopes::default(),
             captured: std::sync::OnceLock::new(),
@@ -13777,6 +13849,83 @@ impl<'a> TypeCtx<'a> {
     /// Value bound by an `Import` instruction (needs the span-keyed semantic import).
     pub(crate) fn import_type(&self, span: Span) -> Option<Ty> {
         self.import_by_span.get(&span).map(|t| self.named(t))
+    }
+
+    /// The package `value`, defined by `def`, names when it reads the module's own `__name__`
+    /// or `__package__`, where the module binds no such global. Run as the main module, its
+    /// `__name__` is `"__main__"`, and run from a path, its `__package__` is empty or `None`: a
+    /// relative name raises against either, so an import goes on only with the module's own
+    /// names.
+    pub(crate) fn own_name(&self, def: Option<&Inst>) -> Option<&str> {
+        let global = match def.map(|i| &i.kind) {
+            Some(InstKind::LoadGlobal { name, .. })
+                if !self.module.unknown_globals.contains(name) =>
+            {
+                name.as_str()
+            }
+            _ => return None,
+        };
+        let own = self.module_name();
+        match global {
+            "__name__" => Some(own),
+            "__package__" if self.module.is_package => Some(own),
+            "__package__" => Some(own.rsplit_once('.').map_or("", |(parent, _)| parent)),
+            _ => None,
+        }
+    }
+
+    /// The module a call of `fqn` in the function of `shape` gives, when the catalog says the
+    /// function imports a module by name (`heki_kb::EcosystemEntry::loads_module`): the module
+    /// its constant name names ([`Self::str_constant_in`]), a relative one anchored at a
+    /// constant `package` or at the module's own name ([`Self::own_name`]), or, for
+    /// `__import__` passed no names to take (`heki_kb::LoadsModule::fromlist`), its top-level
+    /// package. `None` when a part is not constant, the call passes a `level` other than `0`,
+    /// or the name is no module heki can name ([`ProjectDecls::names_module`]).
+    pub(crate) fn module_loaded(
+        &self,
+        fqn: &str,
+        shape: &FnShape<'_>,
+        args: &[VarId],
+        kwargs: &[(Option<String>, VarId)],
+        star_from: Option<u8>,
+    ) -> Option<String> {
+        let loads = self.catalog(fqn)?.loads_module.as_deref()?;
+        let bound = |slot: &heki_kb::ArgSlot| {
+            bound_arg(args, kwargs, star_from, (slot.arg, slot.param.as_deref()))
+        };
+        let text = |v: VarId| self.str_constant_in(shape, v, &FxHashMap::default());
+        match loads.level.as_ref().map(bound) {
+            None | Some(BoundArg::Unbound) => {}
+            Some(BoundArg::Var(level)) if shape.int_const(level) == Some(0) => {}
+            Some(_) => return None,
+        }
+        let BoundArg::Var(name) = bound(&loads.name) else {
+            return None;
+        };
+        let name = text(name)?;
+        let package = match loads.package.as_ref().map(bound) {
+            _ if !name.starts_with('.') => None,
+            Some(BoundArg::Var(p)) => Some(match self.own_name(shape.inst(shape.copy_root(p))) {
+                Some(own) => own.to_owned(),
+                None => text(p)?,
+            }),
+            _ => return None,
+        };
+        let module = crate::environment::absolute_module_name(&name, package.as_deref(), false)?;
+        let top_level = |module: String| match module.split_once('.') {
+            Some((top, _)) => top.to_owned(),
+            None => module,
+        };
+        let module = match loads.fromlist.as_ref().map(bound) {
+            None => module,
+            Some(BoundArg::Unbound) => top_level(module),
+            Some(BoundArg::Var(names)) => match takes_no_names(shape, names)? {
+                true => top_level(module),
+                false => module,
+            },
+            Some(BoundArg::Unpacked) => return None,
+        };
+        self.project.names_module(&module).then_some(module)
     }
 
     /// The names the function `f` binds itself ([`LocalNames`]), which shadow the module's names
