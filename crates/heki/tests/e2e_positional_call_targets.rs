@@ -84,6 +84,10 @@ def bound_method(reference: str) -> list[str]:
 "##;
 
 fn project(name: &str, targets: &str) -> Project {
+    project_of(name, targets, REFS)
+}
+
+fn project_of(name: &str, targets: &str, refs: &str) -> Project {
     let p = Project::new(name);
     p.write(
         "pyproject.toml",
@@ -92,7 +96,7 @@ fn project(name: &str, targets: &str) -> Project {
         ),
     )
     .write("pkg/__init__.py", "")
-    .write("pkg/refs.py", REFS);
+    .write("pkg/refs.py", refs);
     p
 }
 
@@ -185,4 +189,26 @@ fn a_project_function_position_and_its_keyword_match_the_same_target() {
     let target = r##"pkg.refs.cut(1="#")"##;
     let p = project("positional_call_targets_project", &format!("['{target}']"));
     assert_eq!(reports(&p), vec![calls(41, "project", target)]);
+}
+
+#[test]
+fn a_keyword_a_mapping_repeats_binds_no_constant_of_a_library_call() {
+    // `sep` is passed twice, so the call raises `TypeError` and no value is passed for it,
+    // whereas the mapping alone binds `sep`.
+    let refs = r##"def repeated_keyword(reference: str) -> list[str]:
+    extra = {"sep": "#"}
+    return reference.split(sep="#", **extra)
+
+
+def unpacked_keyword(reference: str) -> list[str]:
+    extra = {"sep": "#"}
+    return reference.split(**extra)
+"##;
+    let target = r##"builtins.str.split(sep="#")"##;
+    let p = project_of(
+        "positional_call_targets_repeated",
+        &format!("['{target}']"),
+        refs,
+    );
+    assert_eq!(reports(&p), vec![calls(8, "unpacked_keyword", target)]);
 }
