@@ -2386,14 +2386,6 @@ impl ModuleDecls {
         {
             return NameBinding::Unknown;
         }
-        let typing_alias = |name: &str| match name {
-            "List" => Some("list"),
-            "Dict" | "DefaultDict" | "OrderedDict" => Some("dict"),
-            "Set" => Some("set"),
-            "FrozenSet" => Some("frozenset"),
-            "Tuple" => Some("tuple"),
-            _ => None,
-        };
         let builtin = |b: &str| NameBinding::Object(format!("builtins.{b}"));
         match self.lookup(head, true, locals) {
             NameBinding::Object(r) => match r.strip_prefix("typing.").and_then(typing_alias) {
@@ -2406,6 +2398,18 @@ impl ModuleDecls {
             },
             NameBinding::Unknown => NameBinding::Unknown,
         }
+    }
+}
+
+/// The builtin container a `typing` alias names (`Dict` and `DefaultDict` read as `dict`).
+fn typing_alias(name: &str) -> Option<&'static str> {
+    match name {
+        "List" => Some("list"),
+        "Dict" | "DefaultDict" | "OrderedDict" => Some("dict"),
+        "Set" => Some("set"),
+        "FrozenSet" => Some("frozenset"),
+        "Tuple" => Some("tuple"),
+        _ => None,
     }
 }
 
@@ -2823,6 +2827,39 @@ fn single<'s>(parts: &[&'s str]) -> Option<&'s str> {
         [one] => Some(one),
         _ => None,
     }
+}
+
+/// The positional and keyword arguments of the call `text` spells (`f(a, "b", new=c)`), as
+/// texts.
+pub(crate) fn call_text_args(text: &str) -> (Vec<&str>, Vec<(Option<&str>, &str)>) {
+    let (_, inner) = decorator_parts(text);
+    let mut args = Vec::new();
+    let mut kwargs = Vec::new();
+    // A trailing comma leaves an empty last argument.
+    for arg in (split_top_level(inner, ',').into_iter())
+        .map(str::trim)
+        .filter(|arg| !arg.is_empty())
+    {
+        if let Some(rest) = arg.strip_prefix("**") {
+            kwargs.push((None, rest));
+        } else if let Some((k, v)) = arg.split_once('=')
+            && k.trim().chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !v.starts_with('=')
+        {
+            kwargs.push((Some(k.trim()), v.trim()));
+        } else {
+            args.push(arg);
+        }
+    }
+    (args, kwargs)
+}
+
+/// The text of the string literal `text` spells, when it is a plain one (no prefix, no escape).
+pub(crate) fn string_literal(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let quote = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let inner = text.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!inner.contains(['\\', quote])).then_some(inner)
 }
 
 /// A decorator's head and the arguments of its call (`record` and `frozen=False` of
@@ -5507,13 +5544,33 @@ impl ProjectDecls {
 
     /// Whether `x op= y` changes `x`, an instance of `class`, in place and gives it back
     /// ([`crate::types::changes_in_place`]): an instance of a project `TypedDict` is a plain
-    /// dict, and its class body binds no method.
+    /// dict, and its class body binds no method. An instance of another project class runs the
+    /// in-place method of the first class outside the project along its MRO (`class
+    /// Imports(dict[str, set[str]])` updates itself on `|=`), unless a class it may be (R2)
+    /// binds the method in the project, whose own writes are then the method's, or a base
+    /// outside the project that may define it comes first.
     pub(crate) fn operator_changes_in_place(&self, class: &str, op: BinOpKind) -> bool {
-        let class = match self.is_typed_dict(&self.canonical(class)) {
-            true => TYPED_DICT_INSTANCE,
-            false => class,
+        let canonical = self.canonical(class);
+        if self.is_typed_dict(&canonical) {
+            return crate::types::changes_in_place(TYPED_DICT_INSTANCE, op);
+        }
+        if !self.is_project_class(&canonical) {
+            return crate::types::changes_in_place(class, op);
+        }
+        // A base subscripting a `typing` alias (`Dict[str, int]`) is the builtin at run time.
+        let in_place = |c: &str| match c.strip_prefix("typing.").and_then(typing_alias) {
+            Some(builtin) => crate::types::changes_in_place(&format!("builtins.{builtin}"), op),
+            None => crate::types::changes_in_place(c, op),
         };
-        crate::types::changes_in_place(class, op)
+        let inherited = match self.special_method_owner(&canonical, op.in_place_method()) {
+            MethodOwner::Project => return false,
+            MethodOwner::Library(owner) => in_place(&owner),
+            MethodOwner::Object | MethodOwner::Builtin => true,
+        };
+        let mro = self.declared_mro(&canonical);
+        let mut outside = (mro.iter())
+            .filter(|c| !self.is_project_class(c) && !PLAIN_BASES.contains(&c.as_str()));
+        inherited && outside.next().is_some_and(|c| in_place(c))
     }
 
     /// The keys a value of the project `TypedDict` `class` holds, sorted: the names the class
@@ -8850,7 +8907,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let stars = runtime_star_imports(input);
     let late = late_stars(&decls, &bindings, &stars);
     decls.late_stars = (!late.is_empty()).then(|| Box::new(late));
-    decls.pytest = fixtures::PytestDecls::of(input, &decls).map(Box::new);
+    decls.pytest = fixtures::PytestDecls::of(input, &decls, &stores).map(Box::new);
     decls.private_members = (decls.classes.keys())
         .chain(decls.functions.keys())
         .any(|qualname| mangling::member_path(qualname).is_some());
@@ -12632,6 +12689,12 @@ pub struct TypeCtx<'a> {
     /// Per module and fixture name, the fixture renamed to that name by `name=` that the module
     /// binds to another name, built on first use (`fixtures::TypeCtx::renamed_binding`).
     fixture_renames: RefCell<FxHashMap<(String, String), fixtures::Step>>,
+    /// Per fixture name, the plugin modules giving a fixture of that name, with its type (`None`:
+    /// heki cannot tell), built on first use (`fixtures::TypeCtx::plugin_fixtures`).
+    fixture_plugins: RefCell<FxHashMap<String, Option<fixtures::PluginFixtures>>>,
+    /// The plugins pytest loads before it collects the module's tests, built on first use
+    /// (`fixtures::TypeCtx::loaded_plugins`).
+    loaded_plugins: OnceCell<FxHashSet<String>>,
     /// The type of the first parameter of the module's lambdas that a lambda scope selects
     /// ([`crate::lambdas::lambda_param_types`]).
     pub(crate) lambda_params: FxHashMap<heki_ir::FunctionId, Ty>,
@@ -12750,6 +12813,8 @@ impl<'a> TypeCtx<'a> {
             seeded: None,
             fixture_joins: RefCell::default(),
             fixture_renames: RefCell::default(),
+            fixture_plugins: RefCell::default(),
+            loaded_plugins: OnceCell::default(),
             lambda_params: FxHashMap::default(),
         }
     }

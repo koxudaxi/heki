@@ -28,9 +28,10 @@ use crate::one_at_a_time;
 use crate::order_flow;
 use crate::ownership::{self, LocalOrigins, Origins, ParamRole, ReturnOrigins, Source};
 use crate::partial::Partial;
+use crate::patches::{self, Holder, Name, Named, PatchWrite};
 use crate::readonly::{
-    self, ContainerKind, ContractSharing, Derivation, ProtectedReturn, ReturnStep,
-    container_mutator,
+    self, ContainerKind, ContractSharing, Derivation, ItemFlow, ProtectedReturn, ResultCache,
+    ReturnStep, ReturnedItems, container_mutator,
 };
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
@@ -135,6 +136,7 @@ fn bind_pickled_copies(site: &mut CallSite) {
     }
     site.recv_is_self = false;
     site.returned = None;
+    site.returned_flows = None;
     for bc in site.project_callees_mut().into_iter().flatten() {
         for param in &mut bc.params {
             *param = param.pickled();
@@ -252,6 +254,8 @@ fn extract_module(
             Some(scopes) if !f.is_module_body => scopes.of(f),
             _ => Vec::new(),
         };
+        let decorated = (contracts.filter(|_| !marks.is_empty()))
+            .map_or_else(OverrideRoles::default, |c| c.decorated_roles(&marks));
         let shape = FnShape::new(f);
         let Extracted {
             mut summary,
@@ -277,15 +281,11 @@ fn extract_module(
             opt_in,
             &cell_aliases,
         )
+        .with_decorated_roles(decorated)
         .run();
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
         if !marks.is_empty() {
-            let decorated = contracts.map_or(0, |c| c.decorated_writer_contexts(&marks));
-            if decorated != 0 {
-                let roles = summary.override_roles.get_or_insert_with(Box::default);
-                roles.writer_contexts |= decorated;
-            }
             let slot = file.opt_in_tables_mut().exempt_marks.entry(key.clone());
             slot.or_default().extend(marks);
         }
@@ -705,6 +705,9 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     if let Some(o) = other.returns_protected {
         ProtectedReturn::add(&mut into.returns_protected, *o, ReturnStep::ITSELF);
     }
+    if let Some(o) = other.returned_items {
+        into.returned_items.get_or_insert_default().join(&o);
+    }
     // A must-fact: a new object only when both definitions return one.
     into.returns_new = match (std::mem::take(&mut into.returns_new), other.returns_new) {
         (
@@ -860,7 +863,7 @@ struct CellAlias {
 type CellAliases = FxHashMap<CellKey, CellAlias>;
 
 /// The object a typed write changes, as its write site records it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Written {
     /// `TypedFieldWriteSite::obj_params`.
     params: u64,
@@ -1055,6 +1058,11 @@ struct Extractor<'a> {
     /// Call results and attribute reads the function may return, with the step from each to the
     /// returned value (`MUT202` return flow).
     returned: FxHashMap<VarId, ReturnStep>,
+    /// The flows of the values the returned value holds or reads at a position
+    /// ([`readonly::Returned::flows`]).
+    returned_flows: FxHashMap<VarId, Vec<ItemFlow>>,
+    /// The positions where the function returns tuple displays.
+    returned_tuples: ReturnedItems,
     /// Position (block, instruction index) of the instruction being visited.
     pos: (BlockId, usize),
     /// The blocks the entry reaches without an exception edge (`Self::in_cleanup`).
@@ -1399,6 +1407,18 @@ fn is_dotted_name(text: &str) -> bool {
 }
 
 impl<'a> Extractor<'a> {
+    /// The extractor, with the roles the function's exempting decorators give it
+    /// ([`Contracts::decorated_roles`]) joined into its override roles before its writes are
+    /// judged.
+    fn with_decorated_roles(mut self, decorated: OverrideRoles) -> Self {
+        if decorated != OverrideRoles::default() {
+            let roles = self.summary.override_roles.get_or_insert_with(Box::default);
+            roles.exempt_writer |= decorated.exempt_writer;
+            roles.writer_contexts |= decorated.writer_contexts;
+        }
+        self
+    }
+
     fn new(
         shape: &'a FnShape<'a>,
         key: &'a FuncKey,
@@ -1453,7 +1473,8 @@ impl<'a> Extractor<'a> {
                         ..KeptFacts::default()
                     })
                 }),
-            is_lru_cache: decorated_as(cx.module, f, &["lru_cache", "cache"]),
+            result_cache: decorated_as(cx.module, f, &["lru_cache", "cache"])
+                .then_some(ResultCache::Decorator),
             owner_class_qualname: f.owner_class_qualname.clone(),
             decorators: f.decorators.clone(),
             decorator_may_replace: !keeps_returned_value(&f.decorators, cx.module),
@@ -1520,6 +1541,8 @@ impl<'a> Extractor<'a> {
             lambdas: OnceCell::new(),
             contracts,
             returned: FxHashMap::default(),
+            returned_flows: FxHashMap::default(),
+            returned_tuples: ReturnedItems::default(),
             pos: (BlockId(0), 0),
             normal_blocks: OnceCell::new(),
             events: contracts
@@ -1584,7 +1607,7 @@ impl<'a> Extractor<'a> {
             Some(Val::Inst(class, _)) => Some(class.as_str()),
             _ => None,
         };
-        if ex.summary.is_lru_cache {
+        if ex.summary.result_cache.is_some() {
             let module = ex.cx.module;
             ex.summary.cached_result =
                 readonly::cached_result(f, module, &ex.defs, &ex.live, class_of);
@@ -1596,12 +1619,45 @@ impl<'a> Extractor<'a> {
             |kind| ex.derivations(kind),
             class_of,
         );
-        ex.returned = returned;
+        ex.returned = returned.steps;
+        ex.returned_flows = returned.flows;
+        ex.returned_tuples = returned.tuples;
+        ex.find_hand_memo();
         ex.summary.typed_params = (0..64u32)
             .zip(&f.params)
             .filter(|(_, p)| ex.project_class(p.var).is_some())
             .fold(0, |acc, (i, _)| acc | 1u64 << i);
         ex
+    }
+
+    /// The memo a function fills and reads its results back from ([`cache_flow::hand_memo`]),
+    /// as [`EffectSummary::result_cache`], and its exact [`EffectSummary::cached_result`]. A
+    /// decorator that may not run the body or may hand out another object leaves the body
+    /// telling nothing of what a call returns.
+    fn find_hand_memo(&mut self) {
+        let f = self.f;
+        if self.summary.result_cache.is_some()
+            || self.summary.decorator_may_replace
+            || self.summary.is_generator
+            || f.kind != FunctionKind::Sync
+            || f.is_module_body
+        {
+            return;
+        }
+        let receiver = f.owner_class_qualname.is_some() && !f.has_decorator(&["staticmethod"]);
+        let class_of = |v: VarId| match self.types.get(&v) {
+            Some(Val::Inst(class, _)) => Some(class.as_str()),
+            _ => None,
+        };
+        let found =
+            cache_flow::hand_memo(self.shape, &self.live, receiver, &self.returned, class_of);
+        let Some(found) = found else {
+            return;
+        };
+        if found.exact {
+            self.summary.cached_result = readonly::memo_cached_result(f, self.cx.module);
+        }
+        self.summary.result_cache = Some(ResultCache::Memo(Box::new(found.memo)));
     }
 
     fn guard_inputs(&self) -> GuardInputs<'_, 'a> {
@@ -3350,10 +3406,10 @@ impl<'a> Extractor<'a> {
         {
             out.push((r, d));
         }
-        if let Some(a) = args.first()
+        if let Some((a, own_items)) = readonly::first_operand(&callee, args, kwargs)
             && let Some(d) = readonly::call_derivation(None, &callee, self.cx.kb, deep, own_items)
         {
-            out.push((*a, d));
+            out.push((a, d));
         }
         out
     }
@@ -3402,6 +3458,9 @@ impl<'a> Extractor<'a> {
         self.construct_raised(raised);
         self.must_through_one_of();
         self.param_call_facts();
+        if self.contracts.is_some() {
+            self.decorator_patches();
+        }
         if self.contracts.is_some_and(|c| c.import_probes()) {
             self.import_probes();
         }
@@ -3485,6 +3544,7 @@ impl<'a> Extractor<'a> {
             let hashed = self.hashed_whole_self_attrs();
             self.summary.hashed_whole_self_attrs = (!hashed.is_empty()).then(|| Box::new(hashed));
         }
+        self.keep_returned_tuples();
         self.summary.refresh_typed_field_writes(self.key);
         if let Some(state) = &mut self.summary.shared_state {
             Arc::make_mut(state).normalize();
@@ -4495,6 +4555,7 @@ impl<'a> Extractor<'a> {
             constructs,
             role: SiteRole::Call,
             returned: None,
+            returned_flows: None,
             flow: None,
             guards: Vec::new(),
             once_per: None,
@@ -5201,7 +5262,7 @@ impl<'a> Extractor<'a> {
         if f.kind != FunctionKind::Sync || f.is_module_body {
             return;
         }
-        if self.summary.is_lru_cache {
+        if matches!(self.summary.result_cache, Some(ResultCache::Decorator)) {
             self.summary.return_origins = Some(Box::new(ReturnOrigins {
                 returned: LocalOrigins {
                     known: Origins {
@@ -5968,14 +6029,14 @@ impl<'a> Extractor<'a> {
                 let owner = self.owner_of(*obj);
                 self.typed_read(owner, attr, ReadKind::DirectAttr, span);
                 // A returned attribute that `readonly-returns` names (`Class.attr`).
-                if let Some(step) = self.returned.get(dst).copied()
+                if self.may_return(*dst)
                     && let Some(Val::Inst(class, _)) = self.val(*obj)
                     && let Some(c) = self.contracts
                 {
                     let class = ContractClass::with_qualname(self.cx.project, class.clone());
                     let (fqn, qualname) = class.member(attr);
                     if let Some(produced) = c.readonly_producer(&fqn, &qualname) {
-                        self.seed_protected(fqn, produced, step, span);
+                        self.seed_protected(*dst, fqn, produced, span);
                     }
                 }
                 self.property_read(bb, index, Some(*dst), *obj, attr, span);
@@ -6040,9 +6101,13 @@ impl<'a> Extractor<'a> {
                 in_place: true,
                 ..
             } if self.has_in_place_operator(*lhs, *op) => {
+                let (method, key) = (op.in_place_method(), (None, EntryKey::Written));
                 if self.changes_in_place(*dst, *lhs, *op) {
-                    let key = (None, EntryKey::Written);
-                    self.container_mut(*lhs, op.in_place_method(), false, None, key, span);
+                    self.container_mut(*lhs, method, false, None, key, span);
+                } else {
+                    // `self.imports |= other` stores the instance back to the attribute, whose
+                    // store is the attribute's write, after changing its items.
+                    self.instance_items_change(*lhs, method, false, key, span);
                 }
                 // `self.items |= other` changes the container before storing it back.
                 self.container_change(*lhs, ContainerChange::Resizes, span);
@@ -7672,9 +7737,21 @@ impl<'a> Extractor<'a> {
             };
             self.unresolved(Unresolved::Receiver(attr), obj, kind, span);
         }
-        // The items of an instance, also one an attribute holds: unless a project method along
-        // the class's MRO replaces the implicit item store or deletion, which is that method's
-        // write.
+        self.instance_items_change(var, method, by_name, item_key, span);
+    }
+
+    /// The change of the items of the instance `var` holds, also one an attribute holds, by
+    /// `method` ([`Self::container_mut`]): unless a project method along the class's MRO
+    /// replaces the implicit item store, deletion, or in-place operator, which is that method's
+    /// write.
+    fn instance_items_change(
+        &mut self,
+        var: VarId,
+        method: &str,
+        by_name: bool,
+        item_key: (Option<String>, EntryKey),
+        span: Span,
+    ) {
         if let Some(a) = self.items_of(var) {
             let written = a.written();
             for class in a.classes {
@@ -7727,6 +7804,15 @@ impl<'a> Extractor<'a> {
         {
             let holder = holder.to_owned();
             self.external_write(holder, Some(key), WriteKind::ContainerMut, span);
+        }
+        if self.unknown_class(obj) {
+            let key = self.key_of(key_const, index);
+            self.unresolved(
+                Unresolved::Items(key),
+                Some(obj),
+                WriteKind::ContainerMut,
+                span,
+            );
         }
         self.container_mut(obj, method, false, key_const, item_key, span);
     }
@@ -8248,10 +8334,10 @@ impl<'a> Extractor<'a> {
                             ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
                         });
                     }
-                    if let Some(step) = call.dst.and_then(|d| self.returned.get(&d).copied())
+                    if let Some(dst) = call.dst.filter(|d| self.may_return(*d))
                         && let Some(produced) = c.readonly_producer(symbol, symbol)
                     {
-                        self.seed_protected(symbol.clone(), produced, step, call.span);
+                        self.seed_protected(dst, symbol.clone(), produced, call.span);
                     }
                     let mask = c.invalidator_of(symbol, symbol);
                     if let Some(events) = self.events.as_mut()
@@ -8302,6 +8388,7 @@ impl<'a> Extractor<'a> {
                         constructs: Some(class),
                         role: SiteRole::Call,
                         returned: None,
+                        returned_flows: None,
                         flow: None,
                         guards: Vec::new(),
                         once_per: None,
@@ -8665,6 +8752,12 @@ impl<'a> Extractor<'a> {
                         None
                     } else {
                         call.dst.and_then(|d| self.returned.get(&d).copied())
+                    },
+                    returned_flows: if constructor || call.per_item.is_some() {
+                        None
+                    } else {
+                        (call.dst.and_then(|d| self.returned_flows.get(&d)))
+                            .map(|flows| Box::new(flows.clone()))
                     },
                     // The instruction's completeness is its own call's (`Self::targets_complete`):
                     // the getters a call of a property's value runs, as a read of the property,
@@ -9466,6 +9559,7 @@ impl<'a> Extractor<'a> {
             constructs: None,
             role: SiteRole::Call,
             returned: None,
+            returned_flows: None,
             flow: None,
             guards: self.guards.facts_at(&cx, bb),
             once_per: self.guards.once_per_at(&cx, bb),
@@ -10047,6 +10141,139 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// The writes of the patchers decorating the function (`@mock.patch("pkg.api.run")`), which
+    /// replace their targets while it runs: written at its definition, from the decorator's
+    /// text, which names the target by a string constant or by a name its module binds.
+    fn decorator_patches(&mut self) {
+        let module = self.cx.module;
+        for text in &self.f.decorators {
+            let Some(patch) = (module.decorator_symbol(text))
+                .and_then(|s| self.cx.kb.patch(&s))
+                .filter(|patch| patch.patcher)
+            else {
+                continue;
+            };
+            let (args, kwargs) = resolver::call_text_args(text);
+            let constant = |a: &str| resolver::string_literal(a).map(str::to_owned);
+            let string = |a: &str| constant(a).map(Some);
+            let writes = patches::patch_writes(patch, &args, &kwargs, string);
+            for write in writes {
+                let (PatchWrite::Attr { holder, name, .. } | PatchWrite::Items { holder, name }) =
+                    write;
+                let name = match name {
+                    Name::Arg(a) => constant(a),
+                    name => name.named(),
+                };
+                let holder = match holder {
+                    Holder::Arg(a) => module
+                        .resolve_dotted(a, false)
+                        .map_or(Holder::Unknown, Holder::Dotted),
+                    Holder::Dotted(d) => Holder::Dotted(d),
+                    Holder::Unknown => Holder::Unknown,
+                };
+                let kind = if patch.writes == heki_kb::PatchWrites::Items {
+                    WriteKind::ContainerMut
+                } else {
+                    WriteKind::SetAttr
+                };
+                self.named_patch(&holder, name.as_deref(), kind, self.f.span);
+            }
+        }
+    }
+
+    /// Whether the call at `span` is a decorator of a statement of the function.
+    fn decorates(&self, span: Span) -> bool {
+        (self.cx.ir().statement_uses_of(self.f.id)).any(|(_, at)| at == span)
+    }
+
+    /// Record a write a patch call makes at `span` ([`patches::patch_writes`]), as the
+    /// assignment, `del`, or item store it stands for.
+    fn patch_write(&mut self, write: PatchWrite<VarId>, deletes: bool, span: Span) {
+        let kind = if deletes {
+            WriteKind::AttrDelete
+        } else {
+            WriteKind::SetAttr
+        };
+        match write {
+            // A module or class the argument names is the object a dotted string names.
+            PatchWrite::Attr {
+                holder: Holder::Arg(obj),
+                name,
+                ..
+            } if let Some(Val::Ref(fqn)) = self.val(obj) => {
+                let holder = Holder::Dotted(fqn.clone());
+                let name = match name {
+                    Name::Arg(n) => self.resolved_str(n),
+                    Name::Named(n) => Some(n),
+                    Name::Unknown => None,
+                };
+                self.named_patch(&holder, name.as_deref(), kind, span);
+            }
+            PatchWrite::Attr {
+                holder: Holder::Arg(obj),
+                name,
+                ..
+            } => {
+                let name = match name {
+                    Name::Arg(n) => self.key_name(n),
+                    Name::Named(n) => AttrName::Named(n.into()),
+                    Name::Unknown => AttrName::Unknown,
+                };
+                let owner = self.owner_of(obj);
+                self.write_named(owner, &name, deletes, kind, span);
+            }
+            PatchWrite::Attr { holder, name, .. } => {
+                self.named_patch(&holder, name.named().as_deref(), kind, span);
+            }
+            PatchWrite::Items {
+                holder: Holder::Arg(obj),
+                ..
+            } => {
+                let key = (None, EntryKey::Written);
+                self.container_mut(obj, "update", true, None, key, span);
+            }
+            PatchWrite::Items { holder, name } => {
+                let kind = WriteKind::ContainerMut;
+                self.named_patch(&holder, name.named().as_deref(), kind, span);
+            }
+        }
+    }
+
+    /// A write of `kind` of the attribute `name` of the object a dotted string or a decorator
+    /// names (`holder`): a module's global, a class attribute, a name outside the project, or,
+    /// when heki cannot name the object or the attribute, an unresolved write.
+    fn named_patch(
+        &mut self,
+        holder: &Holder<VarId>,
+        name: Option<&str>,
+        kind: WriteKind,
+        span: Span,
+    ) {
+        let named = match holder {
+            Holder::Dotted(text) => patches::named(self.cx.project, text),
+            _ => Named::Unknown,
+        };
+        let Some(name) = name else {
+            return self.unresolved(Unresolved::Anything, None, kind, span);
+        };
+        match named {
+            Named::Module(module) => {
+                let access = AccessKind::NamespaceWrite(Some(kind));
+                self.namespace_access(&module, name, access, span);
+            }
+            Named::Class(class) => {
+                let key = (None, EntryKey::Written);
+                self.typed_site(class, name, key, kind, span, Written::default());
+            }
+            Named::Outside(holder) => {
+                self.external_write(format!("{holder}.{name}"), None, kind, span)
+            }
+            Named::Unknown => {
+                self.unresolved(Unresolved::Receiver(name.to_owned()), None, kind, span)
+            }
+        }
+    }
+
     /// The call of the library's `symbol` at `span`; `own` when the instruction at [`Self::pos`]
     /// makes it, whose targets are then complete when the instruction's are
     /// ([`Self::targets_complete`]).
@@ -10060,6 +10287,27 @@ impl<'a> Extractor<'a> {
         own: bool,
     ) {
         let args = passed.args;
+        if let Some(patch) = self.cx.kb.patch(&symbol) {
+            // A patcher used as a decorator replaces its target in the function it decorates.
+            if !(patch.patcher && self.decorates(span)) {
+                let kwargs: Vec<(Option<&str>, VarId)> = (passed.kwargs.iter())
+                    .map(|(k, v)| (k.as_deref(), *v))
+                    .collect();
+                let string = |v: VarId| match self.resolved_str(v) {
+                    Some(text) => Some(Some(text)),
+                    None => matches!(self.val(v), Some(Val::Inst(c, _)) if c == "builtins.str")
+                        .then_some(None),
+                };
+                let writes = patches::patch_writes(patch, args, &kwargs, string);
+                for write in writes {
+                    self.patch_write(write, patch.deletes, span);
+                }
+                if let Some((container, key)) = patches::patch_item(patch, args) {
+                    let key_const = self.resolved_str(key);
+                    self.subscript_write(container, key_const.as_deref(), key, patch.deletes, span);
+                }
+            }
+        }
         if symbol == "builtins.setattr" || symbol == "builtins.object.__setattr__" {
             let Some(obj) = args.first() else { return };
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
@@ -10557,9 +10805,9 @@ impl<'a> Extractor<'a> {
     /// the producer protect its result).
     fn seed_protected(
         &mut self,
+        var: VarId,
         producer: String,
         produced: ContractSharing,
-        step: ReturnStep,
         span: Span,
     ) {
         let chain = vec![Arc::new(self.hop(producer.clone(), span))];
@@ -10570,7 +10818,36 @@ impl<'a> Extractor<'a> {
             declared: true,
             contracts: produced,
         };
-        ProtectedReturn::add(&mut self.summary.returns_protected, produced, step);
+        let s = &mut self.summary;
+        if let Some(flows) = self.returned_flows.get(&var) {
+            for flow in flows {
+                let (root, items) = (&mut s.returns_protected, &mut s.returned_items);
+                readonly::returned_into(root, items, Some(&produced), None, *flow, &Clone::clone);
+            }
+        } else if let Some(step) = self.returned.get(&var) {
+            ProtectedReturn::add(&mut s.returns_protected, produced, *step);
+        }
+    }
+
+    /// Whether the function may return `var`, a part of it, or a value derived from it.
+    fn may_return(&self, var: VarId) -> bool {
+        self.returned.contains_key(&var) || self.returned_flows.contains_key(&var)
+    }
+
+    /// Keep the positions where the function returns tuple displays when a value it returns may
+    /// be shared (a call's result, a producer's value): a caller reading a position of the tuple
+    /// then reads no other exit's value there.
+    fn keep_returned_tuples(&mut self) {
+        let tuples = std::mem::take(&mut self.returned_tuples);
+        if tuples.tuples.is_empty() && !tuples.open {
+            return;
+        }
+        let sourced = self.summary.returns_protected.is_some()
+            || self.summary.returned_items.is_some()
+            || (self.sites.iter()).any(|s| s.returned.is_some() || s.returned_flows.is_some());
+        if sourced {
+            (self.summary.returned_items.get_or_insert_default()).join(&tuples);
+        }
     }
 }
 
@@ -10975,6 +11252,7 @@ fn role_site(
         constructs: None,
         role,
         returned: None,
+        returned_flows: None,
         flow: None,
         // The callees' facts run only where the object was made: under the guards of its call.
         // A lazy initialization of the caller around the call bounds them per call, not per

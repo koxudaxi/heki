@@ -1258,6 +1258,9 @@ EffectSummary(f) = {
     returns_protected:        Option<Box<ProtectedReturn>>, // may return a protected value: producer, depth,
                                                            // call chain, the sharing under each
                                                            // readonly-returns contract (MUT202)
+    returned_items:           Option<Box<ReturnedItems>>,  // the tuple displays the exits return, by
+                                                           // position, and what the value at each shares
+                                                           // (MUT202 / MUT114 return flow by position)
     must_invalidate:          Bitset,                      // invalidation contracts announced on every
                                                            // normal path (MUT208)
     unmet_invalidation:       Set<UnmetWrite>,             // target writes, own or passed up by private
@@ -1372,12 +1375,12 @@ EffectSummary(f) = {
                                                            // is on a call cycle), or On (itself)
 
     // Metadata
-    is_async, is_generator, is_cached_property, is_lru_cache, owner_class_qualname, decorators,
+    is_async, is_generator, is_cached_property, result_cache, owner_class_qualname, decorators,
 }
 ```
 
-`is_cached_property`, `is_lru_cache`, and `FunctionDecl::is_property` know a decorator by what
-its head is bound to at module scope (`ModuleDecls::decorator_is`): an import by the imported
+`is_cached_property`, `result_cache` (a `functools` cache), and `FunctionDecl::is_property` know
+a decorator by what its head is bound to at module scope (`ModuleDecls::decorator_is`): an import by the imported
 symbol's last name (aliases included), a function or class of the module itself never, an
 unbound name by its spelling.
 
@@ -2415,7 +2418,8 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      constructors `dict` / `list` / `tuple` / `set` / `frozenset`, and the Layer 2
      `copy_sanitizer` entries, as deep as each entry says: a shallow copy ends it for the top
      level only), a display that only unpacks tagged values (`{**x}` with no other entry,
-     `[*xs, *ys]`, `readonly::display_copies`) is a shallow copy of them, and a slice is a shallow copy unless
+     `[*xs, *ys]`, `readonly::display_copies`) is a shallow copy of them, so is `dict(**x)` (the
+     builtin `dict` given only the one mapping, `readonly::first_operand`), and a slice is a shallow copy unless
      the value's class is inferred and is not a builtin sequence
      (`readonly::subscript_step`, shared with the return flow). `readonly::copy_of` is the one
      table of the copies an instruction makes of the values it is given alone, which
@@ -2428,11 +2432,36 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      parameter position the callee changes (`mutated_param_paths` minus `memo_param_paths`; for a
      shallow copy, below the attributes `changed_param_attrs` names; for a producer that is not
      deep, not below its items), is reported as **`MUT202`**
-     with the call hop, or as **`MUT114`** when the value comes from an `@lru_cache` / `@cache`
-     function rather than a declared producer. A `MUT114` report is exact when the cached
-     function carries a `CachedResult` (a `functools` cache resolved by import, with a `maxsize`
-     other than `0`, a parameter besides `self` / `cls`, and a builtin list, dict, or set on every
-     live return, by its return annotation or by construction), the changed value is that one
+     with the call hop, or as **`MUT114`** when the value comes from a cached function rather
+     than a declared producer (`EffectSummary::result_cache`: an `@lru_cache` / `@cache`
+     decorator, which goes before a declared producer, or a memo the function fills itself, which
+     goes after one). A function keeps a memo (`cache_flow::hand_memo`, from its own body) when
+     a value it returns (`readonly::returned_values`, so copies are seen) is `c[k]`, `c.get(k)`,
+     or `c.setdefault(k, v)` on a container that outlives the call (an attribute of the
+     receiver, of a module global, or a module global) and is named as a cache or memo
+     (`cache_flow::is_memo_name`; a get-or-create registry or a pool has the same code, and its
+     callers are meant to change what it hands out), `k` derived from the parameters besides
+     the receiver (one walk over their readers), the function stores into `c` under the same key
+     (`cache_flow::same_key`) a value computed from them that is no parameter itself, and a later
+     call finds it kept (`cache_flow::reused`, one walk over the blocks of the call that stores,
+     from the store to a `return`, then of a later call, from its entry to the read): neither part
+     passes another store under the key, the first no change that drops it (`clear()`, a store or
+     delete of the container, lazy ones included, `del` or `pop` of the key), and the second no
+     other fill, finding the key at the read unless such a drop or an `in` / `not in` test of it
+     on the way says it is missing; a conditional eviction leaves such a path, a removal before
+     every read or after every store none. A store of a new object built from none of the
+     arguments, a copy on every such return, and a decorator that may replace the result make no
+     memo. A `MUT114` report is exact when the cached function carries a `CachedResult` (a
+     `functools` cache resolved by import, with a `maxsize` other than `0`, a parameter besides
+     `self` / `cls`, and a builtin list, dict, or set on every live return, by its return
+     annotation or by construction; or a memo typed a builtin `dict` wherever the function reads
+     or fills it, whose every live return hands out what the memo holds under one key when the
+     function returns (`cache_flow::every_return_kept`, one walk back from the returns over blocks
+     and values, through copies and phis: the value's read from it under the key, or a store of it
+     there, comes before any other change of the container on each path, and no exception edge
+     enters the path), with a return annotation naming the kind and only the decorators a cache
+     may stand beside), the
+     changed value is that one
      function's result on every path (`MustResult`, an optimistic fixpoint over copies and phis:
      a value starts unset and moves only down, to one cached function, then to anything else),
      each call it is the result of has that function as every implementation it can run
@@ -2470,6 +2499,25 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      (`Diagnostic::contracts`), and `fail = true` gates exactly those.
      Only plain functions are followed: a generator's `return` value is not what calling it
      returns.
+     The walk also keeps positions (`readonly::ItemPath`): an element of a returned tuple display
+     is at its position of the returned value (`return up, (down, n)` holds `down` at `[1][0]`),
+     and a constant subscript or an item of target unpacking reads a position of its operand,
+     which a tuple display answers with one of its elements (`readonly::Projection`). A call
+     whose result is returned at a position or read at one keeps those flows
+     (`CallSite::returned_flows`), and the callee's tuple positions move along them
+     (`readonly::returned_into`, the one transfer for the call edge, a declared producer's seed,
+     and the variant merge) into `returned_items`; `returns_protected` stays the value of the
+     other exits. A read at a position of a value that may be a tuple there (in the caller, the
+     same transfer forward: `Mut202Fn::tuple_facts`) an item of target unpacking reads only what
+     the tuples hold there, never the value another exit returns, while a constant subscript
+     reads that position and also an item of the value where it is no tuple
+     (`readonly::position_reads_other_values`); a read of a value no tuple display decides is an
+     item or an element of it, and dynamic subscripts, slices, starred targets and iteration read
+     the whole value as before. The positions are bounded (`MAX_ITEM_DEPTH` 3 deep, `MAX_ITEMS` 8
+     items, `MAX_ITEM_ENTRIES` 32 positions per function and tuples per value); past a bound a
+     position is unknown (`ReturnedItems::open`, absorbing), and nothing is reported from it. A
+     cached function's or a declared producer's own result is shared as a whole, positions and
+     all.
 
 #### `MUT208`: announced changes
 - `[[tool.heki.invalidation]]` (`targets`, `invalidators`, `exempt-writers`, `message`):
@@ -3575,6 +3623,26 @@ constructs the class and a contract names it by the class. It is no `[[attribute
 types an instance, nor an entry's `aliases`, which name a class by another import name only at
 class bases. `tests/sentinel/verify_ecosystem_kb.py` checks that the attribute is the class in
 the releases its distribution's `verified` range admits.
+
+A table `[[patches]]` (`heki_kb::Patch`) names the library calls that replace an attribute or an
+item of another object (`pytest.MonkeyPatch.setattr`, `unittest.mock.patch.object`,
+`pytest_mock.MockerFixture.spy`): `writes` says what (`attribute`, `attributes` for the keywords
+of `patch.multiple`, `item`, `items` changed in place), `deletes` a deletion, `object`, `name`,
+and `value` the positions of the object, the attribute name or item key, and the value
+(`value-keyword`: `new`), `dotted` the spelling naming both by a string (`target`, and the
+value's position there), and `patcher` a call making a patcher, applied by a `with` or a
+decorator; `options` lists the keywords that configure the call and name no attribute
+(`create`, `spec` of `patch.multiple`). `patches::patch_writes` is the one reading of a call against its row; a dotted string
+names its object by the longest prefix that is a project module, then a project class
+(`patches::named`), else a name outside the project as written. The contracts record the writes
+(`summary.rs`, `Extractor::patch_write`; a decorator's at the function it decorates); the
+stores pass does not read the rows yet (the rebinding facts R1 reads come from the declaration
+pass, before the fixture parameters a patch call goes through are typed). Without a value the
+call stores an object of a class heki cannot name (a `MagicMock`). The sentinels check that
+each position is a positional parameter of the callable and that the value keyword is a
+parameter (`tests/sentinel/patch_rows.py`); `mocker.patch(...)` calls the `__call__` of the
+class the `[[attributes]]` row `pytest_mock.MockerFixture.patch` gives, which the ecosystem
+sentinel reads on the `mocker` fixture's value.
 
 A table `[[fixtures]]` (`heki_kb::FixtureRow`: `name`, `type`, `distribution`) gives the class of
 a fixture pytest (`distribution = "pytest"`) or a plugin provides to every test (`monkeypatch` is

@@ -510,6 +510,16 @@ const GLYPH_USER: &str = "from pkg.glyphs import shared_glyphs\n\n\ndef measure(
 const FIELDS: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef fields(name):\n    return [name, \"id\"]\n";
 const FIELDS_MAYBE: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef fields(name):\n    if not name:\n        return None\n    return [name, \"id\"]\n";
 const FIELDS_USER: &str = "from pkg.fields import fields\n\n\ndef extended(name):\n    result = fields(name)\n    result.append(\"extra\")\n    return result\n";
+// `MUT114` by tuple position: a wrapper in another module returns a cached value on one exit and a
+// tuple on another, the value at the tuple's second position copied or shared.
+const PAIR: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, dict(**configs(-key))\n    return up\n";
+const PAIR_SHARED: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, configs(-key)\n    return up\n";
+const PAIR_USER: &str = "from pkg.pair import bundle\n\n\ndef use(key):\n    _, down = bundle(key, True)\n    down.pop(key)\n";
+// `MUT114`: a method in another module that fills a memo of its own hands out what the memo
+// keeps (`EffectSummary::result_cache`), then a copy of it.
+const MEMO_STORE: &str = "class Store:\n    def __init__(self):\n        self._cache = {}\n\n    def entry(self, key) -> dict:\n        if key not in self._cache:\n            self._cache[key] = {\"key\": key}\n        return self._cache[key]\n";
+const MEMO_STORE_COPYING: &str = "import copy\n\n\nclass Store:\n    def __init__(self):\n        self._cache = {}\n\n    def entry(self, key) -> dict:\n        if key not in self._cache:\n            self._cache[key] = {\"key\": key}\n        return copy.deepcopy(self._cache[key])\n";
+const MEMO_USER: &str = "from pkg.memo_store import Store\n\n\ndef label(s: Store, key):\n    s.entry(key)[\"label\"] = 1\n";
 const TAGGER: &str = "from pkg.catalog import Catalog\nfrom pkg.lookup import find\n\n\ndef tag(c: Catalog):\n    find(c, \"k\")[\"tag\"] = 1\n";
 const NODES: &str = "class Node:\n    def __init__(self):\n        self.kids = []\n\n\nclass Index:\n    def refresh(self):\n        self.stale = False\n\n\ndef attach(node: Node, kid):\n    node.kids.append(kid)\n";
 // A class an `invalidation` target names by its module (`pkg.dials:*.level`): written in
@@ -1381,8 +1391,12 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/item_user.py", ITEM_USER),
         ("pkg/lookup.py", LOOKUP),
         ("pkg/tagger.py", TAGGER),
+        ("pkg/pair.py", PAIR),
+        ("pkg/pair_user.py", PAIR_USER),
         ("pkg/fields.py", FIELDS),
         ("pkg/fields_user.py", FIELDS_USER),
+        ("pkg/memo_store.py", MEMO_STORE),
+        ("pkg/memo_user.py", MEMO_USER),
         ("pkg/glyphs.py", GLYPHS),
         ("pkg/glyph_user.py", GLYPH_USER),
         ("pkg/copied_node.py", COPIED_NODE),
@@ -3511,6 +3525,54 @@ fn steps_exempt_decorators() -> Vec<Step> {
     ]
 }
 
+const XB_NAP: &str =
+    "import pytest\n\nfrom pkg.xb_ops import post\n\n\ndef nap() -> None:\n    post()\n";
+const XB_USE: &str = "from pkg.xb_nap import nap\n\n\ndef run() -> None:\n    nap()\n";
+
+/// A callee in another file of an effect boundary's scope function gains and loses a decorator
+/// the boundary's `exempt-decorators` lists: while it carries one with a reason, it is an
+/// allowed callee and the scope function's report through it goes.
+fn steps_exempt_decorators_boundaries() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-post\"\nscopes = [\"pkg.xb_use:*\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.xb_ops.post\"]\nexempt-decorators = [{{ name = \"pytest.mark.allow_post\" }}]\n"
+    );
+    let marked = XB_NAP.replace(
+        "def nap",
+        "@pytest.mark.allow_post(\"posts on purpose\")\ndef nap",
+    );
+    vec![
+        Step::new(
+            "a scope function reaches the target through a callee in another file",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/xb_ops.py", XD_OPS.to_owned()),
+                Action::Create("pkg/xb_nap.py", XB_NAP.to_owned()),
+                Action::Create("pkg/xb_use.py", XB_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/xb_use.py", "EFF201")]),
+        Step::new(
+            "the callee gains the decorator with a reason",
+            vec![save("pkg/xb_nap.py", &marked)],
+        )
+        .absent(&[("pkg/xb_use.py", "EFF201")]),
+        Step::new(
+            "the decorator is removed",
+            vec![save("pkg/xb_nap.py", XB_NAP)],
+        )
+        .present(&[("pkg/xb_use.py", "EFF201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/xb_use.py"),
+                Action::Delete("pkg/xb_nap.py"),
+                Action::Delete("pkg/xb_ops.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// A helper over a dispatch keeps every implementation's wait (`MustExec::alternatives`, compared
 /// by Early Cutoff): the report through it names and relates each, and follows an edit of the
 /// wait that is not on the helper's shortest chain.
@@ -4130,6 +4192,48 @@ fn steps_namespace_targets() -> Vec<Step> {
     ]
 }
 
+/// A patch call's dotted target names a project module only while that module exists
+/// (`patches::named`, by the project's modules): `mock.patch("pkg.patched_api.run")` writes the
+/// guarded `pkg.patched_api:run` once `pkg/patched_api.py` is created, and stops when it is
+/// deleted, without an edit of the patching file.
+fn steps_patch_targets() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"no-patching\"\ntargets = [\"pkg.patched_api:run\"]\nforbidden-writers = [\"pkg.patching.*\"]\n"
+    );
+    let patching = "from unittest import mock\n\n\ndef test_run():\n    with mock.patch(\"pkg.patched_api.run\"):\n        pass\n";
+    vec![
+        Step::new(
+            "a function patches a dotted name no module of the project binds",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/patching.py", patching.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/patching.py", "MUT201")]),
+        Step::new(
+            "the module the name starts with is created",
+            vec![Action::Create(
+                "pkg/patched_api.py",
+                "def run():\n    pass\n".to_owned(),
+            )],
+        )
+        .reported("pkg/patching.py", &[(5, "MUT201")]),
+        Step::new(
+            "the module is deleted again",
+            vec![Action::Delete("pkg/patched_api.py")],
+        )
+        .absent(&[("pkg/patching.py", "MUT201")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/patching.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/patching.py", "MUT201")]),
+    ]
+}
+
 /// The facts of a project enumeration that callers in other modules read: its members, the data
 /// type it mixes in (the class of `value`), without one the classes of the constants its body
 /// binds the members to (`ClassDecl::body_value_kinds`), and a `__new__` that may give the
@@ -4331,6 +4435,49 @@ fn steps_helper_keys() -> Vec<Step> {
                 Action::Delete("pkg/keys_use.py"),
                 Action::Delete("pkg/keys_fill.py"),
                 Action::Delete("pkg/keys_kinds.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
+/// An in-place operator on an instance of a set subclass changes its items as long as no class
+/// the value may be binds the in-place method in the project: a subclass in another module
+/// defining `__ior__` makes the operator that method's, which writes nothing at the caller.
+fn steps_in_place_operators() -> Vec<Step> {
+    const KINDS: &str = "class Tags(set[str]):\n    pass\n";
+    const USE: &str =
+        "from pkg.ops_kinds import Tags\n\n\ndef merge(t: Tags) -> None:\n    t |= {\"x\"}\n";
+    const MORE: &str = "from pkg.ops_kinds import Tags\n\n\nclass Merging(Tags):\n    def __ior__(self, other):\n        return self\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"tags\"\ntargets = [\"pkg.ops_kinds.Tags[*]\"]\nallowed-writers = []\n"
+    );
+    let written: Reported = &[(5, "MUT201")];
+    vec![
+        Step::new(
+            "a function updates an instance of a set subclass with `|=`",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/ops_kinds.py", KINDS.to_owned()),
+                Action::Create("pkg/ops_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/ops_use.py", written),
+        Step::new(
+            "a subclass in another module defines `__ior__`",
+            vec![Action::Create("pkg/ops_more.py", MORE.to_owned())],
+        )
+        .reported("pkg/ops_use.py", &[]),
+        Step::new(
+            "the subclass is deleted",
+            vec![Action::Delete("pkg/ops_more.py")],
+        )
+        .reported("pkg/ops_use.py", written),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/ops_use.py"),
+                Action::Delete("pkg/ops_kinds.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),
@@ -6375,6 +6522,16 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
         )
         .present(&[("pkg/fields_user.py", "MUT114")]),
         Step::new(
+            "a memo method in another module hands out a copy of what it keeps",
+            vec![save("pkg/memo_store.py", MEMO_STORE_COPYING)],
+        )
+        .absent(&[("pkg/memo_user.py", "MUT114")]),
+        Step::new(
+            "the method hands out the object its memo keeps again",
+            vec![save("pkg/memo_store.py", MEMO_STORE)],
+        )
+        .present(&[("pkg/memo_user.py", "MUT114")]),
+        Step::new(
             "a wrapper in another module starts returning a declared producer's value",
             vec![save("pkg/lookup.py", LOOKUP_SHARED)],
         )
@@ -6390,6 +6547,16 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
             vec![save("pkg/lookup.py", LOOKUP)],
         )
         .absent(&[("pkg/tagger.py", "MUT202"), ("pkg/tagger.py", "MUT114")]),
+        Step::new(
+            "a wrapper in another module stops copying the cached value at one tuple position",
+            vec![save("pkg/pair.py", PAIR_SHARED)],
+        )
+        .present(&[("pkg/pair_user.py", "MUT114")]),
+        Step::new(
+            "the wrapper copies the value at that position again",
+            vec![save("pkg/pair.py", PAIR)],
+        )
+        .absent(&[("pkg/pair_user.py", "MUT114")]),
         Step::new(
             "a helper in another module stops calling the invalidator",
             vec![save("pkg/announce.py", ANNOUNCE_SILENT)],
@@ -9549,17 +9716,42 @@ impl Session {
         Self::start_in(p, None, files, snapshot)
     }
 
-    /// A session over `files` in `proj/` of a Git working tree without any configuration file:
-    /// the server, like `heki check` run there, takes the workspace folder as the project root.
-    fn start_below_working_tree(name: &str, files: Vec<(&'static str, String)>) -> Self {
-        let tree = Project::new(name);
-        std::fs::remove_file(tree.dir.join("pyproject.toml")).unwrap();
-        std::fs::create_dir_all(tree.dir.join(".git")).unwrap();
+    /// A session over `files` in `proj/` of a Git working tree `repo/` without any configuration
+    /// file: the server, like `heki check` run there, takes the workspace folder as the project
+    /// root. `around` is written first, relative to the directory that holds `repo/`.
+    fn start_below_working_tree(
+        name: &str,
+        around: &[(&str, &str)],
+        files: Vec<(&'static str, String)>,
+    ) -> Self {
+        let outside = Project::new(name);
+        std::fs::remove_file(outside.dir.join("pyproject.toml")).unwrap();
+        for (rel, text) in around {
+            outside.write(rel, text);
+        }
+        common::init_repository(&outside.dir.join("repo"));
         let p = Project {
-            dir: tree.dir.join("proj"),
+            dir: outside.dir.join("repo/proj"),
         };
         std::fs::create_dir_all(&p.dir).unwrap();
-        Self::start_in(p, Some(tree), files, false)
+        Self::start_in(p, Some(outside), files, false)
+    }
+
+    /// A session over `files` in a project without any configuration file and outside any Git
+    /// working tree, with the working tree `repository` below it; `around` is written first.
+    fn start_outside_working_tree(
+        name: &str,
+        repository: &str,
+        around: &[(&str, &str)],
+        files: Vec<(&'static str, String)>,
+    ) -> Self {
+        let p = Project::new(name);
+        std::fs::remove_file(p.dir.join("pyproject.toml")).unwrap();
+        for (rel, text) in around {
+            p.write(rel, text);
+        }
+        common::init_repository(&p.dir.join(repository));
+        Self::start_in(p, None, files, false)
     }
 
     fn start_in(
@@ -9914,6 +10106,7 @@ sessions!(editing, Session::start, {
     exact_instances: steps_exact_instances,
     private_names: steps_private_names,
     exempt_decorators: steps_exempt_decorators,
+    exempt_decorators_boundaries: steps_exempt_decorators_boundaries,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
     contract_extensions: steps_contract_extensions,
@@ -9929,9 +10122,11 @@ sessions!(editing, Session::start, {
     unstarted_workers: steps_unstarted_workers,
     module_members: steps_module_members,
     namespace_targets: steps_namespace_targets,
+    patch_targets: steps_patch_targets,
     enum_facts: steps_enum_facts,
     container_items: steps_container_items,
     helper_keys: steps_helper_keys,
+    in_place_operators: steps_in_place_operators,
     environment: steps_environment,
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
@@ -10454,7 +10649,7 @@ fn lsp_diagnostics_equal_a_full_check_below_a_git_working_tree() {
         ("src/defs.py", DEFS.to_owned()),
         ("b_func.py", JOIN.to_owned()),
     ];
-    let s = Session::start_below_working_tree("lsp_oracle_working_tree", files);
+    let s = Session::start_below_working_tree("lsp_oracle_working_tree", &[], files);
     let steps = [
         Step::new("initial index", Vec::new()).absent(&[("b_func.py", "OPT113")]),
         Step::new(
@@ -10467,6 +10662,73 @@ fn lsp_diagnostics_equal_a_full_check_below_a_git_working_tree() {
             vec![Action::Delete("src/__init__.py")],
         )
         .absent(&[("b_func.py", "OPT113")]),
+    ];
+    run_steps(s, &steps);
+}
+
+// The ignore files of the working tree hide files from the server as from `heki check`, and an
+// ignore file above the top of the working tree hides nothing.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_with_ignore_files_around_the_working_tree() {
+    let files = vec![
+        ("generated/m.py", GENERATED.to_owned()),
+        ("kept/m.py", GENERATED.to_owned()),
+    ];
+    let around = [(".ignore", "kept/\n"), ("repo/.gitignore", "generated/\n")];
+    let s = Session::start_below_working_tree("lsp_oracle_ignore_scope", &around, files);
+    let steps = [
+        Step::new("initial index", Vec::new())
+            .present(&[("kept/m.py", "EFF101")])
+            .absent(&[("generated/m.py", "EFF101")]),
+        Step::new(
+            "a module is created where the working tree ignores files",
+            vec![Action::Create("generated/new.py", GENERATED.to_owned())],
+        )
+        .absent(&[("generated/new.py", "EFF101")]),
+        Step::new(
+            "a module is created where an ignore file above the working tree lists files",
+            vec![Action::Create("kept/new.py", GENERATED.to_owned())],
+        )
+        .present(&[("kept/new.py", "EFF101")]),
+    ];
+    run_steps(s, &steps);
+}
+
+// A working tree below a project that is outside any working tree has its own ignore files for
+// the server as for `heki check`, and the project's own `.gitignore` is no one's.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_with_a_working_tree_below_the_project() {
+    let files = vec![
+        ("vendor/repo/generated/m.py", GENERATED.to_owned()),
+        ("generated/m.py", GENERATED.to_owned()),
+    ];
+    let around = [
+        ("vendor/repo/.gitignore", "generated/\n"),
+        (".gitignore", "generated/\n"),
+    ];
+    let s = Session::start_outside_working_tree(
+        "lsp_oracle_nested_tree",
+        "vendor/repo",
+        &around,
+        files,
+    );
+    let steps = [
+        Step::new("initial index", Vec::new())
+            .present(&[("generated/m.py", "EFF101")])
+            .absent(&[("vendor/repo/generated/m.py", "EFF101")]),
+        Step::new(
+            "a module is created where the nested working tree ignores files",
+            vec![Action::Create(
+                "vendor/repo/generated/new.py",
+                GENERATED.to_owned(),
+            )],
+        )
+        .absent(&[("vendor/repo/generated/new.py", "EFF101")]),
+        Step::new(
+            "a module is created where only the project's own .gitignore lists files",
+            vec![Action::Create("generated/new.py", GENERATED.to_owned())],
+        )
+        .present(&[("generated/new.py", "EFF101")]),
     ];
     run_steps(s, &steps);
 }
@@ -12433,6 +12695,53 @@ fn lsp_diagnostics_equal_a_full_check_for_fixtures_modules_bind() {
             vec![save("pkg/fixtures.py", &generating)],
         )
         .absent(&[("tests/test_a.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+const PYTEST_PLUGIN_TEST: &str =
+    "def test_a(monkeypatch):\n    monkeypatch.setattr(object, \"x\", 1)\n";
+
+/// Plugins any module's `pytest_plugins` loads reach every test: another test module naming a
+/// plugin outside the project opens `monkeypatch`, naming a project module that gives none
+/// leaves it typed, and a list heki cannot read opens it again.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_plugins_other_modules_load() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/db.py", FIXTURES_DB.to_owned()),
+        ("tests/conftest.py", FIXTURES_CONFTEST.to_owned()),
+        ("tests/sub/test_a.py", PYTEST_PLUGIN_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_pytest_plugins", FIXTURES_CONFIG, files, false);
+    let outside = "pytest_plugins = [\"outside_plugin\"]\n";
+    let project = "pytest_plugins = [\"pkg.plugin\"]\n";
+    let built = "pytest_plugins = [m for m in [\"pkg.plugin\"]]\n";
+    let steps = [
+        Step::new("initial index", Vec::new()).present(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "another test module names a plugin outside the project",
+            vec![Action::Create("tests/other/test_b.py", outside.to_owned())],
+        )
+        .absent(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "it names a project module instead",
+            vec![
+                Action::Create("pkg/plugin.py", String::new()),
+                save("tests/other/test_b.py", project),
+            ],
+        )
+        .present(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "its list is built by a comprehension",
+            vec![save("tests/other/test_b.py", built)],
+        )
+        .absent(&[("tests/sub/test_a.py", "MUT204")]),
     ];
     let mut failures = Vec::new();
     for step in &steps {

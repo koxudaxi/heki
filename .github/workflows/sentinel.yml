@@ -10,12 +10,14 @@ on:
     paths:
       - "kb/ecosystem/**"
       - "tests/sentinel/verify_ecosystem_kb.py"
+      - "tests/sentinel/patch_rows.py"
       - ".github/workflows/sentinel.yml"
   push:
     branches: [main]
     paths:
       - "kb/ecosystem/**"
       - "tests/sentinel/verify_ecosystem_kb.py"
+      - "tests/sentinel/patch_rows.py"
       - ".github/workflows/sentinel.yml"
   schedule:
     - cron: "17 4 * * 1"

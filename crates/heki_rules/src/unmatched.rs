@@ -623,8 +623,8 @@ impl<'a> ProjectNames<'a> {
                     }
                     // Any attribute of any class: counting it would leave no entry judged.
                     Unresolved::Anything => {}
-                    // A name the instance has already: it adds none.
-                    Unresolved::Existing(_) => {}
+                    // A name the instance has already: it adds none; an item is no name.
+                    Unresolved::Existing(_) | Unresolved::Items(_) => {}
                 }
             }
             let mut parts: Vec<Cow<'a, str>> = key.module.split('.').map(Cow::Borrowed).collect();

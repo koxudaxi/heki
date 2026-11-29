@@ -112,6 +112,9 @@ count for a read.
 Each scope function is searched breadth first over the project call graph, so the reported
 chain is a shortest one. The search does not enter:
 
+- a function carrying a decorator the boundary's `exempt-decorators` lists, with a reason
+  (`@pytest.mark.allow_post("why")`): it is an allowed callee, and a scope function carrying
+  one, or nested in one that does, is not searched at all;
 - `allowed-callees` (project functions or ecosystem symbols, matched like `scopes`): their
   effects are allowed, also when a helper hands them a field it was given
   (`helper(model.fields)` writes nothing when `helper` only passes `fields` to an allowed
@@ -161,7 +164,9 @@ called, a function a worker or a builtin is handed to run, `pool.submit(job, x)`
 unannotated `job`), a function it does not model (`eval`, a body too large) or whose body only a
 stub declares, and a write of an attribute `write-targets` or `write-universe` names on an object of
 unknown class or under a name computed at run time (`thing.required = True` of an unannotated
-`thing`, `setattr(thing, name, v)`), and a read of an attribute `read-targets` (with
+`thing`, `setattr(thing, name, v)`), an item stored or deleted with the subscript syntax on an
+object of unknown class where they name the items of a class (`box["k"] = v` for `Imports[*]`,
+target `unresolved-writes:[*]`), and a read of an attribute `read-targets` (with
 `reads-targets`) or `read-universe` names on an object of unknown class (`other.debug` of an
 unannotated `other`; a glob matches there the names its classes have from project code, as for
 `MUT206`), or under a name heki cannot read on an object that may be of one of their classes or
