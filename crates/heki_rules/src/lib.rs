@@ -1941,7 +1941,7 @@ impl NamePart {
         self.glob.as_ref()
     }
 
-    fn is_match(&self, name: &str) -> bool {
+    pub fn is_match(&self, name: &str) -> bool {
         self.glob
             .as_ref()
             .map_or(name == self.text, |glob| glob.is_match(name))

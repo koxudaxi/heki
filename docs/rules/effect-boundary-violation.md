@@ -164,7 +164,9 @@ called, a function a worker or a builtin is handed to run, `pool.submit(job, x)`
 unannotated `job`), a function it does not model (`eval`, a body too large) or whose body only a
 stub declares, and a write of an attribute `write-targets` or `write-universe` names on an object of
 unknown class or under a name computed at run time (`thing.required = True` of an unannotated
-`thing`, `setattr(thing, name, v)`), and a read of an attribute `read-targets` (with
+`thing`, `setattr(thing, name, v)`), an item stored or deleted with the subscript syntax on an
+object of unknown class where they name the items of a class (`box["k"] = v` for `Imports[*]`,
+target `unresolved-writes:[*]`), and a read of an attribute `read-targets` (with
 `reads-targets`) or `read-universe` names on an object of unknown class (`other.debug` of an
 unannotated `other`; a glob matches there the names its classes have from project code, as for
 `MUT206`), or under a name heki cannot read on an object that may be of one of their classes or

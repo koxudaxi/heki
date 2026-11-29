@@ -654,6 +654,33 @@ fn an_allowed_pattern_covering_an_open_import_is_used_only_where_the_contract_ma
     }
 }
 
+#[test]
+fn an_exempt_importer_reading_a_forbidden_module_by_value_is_used_with_module_reads() {
+    let reads = "import pkg\n\n\ndef run():\n    return pkg.db\n";
+    for (module_reads, is_used) in [("module-reads = \"report\"\n", true), ("", false)] {
+        let p = contract_project(
+            "unused_allowances_exempt_module_read",
+            &format!(
+                "importers = [\"pkg.*\"]\nforbidden-imports = [\"pkg.db\"]\n\
+                 exempt-importers = [\"pkg.cli\"]\n{module_reads}"
+            ),
+            &[
+                ("pkg/__init__.py", "from . import db\n"),
+                ("pkg/cli.py", reads),
+            ],
+        );
+        let (_, _, stderr) = p.heki(&["check"]);
+        let expected: &[&str] = if is_used {
+            &[]
+        } else {
+            &[
+                "error: `exempt-importers` entry `pkg.cli` of import-boundaries `no-db` allowed no access",
+            ]
+        };
+        assert_eq!(unused(&stderr), expected, "{module_reads}: {stderr}");
+    }
+}
+
 /// A chain of `modules` project modules, each importing the next, the last one `json`, under
 /// a contract judging every module of it.
 fn long_chain(name: &str, modules: usize, contract: &str) -> Project {

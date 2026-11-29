@@ -173,6 +173,12 @@ pub struct SemanticModel {
     pub classes: Vec<ClassInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub star_imports: Vec<StarImport>,
+    /// The outermost clauses of `if` statements that no run takes, in source order: the body of
+    /// `if TYPE_CHECKING:`, and the clauses after `if not TYPE_CHECKING:`, as
+    /// [`ModuleImport::in_type_checking`] decides them for the imports there
+    /// ([`Self::in_type_checking`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_checking: Vec<Span>,
 }
 
 /// The function scopes of a module by where the names of their parameters end, sorted
@@ -189,6 +195,12 @@ impl Parameters {
 }
 
 impl SemanticModel {
+    /// Whether the code at offset `at` stands under `if TYPE_CHECKING:` ([`Self::type_checking`]).
+    pub fn in_type_checking(&self, at: u32) -> bool {
+        let i = self.type_checking.partition_point(|s| s.end <= at);
+        self.type_checking.get(i).is_some_and(|s| s.start <= at)
+    }
+
     fn scope(&self, id: ScopeId) -> Option<&Scope> {
         self.scopes.get(id.0 as usize).filter(|s| s.id == id)
     }
@@ -436,6 +448,7 @@ struct Analyzer<'a> {
     /// `from m import *` (only allowed at module level).
     has_star_import: bool,
     star_imports: Vec<StarImport>,
+    type_checking: Vec<Span>,
     /// Target names of every PEP 709 inlined comprehension, by region index.
     comp_regions: Vec<FxHashSet<String>>,
     /// The parts of the `try` statements around the statement being visited.
@@ -493,6 +506,7 @@ impl<'a> Analyzer<'a> {
             imported_names: FxHashSet::default(),
             has_star_import: false,
             star_imports: Vec::new(),
+            type_checking: Vec::new(),
             comp_regions: Vec::new(),
             try_parts: Vec::new(),
             lazy_listing: Vec::new(),
@@ -928,6 +942,14 @@ impl<'a> Analyzer<'a> {
                         self.runtime_guard_value(t)
                     });
                     self.in_type_checking = prev_tc || !reached_at_runtime || value == Some(false);
+                    if self.in_type_checking
+                        && !prev_tc
+                        && let (Some(first), Some(last)) = (body.first(), body.last())
+                    {
+                        let (start, end) = (first.range().start(), last.range().end());
+                        self.type_checking
+                            .push(Span::from(heki_ast::TextRange::new(start, end)));
+                    }
                     self.visit_suite(body);
                     if value == Some(true) {
                         reached_at_runtime = false;
@@ -1645,6 +1667,7 @@ impl<'a> Analyzer<'a> {
             imports: self.imports,
             classes: self.classes,
             star_imports: self.star_imports,
+            type_checking: self.type_checking,
         }
     }
 }

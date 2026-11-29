@@ -584,6 +584,10 @@ pub struct ImportBoundaryRule {
     /// `"report"`: also report (`IMP202`) the imports whose module heki cannot name;
     /// `"ignore"` (default) does not.
     pub unresolved: Option<String>,
+    /// `"report"`: a module an importer reaches by value without importing it
+    /// (`pkg._impl.helper()`, `sys.modules["pkg._impl"]`) counts as an import of it;
+    /// `"ignore"` (default) does not.
+    pub module_reads: Option<String>,
     /// The help of every `IMP201` report of this contract.
     pub message: Option<String>,
     /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their

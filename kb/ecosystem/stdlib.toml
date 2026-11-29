@@ -3224,7 +3224,8 @@ return_type = "types.ModuleType"
 opaque_to_layer3 = true
 
 # What `sys.modules` holds under the name, a module by the import protocol, typed as the
-# declaration says as `module_from_spec` is: `types.ModuleType` says nothing of its names.
+# declaration says as `module_from_spec` is: `types.ModuleType` says nothing of its names. A
+# constant name gives the module it names (`loads_module`), as `sys.modules["m"]` does.
 [[entries]]
 symbol = "importlib.import_module"
 return_type = "types.ModuleType"
@@ -3234,7 +3235,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.__import__"
-loads_module = { name = { arg = 0, param = "name" }, level = { arg = 4, param = "level" } }
+loads_module = { name = { arg = 0, param = "name" }, level = { arg = 4, param = "level" }, fromlist = { arg = 3, param = "fromlist" } }
 opaque_to_layer3 = true
 
 [[entries]]
