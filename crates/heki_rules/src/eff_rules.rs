@@ -2,6 +2,7 @@
 //! `EFF107`, `EFF109`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF116`, `EFF201`
 //! (docs/ANALYSIS_AND_KB_SPEC.md section 2.4).
 
+use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
     CallTargets, ContractTarget, FunctionMatcher, FunctionMatchers, GlobFamilies, Overrides,
     References, SiteId, Subclasses, allows_fresh, call_verb, contract_places, counts_references,
@@ -1111,8 +1112,9 @@ static FORBID_EXPECTED: LazyLock<String> = LazyLock::new(|| {
     format!("one of {}", tokens.join(", "))
 });
 
-/// One parsed `[[tool.heki.effect-boundaries]]` contract.
-struct Boundary<'r> {
+/// The parts of one parsed `[[tool.heki.effect-boundaries]]` contract that its allowing keys
+/// leave as they are: shared by the contract and its bare form ([`Boundary::bare`]).
+struct BoundaryContract<'r> {
     /// The contract's place among the effect boundaries ([`Diagnostic::contracts`]).
     index: usize,
     name: &'r str,
@@ -1132,29 +1134,20 @@ struct Boundary<'r> {
     write_targets: Vec<ContractTarget>,
     /// Writes reported unless `allow_writes` names them (with or without `writes-targets`).
     write_universe: Vec<ContractTarget>,
-    allow_writes: Vec<ContractTarget>,
     reads_targets: bool,
     read_targets: Vec<ContractTarget>,
     /// `read-targets` as names of module attributes outside the project, by the same index.
     external_reads: FunctionMatchers,
     /// Reads reported unless `allow_reads` names them (with or without `reads-targets`).
     read_universe: Vec<ContractTarget>,
-    allow_reads: Vec<ContractTarget>,
     /// The names the class families of the glob read entries have, for reads on objects of
     /// unknown class (`unresolved = "report"`), found once per entry, by boundary and entry
     /// ([`Self::read_entries`]): one table for every boundary of the run.
     globs: Rc<RefCell<GlobFamilies<'r>>>,
-    /// Whether the allowances name the member (`None`: any member) for every class of an
-    /// entry's family, by allowance list, entry text, and member ([`Self::allows_unresolved`]).
-    covered: RefCell<FxHashMap<CoverKey, bool>>,
     calls: bool,
     call_targets: CallTargets,
     /// The references that count for `calls` (`references`).
     references: References,
-    allowed_callees: Vec<FunctionMatcher>,
-    /// `exempt-decorators`: a function carrying one is an allowed callee, and a scope function
-    /// carrying one (or nested in one that does) is not searched.
-    exempt: crate::exempt_scopes::ExemptScopes,
     note: Option<&'r str>,
     /// `fresh-objects = "allow"`: writes constructing the object they write are allowed.
     allow_fresh: bool,
@@ -1164,6 +1157,66 @@ struct Boundary<'r> {
     import_probes: bool,
     /// `unresolved = "report"`: what the boundary cannot judge in the reach is reported.
     report_unresolved: bool,
+}
+
+/// One parsed `[[tool.heki.effect-boundaries]]` contract: its allowances over the parts they
+/// leave as they are.
+struct Boundary<'r> {
+    contract: Rc<BoundaryContract<'r>>,
+    allow_writes: Vec<ContractTarget>,
+    allow_reads: Vec<ContractTarget>,
+    /// Whether the allowances name the member (`None`: any member) for every class of an
+    /// entry's family, by allowance list, entry text, and member ([`Self::allows_unresolved`]).
+    covered: RefCell<FxHashMap<CoverKey, bool>>,
+    allowed_callees: Vec<FunctionMatcher>,
+    /// `exempt-decorators`: a function carrying one is an allowed callee, and a scope function
+    /// carrying one (or nested in one that does) is not searched.
+    exempt: crate::exempt_scopes::ExemptScopes,
+    /// Where the entries that stop a forbidden effect are marked (`unused-allowances`).
+    marks: EffectMarks,
+    /// With marks on, the contract with its allowing keys empty: what a search past an allowed
+    /// callee would find ([`Self::refuses`]).
+    bare: Option<Box<Self>>,
+    /// Whether the bare contract finds anything searching from a node ([`Self::finds`]).
+    bare_finds: RefCell<FxHashMap<(FuncKey, Facts, Place), bool>>,
+    /// The nodes and edges every bare search of the boundary may visit together, in proportion
+    /// to the project's call edges. Allowed helpers calling each other would otherwise start a
+    /// search each, over everything below them. Past it, a search cannot tell, and the entries
+    /// it would have judged count as used.
+    bare_budget: Budget,
+}
+
+impl<'r> std::ops::Deref for Boundary<'r> {
+    type Target = BoundaryContract<'r>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.contract
+    }
+}
+
+/// The marks of the allowing keys of an effect boundary (`unused-allowances`).
+#[derive(Debug, Default)]
+struct EffectMarks {
+    callees: EntryMarks,
+    writes: EntryMarks,
+    reads: EntryMarks,
+    decorators: EntryMarks,
+}
+
+impl EffectMarks {
+    fn of(uses: Option<&AllowanceUses>, index: usize) -> Self {
+        let marks = |key| AllowanceUses::marks(uses, "effect-boundaries", index, key);
+        Self {
+            callees: marks("allowed-callees"),
+            writes: marks("allow-writes"),
+            reads: marks("allow-reads"),
+            decorators: marks("exempt-decorators"),
+        }
+    }
+
+    fn is_on(&self) -> bool {
+        self.callees.is_on() || self.writes.is_on() || self.reads.is_on() || self.decorators.is_on()
+    }
 }
 
 /// Whether an entry names `key`, its qualname, or a module / class / function containing it
@@ -1232,6 +1285,134 @@ impl<'r> Boundary<'r> {
         }
     }
 
+    /// The contract with its allowing keys empty, marking nothing.
+    fn new(contract: Rc<BoundaryContract<'r>>) -> Self {
+        Self {
+            contract,
+            allow_writes: Vec::new(),
+            allow_reads: Vec::new(),
+            covered: RefCell::default(),
+            allowed_callees: Vec::new(),
+            exempt: crate::exempt_scopes::ExemptScopes::default(),
+            marks: EffectMarks::default(),
+            bare: None,
+            bare_finds: RefCell::default(),
+            bare_budget: Budget::unmetered("effect_boundaries_unused_allowances"),
+        }
+    }
+
+    /// Mark the `allowed-callees` entries naming the project function `key` and the
+    /// `exempt-decorators` entries exempting it ([`Self::allows_callee`]).
+    fn mark_callee(&self, key: &FuncKey) {
+        let named = (self.allowed_callees.iter().enumerate()).filter(|(_, p)| p.encloses(key));
+        named.for_each(|(position, _)| self.marks.callees.set(position));
+        let exempting = self.exempt.exempting(key).into_iter();
+        exempting.for_each(|position| self.marks.decorators.set(position));
+    }
+
+    /// Mark the `allowed-callees` entries naming `name` within `qualname`: a Layer 2 symbol
+    /// ([`Self::allows_symbol`]), or a constructed class ([`Self::allows_call`]).
+    fn mark_named(&self, name: &str, qualname: &str) {
+        let named = (self.allowed_callees.iter().enumerate())
+            .filter(|(_, p)| p.whole().names_within(name, qualname));
+        named.for_each(|(position, _)| self.marks.callees.set(position));
+    }
+
+    /// Whether `allowed-callees` names everything `site` calls ([`Self::allows_call`]), marking
+    /// the entries naming what it calls (the declaration, the constructed class, each project
+    /// callee) when the boundary would note a call of its call targets there.
+    fn stops_call(&self, cx: &CheckContext<'_>, site: &CallSite) -> bool {
+        if !self.allows_call(cx, site) {
+            return false;
+        }
+        if self.marks.is_on() && !self.call_targets.called(cx.decls, site).is_empty() {
+            let callees = site.project_callees().iter().map(|bc| &bc.callee);
+            site.declared()
+                .into_iter()
+                .chain(callees)
+                .for_each(|k| self.mark_callee(k));
+            if let Some(class) = &site.constructs {
+                self.mark_named(class, cx.decls.class_qualname(class).unwrap_or(class));
+            }
+        }
+        true
+    }
+
+    /// Judge the callees the search refused ([`Reach::refused`]): when the bare contract finds
+    /// anything searching on from one, the entries refusing it are used.
+    fn judge_refused(
+        &self,
+        cx: &CheckContext<'r>,
+        sites: (&SitesByCaller<'_>, &SitesByCaller<'_>),
+        refused: &[Refused],
+    ) {
+        let Some(bare) = self.bare.as_deref() else {
+            return;
+        };
+        for r in refused {
+            if self.finds(cx, (sites, bare), r.node.clone(), r.span) {
+                r.refusing.iter().for_each(|k| self.mark_callee(k));
+            }
+        }
+    }
+
+    /// Whether the bare contract finds anything searching from `node`, once per node and within
+    /// the boundary's budget: a search it cannot afford answers that it does.
+    fn finds<'s>(
+        &self,
+        cx: &CheckContext<'r>,
+        (sites, bare): ((&SitesByCaller<'s>, &SitesByCaller<'_>), &Self),
+        node: (FuncKey, Facts, Place),
+        span: Span,
+    ) -> bool {
+        if let Some(&found) = self.bare_finds.borrow().get(&node) {
+            return found;
+        }
+        let found = self.bare_search(cx, bare, |bare| {
+            Reach::search_from(cx, sites, bare, (node.clone(), span), None)
+        });
+        self.bare_finds.borrow_mut().insert(node, found);
+        found
+    }
+
+    /// Whether the search `run` makes with the bare contract finds anything, taking its nodes
+    /// and edges from the budget of the bare searches (`true` once it is spent: the search
+    /// does not run).
+    fn bare_search<'a>(
+        &self,
+        cx: &CheckContext<'_>,
+        bare: &Self,
+        run: impl FnOnce(&Self) -> Reach<'a>,
+    ) -> bool {
+        if self.bare_budget.spent() {
+            return true;
+        }
+        let reach = run(bare);
+        self.bare_budget.take(reach.nodes.len() + reach.edges.len());
+        reach.finds_anything(cx, bare)
+    }
+
+    /// Judge the scope function `key` (or the lambdas of it at `root_spans`) that an
+    /// `exempt-decorators` entry exempts: when the bare contract finds anything searching it,
+    /// the entries exempting it are used.
+    fn judge_exempt(
+        &self,
+        cx: &CheckContext<'r>,
+        sites: (&SitesByCaller<'_>, &SitesByCaller<'_>),
+        root: (&FuncKey, Span),
+        root_spans: Option<Vec<Span>>,
+    ) {
+        let Some(bare) = self.bare.as_deref() else {
+            return;
+        };
+        if self.bare_search(cx, bare, |bare| {
+            Reach::search(cx, sites, bare, root, root_spans)
+        }) {
+            let exempting = self.exempt.exempting(root.0).into_iter();
+            exempting.for_each(|position| self.marks.decorators.set(position));
+        }
+    }
+
     /// Which facts of a project callee count at `site`, run where the site's caller runs
     /// `into` ([`heki_effect::ProjectIndex::delivery`]): `allowed-callees` names neither the
     /// callee whose body runs nor the function iterating its result (`SiteRole::Through`). A
@@ -1257,6 +1438,24 @@ impl<'r> Boundary<'r> {
         (!allowed).then_some(d)
     }
 
+    /// [`Self::counts`] of the body of `callee` at `site`; with `past`, a callee the contract
+    /// there refuses goes to its list.
+    fn counts_past<'s>(
+        &self,
+        cx: &CheckContext<'_>,
+        site: &'s CallSite,
+        callee: &FuncKey,
+        past: Option<(&Boundary<'_>, &RefCell<Vec<FuncKey>>)>,
+    ) -> Option<heki_effect::Delivery<'s>> {
+        let d = self.counts(cx, site, callee, Facts::Body)?;
+        if let Some((contract, refused)) = past
+            && contract.counts(cx, site, callee, Facts::Body).is_none()
+        {
+            refused.borrow_mut().push(callee.clone());
+        }
+        Some(d)
+    }
+
     /// Whether the search enters a project callee: its facts count and, when its own body runs,
     /// it is not another function of the scopes (that one reports its own violations).
     fn follows<'s>(
@@ -1275,18 +1474,18 @@ impl<'r> Boundary<'r> {
     }
 
     /// The container `Class.attr` of the entry targets (`Class.attr["key"]`) the boundary judges
-    /// the item write `w` by, when it names some for the written attribute and allows no write of
-    /// the whole container: `writes-targets` entries, or `write-universe` ones; with the list and
-    /// place of the first such entry. `own_init` leaves out a class's own initialization.
+    /// the item write `w` by, when it names some for the written attribute and `allow_writes`
+    /// allows no write of the whole container: `writes-targets` entries, or `write-universe`
+    /// ones; with the list and place of the first such entry. `own_init` leaves out a class's
+    /// own initialization.
     fn names_entries_of(
         &self,
         w: &TypedFieldWriteSite,
         own_init: &dyn Fn(&ContractTarget) -> bool,
+        allow_writes: &[ContractTarget],
     ) -> Option<(String, (&'static str, usize))> {
-        let allowed = self
-            .allow_writes
-            .iter()
-            .any(|a| a.key.is_none() && a.matches(&w.class_qualname, &w.attr));
+        let allowed =
+            (allow_writes.iter()).any(|a| a.key.is_none() && a.matches(&w.class_qualname, &w.attr));
         fn in_list<'t>(
             key: &'static str,
             list: &'t [ContractTarget],
@@ -1345,32 +1544,49 @@ impl<'r> Boundary<'r> {
     /// `attr` (`None`: a name computed at run time), that may be one of `entries`: on an object
     /// of `class`, that class; on an object of unknown class (`None`), every class of each
     /// entry's family. Whatever class the object is, the access is then no forbidden one. An
-    /// entry naming no project class is never covered.
+    /// entry naming no project class is never covered. The allowances covering it are marked.
     fn allows_unresolved<'t>(
         &self,
         list: AllowList,
-        mut entries: impl Iterator<Item = &'t ContractTarget>,
+        entries: impl Iterator<Item = &'t ContractTarget>,
         class: Option<&str>,
         attr: Option<&str>,
     ) -> bool {
-        let allowances = match list {
-            AllowList::Writes => &self.allow_writes,
-            AllowList::Reads => &self.allow_reads,
+        let (allowances, marks) = match list {
+            AllowList::Writes => (&self.allow_writes, &self.marks.writes),
+            AllowList::Reads => (&self.allow_reads, &self.marks.reads),
         };
         if allowances.is_empty() {
             return false;
         }
         let allowed = |c: &str| allowances.iter().any(|a| a.allows_member(c, attr));
+        let mark = |c: &str| {
+            let allowing =
+                (allowances.iter().enumerate()).filter(|(_, a)| a.allows_member(c, attr));
+            allowing.for_each(|(position, _)| marks.set(position));
+        };
         if let Some(class) = class {
-            return allowed(class);
+            let allows = allowed(class);
+            if allows {
+                mark(class);
+            }
+            return allows;
         }
-        let mut covered = self.covered.borrow_mut();
-        entries.all(|t| {
-            let key = (list, t.text.clone(), attr.map(str::to_owned));
-            *covered
-                .entry(key)
-                .or_insert_with(|| !t.classes.is_empty() && t.classes.iter().all(|c| allowed(c)))
-        })
+        let entries: Vec<&ContractTarget> = entries.collect();
+        let allows = {
+            let mut covered = self.covered.borrow_mut();
+            entries.iter().all(|t| {
+                let key = (list, t.text.clone(), attr.map(str::to_owned));
+                *covered.entry(key).or_insert_with(|| {
+                    !t.classes.is_empty() && t.classes.iter().all(|c| allowed(c))
+                })
+            })
+        };
+        if allows && marks.is_on() {
+            let classes = entries.iter().flat_map(|t| &t.classes);
+            classes.for_each(|c| mark(c));
+        }
+        allows
     }
 
     /// How `reads-environment` forbids `access`, if it does: a call or a read the ecosystem
@@ -1432,10 +1648,18 @@ fn boundary_label(index: usize, name: &str) -> String {
     }
 }
 
+/// The project's resolved call edges: what the bare searches of `unused-allowances` are
+/// budgeted by.
+fn project_call_edges(cx: &CheckContext<'_>) -> usize {
+    let sites = cx.index.files.values().flat_map(|file| &file.call_sites);
+    sites.map(|site| site.project_callees().len()).sum()
+}
+
 fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfigError> {
     let all_classes = project_classes(cx);
     let globs = Rc::default();
     let decorated = std::cell::OnceCell::new();
+    let call_edges = std::cell::OnceCell::new();
     let mut out = Vec::new();
     for (index, b) in cx.config.effect_boundaries.iter().enumerate() {
         let effects = forbidden_effects(b)?;
@@ -1493,62 +1717,50 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
         if b.self_type.is_some() && lambda_scopes.is_empty() {
             return Err(RuleConfigError::SelfTypeWithoutLambdas(b.name.clone()));
         }
-        out.push(Boundary {
+        // Parsed in the order of the keys, so the first bad entry is the one reported.
+        let scopes = scope_entries(&scope_texts, "effect-boundaries.scopes", overrides)?;
+        let write_targets = targets(&b.write_targets, "effect-boundaries.write-targets")?;
+        let write_universe = targets(&b.write_universe, "effect-boundaries.write-universe")?;
+        let allow_writes = targets(&b.allow_writes, "effect-boundaries.allow-writes")?;
+        let read_targets = |texts: &[String], context: &'static str| {
+            parse_read_targets(cx, &all_classes, texts, context, context)
+        };
+        let read_targets_of = read_targets(&b.read_targets, "effect-boundaries.read-targets")?;
+        let read_universe = read_targets(&b.read_universe, "effect-boundaries.read-universe")?;
+        let allow_reads = read_targets(&b.allow_reads, "effect-boundaries.allow-reads")?;
+        let call_targets = parse_call_targets(
+            cx,
+            &all_classes,
+            &b.call_targets,
+            "effect-boundaries.call-targets",
+            Subclasses::Covered,
+        )?;
+        let references = counts_references(b.references.as_deref(), "effect-boundaries", &b.name)?;
+        let allowed_callees = scope_entries(
+            &b.allowed_callees,
+            "effect-boundaries.allowed-callees",
+            overrides,
+        )?;
+        let contract = Rc::new(BoundaryContract {
             index,
             name: &b.name,
             label: boundary_label(index, &b.name),
-            scopes: scope_entries(&scope_texts, "effect-boundaries.scopes", overrides)?,
+            scopes,
             lambda_scopes,
             self_type: b.self_type.as_deref(),
             effects,
             mutates_params: position("mutates-params"),
             writes_targets: forbids("writes-targets"),
-            write_targets: targets(&b.write_targets, "effect-boundaries.write-targets")?,
-            write_universe: targets(&b.write_universe, "effect-boundaries.write-universe")?,
-            allow_writes: targets(&b.allow_writes, "effect-boundaries.allow-writes")?,
+            write_targets,
+            write_universe,
             reads_targets: forbids("reads-targets"),
-            read_targets: parse_read_targets(
-                cx,
-                &all_classes,
-                &b.read_targets,
-                "effect-boundaries.read-targets",
-                "effect-boundaries.read-targets",
-            )?,
+            read_targets: read_targets_of,
             external_reads,
-            read_universe: parse_read_targets(
-                cx,
-                &all_classes,
-                &b.read_universe,
-                "effect-boundaries.read-universe",
-                "effect-boundaries.read-universe",
-            )?,
-            allow_reads: parse_read_targets(
-                cx,
-                &all_classes,
-                &b.allow_reads,
-                "effect-boundaries.allow-reads",
-                "effect-boundaries.allow-reads",
-            )?,
+            read_universe,
             globs: Rc::clone(&globs),
-            covered: RefCell::default(),
             calls: forbids("calls"),
-            call_targets: parse_call_targets(
-                cx,
-                &all_classes,
-                &b.call_targets,
-                "effect-boundaries.call-targets",
-                Subclasses::Covered,
-            )?,
-            references: counts_references(b.references.as_deref(), "effect-boundaries", &b.name)?,
-            allowed_callees: scope_entries(
-                &b.allowed_callees,
-                "effect-boundaries.allowed-callees",
-                overrides,
-            )?,
-            exempt: crate::exempt_scopes::ExemptScopes::new(
-                &b.exempt_decorators,
-                decorated_for(cx, &b.exempt_decorators, &decorated),
-            ),
+            call_targets,
+            references,
             note: b.message.as_deref(),
             allow_fresh: allows_fresh(b.fresh_objects.as_deref(), "effect-boundaries", &b.name)?,
             reads_environment: position("reads-environment"),
@@ -1558,6 +1770,28 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
                 "effect-boundaries",
                 &b.name,
             )?,
+        });
+        let marks = EffectMarks::of(cx.allowance_uses, index);
+        let bare = (marks.is_on()).then(|| Box::new(Boundary::new(Rc::clone(&contract))));
+        let bare_budget = match bare {
+            Some(_) => Budget::of_graph(
+                "effect_boundaries_unused_allowances",
+                *call_edges.get_or_init(|| project_call_edges(cx)),
+            ),
+            None => Budget::unmetered("effect_boundaries_unused_allowances"),
+        };
+        out.push(Boundary {
+            bare_budget,
+            allow_writes,
+            allow_reads,
+            allowed_callees,
+            exempt: crate::exempt_scopes::ExemptScopes::new(
+                &b.exempt_decorators,
+                decorated_for(cx, &b.exempt_decorators, &decorated),
+            ),
+            marks,
+            bare,
+            ..Boundary::new(contract)
         });
     }
     Ok(out)
@@ -1594,9 +1828,15 @@ pub(crate) fn eff201(
             }
             let key = CheckContext::key(unit, f);
             for (bi, b) in boundaries.iter().enumerate() {
-                if b.in_scope(&key) && !b.exempt.exempts(&key) && done.insert((key.clone(), bi)) {
+                if !b.in_scope(&key) {
+                    continue;
+                }
+                if b.exempt.exempts(&key) {
+                    b.judge_exempt(cx, (&sites, &references), (&key, f.span), None);
+                } else if done.insert((key.clone(), bi)) {
                     let reach = Reach::search(cx, (&sites, &references), b, (&key, f.span), None);
                     reach.report(cx, b, unit, f, &key, out);
+                    b.judge_refused(cx, (&sites, &references), &reach.refused);
                 }
             }
         }
@@ -1615,7 +1855,13 @@ pub(crate) fn eff201(
                 }
                 let f = unit.input.ir.function(lambda.func);
                 let key = CheckContext::key(unit, f);
-                if !done.contains(&(key.clone(), bi)) && !b.exempt.exempts(&key) {
+                if done.contains(&(key.clone(), bi)) {
+                    continue;
+                }
+                if b.exempt.exempts(&key) {
+                    let root = (&key, f.span);
+                    b.judge_exempt(cx, (&sites, &references), root, Some(vec![lambda.span]));
+                } else {
                     (selected.entry(key).or_insert_with(|| (f, Vec::new())).1).push(lambda.span);
                 }
             }
@@ -1639,10 +1885,44 @@ pub(crate) fn eff201(
                 let root = (&key, f.span);
                 let reach = Reach::search(cx, (&sites, &references), b, root, Some(spans));
                 reach.report(cx, b, unit, f, &key, out);
+                b.judge_refused(cx, (&sites, &references), &reach.refused);
             }
         }
     }
     Ok(())
+}
+
+/// Whether the helper call `hop` among the call sites `own` changes the field the write `w`
+/// names outside the callees `b` refuses ([`helper_changes_field`]). With `past`, the callees
+/// the contract there refuses while `b` counts them go to its list.
+fn changes_through_helper(
+    cx: &CheckContext<'_>,
+    (sites, own): (&SitesByCaller<'_>, &[(&Path, &CallSite)]),
+    hop: &CallHop,
+    w: &TypedFieldWriteSite,
+    b: &Boundary<'_>,
+    past: Option<(&Boundary<'_>, &RefCell<Vec<FuncKey>>)>,
+) -> bool {
+    own.iter().any(|(_, site)| {
+        site.span == hop.span
+            && site.project_callees().iter().any(|bc| {
+                bc.callee.fqn() == hop.callee
+                    && b.counts_past(cx, site, &bc.callee, past).is_some()
+                    && helper_changes_field(cx, sites, bc, w, |site, callee| {
+                        b.counts_past(cx, site, callee, past)
+                    })
+            })
+    })
+}
+
+/// A project callee the search does not follow because the allowances refuse it, while the
+/// bare contract would follow it (`unused-allowances`): the node the bare search starts from,
+/// the call reaching it, and the functions an entry may name to refuse it
+/// ([`Boundary::counts`]: the callee when its body runs, the function iterating its result).
+struct Refused {
+    node: (FuncKey, Facts, Place),
+    span: Span,
+    refusing: Vec<FuncKey>,
 }
 
 /// Reached nodes in breadth-first order (`0`: the scope function's body): a function, which of
@@ -1997,6 +2277,8 @@ struct Reach<'a> {
     environment: EnvironmentFound,
     /// What the boundary cannot judge (`unresolved = "report"`), by kind.
     unjudged: BTreeMap<Unjudged, Found>,
+    /// The callees the allowances refuse, with marks on ([`Boundary::judge_refused`]).
+    refused: Vec<Refused>,
     /// The scope function's definition.
     start_span: Span,
     /// The lambdas the search starts from, when they share their key with lambdas no scope
@@ -2032,15 +2314,27 @@ impl<'a> Reach<'a> {
         (start, start_span): (&FuncKey, Span),
         root_spans: Option<Vec<Span>>,
     ) -> Self {
-        let (sites, references) = sites;
         let start_facts = cx
             .index
             .summary(start)
             .map_or(Facts::Body, EffectSummary::body_facts);
+        let start = (start.clone(), start_facts, Place::Caller);
+        Self::search_from(cx, sites, b, (start, start_span), root_spans)
+    }
+
+    /// Search from the node `start` on, as [`Self::search`] does from a scope function.
+    fn search_from<'c>(
+        cx: &CheckContext<'c>,
+        sites: (&SitesByCaller<'a>, &SitesByCaller<'_>),
+        b: &Boundary<'c>,
+        ((start, start_facts, start_place), start_span): ((FuncKey, Facts, Place), Span),
+        root_spans: Option<Vec<Span>>,
+    ) -> Self {
+        let (sites, references) = sites;
         let mut reach = Self {
             nodes: vec![(start.clone(), start_facts, None)],
             initializing: vec![None],
-            place: vec![Place::Caller],
+            place: vec![start_place],
             edges: Vec::new(),
             exec: BTreeMap::new(),
             writes: BTreeMap::new(),
@@ -2050,14 +2344,13 @@ impl<'a> Reach<'a> {
             calls: BTreeMap::new(),
             environment: None,
             unjudged: BTreeMap::new(),
+            refused: Vec::new(),
             start_span,
             root_spans,
         };
         let mut index_of = NodeIndex::default();
         if reach.root_spans.is_none() {
-            index_of
-                .plain
-                .insert((start.clone(), start_facts, Place::Caller), 0);
+            index_of.plain.insert((start, start_facts, start_place), 0);
         }
         // By node: whether it runs its function's body.
         let mut bodies: Vec<bool> = Vec::new();
@@ -2094,22 +2387,23 @@ impl<'a> Reach<'a> {
                     span: site.span,
                     path: path.to_path_buf(),
                 };
-                if b.calls && runs_body && !b.allows_call(cx, site) {
+                if b.calls && runs_body && !b.stops_call(cx, site) {
                     reach.note_calls(cx, b, (i, &func), (path, site), false);
                 }
                 match &site.target {
                     CallTarget::Layer2 {
                         symbol, effects, ..
                     } => {
+                        let on_full = cx.index.while_full_effects(site).into_iter().flatten();
+                        let mut forbidden = (effects.iter().chain(on_full))
+                            .filter(|e| b.effects.contains_key(*e) && !reach.place[i].hides(**e));
                         if !runs_body || b.allows_symbol(symbol) {
+                            if runs_body && forbidden.next().is_some() {
+                                b.mark_named(symbol, symbol);
+                            }
                             continue;
                         }
-                        let on_full = cx.index.while_full_effects(site).into_iter().flatten();
-                        for e in effects
-                            .iter()
-                            .chain(on_full)
-                            .filter(|e| b.effects.contains_key(*e) && !reach.place[i].hides(**e))
-                        {
+                        for e in forbidden {
                             let nodes = &reach.nodes;
                             note(&mut reach.exec, *e, (func.fqn(), site.span), || {
                                 let mut chain = chain_to(nodes, i);
@@ -2120,11 +2414,12 @@ impl<'a> Reach<'a> {
                     }
                     CallTarget::Project(callees) => {
                         for bc in callees {
+                            let place = reach.place[i].below(site);
                             let Some(d) = b.follows(cx, site, &bc.callee, into) else {
+                                reach.note_refused(cx, b, site, bc, (into, place));
                                 continue;
                             };
                             let initializing = held.and_then(|h| initializing_at(h, bc));
-                            let place = reach.place[i].below(site);
                             let node = (bc.callee.clone(), d.from, place);
                             let hops = call_hops(&func, (path, site.span), d.via, &bc.callee);
                             let j = reach.node(&mut index_of, node, initializing, (i, hops));
@@ -2144,7 +2439,7 @@ impl<'a> Reach<'a> {
                 let handed = references.get(&func).map_or(&[][..], Vec::as_slice);
                 let counted = handed
                     .iter()
-                    .filter(|(_, site)| b.references.counts(site) && !b.allows_call(cx, site));
+                    .filter(|(_, site)| b.references.counts(site) && !b.stops_call(cx, site));
                 for &entry in counted {
                     if reach.outside_root(i, entry.1.span) {
                         continue;
@@ -2353,18 +2648,23 @@ impl<'a> Reach<'a> {
                 // helper changes the argument outside `allowed-callees`.
                 ([hop], kind)
                     if kind.through_helper()
-                        && own.iter().any(|(_, site)| {
-                            site.span == hop.span
-                                && site.project_callees().iter().any(|bc| {
-                                    bc.callee.fqn() == hop.callee
-                                        && b.counts(cx, site, &bc.callee, Facts::Body).is_some()
-                                        && helper_changes_field(cx, sites, bc, w, |site, callee| {
-                                            b.counts(cx, site, callee, Facts::Body)
-                                        })
-                                })
-                        }) =>
+                        && changes_through_helper(cx, (sites, own), hop, w, b, None) =>
                 {
                     vec![CallHop::clone(hop)]
+                }
+                // Without the allowances, the entries refusing the helper or its callees on
+                // the way to the change allowed the write.
+                ([hop], kind) if kind.through_helper() => {
+                    if let Some(bare) = b.bare.as_deref() {
+                        let refused = RefCell::new(Vec::new());
+                        let past = Some((b, &refused));
+                        if changes_through_helper(cx, (sites, own), hop, w, bare, past)
+                            && !self.write_buckets(cx, b, i, w, &[]).is_empty()
+                        {
+                            refused.borrow().iter().for_each(|k| b.mark_callee(k));
+                        }
+                    }
+                    continue;
                 }
                 _ => continue,
             };
@@ -2532,14 +2832,43 @@ impl<'a> Reach<'a> {
         w: &TypedFieldWriteSite,
         chain: &dyn Fn(&Nodes) -> Vec<CallHop>,
     ) {
-        if b.allow_writes.iter().any(|a| a.matches_write(w))
-            || b.allow_fresh && w.construction == Construction::Yes
-        {
+        if b.allow_writes.iter().any(|a| a.matches_write(w)) {
+            if b.marks.writes.is_on()
+                && !(b.allow_fresh && w.construction == Construction::Yes)
+                && !self.write_buckets(cx, b, i, w, &[]).is_empty()
+            {
+                let allowing =
+                    (b.allow_writes.iter().enumerate()).filter(|(_, a)| a.matches_write(w));
+                allowing.for_each(|(position, _)| b.marks.writes.set(position));
+            }
             return;
         }
+        if b.allow_fresh && w.construction == Construction::Yes {
+            return;
+        }
+        let buckets = self.write_buckets(cx, b, i, w, &b.allow_writes);
+        let nodes = &self.nodes;
+        for (bucket, entry) in buckets {
+            let found = note(&mut self.writes, bucket, (nodes[i].0.fqn(), w.span), || {
+                (chain(nodes), w.span, w.kind.describe())
+            });
+            found.entry = found.entry.or(entry);
+        }
+    }
+
+    /// The buckets the boundary `b` forbids the write `w` of node `i` by, each with the entry
+    /// it matched when the bucket does not tell it; `allow_writes` allows the whole containers
+    /// of the item writes ([`Boundary::names_entries_of`]).
+    fn write_buckets(
+        &self,
+        cx: &CheckContext<'_>,
+        b: &Boundary<'_>,
+        i: usize,
+        w: &TypedFieldWriteSite,
+        allow_writes: &[ContractTarget],
+    ) -> Vec<(WriteBucket, Option<(&'static str, usize)>)> {
         // A class's own initialization (constructing a fresh object) is not a write.
         let own_init = |t: &ContractTarget| self.initializes(cx, i, &t.classes, w.obj_params);
-        // Each bucket, with the entry it matched when the bucket does not tell it.
         let mut buckets: Vec<(WriteBucket, Option<(&'static str, usize)>)> = Vec::new();
         if b.writes_targets {
             buckets.extend(
@@ -2562,17 +2891,11 @@ impl<'a> Reach<'a> {
         }
         if buckets.is_empty()
             && w.key_from == EntryKey::Unknown
-            && let Some((container, entry)) = b.names_entries_of(w, &own_init)
+            && let Some((container, entry)) = b.names_entries_of(w, &own_init, allow_writes)
         {
             buckets.push((WriteBucket::UnresolvedKey(container), Some(entry)));
         }
-        let nodes = &self.nodes;
-        for (bucket, entry) in buckets {
-            let found = note(&mut self.writes, bucket, (nodes[i].0.fqn(), w.span), || {
-                (chain(nodes), w.span, w.kind.describe())
-            });
-            found.entry = found.entry.or(entry);
-        }
+        buckets
     }
 
     /// Judge the item writes keyed by a parameter ([`Self::keyed_writes`]) under each key the
@@ -2735,7 +3058,8 @@ impl<'a> Reach<'a> {
             if self.outside_root(i, r.span) {
                 continue;
             }
-            if b.allow_reads.iter().any(|a| a.matches_read(cx.decls, r)) {
+            let allowed = b.allow_reads.iter().any(|a| a.matches_read(cx.decls, r));
+            if allowed && !b.marks.reads.is_on() {
                 continue;
             }
             let own_init = |t: &ContractTarget| self.initializes(cx, i, &t.classes, r.obj_params);
@@ -2757,6 +3081,14 @@ impl<'a> Reach<'a> {
             {
                 let text = undeclared_text(&b.read_universe[ui].text, &r.attr);
                 buckets.push((ReadBucket::Undeclared(text), Some(("read-universe", ui))));
+            }
+            if allowed {
+                if !buckets.is_empty() {
+                    let allowing = (b.allow_reads.iter().enumerate())
+                        .filter(|(_, a)| a.matches_read(cx.decls, r));
+                    allowing.for_each(|(position, _)| b.marks.reads.set(position));
+                }
+                continue;
             }
             for (bucket, entry) in buckets {
                 let nodes = &self.nodes;
@@ -2957,11 +3289,13 @@ impl<'a> Reach<'a> {
                 continue;
             }
             let judged = |params: u64, bound: u64| params != 0 && params & !bound == 0;
-            let allowed_values = values
-                .as_deref()
-                .is_some_and(|values| (values.iter()).all(|v| b.allows_callee(v)));
-            if judged(call.params, bound) || judged(call.receiver_params, modules) || allowed_values
+            if judged(call.params, bound) || judged(call.receiver_params, modules) {
+                continue;
+            }
+            if let Some(values) = values.as_deref()
+                && (values.iter()).all(|v| b.allows_callee(v))
             {
+                values.iter().for_each(|v| b.mark_callee(v));
                 continue;
             }
             let nodes = &self.nodes;
@@ -3120,6 +3454,11 @@ impl<'a> Reach<'a> {
             }
             let call = a.kind == AccessKind::Call;
             if call && b.allows_symbol(&a.name) {
+                let noted = b.calls && !b.call_targets.calling_external(a).is_empty()
+                    || b.forbids_environment(cx, a).is_some();
+                if b.marks.callees.is_on() && noted {
+                    b.mark_named(&a.name, &a.name);
+                }
                 continue;
             }
             let site: SiteId = (func.fqn(), a.span);
@@ -3305,6 +3644,42 @@ impl<'a> Reach<'a> {
             }
         }
         (out, sites)
+    }
+
+    /// Note a project callee of `site` the search does not follow (run where `into` and `place`
+    /// say) when the bare contract follows it: the contracts differ only by their allowances,
+    /// so they refuse it.
+    fn note_refused(
+        &mut self,
+        cx: &CheckContext<'_>,
+        b: &Boundary<'_>,
+        site: &CallSite,
+        bc: &BoundCallee,
+        (into, place): (Facts, Place),
+    ) {
+        let bare = b.bare.as_deref();
+        if let Some(d) = bare.and_then(|bare| bare.follows(cx, site, &bc.callee, into)) {
+            let runs_body =
+                (cx.index.summary(&bc.callee)).is_some_and(|s| d.from == s.body_facts());
+            let callee = runs_body.then(|| bc.callee.clone());
+            self.refused.push(Refused {
+                node: (bc.callee.clone(), d.from, place),
+                span: site.span,
+                refusing: callee.into_iter().chain(d.via.cloned()).collect(),
+            });
+        }
+    }
+
+    /// Whether the search found anything [`Self::report`] reports, every parameter of the start
+    /// counting for `mutates-params`.
+    fn finds_anything(&self, cx: &CheckContext<'_>, b: &Boundary<'_>) -> bool {
+        let found = !(self.exec.is_empty()
+            && self.writes.is_empty()
+            && self.reads.is_empty()
+            && self.calls.is_empty()
+            && self.unjudged.is_empty()
+            && self.environment.is_none());
+        found || b.mutates_params.is_some() && self.mutated_params(cx, 64).0 != 0
     }
 
     fn report(

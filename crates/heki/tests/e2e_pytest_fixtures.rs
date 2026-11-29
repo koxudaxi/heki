@@ -873,6 +873,89 @@ fn parametrize_aliases_in_class_bodies_and_other_modules() {
     }
 }
 
+const MARKS_MODULE: &str = r#"import pytest
+
+params = pytest.mark.parametrize
+
+
+def other(names, values):
+    return pytest.mark.skip
+"#;
+
+#[test]
+fn parametrize_aliases_another_module_binds() {
+    // The conftest's `client(db, tmp_path)` gets `db` from a test parametrized through a name
+    // bound to `parametrize` in another module, imported under another name, read through a
+    // class body's name (also of the module's own alias), with argnames in a list, or called by
+    // keywords: `db` is open. Argnames that are no literals open every name. A function of that
+    // module that is no mark leaves `db` typed.
+    let imported = "from pkg.db import Db\nfrom pkg.marks import params as p\n\n\n";
+    let cases = [
+        ("imported", format!("{imported}@p(\"db\", [Db()])\ndef test_a(client):\n    pass\n")),
+        (
+            "module",
+            "import pkg.marks\nfrom pkg.db import Db\n\n\n@pkg.marks.params(\"db\", [Db()])\ndef test_a(client):\n    pass\n".to_owned(),
+        ),
+        (
+            "class_body",
+            "from pkg.db import Db\nfrom pkg.marks import params\n\n\nclass TestLocal:\n    local = params\n\n    @local(\"db\", [Db()])\n    def test_a(self, client):\n        pass\n".to_owned(),
+        ),
+        (
+            "class_defined",
+            "import pytest\n\nfrom pkg.db import Db\n\n\nclass TestLocal:\n    local = pytest.mark.parametrize\n\n    @local(\"db\", [Db()])\n    def test_a(self, client):\n        pass\n".to_owned(),
+        ),
+        (
+            "class_copy",
+            "import pytest\n\nfrom pkg.db import Db\n\nparams = pytest.mark.parametrize\n\n\nclass TestLocal:\n    local = params\n\n    @local(\"db\", [Db()])\n    def test_a(self, client):\n        pass\n".to_owned(),
+        ),
+        (
+            "names_list",
+            format!("{imported}@p([\"db\"], [Db()])\ndef test_a(client):\n    pass\n"),
+        ),
+        (
+            "keywords",
+            format!("{imported}@p(argvalues=[Db()], argnames=\"db\")\ndef test_a(client):\n    pass\n"),
+        ),
+        (
+            "pytestmark",
+            format!("{imported}pytestmark = p(\"db\", [Db()])\n\n\ndef test_a(db):\n    db.save()\n"),
+        ),
+        ("built", format!("{imported}@p(make(), [Db()])\ndef test_a(client):\n    pass\n")),
+        (
+            "other",
+            "from pkg.db import Db\nfrom pkg.marks import other\n\n\n@other(\"db\", [Db()])\ndef test_a(client):\n    pass\n\n\ndef test_b(shared):\n    shared.save()\n\n\ndef test_c(shared):\n    shared.save()\n".to_owned(),
+        ),
+    ];
+    let plugins = "tests/test_plugins.py";
+    let path = "pathlib.Path.write_text";
+    for (name, test) in cases {
+        let p = plugin_project(
+            &format!("pytest_fixtures_alias_{name}"),
+            "[project]\nname = \"t\"\n",
+        );
+        p.write("pkg/marks.py", MARKS_MODULE)
+            .write("tests/test_marks.py", &test);
+        let mut expected = vec![
+            calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
+            calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ];
+        match name {
+            "built" => {}
+            // Two tests of one module requesting a plugin's fixture look it up once.
+            "other" => expected.extend([
+                calls("tests/conftest.py", 15, "client", "pkg.db.Db.save"),
+                calls("tests/conftest.py", 16, "client", path),
+                calls("tests/test_marks.py", 11, "test_b", "pkg.db.Db.save"),
+                calls("tests/test_marks.py", 15, "test_c", "pkg.db.Db.save"),
+            ]),
+            _ => expected.push(calls("tests/conftest.py", 16, "client", path)),
+        }
+        expected.sort();
+        assert_eq!(reports(&p), expected, "{name}");
+    }
+}
+
 const CLASS_BODY_MARK: &str = r#"import pytest
 
 from pkg.db import Db
@@ -1074,5 +1157,78 @@ fn fixtures_and_tests_in_nested_places() {
             calls("tests/test_shapes.py", 28, "TestPlain.test_method", db),
             calls("tests/thing_test.py", 2, "test_suffix", db),
         ]
+    );
+}
+
+const WRAPPING_CONFTEST: &str = "pytest_plugins = [\"pkg.wrap\"]\n";
+
+const WRAPPING_TESTS: &str = r#"def test_it(tmp_path):
+    tmp_path.save()
+"#;
+
+/// A plugin fixture `tmp_path` requesting the `tmp_path` it overrides, declared to return `returns`.
+fn wrapping_plugin(returns: &str) -> String {
+    format!(
+        "import pytest\nfrom pathlib import Path\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef tmp_path(tmp_path) -> {returns}:\n    tmp_path.write_text(\"\")\n    tmp_path.save()\n    return Db()\n"
+    )
+}
+
+fn wrapping_project(name: &str, plugin: &str) -> Project {
+    let p = project(name, "[project]\nname = \"t\"\n");
+    p.write("pkg/wrap.py", plugin)
+        .write("conftest.py", WRAPPING_CONFTEST)
+        .write("tests/test_wrap.py", WRAPPING_TESTS);
+    p
+}
+
+#[test]
+fn a_plugin_fixture_overriding_a_builtin_gets_the_original() {
+    // The wrapper's `tmp_path` is pytest's `Path`, not the `Db` the wrapper returns; a test
+    // gets the wrapper.
+    let p = wrapping_project("pytest_fixtures_wrapping", &wrapping_plugin("Db"));
+    assert_eq!(
+        reports(&p),
+        [
+            calls("pkg/wrap.py", 9, "tmp_path", "pathlib.Path.write_text"),
+            calls("tests/test_wrap.py", 2, "test_it", "pkg.db.Db.save"),
+        ]
+    );
+
+    // A wrapper returning the same class as the fixture it wraps.
+    let p = wrapping_project("pytest_fixtures_wrapping_same", &wrapping_plugin("Path"));
+    assert_eq!(
+        reports(&p),
+        [calls(
+            "pkg/wrap.py",
+            9,
+            "tmp_path",
+            "pathlib.Path.write_text"
+        )]
+    );
+
+    // A plugin fixture of another name asks for the builtin `tmp_path`.
+    let other = wrapping_plugin("Db").replace("def tmp_path(", "def wrapped(");
+    let p = wrapping_project("pytest_fixtures_wrapping_other", &other);
+    assert_eq!(
+        reports(&p),
+        [calls(
+            "pkg/wrap.py",
+            9,
+            "wrapped",
+            "pathlib.Path.write_text"
+        )]
+    );
+
+    // Another plugin may register `tmp_path` before the wrapper: its parameter stays open.
+    let p = wrapping_project("pytest_fixtures_wrapping_twice", &wrapping_plugin("Db"));
+    p.write(
+        "conftest.py",
+        "pytest_plugins = [\"pkg.wrap\", \"pkg.wrap_too\"]\n",
+    )
+    .write("pkg/wrap_too.py", &wrapping_plugin("Db"));
+    let got = reports(&p);
+    assert!(
+        !got.iter().any(|r| r.0 == "pkg/wrap.py" && r.1 == 9),
+        "{got:?}"
     );
 }

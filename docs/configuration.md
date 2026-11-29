@@ -522,11 +522,12 @@ allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*`
 An entry of an allowing key stays after the code it allowed is gone: a function that no longer
 writes the target keeps its place in `allowed-writers`, and a later write there is allowed
 unseen. `unused-allowances` on a `write-owners`, `read-owners`, `call-owners`,
-`import-boundaries`, or `invalidation` contract, or in its
+`import-boundaries`, `invalidation`, or `effect-boundaries` contract, or in its
 [defaults table](#defaults-for-the-tables-of-a-kind), reports each entry of its allowing keys
 (`allowed-writers`, `allowed-readers`, `allowed-callers`, `exempt-methods`, `allowed-protocols`,
-`exempt-decorators`, `allowed-imports`, `exempt-importers`, `ignored-imports`, `exempt-writers`)
-that allowed no access the contract would report without them:
+`exempt-decorators`, `allowed-imports`, `exempt-importers`, `ignored-imports`, `exempt-writers`,
+`allowed-callees`, `allow-writes`, `allow-reads`) that allowed no access the contract would
+report without them:
 
 ```toml
 [[tool.heki.write-owners]]
@@ -558,6 +559,15 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
 - An `exempt-writers` entry allowed a write that a function it names leaves unannounced on some
   path, or the call of an exempt writer that announces a write for a function it calls. A
   private helper counts whether or not its callers announce the change.
+- An `effect-boundaries` entry allowed an effect the boundary would report with its allowing
+  keys empty: an `allow-writes` or `allow-reads` entry, a reached write or read of the universe
+  or the targets it names (also on an object of unknown class, with `unresolved = "report"`);
+  an `allowed-callees` entry, a call of the call targets, an ecosystem symbol with a forbidden
+  effect, or a project function the search stops at that reaches anything the boundary forbids
+  when searched with its allowing keys empty; an `exempt-decorators` entry, the same for the
+  functions it exempts, also a scope function it exempts. A function searched that way is
+  judged without the arguments the scope passes it, so an entry can count as used for an
+  effect the scope's own calls never cause.
 - Each contract is judged by itself: a group several contracts use is judged in each that
   opts in, and its entry is reported for each contract it allowed nothing in.
 - The report names the entry's place, its group and reason, and the contract's table, as for
@@ -566,9 +576,8 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   entry allows. A run over some paths that cannot tell (the count of the files below the root
   stops at 10,000 entries, or at one it cannot read) does not judge. `--touched` analyzes the whole project, so an entry used outside the touched
   files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
-  `IMP201`, or `MUT208` left out of the selection) is not judged. `effect-boundaries` does not
-  take the key yet. `--watch` and the language server do not report
-  them.
+  `IMP201`, `MUT208`, or `EFF201` left out of the selection) is not judged. `--watch` and the
+  language server do not report them.
 
 ### Exempting decorators
 
@@ -644,8 +653,7 @@ def test_bad():
 - `heki inspect` shows the role `exempt-by-decorator` of a function a contract's decorators
   exempt.
 - The key can be set in a [defaults table](#defaults-for-the-tables-of-a-kind), and
-  `unused-allowances` reports an entry that exempted no access (`effect-boundaries` does not
-  take `unused-allowances`).
+  `unused-allowances` reports an entry that exempted no access.
 
 ### Several configuration files
 
@@ -1240,6 +1248,40 @@ forbidden-writers = ["tests.*"]
 - A target naming no name the analyzed modules bind is an unmatched entry
   ([Entries that match nothing](#entries-that-match-nothing)).
 
+### Patch calls
+
+A call that replaces an attribute or an item for a test writes what it replaces, as the
+assignment it stands for does, for `write-owners` and an effect boundary's `writes-targets`:
+
+```python
+def test_run(monkeypatch, mocker):
+    monkeypatch.setattr(api, "run", fake)           # writes pkg.api:run
+    monkeypatch.setattr("pkg.api.run", fake)        # the same
+    mocker.patch.object(api.Client, "send")         # writes pkg.api.Client.send
+    monkeypatch.setitem(sys.modules, "pkg.api", m)  # writes sys.modules["pkg.api"]
+
+
+@mock.patch("pkg.api.run")                          # writes pkg.api:run in test_other
+def test_other(run): ...
+```
+
+- The calls are pytest's `monkeypatch.setattr`, `delattr`, `setitem`, and `delitem`,
+  `unittest.mock.patch`, `patch.object`, `patch.dict`, and `patch.multiple`, and pytest-mock's
+  `mocker.patch`, `mocker.patch.object`, `mocker.patch.dict`, `mocker.patch.multiple`, and
+  `mocker.spy`. `delattr` and `delitem` are deletions, `patch.dict` changes the container's
+  items in place.
+- A dotted string names its object by the longest prefix that is a module, then attributes, as
+  pytest and `mock` resolve it: `"pkg.api.run"` is the `run` of `pkg.api`, and
+  `"pkg.api.Client.send"` the class attribute `send` of `pkg.api.Client`.
+- A patcher of `unittest.mock` used in a `with` writes where the `with` runs; one used as a
+  decorator writes in the function it decorates. `mocker.patch*` writes where it is called.
+- A patch heki cannot tie to a target (an object of unknown class, a computed name, a string
+  with a part heki cannot read) is an unresolved write: `MUT205` with `unresolved = "report"`.
+- The allowed and forbidden writers, `fresh-objects`, and the exemptions apply as for every
+  write. Contracts read patch calls; the inferred types do not yet, so a report in production
+  code that depends on a name a test patches stays, where an assignment of the name in the test
+  makes it unprovable.
+
 ### Symbols outside the project
 
 The `targets` of `call-owners` and `read-owners` can also name functions, classes, and module
@@ -1449,6 +1491,7 @@ import-probes = "report"
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain; the JSON output lists every site of a call or write report ([Output Formats](output-formats.md#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callees`, `allow-writes`, `allow-reads`, and `exempt-decorators` that allowed no effect the boundary forbids; see [Unused allowances](#unused-allowances). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allow-writes` and `allowed-callees` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 
 | `forbid` token | Forbids |

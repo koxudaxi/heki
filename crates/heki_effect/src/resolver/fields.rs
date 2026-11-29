@@ -1460,12 +1460,12 @@ fn reached_outside(project: &ProjectDecls, fqn: &str, out: &mut FieldValues) {
         return;
     }
     out.hold(&fqn, ANY_FIELD, BoundObjects::Open);
-    for c in project.mro(&fqn) {
-        let Some(d) = project.class(&c) else {
+    for c in project.mro(&fqn).iter() {
+        let Some(d) = project.class(c) else {
             continue;
         };
         for name in &d.members {
-            let method = project.own_method(&c, name).map(|k| k.fqn());
+            let method = project.own_method(c, name).map(|k| k.fqn());
             if let Some(method) = method.filter(|m| project.bound_params(m).is_some()) {
                 out.pass(&method, ANY_PARAM, BoundObjects::Open);
             }

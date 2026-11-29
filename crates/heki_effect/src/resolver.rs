@@ -529,7 +529,7 @@ fn import_target(imp: &ModuleImport, input: &ModuleInput<'_>) -> Option<String> 
 
 /// What reading one attribute on a value of a class may run besides finding it
 /// ([`ProjectDecls::attr_read`]), over the classes the value may be under R2.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct AttrRead {
     /// Every class along the MRO is a project class or a plain base (`object`, `NamedTuple`,
     /// `Generic`): an external base may define anything.
@@ -2829,6 +2829,39 @@ fn single<'s>(parts: &[&'s str]) -> Option<&'s str> {
     }
 }
 
+/// The positional and keyword arguments of the call `text` spells (`f(a, "b", new=c)`), as
+/// texts.
+pub(crate) fn call_text_args(text: &str) -> (Vec<&str>, Vec<(Option<&str>, &str)>) {
+    let (_, inner) = decorator_parts(text);
+    let mut args = Vec::new();
+    let mut kwargs = Vec::new();
+    // A trailing comma leaves an empty last argument.
+    for arg in (split_top_level(inner, ',').into_iter())
+        .map(str::trim)
+        .filter(|arg| !arg.is_empty())
+    {
+        if let Some(rest) = arg.strip_prefix("**") {
+            kwargs.push((None, rest));
+        } else if let Some((k, v)) = arg.split_once('=')
+            && k.trim().chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !v.starts_with('=')
+        {
+            kwargs.push((Some(k.trim()), v.trim()));
+        } else {
+            args.push(arg);
+        }
+    }
+    (args, kwargs)
+}
+
+/// The text of the string literal `text` spells, when it is a plain one (no prefix, no escape).
+pub(crate) fn string_literal(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let quote = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let inner = text.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!inner.contains(['\\', quote])).then_some(inner)
+}
+
 /// A decorator's head and the arguments of its call (`record` and `frozen=False` of
 /// `record(frozen=False)`; no arguments without a call).
 fn decorator_parts(text: &str) -> (&str, &str) {
@@ -3253,7 +3286,8 @@ pub struct ProjectDecls {
     /// declarations.
     modules: FxHashMap<String, Arc<ModuleDecls>>,
     /// Each name the modules' pytest declarations mention, with those modules, sorted
-    /// ([`fixtures::PytestDecls::names`]).
+    /// ([`fixtures::PytestDecls::names`]), and the modules whose calls of a name bound to
+    /// `parametrize` in another module name a parameter ([`fixtures::aliased_parametrize`]).
     pytest_modules: FxHashMap<String, Vec<String>>,
     /// Class fqn -> direct project subclasses.
     subclasses: FxHashMap<String, Vec<String>>,
@@ -3325,10 +3359,10 @@ pub struct ProjectDecls {
     /// (`Self::family_members`).
     families: FxHashMap<(ContainerKind, FamilyLevel), FamilyMembers>,
     recorder: Recorder,
-    /// The C3 linearizations computed so far of classes with multiple inheritance along their
-    /// bases, by how the bases are named (`Self::mro`, `Self::declared_mro`); cleared with the
-    /// indexes.
-    linearized: RwLock<FxHashMap<(Chase, String), Vec<String>>>,
+    /// The MROs computed so far, by how the bases are named (`Self::mro`,
+    /// `Self::declared_mro`) and class; cleared with the indexes they read
+    /// ([`Self::forget_class_reads`]).
+    mros: KeptAnswers<(Chase, String), Arc<[String]>>,
     /// One shared [`crate::ClassLine`] per class (`Self::lineage`); cleared with the indexes.
     lines: RwLock<FxHashMap<String, crate::SharedLine>>,
     /// The answers of [`Self::class_str_constant`] so far, by class, name, and whether the
@@ -3346,6 +3380,10 @@ pub struct ProjectDecls {
     /// The answers of [`Self::overriding_definitions`] so far, by class and name; cleared with
     /// the indexes.
     overriding: KeptAnswers<(String, String), Arc<[FuncKey]>>,
+    /// The answers of [`Self::first_definition`] so far, by how the MRO chases bases, class,
+    /// name, and whether the class itself is skipped; cleared with the indexes they read
+    /// ([`Self::forget_class_reads`]).
+    first_definitions: KeptAnswers<(Chase, String, String, bool), Option<FuncKey>>,
     /// The answers of [`Self::family_private`] so far, by class; cleared with the indexes.
     private_families: KeptAnswers<String, bool>,
     /// The answers of [`Self::super_definitions`] so far, by owner and name; cleared with the
@@ -3373,6 +3411,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::object_attr_read_runs_no_code`] so far, by class and name;
     /// cleared with the indexes.
     object_attr_reads: SharedMemo<(String, String), bool, DeclKeys>,
+    /// The answers of [`Self::attr_read`] so far, by class and name; cleared with the indexes
+    /// they read ([`Self::forget_class_reads`]).
+    attr_reads: KeptAnswers<(String, String), AttrRead>,
 }
 
 /// Why an attribute (or `TypedDict` key) of a project class is read-only (`MUT108`, `MUT120`).
@@ -3783,10 +3824,7 @@ impl ProjectDecls {
     }
 
     fn rebuild_indexes(&mut self) {
-        self.linearized
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        self.forget_class_reads();
         self.lines
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
@@ -3817,6 +3855,17 @@ impl ProjectDecls {
         let recording = std::mem::replace(self.recorder.on.get_mut(), false);
         self.build_indexes();
         *self.recorder.on.get_mut() = recording;
+    }
+
+    /// Clear the answers kept along the bases of classes: the MROs, the first definitions along
+    /// them, and the attribute reads. A base is read through names [`Self::follow`] decides
+    /// with `rebound_elsewhere`, `getattr_called`, and `getattr_open`, and an attribute read
+    /// over the families too, so they are cleared each time [`Self::build_indexes`] sets one of
+    /// those: a lookup while the indexes are built answers as it did with what was built then.
+    fn forget_class_reads(&mut self) {
+        self.mros.clear();
+        self.first_definitions.clear();
+        self.attr_reads.clear();
     }
 
     fn build_indexes(&mut self) {
@@ -3881,6 +3930,7 @@ impl ProjectDecls {
         self.alias_names = alias_names;
         // Before the indexes below: `Self::value_classes` of a family's class reads it.
         self.families = self.family_members();
+        self.forget_class_reads();
         self.typed_dicts = TYPED_DICT_BASES
             .iter()
             .flat_map(|b| self.subclasses_of(b))
@@ -3890,6 +3940,7 @@ impl ProjectDecls {
         self.protocols = self.protocol_implementations();
         self.grown_elsewhere = self.globals_changed_elsewhere(|m| &m.grown_globals);
         self.rebound_elsewhere = self.globals_changed_elsewhere(|m| &m.rebound_globals);
+        self.forget_class_reads();
         self.getattr_called = (self
             .globals_changed_elsewhere(|m| &m.getattr_loads)
             .into_iter())
@@ -3899,6 +3950,7 @@ impl ProjectDecls {
             rebinds.then(|| module.to_owned())
         })
         .collect();
+        self.forget_class_reads();
         self.rebound_owners = (self.rebound_elsewhere.iter())
             .flat_map(|fqn| fqn.match_indices('.').map(|(dot, _)| fqn[..dot].to_owned()))
             .collect();
@@ -3906,6 +3958,7 @@ impl ProjectDecls {
         self.elsewhere = self.stores_elsewhere();
         (self.field_values, self.held_values) = self.joined_field_values();
         self.getattr_open = self.getattr_hooks_changed();
+        self.forget_class_reads();
         self.changed_paths = self.package_path_changes();
         self.copy_registered = self
             .modules
@@ -3913,6 +3966,18 @@ impl ProjectDecls {
             .flat_map(|m| &m.copy_registrations)
             .map(|c| self.canonical(c))
             .collect();
+        // Last: what a name of another module is reads every index above.
+        let mut aliased: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        for m in self.modules.values() {
+            for key in fixtures::aliased_parametrize(m, |callee| self.object_named(callee)) {
+                (aliased.entry(key).or_default()).push(m.module_name.clone());
+            }
+        }
+        for (key, mut modules) in aliased {
+            modules.sort();
+            modules.dedup();
+            self.pytest_modules.insert(key, modules);
+        }
     }
 
     /// [`Self::changed_paths`].
@@ -4120,7 +4185,7 @@ impl ProjectDecls {
         // call whose targets are checked asks for each class it may run on, along its MRO.
         let recording = self.recording();
         let mut found = false;
-        for c in mro {
+        for c in mro.iter() {
             let Some((m, qualname, decl)) = self
                 .split_module(c)
                 .and_then(|(m, q)| Some((m, q, m.classes.get(q)?)))
@@ -4196,9 +4261,9 @@ impl ProjectDecls {
         // The members of each class along its project MRO (protocols: their protocol bases).
         let closure = |fqn: &str, only_protocols: bool| -> FxHashSet<&str> {
             let mut names = FxHashSet::default();
-            for c in self.mro(fqn) {
-                if let Some(d) = self.class(&c)
-                    && (!only_protocols || self.protocol_classes.contains(&c))
+            for c in self.mro(fqn).iter() {
+                if let Some(d) = self.class(c)
+                    && (!only_protocols || self.protocol_classes.contains(c))
                 {
                     names.extend(d.members.iter().map(String::as_str));
                 }
@@ -5255,7 +5320,7 @@ impl ProjectDecls {
         instances.push(class);
         let family: BTreeSet<String> = instances
             .iter()
-            .flat_map(|c| self.mro(c))
+            .flat_map(|c| self.mro(c).to_vec())
             .filter(|c| self.is_project_class(c))
             .collect();
         let mut out = Vec::new();
@@ -5296,7 +5361,7 @@ impl ProjectDecls {
                 || self.rebound_elsewhere(&format!("{c}.{attr}"))
         };
         let class = self.canonical(class);
-        let owner = self.mro(&class).into_iter().find(|m| defines(m))?;
+        let owner = self.mro(&class).iter().find(|m| defines(m))?.clone();
         let fqn = format!("{owner}.{attr}");
         let value = self.str_constant(&fqn)?;
         let defaults = self.field_defaults(&owner);
@@ -5318,7 +5383,7 @@ impl ProjectDecls {
                     .iter()
                     .any(|m| self.field_defaults(m) == FieldDefaults::Replaced)
             };
-            if mro[at] != owner || field && replaced() {
+            if mro[at] != *owner || field && replaced() {
                 return None;
             }
         }
@@ -5445,7 +5510,7 @@ impl ProjectDecls {
     /// The method resolution order of `class` ([`Self::mro`]): `class` first, then its bases,
     /// each external one standing for itself.
     pub fn mro_of(&self, class: &str) -> Vec<String> {
-        self.mro(class)
+        self.mro(class).to_vec()
     }
 
     pub fn is_project_class(&self, fqn: &str) -> bool {
@@ -5541,11 +5606,11 @@ impl ProjectDecls {
             return None;
         }
         let mut keys = BTreeSet::new();
-        for c in mro {
+        for c in mro.iter() {
             if TYPED_DICT_KEYLESS_BASES.contains(&c.as_str()) {
                 continue;
             }
-            let decl = self.class(&c).filter(|_| self.is_typed_dict(&c))?;
+            let decl = self.class(c).filter(|_| self.is_typed_dict(c))?;
             let binds_code = decl.members.iter().any(|m| decl.code_attrs.contains(m));
             if decl.opens_typed_dict_keys || decl.custom_metaclass || binds_code {
                 return None;
@@ -5668,9 +5733,9 @@ impl ProjectDecls {
     /// (`setattr(cls, f"_attr_{name}", property(...))` in its `__init__`), so writing an
     /// attribute of an instance may run code heki does not see.
     pub fn has_custom_metaclass(&self, class: &str) -> bool {
-        self.mro(class).into_iter().any(|c| {
-            self.read(|k| note(&mut k.class_facts, &c));
-            self.class(&c).is_some_and(|decl| decl.custom_metaclass)
+        self.mro(class).iter().any(|c| {
+            self.read(|k| note(&mut k.class_facts, c));
+            self.class(c).is_some_and(|decl| decl.custom_metaclass)
         })
     }
 
@@ -5693,9 +5758,9 @@ impl ProjectDecls {
             return true;
         }
         let mut carries_transform = false;
-        for c in self.mro(&self.canonical(meta)) {
-            self.read(|k| note(&mut k.class_facts, &c));
-            let Some(d) = self.class(&c) else {
+        for c in self.mro(&self.canonical(meta)).iter() {
+            self.read(|k| note(&mut k.class_facts, c));
+            let Some(d) = self.class(c) else {
                 let plain = [
                     "type",
                     "builtins.type",
@@ -5729,9 +5794,9 @@ impl ProjectDecls {
     pub fn attr_write_runs_code(&self, class: &str, attr: &str) -> bool {
         let names = ["__setattr__", "__delattr__"];
         self.has_custom_metaclass(class)
-            || self.mro(class).into_iter().any(|c| {
-                self.read(|k| note(&mut k.class_facts, &c));
-                self.class(&c).is_some_and(|decl| {
+            || self.mro(class).iter().any(|c| {
+                self.read(|k| note(&mut k.class_facts, c));
+                self.class(c).is_some_and(|decl| {
                     decl.properties.contains(attr)
                         || decl.members.contains("__setattr__")
                         || decl.members.contains("__delattr__")
@@ -6046,8 +6111,8 @@ impl ProjectDecls {
                 out.push(c);
             }
         };
-        for c in self.mro(&class) {
-            add(c, &mut seen);
+        for c in self.mro(&class).iter() {
+            add(c.clone(), &mut seen);
         }
         let subclasses = self.subclasses_of(&class);
         for sub in &subclasses {
@@ -6061,8 +6126,8 @@ impl ProjectDecls {
             let bases = self.class(sub).map(|d| d.bases.clone()).unwrap_or_default();
             for base in bases.iter().map(|b| self.canonical(b)) {
                 if !seen.contains(&base) && self.is_project_class(&base) {
-                    for c in self.mro(&base) {
-                        add(c, &mut seen);
+                    for c in self.mro(&base).iter() {
+                        add(c.clone(), &mut seen);
                     }
                 }
             }
@@ -6244,21 +6309,29 @@ impl ProjectDecls {
     /// What reading `attr` on a value of the class `class` may run besides finding it, over
     /// [`Self::value_classes`]: the one reader of the classes a read depends on, for the
     /// attribute loads that do not raise (R7), the plain keys of `OPT113`, and the builtin
-    /// methods no project subclass replaces (`MUT110`, `MUT114`).
+    /// methods no project subclass replaces (`MUT110`, `MUT114`). Kept per class and name as
+    /// the MRO is ([`Self::forget_class_reads`]): the reads on a class deep in a long chain of
+    /// bases walk the chain once.
     pub fn attr_read(&self, class: &str, attr: &str) -> AttrRead {
         let class = self.canonical(class);
+        let key = (class.clone(), attr.to_owned());
+        self.kept(&self.attr_reads, key, || self.read_attr(&class, attr))
+    }
+
+    /// [`Self::attr_read`] of the canonical `class`.
+    fn read_attr(&self, class: &str, attr: &str) -> AttrRead {
         let mut read = AttrRead {
             bases_known: true,
             ..AttrRead::default()
         };
-        for c in self.mro(&class) {
-            self.read(|k| note(&mut k.class_facts, &c));
-            match self.class(&c) {
+        for c in self.mro(class).iter() {
+            self.read(|k| note(&mut k.class_facts, c));
+            match self.class(c) {
                 Some(d) => read.declared |= d.members.contains(attr),
                 None => read.bases_known &= PLAIN_BASES.contains(&c.as_str()),
             }
         }
-        for c in self.value_classes(&class) {
+        for c in self.value_classes(class) {
             self.read(|k| note(&mut k.class_facts, &c));
             let Some(d) = self.class(&c) else { continue };
             read.custom_metaclass |= d.custom_metaclass;
@@ -6454,7 +6527,8 @@ impl ProjectDecls {
     pub fn classes_in_attributes(&self, class: &str) -> Vec<(String, String)> {
         let mut seen = FxHashSet::from_iter([self.canonical(class)]);
         let mut out: Vec<(String, String)> = Vec::new();
-        let declared = self.mro(class).into_iter().filter_map(|m| self.class(&m));
+        let mro = self.mro(class);
+        let declared = mro.iter().filter_map(|m| self.class(m));
         for (attr, ty) in declared.flat_map(|d| d.typed_attrs()) {
             let mut found = Vec::new();
             ty_classes(ty, &mut found);
@@ -6491,8 +6565,8 @@ impl ProjectDecls {
     /// describes as building instances that hold a field's hashable default itself
     /// (`EcosystemEntry::keeps_hashable_defaults`).
     fn keeps_hashable_defaults(&self, class: &str, kb: &EffectiveEcosystemKb) -> bool {
-        self.mro(class).into_iter().any(|c| {
-            !self.is_project_class(&c) && kb.lookup(&c).is_some_and(|e| e.keeps_hashable_defaults)
+        self.mro(class).iter().any(|c| {
+            !self.is_project_class(c) && kb.lookup(c).is_some_and(|e| e.keeps_hashable_defaults)
         })
     }
 
@@ -6549,9 +6623,9 @@ impl ProjectDecls {
     /// project may define one.
     pub(crate) fn replace_constructs(&self, class: &str, how: Replace) -> bool {
         let class = self.canonical(class);
-        for c in self.mro(&class) {
-            self.read(|k| note(&mut k.class_facts, &c));
-            let Some(d) = self.class(&c) else {
+        for c in self.mro(&class).iter() {
+            self.read(|k| note(&mut k.class_facts, c));
+            let Some(d) = self.class(c) else {
                 return false;
             };
             let named_tuple = || (d.bases.iter()).any(|b| NAMED_TUPLE_BASES.contains(&b.as_str()));
@@ -6589,7 +6663,7 @@ impl ProjectDecls {
         }
         let mro = self.mro(class);
         let mut answer = CopyMade::Attributes;
-        for c in &mro {
+        for c in mro.iter() {
             if !self.is_project_class(c) && !known_base(c) {
                 answer = CopyMade::Open;
             }
@@ -6643,7 +6717,8 @@ impl ProjectDecls {
     /// or when a class binds `__hash__` otherwise (`__hash__ = Base.__hash__`).
     pub fn hash_owner(&self, class: &str) -> Option<String> {
         self.mro(class)
-            .into_iter()
+            .iter()
+            .cloned()
             .find_map(|c| {
                 self.read(|k| note(&mut k.class_facts, &c));
                 let binds =
@@ -6777,8 +6852,9 @@ impl ProjectDecls {
     pub fn ancestors_of(&self, class: &str) -> Vec<String> {
         let class = self.canonical(class);
         self.mro(&class)
-            .into_iter()
-            .filter(|c| *c != class && self.is_project_class(c))
+            .iter()
+            .filter(|c| **c != class && self.is_project_class(c))
+            .cloned()
             .collect()
     }
 
@@ -6826,7 +6902,7 @@ impl ProjectDecls {
     /// an external base stands for itself (its bases are not known). A hierarchy C3 cannot
     /// linearize (Python rejects the class statement, or a cycle) keeps the depth-first,
     /// left-to-right order.
-    fn mro(&self, class: &str) -> Vec<String> {
+    fn mro(&self, class: &str) -> Arc<[String]> {
         self.mro_with(class, Chase::Reexports)
     }
 
@@ -6834,36 +6910,27 @@ impl ProjectDecls {
     /// module binds only under `if TYPE_CHECKING:` is the class that import names. What a
     /// method call finds along it types the call and is a target of it, never every target: at
     /// run time such a base may be another class ([`Self::lookup_rebound`]).
-    fn declared_mro(&self, class: &str) -> Vec<String> {
+    fn declared_mro(&self, class: &str) -> Arc<[String]> {
         self.mro_with(class, Chase::Bases)
     }
 
-    /// [`Self::mro`] with the bases chased as `how` says.
-    fn mro_with(&self, class: &str, how: Chase) -> Vec<String> {
+    /// [`Self::mro`] with the bases chased as `how` says. The answer is kept until an index it
+    /// reads is built again ([`Self::forget_class_reads`]): the call sites on a class deep in a
+    /// long chain of bases walk the chain once.
+    fn mro_with(&self, class: &str, how: Chase) -> Arc<[String]> {
         let class = self.canonical(class);
-        // The depth-first walk reads the declarations the linearization depends on.
-        let (order, multiple) = self.depth_first_bases(&class, how);
-        // Without multiple inheritance, the depth-first order is the linearization.
-        if !multiple {
-            return order;
-        }
-        let key = (how, class);
-        let known = self
-            .linearized
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-            .cloned();
-        if let Some(mro) = known {
-            return mro;
-        }
-        let mut done = FxHashMap::default();
-        let mro = (self.c3(&key.1, how, &mut done, &mut Vec::new())).unwrap_or(order);
-        self.linearized
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, mro.clone());
-        mro
+        let linearize = || -> Arc<[String]> {
+            let (order, multiple) = self.depth_first_bases(&class, how);
+            // Without multiple inheritance, the depth-first order is the linearization.
+            if !multiple {
+                return order.into();
+            }
+            let mut done = FxHashMap::default();
+            (self.c3(&class, how, &mut done, &mut Vec::new()))
+                .unwrap_or(order)
+                .into()
+        };
+        self.kept(&self.mros, (how, class.clone()), linearize)
     }
 
     /// [`Self::mro`] by C3: `class` followed by the merge of its bases' linearizations and the
@@ -6971,7 +7038,7 @@ impl ProjectDecls {
         let mut is_enum = false;
         let mut mixin = None;
         let mut keeps_bound_values = true;
-        for c in &mro {
+        for c in mro.iter() {
             self.read(|k| note(&mut k.class_facts, c));
             match self.class(c) {
                 Some(decl) if VALUE_HOOKS.iter().any(|m| decl.members.contains(*m)) => return None,
@@ -7008,7 +7075,7 @@ impl ProjectDecls {
             return false;
         }
         let mro = self.mro(class);
-        for c in &mro {
+        for c in mro.iter() {
             self.read(|k| note(&mut k.class_facts, c));
         }
         mro.iter().any(|c| ENUMS.contains(&c.as_str()))
@@ -7036,12 +7103,12 @@ impl ProjectDecls {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&mro[0])
-            .filter(|line| line.mro == mro)
+            .filter(|line| *line.mro == *mro)
             .cloned();
         if let Some(line) = known {
             return line;
         }
-        let line = Arc::new(crate::ClassLine { mro });
+        let line = Arc::new(crate::ClassLine { mro: mro.to_vec() });
         self.lines
             .write()
             .unwrap_or_else(PoisonError::into_inner)
@@ -7210,11 +7277,10 @@ impl ProjectDecls {
         skip_self: bool,
         kb: &EffectiveEcosystemKb,
     ) -> bool {
-        let mro = self.mro(class);
-        self.definitions_along(&mro, class, "__new__", skip_self, false, |_| true)
-            .is_empty()
+        self.first_definition(class, "__new__", skip_self, Chase::Reexports)
+            .is_none()
             && matches!(
-                self.inherited_external(&mro, "__new__", skip_self, kb),
+                self.inherited_external(&self.mro(class), "__new__", skip_self, kb),
                 Inherited::External(symbol) if symbol == "builtins.object.__new__"
             )
     }
@@ -7228,10 +7294,30 @@ impl ProjectDecls {
         name: &str,
         skip_self: bool,
     ) -> Option<FuncKey> {
-        self.mro(class)
-            .iter()
-            .skip(usize::from(skip_self))
-            .find_map(|c| self.own_method(c, name))
+        self.first_definition(class, name, skip_self, Chase::Reexports)
+    }
+
+    /// The first project definition of `name` along the MRO of `class` with the bases chased
+    /// as `how` says, past `class` itself with `skip_self`. The answer is kept as the MRO is
+    /// ([`Self::forget_class_reads`]): the call sites of a method a class takes from far up a
+    /// long chain of bases walk the chain once.
+    fn first_definition(
+        &self,
+        class: &str,
+        name: &str,
+        skip_self: bool,
+        how: Chase,
+    ) -> Option<FuncKey> {
+        let key = (how, self.canonical(class), name.to_owned(), skip_self);
+        self.kept(&self.first_definitions, key, || {
+            let budget = Budget::unmetered(FIRST_DEFINITION_OWNER);
+            // Unmetered: one step per class of the MRO, once per class and name.
+            let mro = self.mro_with(class, how);
+            mro.iter().skip(usize::from(skip_self)).find_map(|c| {
+                budget.take(1);
+                self.own_method(c, name)
+            })
+        })
     }
 
     /// The type a declaration names (an annotation, or a type stored in the declarations), with
@@ -7434,25 +7520,21 @@ impl ProjectDecls {
         overrides: bool,
         keep: impl Fn(&FuncKey) -> bool,
     ) -> Vec<FuncKey> {
-        self.definitions_along(&self.mro(class), class, name, skip_self, overrides, keep)
+        self.definitions_along(Chase::Reexports, class, name, skip_self, overrides, keep)
     }
 
-    /// [`Self::definitions`] with the MRO of `class` given.
+    /// [`Self::definitions`] along the MRO of `class` with the bases chased as `how` says.
     fn definitions_along(
         &self,
-        mro: &[String],
+        how: Chase,
         class: &str,
         name: &str,
         skip_self: bool,
         overrides: bool,
         keep: impl Fn(&FuncKey) -> bool,
     ) -> Vec<FuncKey> {
-        let start = usize::from(skip_self);
         let mut found = Vec::new();
-        if let Some(k) = mro
-            .iter()
-            .skip(start)
-            .find_map(|c| self.own_method(c, name))
+        if let Some(k) = self.first_definition(class, name, skip_self, how)
             && keep(&k)
         {
             found.push(k);
@@ -7775,7 +7857,7 @@ impl ProjectDecls {
         library: impl Fn(&str) -> Option<R>,
         decorated: impl Fn(&ClassDecl) -> Option<R>,
     ) -> Option<R> {
-        for c in mro {
+        for c in mro.iter() {
             if let Some(d) = self.class(c) {
                 self.read(|k| note(&mut k.class_facts, c));
                 if d.members.contains(attr) || d.rebound_attrs.contains(attr) {
@@ -7805,11 +7887,10 @@ impl ProjectDecls {
     pub(crate) fn lacks_member(&self, class: &str, name: &str, kb: &EffectiveEcosystemKb) -> bool {
         let class = self.canonical(class);
         self.is_project_class(&class) && {
-            let mro = self.mro(&class);
-            self.definitions_along(&mro, &class, name, false, false, |_| true)
-                .is_empty()
+            self.first_definition(&class, name, false, Chase::Reexports)
+                .is_none()
                 && matches!(
-                    self.inherited_external(&mro, name, false, kb),
+                    self.inherited_external(&self.mro(&class), name, false, kb),
                     Inherited::Absent
                 )
         }
@@ -7875,9 +7956,9 @@ impl ProjectDecls {
             return None;
         }
         let class = self.canonical(class);
-        for c in self.mro(&class) {
-            self.read(|k| note(&mut k.class_facts, &c));
-            let decl = self.class(&c)?;
+        for c in self.mro(&class).iter() {
+            self.read(|k| note(&mut k.class_facts, c));
+            let decl = self.class(c)?;
             if decl.rebound_attrs.contains(attr) {
                 return None;
             }
@@ -7899,8 +7980,7 @@ impl ProjectDecls {
                 defined: named.body_defined.then(|| format!("{c}.{attr}")),
                 partial,
             })?;
-            let stored =
-                self.attr_store(&c, decl, attr).is_some() || self.stores_any_attr(&c, decl);
+            let stored = self.attr_store(c, decl, attr).is_some() || self.stores_any_attr(c, decl);
             if named.annotated || !named.held.is_empty() || stored {
                 return None;
             }
@@ -7977,7 +8057,7 @@ impl ProjectDecls {
         let mut classes: BTreeSet<String> = BTreeSet::new();
         for class in instances {
             let mro = self.mro(&self.canonical(class));
-            classes.extend(mro.into_iter().filter(|c| c != "builtins.object"));
+            classes.extend(mro.iter().filter(|c| *c != "builtins.object").cloned());
         }
         let mut out = BTreeSet::new();
         for c in &classes {
@@ -7997,7 +8077,7 @@ impl ProjectDecls {
         if self.lookup_rebound(mro, name) {
             return None;
         }
-        for c in mro {
+        for c in mro.iter() {
             self.read(|k| note(&mut k.class_facts, c));
             let decl = self.class(c)?;
             if decl.members.contains(name) {
@@ -8022,14 +8102,16 @@ impl ProjectDecls {
         if !self.is_project_class(&class) {
             return self.outside(format!("{class}.{method}"));
         }
-        let mro = self.declared_mro(&class);
-        let found = self.definitions_along(&mro, &class, method, skip_self, !skip_self, |_| true);
+        // `super()` runs the definition after the class, never a subclass's override.
+        let overrides = !skip_self;
+        let found =
+            self.definitions_along(Chase::Bases, &class, method, skip_self, overrides, |_| true);
         if found.len() > CHA_CANDIDATE_LIMIT {
             return Callee::TooMany(Some(found.into()));
         }
         if found.is_empty() {
             return self
-                .inherited_external(&mro, method, skip_self, kb)
+                .inherited_external(&self.declared_mro(&class), method, skip_self, kb)
                 .callee(self);
         }
         Callee::Project(found, true)
@@ -8193,9 +8275,9 @@ impl ProjectDecls {
     /// Whether a project class along the MRO of `class` defines `__slots__`: an instance may then
     /// have no `__dict__`.
     pub fn defines_slots(&self, class: &str) -> bool {
-        self.mro(&self.canonical(class)).into_iter().any(|c| {
-            self.read(|k| note(&mut k.class_facts, &c));
-            self.class(&c)
+        self.mro(&self.canonical(class)).iter().any(|c| {
+            self.read(|k| note(&mut k.class_facts, c));
+            self.class(c)
                 .is_some_and(|d| d.members.contains("__slots__"))
         })
     }
@@ -8220,11 +8302,8 @@ impl ProjectDecls {
         if self.lookup_rebound(&mro, method) {
             return false;
         }
-        match self
-            .definitions_along(&mro, class, method, false, false, |_| true)
-            .first()
-        {
-            Some(found) => matches!(callee, Callee::Project(keys, _) if keys.contains(found)),
+        match self.first_definition(class, method, false, Chase::Reexports) {
+            Some(found) => matches!(callee, Callee::Project(keys, _) if keys.contains(&found)),
             None => match self.inherited_external(&mro, method, false, kb) {
                 // An instance without the method raises at the call: it never returns from it.
                 Inherited::Absent => true,
@@ -8314,21 +8393,17 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> Callee {
         let class = self.canonical(class);
-        let mro = self.declared_mro(&class);
-        let found = self.definitions_along(&mro, &class, method, false, false, |_| true);
-        if found.is_empty() {
-            return self
-                .inherited_external(&mro, method, false, kb)
-                .callee(self);
+        match self.first_definition(&class, method, false, Chase::Bases) {
+            Some(found) => Callee::Project(vec![found], true),
+            None => (self.inherited_external(&self.declared_mro(&class), method, false, kb))
+                .callee(self),
         }
-        Callee::Project(found, true)
     }
 
     /// The project method `name` that the MRO of the class `class` finds first (what calling it
     /// on an instance of exactly `class` runs; overrides of subclasses do not count).
     pub fn mro_method(&self, class: &str, name: &str) -> Option<FuncKey> {
-        let class = self.canonical(class);
-        self.definitions(&class, name, false, false, |_| true).pop()
+        self.mro_definition(class, name, false)
     }
 
     /// Whether a project function named `name` (its last name) may return a parameter or an
@@ -10132,6 +10207,10 @@ const AFTER_READS_OWNER: &str = "heki_effect::resolver::rebinds_after_reads";
 /// The owner of the budget of the walks to a method's overrides
 /// ([`ProjectDecls::overriding_definitions`]).
 const DEFINITIONS_OWNER: &str = "heki_effect::resolver::ProjectDecls::overriding_definitions";
+
+/// The owner of the budget of the walks along an MRO to a name's first definition
+/// ([`ProjectDecls::first_definition`]).
+const FIRST_DEFINITION_OWNER: &str = "heki_effect::resolver::ProjectDecls::first_definition";
 
 /// Whether `f` may rebind an attribute ([`may_rebind_attrs`]) on some path from one of `reads`
 /// (a value and the block returning it, in the order of the values) to that return: after the
@@ -12623,6 +12702,9 @@ pub struct TypeCtx<'a> {
     /// Per module and fixture name, the fixture renamed to that name by `name=` that the module
     /// binds to another name, built on first use (`fixtures::TypeCtx::renamed_binding`).
     fixture_renames: RefCell<FxHashMap<(String, String), fixtures::Step>>,
+    /// Per module, the names it binds by the canonical fqn of their object (`None`: past the
+    /// budget), built on first use (`fixtures::TypeCtx::bindings_by_target`).
+    fixture_bindings: RefCell<FxHashMap<String, Option<fixtures::BindingIndex>>>,
     /// Per fixture name, the plugin modules giving a fixture of that name, with its type (`None`:
     /// heki cannot tell), built on first use (`fixtures::TypeCtx::plugin_fixtures`).
     fixture_plugins: RefCell<FxHashMap<String, Option<fixtures::PluginFixtures>>>,
@@ -12747,6 +12829,7 @@ impl<'a> TypeCtx<'a> {
             seeded: None,
             fixture_joins: RefCell::default(),
             fixture_renames: RefCell::default(),
+            fixture_bindings: RefCell::default(),
             fixture_plugins: RefCell::default(),
             loaded_plugins: OnceCell::default(),
             lambda_params: FxHashMap::default(),

@@ -4193,6 +4193,48 @@ fn steps_namespace_targets() -> Vec<Step> {
     ]
 }
 
+/// A patch call's dotted target names a project module only while that module exists
+/// (`patches::named`, by the project's modules): `mock.patch("pkg.patched_api.run")` writes the
+/// guarded `pkg.patched_api:run` once `pkg/patched_api.py` is created, and stops when it is
+/// deleted, without an edit of the patching file.
+fn steps_patch_targets() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"no-patching\"\ntargets = [\"pkg.patched_api:run\"]\nforbidden-writers = [\"pkg.patching.*\"]\n"
+    );
+    let patching = "from unittest import mock\n\n\ndef test_run():\n    with mock.patch(\"pkg.patched_api.run\"):\n        pass\n";
+    vec![
+        Step::new(
+            "a function patches a dotted name no module of the project binds",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/patching.py", patching.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/patching.py", "MUT201")]),
+        Step::new(
+            "the module the name starts with is created",
+            vec![Action::Create(
+                "pkg/patched_api.py",
+                "def run():\n    pass\n".to_owned(),
+            )],
+        )
+        .reported("pkg/patching.py", &[(5, "MUT201")]),
+        Step::new(
+            "the module is deleted again",
+            vec![Action::Delete("pkg/patched_api.py")],
+        )
+        .absent(&[("pkg/patching.py", "MUT201")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/patching.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/patching.py", "MUT201")]),
+    ]
+}
+
 /// The facts of a project enumeration that callers in other modules read: its members, the data
 /// type it mixes in (the class of `value`), without one the classes of the constants its body
 /// binds the members to (`ClassDecl::body_value_kinds`), and a `__new__` that may give the
@@ -10092,6 +10134,7 @@ sessions!(editing, Session::start, {
     unstarted_workers: steps_unstarted_workers,
     module_members: steps_module_members,
     namespace_targets: steps_namespace_targets,
+    patch_targets: steps_patch_targets,
     enum_facts: steps_enum_facts,
     container_items: steps_container_items,
     helper_keys: steps_helper_keys,
@@ -12711,6 +12754,57 @@ fn lsp_diagnostics_equal_a_full_check_for_plugins_other_modules_load() {
             vec![save("tests/other/test_b.py", built)],
         )
         .absent(&[("tests/sub/test_a.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+const PYTEST_ALIAS_CONFTEST: &str = "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(db):\n    db.save()\n    return db\n";
+const PYTEST_ALIAS_MARKS: &str = "import pytest\n\nparams = pytest.mark.parametrize\n";
+const PYTEST_ALIAS_TEST: &str =
+    "from pkg.marks import params as p\n\n\n@p(\"db\", [1])\ndef test_a(client):\n    pass\n";
+
+/// A test parametrized through a name another module binds to `parametrize` opens the fixture
+/// parameter of that name: the conftest's `client(db)` follows what `pkg.marks.params` is.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_parametrize_aliases() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/db.py", FIXTURES_DB.to_owned()),
+        ("pkg/marks.py", PYTEST_ALIAS_MARKS.to_owned()),
+        ("tests/conftest.py", PYTEST_ALIAS_CONFTEST.to_owned()),
+    ];
+    let mut s = Session::start_with(
+        "lsp_oracle_parametrize_alias",
+        FIXTURES_CONFIG,
+        files,
+        false,
+    );
+    let skipping = PYTEST_ALIAS_MARKS.replace("parametrize", "skipif");
+    let steps = [
+        Step::new("initial index", Vec::new()).present(&[("tests/conftest.py", "MUT204")]),
+        Step::new(
+            "a test is parametrized through the imported alias",
+            vec![Action::Create(
+                "tests/test_a.py",
+                PYTEST_ALIAS_TEST.to_owned(),
+            )],
+        )
+        .absent(&[("tests/conftest.py", "MUT204")]),
+        Step::new(
+            "the alias names another mark",
+            vec![save("pkg/marks.py", &skipping)],
+        )
+        .present(&[("tests/conftest.py", "MUT204")]),
+        Step::new(
+            "it names parametrize again",
+            vec![save("pkg/marks.py", PYTEST_ALIAS_MARKS)],
+        )
+        .absent(&[("tests/conftest.py", "MUT204")]),
     ];
     let mut failures = Vec::new();
     for step in &steps {

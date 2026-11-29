@@ -1,8 +1,8 @@
 //! The entries of the contracts' allowing keys that allowed an access in a run
 //! (`unused-allowances`). The rules mark an entry where its contract stops at it for an access
-//! it would report with no allowances (`mut_rules::Allowance`, the import and invalidation
-//! rules), and `heki check` reports the entries left unmarked after a run over the
-//! whole project. An entry that names code no access goes through allows nothing, whatever
+//! it would report with no allowances (`mut_rules::Allowance`, the import, invalidation, and
+//! effect-boundary rules), and `heki check` reports the entries left unmarked after a run over
+//! the whole project. An entry that names code no access goes through allows nothing, whatever
 //! else it names.
 
 use crate::selection::RuleSelection;
@@ -20,7 +20,7 @@ struct Kind {
     keys: &'static [&'static str],
 }
 
-const KINDS: [Kind; 5] = [
+const KINDS: [Kind; 6] = [
     Kind {
         kind: "write-owners",
         rule: "MUT201",
@@ -66,6 +66,16 @@ const KINDS: [Kind; 5] = [
         rule: "MUT208",
         keys: &["exempt-writers", "exempt-decorators"],
     },
+    Kind {
+        kind: "effect-boundaries",
+        rule: "EFF201",
+        keys: &[
+            "allowed-callees",
+            "allow-writes",
+            "allow-reads",
+            "exempt-decorators",
+        ],
+    },
 ];
 
 /// One contract as the judgment of its allowances reads it.
@@ -89,7 +99,7 @@ fn names(entries: &[heki_env::ExemptDecorator]) -> Vec<&str> {
 }
 
 fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
-    let [write, read, call, import, invalidation] = &KINDS;
+    let [write, read, call, import, invalidation, effect] = &KINDS;
     let mut out = Vec::new();
     let mut add = |kind, index, name, judged, lists| {
         out.push(Contract {
@@ -144,6 +154,15 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             r.unused_allowances,
             vec![texts(&r.exempt_writers), names(&r.exempt_decorators)],
         );
+    }
+    for (i, r) in config.effect_boundaries.iter().enumerate() {
+        let lists = vec![
+            texts(&r.allowed_callees),
+            texts(&r.allow_writes),
+            texts(&r.allow_reads),
+            names(&r.exempt_decorators),
+        ];
+        add(effect, i, &r.name, r.unused_allowances, lists);
     }
     out
 }

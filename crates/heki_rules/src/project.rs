@@ -520,9 +520,7 @@ impl NestedTrees {
     /// Whether the working tree that holds the parent of `rel` (relative to the scope) leaves it
     /// out.
     fn ignores(&mut self, rel: &Path, is_dir: bool) -> bool {
-        let Some(parent) = rel.parent() else {
-            return false;
-        };
+        let parent = rel.parent().unwrap_or(Path::new(""));
         let Some(tree) = self.tree_holding(parent) else {
             return false;
         };
