@@ -6,7 +6,7 @@
 use super::{ModuleDecls, ProjectDecls, TypeCtx, module_prefix, note, split_top_level};
 use crate::ModuleInput;
 use crate::types::{Elem, Ty};
-use heki_ir::walk::Budget;
+use heki_ir::walk::{Budget, FnShape};
 use heki_ir::{
     BuiltinKind, ConstLiteral, FunctionKind, GlobalStores, InstKind, IrFunction, VarId,
     grown_by_functions,
@@ -217,15 +217,8 @@ impl PytestDecls {
             .flat_map(|b| &b.insts)
             .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
             .collect();
-        // A name the body assigns reads as a copy of the value assigned.
-        let origin = |var: VarId| {
-            let mut def = defs.get(&var);
-            while let Some(InstKind::Copy { src, .. }) = def {
-                def = defs.get(src);
-            }
-            def
-        };
         let parametrize = |text: &str| text.rsplit('.').next() == Some("parametrize");
+        let mut read_names = ReadNames::new(body);
         for i in body.blocks.iter().flat_map(|b| &b.insts) {
             let (read, args, kwargs) = match &i.kind {
                 InstKind::MethodCall {
@@ -245,7 +238,7 @@ impl PytestDecls {
                     kwargs,
                     ..
                 } => {
-                    let Some(recv) = read_name(body, &defs, *recv) else {
+                    let Some(recv) = read_names.of(*recv) else {
                         continue;
                     };
                     (format!("{recv}.{method}"), args, kwargs)
@@ -258,18 +251,15 @@ impl PytestDecls {
                     ..
                 } => {
                     let named_parametrize = parametrize(callee)
-                        || (decls.resolve_dotted(callee, false))
-                            .is_some_and(|s| parametrize(&s))
-                        || callee_var.and_then(origin).is_some_and(
-                            |d| matches!(d, InstKind::AttrLoad { attr, .. } if attr == "parametrize"),
-                        );
+                        || (decls.resolve_dotted(callee, false)).is_some_and(|s| parametrize(&s))
+                        || callee_var.is_some_and(|v| read_names.reads_parametrize(v));
                     if named_parametrize {
                         self.parametrized.extend(argnames(&defs, args, kwargs));
                         continue;
                     }
                     // The name the callee reads, through the body's own names for it (`local =
                     // params` in a class body).
-                    let read = callee_var.and_then(|v| read_name(body, &defs, v));
+                    let read = callee_var.and_then(|v| read_names.of(v));
                     (read.unwrap_or_else(|| callee.clone()), args, kwargs)
                 }
                 _ => continue,
@@ -310,32 +300,54 @@ fn argnames(
     }
 }
 
-/// The dotted name the body's value `var` is read from (`params`, `marks.params`), through the
-/// copies and attribute loads of the body, to a global it loads or a name the body binds (an
-/// import). Copies in dead code can close a cycle, which ends the walk after a step per
-/// definition.
-fn read_name(body: &IrFunction, defs: &FxHashMap<VarId, &InstKind>, var: VarId) -> Option<String> {
-    let mut attrs = Vec::new();
-    let mut var = var;
-    for _ in 0..=defs.len() {
-        let name = match defs.get(&var) {
-            Some(InstKind::Copy { src, .. }) => {
-                var = *src;
-                continue;
-            }
-            Some(InstKind::AttrLoad { obj, attr, .. }) => {
-                attrs.push(attr.as_str());
-                var = *obj;
-                continue;
-            }
-            Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => name,
-            _ => body.var_name(var)?,
-        };
-        attrs.push(name);
-        attrs.reverse();
-        return Some(attrs.join("."));
+/// The dotted names the values of a body are read from (`params`, `marks.params`), through its
+/// copies and attribute loads, to a global it loads or a name it binds (an import). Each value a
+/// walk starts from or reaches keeps its answer, so the calls on one value walk its chain once.
+struct ReadNames<'b> {
+    shape: FnShape<'b>,
+    known: FxHashMap<VarId, Option<String>>,
+}
+
+impl<'b> ReadNames<'b> {
+    fn new(body: &'b IrFunction) -> Self {
+        Self {
+            shape: FnShape::new(body),
+            known: FxHashMap::default(),
+        }
     }
-    None
+
+    /// `var` is a copy of an attribute `parametrize` (`params = pytest.mark.parametrize` in a
+    /// class body).
+    fn reads_parametrize(&self, var: VarId) -> bool {
+        let root = self.shape.copy_root(var);
+        let def = self.shape.inst(root).map(|i| &i.kind);
+        matches!(def, Some(InstKind::AttrLoad { attr, .. }) if attr == "parametrize")
+    }
+
+    fn of(&mut self, var: VarId) -> Option<String> {
+        let start = self.shape.copy_root(var);
+        let mut attrs: Vec<&'b str> = Vec::new();
+        let mut v = start;
+        let base = loop {
+            if let Some(known) = self.known.get(&v) {
+                break known.clone();
+            }
+            match self.shape.inst(v).map(|i| &i.kind) {
+                Some(InstKind::AttrLoad { obj, attr, .. }) => {
+                    attrs.push(attr);
+                    v = self.shape.copy_root(*obj);
+                }
+                Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
+                    break Some(name.clone());
+                }
+                _ => break self.shape.f.var_name(v).map(str::to_owned),
+            }
+        };
+        let name =
+            base.map(|base| (attrs.iter().rev()).fold(base, |name, attr| format!("{name}.{attr}")));
+        self.known.insert(start, name.clone());
+        name
+    }
 }
 
 /// The arguments of a call that may fill `parametrize`'s argnames and argvalues: the positional

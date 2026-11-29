@@ -3645,6 +3645,27 @@ fn fixtures_of_many_names_are_looked_up_by_name() {
     }
 }
 
+/// A test module renaming an imported module through six thousand copies, then calling a
+/// function of it through the last name six thousand times: the name each call reads is walked
+/// once per value, not once per call.
+#[test]
+fn calls_through_a_long_chain_of_names_read_it_once() {
+    let found = check_linear(6_000, |n| {
+        let mut lines = vec!["import pkg.marks as m0".to_owned()];
+        lines.extend((1..=n).map(|i| format!("m{i} = m{}", i - 1)));
+        lines.extend((0..n).map(|i| format!("m{n}.params(\"x{i}\", [{i}])")));
+        let p = Project::new(&format!("bounds_fixture_alias_chain_{n}"));
+        p.write("pkg/__init__.py", "")
+            .write(
+                "pkg/marks.py",
+                "import pytest\n\nparams = pytest.mark.parametrize\n",
+            )
+            .write("tests/test_chain.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// A call-owners contract reporting each call of `Db.save` outside `pkg.db`.
 const FIXTURE_CONTRACT: &str = r#"[project]
 name = "t"
