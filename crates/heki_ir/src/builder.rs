@@ -807,6 +807,8 @@ struct FnBuilder<'m, 'a> {
     statement_uses: Vec<(VarId, Span)>,
     /// `IrFunction::pytestmark`.
     pytestmark: Vec<(String, Mark)>,
+    /// How many suites the statement being lowered is in: 1 for a statement of the body itself.
+    suite_depth: u32,
     /// The annotations the function evaluates (`ModuleIr::annotations`).
     annotations: Vec<Span>,
     /// The `type` statement values of the function (`ModuleIr::type_values`).
@@ -910,6 +912,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             finally_bodies: Vec::new(),
             statement_uses: Vec::new(),
             pytestmark: Vec::new(),
+            suite_depth: 0,
             annotations: Vec::new(),
             type_values: Vec::new(),
             introspection_locals: FxHashMap::default(),
@@ -1112,6 +1115,12 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         if let Some(renamed) = self.resolve_comp_rename(raw_name) {
             self.write_local(&renamed, self.cur_bb, val);
             return;
+        }
+        if raw_name == "pytestmark" {
+            // Any other binding leaves a value heki does not read: a conditional assignment, an
+            // augmented one, a loop target. `note_pytestmark` records the marks again after an
+            // assignment of the body itself.
+            self.pytestmark.clear();
         }
         let name = self.scope_name(raw_name);
         let raw_name = name.as_ref();
@@ -1474,9 +1483,11 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     }
 
     fn lower_suite(&mut self, stmts: &'a [Stmt]) {
+        self.suite_depth += 1;
         for stmt in stmts {
             self.lower_stmt(stmt);
         }
+        self.suite_depth -= 1;
     }
 
     fn lower_stmt(&mut self, stmt: &'a Stmt) {
@@ -1790,10 +1801,12 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     }
 
     /// Record the marks a module or class body assigns to `pytestmark`: pytest applies them to
-    /// the tests it collects there, and only the last assignment is left when the body ends.
+    /// the tests it collects there. Only a statement of the body itself, not one under a
+    /// condition, a loop, or a `try`, fixes the value the body ends with.
     fn note_pytestmark(&mut self, a: &ast::StmtAssign) {
         let names_it = |t: &Expr| matches!(t, Expr::Name(n) if n.id.as_str() == "pytestmark");
-        if !(self.is_module_body || self.is_class_body) || !a.targets.iter().any(names_it) {
+        let in_body = self.suite_depth == 1 && (self.is_module_body || self.is_class_body);
+        if !in_body || !a.targets.iter().any(names_it) {
             return;
         }
         let elements: Vec<&Expr> = match &*a.value {

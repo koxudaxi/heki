@@ -19,8 +19,9 @@
 //! for many parameters, or from many implementations of one call, and the type expressions aliases
 //! and casts spell, the names a module `__getattr__` serves, and the parameters functions return
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
-//! the instance a model's `save` hands `super()` through the copies a loop carries, and the calls
-//! through hundreds of values an effect boundary allows.
+//! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
+//! through hundreds of values an effect boundary allows, and the marks the class bodies around
+//! many nested methods pass on to them.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -10483,4 +10484,50 @@ fn a_save_handing_super_an_instance_through_loop_copies_takes_linear_steps() {
     };
     assert_eq!(exact_creates(check(&shape(4))), 1);
     assert_eq!(exact_creates(check_linear(1600, shape)), 1);
+}
+
+/// `chains` decorated classes, each holding classes nested `depth` deep with a test in each, the
+/// methods of a contract's `exempt-decorators`, and one test without the mark.
+fn exempt_marks_down_nested_classes(chains: usize, depth: usize) -> String {
+    let mut out = vec!["import pytest".to_owned()];
+    for c in 0..chains {
+        out.push(String::new());
+        out.push(format!("@pytest.mark.allow_fail(\"chain {c}\")"));
+        for d in 0..depth {
+            let indent = "    ".repeat(d);
+            out.push(format!("{indent}class TestC{c}D{d}:"));
+            out.push(format!("{indent}    def test_{d}(self):"));
+            out.push(format!("{indent}        pytest.fail(\"x\")"));
+        }
+    }
+    out.extend(["", "def test_plain():", "    pytest.fail(\"x\")"].map(str::to_owned));
+    out.join("\n") + "\n"
+}
+
+/// The marks a class body passes on to the functions in it are decided once per body, not walked
+/// up again from each method: every test below a decorated class is exempt, and only the one
+/// without the mark is reported.
+#[test]
+fn the_marks_of_nested_classes_are_decided_once_per_body() {
+    let config = "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"no-fail\"\n\
+                  targets = [\"pytest.fail\"]\nforbidden-callers = [\"tests.*\"]\n\
+                  exempt-decorators = [{ name = \"pytest.mark.allow_fail\" }]\n";
+    let depth = 8;
+    let chains = 600;
+    let found = check_linear(chains, |chains| {
+        let p = Project::new(&format!("bounds_exempt_marks_{chains}"));
+        p.write("pyproject.toml", config)
+            .write("tests/__init__.py", "")
+            .write(
+                "tests/test_x.py",
+                &exempt_marks_down_nested_classes(chains, depth),
+            );
+        p
+    });
+    let reported: Vec<(&str, u64)> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    let plain_call = (chains * (2 + 3 * depth) + 4) as u64;
+    assert_eq!(reported, [("test_plain", plain_call)], "{found:#?}");
 }

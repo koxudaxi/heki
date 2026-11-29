@@ -211,6 +211,52 @@ class TestM:
     );
 }
 
+/// A `pytestmark` the body may or may not end with (assigned under a condition, or changed after
+/// its assignment) exempts nothing; a later assignment of the body itself does.
+#[test]
+fn a_pytestmark_the_body_may_not_end_with_exempts_nothing() {
+    let source = "\
+import sys
+
+import pytest
+
+pytestmark = []
+if sys.platform == \"win32\":
+    pytestmark = pytest.mark.allow_fail(\"only on Windows\")
+
+
+def test_m():
+    pytest.fail(\"x\")
+
+
+class TestLater:
+    pytestmark = [pytest.mark.allow_fail(\"first\")]
+    pytestmark += [pytest.mark.slow]
+
+    def test_n(self):
+        pytest.fail(\"x\")
+
+
+class TestOverwritten:
+    if sys.platform == \"win32\":
+        pytestmark = []
+    pytestmark = [pytest.mark.allow_fail(\"the body ends with it\")]
+
+    def test_o(self):
+        pytest.fail(\"x\")
+";
+    let p = project("exempt_conditional_mark", CALL_CONTRACT, "", source);
+    let (_, found, stderr) = check(&p);
+    assert_eq!(
+        found,
+        [
+            report(11, "MUT204", "test_m"),
+            report(19, "MUT204", "TestLater.test_n"),
+        ],
+        "{stderr}"
+    );
+}
+
 /// A helper that only runs inside exempt functions is allowed, in another module too; one that
 /// also runs in a function without the mark is reported.
 #[test]

@@ -922,14 +922,17 @@ pub struct IrFunction {
     /// The scope whose code makes this one: the function, class body, or module body holding
     /// its `def`, `class`, `lambda`, or comprehension (`None` for the module body). The
     /// functions around a scope are not always those its qualname names: a definition under a
-    /// `global` declaration of its name is named as a module-level one.
+    /// `global` declaration of its name is named as a module-level one. It is an earlier
+    /// function of the module: a scope's id is taken before its body is lowered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enclosing: Option<FunctionId>,
     /// Each decorator as a [`Mark`], in the order of [`Self::decorators`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decorator_marks: Vec<Mark>,
     /// A module or class body: the marks its last `pytestmark = ...` statement assigns, each
-    /// element of a list or tuple display (or the one value) with its source text.
+    /// element of a list or tuple display (or the one value) with its source text. None when
+    /// that statement is under a condition, a loop, or a `try`, or another binding of the name
+    /// follows it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pytestmark: Vec<(String, Mark)>,
 }

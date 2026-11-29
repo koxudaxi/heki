@@ -226,6 +226,9 @@ fn extract_module(
     }
     let mut cell_aliases = CellAliases::default();
     let mut imported_by_name: Vec<ImportSite> = Vec::new();
+    let scope_marks = (contracts.map(|c| c.exempt_decorators()))
+        .filter(|listed| !listed.is_empty())
+        .map(|listed| crate::exempt_marks::ScopeMarks::new(input.ir, cx.module, listed));
     for f in &input.ir.functions {
         if f.is_class_body || (is_overload(f) && implemented.contains(func_qualname(f))) {
             continue;
@@ -234,10 +237,8 @@ fn extract_module(
             module: input.module_name.clone(),
             qualname: func_qualname(f).to_owned(),
         };
-        let marks = match contracts.map(|c| c.exempt_decorators()) {
-            Some(listed) if !listed.is_empty() && !f.is_module_body => {
-                crate::exempt_marks::marks_of(input.ir, f, cx.module, listed)
-            }
+        let marks = match &scope_marks {
+            Some(scopes) if !f.is_module_body => scopes.of(f),
             _ => Vec::new(),
         };
         let shape = FnShape::new(f);

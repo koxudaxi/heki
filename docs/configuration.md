@@ -589,8 +589,10 @@ def test_bad():
   exempts too.
 - A function carries the decorator when pytest applies the marker to it: written on the
   function, on a class around it (pytest applies a class's marks to its methods), or through a
-  `pytestmark = ...` of its class or module (one value, or a list or tuple of them). A function
-  nested in another function's body carries only its own decorators. A mark on one case
+  `pytestmark = ...` of its class or module (one value, or a list or tuple of them). Only the
+  value the body ends with counts: a `pytestmark` assigned under a condition, in a loop or a
+  `try`, or changed after its assignment (`+=`) exempts nothing. A function nested in another
+  function's body carries only its own decorators. A mark on one case
   (`pytest.param(..., marks=...)`) exempts nothing.
 - The decorator is resolved as any name is: `import pytest`, `from pytest import mark`, or
   `mark = pytest.mark` followed by `@mark.allow_fail("...")` all name `pytest.mark.allow_fail`.
