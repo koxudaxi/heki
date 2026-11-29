@@ -6192,18 +6192,23 @@ impl<'a> Extractor<'a> {
                 // class defines the method itself: then what that method does is in its
                 // summary (`Stats.clear()` may change nothing).
                 let changes_recv = !calls_property && !matches!(callee, Callee::Project(..));
-                let (changed, changed_args) = self.unbound_receiver(*recv, args);
-                if container_mutator(method) && changes_recv {
+                let handed = self.unbound_receiver(*recv, args, *star_from);
+                let changed = handed.filter(|_| changes_recv);
+                if let Some((obj, obj_args)) = changed
+                    && container_mutator(method)
+                {
                     let plain = kwargs.is_empty() && star_from.is_none();
-                    self.container_method(changed, method, changed_args, plain, span);
-                    for a in changed_args {
+                    self.container_method(obj, method, obj_args, plain, span);
+                    for a in obj_args {
                         if matches!(method.as_str(), "append" | "insert" | "add" | "setdefault") {
                             self.note_escape(*a);
                         }
                     }
                 }
-                if changes_recv && let Some(change) = iterations::method_change(method) {
-                    self.container_change(changed, change, span);
+                if let Some((obj, _)) = changed
+                    && let Some(change) = iterations::method_change(method)
+                {
+                    self.container_change(obj, change, span);
                 }
                 // `obj.__dict__.get("attr"[, default])`, `.pop(key)`, `.setdefault(key, v)` and
                 // `.popitem()` return a value of the namespace: a read of that key, or of a name
@@ -6214,10 +6219,13 @@ impl<'a> Extractor<'a> {
                     "pop" | "setdefault" | "popitem" => !self.shape.readers(*dst).is_empty(),
                     _ => false,
                 };
-                if returns_entry && let Some(owner) = self.dict_of.get(&changed).cloned() {
+                if returns_entry
+                    && let Some((obj, obj_args)) = handed
+                    && let Some(owner) = self.dict_of.get(&obj).cloned()
+                {
                     let key = match method.as_str() {
                         "popitem" => None,
-                        _ => changed_args.first().and_then(|a| self.resolved_str(*a)),
+                        _ => obj_args.first().and_then(|a| self.resolved_str(*a)),
                     };
                     match key {
                         Some(k) => self.typed_read(owner, &k, ReadKind::DictDirect, span),
@@ -7640,19 +7648,26 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// The object a method call on `recv` with the positional arguments `args` works on, and
-    /// the arguments it is handed: the receiver, or, for a method looked up on a builtin
-    /// container class (`list.append(obj, v)`, `dict.update(obj, other)`), the first argument,
-    /// which the unbound method takes as its `self`.
-    fn unbound_receiver<'v>(&self, recv: VarId, args: &'v [VarId]) -> (VarId, &'v [VarId]) {
+    /// The object a method call on `recv` with the positional arguments `args` (unpacked from
+    /// `star_from` on) works on, and the arguments it is handed: the receiver, or, for a method
+    /// looked up on a builtin container class (`list.append(obj, v)`, `dict.update(obj, other)`),
+    /// the first argument, which the unbound method takes as its `self`; `None` when that
+    /// argument is not one heki sees (`list.append(*pair)`, `list.clear()`).
+    fn unbound_receiver<'v>(
+        &self,
+        recv: VarId,
+        args: &'v [VarId],
+        star_from: Option<u8>,
+    ) -> Option<(VarId, &'v [VarId])> {
         let on_class = matches!(
             self.val(recv),
             Some(Val::Ref(class) | Val::Class(class)) if BUILTIN_CONTAINERS.contains(&class.as_str())
         );
-        match args.split_first() {
-            Some((first, rest)) if on_class => (*first, rest),
-            _ => (recv, args),
+        if !on_class {
+            return Some((recv, args));
         }
+        let (first, rest) = args.split_first()?;
+        (star_from != Some(0)).then_some((*first, rest))
     }
 
     /// [`ProjectDecls::method_not_overridden`], asked once per function for each class, method,

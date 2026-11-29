@@ -3242,6 +3242,10 @@ def merge(target, extra):
     dict.update(target, extra)
 
 
+def add_unpacked(pair):
+    list.append(*pair)
+
+
 def add_bound(items):
     items.append(1)
 
@@ -3310,6 +3314,7 @@ fn changes_land_on_the_object_the_call_hands_over() {
         ("m.Rows.append", &["self"], "impure"),
         ("m.add", &["target"], "impure"),
         ("m.merge", &["target"], "impure"),
+        ("m.add_unpacked", &[], ""),
         ("m.add_bound", &["items"], "impure"),
         ("m.copies", &[], "pure"),
         ("m.set_named", &["obj"], "impure"),
