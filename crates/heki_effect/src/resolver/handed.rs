@@ -318,6 +318,29 @@ fn receiver_call(
     Some(call)
 }
 
+/// The function's own parameters (bit `i`) `var` may be as itself, as [`Values::params`] finds
+/// them: a call of `var` is a call of each in [`FunctionDecl::calls_params`].
+pub(crate) fn own_params(shape: &FnShape<'_>, f: &IrFunction, var: VarId) -> u64 {
+    (binding::choices(shape, f, var)).fold(0, |m, v| {
+        m | binding::own_param(f, v).map_or(0, |i| 1u64 << i)
+    })
+}
+
+impl FunctionDecl {
+    /// The parameters a call handing values on ([`Self::handing`]) may bind: every one when it
+    /// calls a nested function, which reads them through its closure cells.
+    pub(crate) fn hands_on_params(&self) -> u64 {
+        (self.handing.iter().flatten()).fold(0, |m, h| {
+            if h.nested {
+                return u64::MAX;
+            }
+            let positional = h.call.positional.iter().flatten();
+            let keywords = h.call.keywords.iter().map(|(_, p)| p);
+            m | positional.chain(keywords).fold(0, |m, p| m | bit(*p))
+        })
+    }
+}
+
 /// The parameter a mask of [`Values::params`] names, when it names one.
 fn one_param(mask: u64) -> Option<u8> {
     (mask.count_ones() == 1).then(|| u8::try_from(mask.trailing_zeros()).ok())?

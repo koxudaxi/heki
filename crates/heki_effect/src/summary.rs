@@ -43,11 +43,11 @@ use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, ArgValue, AttrKeyPath, BoundCallee, CallHop,
     CallSite, CallTarget, CallTests, CellChange, ComputedRead, Construction, ContainerParams,
     ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, FileSummary, FuncKey,
-    GuardSubject, HandedState, Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven,
-    ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts,
-    OverrideRoles, PerItem, ProjectDecls, ReadKind, ReturnsNew, Runner, SharedLine, SharedState,
-    SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff,
-    Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
+    GuardSubject, HandedBy, HandedState, Implementers, InputGuard, Items, KeptFacts, ListedCache,
+    MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts,
+    OverrideRoles, ParamCall, PerItem, ProjectDecls, ReadKind, ReturnsNew, Runner, SharedLine,
+    SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
+    UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
 };
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
@@ -616,6 +616,8 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         .extend(other.transitive_exec_effects);
     into.add_ways_of(&other.exec_chains, other.witness_ways.as_deref());
     into.must_exec = Some(Box::new(MustExec::of_name_bound_twice()));
+    // Which definition a caller runs is not known: neither one's calls of its parameters.
+    into.param_calls = None;
     into.mutates_params |= other.mutates_params;
     // Typed only where both definitions type it.
     into.typed_params &= other.typed_params;
@@ -3345,6 +3347,7 @@ impl<'a> Extractor<'a> {
             }
         }
         self.must_through_one_of();
+        self.param_call_facts();
         if self.contracts.is_some_and(|c| c.import_probes()) {
             self.import_probes();
         }
@@ -4354,6 +4357,7 @@ impl<'a> Extractor<'a> {
             offloads_to: OffloadsTo::Thread,
             binds_recv: false,
             handed_callable: None,
+            handed_by: None,
             per_item: None,
             dispatch: None,
             result_discarded: false,
@@ -7923,6 +7927,7 @@ impl<'a> Extractor<'a> {
                         offloads_to: OffloadsTo::Thread,
                         binds_recv: false,
                         handed_callable: None,
+                        handed_by: None,
                         per_item: None,
                         dispatch: None,
                         result_discarded: false,
@@ -8290,8 +8295,11 @@ impl<'a> Extractor<'a> {
                     let ran = |s: &mut Self, handing| {
                         (s.handed_callable(bb, handing, call)).is_some_and(|(_, complete)| complete)
                     };
-                    let called =
-                        (run.called).map(|awaited| ran(self, Handing::Param { value, awaited }));
+                    let called = (run.called).map(|awaited| {
+                        let handing = Handing::Param { value, awaited };
+                        let handed = self.handed_callable(bb, handing, call);
+                        self.name_helper(at, &run, handed)
+                    });
                     // Every member gets its site, complete or not.
                     let mut members = (!run.members.is_empty()).then_some(true);
                     for &(name, awaited) in &run.members {
@@ -8658,6 +8666,80 @@ impl<'a> Extractor<'a> {
         Some((site, complete))
     }
 
+    /// [`EffectSummary::param_calls`]: of each parameter the declaration counts the function's
+    /// own calls of in `FunctionDecl::calls_params` and no call handing values on may bind, the
+    /// guards every one of those calls needs, and whether one that can be no other value returned
+    /// whenever the function returns normally.
+    fn param_call_facts(&mut self) {
+        let Some(decl) = self.cx.project.function_decl(self.key) else {
+            return;
+        };
+        let own = decl.calls_params & !decl.hands_on_params();
+        if own == 0 {
+            return;
+        }
+        let mut calls: BTreeMap<u8, ParamCall> = BTreeMap::new();
+        let cx = self.guard_inputs();
+        for bb in &self.f.blocks {
+            for (index, inst) in bb.insts.iter().enumerate() {
+                let InstKind::Call {
+                    callee_var: Some(callee),
+                    ..
+                } = &inst.kind
+                else {
+                    continue;
+                };
+                let params = crate::resolver::own_params(self.shape, self.f, *callee) & own;
+                if params == 0 {
+                    continue;
+                }
+                let guards = self.guards.occurrence(&cx, bb.id);
+                let returned = params.count_ones() == 1
+                    && (self.must_run.get(&(bb.id, index))).is_some_and(|run| run.returned);
+                for k in (0..64u8).filter(|k| params & (1u64 << k) != 0) {
+                    match calls.entry(k) {
+                        std::collections::btree_map::Entry::Vacant(slot) => {
+                            slot.insert(ParamCall {
+                                guards: guards.clone(),
+                                on_every_return: returned,
+                            });
+                        }
+                        std::collections::btree_map::Entry::Occupied(slot) => {
+                            let call = slot.into_mut();
+                            call.guards.join(&guards);
+                            call.on_every_return |= returned;
+                        }
+                    }
+                }
+            }
+        }
+        self.summary.param_calls = (!calls.is_empty()).then(|| Box::new(calls));
+    }
+
+    /// Name the project callee `run` binds at the call of site `at` on the site `handed` made of
+    /// what the callee runs through the parameter (`CallSite::handed_by`). Returns whether that
+    /// site names every function the value can be.
+    fn name_helper(
+        &mut self,
+        at: usize,
+        run: &HandedRun<'_>,
+        handed: Option<(usize, bool)>,
+    ) -> bool {
+        let Some((site, complete)) = handed else {
+            return false;
+        };
+        let callees = self.sites[at].project_callees();
+        let sole = callees.len() == 1;
+        if let Some(helper) = callees.get(run.callee).cloned() {
+            self.sites[site].handed_by = Some(Box::new(HandedBy {
+                helper,
+                param: run.slot,
+                complete: complete && sole,
+            }));
+        }
+        complete
+    }
+
     /// A project function handed to the library call `call` of `symbol` that calls it without
     /// awaiting what it returns (`OptInTables::unawaited_handoffs`): the callable the catalog
     /// names (`heki_kb::EffectiveEcosystemKb::unawaited_callable`), through a
@@ -8950,6 +9032,7 @@ impl<'a> Extractor<'a> {
             offloads_to: OffloadsTo::Thread,
             binds_recv: false,
             handed_callable: None,
+            handed_by: None,
             per_item: None,
             dispatch: None,
             result_discarded: false,
@@ -10441,6 +10524,7 @@ fn role_site(
         offloads_to: site.offloads_to,
         binds_recv: site.binds_recv,
         handed_callable: site.handed_callable,
+        handed_by: site.handed_by.clone(),
         per_item: site.per_item.clone(),
         dispatch: site.dispatch.clone(),
         result_discarded: false,

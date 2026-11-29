@@ -62,6 +62,7 @@ pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
 };
 pub use forwarded::{ForwardedReturn, ForwardingCall};
+pub(crate) use handed::own_params;
 pub use handed::{CalledMember, HandingCall};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;

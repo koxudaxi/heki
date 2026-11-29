@@ -280,6 +280,17 @@ pub const WITNESS_LIMIT: usize = 8;
 pub const PROVIDED_LIMIT: usize = 16;
 pub const PROVIDED_CHAIN_LIMIT: usize = 32;
 
+/// What a function's own calls of one of its parameters have in common
+/// ([`EffectSummary::param_calls`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamCall {
+    /// The guards every call of it needs, in the function's terms.
+    pub guards: EffectGuards,
+    /// A call that can be no other value returned whenever the function returns normally.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_every_return: bool,
+}
+
 /// The execution effects a function has run whenever it returns normally, each by a chain on
 /// which every call is made on every path that returns (exception edges included), every
 /// call's targets are all the implementations it can run (R2, R5), and the last call is a
@@ -1246,6 +1257,11 @@ pub struct EffectSummary {
     /// What the function has run whenever it returns normally ([`MustExec`]); `None` when it
     /// established nothing, or when no enabled rule reads it ([`OptInFacts::must_effects`]).
     pub must_exec: Option<Box<MustExec>>,
+    /// The parameters (by position) the function calls itself and hands on to no call
+    /// ([`ParamCall`]); `None` for none. A caller handing it a function reads them at the site of
+    /// that function ([`CallSite::handed_by`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_calls: Option<Box<BTreeMap<u8, ParamCall>>>,
 
     // Family 1: Mutation & State Effect (MUT1xx / MUT2xx)
     pub mutates_params: u64,
@@ -2737,6 +2753,11 @@ pub struct CallSite {
     /// `sorted(xs, key=f)`). Run on a worker, the callees take the positional arguments after
     /// it; through a sync facade or per item, none of the call's.
     pub handed_callable: Option<u8>,
+    /// For a callable a project callee runs through the parameter it binds (`Runner::Helper`):
+    /// that callee as the call binds it, read with its facts of its own calls of the parameter
+    /// ([`ProjectIndex::handed_call`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_by: Option<Box<HandedBy>>,
     /// For a callable a builtin (`Runner::PerItem`) or a pool's worker (`Runner::Worker`:
     /// `ex.map(f, xs)`) calls once per item: the API and where it takes the items from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2893,10 +2914,23 @@ pub enum Runner {
     /// value of the caller.
     PerItem,
     /// On the caller's thread, by a project callee it is handed to, through the parameter that
-    /// callee calls (`each(xs, visit)` calling `visit`): whether, on which paths, and how often
-    /// the callee calls it are the callee's, so no fact of the site holds on every path. A callee
-    /// run on a worker runs it there (`Runner::Worker`).
+    /// callee calls (`each(xs, visit)` calling `visit`): whether and on which paths the callee
+    /// calls it are the callee's facts of its own calls of the parameter, which the site reads
+    /// through [`CallSite::handed_by`]; how often it calls it is not modeled. A callee run on a
+    /// worker runs it there (`Runner::Worker`).
     Helper,
+}
+
+/// The project callee that runs the callable of a site through its parameter `param`
+/// ([`CallSite::handed_by`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandedBy {
+    /// The callee, with the origins of its parameters at the call.
+    pub helper: BoundCallee,
+    pub param: u8,
+    /// The site names every function the value bound to `param` can be, and the call binds no
+    /// other project callee than `helper`.
+    pub complete: bool,
 }
 
 /// A builtin or a pool calling the callees of a site once per item ([`CallSite::per_item`]):
@@ -3780,6 +3814,7 @@ impl ProjectIndex {
                             site,
                             bc,
                             facts.exec_guards.get(&e),
+                            (self.handed_call(site)).map(|(by, call)| (&by.helper, &call.guards)),
                             &self.param_capacities,
                         ) else {
                             continue;
@@ -3845,6 +3880,32 @@ impl ProjectIndex {
     /// Final summary of `func`, if known.
     pub fn summary(&self, func: &FuncKey) -> Option<&EffectSummary> {
         self.shared_summary(func).map(Arc::as_ref)
+    }
+
+    /// The project callee running the callable of `site` through its parameter, with its facts
+    /// of its own calls of that parameter ([`CallSite::handed_by`], [`EffectSummary::param_calls`]),
+    /// when it has them.
+    pub(crate) fn handed_call<'s>(
+        &'s self,
+        site: &'s CallSite,
+    ) -> Option<(&'s HandedBy, &'s ParamCall)> {
+        let by = (site.handed_by.as_deref()).filter(|_| site.runner == Runner::Helper)?;
+        let calls = self.summary(&by.helper.callee)?.param_calls.as_deref()?;
+        Some((by, calls.get(&by.param)?))
+    }
+
+    /// [`CallSite::runs_targets_here`], or a callable a project helper the call names alone runs on
+    /// every normal return of its own ([`Self::handed_call`]): then the site's completeness and
+    /// paths are about its targets' bodies too.
+    pub(crate) fn runs_targets_at(&self, site: &CallSite) -> bool {
+        site.runs_targets_here()
+            || (site.role == SiteRole::Call
+                && self.handed_call(site).is_some_and(|(by, call)| {
+                    by.complete
+                        && call.on_every_return
+                        && (self.summary(&by.helper.callee))
+                            .is_some_and(|h| !h.decorator_may_replace)
+                }))
     }
 
     /// The final `MUT119` fact of `func` ([`fresh::FreshReturns::resolved`]), if it has one.
