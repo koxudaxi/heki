@@ -2726,6 +2726,8 @@ impl<'a> Extractor<'a> {
     fn bind_global(&mut self, name: &str, span: Span) {
         if !self.f.is_module_body {
             self.change_global(name, span);
+            let module = self.key.module.clone();
+            self.namespace_access(&module, name, AccessKind::NamespaceWrite(None), span);
         }
     }
 
@@ -3310,6 +3312,7 @@ impl<'a> Extractor<'a> {
             self.path_facts();
         }
         let reads_external = self.contracts.is_some_and(|c| c.reads_external());
+        let names_namespaces = self.contracts.is_some_and(|c| c.names_namespaces());
         let computed_reads = self.contracts.is_some_and(|c| c.computed_reads());
         for bb in &f.blocks {
             for (index, inst) in bb.insts.iter().enumerate() {
@@ -3317,6 +3320,9 @@ impl<'a> Extractor<'a> {
                 self.visit(bb.id, index, &inst.kind, inst.span);
                 if reads_external {
                     self.external_read(&inst.kind, inst.span);
+                }
+                if names_namespaces {
+                    self.imported_namespace_read(&inst.kind, inst.span);
                 }
                 if computed_reads {
                     self.namespace_read(&inst.kind, inst.span);
@@ -4378,11 +4384,90 @@ impl<'a> Extractor<'a> {
             && matches!(self.cx.project.symbol(fqn), resolver::Symbol::External)
             && (matches!(inst, InstKind::Import { .. }) || !self.only_called(*dst))
         {
+            (self.external).push(ExternalAccess::new(AccessKind::Read, fqn.clone(), span));
+        }
+    }
+
+    /// Record `inst` when it imports a name of a project module's namespace that a contract
+    /// names (`from pkg.api import LIMIT`), or loads a name such an import binds in this module
+    /// (`LIMIT` in a function), not to call it there. The name is judged at its definition, the
+    /// module binding it that the import's re-exports lead to, as `call-owners` judges an
+    /// imported name. A name the module binds again after importing it may hold another object.
+    fn imported_namespace_read(&mut self, inst: &InstKind, span: Span) {
+        let imported = match inst {
+            InstKind::Import { .. } => self.cx.import_target(span),
+            InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name, .. }
+                if !self.only_called(*dst) =>
+            {
+                self.cx.module.fixed_import(name).map(String::as_str)
+            }
+            _ => None,
+        };
+        let Some(imported) = imported else {
+            return;
+        };
+        let definition = self.cx.project.canonical(imported);
+        if let Some((module, name)) = definition.rsplit_once('.')
+            && self.cx.project.module(module).is_some()
+        {
+            self.namespace_access(module, name, AccessKind::NamespaceRead(None), span);
+        }
+    }
+
+    /// Record the access `kind` of `name` of the project module `module`'s namespace when a
+    /// contract names it ([`AccessKind::NamespaceRead`], [`AccessKind::NamespaceWrite`]).
+    fn namespace_access(&mut self, module: &str, name: &str, kind: AccessKind, span: Span) {
+        if self
+            .contracts
+            .is_some_and(|c| c.names_namespace(module, name))
+        {
+            let named = format!("{module}:{name}");
+            self.external.push(ExternalAccess::new(kind, named, span));
+        }
+    }
+
+    /// The project module (`Some(true)`) or the module or class outside the project
+    /// (`Some(false)`) `var` holds by name (`pkg.api`, `sys`, `pathlib.Path`), whose names an
+    /// access through it reads or writes.
+    fn named_holder(&self, var: VarId) -> Option<(&str, bool)> {
+        let c = self.contracts?;
+        let Some(Val::Ref(fqn)) = self.val(var) else {
+            return None;
+        };
+        if !c.names_namespaces() && !c.writes_external() {
+            return None;
+        }
+        match self.cx.project.symbol(fqn) {
+            resolver::Symbol::Module => Some((fqn, true)),
+            resolver::Symbol::External => Some((fqn, false)),
+            _ => None,
+        }
+    }
+
+    /// Record a write of `kind` of the name `attr` on `var`'s object, when it is a project
+    /// module or a module or class outside the project and a contract names the name. A
+    /// module's own body binding its names defines them: it writes through no module object.
+    fn named_write(&mut self, var: VarId, attr: &str, kind: WriteKind, span: Span) {
+        match self.named_holder(var) {
+            Some((module, true)) => {
+                let module = module.to_owned();
+                self.namespace_access(&module, attr, AccessKind::NamespaceWrite(Some(kind)), span);
+            }
+            Some((holder, false)) => {
+                let fqn = format!("{holder}.{attr}");
+                self.external_write(fqn, None, kind, span);
+            }
+            None => {}
+        }
+    }
+
+    /// Record a write of `kind` of `fqn`, a name outside the project (of the entry `key` under
+    /// it), when a contract names it.
+    fn external_write(&mut self, fqn: String, key: Option<String>, kind: WriteKind, span: Span) {
+        if self.contracts.is_some_and(|c| c.external_write(&fqn)) {
             self.external.push(ExternalAccess {
-                kind: AccessKind::Read,
-                name: fqn.clone(),
-                span,
-                imports_project_module: false,
+                key,
+                ..ExternalAccess::new(AccessKind::Write(kind), fqn, span)
             });
         }
     }
@@ -4419,12 +4504,7 @@ impl<'a> Extractor<'a> {
                 None if name.contains('.') => written,
                 _ => self.cx.import_target(span).map_or(written, str::to_owned),
             };
-            self.external.push(ExternalAccess {
-                kind: AccessKind::ImportProbe,
-                name,
-                span,
-                imports_project_module: false,
-            });
+            (self.external).push(ExternalAccess::new(AccessKind::ImportProbe, name, span));
         }
     }
 
@@ -6612,6 +6692,10 @@ impl<'a> Extractor<'a> {
     fn typed_read(&mut self, owner: Owner, attr: &str, kind: ReadKind, span: Span) {
         if let Some(var) = owner.var {
             self.unresolved_access(attr, Access::Read(kind), var, span);
+            if let Some((module, true)) = self.named_holder(var) {
+                let module = module.to_owned();
+                self.namespace_access(&module, attr, AccessKind::NamespaceRead(Some(kind)), span);
+            }
         }
         let val = owner.var.and_then(|v| self.val(v));
         // A read through a protocol declaring the attribute is one of every class implementing
@@ -6722,6 +6806,7 @@ impl<'a> Extractor<'a> {
     fn write_owner_attr(&mut self, owner: Owner, attr: &str, kind: WriteKind, span: Span) {
         if let Some(var) = owner.var {
             self.change_object(var, span);
+            self.named_write(var, attr, kind, span);
         }
         let written = owner.written();
         if owner.is_self {
@@ -7390,6 +7475,16 @@ impl<'a> Extractor<'a> {
         } else {
             "__setitem__"
         };
+        // `sys.modules["pkg.api"] = m`: an entry of a constant key under a name outside the
+        // project.
+        if let Some((holder, false)) = self.named_holder(obj)
+            && let Some(key) = key_const
+                .map(str::to_owned)
+                .or_else(|| self.resolved_str(index))
+        {
+            let holder = holder.to_owned();
+            self.external_write(holder, Some(key), WriteKind::ContainerMut, span);
+        }
         self.container_mut(obj, method, false, key_const, item_key, span);
     }
 
@@ -7832,12 +7927,10 @@ impl<'a> Extractor<'a> {
                         let imports = self.cx.catalog(symbol).and_then(|e| e.environment_access())
                             == Some(EnvironmentAccess::Import);
                         self.external.push(ExternalAccess {
-                            kind: AccessKind::Call,
-                            name: symbol.clone(),
-                            span: call.span,
                             imports_project_module: imports
                                 && !environment::guarded_against_import_errors(self.f, bb)
                                 && self.imports_project_module(&call.passed()),
+                            ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
                         });
                     }
                     if let Some(step) = call.dst.and_then(|d| self.returned.get(&d).copied())
@@ -9517,6 +9610,13 @@ impl<'a> Extractor<'a> {
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
             let owner = self.owner_of(*obj);
             self.write_named(owner, &name, false, WriteKind::SetAttr, span);
+            return;
+        }
+        if symbol == "builtins.delattr" || symbol == "builtins.object.__delattr__" {
+            let Some(obj) = args.first() else { return };
+            let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
+            let owner = self.owner_of(*obj);
+            self.write_named(owner, &name, true, WriteKind::AttrDelete, span);
             return;
         }
         let read_kind = match symbol.as_str() {

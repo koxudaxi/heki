@@ -1,11 +1,14 @@
-//! What a function takes from outside the project that the contracts name
-//! (`FileSummary::external_accesses`): the calls of external functions and the reads of
-//! external module attributes an effect boundary or an owner contract names, and the imports a
-//! boundary probes. Only the names some contract names are kept
+//! What a function takes from outside the project, and the names of project module namespaces
+//! it reads or writes, that the contracts name (`FileSummary::external_accesses`): the calls of
+//! external functions, the reads and writes of external module and class attributes an effect
+//! boundary or an owner contract names, the reads and writes of module namespace names an owner
+//! contract names with a module part (`pkg.api:LIMIT`), and the imports a boundary probes. Only
+//! the names some contract names are kept
 //! ([`crate::Contracts::external_call`], [`crate::Contracts::external_read`],
 //! [`crate::Contracts::import_probes`]), so a project without such a contract keeps none.
 
 use crate::resolver::resolve_relative_module;
+use crate::{ReadKind, WriteKind};
 use heki_ast::Span;
 use heki_ir::{BlockId, InstKind, IrFunction, Terminator};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -23,6 +26,19 @@ pub enum AccessKind {
     /// Imports the module inside a `try` an `except` clause of which names `ImportError` or
     /// `ModuleNotFoundError`: the import finds out whether the module is installed.
     ImportProbe,
+    /// Binds or deletes the attribute of a module or class outside the project (`sys.stdin =
+    /// f`, `del pathlib.Path.home`, `setattr(sys, "stdin", f)`), or an entry of a constant key
+    /// of a value there (`sys.modules["pkg.api"] = m`, [`ExternalAccess::key`]).
+    Write(WriteKind),
+    /// Reads a name of a project module's namespace ([`ExternalAccess::name`] is
+    /// `module:name`) through the module object (`pkg.api.LIMIT`, `getattr(m, "LIMIT")`,
+    /// `vars(m)["LIMIT"]`), or, `None`, through an import of the name: at the import and at each
+    /// load of the name it binds.
+    NamespaceRead(Option<ReadKind>),
+    /// Binds or deletes a name of a project module's namespace through the module object, or,
+    /// `None`, in a function declaring it `global`. The module body's own bindings define the
+    /// name and are no access.
+    NamespaceWrite(Option<WriteKind>),
 }
 
 impl AccessKind {
@@ -32,7 +48,21 @@ impl AccessKind {
             Self::Call => "calls",
             Self::Read => "as a module attribute",
             Self::ImportProbe => "as an import probe",
+            Self::Write(kind) | Self::NamespaceWrite(Some(kind)) => kind.describe(),
+            Self::NamespaceRead(Some(kind)) => kind.describe(),
+            Self::NamespaceRead(None) => "through an import",
+            Self::NamespaceWrite(None) => "under `global`",
         }
+    }
+
+    /// Whether the access reads its name: a read outside the project or of a module's name.
+    pub fn reads(self) -> bool {
+        matches!(self, Self::Read | Self::NamespaceRead(_))
+    }
+
+    /// Whether the access binds or deletes its name (or an entry under it).
+    pub fn writes(self) -> bool {
+        matches!(self, Self::Write(_) | Self::NamespaceWrite(_))
     }
 }
 
@@ -48,6 +78,32 @@ pub struct ExternalAccess {
     /// of the environment.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub imports_project_module: bool,
+    /// The constant key of the entry an [`AccessKind::Write`] binds or deletes under `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+impl ExternalAccess {
+    /// An access of `kind` of `name` at `span`, of no entry.
+    pub(crate) fn new(kind: AccessKind, name: String, span: Span) -> Self {
+        Self {
+            kind,
+            name,
+            span,
+            imports_project_module: false,
+            key: None,
+        }
+    }
+
+    /// The name as a report shows it: a module's name with a dot (`pkg.api.LIMIT`), an entry
+    /// with its key (`sys.modules["pkg.api"]`).
+    pub fn shown(&self) -> String {
+        let name = self.name.replacen(':', ".", 1);
+        match &self.key {
+            Some(key) => format!("{name}[\"{key}\"]"),
+            None => name,
+        }
+    }
 }
 
 /// The absolute name of the module that `name`, passed to a function the catalog tags

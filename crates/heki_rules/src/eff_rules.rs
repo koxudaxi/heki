@@ -1330,6 +1330,10 @@ impl<'r> Boundary<'r> {
                 }
                 AccessKind::Read => tagged(EnvironmentAccess::Read),
                 AccessKind::ImportProbe => self.import_probes,
+                // The catalog tags no write, and a project module's names are no environment.
+                AccessKind::Write(_)
+                | AccessKind::NamespaceRead(_)
+                | AccessKind::NamespaceWrite(_) => false,
             }
     }
 }
@@ -3133,6 +3137,12 @@ impl<'a> Reach<'a> {
                 AccessKind::Call => format!("calls `{name}`"),
                 AccessKind::Read => format!("reads `{name}`"),
                 AccessKind::ImportProbe => format!("probes the import of `{name}`"),
+                // An environment access is one of the three above.
+                AccessKind::Write(_)
+                | AccessKind::NamespaceRead(_)
+                | AccessKind::NamespaceWrite(_) => {
+                    format!("accesses `{name}`")
+                }
             };
             // A call's chain ends at the function called.
             let calls_through = match kind {
