@@ -872,6 +872,8 @@ const JOINED_SUB_PUBLIC: &str =
     "from pkg.joined_defs import _Store\n\n\nclass Loud(_Store):\n    pass\n";
 const JOINED_SUB_PRIVATE: &str =
     "from pkg.joined_defs import _Store\n\n\nclass _Loud(_Store):\n    pass\n";
+const JOINED_HANDED_ON: &str = "from pkg.joined_defs import _Store\n\n\ndef build(factory, hook):\n    return factory(hook)\n\n\ndef make(hook) -> None:\n    build(_Store, hook)\n";
+const JOINED_HANDED_TESTED: &str = "from pkg.joined_defs import _Store\n\n\ndef is_store(value: object) -> bool:\n    return isinstance(value, _Store)\n";
 const JOINED_STORE: &str = "from pkg.joined_defs import _Store, nap\n\n\ndef arm(store: _Store) -> None:\n    store.hook = nap\n";
 const JOINED_DELETE: &str = "from pkg.joined_defs import _Store\n\n\ndef drop(store: _Store) -> None:\n    del store.hook\n";
 const JOINED_DELETE_UNTYPED: &str = "def drop(store) -> None:\n    del store.hook\n";
@@ -2410,6 +2412,19 @@ fn steps_held_functions() -> Vec<Step> {
         Step::new(
             "the subclass is private",
             vec![save("pkg/joined_sub.py", JOINED_SUB_PRIVATE)],
+        )
+        .present(JOINED),
+        Step::new(
+            "another module hands the private class to a function that calls it with positions",
+            vec![Action::Create(
+                "pkg/joined_hand.py",
+                JOINED_HANDED_ON.to_owned(),
+            )],
+        )
+        .absent(JOINED),
+        Step::new(
+            "the other module only tests a value against the class",
+            vec![save("pkg/joined_hand.py", JOINED_HANDED_TESTED)],
         )
         .present(JOINED),
         Step::new(

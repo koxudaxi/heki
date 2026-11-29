@@ -1262,13 +1262,28 @@ impl ModuleIr {
             .map(|t| t.2.as_str())
     }
 
-    /// The spans of the annotations function `id` evaluates ([`Self::annotations`]), in order.
-    pub fn annotations_of(&self, id: FunctionId) -> impl Iterator<Item = Span> + '_ {
-        let start = self.annotations.partition_point(|a| a.0 < id);
-        self.annotations[start..]
-            .iter()
-            .take_while(move |a| a.0 == id)
-            .map(|&(_, span)| span)
+    /// Whether `span` lies inside an annotation function `id` evaluates ([`Self::annotations`]).
+    pub fn in_annotation(&self, id: FunctionId, span: Span) -> bool {
+        let before = (self.annotations).partition_point(|a| (a.0, a.1.start) <= (id, span.start));
+        before > 0 && {
+            let (of, annotation) = self.annotations[before - 1];
+            of == id && span.end <= annotation.end
+        }
+    }
+
+    /// The captures of `made`, a `MakeClosure` of function `id`, that are the annotations it
+    /// evaluates for the `def` it makes ([`Self::annotations`]): the builder appends them after
+    /// the cells and the defaults, which the object made holds too.
+    pub fn annotation_values<'i>(&self, id: FunctionId, made: &'i Inst) -> &'i [VarId] {
+        let InstKind::MakeClosure { captured, .. } = &made.kind else {
+            return &[];
+        };
+        let span = made.span;
+        let start = (self.annotations).partition_point(|a| (a.0, a.1.start) < (id, span.start));
+        let count = (self.annotations[start..].iter())
+            .take_while(|a| a.0 == id && a.1.end <= span.end)
+            .count();
+        &captured[captured.len().saturating_sub(count)..]
     }
 
     pub fn all_a1_hazards(&self) -> Vec<(&IrFunction, &A1Hazard)> {
