@@ -3172,6 +3172,225 @@ fn a_private_class_attribute_stays_unknown_where_a_public_name_binds_its_storing
     assert_eq!(reported(&p), marked(EXPORTED_CALLS));
 }
 
+const REEXPORTED_CORE: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop
+
+
+class Store:
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+
+class Starred:
+    def __init__(self, starred: Callable[[Field], bool]) -> None:
+        self.starred = starred
+
+
+class Plain:
+    def __init__(self, plain: Callable[[Field], bool]) -> None:
+        self.plain = plain
+
+
+class Opened:
+    def __init__(self, opened: Callable[[Field], bool]) -> None:
+        self.opened = opened
+
+
+class _Inner:
+    def __init__(self, inner: Callable[[Field], bool]) -> None:
+        self.inner = inner
+
+
+class _Wrapper:
+    def __init__(self, wrapped: Callable[[Field], bool]) -> None:
+        self.wrapped = wrapped
+
+    def wrap(self, fn: Callable[[Field], bool]) -> _Inner:
+        return _Inner(fn)
+
+
+class _Base:
+    def pack(self, fn: Callable[[Field], bool]) -> _Packed:
+        return _Packed(fn)
+
+
+class _Packed:
+    def __init__(self, packed: Callable[[Field], bool]) -> None:
+        self.packed = packed
+
+
+class _Kept:
+    def __init__(self, kept: Callable[[Field], bool]) -> None:
+        self.kept = kept
+
+
+class _Held:
+    def __init__(self, held: Callable[[Field], bool]) -> None:
+        self.held = held
+
+
+def hold(fn: Callable[[Field], bool]) -> _Held:
+    return _Held(fn)
+
+
+Kept = _Kept
+
+ITEMS = (Store(noop), Starred(noop), Plain(noop), Opened(noop), _Wrapper(noop), _Kept(noop))
+PACKED = _Base().pack(noop)
+HELD = hold(noop)
+INNER = _Wrapper(noop).wrap(noop)
+"#;
+
+const REEXPORTED_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop
+
+
+class _Aliased:
+    def __init__(self, aliased: Callable[[Field], bool]) -> None:
+        self.aliased = aliased
+
+
+class _Assigned:
+    def __init__(self, assigned: Callable[[Field], bool]) -> None:
+        self.assigned = assigned
+
+
+ITEMS = (_Aliased(noop), _Assigned(noop))
+"#;
+
+const REEXPORTED_STARRED: &str = r#"from pkg._core import Starred
+
+__all__ = ["Starred"]
+"#;
+
+const REEXPORTED_PLAIN: &str = r#"from pkg._core import Plain, hold
+"#;
+
+const REEXPORTED_OPENED: &str = r#"from pkg._core import Opened
+
+__all__ = [name for name in ("Opened",)]
+"#;
+
+const REEXPORTED_INIT: &str = r#"from pkg._core import Store
+from pkg._defs import _Aliased as Aliased
+from pkg._starred import *
+from pkg._plain import *
+from pkg._opened import *
+"#;
+
+const REEXPORTED_API: &str = r#"from pkg import _core, _defs
+from pkg._core import _Base
+
+Assigned = _defs._Assigned
+Wrapper = _core._Wrapper
+
+
+class Public(_Base):
+    pass
+"#;
+
+const REEXPORTED_CALLS: &str = r#"from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pkg._core import _Held, _Inner, _Kept, _Packed, Opened, Plain, Starred, Store
+    from pkg._defs import _Aliased, _Assigned
+    from pkg.model import Field
+
+
+def through_a_public_name(item: Store, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def imported_under_a_public_name(item: _Aliased, field: Field) -> None:
+    item.aliased(field)  # unresolved
+
+
+def bound_to_a_public_name(item: _Assigned, field: Field) -> None:
+    item.assigned(field)  # unresolved
+
+
+def through_a_star_import(item: Starred, field: Field) -> None:
+    item.starred(field)  # unresolved
+
+
+def through_a_star_import_without_all(item: Plain, field: Field) -> None:
+    item.plain(field)  # unresolved
+
+
+def through_a_star_import_of_a_computed_all(item: Opened, field: Field) -> None:
+    item.opened(field)  # unresolved
+
+
+def made_by_a_function_a_star_import_reexports(item: _Held, field: Field) -> None:
+    item.held(field)  # unresolved
+
+
+def made_by_a_method_of_a_reexported_class(item: _Inner, field: Field) -> None:
+    item.inner(field)  # unresolved
+
+
+def made_by_a_method_a_public_subclass_inherits(item: _Packed, field: Field) -> None:
+    item.packed(field)  # unresolved
+
+
+def public_name_of_a_private_module(item: _Kept, field: Field) -> None:
+    item.kept(field)
+"#;
+
+/// A class of a private module that a public module re-exports, by an import or a star
+/// import, and a private class a public name of a public module binds (an import under that
+/// name, an assignment), may be constructed by code outside the project with anything, and
+/// the methods along their MRO called with anything, as may the methods a public subclass of a
+/// private class inherits and a public function of a private module a star import re-exports.
+/// A public name of a private module keeps the constructions in view.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_a_public_name_binds_the_class() {
+    let p = Project::new("function_values_class_exported");
+    p.write("pyproject.toml", CONFIG);
+    p.write("pkg/__init__.py", REEXPORTED_INIT);
+    p.write("pkg/model.py", MODEL);
+    p.write("pkg/_core.py", REEXPORTED_CORE);
+    p.write("pkg/_defs.py", REEXPORTED_DEFS);
+    p.write("pkg/_starred.py", REEXPORTED_STARRED);
+    p.write("pkg/_plain.py", REEXPORTED_PLAIN);
+    p.write("pkg/_opened.py", REEXPORTED_OPENED);
+    p.write("pkg/api.py", REEXPORTED_API);
+    p.write("pkg/passes.py", REEXPORTED_CALLS);
+    assert_eq!(reported(&p), marked(REEXPORTED_CALLS));
+}
+
+/// Without the public names, every construction and every call of the methods is in view: an
+/// import only a type checker runs binds no name, and a star import into a private module binds
+/// none code outside the project reads.
+#[test]
+fn a_private_class_attribute_holds_what_its_constructions_pass_where_no_public_name_binds_it() {
+    let p = Project::new("function_values_class_not_exported");
+    p.write("pyproject.toml", CONFIG);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/model.py", MODEL);
+    p.write("pkg/_core.py", REEXPORTED_CORE);
+    p.write("pkg/_defs.py", REEXPORTED_DEFS);
+    p.write("pkg/_starred.py", REEXPORTED_STARRED);
+    p.write("pkg/_plain.py", REEXPORTED_PLAIN);
+    p.write("pkg/_opened.py", REEXPORTED_OPENED);
+    p.write(
+        "pkg/api.py",
+        "from pkg import _core, _defs\n\n_assigned = _defs._Assigned\n",
+    );
+    p.write("pkg/_all.py", "from pkg._core import *\n");
+    let calls = REEXPORTED_CALLS.replace("  # unresolved", "");
+    p.write("pkg/passes.py", &calls);
+    assert_eq!(reported(&p), Vec::new());
+}
+
 const STARRED_GETATTR_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable

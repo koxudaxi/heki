@@ -383,7 +383,8 @@ Missed findings close as heki learns more:
   the project stores the field through a receiver of the class or of unknown class. Where the
   construction is not in view (a parameter, `self`), an instance of a private class (R5: its
   name, or a module along its dotted name, starts with an underscore, and so does every
-  subclass's) holds in such a field, or in an attribute its `__init__` stores a parameter in on
+  subclass's, and no public name of a public module binds it by an import, a star import, or an
+  assignment) holds in such a field, or in an attribute its `__init__` stores a parameter in on
   every path, what every construction of the project passes there joined with what every other
   store of the attribute binds through a receiver of the class or of a base (`self` in a method
   or a closure, a parameter typed with the class in any module, a global, `setattr` or
@@ -396,10 +397,10 @@ Missed findings close as heki learns more:
   method), or on a receiver of a known class (every project implementation; through `super()`,
   what the MRO of the class and of each subclass finds after the class it is written in, unknown
   for a subclass whose MRO heki reads without that class), where heki sees every call (R5: a
-  private function or a method of a private class, no dunder method, no decorator replacing it,
-  no static or class method, every definition of the name taking the same parameters, and no
-  public name of a public module bound to it by an import or an
-  assignment). A call passing a value of no named object, `*` or `**` unpacking, a default other
+  private function or a method of a private class with no public subclass, no dunder method, no
+  decorator replacing it, no static or class method, every definition of the name taking the
+  same parameters, and no public name of a public module bound to it or to a class whose MRO
+  holds it, by an import, a star import, or an assignment). A call passing a value of no named object, `*` or `**` unpacking, a default other
   than `None` left, the function named other than as a call's callee (`keep = store.use`, a list
   of handlers), a call or a load of a method of the name (a private method by its mangled name)
   through a receiver of unknown class, `getattr` with a computed name or an unpacked object or

@@ -8316,6 +8316,48 @@ fn star_imports_are_followed_a_bounded_depth() {
     );
 }
 
+/// A public module star-importing the first of a chain of `levels` private modules, each
+/// star-importing the next and the last importing the first back, with a public class holding a
+/// blocking function on every level, constructed there, which a function calls through an
+/// instance of the last level's class.
+fn star_reexported_chain(levels: usize) -> Project {
+    let p = Project::new(&format!("bounds_star_reexported_{levels}"));
+    p.write("pkg/__init__.py", "from pkg._c0 import *\n");
+    for level in 0..levels {
+        let next = (level + 1) % levels;
+        let text = format!(
+            "import time\n\nfrom pkg._c{next} import *\n\n\ndef nap{level}():\n    time.sleep(1)\n\n\n\
+             class Store{level}:\n    def __init__(self, hook):\n        self.hook = hook\n\n\n\
+             ITEMS{level} = (Store{level}(nap{level}),)\n"
+        );
+        p.write(&format!("pkg/_c{level}.py"), &text);
+    }
+    let last = levels - 1;
+    p.write(
+        "pkg/users.py",
+        &format!(
+            "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from pkg._c{last} import Store{last}\n\n\n\
+             async def use(store: \"Store{last}\"):\n    store.hook()\n"
+        ),
+    );
+    p
+}
+
+/// The names a public module's star imports bind through a chain of private modules are read
+/// once per module of the chain: each class the chain holds is reachable from outside, so the
+/// call through its attribute stays unresolved at every size.
+#[test]
+fn star_imports_through_private_modules_are_read_once_each() {
+    assert_eq!(
+        blocking_callers(&check(&star_reexported_chain(4))),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        blocking_callers(&check_linear(8 * SCALE, star_reexported_chain)),
+        Vec::<String>::new()
+    );
+}
+
 /// A chain of `n` modules, each star-importing the next, with a blocking `near` on the third
 /// and a blocking `far` on the last, which a function calls each through the first module.
 fn star_import_chain(n: usize) -> Project {

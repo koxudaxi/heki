@@ -3165,6 +3165,8 @@ pub struct ProjectDecls {
     /// The answers of [`Self::overriding_definitions`] so far, by class and name; cleared with
     /// the indexes.
     overriding: KeptAnswers<(String, String), Arc<[FuncKey]>>,
+    /// The answers of [`Self::family_private`] so far, by class; cleared with the indexes.
+    private_families: KeptAnswers<String, bool>,
     /// The answers of [`Self::super_definitions`] so far, by owner and name; cleared with the
     /// indexes.
     super_runs: KeptAnswers<(String, String), Option<Vec<FuncKey>>>,
@@ -3603,6 +3605,7 @@ impl ProjectDecls {
         self.held_attrs.clear();
         self.constructed_values.clear();
         self.overriding.clear();
+        self.private_families.clear();
         self.super_runs.clear();
         self.copies.clear();
         self.capacities.clear();
@@ -7992,13 +7995,20 @@ impl ProjectDecls {
     /// the project passes it, is what the function stores or passes on of them
     /// ([`FunctionDecl::passes_params`]), with the qualname it is declared under and its
     /// declaration: `None` for none, also where heki may not see every call
-    /// ([`callers_bind_params`]).
+    /// ([`callers_bind_params`]), a method of a class with a subclass code outside the checked
+    /// files can name and call it through among them ([`Self::family_private`]).
     pub(crate) fn bound_params(&self, fqn: &str) -> Option<(u64, &str, &FunctionDecl)> {
         let fqn = self.canonical(fqn);
         let (module, qualname) = self.split_module(&fqn)?;
         let (qualname, decl) = module.functions.get_key_value(qualname)?;
         let mask = callers_bind_params(&module.module_name, qualname, decl);
-        (mask != 0).then_some((mask, qualname.as_str(), decl.as_ref()))
+        let named_outside = || {
+            let owner = qualname.rsplit_once('.').filter(|_| decl.is_method);
+            owner.is_some_and(|(class, _)| {
+                !self.family_private(&format!("{}.{class}", module.module_name))
+            })
+        };
+        (mask != 0 && !named_outside()).then_some((mask, qualname.as_str(), decl.as_ref()))
     }
 
     /// Resolve reading `instance_of(class).attr` as calls of the property getters it may run
