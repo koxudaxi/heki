@@ -818,6 +818,11 @@ allowance-reasons = "optional"
             "configuration/#reasons-for-allowances",
         ),
         (
+            "[tool.heki.effect-boundaries-defaults]\nallow-reads = [\"pkg.m:Model.secret\"]\nallowance-reasons = \"required\"\n\n[[tool.heki.effect-boundaries]]\nname = \"e\"\nscopes = [\"pkg.m:napper\"]\nread-universe = [\"pkg.m:Model.secret\"]\n",
+            "pyproject.toml:5:16: `allow-reads` entry `pkg.m:Model.secret` of effect-boundaries `e` comes from no group with a reason",
+            "configuration/#reasons-for-allowances",
+        ),
+        (
             "[tool.heki.groups]\na = { reason = \" \", entries = [\"x\"] }\n",
             "pyproject.toml:5:16: the group `a` has an empty reason",
             "configuration/#reasons-for-allowances",

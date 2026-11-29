@@ -10,6 +10,7 @@ use crate::resolver::TypeCtx;
 use heki_ast::Span;
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// One call heki is blind to, in its function's own body (a local fact, never propagated).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -19,6 +20,21 @@ pub struct BlindCall {
     pub loop_depth: u16,
     pub is_awaited: bool,
     pub blind: Blind,
+    /// The parameters of the function (a nested scope's captured ones at their positions) the
+    /// value called is on every path, itself or as a choice among them: what calls of the
+    /// function bind there decides what the call runs.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub params: u64,
+    /// For a call of a member of a value (`c.name(f)`), [`Self::params`] of the value, when the
+    /// function's declaration lists the call among the members it calls of each of them
+    /// (`FunctionDecl::calls_members`): the modules calls of the function bind there decide what
+    /// the call runs.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub receiver_params: u64,
+}
+
+fn is_zero(mask: &u64) -> bool {
+    *mask == 0
 }
 
 /// What heki does not see of a call.
@@ -31,6 +47,11 @@ pub enum Blind {
     Unresolved {
         name: Option<String>,
         reason: UnresolvedReason,
+        /// The project functions a call past the cap may run, when heki lists them all
+        /// ([`crate::resolver::Callee::TooMany`]): an effect boundary naming each of them in
+        /// `allowed-callees` judges the call without a summary of them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        values: Option<Arc<[FuncKey]>>,
     },
     /// A call of `symbol`, spelled as heki resolves it (the exact spelling an ecosystem entry
     /// needs: entries are looked up without inheritance or aliases), a function or class of a

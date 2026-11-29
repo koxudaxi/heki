@@ -167,6 +167,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("write-owners.forbidden-writers", r#"["pkg.views.*"]"#),
     ("write-owners.forbid-cached-property-on", r#"["DataModel"]"#),
     ("write-owners.unlisted-dict-keys", r#""report""#),
+    ("write-owners.unlisted-attributes", r#""report""#),
     ("read-owners.allowed-readers", r#"["*GenerationStore*"]"#),
     ("read-owners.forbidden-readers", r#"["pkg.views.*"]"#),
     ("call-owners.targets", r#"["pkg.db.Session.commit"]"#),
@@ -190,6 +191,8 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"["DataModel.base_classes"]"#,
     ),
     ("effect-boundaries.write-universe", r#"["DataModel.*"]"#),
+    ("effect-boundaries.allow-reads", r#"["Config.debug"]"#),
+    ("effect-boundaries.read-universe", r#"["Config.*"]"#),
     ("effect-boundaries.allowed-callees", r#"["pkg.logging.*"]"#),
     ("effect-boundaries.import-probes", r#""report""#),
     (

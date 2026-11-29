@@ -22,8 +22,9 @@ the allowed readers:
 - through `getattr(ref, "children"[, default])`, `object.__getattribute__(ref, "children")`, or
   `hasattr(ref, "children")` (which evaluates the attribute) with a constant name: a string
   literal or a string constant, as for `MUT201`;
-- through `ref.__dict__["children"]` or `ref.__dict__.get("children")` (also on `vars(ref)`),
-  also with a string constant for the key.
+- through `ref.__dict__["children"]`, `ref.__dict__.get("children")`, or a namespace method that
+  returns the entry the function uses (`pop("children")`, `setdefault("children", v)`,
+  `__getitem__("children")`), also on `vars(ref)` and with a string constant for the key.
 
 A target can also name an attribute of a module outside the project by its full dotted name
 (`sys._getframe`), or every private member outside the project (`<external>._*`, which leaves
@@ -38,8 +39,10 @@ A target names a class and an attribute; it covers the class's subclasses too. A
 attribute (`self.__secret` in class `Vault`) is the member `_Vault__secret`, which a target names
 `Vault.__secret` or `Vault._Vault__secret`, read inside the class as `self.__secret` and outside
 as `vault._Vault__secret`. A container
-entry (`Class.attr["key"]`) is a write target only: reading an entry reads the attribute, so a
-read target names `Class.attr` (an entry is a configuration error).
+entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a
+configuration error here: reading an entry of a container an attribute holds reads the attribute,
+so a read target names `Class.attr`; reading an item of an instance itself (`imports["k"]` on an
+`Imports`) reads no attribute, so no read target can name it.
 
 The read object's class is the one heki infers for it, with annotations as hints: a
 parameter, local, attribute, or return annotation, including the items of `list[...]`,

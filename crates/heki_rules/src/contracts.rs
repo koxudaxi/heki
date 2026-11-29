@@ -20,7 +20,7 @@ use crate::{
 };
 use heki_diagnostics::Diagnostic;
 use heki_effect::{
-    BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, OptInFacts,
+    BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
     OverrideRoles, ProjectDecls, TypedWrites,
 };
 use heki_env::HekiConfig;
@@ -76,8 +76,11 @@ impl InvalidationNames {
     /// the class and its project bases): its place in `targets`, and its text as configured.
     ///
     /// A private name of the class a target names is held mangled with it: `C.__cache` names
-    /// `_C__cache`.
+    /// `_C__cache`. No attribute pattern names the items of an instance ([`ITEMS_ATTR`]).
     pub(crate) fn target(&self, classes: &[ContractClass], attr: &str) -> Option<(usize, &str)> {
+        if attr == ITEMS_ATTR {
+            return None;
+        }
         (self.targets.iter().enumerate())
             .find(|(_, (_, class, a))| {
                 classes.iter().any(|c| {
@@ -115,8 +118,11 @@ pub(crate) struct ConfigContracts {
     /// Whether an `invalidation` or `write-owners` contract has `include-overrides`: only then
     /// may a function have [`Contracts::override_roles`].
     include_overrides: bool,
-    /// The attribute patterns of the `read-owners` targets with `unresolved = "report"`.
+    /// The attribute patterns of the `read-owners` targets with `unresolved = "report"`, and of
+    /// the read entries of the effect boundaries with it ([`Contracts::unresolved_read`]).
     unresolved_reads: Vec<MemberPattern>,
+    /// [`Contracts::computed_reads`].
+    computed_reads: bool,
     /// The last names of the `call-owners` targets with `unresolved = "report"`.
     unresolved_calls: Vec<MemberPattern>,
     /// [`Contracts::references`] and [`Contracts::reference_bases`].
@@ -301,6 +307,17 @@ impl ConfigContracts {
         let strict = |mode: &Option<String>| mode.as_deref() == Some("report");
         let reads = config.read_owners.iter().filter(|r| strict(&r.unresolved));
         let calls = config.call_owners.iter().filter(|r| strict(&r.unresolved));
+        // A bad pattern is the boundary's configuration error (`EFF201` parses its entries),
+        // left out here.
+        let boundary_reads: Vec<MemberPattern> = (config.effect_boundaries.iter())
+            .filter(|b| strict(&b.unresolved))
+            .flat_map(|b| {
+                let targets = b.forbid.iter().any(|f| f == "reads-targets");
+                (b.read_targets.iter().filter(move |_| targets)).chain(&b.read_universe)
+            })
+            .filter_map(|t| last_names(std::iter::once(t), "effect-boundaries.read-universe").ok())
+            .flatten()
+            .collect();
         let producers = ReadOnlyProducers::new(config)?;
         let class_modules = producers.names_modules()
             || invalidations
@@ -316,7 +333,11 @@ impl ConfigContracts {
             writers,
             writer_contexts: NameMasks::default(),
             include_overrides,
-            unresolved_reads: last_names(reads.flat_map(|r| &r.targets), "read-owners.targets")?,
+            computed_reads: !boundary_reads.is_empty(),
+            unresolved_reads: (last_names(reads.flat_map(|r| &r.targets), "read-owners.targets")?)
+                .into_iter()
+                .chain(boundary_reads)
+                .collect(),
             unresolved_calls: call_last_names(calls.flat_map(|r| &r.targets))?,
             references: counts_references(config),
             marked_params: marked_params(config),
@@ -470,6 +491,10 @@ impl Contracts for ConfigContracts {
 
     fn unresolved_read(&self, attr: &str) -> bool {
         self.unresolved_reads.iter().any(|p| p.matches(attr))
+    }
+
+    fn computed_reads(&self) -> bool {
+        self.computed_reads
     }
 
     fn unresolved_call(&self, name: &str) -> bool {
@@ -815,6 +840,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         for &(key, texts) in lists {
             for text in texts {
                 let base = split_item(text).map_or(text.as_str(), |(base, _)| base);
+                let base = base.strip_suffix(ITEMS_ATTR).unwrap_or(base);
                 let base = split_arguments(base, key).map_or(base, |(name, _)| name);
                 let holder = split_last_dot(base).map(|(holder, _)| holder);
                 let patterns = std::iter::once(base)
@@ -874,6 +900,8 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             ("call-targets", &r.call_targets[..]),
             ("allow-writes", &r.allow_writes[..]),
             ("write-universe", &r.write_universe[..]),
+            ("allow-reads", &r.allow_reads[..]),
+            ("read-universe", &r.read_universe[..]),
             ("allowed-callees", &r.allowed_callees[..]),
         ];
         add(&mut out, "effect-boundaries", &r.name, &lists);

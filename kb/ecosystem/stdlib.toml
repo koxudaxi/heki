@@ -2743,6 +2743,13 @@ opaque_to_layer3 = true
 # changed, as `copy.replace` does, `_make(iterable)` (a class method) builds a new instance of
 # the class it is called on, and `_asdict()` a new dict of the fields. None changes the
 # receiver. A subclass may define them again, and a call on its instances runs that definition.
+# `typing_extensions.NamedTuple` is `typing.NamedTuple` from Python 3.13, and before builds the
+# class with `collections.namedtuple` the same way.
+
+[[entries]]
+symbol = "typing.NamedTuple"
+aliases = ["typing_extensions.NamedTuple"]
+opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.NamedTuple._replace"
@@ -3344,13 +3351,14 @@ opaque_to_layer3 = true
 
 # --- Attribute types of standard library classes (`[[attributes]]`) ---
 # Checked on the running interpreter by `tests/sentinel/verify_stdlib_kb.py`, as the distributions'
-# rows are against their releases. A `NamedTuple` class keeps the names of its fields in the tuple
-# `_fields` and the defaults it has in the dict `_field_defaults`; a `Token` keeps the variable
-# whose `set` made it in `var`.
+# rows are against their releases. A `type` of the form `C[X]` is a `C` whose items are instances
+# of `X`. A `NamedTuple` class keeps the names of its fields in the tuple of strings `_fields` and
+# the defaults it has in the dict `_field_defaults`; a `Token` keeps the variable whose `set` made
+# it in `var`.
 
 [[attributes]]
 symbol = "typing.NamedTuple._fields"
-type = "builtins.tuple"
+type = "builtins.tuple[builtins.str]"
 
 [[attributes]]
 symbol = "typing.NamedTuple._field_defaults"
