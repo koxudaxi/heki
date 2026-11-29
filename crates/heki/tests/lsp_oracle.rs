@@ -3393,7 +3393,9 @@ fn steps_class_bodies() -> Vec<Step> {
 const GATE_MODEL: &str = "class Options:\n    flag = True\n\n\nclass Parser:\n    config = Options()\n    results: list[int] = []\n";
 
 fn gates(body: &str) -> String {
-    format!("GATES = (\n    (\"option\", lambda self, _: self.config.flag),\n    (\"fact\", lambda self, _: {body}),\n)\n")
+    format!(
+        "GATES = (\n    (\"option\", lambda self, _: self.config.flag),\n    (\"fact\", lambda self, _: {body}),\n)\n"
+    )
 }
 
 /// A boundary over the lambdas of a module-level value, their first parameter typed by

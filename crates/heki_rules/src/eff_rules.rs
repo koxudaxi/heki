@@ -1393,8 +1393,8 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
             parse_targets(cx, &all_classes, texts, context, context)
         };
         let overrides = Overrides::of(b.include_overrides, cx, &all_classes);
-        let (lambda_texts, scope_texts): (Vec<String>, Vec<String>) = (b.scopes.iter().cloned())
-            .partition(|t| LambdaScope::parse(t).is_some());
+        let (lambda_texts, scope_texts): (Vec<String>, Vec<String>) =
+            (b.scopes.iter().cloned()).partition(|t| LambdaScope::parse(t).is_some());
         let lambda_scopes = (lambda_texts.iter())
             .filter_map(|t| LambdaScope::parse(t))
             .zip(&lambda_texts)
@@ -1534,9 +1534,9 @@ pub(crate) fn eff201(
             }
             if let Some(class) = b.self_type {
                 let decls = cx.index.module_decls(module);
-                let typed = decls.as_deref().and_then(|m| {
-                    heki_effect::lambdas::self_type_class(cx.decls, m, class)
-                });
+                let typed = decls
+                    .as_deref()
+                    .and_then(|m| heki_effect::lambdas::self_type_class(cx.decls, m, class));
                 if typed.is_none() {
                     return Err(RuleConfigError::SelfTypeNamesNoClass {
                         boundary: b.name.to_owned(),

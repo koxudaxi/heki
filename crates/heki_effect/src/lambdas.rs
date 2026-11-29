@@ -128,15 +128,16 @@ pub(crate) fn lambda_param_types(
     };
     let mut out = FxHashMap::default();
     for lambda in held {
-        let Some((_, self_type)) = (scopes.iter())
-            .find(|(s, _)| s.selects(module_name, lambda.holder_name()))
+        let Some((_, self_type)) =
+            (scopes.iter()).find(|(s, _)| s.selects(module_name, lambda.holder_name()))
         else {
             continue;
         };
         let text = match (self_type, &lambda.holder) {
             (Some(class), _) => Some(class.as_str()),
-            (None, Some((holder, path))) => annotation(holder)
-                .and_then(|a| cx.module.callable_first_param(a, path)),
+            (None, Some((holder, path))) => {
+                annotation(holder).and_then(|a| cx.module.callable_first_param(a, path))
+            }
             (None, None) => None,
         };
         if let Some(ty) = text.and_then(|t| self_type_class(cx.project, cx.module, t)) {

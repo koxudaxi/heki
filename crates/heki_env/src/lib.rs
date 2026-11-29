@@ -537,7 +537,9 @@ impl LambdaScope {
     pub fn parse(entry: &str) -> Option<Option<Self>> {
         let rest = entry.strip_suffix(":<lambda>")?;
         let name = |s: &str| {
-            s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+            s.chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '_')
                 && s.chars().all(|c| c.is_alphanumeric() || c == '_')
         };
         let (module, holder) = match rest.split_once(':') {

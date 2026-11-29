@@ -52,7 +52,10 @@ fn reports(p: &Project) -> Vec<(u64, String, u64)> {
     (diags.iter())
         .filter(|d| d["rule_code"] == "EFF201")
         .map(|d| {
-            let (line, sites) = (d["line"].as_u64().unwrap(), d["sites"].as_u64().unwrap_or(1));
+            let (line, sites) = (
+                d["line"].as_u64().unwrap(),
+                d["sites"].as_u64().unwrap_or(1),
+            );
             (line, d["target"].as_str().unwrap().to_owned(), sites)
         })
         .collect()
@@ -79,7 +82,10 @@ fn self_type_judges_the_lambdas_of_a_value() {
     p.write("pyproject.toml", &config("[\"pkg.gates:<lambda>\"]", typed));
     assert_eq!(reports(&p), [read(8, "results", 2)]);
     // Without a type the parameter's reads are of an unknown class.
-    p.write("pyproject.toml", &config("[\"pkg.gates:GATES:<lambda>\"]", ""));
+    p.write(
+        "pyproject.toml",
+        &config("[\"pkg.gates:GATES:<lambda>\"]", ""),
+    );
     assert_eq!(reports(&p), []);
 }
 
@@ -121,8 +127,10 @@ fn a_lambda_scope_selecting_none_is_unmatched() {
     assert_eq!(warnings.len(), 2, "{stdout}{stderr}");
     for entry in ["pkg.gates:LATER:<lambda>", "pkg.model:<lambda>"] {
         assert!(
-            warnings.iter().any(|w| w.contains(&format!("`scopes` entry `{entry}` of"))
-                && w.ends_with("names no lambda in the analyzed files")),
+            warnings
+                .iter()
+                .any(|w| w.contains(&format!("`scopes` entry `{entry}` of"))
+                    && w.ends_with("names no lambda in the analyzed files")),
             "{stderr}"
         );
     }
@@ -130,7 +138,11 @@ fn a_lambda_scope_selecting_none_is_unmatched() {
 
 #[test]
 fn lambda_scope_configuration_errors() {
-    let p = project("lambda_scopes_errors", GATES, &config("[\"pkg.gates:*\"]", ""));
+    let p = project(
+        "lambda_scopes_errors",
+        GATES,
+        &config("[\"pkg.gates:*\"]", ""),
+    );
     for (scopes, extra, error) in [
         (
             "[\"pkg.gates:*\"]",
