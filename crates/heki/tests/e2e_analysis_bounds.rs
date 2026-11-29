@@ -3485,6 +3485,19 @@ fn fixtures_of_one_name_requesting_it_join_once_per_module() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// A conftest storing a list in `pytest_plugins` six thousand times: the body is checked for
+/// uses of the lists once, for all of them, not once per list.
+#[test]
+fn many_lists_stored_as_pytest_plugins_are_checked_in_one_pass() {
+    let found = check_linear(6_000, |stores| {
+        let source = "pytest_plugins = [\"pkg.fixtures\"]\n".repeat(stores);
+        let p = Project::new(&format!("bounds_plugin_lists_{stores}"));
+        p.write("tests/conftest.py", &source);
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// Six thousand tests requesting a fixture renamed `fx` by `name=`, in a module binding six
 /// thousand names by imports: pytest registers a renamed fixture by its `name=` whatever name a
 /// module binds it to, so the lookup of `fx` reads the names a module binds, once per module and

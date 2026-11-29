@@ -383,7 +383,7 @@ fn plugins_of(
     }
     let grown = || {
         let names = FxHashSet::from_iter([PLUGINS]);
-        lists.iter().any(|v| !only_stored(body, *v))
+        !only_stored(body, &lists)
             || !grown_by_functions(&ir.functions, ir.module_fn, &ir.constants, &names).is_empty()
     };
     if !stores.exactly(PLUGINS, count) || (!lists.is_empty() && grown()) {
@@ -392,12 +392,13 @@ fn plugins_of(
     Some(Plugins::Named(named.into()))
 }
 
-/// Whether the module body uses the list `display` only to store it as `pytest_plugins` and
-/// to name it (copies, and phis it enters). The names are found in a few passes over the body,
-/// each in block order; a body whose names still grow after them may use it otherwise.
-fn only_stored(body: &IrFunction, display: VarId) -> bool {
+/// Whether the module body uses the list `displays` only to store them as `pytest_plugins` and
+/// to name them (copies, and phis they enter), all in the same passes. The names are found in a
+/// few passes over the body, each in block order; a body whose names still grow after them may
+/// use them otherwise.
+fn only_stored(body: &IrFunction, displays: &[VarId]) -> bool {
     const PASSES: usize = 4;
-    let mut names = FxHashSet::from_iter([display]);
+    let mut names: FxHashSet<VarId> = displays.iter().copied().collect();
     let mut settled = false;
     for _ in 0..PASSES {
         let before = names.len();
@@ -751,14 +752,14 @@ impl TypeCtx<'_> {
         let places =
             std::iter::once(requester.module.to_owned()).chain(self.conftests(requester.module));
         for (n, place) in places.enumerate() {
-            if self.project.module(&place).is_none() {
+            let Some(decls) = self.project.module(&place) else {
                 continue;
-            }
+            };
             // An overriding fixture defined at module level starts past its module.
             if n == 0 && skip.is_some_and(|f| f.owner.is_none()) {
                 continue;
             }
-            match self.module_step(&place, name) {
+            match self.module_step(&place, decls, name) {
                 Step::Found(m, f) => return self.fixture_ty(&m, &f),
                 Step::Open => return None,
                 Step::Next => {}
@@ -813,8 +814,8 @@ impl TypeCtx<'_> {
                     if pytest_own(entry) || !seen.insert(entry) {
                         continue;
                     }
-                    self.project.module(entry)?;
-                    match self.module_step(entry, name) {
+                    let decls = self.project.module(entry)?;
+                    match self.module_step(entry, decls, name) {
                         Step::Found(m, f) => found.push((entry.clone(), self.fixture_ty(&m, &f)?)),
                         Step::Open => return None,
                         Step::Next => {}
@@ -857,10 +858,7 @@ impl TypeCtx<'_> {
     /// What `module` gives for the fixture `name` at module level, where a name the module binds
     /// to a fixture of another module registers it ([`bindings`]): by that name, or by the
     /// fixture's `name=`.
-    fn module_step(&self, module: &str, name: &str) -> Step {
-        let Some(decls) = self.project.module(module) else {
-            return Step::Next;
-        };
+    fn module_step(&self, module: &str, decls: &ModuleDecls, name: &str) -> Step {
         let defined = (decls.pytest.as_ref()).and_then(|d| d.fixtures.get(name));
         let found = |fixture: &Fixture| Step::Found(module.to_owned(), fixture.clone());
         let step = defined.map_or_else(|| self.bound_step(decls, name), found);
