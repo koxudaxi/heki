@@ -1661,13 +1661,13 @@ pub fn returned_into(
             value = other;
             continue;
         };
-        value = t.at(below).cloned();
-        if let Some(other) = other {
-            match &mut value {
-                Some(v) => v.join(other),
-                None => value = Some(other),
+        value = match (t.at(below).cloned(), other) {
+            (Some(mut v), Some(other)) => {
+                v.join(other);
+                Some(v)
             }
-        }
+            (v, other) => v.or(other),
+        };
     }
     if let Some(v) = value {
         let v = relabel(&v);
