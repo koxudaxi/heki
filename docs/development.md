@@ -103,10 +103,15 @@ releases of each distribution:
 
 ```console
 $ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/verify_ecosystem_kb.py [--only DIST] [--version DIST==VERSION]
+$ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/verify_typeshed_thirdparty.py [--layout-only] [--only NAMESPACE]
 ```
 
+The second script checks the layout of the bundled library stubs (`kb/ecosystem/typeshed_thirdparty.tsv`)
+and, against a release of each library in the range its `D` row names, that the classes, module
+functions and module variables the rows name publicly are there.
+
 For the oldest and the newest release the `verified` range admits, and the first and the last of
-each major release, it installs the release in a throwaway environment (with its dependencies as
+each major release, the first script installs the release in a throwaway environment (with its dependencies as
 they were a day after its upload) and checks that each `[[attributes]]` row's attribute, read on
 an instance, is of exactly the row's class, that each `[[held_classes]]` row's attribute is the
 row's class itself, that pytest passes each `[[fixtures]]` row's fixture to a generated test as
@@ -179,7 +184,7 @@ its open ones, since the causes come from the decision that made the report heur
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
 
-A refutation is a heki bug unless the program breaks one of the assumptions R1 to R9; the oracle
+A refutation is a heki bug unless the program breaks one of the assumptions R1 to R10; the oracle
 reports such a case as a violation instead (for example a library call whose deciding argument is
 computed, R6), and the generator keeps its programs inside them. The output directory holds
 `summary.json` and one folder per refutation with the project, `finding.json`, and with

@@ -177,7 +177,9 @@ A call on the result of a builtin or standard-library call is followed too
 stubs: heki infers a method's or function's result, a library attribute, a module variable
 (`sys.stdout.write(...)`, `logging.root`), an enumeration member and its value, and a `match` class
 pattern's subject. It stays unresolved where overloads join to no single type
-(`d.get(key).upper()`) and for packages outside the standard library
+(`d.get(key).upper()`) and for packages outside the standard library, except nine whose typeshed
+stubs are bundled too (`dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`,
+`setuptools`, `six`, `tensorflow`; types only, never effects)
 ([How a call is resolved](https://heki.koxudaxi.dev/scope/#how-a-call-is-resolved)).
 
 `heki check --fix` applies an `OPT` rewrite only when it proves, under CPython's semantics, that
@@ -1074,6 +1076,8 @@ The knowledge base names the calls that wait. Besides `requests` and `httpx.Clie
 A call through a module object resolves as the same call through an import of the module: `importlib.import_module("time")` and `__import__("time")` with a constant name (a relative one anchored at a constant package or at `__package__`), `sys.modules["time"]` with a constant key, and `getattr(m, "sleep")` on such a module. `__import__("a.b")` gives the package `a`, and the module `a.b` when it takes names: a tuple, or a list nothing changes before the call, fixes that. So `importlib.import_module("time").sleep(1)` in an `async def` is reported as `time.sleep(1)` is. A name, a package, or names to take that heki cannot fix leave the call unresolved, and `sys.modules["m"]` is taken to hold the module `m`. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
 A module variable of the standard library is an instance of the class its stub annotation declares, so a call through it resolves: `sys.stdout.write(...)`, `logging.root.getChild(...)`, `sys.modules[name].__name__`, and the names `from sys import stderr` binds. A catalog row for the variable's own member answers first (`os.environ.copy`, `unittest.mock.patch.dict`), a project module that stores the variable's name (`sys.stdout = Tee()`) keeps it unresolved, and the stubs give types only, never an effect: a method of the declared class gets one from a catalog row under its exact name, or from a `[[tool.heki.ecosystem]]` entry for it (`typing.TextIO.write`). An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
+
+The typeshed stubs of `dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six` and `tensorflow` are bundled, so a call on what these libraries return resolves with no stubs installed: `parser.isoparse(text).isoformat()`, `six.ensure_str(value).upper()`, `load_workbook(path).copy_worksheet(sheet).title`, and an attribute of a value annotated with a library class (`ValidationError.message`). The types are those of the release range the stubs describe (assumption R10 in `ARCHITECTURE.md`). They give types and signatures only, never an effect: a catalog row or a `[[tool.heki.ecosystem]]` entry answers first, a project module of the same name is the project's, and a library class with a lowercase name (`pexpect.spawn(...)`) stays untyped. An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
 `DATA101` (exact, default, [`loop-carried-concat`](https://heki.koxudaxi.dev/rules/loop-carried-concat/)) also reports an array grown through `numpy.r_[...]` or `numpy.c_[...]` on every iteration (`arr = np.r_[arr, chunk]`), also when a helper returns that concatenation (`arr = grow(arr, chunk)`), as it does for `numpy.hstack`.
 
@@ -7352,6 +7356,12 @@ Exact claims hold in every run consistent with eight assumptions
   imported under any name), async tests and fixtures, a
   test with a decorator other than pytest's marks, a fixture whose declaration gives no class,
   and a name heki does not find.
+- **R10**: a library stub heki bundles (typeshed's stubs of `dateutil`, `docutils`, `jsonschema`,
+  `openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six` and `tensorflow`) describes the release
+  the project runs, within the version range its `D` row declares. The stubs type the results of
+  calls into the library and the reads of its attributes, as the standard library's stubs do;
+  they give no effect, a catalog row answers before them, and a project module of the same name
+  is the project's.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an
@@ -7394,7 +7404,7 @@ A rule is certified exact when all four hold:
    by hand by two reviewers. A false claim needs a minimal reproduction, and is fixed as a
    defect of a premise's fact, never by a list of exclusions.
 3. **Holdout**: one run on a frozen holdout corpus of 100 packages, never looked at while the
-   rule was designed or fixed, finds no false claim outside a violation of R1-R9.
+   rule was designed or fixed, finds no false claim outside a violation of R1-R10.
 4. **Run-time oracle**: the claimed events (the call that runs, the statement executed on each
    iteration) happen where the code ran, checked with `sys.monitoring` on the differential test
    suite and on datamodel-code-generator and, for a rule whose sites those do not have, on
@@ -7737,6 +7747,10 @@ alias, and up to three that different assignments join), and project `Protocol`s
 A call on what a builtin or standard-library call returns resolves too, so `text.strip().lower()`,
 `shlex.split(line)[0].upper()`, and `datetime.now().date().isoformat()` are followed to the end.
 The result types come from typeshed's stubs, read when heki is built, so a run needs no stubs.
+The stubs of a few libraries are bundled the same way (`dateutil`, `docutils`, `jsonschema`,
+`openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six`, `tensorflow`), for the releases their
+stubs describe (assumption R10), so `parser.isoparse(text).isoformat()` and
+`load_workbook(path).copy_worksheet(sheet).title` resolve too; they give types only, never effects.
 heki infers:
 
 - the result of a method or function (`str.strip` returns `str`, `shlex.split` a `list[str]`),
@@ -7768,8 +7782,8 @@ heki infers:
 
 Its limits: a method with several overloads gets the join of their results, and no result when
 one is `Any`, `object`, or a type variable of the function itself, so `d.get(key).upper()` on a
-`dict` stays unresolved, as does `json.loads(text).get(...)`. Nothing from a package outside the
-standard library is typed.
+`dict` stays unresolved, as does `json.loads(text).get(...)`. Apart from the nine libraries
+whose stubs are bundled, nothing from a package outside the standard library is typed.
 
 A call the stubs resolve is a call of a library function by name: the catalog answers for the
 method of the declared class by its exact name (`typing.TextIO.write`), and a method it does not
@@ -8791,10 +8805,15 @@ releases of each distribution:
 
 ```console
 $ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/verify_ecosystem_kb.py [--only DIST] [--version DIST==VERSION]
+$ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/verify_typeshed_thirdparty.py [--layout-only] [--only NAMESPACE]
 ```
 
+The second script checks the layout of the bundled library stubs (`kb/ecosystem/typeshed_thirdparty.tsv`)
+and, against a release of each library in the range its `D` row names, that the classes, module
+functions and module variables the rows name publicly are there.
+
 For the oldest and the newest release the `verified` range admits, and the first and the last of
-each major release, it installs the release in a throwaway environment (with its dependencies as
+each major release, the first script installs the release in a throwaway environment (with its dependencies as
 they were a day after its upload) and checks that each `[[attributes]]` row's attribute, read on
 an instance, is of exactly the row's class, that each `[[held_classes]]` row's attribute is the
 row's class itself, that pytest passes each `[[fixtures]]` row's fixture to a generated test as
@@ -8867,7 +8886,7 @@ its open ones, since the causes come from the decision that made the report heur
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
 
-A refutation is a heki bug unless the program breaks one of the assumptions R1 to R9; the oracle
+A refutation is a heki bug unless the program breaks one of the assumptions R1 to R10; the oracle
 reports such a case as a violation instead (for example a library call whose deciding argument is
 computed, R6), and the generator keeps its programs inside them. The output directory holds
 `summary.json` and one folder per refutation with the project, `finding.json`, and with
@@ -10024,7 +10043,7 @@ Its premises:
   value that may be a class of the project, and no class statement or import of a project module
   runs there. Established.
 
-Besides R1-R9, the claim assumes that no finalizer (`__del__`, which reference counting or the
+Besides R1-R10, the claim assumes that no finalizer (`__del__`, which reference counting or the
 garbage collector runs when it frees an object) and no other thread runs code between the write
 and the method's return: either may remove the value at any instruction, and no premise rules
 them out.
@@ -10195,7 +10214,7 @@ Its premises:
   definition of the writing method along its MRO, or one that the definitions before it reach
   through `super()` without invalidating the property. Established.
 
-Besides R1-R9, the claim assumes what that `MUT101` report assumes: no finalizer (`__del__`,
+Besides R1-R10, the claim assumes what that `MUT101` report assumes: no finalizer (`__del__`,
 which reference counting or the garbage collector runs when it frees an object) and no other
 thread runs code between the write and the writer's return.
 

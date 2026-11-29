@@ -3799,6 +3799,22 @@ keyword: `StubTable::signature`). Every `sys.version_info` and `sys.platform` br
 on every Python and platform; a class defined in a private module is spelled by its public
 re-export (`io.TextIOWrapper`).
 
+`kb/ecosystem/typeshed_thirdparty.tsv` holds the same rows for the libraries whose stubs heki
+bundles: `dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`, `setuptools`,
+`six` and `tensorflow`, read from typeshed's `stubs/<distribution>/` at the same revision, beside
+the standard library's stubs (a standard-library class keeps the table's spelling of it, also
+where a library re-exports it). A `D <namespace> <distribution> <range> <revision>` row per
+namespace opens the table: the stubs describe the releases in `range` (their `METADATA.toml`)
+at typeshed revision `revision`, which is the provenance of every type the namespace's rows give
+(assumption R10, ARCHITECTURE section 3.4; `StubTable::source`). Each namespace's rows follow as
+one run, and `StubTable` decodes them on the first lookup of a name under the namespace: a
+project that imports none of these libraries pays nothing for their rows (the header carries a
+digest of the rows, which keys heki's caches in their place). The rows are types and
+signatures only; a library's effects come from the catalog alone (ADR-005), and a catalog row
+answers before them as before the standard library's. A name under a project module is the
+project's, whatever the stubs declare. `tests/sentinel/verify_typeshed_thirdparty.py` checks the
+layout in CI and, against a release in each range, that the names the rows declare are there.
+
 The Advisory lane reads the table (`heki_kb::StubTable`, reached only through
 `EffectiveEcosystemKb::stubs`; `heki_soundness` never sees it) after the hand catalog, whose
 `return_type`, argument cases and `[[attributes]]` rows answer first. `Self` binds the receiver
