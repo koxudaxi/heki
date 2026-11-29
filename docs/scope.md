@@ -379,7 +379,7 @@ Missed findings close as heki learns more:
   A change of an item it holds (`d[k].append(x)`) is not seen.
 - A function a value holds is known where the code that makes the value shows it: a field of a
   `NamedTuple`, a dataclass, or a class a `dataclass_transform` of the project builds through a
-  decorator function or a base class (R8) whose generated constructor the code calls (also
+  decorator function, a base class, or a metaclass (R8) whose generated constructor the code calls (also
   through a table of such instances bound once), the function a factory returns when every
   `return` gives one, and the tuple of functions when every `return` gives the same tuple
   (unpacked or indexed by a constant), a class attribute bound to `functools.partial` of a

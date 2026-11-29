@@ -1478,6 +1478,44 @@ fn mut108_dataclass_transform_decorators() {
     assert_eq!(f("unknown.dataclass_transform(frozen_default=True)"), None);
 }
 
+#[test]
+fn dataclass_transform_field_specifiers() {
+    use crate::resolver::transform_decorator;
+    let f =
+        |d: &str| transform_decorator(d, &mut108_resolve).map(|t| t.field_specifiers.into_vec());
+    let none: Vec<String> = Vec::new();
+    assert_eq!(
+        f("dataclass_transform(field_specifiers=(dc.field,))"),
+        Some(vec!["dataclasses.field".to_owned()])
+    );
+    assert_eq!(
+        f(
+            "dataclass_transform(field_specifiers=(other.b, dc.field, other.b), frozen_default=True)"
+        ),
+        Some(vec![
+            "dataclasses.field".to_owned(),
+            "pkg.other.b".to_owned()
+        ])
+    );
+    assert_eq!(
+        f("dataclass_transform(field_specifiers=(unknown, Box))"),
+        Some(vec!["pkg.Box".to_owned()])
+    );
+    assert_eq!(
+        f("dataclass_transform(field_specifiers=())"),
+        Some(none.clone())
+    );
+    assert_eq!(
+        f("dataclass_transform(field_specifiers=SPECS)"),
+        Some(none.clone())
+    );
+    assert_eq!(
+        f("dataclass_transform(field_specifiers=(Box,), **OPTIONS)"),
+        Some(none.clone())
+    );
+    assert_eq!(f("dataclass_transform()"), Some(none));
+}
+
 // =================================================================== limits and invariant guards
 
 /// A cycle of `n` methods, each writing its own `self` attribute and calling the next.
