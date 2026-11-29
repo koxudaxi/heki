@@ -719,6 +719,10 @@ pub struct LoadsModule {
     /// How many packages up from the caller's a relative name starts (`__import__`'s `level`):
     /// the name is absolute only where this is not passed or is `0`.
     pub level: Option<ArgSlot>,
+    /// The names to take from the module (`__import__`'s `fromlist`): the call gives the
+    /// top-level package of the name unless this is passed and not empty, and the module named
+    /// then. Without it, the call gives the module named.
+    pub fromlist: Option<ArgSlot>,
 }
 
 /// The modules a distribution installs whose names are not its own (`[[provides]]`): `PyYAML`
@@ -1432,6 +1436,20 @@ pub struct AttributeType {
     pub class: String,
 }
 
+/// A library object whose class serves attribute names through `__getattr__`
+/// (`[[getattr_objects]]`): `pytest.mark`, a `MarkGenerator`, makes a `MarkDecorator` for any
+/// name, so `pytest.mark.skip` is no attribute any class declares. Reading such a name runs the
+/// hook, which makes the object a call of it then calls: the read is one even when the name is
+/// only called ([`EffectiveEcosystemKb::getattr_object_serves`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GetattrObject {
+    /// The object, as an import names it (`pytest.mark`).
+    pub symbol: String,
+    /// Its class, which defines `__getattr__`.
+    pub class: String,
+}
+
 /// What reading an attribute on a class object deriving from a library base gives
 /// (`[[class_attributes]]`): the base keeps, for each of its subclasses, instances of the
 /// library class `type` as class attributes. Reading `attribute` on a subclass gives an instance
@@ -1533,6 +1551,8 @@ struct EcosystemKbFile {
     #[serde(default)]
     fixtures: Vec<FixtureRow>,
     #[serde(default)]
+    getattr_objects: Vec<GetattrObject>,
+    #[serde(default)]
     invokes: Vec<Invokes>,
     #[serde(default)]
     cached_properties: Vec<CachedPropertyDecorator>,
@@ -1589,6 +1609,10 @@ pub struct EffectiveEcosystemKb {
     /// when heki cannot tell which functions pytest calls with fixtures.
     #[serde(default)]
     pub fixtures: Option<BTreeMap<String, String>>,
+    /// The library objects serving attribute names through `__getattr__`, by symbol, with
+    /// their classes ([`GetattrObject`]).
+    #[serde(default)]
+    pub getattr_objects: BTreeMap<String, String>,
     /// The releases each distribution's rows were checked against ([`Distribution`]); the
     /// analysis never reads them.
     pub distributions: Vec<Distribution>,
@@ -1682,6 +1706,7 @@ impl EffectiveEcosystemKb {
             held_classes: BTreeMap::new(),
             fixture_rows: Vec::new(),
             fixtures: None,
+            getattr_objects: BTreeMap::new(),
             distributions: Vec::new(),
             provides: Vec::new(),
             result_of_names,
@@ -1708,6 +1733,7 @@ impl EffectiveEcosystemKb {
         let mut class_attributes = Vec::new();
         let mut held_classes = BTreeMap::new();
         let mut fixture_rows = Vec::new();
+        let mut getattr_objects = BTreeMap::new();
         let mut distributions = Vec::new();
         let mut provides = Vec::new();
         for &(file, text) in ECOSYSTEM_KB_FILES {
@@ -1719,6 +1745,12 @@ impl EffectiveEcosystemKb {
             class_attributes.extend(parsed.class_attributes);
             held_classes.extend(parsed.held_classes.into_iter().map(|h| (h.symbol, h.class)));
             fixture_rows.extend(parsed.fixtures);
+            getattr_objects.extend(
+                parsed
+                    .getattr_objects
+                    .into_iter()
+                    .map(|o| (o.symbol, o.class)),
+            );
             opaque_packages.extend(parsed.opaque_packages);
             invokes.extend(parsed.invokes.into_iter().map(|i| (i.symbol.clone(), i)));
             cached_properties.extend(
@@ -1763,11 +1795,12 @@ impl EffectiveEcosystemKb {
         let class_read = serde_json::to_string(&class_attributes).unwrap_or_default();
         let held = serde_json::to_string(&held_classes).unwrap_or_default();
         let fixtures = serde_json::to_string(&fixture_rows).unwrap_or_default();
+        let served = serde_json::to_string(&getattr_objects).unwrap_or_default();
         let provided = serde_json::to_string(&provides).unwrap_or_default();
         let stubs = blake3::hash(StubTable::text().as_bytes()).to_hex();
         kb.digest = blake3::hash(
             format!(
-                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{held}|{fixtures}|{provided}|{stubs}",
+                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{held}|{fixtures}|{served}|{provided}|{stubs}",
                 kb.digest
             )
             .as_bytes(),
@@ -1783,6 +1816,7 @@ impl EffectiveEcosystemKb {
         kb.class_attributes = class_attributes;
         kb.held_classes = held_classes;
         kb.fixture_rows = fixture_rows;
+        kb.getattr_objects = getattr_objects;
         kb.distributions = distributions;
         kb.provides = provides;
         kb.user_symbols = overrides
@@ -2055,6 +2089,14 @@ impl EffectiveEcosystemKb {
     /// ([`HeldClass`]).
     pub fn held_class(&self, symbol: &str) -> Option<&str> {
         self.held_classes.get(symbol).map(String::as_str)
+    }
+
+    /// Whether the `__getattr__` of the library object `object` serves its attribute `name`
+    /// ([`GetattrObject`]): `skip` of `pytest.mark`. A name starting with an underscore is left
+    /// to the class's own attributes: Python looks dunder names up on the class, and
+    /// `MarkGenerator` raises for a private one.
+    pub fn getattr_object_serves(&self, object: &str, name: &str) -> bool {
+        !name.starts_with('_') && self.getattr_objects.contains_key(object)
     }
 
     /// The rows of `[[class_attributes]]` for the library base `base` ([`ClassAttribute`]).
@@ -4360,6 +4402,7 @@ mod tests {
                         name: slot(0, "name"),
                         package: Some(slot(1, "package")),
                         level: None,
+                        fromlist: None,
                     })),
                     ..returning("types.ModuleType", tagged(EnvironmentAccess::Import))
                 },
@@ -4371,6 +4414,7 @@ mod tests {
                         name: slot(0, "name"),
                         package: None,
                         level: Some(slot(4, "level")),
+                        fromlist: Some(slot(3, "fromlist")),
                     })),
                     ..entry(&[])
                 },
@@ -8049,6 +8093,7 @@ mod tests {
                 name: slot(0, "name"),
                 package: Some(slot(1, "package")),
                 level: None,
+                fromlist: None,
             })
         );
         assert_eq!(
@@ -8057,6 +8102,7 @@ mod tests {
                 name: slot(0, "name"),
                 package: None,
                 level: Some(slot(4, "level")),
+                fromlist: Some(slot(3, "fromlist")),
             })
         );
         assert_eq!(loads("importlib.util.find_spec"), None);

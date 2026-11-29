@@ -11,9 +11,9 @@ use crate::eff_rules::{forbidden_effects, names_function, scope_entries};
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractTarget, EXTERNAL, FunctionMatcher, FunctionMatchers,
-    MemberPattern, Overrides, ReadOnlyProducers, References, names_every_callee, overrides_in,
-    parse_read_targets, parse_targets, patterns, places, project_classes, split_arguments,
-    split_item,
+    MemberPattern, Overrides, ReadOnlyProducers, References, named_part, names_every_callee,
+    names_namespace, overrides_in, parse_read_targets, parse_targets, patterns, places,
+    project_classes, split_arguments, split_item,
 };
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,
@@ -146,6 +146,9 @@ pub(crate) struct ConfigContracts {
     any_callee_arguments: bool,
     /// [`Contracts::module_members`].
     module_members: bool,
+    /// The `read-owners` and `write-owners` targets naming module namespace names
+    /// ([`Contracts::names_namespace`]).
+    namespaces: Vec<DottedPattern>,
     external: ExternalNames,
     /// [`Contracts::own_receiver_calls`].
     own_receiver_calls: bool,
@@ -158,7 +161,7 @@ pub(crate) struct ConfigContracts {
 }
 
 /// What the contracts name outside the project ([`Contracts::external_call`],
-/// [`Contracts::external_read`], [`Contracts::import_probes`]).
+/// [`Contracts::external_read`], [`Contracts::import_probes`], [`Contracts::reads_modules`]).
 #[derive(Debug)]
 struct ExternalNames {
     /// The `call-targets` of the boundaries forbidding `calls`, and the `call-owners` targets
@@ -167,9 +170,14 @@ struct ExternalNames {
     /// The `read-targets` of the boundaries forbidding `reads-targets`, and the `read-owners`
     /// targets (`None`: too many globs).
     reads: Option<FunctionMatchers>,
+    /// The `write-owners` targets, an entry target by the name holding its entries (`None`:
+    /// too many globs).
+    writes: Option<FunctionMatchers>,
     /// The catalog's environment calls and reads, when a boundary forbids `reads-environment`.
     environment: FxHashMap<String, EnvironmentAccess>,
     probes: bool,
+    /// [`Contracts::reads_modules`].
+    module_reads: bool,
 }
 
 impl ExternalNames {
@@ -202,6 +210,10 @@ impl ExternalNames {
         };
         let call_owners = config.call_owners.iter().flat_map(|r| &r.targets);
         let read_owners = config.read_owners.iter().flat_map(|r| &r.targets);
+        let write_owners: Vec<String> = (config.write_owners.iter())
+            .flat_map(|r| &r.targets)
+            .map(|t| named_part(t).to_owned())
+            .collect();
         Self {
             calls: matchers(
                 (forbidding("calls").flat_map(|b| &b.call_targets))
@@ -215,9 +227,12 @@ impl ExternalNames {
                     .collect(),
                 "effect-boundaries.read-targets",
             ),
+            writes: matchers(write_owners.iter().collect(), "write-owners.targets"),
             environment,
             probes: forbidding("reads-environment")
                 .any(|b| b.import_probes.as_deref() == Some("report")),
+            module_reads: (config.import_boundaries.iter())
+                .any(|b| b.module_reads.as_deref() == Some("report")),
         }
     }
 
@@ -229,7 +244,12 @@ impl ExternalNames {
     /// Whether no access outside the project is kept.
     fn is_empty(&self) -> bool {
         let none = |m: &Option<FunctionMatchers>| m.as_ref().is_none_or(FunctionMatchers::is_empty);
-        none(&self.calls) && none(&self.reads) && self.environment.is_empty() && !self.probes
+        none(&self.calls)
+            && none(&self.reads)
+            && none(&self.writes)
+            && self.environment.is_empty()
+            && !self.probes
+            && !self.module_reads
     }
 }
 
@@ -361,6 +381,11 @@ impl ConfigContracts {
             module_members: call_target_texts(config).any(|t| {
                 split_arguments(t, "call-targets").is_ok_and(|(name, _)| name.contains(':'))
             }),
+            namespaces: (config.read_owners.iter().flat_map(|r| &r.targets))
+                .chain(config.write_owners.iter().flat_map(|r| &r.targets))
+                .filter(|t| names_namespace(t))
+                .filter_map(|t| DottedPattern::new(t, "write-owners.targets").ok())
+                .collect(),
             external: ExternalNames::new(config, kb),
             own_receiver_calls: config
                 .call_owners
@@ -527,13 +552,14 @@ impl Contracts for ConfigContracts {
     }
 
     fn external_call(&self, symbol: &str) -> bool {
+        let names = |m: &Option<FunctionMatchers>| {
+            m.as_ref()
+                .is_some_and(|m| !m.naming_external(symbol).is_empty())
+        };
         self.external.environment(symbol, EnvironmentAccess::Call)
             || self.external.environment(symbol, EnvironmentAccess::Import)
-            || self
-                .external
-                .calls
-                .as_ref()
-                .is_some_and(|m| !m.naming_external(symbol).is_empty())
+            || names(&self.external.calls)
+            || names(&self.external.reads)
     }
 
     fn reads_external(&self) -> bool {
@@ -554,8 +580,29 @@ impl Contracts for ConfigContracts {
                 .is_some_and(|m| !m.naming_external(fqn).is_empty())
     }
 
+    fn external_write(&self, fqn: &str) -> bool {
+        (self.external.writes.as_ref()).is_some_and(|m| !m.naming_external(fqn).is_empty())
+    }
+
+    fn writes_external(&self) -> bool {
+        (self.external.writes.as_ref()).is_some_and(|m| !m.is_empty())
+    }
+
+    fn names_namespaces(&self) -> bool {
+        !self.namespaces.is_empty()
+    }
+
+    fn names_namespace(&self, module: &str, name: &str) -> bool {
+        let fqn = format!("{module}.{name}");
+        self.namespaces.iter().any(|p| p.matches_def(&fqn, name))
+    }
+
     fn import_probes(&self) -> bool {
         self.external.probes
+    }
+
+    fn reads_modules(&self) -> bool {
+        self.external.module_reads
     }
 
     fn references(&self) -> bool {
@@ -652,6 +699,7 @@ pub fn summary_contracts(
         && contracts.references == References::Ignored
         && contracts.marked_params.is_empty()
         && !contracts.module_members
+        && contracts.namespaces.is_empty()
         && contracts.external.is_empty()
         && contracts.lambda_scopes.is_empty()
     {
