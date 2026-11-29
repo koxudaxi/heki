@@ -85,6 +85,23 @@ class Lazy:
         return object()
 
 
+class Declared:
+    label: str
+
+    def __getattr__(self, name: str) -> Any:
+        return object()
+
+
+class Sized(Protocol):
+    size: str
+
+
+class Measured:
+    @property
+    def size(self) -> str:
+        return ""
+
+
 class Widget:
     pass
 
@@ -94,7 +111,18 @@ class Plug(Widget):
         self.missing = object()
 "#;
 
-const USE: &str = r#"from pkg.model import Deep, Lazy, Left, Node, NodeHost, Right, Unimplemented, Widget
+const USE: &str = r#"from pkg.model import (
+    Declared,
+    Deep,
+    Lazy,
+    Left,
+    Node,
+    NodeHost,
+    Right,
+    Sized,
+    Unimplemented,
+    Widget,
+)
 
 
 def f01_type_of_match_union(node: Node) -> Node:
@@ -135,6 +163,14 @@ def f08_getattr_bound_in_a_subclass(w: Widget) -> object:
 def f09_getattr_of_a_property(node: Node) -> object:
     return getattr(node, "touched", {}).get("x")
 
+
+
+def f10_getattr_of_a_declared_attribute_a_hook_may_supply(d: Declared) -> object:
+    return getattr(d, "label").upper()
+
+
+def f11_getattr_of_a_protocol_field_an_implementation_binds_to_a_property(s: Sized) -> object:
+    return getattr(s, "size").upper()
 "#;
 
 fn diagnostics(p: &Project) -> Vec<Value> {
@@ -194,12 +230,15 @@ fn type_of_a_union_or_a_protocol_and_getattr_with_a_constant_name_resolve() {
         );
     }
     // Still unresolved: a protocol nothing implements, an attribute a hook or a subclass may
-    // supply, and a property `getattr` reads (whose getter the call does not run).
+    // supply (also a declared one the instance may not hold), a property `getattr` reads (whose
+    // getter the call does not run), and a protocol field an implementation may bind to one.
     for unresolved in [
         "f06_type_of_protocol_nothing_implements",
         "f07_getattr_through_hook",
         "f08_getattr_bound_in_a_subclass",
         "f09_getattr_of_a_property",
+        "f10_getattr_of_a_declared_attribute_a_hook_may_supply",
+        "f11_getattr_of_a_protocol_field_an_implementation_binds_to_a_property",
     ] {
         assert!(
             all.iter()

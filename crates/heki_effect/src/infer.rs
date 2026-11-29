@@ -3212,13 +3212,20 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `obj.name` gives ([`Self::member`]). With a default, either of them, or the default alone
     /// where no class the instance may be has the attribute and no hook may supply it
     /// ([`ProjectDecls::lacks_attribute`]). Unknown where the read may run code (a property,
-    /// a method, a hook): the call runs no getter, so a value typed past it would hide what the
-    /// getter does.
+    /// a method, a hook, `__getattr__` when the instance may lack the attribute): the call runs
+    /// no getter, so a value typed past it would hide what the getter does.
     fn got_attribute(&self, recv: &Ty, name: &str, default: Option<VarId>) -> Step {
         let project = self.cx.project;
         let runs_code = recv.members().iter().any(|o| {
-            let read = project.attr_read(&o.class, name);
-            !read.code_binders.is_empty() || read.runs_hook(false)
+            // A protocol's value is an instance of an implementation, which may bind the name
+            // to a property, or supply it from a hook the protocol does not declare.
+            let implementers = project.protocol_implementers(&o.class);
+            let classes = implementers.unwrap_or(std::slice::from_ref(&o.class));
+            classes.is_empty()
+                || classes.iter().any(|class| {
+                    let read = project.attr_read(class, name);
+                    !read.code_binders.is_empty() || read.runs_hook(true)
+                })
         });
         if runs_code {
             return Ok(None);
