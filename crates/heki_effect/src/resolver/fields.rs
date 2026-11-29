@@ -528,7 +528,9 @@ impl ProjectDecls {
     /// descriptor reading it would run (a named tuple's fields are its items whatever their
     /// defaults); no code of the class's module stores it on an instance of such a class
     /// (through `object.__setattr__`, which a plain store would not get past) or stores
-    /// attributes heki cannot name there; no module binds it on a class; and reading it runs no
+    /// attributes heki cannot name there, and no code of another module stores it that way
+    /// through a receiver of a class along the MRO or of no class heki knows
+    /// ([`Self::attr_stored_past_guard`]); no module binds it on a class; and reading it runs no
     /// hook. Where a plain store does get past (the class is no named tuple and no frozen
     /// stdlib dataclass: a transform's decorator is not known to guard its fields), no code of
     /// the project stores the field at all ([`Self::stored_outside_constructor`]).
@@ -552,7 +554,12 @@ impl ProjectDecls {
             Some(Generated::NamedTuple | Generated::Dataclass { frozen: true })
         );
         let rejected = match others {
-            OtherStores::None => !guarded && self.stored_outside_constructor(&class, attr),
+            OtherStores::None if guarded => {
+                self.attr_stored_past_guard(attr)
+                    || (self.mro(&class).iter())
+                        .any(|c| self.attr_stored_elsewhere_past_guard(c, attr))
+            }
+            OtherStores::None => self.stored_outside_constructor(&class, attr),
             OtherStores::Joined => self.attr_stored_untyped(attr),
         };
         if rejected {
@@ -1613,7 +1620,9 @@ impl Values<'_, '_> {
                 |v: VarId| super::stores::key_name(self.cx, f, v, &|x| shape.inst(x), &vals);
             let (obj, names, value, deletes) = match attr_op(&inst.kind, |v| vals.get(&v), key_name)
             {
-                Some(AttrOp::Store { obj, name, value }) => (obj, name, Some(value), false),
+                Some(AttrOp::Store {
+                    obj, name, value, ..
+                }) => (obj, name, Some(value), false),
                 Some(AttrOp::Delete { obj, name }) => (obj, name, None, true),
                 Some(AttrOp::Namespace { obj, .. }) => (obj, AttrName::Unknown, None, false),
                 None => continue,

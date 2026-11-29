@@ -161,6 +161,16 @@ fn untyped_key(attr: &str) -> String {
 /// ([`StoresElsewhere::untyped_unnamed`]): no attribute is named `.` after the dot.
 const UNTYPED_UNNAMED_KEY: &str = "..";
 
+/// The key an answer of [`ProjectDecls::attr_stored_past_guard`] notes: the attribute after a
+/// tilde, which no fqn starts with.
+fn past_guard_key(attr: &str) -> String {
+    format!("~{attr}")
+}
+
+/// The same key for the stores under a name heki cannot read past the guard
+/// ([`StoresElsewhere::untyped_unnamed_past_guard`]).
+const PAST_GUARD_UNNAMED_KEY: &str = "~~";
+
 /// The key an answer of [`ProjectDecls::attr_deleted_untyped`] notes: the attribute after a
 /// dash, which no fqn starts with.
 fn untyped_deleted_key(attr: &str) -> String {
@@ -698,7 +708,9 @@ struct Foreign {
     attrs: BTreeMap<String, BTreeMap<String, ForeignStore>>,
     unnamed: BTreeSet<String>,
     untyped: BTreeSet<String>,
+    untyped_past_guard: BTreeSet<String>,
     untyped_unnamed: bool,
+    untyped_unnamed_past_guard: bool,
     untyped_deleted: BTreeSet<String>,
     on_classes: BTreeSet<StoredName>,
 }
@@ -717,6 +729,8 @@ struct ForeignStore {
     none: bool,
     /// The function deletes the name ([`Classifier::deleted`]).
     deleted: bool,
+    /// A store gets past the instance's `__setattr__` ([`StoredElsewhere::past_guard`]).
+    past_guard: bool,
 }
 
 impl ForeignStore {
@@ -746,6 +760,7 @@ impl Foreign {
                     changed: s.changed,
                     none: s.none,
                     deleted: s.deleted,
+                    past_guard: s.past_guard,
                 },
             )
         };
@@ -768,7 +783,9 @@ impl Foreign {
                 .collect(),
             unnamed: self.unnamed,
             untyped_attrs: self.untyped,
+            untyped_past_guard: self.untyped_past_guard,
             untyped_unnamed: self.untyped_unnamed,
+            untyped_unnamed_past_guard: self.untyped_unnamed_past_guard,
             untyped_deleted: self.untyped_deleted,
             on_classes: self.on_classes,
         };
@@ -2365,6 +2382,10 @@ pub(crate) enum AttrOp<'f> {
         obj: VarId,
         name: AttrName<'f>,
         value: VarId,
+        /// The store runs the `__setattr__` of the instance's class (a plain store, `setattr`,
+        /// `obj.__setattr__(name, v)`), which a frozen dataclass or a named tuple makes raise;
+        /// `object.__setattr__(obj, name, v)` and `Cls.__setattr__(obj, name, v)` get past it.
+        guarded: Guard,
     },
     /// A deletion: `del obj.attr`, `delattr(obj, name)`, `object.__delattr__(obj, name)`,
     /// `obj.__delattr__(name)`.
@@ -2392,11 +2413,21 @@ pub(crate) fn attr_op<'f, 'v>(
         "builtins.object.__delattr__",
     ];
     match super::plain_call(kind, ATTR_BUILTINS, &val) {
-        Some(("builtins.setattr" | "builtins.object.__setattr__", _, [obj, n, value])) => {
+        Some((
+            symbol @ ("builtins.setattr" | "builtins.object.__setattr__"),
+            _,
+            [obj, n, value],
+        )) => {
+            let guarded = if symbol == "builtins.setattr" {
+                Guard::Runs
+            } else {
+                Guard::Skipped
+            };
             return Some(AttrOp::Store {
                 obj: *obj,
                 name: stored(*n),
                 value: *value,
+                guarded,
             });
         }
         Some(("builtins.delattr" | "builtins.object.__delattr__", _, [obj, n])) => {
@@ -2412,6 +2443,7 @@ pub(crate) fn attr_op<'f, 'v>(
             obj: *obj,
             name: replacing_all(AttrName::Named(Cow::Borrowed(attr.as_str()))),
             value: *value,
+            guarded: Guard::Runs,
         }),
         InstKind::AttrDelete { obj, attr } => Some(AttrOp::Delete {
             obj: *obj,
@@ -2429,11 +2461,13 @@ pub(crate) fn attr_op<'f, 'v>(
                 obj: *recv,
                 name: stored(*n),
                 value: *value,
+                guarded: Guard::Runs,
             }),
             ("__setattr__", [obj, n, value]) => Some(AttrOp::Store {
                 obj: *obj,
                 name: stored(*n),
                 value: *value,
+                guarded: Guard::Skipped,
             }),
             ("__delattr__", [n]) => Some(AttrOp::Delete {
                 obj: *recv,
@@ -2448,6 +2482,24 @@ pub(crate) fn attr_op<'f, 'v>(
         _ => namespace_op_load(kind, &val),
     }
 }
+
+/// Whether a store runs the `__setattr__` of the instance's class ([`AttrOp::Store`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Guard {
+    Runs,
+    Skipped,
+}
+
+/// What [`Classifier::unnamed`] records: a store, and whether it gets past the instance's
+/// `__setattr__`, or a deletion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unnamed {
+    Store(Guard),
+    Delete,
+}
+
+/// A write through a namespace (`vars(obj)[key] = v`) runs no `__setattr__`.
+const NAMESPACE: Unnamed = Unnamed::Store(Guard::Skipped);
 
 /// The name a store binds: one replacing the namespace or the class (`__dict__`, `__class__`)
 /// stores every attribute, whichever spelling stores it.
@@ -2623,29 +2675,32 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     obj,
                     name: AttrName::Named(attr),
                     value,
+                    guarded,
                 }) => {
                     let shape = &self.s.shape;
                     let loads_it = |k: &InstKind| matches!(k, InstKind::AttrLoad { obj: o, attr: a, .. } if *a == attr && shape.copy_root(*o) == shape.copy_root(obj));
                     if self.in_place(value, loads_it) {
-                        self.named_in_place(&mut out, obj, &attr);
+                        self.named_in_place(&mut out, obj, &attr, guarded);
                     } else {
-                        self.named(&mut out, obj, &attr, value);
+                        self.named(&mut out, obj, &attr, value, guarded);
                     }
                 }
                 Some(AttrOp::Store {
                     obj,
                     name: AttrName::OneOf(names),
                     value,
+                    guarded,
                 }) => {
                     for attr in &names {
-                        self.named(&mut out, obj, attr, value);
+                        self.named(&mut out, obj, attr, value, guarded);
                     }
                 }
                 Some(AttrOp::Store {
                     obj,
                     name: name @ (AttrName::KeyOf(_) | AttrName::Built { .. } | AttrName::Unknown),
                     value,
-                }) => self.unnamed(&mut out, obj, Some(value), &name, false),
+                    guarded,
+                }) => self.unnamed(&mut out, obj, Some(value), &name, Unnamed::Store(guarded)),
                 Some(AttrOp::Namespace { dst, obj }) => namespaces.push((dst, obj)),
                 Some(AttrOp::Delete { obj, name }) => self.deleted(&mut out, obj, &name),
                 None => {}
@@ -2803,9 +2858,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
 
     /// A store rebinding the attribute `attr` of what `obj` holds to what an in-place operator
     /// gives on its own value.
-    fn named_in_place(&self, out: &mut Sink<'_>, obj: VarId, attr: &str) {
+    fn named_in_place(&self, out: &mut Sink<'_>, obj: VarId, attr: &str, guarded: Guard) {
         let module = self.cx.module_name();
-        for holder in self.holders(obj) {
+        let holders = self.holders(obj);
+        if holders.is_empty() && guarded == Guard::Skipped {
+            out.foreign.untyped_past_guard.insert(attr.to_owned());
+        }
+        for holder in holders {
             match holder {
                 Holder::Own { class, .. } => {
                     let target = StoreTarget::Attr(class.to_owned(), attr.to_owned());
@@ -2985,13 +3044,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
     }
 
     /// A store of `value` in the attribute `attr` of what `obj` holds.
-    fn named(&self, out: &mut Sink<'_>, obj: VarId, attr: &str, value: VarId) {
+    fn named(&self, out: &mut Sink<'_>, obj: VarId, attr: &str, value: VarId, guarded: Guard) {
         let global = self.global_value(attr, value, self.unfixed.dynamic);
         let stored = StoredValue {
             ty: self.types.stored(value),
             may_be_none: self.may_be_none(value),
         };
-        self.store_through(out, obj, attr, stored, global);
+        self.store_through(out, obj, attr, stored, global, guarded);
     }
 
     /// Whether `value` may be `None`, which its type leaves out: the `None` constant reaches it
@@ -3025,7 +3084,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
 
     /// A store of a value `value` in the attribute `attr` of what `obj` holds; `global` is
     /// what it binds when `obj` is the module itself. A receiver of no class heki knows may be
-    /// an instance of any class ([`StoresElsewhere::untyped_attrs`]).
+    /// an instance of any class ([`StoresElsewhere::untyped_attrs`]), also of one whose
+    /// `__setattr__` rejects stores when the store gets past it
+    /// ([`StoresElsewhere::untyped_past_guard`]).
     fn store_through(
         &self,
         out: &mut Sink<'_>,
@@ -3033,11 +3094,15 @@ impl<'c, 'f> Classifier<'c, 'f> {
         attr: &str,
         value: StoredValue<'_>,
         global: Option<Option<Ty>>,
+        guarded: Guard,
     ) {
         let module = self.cx.module_name();
         let holders = self.holders(obj);
         if holders.is_empty() {
             out.foreign.untyped.insert(attr.to_owned());
+            if guarded == Guard::Skipped {
+                out.foreign.untyped_past_guard.insert(attr.to_owned());
+            }
         }
         let StoredValue {
             ty: value,
@@ -3080,6 +3145,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                         .or_default();
                     stored.stored.add(value);
                     stored.none |= may_be_none;
+                    stored.past_guard |= guarded == Guard::Skipped;
                 }
             }
         }
@@ -3107,7 +3173,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let holders = self.holders(obj);
         if holders.is_empty() {
             let Some(attrs) = &named else {
-                return self.unnamed(out, obj, None, name, true);
+                return self.unnamed(out, obj, None, name, Unnamed::Delete);
             };
             out.foreign
                 .untyped_deleted
@@ -3130,14 +3196,14 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 Some(attrs) => attrs.clone(),
                 None => match self.deletable_names(&instances) {
                     Some(names) => names,
-                    None => return self.unnamed(out, obj, None, name, true),
+                    None => return self.unnamed(out, obj, None, name, Unnamed::Delete),
                 },
             };
             for attr in attrs {
                 let binds = match self.class_may_bind(&instances, attr) {
                     Some(binds) => binds,
                     None if named.is_some() => true,
-                    None => return self.unnamed(out, obj, None, name, true),
+                    None => return self.unnamed(out, obj, None, name, Unnamed::Delete),
                 };
                 match own {
                     Some(own) if binds => {
@@ -3200,8 +3266,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
         obj: VarId,
         value: Option<VarId>,
         name: &AttrName<'_>,
-        deletes: bool,
+        how: Unnamed,
     ) {
+        let deletes = how == Unnamed::Delete;
         let sources = match name {
             AttrName::KeyOf(sources) => Some(sources),
             _ => None,
@@ -3209,6 +3276,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let holders = self.holders(obj);
         if holders.is_empty() {
             out.foreign.untyped_unnamed = true;
+            if how == Unnamed::Store(Guard::Skipped) {
+                out.foreign.untyped_unnamed_past_guard = true;
+            }
         }
         for holder in holders {
             match holder {
@@ -3265,7 +3335,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             Visit::<()>::Expand
         });
         if complete.is_open() {
-            return self.unnamed(out, obj, None, &AttrName::Unknown, false);
+            return self.unnamed(out, obj, None, &AttrName::Unknown, NAMESPACE);
         }
         let mut ops = NamespaceUses::default();
         let mut sorted: Vec<VarId> = held.iter().copied().collect();
@@ -3273,7 +3343,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
         for v in &sorted {
             for u in shape.readers(*v) {
                 if !self.budget.take(1) {
-                    return self.unnamed(out, obj, None, &AttrName::Unknown, false);
+                    return self.unnamed(out, obj, None, &AttrName::Unknown, NAMESPACE);
                 }
                 match *u {
                     Use::Phi(b, i) => {
@@ -3297,10 +3367,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
         }
         for (attr, value) in ops.named {
-            self.named(out, obj, &attr, value);
+            self.named(out, obj, &attr, value, Guard::Skipped);
         }
         for (value, name) in ops.unnamed {
-            self.unnamed(out, obj, value, &name, false);
+            self.unnamed(out, obj, value, &name, NAMESPACE);
         }
         for name in ops.removed {
             self.deleted(out, obj, &name);
@@ -3639,9 +3709,14 @@ pub(super) struct Elsewhere {
     /// The attributes some module stores through a receiver of no class heki knows
     /// ([`StoresElsewhere::untyped_attrs`]).
     untyped_attrs: FxHashSet<String>,
+    /// Those of them some module stores past the guard of a frozen class
+    /// ([`StoresElsewhere::untyped_past_guard`]).
+    untyped_past_guard: FxHashSet<String>,
     /// Some module stores under a name heki cannot read through such a receiver
     /// ([`StoresElsewhere::untyped_unnamed`]).
     untyped_unnamed: bool,
+    /// One such store gets past the guard ([`StoresElsewhere::untyped_unnamed_past_guard`]).
+    untyped_unnamed_past_guard: bool,
     /// The attributes some module deletes through such a receiver
     /// ([`StoresElsewhere::untyped_deleted`]).
     untyped_deleted: FxHashSet<String>,
@@ -3723,6 +3798,11 @@ impl Elsewhere {
         if self.untyped_unnamed != after.untyped_unnamed {
             out.insert(UNTYPED_UNNAMED_KEY.to_owned());
         }
+        let past_guard = (self.untyped_past_guard).symmetric_difference(&after.untyped_past_guard);
+        out.extend(past_guard.map(|attr| past_guard_key(attr)));
+        if self.untyped_unnamed_past_guard != after.untyped_unnamed_past_guard {
+            out.insert(PAST_GUARD_UNNAMED_KEY.to_owned());
+        }
         let deleted = (self.untyped_deleted).symmetric_difference(&after.untyped_deleted);
         out.extend(deleted.map(|attr| untyped_deleted_key(attr)));
         let on_classes = (self.on_classes).symmetric_difference(&after.on_classes);
@@ -3750,6 +3830,7 @@ impl StoredElsewhere {
         self.in_place |= other.in_place;
         self.none |= other.none;
         self.deleted |= other.deleted;
+        self.past_guard |= other.past_guard;
         if let Some(added) = &other.changed {
             join_added(&mut self.changed, added);
         }
@@ -3793,6 +3874,9 @@ impl ProjectDecls {
             out.untyped_attrs
                 .extend(stores.untyped_attrs.iter().cloned());
             out.untyped_unnamed |= stores.untyped_unnamed;
+            out.untyped_past_guard
+                .extend(stores.untyped_past_guard.iter().cloned());
+            out.untyped_unnamed_past_guard |= stores.untyped_unnamed_past_guard;
             out.untyped_deleted
                 .extend(stores.untyped_deleted.iter().cloned());
             for name in &stores.on_classes {
@@ -3938,6 +4022,31 @@ impl ProjectDecls {
         self.read(|k| note(&mut k.grown_globals, &untyped_key(attr)));
         self.read(|k| note(&mut k.grown_globals, UNTYPED_UNNAMED_KEY));
         self.elsewhere.untyped_attrs.contains(attr) || self.elsewhere.untyped_unnamed
+    }
+
+    /// Whether another module stores into `attr` of the instances of the canonical class `class`
+    /// through a receiver of the class, by name, past the `__setattr__` of the instance's class
+    /// ([`StoredElsewhere::past_guard`]).
+    pub(super) fn attr_stored_elsewhere_past_guard(&self, class: &str, attr: &str) -> bool {
+        self.read(|k| note(&mut k.grown_globals, class));
+        let stored = self
+            .elsewhere
+            .attrs
+            .get(class)
+            .and_then(|attrs| attrs.get(attr));
+        stored.is_some_and(|s| s.past_guard)
+    }
+
+    /// Whether some module stores `attr`, by name or under a name heki cannot read, through a
+    /// receiver of no class heki knows and past the `__setattr__` of the instance's class
+    /// (`object.__setattr__(obj, "run", f)`, `vars(obj)["run"] = f`;
+    /// [`StoresElsewhere::untyped_past_guard`]): the one such store a field of a named tuple or
+    /// a frozen dataclass does not reject.
+    pub(super) fn attr_stored_past_guard(&self, attr: &str) -> bool {
+        self.read(|k| note(&mut k.grown_globals, &past_guard_key(attr)));
+        self.read(|k| note(&mut k.grown_globals, PAST_GUARD_UNNAMED_KEY));
+        self.elsewhere.untyped_past_guard.contains(attr)
+            || self.elsewhere.untyped_unnamed_past_guard
     }
 
     /// Whether some module deletes `attr` through a receiver of no class heki knows

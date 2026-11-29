@@ -183,6 +183,15 @@ pub(super) fn agreed_marks(
     (!values.is_empty()).then(|| Box::new(ArgumentValues(values)))
 }
 
+/// Where a replace takes the fields' values from ([`Extractor::replaced_class`]): its keywords. A
+/// field it leaves out holds the original's value, which no keyword names.
+static REPLACE_CHANGES: FieldValues = FieldValues {
+    keywords: true,
+    arg: None,
+    param: None,
+    only_from_dict: false,
+};
+
 impl<'a> Extractor<'a> {
     /// [`Contracts::marked_params`], when `call` may pass them: a builtin calling the callees
     /// per item passes them no constant of the caller.
@@ -237,7 +246,8 @@ impl<'a> Extractor<'a> {
     /// project `__init__`, and where the fields' values come from: the class of the receiver, a
     /// class object or an instance (`EcosystemEntry::builds_receiver`), or the class of the
     /// object a call of the copy protocol copies ([`Self::copied_class`]), whose fields hold the
-    /// original's values. A call building one only from a dict builds none from a value not
+    /// original's values, or the class a replace calls ([`Self::replaced_class`]) with the
+    /// changes it is given. A call building one only from a dict builds none from a value not
     /// established to be one.
     pub(super) fn built_receiver(
         &self,
@@ -246,6 +256,10 @@ impl<'a> Extractor<'a> {
     ) -> Option<(String, Option<&'a FieldValues>)> {
         let entry = self.cx.catalog(symbol)?;
         let Some(fields) = entry.builds_receiver.as_ref() else {
+            if let Some(how) = resolver::replace_protocol(symbol) {
+                let built = self.replaced_class(how, call);
+                return built.map(|class| (class, Some(&REPLACE_CHANGES)));
+            }
             return self.copied_class(symbol, call).map(|class| (class, None));
         };
         let class = match self.val(call.recv_var?)? {
@@ -294,6 +308,26 @@ impl<'a> Extractor<'a> {
         let copied = project.is_project_class(class)
             && project.copy_of(class, depth, self.cx.kb) == resolver::CopyMade::Attributes;
         copied.then(|| class.clone())
+    }
+
+    /// The project class of the object a replace (`how`, [`resolver::replace_protocol`]) makes
+    /// a new instance of by calling the original's class ([`resolver::ProjectDecls::replace_constructs`]):
+    /// the original's, passed first by position. An object of no class heki knows, or one `*`
+    /// unpacking passes, may be of any class. The changes bind fields by keyword, as a call of
+    /// the class does, also from a `**` mapping.
+    fn replaced_class(&self, how: resolver::Replace, call: &Call<'_>) -> Option<String> {
+        let at = (Some(0), None);
+        let resolver::BoundArg::Var(original) =
+            resolver::bound_arg(call.args, call.kwargs, call.star_from, at)
+        else {
+            return None;
+        };
+        let Val::Inst(class, _) = self.val(original)? else {
+            return None;
+        };
+        let project = self.cx.project;
+        let built = project.is_project_class(class) && project.replace_constructs(class, how);
+        built.then(|| class.clone())
     }
 
     /// The mapping `call` passes where `fields` takes the fields' values from.

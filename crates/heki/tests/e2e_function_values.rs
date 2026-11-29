@@ -12,7 +12,8 @@
 //! and the object it gives is new.
 //!
 //! Each premise changed leaves the call unresolved: a dataclass with a `__post_init__`, a field
-//! a method stores through `object.__setattr__`, a field of a class nothing guards that some code
+//! a method stores through `object.__setattr__` (or another module, through a receiver of any
+//! class), a field of a class nothing guards that some code
 //! stores, a copy given other values (`dataclasses.replace`), a table something adds values of
 //! unknown type to, `**` unpacking, a subclass of a named tuple, a field specifier the transform
 //! does not list or passed a keyword heki does not read, a metaclass transform defining
@@ -1738,6 +1739,85 @@ fn a_dataclass_or_transform_field_stays_unknown_where_a_store_is_not_seen() {
         OPEN_GENERATED_DEFS,
         OPEN_GENERATED_CALLS,
     );
+}
+
+const GUARDED_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import NamedTuple
+
+from pkg.model import Field
+
+
+@dataclass(frozen=True)
+class Spec:
+    run: Callable[[Field], bool]
+
+
+class View(NamedTuple):
+    check: Callable[[Field], bool]
+"#;
+
+const GUARDED_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import Spec, View
+from pkg.model import Field, noop
+
+
+def frozen_field(field: Field) -> bool:
+    return Spec(noop).run(field)
+
+
+def tuple_field(field: Field) -> bool:
+    return View(noop).check(field)
+"#;
+
+/// A field of a frozen dataclass or a named tuple holds what its construction passed while no
+/// store through a receiver of no class heki knows gets past the class's `__setattr__`: a plain
+/// store and `setattr` raise there, `object.__setattr__` and a write through the namespace do
+/// not, by name or under a name heki cannot read. A store through a receiver of the class in
+/// another module is one too.
+#[test]
+fn a_frozen_field_stays_unknown_where_an_untyped_store_gets_past_its_guard() {
+    let p = Project::new("function_values_past_guard");
+    p.write("pyproject.toml", CONFIG)
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", MODEL)
+        .write("pkg/defs.py", GUARDED_DEFS)
+        .write("pkg/passes.py", GUARDED_CALLS);
+    assert_eq!(reported(&p), vec![]);
+    let (spec, view) = ((8, "unresolved"), (12, "unresolved"));
+    for (name, patch, expected) in [
+        (
+            "plain",
+            "def patch(obj, f):\n    obj.run = f\n    setattr(obj, \"check\", f)\n    obj.__setattr__(\"run\", f)\n",
+            vec![],
+        ),
+        (
+            "by name",
+            "def patch(obj, f):\n    object.__setattr__(obj, \"run\", f)\n",
+            vec![spec],
+        ),
+        (
+            "namespace",
+            "def patch(obj, f):\n    vars(obj)[\"check\"] = f\n",
+            vec![view],
+        ),
+        (
+            "unnamed",
+            "def patch(obj, name, f):\n    object.__setattr__(obj, name, f)\n",
+            vec![spec, view],
+        ),
+        (
+            "typed",
+            "from pkg.defs import Spec\n\n\ndef patch(obj: Spec, f):\n    object.__setattr__(obj, \"run\", f)\n",
+            vec![spec],
+        ),
+    ] {
+        p.write("pkg/patch.py", patch);
+        assert_eq!(reported(&p), expected, "{name}");
+    }
 }
 
 const STORED_DEFS: &str = r#"from __future__ import annotations

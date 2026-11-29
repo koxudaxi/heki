@@ -912,6 +912,11 @@ const META_MODEL_CALLING: &str = "from typing import Any, dataclass_transform\n\
 const META_DEFS: &str = "import time\nfrom collections.abc import Callable\n\nfrom pkg.meta_model import ModelMeta\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\nclass _Metaed(metaclass=ModelMeta):\n    build: Callable[[], None]\n\n\nWAITING = _Metaed(nap)\n";
 const META_USE: &str = "from pkg.meta_defs import _Metaed\n\n\nasync def through_meta(item: _Metaed) -> None:\n    item.build()\n";
 const HELD_FIELD: &str = "from pkg.held_defs import View, nap\n\n\nasync def through_field() -> None:\n    View(nap).run()\n";
+// A store through a receiver of unknown class: a plain one raises on a named tuple's field,
+// `object.__setattr__` gets past the class's `__setattr__`.
+const HELD_PATCH_PLAIN: &str = "def patch(obj, f) -> None:\n    obj.run = f\n";
+const HELD_PATCH_PAST_GUARD: &str =
+    "def patch(obj, f) -> None:\n    object.__setattr__(obj, \"run\", f)\n";
 const HELD_PARTIAL: &str = "from pkg.held_defs import Holder\n\n\nasync def through_partial() -> None:\n    Holder().run()\n";
 const HELD_TABLE: &str = "from pkg.held_defs import TABLE\n\n\nasync def through_table(kind: str) -> None:\n    TABLE[kind]()\n";
 const ROWS_USE: &str = "from pkg.rows_db import authors, book\n\n\ndef each():\n    for r in authors():\n        book(r[0])\n";
@@ -2276,7 +2281,9 @@ fn steps_declared_types() -> Vec<Step> {
 /// the same way, until the decorator no longer carries the transform; a position binds nothing
 /// to the built class's field while the transform makes its fields keyword-only. A class a
 /// metaclass in another module carrying the transform builds holds it while the metaclass
-/// defines no `__call__`.
+/// defines no `__call__`. A named tuple's field holds what its construction passed while no
+/// store in another module through a receiver of unknown class gets past the class's
+/// `__setattr__`.
 fn steps_held_functions() -> Vec<Step> {
     const FACTORY: &[(&str, &str)] = &[("pkg/held_factory.py", "EFF101")];
     const FIELD: &[(&str, &str)] = &[("pkg/held_field.py", "EFF101 [heuristic]")];
@@ -2332,6 +2339,24 @@ fn steps_held_functions() -> Vec<Step> {
         Step::new(
             "every definition waits again",
             vec![save("pkg/held_defs.py", HELD_DEFS)],
+        )
+        .present(ALL),
+        Step::new(
+            "another module stores the field through a receiver of unknown class",
+            vec![Action::Create(
+                "pkg/held_patch.py",
+                HELD_PATCH_PLAIN.to_owned(),
+            )],
+        )
+        .present(ALL),
+        Step::new(
+            "the store goes through `object.__setattr__`, past the named tuple's guard",
+            vec![save("pkg/held_patch.py", HELD_PATCH_PAST_GUARD)],
+        )
+        .absent(FIELD),
+        Step::new(
+            "the store is gone",
+            vec![Action::Delete("pkg/held_patch.py")],
         )
         .present(ALL),
         Step::new(
