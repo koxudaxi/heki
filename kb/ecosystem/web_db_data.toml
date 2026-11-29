@@ -8016,6 +8016,133 @@ name = "postgrest"
 packages = ["postgrest"]
 verified = ">=2.34,<3"
 
+[[distributions]]
+name = "pytest"
+packages = ["pytest"]
+verified = ">=7.0,<10"
+
+# --- pytest: the classes its outcome functions raise ---
+# `fail`, `skip`, `xfail` and `exit` keep the exception class they raise as their `Exception`
+# attribute (`pytest.fail.Exception`), the class object itself (`[[held_classes]]`), which
+# `raise pytest.fail.Exception("x")` constructs.
+
+[[held_classes]]
+symbol = "pytest.fail.Exception"
+class = "_pytest.outcomes.Failed"
+
+[[held_classes]]
+symbol = "pytest.skip.Exception"
+class = "_pytest.outcomes.Skipped"
+
+[[held_classes]]
+symbol = "pytest.xfail.Exception"
+class = "_pytest.outcomes.XFailed"
+
+[[held_classes]]
+symbol = "pytest.exit.Exception"
+class = "_pytest.outcomes.Exit"
+
+# --- pytest: the fixtures pytest provides to every test ---
+# A parameter of a test or fixture requesting one of them receives an instance of `type`
+# (`[[fixtures]]`), as if annotated so.
+
+[[fixtures]]
+name = "monkeypatch"
+type = "pytest.MonkeyPatch"
+distribution = "pytest"
+
+[[fixtures]]
+name = "tmp_path"
+type = "pathlib.Path"
+distribution = "pytest"
+
+[[fixtures]]
+name = "tmp_path_factory"
+type = "pytest.TempPathFactory"
+distribution = "pytest"
+
+[[fixtures]]
+name = "capsys"
+type = "pytest.CaptureFixture"
+distribution = "pytest"
+
+[[fixtures]]
+name = "capfd"
+type = "pytest.CaptureFixture"
+distribution = "pytest"
+
+[[fixtures]]
+name = "capsysbinary"
+type = "pytest.CaptureFixture"
+distribution = "pytest"
+
+[[fixtures]]
+name = "capfdbinary"
+type = "pytest.CaptureFixture"
+distribution = "pytest"
+
+[[fixtures]]
+name = "caplog"
+type = "pytest.LogCaptureFixture"
+distribution = "pytest"
+
+[[fixtures]]
+name = "recwarn"
+type = "pytest.WarningsRecorder"
+distribution = "pytest"
+
+[[fixtures]]
+name = "request"
+type = "pytest.FixtureRequest"
+distribution = "pytest"
+
+[[fixtures]]
+name = "pytestconfig"
+type = "pytest.Config"
+distribution = "pytest"
+
+[[fixtures]]
+name = "cache"
+type = "pytest.Cache"
+distribution = "pytest"
+
+[[fixtures]]
+name = "doctest_namespace"
+type = "builtins.dict"
+distribution = "pytest"
+
+[[distributions]]
+name = "pytest-mock"
+packages = ["pytest_mock"]
+verified = ">=3.12,<4"
+
+# --- pytest-mock: its fixtures, where the project declares pytest-mock ---
+
+[[fixtures]]
+name = "mocker"
+type = "pytest_mock.MockerFixture"
+distribution = "pytest-mock"
+
+[[fixtures]]
+name = "class_mocker"
+type = "pytest_mock.MockerFixture"
+distribution = "pytest-mock"
+
+[[fixtures]]
+name = "module_mocker"
+type = "pytest_mock.MockerFixture"
+distribution = "pytest-mock"
+
+[[fixtures]]
+name = "package_mocker"
+type = "pytest_mock.MockerFixture"
+distribution = "pytest-mock"
+
+[[fixtures]]
+name = "session_mocker"
+type = "pytest_mock.MockerFixture"
+distribution = "pytest-mock"
+
 [[attributes]]
 symbol = "openai.OpenAI.chat"
 type = "openai.resources.chat.Chat"

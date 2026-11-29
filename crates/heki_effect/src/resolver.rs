@@ -47,6 +47,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 mod binding;
 mod chained_methods;
 mod fields;
+pub(crate) mod fixtures;
 mod forwarded;
 mod getattr_exports;
 mod handed;
@@ -55,6 +56,7 @@ mod package_paths;
 mod returns;
 mod sentinels;
 pub(crate) mod stores;
+mod sym_paths;
 mod type_names;
 mod workspace;
 
@@ -63,8 +65,10 @@ pub use fields::{
 };
 pub use forwarded::{ForwardedReturn, ForwardingCall};
 pub use handed::{CalledMember, HandingCall};
+pub(crate) use handed::{own_params, sole_param};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
+pub use sym_paths::{MAX_PATH_SEGMENTS, PathBase, PathReads, PathSegment, SymPath, SymPaths};
 pub(crate) use type_names::type_expression_text;
 
 /// The derived indexes of a [`ProjectDecls`] version (`ProjectDecls::index_changes`).
@@ -87,6 +91,7 @@ struct Indexes {
     copy_registered: FxHashSet<String>,
     families: FxHashMap<(ContainerKind, FamilyLevel), FamilyMembers>,
     setstate_called: bool,
+    pytest_modules: FxHashMap<String, Vec<String>>,
 }
 
 /// The project classes a value of a container family's class may be at one level (R2 over the
@@ -1668,6 +1673,11 @@ pub struct ModuleDecls {
     /// Boxed: few modules star-import after a definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub late_stars: Option<Box<BTreeMap<String, u32>>>,
+    /// What pytest reads of the module: the fixtures it defines, the names its parametrize
+    /// marks name, its `pytest_plugins` ([`fixtures::PytestDecls`]). Boxed: most modules have
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pytest: Option<Box<fixtures::PytestDecls>>,
     /// The names no statement of the module binds that its `__getattr__` (PEP 562) serves,
     /// where heki follows the hook for that literal name ([`getattr_exports::getattr_exports`]):
     /// another module's `from module import name` or `module.name` reads that
@@ -1705,6 +1715,13 @@ pub struct ModuleDecls {
     /// them ([`ProjectDecls::file_constant`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub file_constants: BTreeSet<String>,
+    /// Module-level names bound once, outside a loop, under the conditions of
+    /// [`Self::file_constants`], to a value built as a path ([`SymPaths`]) from `__file__`, from
+    /// the file system's root, or from the working directory
+    /// (`EXPECTED = Path(__file__).parent / "data"`), with that path
+    /// ([`ProjectDecls::path_constant`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub path_constants: BTreeMap<String, SymPath>,
     /// Module-level names bound once, outside a loop, to a new object of the builtin `object`
     /// (`MISSING = object()`), with the conditions of a string constant: no import binds the
     /// name, and neither `exec` / `globals()` nor a star import may rebind it. Such an object
@@ -2991,6 +3008,10 @@ pub struct DeclKeys {
     /// it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub package_paths: BTreeSet<String>,
+    /// Names looked up among the names the modules' pytest declarations mention (a module can
+    /// start or stop defining a fixture of any name, [`ProjectDecls::pytest_modules`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pytest_names: BTreeSet<String>,
 }
 
 impl DeclKeys {
@@ -3005,6 +3026,7 @@ impl DeclKeys {
             && self.protocols.is_empty()
             && self.grown_globals.is_empty()
             && self.package_paths.is_empty()
+            && self.pytest_names.is_empty()
     }
 
     pub fn extend(&mut self, other: Self) {
@@ -3018,6 +3040,7 @@ impl DeclKeys {
         self.protocols.extend(other.protocols);
         self.grown_globals.extend(other.grown_globals);
         self.package_paths.extend(other.package_paths);
+        self.pytest_names.extend(other.pytest_names);
     }
 
     /// Whether the two share a key (an analysis that read `self` is affected by the change
@@ -3033,6 +3056,7 @@ impl DeclKeys {
             || !self.protocols.is_disjoint(&other.protocols)
             || !self.grown_globals.is_disjoint(&other.grown_globals)
             || !self.package_paths.is_disjoint(&other.package_paths)
+            || !self.pytest_names.is_disjoint(&other.pytest_names)
     }
 }
 
@@ -3149,6 +3173,9 @@ pub struct ProjectDecls {
     /// Shared with the index's file summaries and the other passes: one copy of each module's
     /// declarations.
     modules: FxHashMap<String, Arc<ModuleDecls>>,
+    /// Each name the modules' pytest declarations mention, with those modules, sorted
+    /// ([`fixtures::PytestDecls::names`]).
+    pytest_modules: FxHashMap<String, Vec<String>>,
     /// Class fqn -> direct project subclasses.
     subclasses: FxHashMap<String, Vec<String>>,
     /// Names of the property getters (`FunctionDecl::is_property`) of every class: an
@@ -3623,6 +3650,15 @@ impl ProjectDecls {
         if before.setstate_called != self.setstate_called {
             out.class_facts.insert(stores::SETSTATE_KEY.to_owned());
         }
+        for name in before
+            .pytest_modules
+            .keys()
+            .chain(self.pytest_modules.keys())
+        {
+            if before.pytest_modules.get(name) != self.pytest_modules.get(name) {
+                out.pytest_names.insert(name.clone());
+            }
+        }
         for package in before.changed_paths.keys().chain(self.changed_paths.keys()) {
             if before.changed_paths.get(package) != self.changed_paths.get(package) {
                 out.package_paths
@@ -3662,6 +3698,7 @@ impl ProjectDecls {
             copy_registered: self.copy_registered.clone(),
             families: self.families.clone(),
             setstate_called: self.setstate_called,
+            pytest_modules: self.pytest_modules.clone(),
         }
     }
 
@@ -3708,7 +3745,12 @@ impl ProjectDecls {
         let mut returning_names = FxHashSet::default();
         let mut binding_names = FxHashSet::default();
         let mut alias_names = FxHashSet::default();
+        let mut pytest_modules: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        let plugins = fixtures::plugin_modules(out.modules.values().map(|m| &**m));
         for m in out.modules.values() {
+            for name in fixtures::indexed_names(m, plugins.as_ref()) {
+                (pytest_modules.entry(name.to_owned()).or_default()).push(m.module_name.clone());
+            }
             for (qualname, class) in &m.classes {
                 let fqn = format!("{}.{qualname}", m.module_name);
                 for (attr, named) in &class.named_attrs {
@@ -3746,11 +3788,12 @@ impl ProjectDecls {
                 }
             }
         }
-        for subs in subclasses.values_mut() {
+        for subs in (subclasses.values_mut()).chain(pytest_modules.values_mut()) {
             subs.sort();
             subs.dedup();
         }
         self.subclasses = subclasses;
+        self.pytest_modules = pytest_modules;
         self.property_names = property_names;
         self.returning_names = returning_names;
         self.binding_names = binding_names;
@@ -4886,6 +4929,31 @@ impl ProjectDecls {
                 .is_some_and(|(m, rest)| m.file_constants.contains(rest))
                 && !self.constant_rebound(&fqn, true)
         })
+    }
+
+    /// The path of the module constant `fqn` ([`ModuleDecls::path_constants`]), through
+    /// re-exports, unless another module rebinds it.
+    /// A constant built from another module's is placed on that one's path, through at most
+    /// [`MAX_CONSTANT_HOPS`] constants.
+    pub fn path_constant(&self, fqn: &str) -> Option<SymPath> {
+        let mut fqn = fqn.to_owned();
+        let mut pending: Vec<SymPath> = Vec::new();
+        for _ in 0..=MAX_CONSTANT_HOPS {
+            let canonical = self.canonical_value(&fqn)?;
+            if self.constant_rebound(&canonical, true) {
+                return None;
+            }
+            let (m, rest) = self.split_module(&canonical)?;
+            let path = m.path_constants.get(rest)?.clone();
+            match &path.base {
+                PathBase::Constant(of) => {
+                    fqn = of.clone();
+                    pending.push(path);
+                }
+                _ => return Some(pending.into_iter().rev().fold(path, |p, c| c.placed_on(p))),
+            }
+        }
+        None
     }
 
     /// The value of the string constant `fqn` (`pkg.keys.KEY`, `pkg.model.Model.KEY`), through
@@ -6481,6 +6549,15 @@ impl ProjectDecls {
                 .and_then(|k| self.function_decl(&k))
                 .is_some_and(FunctionDecl::reads_as_property)
         })
+    }
+
+    /// The classes outside the project that project classes name among their bases
+    /// (`unittest.TestCase`), each of which [`Self::subclasses_of`] knows the project subclasses
+    /// of; in no order. A name under a project module that no definition holds is none.
+    pub fn outside_bases(&self) -> impl Iterator<Item = &str> {
+        (self.subclasses.keys())
+            .filter(|class| !self.in_project_module(class))
+            .map(String::as_str)
     }
 
     /// Every project class that (transitively) inherits from `class`, sorted.
@@ -8565,6 +8642,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let stars = runtime_star_imports(input);
     let late = late_stars(&decls, &bindings, &stars);
     decls.late_stars = (!late.is_empty()).then(|| Box::new(late));
+    decls.pytest = fixtures::PytestDecls::of(input, &decls).map(Box::new);
     decls.private_members = (decls.classes.keys())
         .chain(decls.functions.keys())
         .any(|qualname| mangling::member_path(qualname).is_some());
@@ -8975,6 +9053,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.str_constants = str_constants(input, &decls);
     decls.literal_constants = literal_constants(input, &decls);
     decls.file_constants = file_constants(input, &decls);
+    decls.path_constants = path_constants(input, &decls);
     decls.object_sentinels = sentinels::object_sentinels(input, &decls);
     sentinels::named_attrs(input, &mut decls);
     fields::init_fields(input, &mut decls);
@@ -10070,6 +10149,80 @@ fn file_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<Stri
                 && names_a_file(&|v| shape.inst(v), &name_of, &globals, &files, *value);
             if names_file {
                 out.insert(name.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The module constants [`ProjectDecls::path_constant`] follows from one to the one it is built
+/// from, at most: past them the path is unknown.
+const MAX_CONSTANT_HOPS: usize = 8;
+
+/// [`ModuleDecls::path_constants`], in the order the module body binds them: a constant may be
+/// built from one bound before it (`EXPECTED = DATA / "expected"`) or imported
+/// ([`PathBase::Constant`]). A text alone is a string constant, and a value heki cannot place or
+/// the result of a call is no path constant.
+fn path_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeMap<String, SymPath> {
+    let mut out: BTreeMap<String, SymPath> = BTreeMap::new();
+    if input.ir.constants.dynamic || input.ir.has_star_import {
+        return out;
+    }
+    let body = input.ir.function(input.ir.module_fn);
+    let stores = GlobalStores::of(&input.ir.functions);
+    let shape = FnShape::new(body);
+    let imports: FxHashMap<Span, String> = input
+        .semantic
+        .imports
+        .iter()
+        .filter(|imp| !imp.in_type_checking)
+        .filter_map(|imp| Some((imp.span, import_target(imp, input)?)))
+        .collect();
+    let name_of = |v: VarId| match module_read(&shape, &imports, v)? {
+        ModuleRead::Name(text) => decls.resolve_dotted(&text, true),
+        ModuleRead::Imported(fqn) => Some(fqn),
+    };
+    let def = |v| shape.inst(v);
+    let no_phis = |_: VarId, _: &mut Vec<VarId>| false;
+    let texts = |_: &Inst| None;
+    // The module body reads its own constants as the values it bound, and an imported name or
+    // another module's attribute (`conftest.DATA`) as the import's value: a path starting where
+    // that module's constant does.
+    let constant = |inst: &Inst| match &inst.kind {
+        InstKind::Import { dst, .. } | InstKind::AttrLoad { dst, .. } => Some(SymPath {
+            base: PathBase::Constant(name_of(*dst)?),
+            segments: Vec::new(),
+        }),
+        _ => None,
+    };
+    let reads = PathReads {
+        module: &input.module_name,
+        constant: &constant,
+        text: &texts,
+        phi_inputs: &no_phis,
+    };
+    let budget = Budget::of_function("heki_effect::resolver::path_constants", body);
+    let paths = SymPaths::new(&def, &name_of, &reads, &budget);
+    for bb in body.blocks.iter().filter(|b| shape.loop_depth(b.id) == 0) {
+        for inst in &bb.insts {
+            let InstKind::StoreGlobal { name, value } = &inst.kind else {
+                continue;
+            };
+            if !stores.once(name) || matches!(path_step(&def, &name_of, *value), PathStep::Text(_))
+            {
+                continue;
+            }
+            // Past the module's budget a value is no path constant: its reads are unplaced.
+            let path = paths.of(*value).open_means(SymPath::UNKNOWN);
+            // An import alone binds no path of this module: the other module's constant is read
+            // through the import.
+            let placed = match path.base {
+                PathBase::ModuleFile(_) | PathBase::Absolute | PathBase::WorkingDirectory => true,
+                PathBase::Constant(_) => !path.segments.is_empty(),
+                PathBase::Result(_) | PathBase::Unknown => false,
+            };
+            if placed {
+                out.insert(name.clone(), path);
             }
         }
     }
@@ -11668,6 +11821,78 @@ const PATH_METHODS: &[&str] = &[
     "absolute",
 ];
 
+/// How a value is built, as far as the path walks ([`names_a_file`], [`SymPaths`]) read it.
+pub(crate) enum PathStep<'i> {
+    /// A string literal.
+    Text(&'i str),
+    /// `__file__`, the module's own file.
+    ModuleFile,
+    Copy(VarId),
+    /// `lhs + rhs`.
+    Concat(VarId, VarId),
+    /// `lhs / rhs`.
+    Join(VarId, VarId),
+    /// `obj.parent`.
+    Parent(VarId),
+    /// A [`PATH_FUNCTIONS`] call (the called object or receiver resolved by `name_of`), by the
+    /// function's name, with its arguments.
+    Function(String, &'i [VarId]),
+    /// A [`PATH_METHODS`] call on the receiver.
+    Method(&'i str, VarId, &'i [VarId]),
+    /// Anything else: a module constant, a parameter, a phi, an f-string, another call.
+    Other(Option<&'i Inst>),
+}
+
+/// The step `var` is built by: a copy, `+`, `/`, and `.parent` are made from their operands, a
+/// [`PATH_FUNCTIONS`] call from its arguments, and a [`PATH_METHODS`] call from its receiver and
+/// arguments.
+pub(crate) fn path_step<'i>(
+    def: &impl Fn(VarId) -> Option<&'i Inst>,
+    name_of: &impl Fn(VarId) -> Option<String>,
+    var: VarId,
+) -> PathStep<'i> {
+    let path_function =
+        |name: Option<String>| name.filter(|n| PATH_FUNCTIONS.contains(&n.as_str()));
+    let inst = def(var);
+    match inst.map(|i| &i.kind) {
+        Some(InstKind::Const {
+            literal: ConstLiteral::Str(text),
+            ..
+        }) => PathStep::Text(text),
+        Some(InstKind::LoadGlobal { name, .. }) if name == "__file__" => PathStep::ModuleFile,
+        Some(InstKind::Copy { src, .. }) => PathStep::Copy(*src),
+        Some(InstKind::BinOp {
+            op: BinOpKind::Add,
+            lhs,
+            rhs,
+            ..
+        }) => PathStep::Concat(*lhs, *rhs),
+        Some(InstKind::BinOp {
+            op: BinOpKind::Div,
+            lhs,
+            rhs,
+            ..
+        }) => PathStep::Join(*lhs, *rhs),
+        Some(InstKind::AttrLoad { obj, attr, .. }) if attr == "parent" => PathStep::Parent(*obj),
+        Some(InstKind::Call {
+            callee_var, args, ..
+        }) => match path_function(callee_var.and_then(name_of)) {
+            Some(name) => PathStep::Function(name, args),
+            None => PathStep::Other(inst),
+        },
+        Some(InstKind::MethodCall {
+            recv, method, args, ..
+        }) => match path_function(name_of(*recv).map(|m| format!("{m}.{method}"))) {
+            Some(name) => PathStep::Function(name, args),
+            None if PATH_METHODS.contains(&method.as_str()) => {
+                PathStep::Method(method, *recv, args)
+            }
+            None => PathStep::Other(inst),
+        },
+        _ => PathStep::Other(inst),
+    }
+}
+
 /// How a value is built, as far as [`names_a_file`] reads it.
 enum FilePart {
     /// A part that names a file by itself (`true`), or one that may not.
@@ -11676,14 +11901,12 @@ enum FilePart {
     Made(Vec<VarId>),
 }
 
-/// What `var` is built from: a string literal or a module string constant bound once
-/// (`globals`, read by name, through an import, or as a module's attribute) names a file unless
-/// it has an in-memory form ([`in_memory_name`]), a module constant that names one (`files`,
-/// [`ModuleDecls::file_constants`]) names one, and so does
-/// `__file__`; a copy, `+`, `/`, and `.parent` are made from their operands, a [`PATH_FUNCTIONS`]
-/// call (the called object or receiver resolved by `name_of`) from its arguments, and a
-/// [`PATH_METHODS`] call from its receiver and arguments. Anything else (a parameter, a phi, an
-/// f-string, an environment lookup, another attribute or call) may name an in-memory database.
+/// What `var` is built from ([`path_step`]): a string literal or a module string constant bound
+/// once (`globals`, read by name, through an import, or as a module's attribute) names a file
+/// unless it has an in-memory form ([`in_memory_name`]), a module constant that names one
+/// (`files`, [`ModuleDecls::file_constants`]) names one, and so does `__file__`. Anything else (a
+/// parameter, a phi, an f-string, an environment lookup, another attribute or call) may name an
+/// in-memory database.
 fn file_part<'i>(
     def: &impl Fn(VarId) -> Option<&'i Inst>,
     name_of: &impl Fn(VarId) -> Option<String>,
@@ -11691,43 +11914,20 @@ fn file_part<'i>(
     files: &dyn Fn(&Inst) -> bool,
     var: VarId,
 ) -> FilePart {
-    let path_function =
-        |name: Option<String>| name.is_some_and(|n| PATH_FUNCTIONS.contains(&n.as_str()));
-    let inst = def(var);
     let names_file = |inst: &Inst| {
         files(inst)
             || matches!(globals(inst), Some(LiteralValue::Str(text)) if !in_memory_name(&text))
     };
-    match inst.map(|i| &i.kind) {
-        Some(InstKind::Const {
-            literal: ConstLiteral::Str(text),
-            ..
-        }) => FilePart::Leaf(!in_memory_name(text)),
-        Some(InstKind::LoadGlobal { name, .. }) if name == "__file__" => FilePart::Leaf(true),
-        Some(InstKind::Copy { src, .. }) => FilePart::Made(vec![*src]),
-        Some(InstKind::BinOp {
-            op: BinOpKind::Add | BinOpKind::Div,
-            lhs,
-            rhs,
-            ..
-        }) => FilePart::Made(vec![*lhs, *rhs]),
-        Some(InstKind::AttrLoad { obj, attr, .. }) if attr == "parent" => {
-            FilePart::Made(vec![*obj])
+    match path_step(def, name_of, var) {
+        PathStep::Text(text) => FilePart::Leaf(!in_memory_name(text)),
+        PathStep::ModuleFile => FilePart::Leaf(true),
+        PathStep::Copy(src) | PathStep::Parent(src) => FilePart::Made(vec![src]),
+        PathStep::Concat(lhs, rhs) | PathStep::Join(lhs, rhs) => FilePart::Made(vec![lhs, rhs]),
+        PathStep::Function(_, args) => FilePart::Made(args.to_vec()),
+        PathStep::Method(_, recv, args) => {
+            FilePart::Made(std::iter::once(recv).chain(args.iter().copied()).collect())
         }
-        Some(InstKind::Call {
-            callee_var, args, ..
-        }) if path_function(callee_var.and_then(name_of)) => FilePart::Made(args.clone()),
-        Some(InstKind::MethodCall {
-            recv, method, args, ..
-        }) if path_function(name_of(*recv).map(|m| format!("{m}.{method}"))) => {
-            FilePart::Made(args.clone())
-        }
-        Some(InstKind::MethodCall {
-            recv, method, args, ..
-        }) if PATH_METHODS.contains(&method.as_str()) => {
-            FilePart::Made(std::iter::once(*recv).chain(args.iter().copied()).collect())
-        }
-        _ => FilePart::Leaf(inst.is_some_and(names_file)),
+        PathStep::Other(inst) => FilePart::Leaf(inst.is_some_and(names_file)),
     }
 }
 
@@ -12180,6 +12380,13 @@ pub struct TypeCtx<'a> {
     /// Parameter types a registration context assumes (`heki inspect` only): the type of an
     /// unannotated parameter of one function, by qualname and position.
     seeded: Option<&'a SeededParams>,
+    /// Per fixture name, the join of the types of every project fixture of that name (`None`:
+    /// heki cannot tell; `Some(None)`: there is none), built on first use
+    /// ([`Self::fixture_param`]).
+    fixture_joins: RefCell<FxHashMap<String, Option<Option<Ty>>>>,
+    /// Per module and fixture name, the fixture renamed to that name by `name=` that the module
+    /// binds to another name, built on first use (`fixtures::TypeCtx::renamed_binding`).
+    fixture_renames: RefCell<FxHashMap<(String, String), fixtures::Step>>,
     /// The type of the first parameter of the module's lambdas that a lambda scope selects
     /// ([`crate::lambdas::lambda_param_types`]).
     pub(crate) lambda_params: FxHashMap<heki_ir::FunctionId, Ty>,
@@ -12229,12 +12436,14 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     exports: None,
     star_imports: None,
     late_stars: None,
+    pytest: None,
     getattr_exports: None,
     hook_factories: None,
     path_changes: None,
     str_constants: BTreeMap::new(),
     literal_constants: BTreeMap::new(),
     file_constants: BTreeSet::new(),
+    path_constants: BTreeMap::new(),
     object_sentinels: BTreeSet::new(),
     copy_registrations: BTreeSet::new(),
     abc_registrations: BTreeMap::new(),
@@ -12294,6 +12503,8 @@ impl<'a> TypeCtx<'a> {
             taken: RefCell::default(),
             store_reads: None,
             seeded: None,
+            fixture_joins: RefCell::default(),
+            fixture_renames: RefCell::default(),
             lambda_params: FxHashMap::default(),
         }
     }
@@ -12494,9 +12705,22 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// A named fqn: a project global holding an instance becomes that instance, a module
-    /// alias the object it names.
+    /// alias the object it names, and a name outside the project the object it is
+    /// ([`Self::outside_object`]).
     pub(crate) fn named(&self, fqn: &str) -> Ty {
-        self.project.named_ty(fqn)
+        match self.project.named_ty(fqn) {
+            Ty::Ref(name) => Ty::Ref(self.outside_object(name)),
+            ty => ty,
+        }
+    }
+
+    /// The object the name `name` is: for an attribute of a library function holding a class,
+    /// that class (`pytest.fail.Exception` is `_pytest.outcomes.Failed`, [`heki_kb::HeldClass`]).
+    pub(crate) fn outside_object(&self, name: String) -> String {
+        match self.kb.held_class(&name) {
+            Some(class) if !self.project.in_project_module(&name) => class.to_owned(),
+            _ => name,
+        }
     }
 
     /// What calling the name `fqn` calls ([`ProjectDecls::symbol`]): a module global that a
@@ -12812,7 +13036,8 @@ impl<'a> TypeCtx<'a> {
                 .project
                 .call_rebound(&format!("{}.{method}", self.project.canonical(owner))),
             Recv::Ref(owner) => {
-                self.name_targets_complete(&self.project.object_named(&format!("{owner}.{method}")))
+                let named = self.project.object_named(&format!("{owner}.{method}"));
+                self.name_targets_complete(&self.outside_object(named))
             }
             // The library method `super()` finds looks names up on the instance, of any class
             // the value may be (R2).
@@ -12985,7 +13210,7 @@ impl<'a> TypeCtx<'a> {
                 if let Some(Ty::OneOf(objects)) = self.project.named_on_paths(&name) {
                     return named_targets(&objects, |f| self.call_targets(Some(Recv::Ref(f))));
                 }
-                let target = self.project.object_named(&name);
+                let target = self.outside_object(self.project.object_named(&name));
                 self.call_targets(Some(Recv::Ref(&target)))
             }
             Some(Recv::Class(class)) => {
@@ -13463,6 +13688,36 @@ impl<'a> TypeCtx<'a> {
             None => None,
         };
         fqn.is_some_and(|fqn| self.project.file_constant(&fqn))
+    }
+
+    /// The path of the module constant the read `inst` gives (as for [`Self::module_constant`],
+    /// [`ProjectDecls::path_constant`]).
+    pub fn read_path_constant(
+        &self,
+        inst: &Inst,
+        module_of: &dyn Fn(VarId) -> Option<String>,
+    ) -> Option<SymPath> {
+        let fqn = match self.global_read(inst, module_of)? {
+            GlobalRead::Own(name) => match self.module.imports.get(name) {
+                Some(_) => self.module.fixed_import(name).cloned()?,
+                None => format!("{}.{name}", self.module.module_name),
+            },
+            GlobalRead::Other(fqn) => fqn,
+        };
+        self.project.path_constant(&fqn)
+    }
+
+    /// The text of the module string constant the read `inst` gives
+    /// ([`Self::module_constant`]).
+    pub fn text_constant(
+        &self,
+        inst: &Inst,
+        module_of: &dyn Fn(VarId) -> Option<String>,
+    ) -> Option<String> {
+        match self.module_constant(inst, module_of)? {
+            LiteralValue::Str(text) => Some(text),
+            _ => None,
+        }
     }
 
     pub(crate) fn module_constant(
