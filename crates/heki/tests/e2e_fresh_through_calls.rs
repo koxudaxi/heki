@@ -633,7 +633,7 @@ const KEPT_MODEL: &str = r#"class Node:
 REGISTRY: list["Node"] = []
 
 
-def copy_kept(node: Node, *, register: bool = True) -> Node:
+def copy_kept(node: Node, *, register: bool = True, tag: str = "") -> Node:
     copied = Node()
     if register:
         REGISTRY.append(copied)
@@ -707,13 +707,21 @@ def written_over_at_the_call(node: Node) -> Node:
     copied = TABLE["keep"](node, register=True)
     copied.flag = True
     return copied
+
+
+def one_of_two_agreeing_on_the_keyword(node: Node, flag: bool) -> Node:
+    chosen = partial(copy_kept, register=False, tag="a") if flag else partial(copy_kept, register=False, tag="b")
+    copied = chosen(node)
+    copied.flag = True
+    return copied
 "#;
 
 /// A call through a `functools.partial` object passes the keywords it holds, as the call
 /// written out does: `register=False` makes the copy new on the path it takes, through a class
 /// attribute, a module global of another module called by name, or a table's item. A held
 /// `register=True`, a partial holding nothing (the default), and a keyword the call writes over
-/// the held one keep the copy registered.
+/// the held one keep the copy registered. One of two partials of the same function that agree
+/// on `register=False` and differ in another keyword keeps the agreed keyword.
 #[test]
 fn a_partial_object_passes_the_keywords_it_holds_to_the_fresh_judgement() {
     let p = Project::new("fresh_through_calls_partial_keywords");
