@@ -124,12 +124,21 @@ impl PytestDecls {
             .chain(self.generates_tests.then_some(GENERATE_TESTS))
     }
 
-    /// The parametrize calls and the `pytest_plugins` of a module or class body.
+    /// The parametrize calls and the `pytest_plugins` of a module or class body. A call of a
+    /// name the body binds to `parametrize` (`params = pytest.mark.parametrize`) is one too.
     fn read_body(&mut self, body: &IrFunction) {
         let defs: FxHashMap<VarId, &InstKind> = (body.blocks.iter())
             .flat_map(|b| &b.insts)
             .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
             .collect();
+        // A name the body assigns reads as a copy of the value assigned.
+        let origin = |var: VarId| {
+            let mut def = defs.get(&var);
+            while let Some(InstKind::Copy { src, .. }) = def {
+                def = defs.get(src);
+            }
+            def
+        };
         for i in body.blocks.iter().flat_map(|b| &b.insts) {
             match &i.kind {
                 InstKind::MethodCall {
@@ -145,7 +154,7 @@ impl PytestDecls {
                     kwargs,
                     ..
                 } if callee.rsplit('.').next() == Some("parametrize")
-                    || callee_var.and_then(|v| defs.get(&v)).is_some_and(
+                    || callee_var.and_then(origin).is_some_and(
                         |d| matches!(d, InstKind::AttrLoad { attr, .. } if attr == "parametrize"),
                     ) =>
                 {
@@ -343,6 +352,13 @@ pub(super) enum Step {
     Next,
 }
 
+/// What a module may register as a fixture of a name: a fixture of that name it defines, or the
+/// object it binds the name to ([`bindings`]).
+enum Candidate<'d> {
+    Defined(&'d Fixture),
+    Bound(&'d str),
+}
+
 /// What a module-level name bound to an object of the project registers ([`bindings`]).
 enum Bound {
     /// The fixture function of the module named first.
@@ -432,12 +448,8 @@ impl TypeCtx<'_> {
         }
         let budget = self.fixture_budget("fixture joins");
         let joined = (|| {
-            let budget = budget.as_ref()?;
             let mut joined: Option<Ty> = None;
             let mut join = |module: &str, fixture: &Fixture| {
-                if !budget.take(1) {
-                    return None;
-                }
                 let ty = self.fixture_ty(module, fixture)?;
                 joined = Some(match joined.take() {
                     Some(before) => before.join(&ty)?,
@@ -447,21 +459,26 @@ impl TypeCtx<'_> {
             };
             for module in self.project.pytest_modules(name) {
                 let decls = self.project.module(module)?;
-                let fixtures = decls.pytest.iter().flat_map(|d| d.fixtures.values());
-                for other in fixtures.filter(|x| x.name == name) {
-                    join(module, other)?;
-                }
-                let Some(target) = binding(decls, name) else {
-                    continue;
-                };
-                if !budget.take(1) {
-                    return None;
-                }
-                // A renamed fixture registers by its `name=`, under which its own module is listed.
-                match self.bound_fixture(target) {
-                    Bound::Fixture(source, other) if !other.renamed => join(&source, &other)?,
-                    Bound::Fixture(..) | Bound::Nothing => {}
-                    Bound::Unknown => return None,
+                let defined = (decls.pytest.iter().flat_map(|d| d.fixtures.values()))
+                    .filter(|x| x.name == name)
+                    .map(Candidate::Defined);
+                let bound = binding(decls, name).map(|target| Candidate::Bound(target));
+                for candidate in defined.chain(bound) {
+                    if !budget.take(1) {
+                        return None;
+                    }
+                    match candidate {
+                        Candidate::Defined(other) => join(module, other)?,
+                        // A renamed fixture registers by its `name=`, under which its own module
+                        // is listed.
+                        Candidate::Bound(target) => match self.bound_fixture(target) {
+                            Bound::Fixture(source, other) if !other.renamed => {
+                                join(&source, &other)?;
+                            }
+                            Bound::Fixture(..) | Bound::Nothing => {}
+                            Bound::Unknown => return None,
+                        },
+                    }
                 }
             }
             Some(joined)
@@ -571,12 +588,12 @@ impl TypeCtx<'_> {
             _ => Vec::new(),
         };
         for class in classes.iter().filter(|c| self.project.is_project_class(c)) {
-            let module = module_prefix(class, |m| self.project.module(m).is_some())?;
+            let (module, decls) = self.project_module_of(class)?;
             let owner = class[module.len()..].strip_prefix('.')?;
-            match self.module_step(module, name, Some(owner)) {
-                Step::Found(m, f) => return self.fixture_ty(&m, &f),
-                Step::Open => return None,
-                Step::Next => {}
+            let defined =
+                (decls.pytest.as_ref()).and_then(|d| d.fixtures.get(&scope_key(Some(owner), name)));
+            if let Some(fixture) = defined {
+                return self.fixture_ty(module, fixture);
             }
         }
         let places =
@@ -590,7 +607,7 @@ impl TypeCtx<'_> {
             if n == 0 && skip.is_some_and(|f| f.owner.is_none()) {
                 continue;
             }
-            match self.module_step(&place, name, None) {
+            match self.module_step(&place, name) {
                 Step::Found(m, f) => return self.fixture_ty(&m, &f),
                 Step::Open => return None,
                 Step::Next => {}
@@ -600,7 +617,7 @@ impl TypeCtx<'_> {
             return None;
         }
         for plugin in &plugins {
-            match self.module_step(plugin, name, None) {
+            match self.module_step(plugin, name) {
                 Step::Found(m, f) => return self.fixture_ty(&m, &f),
                 Step::Open => return None,
                 Step::Next => {}
@@ -609,18 +626,15 @@ impl TypeCtx<'_> {
         self.kb.fixture_class(name).map(Ty::inst)
     }
 
-    /// What `module` gives for the fixture `name`: in the body of its class `owner`, or at
-    /// module level, where a name the module binds to a fixture of another module registers it
-    /// ([`bindings`]): by that name, or by the fixture's `name=`.
-    fn module_step(&self, module: &str, name: &str, owner: Option<&str>) -> Step {
+    /// What `module` gives for the fixture `name` at module level, where a name the module binds
+    /// to a fixture of another module registers it ([`bindings`]): by that name, or by the
+    /// fixture's `name=`.
+    fn module_step(&self, module: &str, name: &str) -> Step {
         let Some(decls) = self.project.module(module) else {
             return Step::Next;
         };
-        let defined = (decls.pytest.as_ref()).and_then(|d| d.fixtures.get(&scope_key(owner, name)));
+        let defined = (decls.pytest.as_ref()).and_then(|d| d.fixtures.get(name));
         let found = |fixture: &Fixture| Step::Found(module.to_owned(), fixture.clone());
-        if owner.is_some() {
-            return defined.map_or(Step::Next, found);
-        }
         let step = defined.map_or_else(|| self.bound_step(decls, name), found);
         match (step, self.renamed_binding(module, decls, name)) {
             (step, Step::Next) => step,
@@ -660,12 +674,12 @@ impl TypeCtx<'_> {
         if let Some(step) = self.fixture_renames.borrow().get(&key) {
             return step.clone();
         }
-        let renamed: Vec<String> = (self.project.pytest_modules(name).iter())
+        let renamed: Vec<(String, &String, &Fixture)> = (self.project.pytest_modules(name).iter())
             .filter_map(|m| Some((m, self.project.module(m)?.pytest.as_deref()?)))
             .flat_map(|(m, d)| {
                 (d.fixtures.values())
                     .filter(|f| f.renamed && f.name == name && f.owner.is_none())
-                    .map(move |f| format!("{m}.{}", f.function))
+                    .map(move |f| (format!("{m}.{}", f.function), m, f))
             })
             .collect();
         let step = if renamed.is_empty() {
@@ -677,20 +691,22 @@ impl TypeCtx<'_> {
         step
     }
 
-    /// The fixture of `renamed` (fqns) that a name of `decls` other than `name` is bound to.
-    fn bound_to_one_of(&self, decls: &ModuleDecls, name: &str, renamed: &[String]) -> Step {
-        let Some(budget) = self.fixture_budget("fixture bindings") else {
-            return Step::Open;
-        };
+    /// The fixture of `renamed` (by fqn, with its module) that a name of `decls` other than
+    /// `name` is bound to.
+    fn bound_to_one_of(
+        &self,
+        decls: &ModuleDecls,
+        name: &str,
+        renamed: &[(String, &String, &Fixture)],
+    ) -> Step {
+        let budget = self.fixture_budget("fixture bindings");
         for (_, target) in bindings(decls).filter(|(bound, _)| *bound != name) {
             if !budget.take(1) {
                 return Step::Open;
             }
-            if !renamed.contains(&self.project.canonical(target)) {
-                continue;
-            }
-            if let Bound::Fixture(source, f) = self.bound_fixture(target) {
-                return Step::Found(source, f);
+            let target = self.project.canonical(target);
+            if let Some((_, module, f)) = renamed.iter().find(|(fqn, ..)| *fqn == target) {
+                return Step::Found((*module).clone(), (*f).clone());
             }
         }
         Step::Next
@@ -699,14 +715,11 @@ impl TypeCtx<'_> {
     /// What a module-level name bound to `target` registers ([`Bound`]).
     fn bound_fixture(&self, target: &str) -> Bound {
         let target = self.project.canonical(target);
-        let Some(source) = module_prefix(&target, |m| self.project.module(m).is_some()) else {
+        let Some((source, source_decls)) = self.project_module_of(&target) else {
             return Bound::Unknown;
         };
         let Some(qualname) = target[source.len()..].strip_prefix('.') else {
             return Bound::Nothing;
-        };
-        let Some(source_decls) = self.project.module(source) else {
-            return Bound::Unknown;
         };
         let fixture = (source_decls.pytest.iter().flat_map(|d| d.fixtures.values()))
             .find(|f| f.function == qualname && f.owner.is_none());
@@ -721,10 +734,15 @@ impl TypeCtx<'_> {
         }
     }
 
+    /// The project module `fqn` is or lies in (the longest such prefix), with its declarations.
+    fn project_module_of<'n>(&self, fqn: &'n str) -> Option<(&'n str, &ModuleDecls)> {
+        let module = module_prefix(fqn, |m| self.project.module(m).is_some())?;
+        Some((module, self.project.module(module)?))
+    }
+
     /// A budget of steps proportional to the module's body, for the lookups of `owner`.
-    fn fixture_budget(&self, owner: &'static str) -> Option<Budget> {
-        let body = self.ir.functions.iter().find(|f| f.is_module_body)?;
-        Some(Budget::of_function(owner, body))
+    fn fixture_budget(&self, owner: &'static str) -> Budget {
+        Budget::of_function(owner, self.ir.function(self.ir.module_fn))
     }
 
     /// What a test requesting `fixture` of `module` receives: what calling it gives by the

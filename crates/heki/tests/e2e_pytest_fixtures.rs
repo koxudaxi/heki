@@ -467,3 +467,310 @@ fn pytest_generate_tests_of_a_plugin_sees_every_test() {
     p.write("pkg/fixtures.py", &format!("{FIXTURES_MODULE}{hook}"));
     assert_eq!(reports(&p), []);
 }
+
+const MARK_ALIAS: &str = r#"import pytest
+
+from pkg.db import Db
+
+params = pytest.mark.parametrize
+
+
+@params("db", [Db()])
+def test_aliased(db, tmp_path):
+    db.save()
+    tmp_path.write_text("")
+"#;
+
+const JOINED_ARGNAMES: &str = r#"import pytest
+
+from pkg.db import Db
+
+
+@pytest.mark.parametrize(",".join(["db"]), [Db()])
+def test_joined(db, tmp_path):
+    db.save()
+    tmp_path.write_text("")
+"#;
+
+#[test]
+fn parametrize_through_a_name_or_of_names_built_at_run_time() {
+    // A mark bound to another name parametrizes `db`, which `client(db)` may then get.
+    let p = plugin_project("pytest_fixtures_mark_alias", "[project]\nname = \"t\"\n");
+    p.write("tests/test_marks.py", MARK_ALIAS);
+    let plugins = "tests/test_plugins.py";
+    let path = "pathlib.Path.write_text";
+    assert_eq!(
+        reports(&p),
+        [
+            calls("tests/conftest.py", 16, "client", path),
+            calls("tests/test_marks.py", 11, "test_aliased", path),
+            calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
+            calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ]
+    );
+
+    // Argnames heki cannot read may name any parameter, of every test and fixture.
+    let p = plugin_project("pytest_fixtures_joined_names", "[project]\nname = \"t\"\n");
+    p.write("tests/test_joined.py", JOINED_ARGNAMES);
+    assert_eq!(
+        reports(&p),
+        [
+            calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
+            calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ]
+    );
+}
+
+const VERSIONED_PLUGINS: &str = r#"import sys
+
+import pytest
+
+from pkg.db import Db
+
+if sys.version_info >= (3, 12):
+    pytest_plugins = ["pkg.fixtures"]
+else:
+    pytest_plugins = ["pkg.legacy_fixtures", "outside_plugin"]
+
+
+@pytest.fixture
+def db() -> Db:
+    return Db()
+"#;
+
+const LEGACY_FIXTURES: &str = r#"import pytest
+
+from pkg.db import Other
+
+
+@pytest.fixture
+def legacy() -> Other:
+    return Other()
+"#;
+
+const VERSIONED_TESTS: &str = r#"def test_versions(shared, legacy, tmp_path):
+    shared.save()
+    legacy.save()
+    tmp_path.write_text("")
+"#;
+
+#[test]
+fn pytest_plugins_set_on_two_paths_or_from_another_module() {
+    // Either assignment may run: the plugins of both are read, and a plugin outside the
+    // project holds no fixture of the project.
+    let p = plugin_project("pytest_fixtures_plugins_twice", "[project]\nname = \"t\"\n");
+    p.write("tests/conftest.py", VERSIONED_PLUGINS)
+        .write("pkg/legacy_fixtures.py", LEGACY_FIXTURES)
+        .write("tests/test_versions.py", VERSIONED_TESTS);
+    let plugins = "tests/test_plugins.py";
+    let versions = "tests/test_versions.py";
+    assert_eq!(
+        reports(&p),
+        [
+            calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
+            calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
+            calls(versions, 2, "test_versions", "pkg.db.Db.save"),
+            calls(versions, 3, "test_versions", "pkg.db.Other.save"),
+            calls(versions, 4, "test_versions", "pathlib.Path.write_text"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ]
+    );
+
+    // Plugins heki cannot read may hold any fixture the lookup has not found before them.
+    let p = plugin_project(
+        "pytest_fixtures_plugins_unread",
+        "[project]\nname = \"t\"\n",
+    );
+    let conftest = PLUGIN_CONFTEST.replace(
+        "pytest_plugins = [\"pkg.fixtures\"]",
+        "from pkg.plugin_list import PLUGINS\n\npytest_plugins = PLUGINS",
+    );
+    p.write("pkg/plugin_list.py", "PLUGINS = [\"pkg.fixtures\"]\n")
+        .write("tests/conftest.py", &conftest);
+    assert_eq!(
+        reports(&p),
+        [
+            calls("tests/conftest.py", 17, "client", "pkg.db.Db.save"),
+            calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ]
+    );
+}
+
+const HELPERS_MODULE: &str = r#"from pkg.db import Other
+
+
+def db() -> Other:
+    return Other()
+
+
+DEFAULT = Other()
+"#;
+
+#[test]
+fn module_level_names_that_register_no_fixture() {
+    // A module, a plain function, a function the module defines, and a fixture `name=` renames
+    // register nothing under the name they are bound to: the lookup goes on to the conftest.
+    // Two names registering one fixture leave it open.
+    let p = plugin_project("pytest_fixtures_plain_names", "[project]\nname = \"t\"\n");
+    p.write("pkg/helpers.py", HELPERS_MODULE)
+        .write("pkg/renamed.py", RENAMED_MODULE)
+        .write(
+            "tests/test_module_bound.py",
+            "from pkg import db\n\n\ndef test_module_bound(db):\n    db.save()\n",
+        )
+        .write(
+            "tests/test_function_bound.py",
+            "from pkg.helpers import db\n\n\ndef test_function_bound(db):\n    db.save()\n",
+        )
+        .write(
+            "tests/test_defined.py",
+            "def db():\n    return None\n\n\ndef test_defined(db):\n    db.save()\n",
+        )
+        .write(
+            "tests/test_renamed_bound.py",
+            "from pkg.renamed import other_tmp_path as db\n\n\ndef test_renamed_bound(db):\n    db.save()\n",
+        )
+        .write(
+            "tests/test_two_names.py",
+            "from pkg.renamed import other as tmp_path\nfrom pkg.renamed import other_tmp_path\n\n\ndef test_two_names(tmp_path):\n    tmp_path.save()\n",
+        );
+    let db = "pkg.db.Db.save";
+    assert_eq!(
+        reports(&p),
+        [
+            calls("tests/conftest.py", 15, "client", db),
+            calls("tests/conftest.py", 16, "client", "pathlib.Path.write_text"),
+            calls("tests/test_defined.py", 6, "test_defined", db),
+            calls("tests/test_function_bound.py", 5, "test_function_bound", db),
+            calls("tests/test_module_bound.py", 5, "test_module_bound", db),
+            calls("tests/test_plugins.py", 6, "test_plugins", db),
+            calls("tests/test_plugins.py", 7, "test_plugins", db),
+            calls("tests/test_renamed_bound.py", 5, "test_renamed_bound", db),
+            calls("tests/thing_test.py", 2, "test_suffix", db),
+        ]
+    );
+}
+
+#[test]
+fn module_level_names_bound_to_values_heki_cannot_read_stay_open() {
+    // An object outside the project, a variable, and an assigned value may be a fixture: tests
+    // of the module, a plugin's name, and `client(db)` (which a test of the module may call)
+    // stay open.
+    let p = plugin_project("pytest_fixtures_unread_names", "[project]\nname = \"t\"\n");
+    p.write("pkg/helpers.py", HELPERS_MODULE)
+        .write(
+            "pkg/fixtures.py",
+            &format!("{FIXTURES_MODULE}\n\nfrom outside_plugin import monkeypatch\n"),
+        )
+        .write(
+            "tests/test_outside.py",
+            "from outside_plugin import db\n\n\ndef test_outside(db, tmp_path):\n    db.save()\n    tmp_path.write_text(\"\")\n",
+        )
+        .write(
+            "tests/test_value.py",
+            "from pkg.helpers import DEFAULT as db\n\n\ndef test_value(db):\n    db.save()\n",
+        )
+        .write(
+            "tests/test_assigned.py",
+            "from pkg.db import Db\n\ndb = Db()\n\n\ndef test_assigned(db):\n    db.save()\n",
+        )
+        .write(
+            "tests/test_plugin_bound.py",
+            "def test_plugin_bound(monkeypatch):\n    monkeypatch.setattr(object, \"x\", 1)\n",
+        );
+    let path = "pathlib.Path.write_text";
+    assert_eq!(
+        reports(&p),
+        [
+            calls("tests/conftest.py", 16, "client", path),
+            calls("tests/test_outside.py", 6, "test_outside", path),
+            calls("tests/test_plugins.py", 6, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/test_plugins.py", 7, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ]
+    );
+}
+
+const SHAPES: &str = r#"from typing import Iterator
+
+import pytest
+
+from pkg.db import Db
+
+
+def make_fixture():
+    @pytest.fixture
+    def nested() -> Db:
+        return Db()
+
+    return nested
+
+
+@pytest.fixture
+def bare_gen() -> Iterator:
+    yield Db()
+
+
+def test_outer():
+    def test_inner(db):
+        db.save()
+
+
+class TestPlain:
+    def test_method(self, db, nested, bare_gen):
+        db.save()
+        nested.save()
+        bare_gen.save()
+"#;
+
+const OVERRIDING_CONFTEST: &str = r#"import pytest
+
+from pkg.db import Other
+
+
+@pytest.fixture
+def tmp_path(tmp_path) -> Other:
+    tmp_path.write_text("")
+    return Other()
+"#;
+
+const PACKAGE_PLUGIN: &str = r#"import pytest
+
+
+@pytest.fixture
+def pkg_client(db):
+    db.save()
+    return db
+"#;
+
+#[test]
+fn fixtures_and_tests_in_nested_places() {
+    // A fixture defined in a function and a test defined in one are none; a bare `Iterator`
+    // gives no item type; a test class without the fixture finds the conftest's. A fixture
+    // overriding the name it requests gets the one past its module (here pytest's), and a
+    // fixture of a package's `__init__.py` looks in the package's own conftest first.
+    let p = plugin_project("pytest_fixtures_places", "[project]\nname = \"t\"\n");
+    p.write("tests/test_shapes.py", SHAPES)
+        .write("tests/sub/conftest.py", OVERRIDING_CONFTEST)
+        .write("pkg/plugin/__init__.py", PACKAGE_PLUGIN)
+        .write("pkg/plugin/conftest.py", NEAR_CONFTEST);
+    let either = "pkg.db.Db.save` or `pkg.db.Other.save";
+    let path = "pathlib.Path.write_text";
+    let db = "pkg.db.Db.save";
+    assert_eq!(
+        reports(&p),
+        [
+            calls("pkg/plugin/__init__.py", 6, "pkg_client", either),
+            calls("tests/conftest.py", 15, "client", either),
+            calls("tests/conftest.py", 16, "client", path),
+            calls("tests/sub/conftest.py", 8, "tmp_path", path),
+            calls("tests/test_plugins.py", 6, "test_plugins", db),
+            calls("tests/test_plugins.py", 7, "test_plugins", db),
+            calls("tests/test_shapes.py", 28, "TestPlain.test_method", db),
+            calls("tests/thing_test.py", 2, "test_suffix", db),
+        ]
+    );
+}

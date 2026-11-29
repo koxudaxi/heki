@@ -3473,6 +3473,64 @@ fn names_a_module_binds_are_read_once_per_fixture_name() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// A conftest fixture `client(fx)` while a test module defines six thousand class fixtures `fx`:
+/// the join of every fixture of the name a fixture parameter takes is a step per fixture of the
+/// conftest's budget, past which `fx` stays open.
+#[test]
+fn fixtures_joined_for_a_small_module_stop_at_its_budget() {
+    let found = check_past_budgets(6_000, &["fixture joins"], |classes| {
+        let mut lines = vec![
+            "import pytest".to_owned(),
+            String::new(),
+            "from pkg.db import Db".to_owned(),
+        ];
+        for i in 0..classes {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Test{i}:"),
+                "    @pytest.fixture".to_owned(),
+                "    def fx(self) -> Db:".to_owned(),
+                "        return Db()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fixture_joins_small_{classes}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "tests/conftest.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(fx):\n    fx.save()\n    return fx\n",
+            )
+            .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A test module requesting a fixture renamed `fx` by `name=` from a conftest binding six
+/// thousand names: the names a module binds are read for a renamed fixture as steps of the
+/// requesting module's budget, past which `fx` stays open.
+#[test]
+fn names_a_conftest_binds_stop_at_the_budget_of_the_test_module() {
+    let found = check_past_budgets(6_000, &["fixture bindings"], |names| {
+        let mut lines: Vec<String> = (0..names)
+            .map(|i| format!("from pkg.db import Db as D{i}"))
+            .collect();
+        lines.push("from pkg.fx import _fx".to_owned());
+        let p = Project::new(&format!("bounds_fixture_conftest_bindings_{names}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "pkg/fx.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture(name=\"fx\")\ndef _fx() -> Db:\n    return Db()\n",
+            )
+            .write("tests/conftest.py", &(lines.join("\n") + "\n"))
+            .write("tests/test_one.py", "def test_one(fx):\n    fx.save()\n");
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// One function making twenty thousand project calls (`Base.reset(obj, ...)` with eight
 /// operands each), about as many as its IR budget models: `MUT202` maps each call instruction
 /// to its call site and tests its operands' definitions, which it looks up in the function's

@@ -105,6 +105,8 @@ mod tests {
             "[tool.pytest.ini_options]\naddopts = \"-ra --strict-markers\"\n"
         ));
         assert!(!pyproject_open("[project]\nname = \"a\"\n"));
+        // An `addopts` that is no string or list of them may load anything.
+        assert!(pyproject_open("[tool.pytest.ini_options]\naddopts = 1\n"));
         assert!(ini_open("[pytest]\npython_classes = Check\n", "pytest"));
         assert!(ini_open(
             "[pytest]\naddopts =\n    -ra\n    -p myplugin\n",
