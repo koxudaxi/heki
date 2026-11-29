@@ -20,9 +20,10 @@
 //! and casts spell, the names a module `__getattr__` serves, and the parameters functions return
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
 //! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
-//! through hundreds of values an effect boundary allows, the methods and parameters a private
-//! class's attributes are joined through, over a wide class graph or hundreds of parameters, and
-//! the classes thousands of `raise` statements construct.
+//! through hundreds of values an effect boundary allows, the copies of a list `__import__` takes
+//! names from, the methods and parameters a private class's attributes are joined through, over a
+//! wide class graph or hundreds of parameters, and the classes thousands of `raise` statements
+//! construct.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -10805,6 +10806,43 @@ fn a_save_handing_super_an_instance_through_loop_copies_takes_linear_steps() {
     };
     assert_eq!(exact_creates(check(&shape(4))), 1);
     assert_eq!(exact_creates(check_linear(1600, shape)), 1);
+}
+
+/// An `async def` passing `__import__` an empty list as the names to take through `copies` copies
+/// of it.
+fn names_through_copies(copies: usize) -> String {
+    let mut out = vec!["async def load():".to_owned(), "    c0 = []".to_owned()];
+    for k in 1..=copies {
+        out.push(format!("    c{k} = c{}", k - 1));
+    }
+    out.push(format!(
+        "    __import__(\"pkg.slow\", fromlist=c{copies}).slow.wait()"
+    ));
+    out.join("\n") + "\n"
+}
+
+/// Whether nothing but the import call reads the list it takes names from is a walk over the
+/// copies of the list, in steps linear in them: the call still gives the package, and the call
+/// on it stays an exact `EFF101`.
+#[test]
+fn names_to_take_through_many_copies_take_linear_steps() {
+    let shape = |copies: usize| {
+        let p = Project::new(&format!("bounds_import_names_copies_{copies}"));
+        p.write("pkg/__init__.py", "");
+        p.write(
+            "pkg/slow.py",
+            "import time\n\n\ndef wait():\n    time.sleep(1)\n",
+        );
+        p.write("app/run.py", &names_through_copies(copies));
+        p
+    };
+    let exact_blocking = |found: Vec<Value>| {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF101" && d["certainty"] != "heuristic")
+            .count()
+    };
+    assert_eq!(exact_blocking(check(&shape(4))), 1);
+    assert_eq!(exact_blocking(check_linear(1600, shape)), 1);
 }
 
 /// A path below the root `data` joined from `segments` names, read; and a path a loop joins
