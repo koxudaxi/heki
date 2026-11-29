@@ -235,6 +235,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     ("import-boundaries.type-checking", r#""report""#),
     ("import-boundaries.reach", r#""import-time""#),
+    ("import-boundaries.module-reads", r#""report""#),
     ("path-boundaries.roots", r#"["tests/data/expected"]"#),
     ("path-boundaries.scopes", r#"["tests.*"]"#),
     ("path-boundaries.exempt-scopes", r#"["tests.conftest.*"]"#),

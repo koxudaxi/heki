@@ -1557,6 +1557,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `type-checking` | `"ignore"` | `"ignore"` or `"report"`: whether the imports under `if TYPE_CHECKING:`, which never run, count. |
 | `reach` | `"statement"` | `"statement"`: each import of an importer is judged. `"import-time"`: every module loading an importer loads while it loads. `"all"`: every module a chain of imports that run leads to. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the imports whose module heki cannot name are reported under [`IMP202`](rules/unresolved-guarded-import.md): a name the code does not fix, a call that may be `importlib.import_module` or `__import__` (a method of that name on an object of unknown class, a name bound to one on some path), and a relative import that climbs past the top-level package. |
+| `module-reads` | `"ignore"` | `"ignore"` or `"report"`: whether a module an importer reaches by value, without importing it, counts as an import of it ([Modules reached by value](#modules-reached-by-value)). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
@@ -1574,6 +1575,30 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
   yet.
 - One report per import and module. A report's target, which a
   [baseline](adoption.md#ratchet-baselines) counts it by, is the module imported.
+
+#### Modules reached by value
+
+With `module-reads = "report"`, a module that an importer reaches by value, without an import
+statement, counts as an import of that module, and is reported under `IMP201` as a read (`` `f`
+reads `pkg._impl` by value ``):
+
+- an attribute that is a project module: a submodule read through its package
+  (`pkg._impl.helper()`), also handed on (`register(pkg._impl)`), or a name of another module
+  holding the module (`pkg.helpers.impl`, also `from pkg.helpers import impl`);
+- `getattr(pkg, "_impl")` with a constant name, and a call returning a project module;
+- `sys.modules["pkg._impl"]` with a constant key, for any module.
+
+An import by a constant name (`importlib.import_module("pkg._impl").helper()`) is an import, with
+or without the key; what it gives is not counted again.
+
+A read names no module by its spelling, so a module of `relative-imports` is allowed. A read
+loads nothing: with `reach`, it is judged in its importer only. The report's target is the
+module, so an import and a read of the same module in one function share one baseline entry,
+which counts both. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:`
+it counts only with `type-checking = "report"` (`` reads `pkg._impl` by value under
+`TYPE_CHECKING` ``), and `reach = "import-time"` counts only the reads of the module body. A load
+of a name bound to the module (`impl.helper()` after `impl = pkg._impl`) is no further read. `sys.modules["m"]` is taken to hold the module `m`: a module
+that puts another object there is not modelled.
 - With `reach`, each module reached is reported once per importer, at the import of the importer
   that starts a shortest chain to it, with the other steps as related locations. A step through
   a parent package counts: loading `pkg.models.base` runs `pkg/models/__init__.py` first. The

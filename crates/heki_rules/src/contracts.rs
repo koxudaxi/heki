@@ -148,7 +148,7 @@ pub(crate) struct ConfigContracts {
 }
 
 /// What the contracts name outside the project ([`Contracts::external_call`],
-/// [`Contracts::external_read`], [`Contracts::import_probes`]).
+/// [`Contracts::external_read`], [`Contracts::import_probes`], [`Contracts::reads_modules`]).
 #[derive(Debug)]
 struct ExternalNames {
     /// The `call-targets` of the boundaries forbidding `calls`, and the `call-owners` targets
@@ -163,6 +163,8 @@ struct ExternalNames {
     /// The catalog's environment calls and reads, when a boundary forbids `reads-environment`.
     environment: FxHashMap<String, EnvironmentAccess>,
     probes: bool,
+    /// [`Contracts::reads_modules`].
+    module_reads: bool,
 }
 
 impl ExternalNames {
@@ -216,6 +218,8 @@ impl ExternalNames {
             environment,
             probes: forbidding("reads-environment")
                 .any(|b| b.import_probes.as_deref() == Some("report")),
+            module_reads: (config.import_boundaries.iter())
+                .any(|b| b.module_reads.as_deref() == Some("report")),
         }
     }
 
@@ -232,6 +236,7 @@ impl ExternalNames {
             && none(&self.writes)
             && self.environment.is_empty()
             && !self.probes
+            && !self.module_reads
     }
 }
 
@@ -580,6 +585,10 @@ impl Contracts for ConfigContracts {
 
     fn import_probes(&self) -> bool {
         self.external.probes
+    }
+
+    fn reads_modules(&self) -> bool {
+        self.external.module_reads
     }
 
     fn references(&self) -> bool {

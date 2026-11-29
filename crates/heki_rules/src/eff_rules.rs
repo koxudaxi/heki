@@ -1389,9 +1389,10 @@ impl<'r> Boundary<'r> {
             AccessKind::Read => tagged(EnvironmentAccess::Read).then_some(EnvironmentUse::Read),
             AccessKind::ImportProbe => self.import_probes.then_some(EnvironmentUse::ImportProbe),
             // The catalog tags no write, and a project module's names are no environment.
-            AccessKind::Write(_) | AccessKind::NamespaceRead(_) | AccessKind::NamespaceWrite(_) => {
-                None
-            }
+            AccessKind::Write(_)
+            | AccessKind::NamespaceRead(_)
+            | AccessKind::NamespaceWrite(_)
+            | AccessKind::ModuleRead(_) => None,
         }
     }
 }

@@ -719,6 +719,10 @@ pub struct LoadsModule {
     /// How many packages up from the caller's a relative name starts (`__import__`'s `level`):
     /// the name is absolute only where this is not passed or is `0`.
     pub level: Option<ArgSlot>,
+    /// The names to take from the module (`__import__`'s `fromlist`): the call gives the
+    /// top-level package of the name unless this is passed and not empty, and the module named
+    /// then. Without it, the call gives the module named.
+    pub fromlist: Option<ArgSlot>,
 }
 
 /// The modules a distribution installs whose names are not its own (`[[provides]]`): `PyYAML`
@@ -4360,6 +4364,7 @@ mod tests {
                         name: slot(0, "name"),
                         package: Some(slot(1, "package")),
                         level: None,
+                        fromlist: None,
                     })),
                     ..returning("types.ModuleType", tagged(EnvironmentAccess::Import))
                 },
@@ -4371,6 +4376,7 @@ mod tests {
                         name: slot(0, "name"),
                         package: None,
                         level: Some(slot(4, "level")),
+                        fromlist: Some(slot(3, "fromlist")),
                     })),
                     ..entry(&[])
                 },
@@ -8049,6 +8055,7 @@ mod tests {
                 name: slot(0, "name"),
                 package: Some(slot(1, "package")),
                 level: None,
+                fromlist: None,
             })
         );
         assert_eq!(
@@ -8057,6 +8064,7 @@ mod tests {
                 name: slot(0, "name"),
                 package: None,
                 level: Some(slot(4, "level")),
+                fromlist: Some(slot(3, "fromlist")),
             })
         );
         assert_eq!(loads("importlib.util.find_spec"), None);

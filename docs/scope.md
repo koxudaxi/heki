@@ -355,7 +355,12 @@ Missed findings close as heki learns more:
   return type (`importlib.util.module_from_spec(spec)` and `importlib.import_module(name)` are a
   `types.ModuleType`, though a custom loader's `create_module` may return another object and a
   module may put another object in `sys.modules`), or by the kind of path or URL it is passed
-  (`os.path.abspath(path)`, `urllib.parse.urlparse(url)`), an annotation of a local that names an
+  (`os.path.abspath(path)`, `urllib.parse.urlparse(url)`), a module reached by a constant name
+  (`importlib.import_module("m")`, also relative to a constant package or the module's own
+  `__package__`; `__import__("a.b")`, the package `a`, or `a.b` with a non-empty `fromlist`;
+  `sys.modules["m"]`; `getattr(m, "name")` on a module, what `m.name` gives), taken to be the
+  module of that name for the same reason (a custom loader, or a module putting another object
+  in `sys.modules`, is not modelled), an annotation of a local that names an
   import of its own function (not a name the function binds more than once or otherwise), a
   call of a value declared `type[C]` wherever the value is held (a parameter, a local, or an
   attribute annotated in `__init__` or the class body, read in a subclass too), and, in a
