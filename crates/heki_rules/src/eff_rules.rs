@@ -5,9 +5,9 @@
 use crate::mut_rules::{
     CallTargets, ContractTarget, FunctionMatcher, FunctionMatchers, GlobFamilies, Overrides,
     References, SiteId, Subclasses, allows_fresh, call_verb, contract_places, counts_references,
-    group_texts, helper_changes_field, initializes_itself, parse_call_targets, parse_read_targets,
-    parse_targets, project_classes, reports_import_probes, reports_unresolved, site_callee,
-    split_item, write_hits,
+    decorated_for, group_texts, helper_changes_field, initializes_itself, parse_call_targets,
+    parse_read_targets, parse_targets, project_classes, reports_import_probes, reports_unresolved,
+    site_callee, split_item, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
@@ -977,6 +977,7 @@ mod fanout_exclusive;
 mod held_across_io;
 mod lock_retaken;
 mod never_iterated;
+mod path_boundaries;
 mod recursion_handlers;
 mod set_order_output;
 mod unawaited_callables;
@@ -1023,6 +1024,19 @@ pub(crate) fn eff114(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
 /// what it returns.
 pub(crate) fn eff115(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
     unawaited_callables::run(cx, unit, out);
+}
+
+pub(crate) use path_boundaries::{PATH_OPERATIONS, PathBoundaries};
+
+/// `EFF202` (contract, experimental): a read, copy, or listing of a path below a root of a
+/// `path-boundaries` contract.
+pub(crate) fn eff202(
+    cx: &CheckContext<'_>,
+    boundaries: &PathBoundaries<'_>,
+    unit: &ModuleUnit<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
+    path_boundaries::run(cx, boundaries, unit, out);
 }
 
 /// `EFF116` (opt-in): a call of a generator function whose generator nothing iterates.
@@ -1138,6 +1152,9 @@ struct Boundary<'r> {
     /// The references that count for `calls` (`references`).
     references: References,
     allowed_callees: Vec<FunctionMatcher>,
+    /// `exempt-decorators`: a function carrying one is an allowed callee, and a scope function
+    /// carrying one (or nested in one that does) is not searched.
+    exempt: crate::exempt_scopes::ExemptScopes,
     note: Option<&'r str>,
     /// `fresh-objects = "allow"`: writes constructing the object they write are allowed.
     allow_fresh: bool,
@@ -1180,6 +1197,12 @@ impl<'r> Boundary<'r> {
             .any(|p| p.whole().names_module_bodies() && p.whole().names_within(&fqn, &key.qualname))
     }
 
+    /// Whether `allowed-callees` names the project function `key`, or an `exempt-decorators`
+    /// entry exempts it.
+    fn allows_callee(&self, key: &FuncKey) -> bool {
+        names_function(&self.allowed_callees, key) || self.exempt.exempts(key)
+    }
+
     /// A Layer 2 symbol (or one of its modules / classes) that `allowed-callees` names.
     fn allows_symbol(&self, symbol: &str) -> bool {
         self.allowed_callees
@@ -1193,12 +1216,10 @@ impl<'r> Boundary<'r> {
     /// ([`CallSite::declared`]): the call targets judge such a call by the declaration and by
     /// the implementations it runs.
     fn allows_call(&self, cx: &CheckContext<'_>, site: &CallSite) -> bool {
-        let every_callee = || {
-            (site.project_callees().iter())
-                .all(|bc| names_function(&self.allowed_callees, &bc.callee))
-        };
+        let every_callee =
+            || (site.project_callees().iter()).all(|bc| self.allows_callee(&bc.callee));
         if let Some(declared) = site.declared() {
-            return names_function(&self.allowed_callees, declared) || every_callee();
+            return self.allows_callee(declared) || every_callee();
         }
         match &site.constructs {
             Some(class) => {
@@ -1231,9 +1252,8 @@ impl<'r> Boundary<'r> {
         let s = cx.index.summary(callee)?;
         let d = cx.index.delivery(site, s).filter(|d| d.into == into)?;
         let runs_body = d.from == s.body_facts();
-        let allowed = runs_body && names_function(&self.allowed_callees, callee)
-            || d.via
-                .is_some_and(|p| names_function(&self.allowed_callees, p));
+        let allowed =
+            runs_body && self.allows_callee(callee) || d.via.is_some_and(|p| self.allows_callee(p));
         (!allowed).then_some(d)
     }
 
@@ -1353,25 +1373,33 @@ impl<'r> Boundary<'r> {
         })
     }
 
-    /// Whether `reads-environment` forbids `access`: a call or a read the ecosystem catalog
-    /// tags as one of the environment, an import of a module not established to be the
+    /// How `reads-environment` forbids `access`, if it does: a call or a read the ecosystem
+    /// catalog tags as one of the environment, an import of a module not established to be the
     /// project's, or an import probe with `import-probes = "report"`.
-    fn forbids_environment(&self, cx: &CheckContext<'_>, access: &ExternalAccess) -> bool {
+    fn forbids_environment(
+        &self,
+        cx: &CheckContext<'_>,
+        access: &ExternalAccess,
+    ) -> Option<EnvironmentUse> {
         let tagged = |kind| {
             cx.kb
                 .lookup(&access.name)
                 .and_then(EcosystemEntry::environment_access)
                 == Some(kind)
         };
-        self.reads_environment.is_some()
-            && match access.kind {
-                AccessKind::Call => {
-                    tagged(EnvironmentAccess::Call)
-                        || tagged(EnvironmentAccess::Import) && !access.imports_project_module
-                }
-                AccessKind::Read => tagged(EnvironmentAccess::Read),
-                AccessKind::ImportProbe => self.import_probes,
-            }
+        self.reads_environment?;
+        match access.kind {
+            AccessKind::Call => (tagged(EnvironmentAccess::Call)
+                || tagged(EnvironmentAccess::Import) && !access.imports_project_module)
+                .then_some(EnvironmentUse::Call),
+            AccessKind::Read => tagged(EnvironmentAccess::Read).then_some(EnvironmentUse::Read),
+            AccessKind::ImportProbe => self.import_probes.then_some(EnvironmentUse::ImportProbe),
+            // The catalog tags no write, and a project module's names are no environment.
+            AccessKind::Write(_)
+            | AccessKind::NamespaceRead(_)
+            | AccessKind::NamespaceWrite(_)
+            | AccessKind::ModuleRead(_) => None,
+        }
     }
 }
 
@@ -1384,6 +1412,14 @@ type CoverKey = (AllowList, String, Option<String>);
 enum AllowList {
     Writes,
     Reads,
+}
+
+/// What a forbidden environment access does, as the report says it.
+#[derive(Clone, Copy)]
+enum EnvironmentUse {
+    Call,
+    Read,
+    ImportProbe,
 }
 
 /// `effect boundary `name``, or the position of a boundary without a name.
@@ -1399,6 +1435,7 @@ fn boundary_label(index: usize, name: &str) -> String {
 fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfigError> {
     let all_classes = project_classes(cx);
     let globs = Rc::default();
+    let decorated = std::cell::OnceCell::new();
     let mut out = Vec::new();
     for (index, b) in cx.config.effect_boundaries.iter().enumerate() {
         let effects = forbidden_effects(b)?;
@@ -1508,6 +1545,10 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
                 "effect-boundaries.allowed-callees",
                 overrides,
             )?,
+            exempt: crate::exempt_scopes::ExemptScopes::new(
+                &b.exempt_decorators,
+                decorated_for(cx, &b.exempt_decorators, &decorated),
+            ),
             note: b.message.as_deref(),
             allow_fresh: allows_fresh(b.fresh_objects.as_deref(), "effect-boundaries", &b.name)?,
             reads_environment: position("reads-environment"),
@@ -1553,7 +1594,7 @@ pub(crate) fn eff201(
             }
             let key = CheckContext::key(unit, f);
             for (bi, b) in boundaries.iter().enumerate() {
-                if b.in_scope(&key) && done.insert((key.clone(), bi)) {
+                if b.in_scope(&key) && !b.exempt.exempts(&key) && done.insert((key.clone(), bi)) {
                     let reach = Reach::search(cx, (&sites, &references), b, (&key, f.span), None);
                     reach.report(cx, b, unit, f, &key, out);
                 }
@@ -1574,7 +1615,7 @@ pub(crate) fn eff201(
                 }
                 let f = unit.input.ir.function(lambda.func);
                 let key = CheckContext::key(unit, f);
-                if !done.contains(&(key.clone(), bi)) {
+                if !done.contains(&(key.clone(), bi)) && !b.exempt.exempts(&key) {
                     (selected.entry(key).or_insert_with(|| (f, Vec::new())).1).push(lambda.span);
                 }
             }
@@ -1861,12 +1902,13 @@ fn note_listed<K: Ord>(
 
 /// The first environment read of a scope function (`reads-environment`): its kind and name, and
 /// every distinct site of every kind.
-type EnvironmentFound = Option<(Found, AccessKind, String)>;
+type EnvironmentFound = Option<(Found, EnvironmentUse, String)>;
 
 /// Record the environment read `site`, keeping the first one `first` builds.
 fn note_environment(
     found: &mut EnvironmentFound,
     site: SiteId,
+    how: EnvironmentUse,
     first: impl FnOnce() -> (Vec<CallHop>, Span, AccessKind, String),
 ) {
     let (found, _, _) = found.get_or_insert_with(|| {
@@ -1879,7 +1921,7 @@ fn note_environment(
             sites: BTreeSet::new(),
             listed: BTreeMap::new(),
         };
-        (found, kind, name)
+        (found, how, name)
     });
     found.sites.insert(site);
 }
@@ -2915,9 +2957,9 @@ impl<'a> Reach<'a> {
                 continue;
             }
             let judged = |params: u64, bound: u64| params != 0 && params & !bound == 0;
-            let allowed_values = values.as_deref().is_some_and(|values| {
-                (values.iter()).all(|v| names_function(&b.allowed_callees, v))
-            });
+            let allowed_values = values
+                .as_deref()
+                .is_some_and(|values| (values.iter()).all(|v| b.allows_callee(v)));
             if judged(call.params, bound) || judged(call.receiver_params, modules) || allowed_values
             {
                 continue;
@@ -3026,6 +3068,7 @@ impl<'a> Reach<'a> {
                 Unresolved::Receiver(attr) => (None, Some(attr.clone())),
                 Unresolved::Name(class) | Unresolved::Existing(class) => (Some(class), None),
                 Unresolved::Anything => (None, None),
+                Unresolved::Items(_) => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
             };
             let entries = named.iter().copied();
             if b.allows_unresolved(
@@ -3110,8 +3153,8 @@ impl<'a> Reach<'a> {
                     (chain(), a.span, a.kind.describe())
                 });
             }
-            if b.forbids_environment(cx, a) {
-                note_environment(&mut self.environment, site, || {
+            if let Some(how) = b.forbids_environment(cx, a) {
+                note_environment(&mut self.environment, site, how, || {
                     (chain(), a.span, a.kind, a.name.clone())
                 });
             }
@@ -3388,15 +3431,15 @@ impl<'a> Reach<'a> {
             let first = group.first().map(|&t| ("call-targets", t));
             emit(found, format!("calls:{target}"), message, first);
         }
-        if let Some((found, kind, name)) = &self.environment {
-            let what = match kind {
-                AccessKind::Call => format!("calls `{name}`"),
-                AccessKind::Read => format!("reads `{name}`"),
-                AccessKind::ImportProbe => format!("probes the import of `{name}`"),
+        if let Some((found, how, name)) = &self.environment {
+            let what = match how {
+                EnvironmentUse::Call => format!("calls `{name}`"),
+                EnvironmentUse::Read => format!("reads `{name}`"),
+                EnvironmentUse::ImportProbe => format!("probes the import of `{name}`"),
             };
             // A call's chain ends at the function called.
-            let calls_through = match kind {
-                AccessKind::Call => found.chain.len() > 1,
+            let calls_through = match how {
+                EnvironmentUse::Call => found.chain.len() > 1,
                 _ => !found.chain.is_empty(),
             };
             let via = if calls_through {
@@ -3438,11 +3481,11 @@ impl<'a> Reach<'a> {
                     ("unresolved-calls".to_owned(), message)
                 }
                 Unjudged::Writes(attr) => {
-                    let name = attr
-                        .as_deref()
-                        .map_or("an attribute named at run time".to_owned(), |a| {
-                            format!("`{a}`")
-                        });
+                    let name = match attr.as_deref() {
+                        None => "an attribute named at run time".to_owned(),
+                        Some(heki_effect::ITEMS_ATTR) => "an item".to_owned(),
+                        Some(a) => format!("`{a}`"),
+                    };
                     let message = format!(
                         "`{}` writes {name} on an object of unknown class ({}{}), so {cannot}",
                         key.qualname,

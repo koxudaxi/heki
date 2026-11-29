@@ -6,21 +6,24 @@ use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
 use crate::{
     CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller, SitesBySpan,
-    def_spellings, has_glob_syntax, split_last_dot,
+    def_spellings, has_glob_syntax, last_name, split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
-use heki_effect::readonly::{self, Derivation};
+use heki_effect::exempt_marks::ExemptMark;
+use heki_effect::readonly::{self, Derivation, ItemPath, ProtectedReturn, ReturnedItems};
 use heki_effect::{
     AccessKind, ArgOrigin, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop, CallSite,
     CallTarget, Callee, Construction, ContractClass, ContractSharing, Delivery, ELEMENTS_PATH,
-    EffectSummary, Facts, FuncKey, ITEMS_ATTR, ProjectDecls, ProjectIndex, ReturnStep,
-    SelfAttrWrite, Shared, SiteRole, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved,
-    Val, WriteKind, attr_writes, container_mutator, initializes_own_self, is_initializer,
-    self_attr_writes,
+    EffectSummary, ExternalAccess, Facts, FuncKey, ITEMS_ATTR, ProjectDecls, ProjectIndex,
+    ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx, TypedFieldReadSite,
+    TypedFieldWriteSite, Unresolved, Val, WriteKind, attr_writes, container_mutator,
+    initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::HekiConfig;
-use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
+use heki_ir::walk::{
+    self, Answer, Budget, Def, FnShape, Join, Sparse, Use, Visit, fixpoint, reach,
+};
 use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
@@ -884,18 +887,34 @@ pub use sentinel_copies::{SentinelTestKey, deep_copy_files, sentinel_tests_in};
 
 /// A `Class.attr` contract target (`write-owners`, `read-owners`, `effect-boundaries`), or
 /// an entry of the container an attribute holds (`Class.attr["key"]`), or the items of the
-/// instances of a class holding items (`Class[*]`, `Class["key"]`), write targets only.
+/// instances of a class holding items (`Class[*]`, `Class["key"]`), write targets only, or a
+/// name of a module's namespace (`pkg.api:LIMIT`, `pkg.api:*`; `write-owners` and
+/// `read-owners`).
 pub(crate) struct ContractTarget {
     /// The configured text (diagnostic target and baseline key).
     pub text: String,
     /// The attribute pattern; `None` for a target naming the items ([`ITEMS_ATTR`]), which no
-    /// attribute pattern names.
+    /// attribute pattern names. A namespace target's names no class: on an object of unknown
+    /// class it is the name of any (`def f(m): m.run = g`).
     attr: Option<MemberPattern>,
     /// The entry key of an item target.
     pub key: Option<String>,
     /// Project classes (fqn) the class pattern names, plus all their subclasses: the
-    /// target's class family.
+    /// target's class family. Empty for a namespace target.
     pub classes: FxHashSet<String>,
+    /// The whole pattern of a namespace target, which names the name of the modules its
+    /// module part names, as a definition there is named.
+    namespace: Option<DottedPattern>,
+}
+
+/// Whether the target text names a name of a module's namespace: a module part and a name
+/// after it without a dot (`pkg.api:LIMIT`, `pkg.api:*`, `pkg.api:LIMIT[0-9]`), where
+/// `pkg:Model.attr` names an attribute of a class and `pkg:Model[*]` / `pkg:Model["key"]` the
+/// items of a class.
+pub(crate) fn names_namespace(text: &str) -> bool {
+    !text.ends_with(ITEMS_ATTR)
+        && split_item(text).is_none()
+        && (text.split_once(':')).is_some_and(|(_, name)| !name.contains('.'))
 }
 
 impl ContractTarget {
@@ -911,7 +930,8 @@ impl ContractTarget {
     /// Whether a write heki cannot tie to a class may write the target (`MUT205`, an effect
     /// boundary's `unresolved-writes`): an attribute named like it on an object of unknown
     /// class, or an attribute named at run time on an instance of its class family or on any
-    /// object. Writing an attribute never stores an item, so none of these writes the items.
+    /// object; an item changed on an object of unknown class, of an items target. Writing an
+    /// attribute never stores an item, and changing an item writes no attribute.
     pub(crate) fn may_write_unresolved(&self, what: &Unresolved) -> bool {
         match what {
             Unresolved::Receiver(attr) => self.matches_attr(attr),
@@ -919,6 +939,13 @@ impl ContractTarget {
                 !self.names_items() && self.classes.contains(class)
             }
             Unresolved::Anything => !self.names_items(),
+            Unresolved::Items(key) => {
+                self.names_items()
+                    && match (&self.key, key) {
+                        (Some(wanted), Some(written)) => wanted == written,
+                        _ => true,
+                    }
+            }
         }
     }
 
@@ -971,6 +998,56 @@ impl ContractTarget {
                 .as_ref()
                 .is_none_or(|k| site.key.as_ref() == Some(k))
     }
+}
+
+/// The targets of a contract (by index) the access by name `a` reads, or writes with
+/// `writes`: a name of a module's namespace a namespace target names, or a name outside the
+/// project `external` (the targets as such names, by the same index) names, with the key of an
+/// entry a key pattern names. A target without a key covers the entries written under its name
+/// too, as a `Class.attr` target covers the changes of the container the attribute holds.
+pub(crate) fn access_hits(
+    targets: &[ContractTarget],
+    external: &FunctionMatchers,
+    a: &ExternalAccess,
+    writes: bool,
+) -> Vec<usize> {
+    let namespace = |targets: &[ContractTarget]| -> Vec<usize> {
+        (targets.iter().enumerate())
+            .filter(|(_, t)| {
+                t.namespace
+                    .as_ref()
+                    .is_some_and(|p| namespace_matches(p, &a.name))
+            })
+            .map(|(k, _)| k)
+            .collect()
+    };
+    match a.kind {
+        AccessKind::NamespaceRead(_) if !writes => namespace(targets),
+        AccessKind::NamespaceWrite(_) if writes => namespace(targets),
+        AccessKind::Read if !writes => external.naming_external(&a.name),
+        AccessKind::Write(_) if writes => (external.naming_external(&a.name).into_iter())
+            .filter(|&k| {
+                (targets[k].key.as_ref()).is_none_or(|pattern| {
+                    (a.key.as_deref()).is_some_and(|key| key_matches(pattern, key))
+                })
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the namespace pattern `p` names `access`, a `module:name` of
+/// [`AccessKind::NamespaceRead`] or [`AccessKind::NamespaceWrite`].
+fn namespace_matches(p: &DottedPattern, access: &str) -> bool {
+    access
+        .split_once(':')
+        .is_some_and(|(module, name)| p.matches_def(&format!("{module}.{name}"), name))
+}
+
+/// Whether the key of an entry target outside the project, a glob (`pkg.*` of
+/// `sys.modules["pkg.*"]`), names the constant key `key` whole.
+fn key_matches(pattern: &str, key: &str) -> bool {
+    DottedPattern::new(pattern, "write-owners.targets").is_ok_and(|p| p.matches_whole(key))
 }
 
 /// Whether an access through a value typed with the project protocol `protocol`, of a member
@@ -1113,8 +1190,8 @@ pub fn class_member_names(index: &ProjectIndex) -> BTreeSet<MemberName<&str>> {
                     Unresolved::Name(class) => {
                         out.insert(MemberName::Computed(class.as_str()));
                     }
-                    // A name the instance has already adds none.
-                    Unresolved::Existing(_) | Unresolved::Anything => {}
+                    // A name the instance has already adds none, and an item is no member.
+                    Unresolved::Existing(_) | Unresolved::Anything | Unresolved::Items(_) => {}
                 }
             }
         }
@@ -1330,6 +1407,18 @@ pub(crate) fn parse_targets(
                 attr: None,
                 key: key.map(str::to_owned),
                 classes: class_set(cx, &class, all, Subclasses::Covered),
+                namespace: None,
+            });
+            continue;
+        }
+        if names_namespace(t) {
+            let pattern = DottedPattern::new(t, context)?;
+            out.push(ContractTarget {
+                text: t.clone(),
+                attr: Some(MemberPattern::new(last_name(t), None, all, context)?),
+                key: None,
+                classes: FxHashSet::default(),
+                namespace: Some(pattern),
             });
             continue;
         }
@@ -1349,6 +1438,7 @@ pub(crate) fn parse_targets(
             attr: Some(MemberPattern::new(attr, Some(&class), all, context)?),
             key,
             classes: class_set(cx, &class, all, Subclasses::Covered),
+            namespace: None,
         });
     }
     Ok(out)
@@ -1438,6 +1528,12 @@ pub(crate) struct Allowance {
     protocols: FxHashSet<String>,
     /// The protocols of each `allowed-protocols` entry, in list order.
     protocol_entries: Vec<FxHashSet<String>>,
+    /// `exempt-decorators`, in list order: a function carrying one of them (with a reason
+    /// where the entry asks for one) is allowed like an `allowed-*` function.
+    decorators: Vec<heki_env::ExemptDecorator>,
+    /// The listed decorators each project function carries ([`CheckContext::decorated_functions`]);
+    /// `None` while `decorators` is empty.
+    decorated: Option<DecoratedFunctions>,
     /// Where an access an entry allows is marked (`unused-allowances`).
     marks: OwnerMarks,
     /// With `unresolved = "report"`: the functions some code hands on as values
@@ -1841,6 +1937,8 @@ impl Allowance {
             own_receiver: false,
             protocols: FxHashSet::default(),
             protocol_entries: Vec::new(),
+            decorators: Vec::new(),
+            decorated: None,
             marks: OwnerMarks::default(),
             escaping: None,
         };
@@ -1877,9 +1975,23 @@ impl Allowance {
         self.exempts(key)
             || self.names_allowed(key)
             || self.targets.as_ref().is_some_and(|t| t.any(key))
+            || self.decorates(key)
     }
 
-    /// Mark the entries of `allowed-*` and `exempt-methods` that name `key`.
+    /// Whether an `exempt-decorators` entry exempts `key`.
+    pub(crate) fn decorates(&self, key: &FuncKey) -> bool {
+        self.exempting_decorators(key).next().is_some()
+    }
+
+    /// The positions of the `exempt-decorators` entries that exempt `key`.
+    fn exempting_decorators(&self, key: &FuncKey) -> impl Iterator<Item = usize> + '_ {
+        let marks = self.decorated.as_ref().and_then(|d| d.get(key));
+        let marks = marks.map_or(&[][..], Vec::as_slice);
+        heki_effect::exempt_marks::exempting(&self.decorators, marks)
+    }
+
+    /// Mark the entries of `allowed-*`, `exempt-methods`, and `exempt-decorators` that name or
+    /// exempt `key`.
     pub(crate) fn mark(&self, key: &FuncKey) {
         if !self.marks.is_on() {
             return;
@@ -1899,6 +2011,9 @@ impl Allowance {
                 self.marks.exempt.set(position);
             }
         }
+        for position in self.exempting_decorators(key) {
+            self.marks.decorators.set(position);
+        }
     }
 
     /// The same allowance, marking the entries that allow an access in `marks`.
@@ -1906,8 +2021,8 @@ impl Allowance {
         Self { marks, ..self }
     }
 
-    /// Whether the contract only narrows where it applies (`forbidden-*` without any `allowed-*`
-    /// or `exempt-methods`): it allows no function, so it judges no write outside the
+    /// Whether the contract only narrows where it applies (`forbidden-*` without any `allowed-*`,
+    /// `exempt-methods`, or `exempt-decorators`): it allows no function, so it judges no write outside the
     /// forbidden ones.
     pub(crate) fn only_forbids(&self) -> bool {
         !self.forbidden.is_empty()
@@ -1915,6 +2030,7 @@ impl Allowance {
             && self.exempt_names.is_empty()
             && self.exempt_patterns.is_empty()
             && self.targets.is_none()
+            && self.decorators.is_empty()
     }
 
     /// Whether `exempt-methods` names `key`.
@@ -1985,6 +2101,21 @@ impl Allowance {
         Self {
             protocols,
             protocol_entries: by_entry,
+            ..self
+        }
+    }
+
+    /// The same allowance, allowing the functions that carry a decorator of `entries`
+    /// (`exempt-decorators`); `decorated` says which ones each function carries
+    /// ([`decorated_for`]).
+    pub(crate) fn with_exempt_decorators(
+        self,
+        entries: &[heki_env::ExemptDecorator],
+        decorated: Option<DecoratedFunctions>,
+    ) -> Self {
+        Self {
+            decorators: entries.to_vec(),
+            decorated,
             ..self
         }
     }
@@ -3084,6 +3215,20 @@ pub(crate) fn escaping_for(
     strict.then(|| std::sync::Arc::clone(known.get_or_init(|| cx.escaping_functions().into())))
 }
 
+/// The listed decorators each project function carries ([`CheckContext::decorated_functions`]).
+pub(crate) type DecoratedFunctions = std::sync::Arc<FxHashMap<FuncKey, Vec<ExemptMark>>>;
+
+/// [`DecoratedFunctions`], for a contract with `exempt-decorators` `entries`, computed at most
+/// once per check (`known`).
+pub(crate) fn decorated_for(
+    cx: &CheckContext<'_>,
+    entries: &[heki_env::ExemptDecorator],
+    known: &std::cell::OnceCell<DecoratedFunctions>,
+) -> Option<DecoratedFunctions> {
+    (!entries.is_empty())
+        .then(|| std::sync::Arc::clone(known.get_or_init(|| cx.decorated_functions().into())))
+}
+
 /// Whether a contract reports the accesses heki cannot tie to a class (`unresolved`).
 pub(crate) fn reports_unresolved(
     value: Option<&str>,
@@ -3344,6 +3489,8 @@ struct OwnerRule<'r> {
     /// How a report names the contract ([`heki_env::contract_label`]).
     label: String,
     targets: Vec<ContractTarget>,
+    /// The targets as names outside the project, by the same index ([`named_part`]).
+    external: FunctionMatchers,
     allowance: Allowance,
     forbid_cached: FxHashSet<String>,
     note: Option<&'r str>,
@@ -3473,6 +3620,72 @@ fn unlisted_member(kind: WriteKind) -> &'static str {
     }
 }
 
+/// The `MUT201` reports of the writes by name `key` makes (of names outside the project and of
+/// module namespace names, [`access_hits`]): judged where they are made, and for a private
+/// helper at the calls of its outermost non-private callers ([`delegated_reports`]), as a read
+/// by name is.
+fn named_writes<'c>(
+    cx: &CheckContext<'c>,
+    sites: &SitesByCaller<'_>,
+    (rules, inside): (&[OwnerRule<'_>], &mut [Vec<InsideAllowed<'c>>]),
+    key: &'c FuncKey,
+    reports: &mut MergedReports<'c, usize>,
+) {
+    let mut groups = AccessGroups::new();
+    for (_, a) in cx.external_accesses(key).filter(|(_, a)| a.kind.writes()) {
+        for (contract, (rule, inside)) in rules.iter().zip(inside.iter_mut()).enumerate() {
+            for k in access_hits(&rule.targets, &rule.external, a, true) {
+                let (t, inside) = (&rule.targets[k], &mut inside[k]);
+                let named = matched_name(&t.text, || a.shown());
+                let walk = || {
+                    let family = (&rule.allowance, &t.classes);
+                    delegated_reports(cx, sites, family, (key, 0, 0), inside)
+                };
+                let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
+                    let Some(unit) = cx.index.file_of(&r.func).and_then(|p| cx.unit(p)) else {
+                        return;
+                    };
+                    let quoted = format!("`{named}`");
+                    let name = Named {
+                        target: &t.text,
+                        named: &quoted,
+                        rank: k,
+                        contract,
+                    };
+                    let message = || {
+                        let via = if r.chain.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" via `{}`", key.fqn())
+                        };
+                        let place = (rule.allowance).where_text(
+                            "write owners",
+                            "forbidden writers",
+                            &rule.label,
+                        );
+                        let how = a.kind.describe();
+                        format!("`{}` writes {quoted} ({how}){via} {place}", r.func.qualname)
+                    };
+                    let span = r.span(a.span);
+                    let chain = || r.chain.clone();
+                    let (n, note) = ((contract, name), rule.note);
+                    reports.add(unit, &r.func, span, n, sites, note, message, chain);
+                };
+                let group = (contract, k, named.clone());
+                groups.report(reports, group, (key.fqn(), a.span), walk, add);
+            }
+        }
+    }
+}
+
+/// The part of a target that names a symbol outside the project: the name holding the entries
+/// of an entry or items target (`sys.modules` of `sys.modules["pkg.*"]`), else the target.
+pub(crate) fn named_part(target: &str) -> &str {
+    (target.strip_suffix(ITEMS_ATTR))
+        .or_else(|| split_item(target).map(|(base, _)| base))
+        .unwrap_or(target)
+}
+
 /// What a write site writes of a `write-owners` contract ([`OwnerRule::written`]).
 enum Written<'r> {
     Target(&'r ContractTarget),
@@ -3498,7 +3711,7 @@ pub(crate) fn mut201(
     );
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let escaping = std::cell::OnceCell::new();
+    let (escaping, decorated) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
     for (index, rule) in cx.config.write_owners.iter().enumerate() {
         let report_unresolved =
             reports_unresolved(rule.unresolved.as_deref(), "write-owners", &rule.name)?;
@@ -3509,6 +3722,9 @@ pub(crate) fn mut201(
             "write-owners",
             "write-owners.targets",
         )?;
+        let external = (rule.targets.iter())
+            .map(|t| FunctionMatcher::named(named_part(t), "write-owners.targets"))
+            .collect::<Result<_, _>>()?;
         let keys = AllowanceKeys {
             allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
             forbidden: (&rule.forbidden_writers, "write-owners.forbidden-writers"),
@@ -3533,6 +3749,10 @@ pub(crate) fn mut201(
                 "write-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_exempt_decorators(
+                &rule.exempt_decorators,
+                decorated_for(cx, &rule.exempt_decorators, &decorated),
+            )
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "write-owners",
@@ -3546,6 +3766,7 @@ pub(crate) fn mut201(
         rules.push(OwnerRule {
             label: heki_env::contract_label("write-owners", index, &rule.name),
             targets,
+            external: FunctionMatchers::new(external, "write-owners.targets")?,
             allowance,
             forbid_cached,
             note: rule.message.as_deref(),
@@ -3761,11 +3982,33 @@ pub(crate) fn mut201(
                     }
                 }
             }
+            if cx.external_accesses(key).any(|(_, a)| a.kind.writes()) {
+                let sites = &*sites.get_or_insert_with(|| cx.sites_by_caller());
+                named_writes(cx, sites, (&rules, &mut inside), key, &mut reports);
+            }
         }
     }
     reports.emit(cx, ("MUT201", "allowed writers"), out, |examples| {
         let owners = |k: &FuncKey| rules.iter().any(|r| r.allowance.names_place(k));
         for (key, path, s) in place_functions(cx, owners) {
+            for (_, a) in cx.external_accesses(key) {
+                for (r, rule) in rules.iter().enumerate() {
+                    if !rule.allowance.names_place(key) {
+                        continue;
+                    }
+                    for ti in access_hits(&rule.targets, &rule.external, a, true) {
+                        let t = &rule.targets[ti];
+                        let named = format!("`{}`", matched_name(&t.text, || a.shown()));
+                        let name = Named {
+                            target: &t.text,
+                            named: &named,
+                            rank: ti,
+                            contract: r,
+                        };
+                        examples.add((&r, name), key, path);
+                    }
+                }
+            }
             for site in s
                 .typed_field_write_sites
                 .iter()
@@ -3909,7 +4152,8 @@ impl ReadOnlyReturns {
             .flat_map(|f| &f.functions)
             .filter(|(k, s)| {
                 s.returns_protected.is_some()
-                    || s.is_lru_cache
+                    || s.result_cache.is_some()
+                    || s.returned_items.is_some()
                     || producers.names(&k.fqn(), &k.qualname) && property(k, s)
             })
             .map(|(k, _)| {
@@ -4178,6 +4422,8 @@ struct Mut202Fn<'a> {
     key: FuncKey,
     types: FxHashMap<VarId, Val>,
     ro: FxHashMap<VarId, Ro>,
+    /// The tuples each value may be, as project functions return them ([`Self::tuple_facts`]).
+    tuples: Answer<FxHashMap<VarId, TupleOrigins<'a>>>,
     /// The function's call sites in the index, every role.
     sites: FnSites<'a, 'a>,
     /// The distinct facts of each project callee that the sites of one call run in the function
@@ -4191,6 +4437,81 @@ struct Mut202Fn<'a> {
     /// The project functions the function calls, by their dotted names (built on the first
     /// explanation of a `MUT114` report, [`Self::cached_function`]).
     callees_by_fqn: std::cell::OnceCell<FxHashMap<String, &'a FuncKey>>,
+}
+
+/// A tuple a project function returns, as one a value may be: the function's tuple positions, the
+/// position the value is at, and the call it returned from.
+#[derive(Debug, Clone)]
+struct TupleOrigin<'a> {
+    items: &'a ReturnedItems,
+    at: ItemPath,
+    call: std::rc::Rc<CallHop>,
+}
+
+impl PartialEq for TupleOrigin<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.items, other.items) && self.at == other.at && self.call == other.call
+    }
+}
+
+/// The tuples a value may be ([`TupleOrigin`]); past [`readonly::MAX_ITEM_ENTRIES`] of them,
+/// `open`: a tuple whose positions are unknown.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct TupleOrigins<'a> {
+    of: Vec<TupleOrigin<'a>>,
+    open: bool,
+}
+
+impl<'a> TupleOrigins<'a> {
+    fn is_empty(&self) -> bool {
+        self.of.is_empty() && !self.open
+    }
+
+    fn add(&mut self, origin: TupleOrigin<'a>) {
+        if self.open || self.of.contains(&origin) {
+            return;
+        }
+        if origin.items.open || self.of.len() == readonly::MAX_ITEM_ENTRIES {
+            *self = Self {
+                of: Vec::new(),
+                open: true,
+            };
+            return;
+        }
+        self.of.push(origin);
+    }
+
+    /// The tuples at position `index` of these.
+    fn at(&self, index: usize) -> Self {
+        let mut out = Self {
+            of: Vec::new(),
+            open: self.open,
+        };
+        for o in &self.of {
+            if let Some(at) = o.at.child(index).filter(|at| o.items.is_tuple(*at)) {
+                out.add(TupleOrigin { at, ..o.clone() });
+            }
+        }
+        out
+    }
+}
+
+impl Join for TupleOrigins<'_> {
+    fn join(&mut self, other: &Self) -> bool {
+        let before = (self.open, self.of.len());
+        if other.open {
+            self.open = true;
+            self.of.clear();
+        }
+        for origin in &other.of {
+            self.add(origin.clone());
+        }
+        (self.open, self.of.len()) != before
+    }
+
+    fn weight(&self) -> usize {
+        self.of.len() + 1
+    }
 }
 
 /// Per call ([`CallSite::of_call`]) and project callee, the distinct facts of the callee that the
@@ -4286,6 +4607,7 @@ impl<'a> Mut202Fn<'a> {
             key,
             types: tcx.infer(f),
             ro: FxHashMap::default(),
+            tuples: Answer::Known(FxHashMap::default()),
             facts_by_call: std::cell::OnceCell::new(),
             cached: std::cell::OnceCell::new(),
             shape: std::cell::OnceCell::new(),
@@ -4556,23 +4878,24 @@ impl<'a> Mut202Fn<'a> {
             Callee::Project(keys, _) => keys.iter().find_map(|k| {
                 let fqn = k.fqn();
                 let summary = self.cx.index.summary(k);
-                if summary.is_some_and(|s| s.is_lru_cache) {
+                let cache = summary.and_then(|s| s.result_cache.as_ref());
+                let kept_by = |cache: &ResultCache| {
                     let cached = ContractSharing::default();
-                    return Ro::new(fqn, false, Shared::produced(true), cached, vec![]);
+                    Ro::new(fqn.clone(), false, cache.shared(), cached, vec![])
+                };
+                // The order of `callgraph`'s return flow: a `functools` cache, a declared
+                // producer, a memo the function fills itself, a wrapper.
+                if let Some(cache @ ResultCache::Decorator) = cache {
+                    return kept_by(cache);
                 }
                 if let Some(c) = self.returns.producers.protecting(&fqn, &k.qualname) {
                     return Ro::produced(fqn, c, vec![]);
                 }
+                if let Some(memo) = cache {
+                    return kept_by(memo);
+                }
                 let r = summary?.returns_protected.as_ref()?;
-                let mut via = vec![CallHop {
-                    caller: self.key.clone(),
-                    callee: fqn,
-                    span,
-                    path: self.unit.input.path.clone(),
-                }];
-                via.extend(heki_effect::owned_chain(&r.chain));
-                let contracts = r.contracts.clone();
-                Ro::new(r.producer.clone(), r.declared, r.shared, contracts, via)
+                Self::returned_ro(self.call_hop(k, span), r)
             }),
             Callee::External(sym) => (self.returns.producers.protecting(sym, sym))
                 .and_then(|c| Ro::produced(sym.clone(), c, vec![])),
@@ -4580,18 +4903,202 @@ impl<'a> Mut202Fn<'a> {
         }
     }
 
+    fn call_hop(&self, callee: &FuncKey, span: Span) -> CallHop {
+        CallHop {
+            caller: self.key.clone(),
+            callee: callee.fqn(),
+            span,
+            path: self.unit.input.path.clone(),
+        }
+    }
+
+    /// The origin of a value a project function returns, `r`, reached through `call`.
+    fn returned_ro(call: CallHop, r: &ProtectedReturn) -> Option<Ro> {
+        let mut via = vec![call];
+        via.extend(heki_effect::owned_chain(&r.chain));
+        let contracts = r.contracts.clone();
+        Ro::new(r.producer.clone(), r.declared, r.shared, contracts, via)
+    }
+
+    /// The tuples the project functions `callee` names return, called at `span`. A cached
+    /// function's or a declared producer's result is shared as a whole ([`Self::producer`]).
+    fn returned_tuples(&self, callee: &Callee, span: Span) -> TupleOrigins<'a> {
+        let mut out = TupleOrigins::default();
+        let Callee::Project(keys, _) = callee else {
+            return out;
+        };
+        let summaries = keys
+            .iter()
+            .filter_map(|k| Some((k, self.cx.index.summary(k)?)));
+        for (k, summary) in summaries {
+            let produced = summary.result_cache.is_some()
+                || (self.returns.producers)
+                    .protecting(&k.fqn(), &k.qualname)
+                    .is_some();
+            if let Some(items) = summary.returned_items.as_deref().filter(|_| !produced) {
+                let call = std::rc::Rc::new(self.call_hop(k, span));
+                out.add(TupleOrigin {
+                    items,
+                    at: ItemPath::ROOT,
+                    call,
+                });
+            }
+        }
+        out
+    }
+
+    /// The position a subscript reads of a tuple (`t[1]`, an item of target unpacking).
+    fn position(&self, index: VarId, is_slice: bool) -> Option<usize> {
+        let index = self.ix.shape.int_const(index).filter(|_| !is_slice)?;
+        usize::try_from(index).ok()
+    }
+
+    /// The tuples each value may be, from the project calls and property reads returning them,
+    /// through copies, phis and reads of their positions: a fixpoint over the function's values
+    /// ([`fixpoint`]) whose facts only grow, each value's to a bounded number. Past the budget the
+    /// tuples are unknown: no value's positions are known. A function with no call or getter read
+    /// has no tuple to find, and costs no step.
+    fn tuple_facts(&self) -> Answer<FxHashMap<VarId, TupleOrigins<'a>>> {
+        let shape = &self.ix.shape;
+        let f = self.f;
+        let returns_tuples = |inst: &Inst| match &inst.kind {
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => true,
+            InstKind::AttrLoad { attr, .. } => self.returns.getters.contains(attr.as_str()),
+            _ => false,
+        };
+        if !(f.blocks.iter()).any(|b| b.insts.iter().any(returns_tuples)) {
+            return Answer::Known(FxHashMap::default());
+        }
+        let vars: Vec<VarId> = (f.blocks.iter())
+            .flat_map(|b| {
+                (b.phis.iter().map(|p| p.dst)).chain(b.insts.iter().filter_map(|i| i.kind.dst()))
+            })
+            .collect();
+        let index: FxHashMap<VarId, usize> =
+            vars.iter().enumerate().map(|(i, v)| (*v, i)).collect();
+        let readers = |i: usize, out: &mut Vec<usize>| {
+            for u in shape.readers(vars[i]) {
+                let dst = match *u {
+                    Use::Inst(b, k) => f.block(b).insts[k as usize].kind.dst(),
+                    Use::Phi(b, k) => Some(f.block(b).phis[k as usize].dst),
+                    Use::Terminator(_) => None,
+                };
+                out.extend(dst.and_then(|d| index.get(&d).copied()));
+            }
+        };
+        let spec = Sparse {
+            nodes: vars.len(),
+            readers: &readers,
+            // Each visit that changes a value's tuples adds one or opens them.
+            max_visits: u32::try_from(readonly::MAX_ITEM_ENTRIES + 2).unwrap_or(u32::MAX),
+        };
+        let transfer = |i: usize, known: &walk::Facts<TupleOrigins<'a>>| {
+            let of = |w: VarId| index.get(&w).and_then(|j| known.get(*j));
+            let found = match shape.def(vars[i]) {
+                Def::Phi(b, k) => {
+                    let mut joined = TupleOrigins::default();
+                    for (_, v) in &f.block(b).phis[k as usize].incoming {
+                        if let Some(t) = of(*v) {
+                            joined.join(t);
+                        }
+                    }
+                    joined
+                }
+                Def::Inst(b, k) => {
+                    let inst = &f.block(b).insts[k as usize];
+                    self.inst_tuples(inst, of)?
+                }
+                Def::Param | Def::None => return None,
+            };
+            (!found.is_empty()).then_some(found)
+        };
+        let budget = Budget::of_function("heki_rules::mut_rules::Mut202Fn::tuple_facts", f);
+        fixpoint(&budget, spec, transfer).map(|found| {
+            (found.into_vec().into_iter().enumerate())
+                .filter_map(|(i, fact)| Some((vars[i], fact?)))
+                .collect()
+        })
+    }
+
+    /// The tuples the value `inst` defines may be, given those of its operands (`of`).
+    fn inst_tuples<'k>(
+        &self,
+        inst: &Inst,
+        of: impl Fn(VarId) -> Option<&'k TupleOrigins<'a>>,
+    ) -> Option<TupleOrigins<'a>>
+    where
+        'a: 'k,
+    {
+        match &inst.kind {
+            InstKind::Copy { src, .. } => of(*src).cloned(),
+            InstKind::SubscriptLoad {
+                obj,
+                index,
+                is_slice,
+                ..
+            } => (self.position(*index, *is_slice)).and_then(|i| Some(of(*obj)?.at(i))),
+            InstKind::AttrLoad { obj, attr, .. }
+                if self.returns.getters.contains(attr.as_str()) =>
+            {
+                (self.tcx.resolve_attr_load(self.types.get(obj), attr))
+                    .map(|getter| self.returned_tuples(&getter, inst.span))
+            }
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => self
+                .call_of(inst)
+                .map(|call| self.returned_tuples(&call.callee, inst.span)),
+            _ => None,
+        }
+    }
+
+    /// The origin of what position `index` of a value that may be the tuples `tuples` holds, as
+    /// the tuples hold it (what the value is where it is no such tuple is read apart, as
+    /// [`readonly::position_reads_other_values`] says).
+    fn read_position(&self, tuples: &TupleOrigins<'a>, index: usize) -> Option<Ro> {
+        if tuples.open {
+            return None;
+        }
+        (tuples.of.iter())
+            .filter_map(|o| {
+                let fact = o.items.at(o.at.child(index)?)?;
+                Self::returned_ro((*o.call).clone(), fact)
+            })
+            .reduce(|a, b| a.join(&b))
+    }
+
     /// Value produced by one instruction from read-only operands (the derivations of
     /// `heki_effect::readonly`, which the return flow applies backward).
     fn transfer(&self, inst: &Inst) -> Option<Ro> {
         match &inst.kind {
             InstKind::Copy { src, .. } => self.ro.get(src).cloned(),
-            InstKind::SubscriptLoad { obj, .. } => {
+            InstKind::SubscriptLoad {
+                obj,
+                index,
+                is_slice,
+                ..
+            } => {
                 let class = match self.types.get(obj) {
                     Some(Val::Inst(class, _)) => Some(class.as_str()),
                     _ => None,
                 };
                 let step = readonly::subscript_step(&self.ix.shape, inst, class);
-                self.ro.get(obj)?.derive(step)
+                let derived = || self.ro.get(obj)?.derive(step);
+                let Some(index) = self.position(*index, *is_slice) else {
+                    return derived();
+                };
+                // A value that may be a tuple: the tuple's position, and what the value is
+                // elsewhere as the read reaches it; unknown tuples hold nothing known.
+                let at = match &self.tuples {
+                    Answer::Known(tuples) => match tuples.get(obj) {
+                        Some(t) => self.read_position(t, index),
+                        None => return derived(),
+                    },
+                    Answer::Open => None,
+                };
+                let other = derived().filter(|_| readonly::position_reads_other_values(step));
+                match (at, other) {
+                    (Some(at), Some(other)) => Some(at.join(&other)),
+                    (at, other) => at.or(other),
+                }
             }
             InstKind::AttrLoad { obj, attr, .. } => {
                 if let Some(r) = self.ro.get(obj) {
@@ -4625,23 +5132,21 @@ impl<'a> Mut202Fn<'a> {
                 if let Some(r) = self.producer(&call.callee, inst.span) {
                     return Some(r);
                 }
-                let (operand, method) = match call.recv {
+                let (operand, method, own_items) = match call.recv {
                     Some((recv, method)) if self.ro.contains_key(&recv) => {
-                        (Some(recv), Some(method))
+                        let own_items = call.args.len() > 1 || !call.kwargs.is_empty();
+                        (recv, Some(method), own_items)
                     }
-                    _ => (
-                        call.args
-                            .first()
-                            .copied()
-                            .filter(|a| self.ro.contains_key(a)),
-                        None,
-                    ),
+                    _ => {
+                        let (first, own_items) =
+                            readonly::first_operand(&call.callee, call.args, call.kwargs)?;
+                        (first, None, own_items)
+                    }
                 };
-                let r = self.ro.get(&operand?)?;
+                let r = self.ro.get(&operand)?;
                 let deep = readonly::deep_copy_requested(call.kwargs, |v| {
                     self.ix.shape.bool_const(v) == Some(true)
                 });
-                let own_items = call.args.len() > 1 || !call.kwargs.is_empty();
                 match readonly::call_derivation(method, &call.callee, self.cx.kb, deep, own_items)?
                 {
                     Derivation::DeepCopy => None,
@@ -4654,39 +5159,49 @@ impl<'a> Mut202Fn<'a> {
     /// The read-only origins of the function's values, to a fixpoint: a phi joins the origins
     /// of every incoming value (a shallow copy on one branch and the shared object on the other
     /// is the shared object), and a value is derived again when its operand's origin grows. An
-    /// origin only grows (`Ro::join`), so the loop ends.
+    /// origin only grows (`Ro::join`), so the loop ends. The tuples the values may be go to their
+    /// fixpoint first.
     fn propagate(&mut self) {
         // A copy: the passes change `self`.
         let rpo = self.ix.shape.rpo().to_vec();
+        // The tuples first, so a read at a position finds every tuple the value may be.
+        self.tuples = self.tuple_facts();
         loop {
             let mut changed = false;
             for &bb in &rpo {
-                let block = self.f.block(bb);
-                for phi in &block.phis {
-                    let joined = phi
-                        .incoming
-                        .iter()
-                        .filter_map(|(_, v)| self.ro.get(v))
-                        .fold(None::<Ro>, |acc, r| {
-                            Some(acc.map_or_else(|| r.clone(), |a| a.join(r)))
-                        });
-                    if let Some(r) = joined {
-                        changed |= self.grow(phi.dst, r);
-                    }
-                }
-                for inst in &block.insts {
-                    let Some(dst) = inst.kind.dst() else {
-                        continue;
-                    };
-                    if let Some(r) = self.transfer(inst) {
-                        changed |= self.grow(dst, r);
-                    }
-                }
+                changed |= self.origin_pass(bb);
             }
             if !changed {
                 break;
             }
         }
+    }
+
+    /// One pass of the read-only origins over the block `bb`; whether any grew.
+    fn origin_pass(&mut self, bb: BlockId) -> bool {
+        let mut changed = false;
+        let block = self.f.block(bb);
+        for phi in &block.phis {
+            let joined = phi
+                .incoming
+                .iter()
+                .filter_map(|(_, v)| self.ro.get(v))
+                .fold(None::<Ro>, |acc, r| {
+                    Some(acc.map_or_else(|| r.clone(), |a| a.join(r)))
+                });
+            if let Some(r) = joined {
+                changed |= self.grow(phi.dst, r);
+            }
+        }
+        for inst in &block.insts {
+            let Some(dst) = inst.kind.dst() else {
+                continue;
+            };
+            if let Some(r) = self.transfer(inst) {
+                changed |= self.grow(dst, r);
+            }
+        }
+        changed
     }
 
     /// Join `r` into the origin of `var`; whether it grew.
@@ -4791,11 +5306,11 @@ impl<'a> Mut202Fn<'a> {
         let (message, help) = match exact {
             Some((key, cached)) => (
                 format!(
-                    "`{}` changes in place the {kind} that `{}` returned; `{}` is cached by `{}`",
+                    "`{}` changes in place the {kind} that `{}` returned; `{}` {}",
                     self.key.qualname,
                     key.qualname,
                     key.qualname,
-                    cached.decorator.fqn(),
+                    self.kept_by(key, cached.keeper),
                     kind = cached.kind.as_str(),
                 ),
                 format!("change a copy (`{}(...)`) instead", cached.kind.as_str()),
@@ -4831,6 +5346,24 @@ impl<'a> Mut202Fn<'a> {
             });
             debug_assert!(!open.is_empty(), "a heuristic MUT114 report records why");
             d.open_records = open.into_iter().map(OpenRecord::from).collect();
+        }
+    }
+
+    /// What keeps the results of the cached function `key` in an exact report's message: "is
+    /// cached by `functools.lru_cache`", or "keeps it in `self._cache`".
+    fn kept_by(&self, key: &FuncKey, keeper: heki_effect::Keeper) -> String {
+        let memo = match self
+            .cx
+            .index
+            .summary(key)
+            .and_then(|s| s.result_cache.as_ref())
+        {
+            Some(ResultCache::Memo(memo)) => memo.container.as_str(),
+            _ => "",
+        };
+        match keeper.decorator() {
+            Some(decorator) => format!("is cached by `{decorator}`"),
+            None => format!("keeps it in `{memo}`"),
         }
     }
 
@@ -5330,7 +5863,7 @@ pub(crate) fn mut203<'c>(
     }
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let escaping = std::cell::OnceCell::new();
+    let (escaping, decorated) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
     for (index, rule) in cx.config.read_owners.iter().enumerate() {
         let report_unresolved =
             reports_unresolved(rule.unresolved.as_deref(), "read-owners", &rule.name)?;
@@ -5370,6 +5903,10 @@ pub(crate) fn mut203<'c>(
                 "read-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_exempt_decorators(
+                &rule.exempt_decorators,
+                decorated_for(cx, &rule.exempt_decorators, &decorated),
+            )
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "read-owners",
@@ -5436,15 +5973,13 @@ pub(crate) fn mut203<'c>(
                 }
             }
         }
-        // A read of a symbol outside the project, judged where it is made as a typed read is.
-        for (_, a) in cx.external_accesses(key) {
-            if a.kind != AccessKind::Read {
-                continue;
-            }
+        // A read of a symbol outside the project or of a module's name, judged where it is made
+        // as a typed read is.
+        for (_, a) in cx.external_accesses(key).filter(|(_, a)| a.kind.reads()) {
             for (contract, (rule, inside)) in rules.iter().zip(&mut inside).enumerate() {
-                for k in rule.external.naming_external(&a.name) {
+                for k in access_hits(&rule.targets, &rule.external, a, false) {
                     let (t, inside) = (&rule.targets[k], &mut inside[k]);
-                    let named = matched_name(&t.text, || a.name.clone());
+                    let named = matched_name(&t.text, || a.shown());
                     let walk = || {
                         delegated_reports(
                             cx,
@@ -5476,12 +6011,12 @@ pub(crate) fn mut203<'c>(
         for (key, path, s) in place_functions(cx, owners) {
             for (_, a) in cx.external_accesses(key) {
                 for (contract, rule) in rules.iter().enumerate() {
-                    if a.kind != AccessKind::Read || !rule.allowance.names_place(key) {
+                    if !rule.allowance.names_place(key) {
                         continue;
                     }
-                    for k in rule.external.naming_external(&a.name) {
+                    for k in access_hits(&rule.targets, &rule.external, a, false) {
                         let t = &rule.targets[k];
-                        let named = format!("`{}`", matched_name(&t.text, || a.name.clone()));
+                        let named = format!("`{}`", matched_name(&t.text, || a.shown()));
                         let name = Named {
                             target: &t.text,
                             named: &named,

@@ -47,6 +47,15 @@ pub fn subscript_step(shape: &FnShape<'_>, inst: &Inst, obj_type: Option<&str>) 
     }
 }
 
+/// Whether a read at a constant position (`step`, as [`subscript_step`] gives it) of a value that
+/// may be a fixed-length tuple there also reads what the value is where it is no such tuple (another
+/// exit's value, another input of a phi): a constant subscript does, an index into a dict or a list
+/// reaching its items; target unpacking does not, its targets naming the tuple's positions (a
+/// mapping unpacks to its keys).
+pub fn position_reads_other_values(step: ReturnStep) -> bool {
+    step != ReturnStep::TARGET_ITEM
+}
+
 /// The values a display that only unpacks others copies into the container it makes: the
 /// one `**m` entry of a dict display, or the starred elements of a list, tuple, or set display
 /// (`{**m}`, `[*xs, *ys]`). The new container is a shallow copy of each
@@ -115,6 +124,15 @@ pub fn copy_of<'i>(
             star_from: None,
             ..
         } if args.len() == 1 && kwargs.is_empty() => (args.as_slice(), None),
+        InstKind::Call {
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } => (
+            std::slice::from_ref(unpacked_mapping(callee, args, kwargs)?),
+            None,
+        ),
         _ => return None,
     };
     match call_derivation(method, callee, kb, false, false)? {
@@ -128,6 +146,36 @@ pub fn copy_of<'i>(
         }),
         Derivation::Step(_) => None,
     }
+}
+
+/// The mapping `dict(**m)` copies: the one `**` argument of a call of the builtin `dict` given
+/// nothing else (a `dict` the module binds itself is no builtin).
+fn unpacked_mapping<'i>(
+    callee: &Callee,
+    args: &[VarId],
+    kwargs: &'i [(Option<String>, VarId)],
+) -> Option<&'i VarId> {
+    match (callee, args, kwargs) {
+        (Callee::External(symbol), [], [(None, mapping)]) if symbol == "builtins.dict" => {
+            Some(mapping)
+        }
+        _ => None,
+    }
+}
+
+/// The operand a call's result derives from when it copies or views its first argument
+/// ([`call_derivation`] with no method), with whether the call is given other arguments too
+/// (`own_items`): the first positional argument, or the mapping `dict(**m)` copies.
+pub fn first_operand(
+    callee: &Callee,
+    args: &[VarId],
+    kwargs: &[(Option<String>, VarId)],
+) -> Option<(VarId, bool)> {
+    if let Some(mapping) = unpacked_mapping(callee, args, kwargs) {
+        return Some((*mapping, false));
+    }
+    let first = *args.first()?;
+    Some((first, args.len() > 1 || !kwargs.is_empty()))
 }
 
 /// Methods returning (views of) a container's elements.
@@ -983,18 +1031,44 @@ impl ContainerFamily {
     }
 }
 
-/// A function whose results a `functools` cache keeps and hands to every later call with the
-/// same arguments (`MUT114`'s producer): decorated with `functools.cache`, or with
-/// `functools.lru_cache` whose `maxsize` is left out, `None`, or a literal number above 0,
-/// resolved through the module's imports, and otherwise only with `staticmethod` / `classmethod`; it takes a parameter besides
-/// a method's `self` / `cls`, so the cache keys its results; and every return a run can reach
-/// hands out a builtin container of one kind, established by its return annotation (R2) or by
-/// construction (a display, a comprehension, `list(...)` / `dict(...)` / `set(...)` /
-/// `sorted(...)`, `str.split`).
+/// What keeps a function's results and hands the same object to every later call with the same
+/// arguments (`MUT202`'s and `MUT114`'s producer). A local fact of the function's summary,
+/// never propagated: callers read it through the index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultCache {
+    /// A decorator named `lru_cache` or `cache` (`ModuleDecls::decorator_is`): the body does not
+    /// run on a call that finds its arguments kept, so the whole result is the kept object.
+    Decorator,
+    /// A container the function fills and reads back itself ([`crate::cache_flow::hand_memo`]).
+    Memo(Box<crate::cache_flow::HandMemo>),
+}
+
+impl ResultCache {
+    /// What a call's result shares with the object the cache keeps.
+    pub fn shared(&self) -> Shared {
+        match self {
+            Self::Decorator => Shared::produced(true),
+            Self::Memo(memo) => memo.shared,
+        }
+    }
+}
+
+/// A function whose results a cache keeps and hands to every later call with the same
+/// arguments (`MUT114`'s exact producer), each a builtin container of one kind.
+///
+/// Kept by `functools.cache`, or by `functools.lru_cache` whose `maxsize` is left out, `None`,
+/// or a literal number above 0, resolved through the module's imports, and otherwise decorated
+/// only with `staticmethod` / `classmethod`; it takes a parameter besides a method's `self` /
+/// `cls`, so the cache keys its results; and every return a run can reach hands out a builtin
+/// container of one kind, established by its return annotation (R2) or by construction (a
+/// display, a comprehension, `list(...)` / `dict(...)` / `set(...)` / `sorted(...)`,
+/// `str.split`).
+///
+/// Or kept by a memo the function fills itself ([`Keeper::Memo`], [`memo_cached_result`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachedResult {
-    /// `"lru_cache"` or `"cache"`.
-    pub decorator: CacheDecorator,
+    pub keeper: Keeper,
     pub kind: ContainerKind,
     /// Every returned value is built in the function as the builtin itself (a display, a
     /// comprehension, `list(...)`), not only named by the return annotation, which under R2
@@ -1005,18 +1079,41 @@ pub struct CachedResult {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CacheDecorator {
+pub enum Keeper {
     LruCache,
     Cache,
+    /// The container [`ResultCache::Memo`] names.
+    Memo,
 }
 
-impl CacheDecorator {
-    pub fn fqn(self) -> &'static str {
+impl Keeper {
+    /// The decorator that keeps the results; none for a memo the function fills.
+    pub fn decorator(self) -> Option<&'static str> {
         match self {
-            Self::LruCache => "functools.lru_cache",
-            Self::Cache => "functools.cache",
+            Self::LruCache => Some("functools.lru_cache"),
+            Self::Cache => Some("functools.cache"),
+            Self::Memo => None,
         }
     }
+}
+
+/// The [`CachedResult`] of a function whose every return hands out the object a memo it fills
+/// keeps, from one container named as a cache or memo under one key
+/// ([`crate::cache_flow::MemoFound::exact`]): decorated only as a cache may be, and its return
+/// annotation names a container kind (R2). The value a call finding its key kept returns was
+/// built by an earlier call or put there by other code, so construction establishes no kind.
+pub(crate) fn memo_cached_result(f: &IrFunction, module: &ModuleDecls) -> Option<CachedResult> {
+    let beside_cache = |d: &String| crate::decorators::is(d, module, |k| k.beside_cache);
+    if !f.decorators.iter().all(beside_cache) {
+        return None;
+    }
+    let resolve = |text: &str| module.resolve_dotted(text, false);
+    let kind = annotated_kind(f.return_annotation.as_deref()?, &resolve)?;
+    Some(CachedResult {
+        keeper: Keeper::Memo,
+        kind,
+        built: false,
+    })
 }
 
 /// The function's [`CachedResult`], when it is one. `module` describes the function's module,
@@ -1033,7 +1130,7 @@ pub(crate) fn cached_result<'t>(
     {
         return None;
     }
-    let decorator = cache_decorator(&f.decorators, module)?;
+    let keeper = cache_decorator(&f.decorators, module)?;
     let resolve = |text: &str| module.resolve_dotted(text, false);
     let receiver = f.owner_class_qualname.is_some() && !f.has_decorator(&["staticmethod"]);
     if f.params.len() <= usize::from(receiver) {
@@ -1058,7 +1155,7 @@ pub(crate) fn cached_result<'t>(
     };
     let kind = built.or_else(annotated)?;
     Some(CachedResult {
-        decorator,
+        keeper,
         kind,
         built: built.is_some(),
     })
@@ -1090,7 +1187,7 @@ fn annotated_kind(text: &str, resolve: &impl Fn(&str) -> Option<String>) -> Opti
 /// The one `functools` cache among the decorators of a function of `module`, when every other
 /// one keeps the cache's results ([`crate::decorators::Decorator::beside_cache`]) and the cache
 /// keeps results (no `maxsize` of the literal `0`).
-fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Option<CacheDecorator> {
+fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Option<Keeper> {
     let mut found = None;
     for d in decorators {
         let args = match d.split_once('(') {
@@ -1098,8 +1195,8 @@ fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Option<CacheD
             None => None,
         };
         let decorator = match module.decorator_symbol(d).as_deref() {
-            Some("functools.lru_cache") => CacheDecorator::LruCache,
-            Some("functools.cache") if args.is_none() => CacheDecorator::Cache,
+            Some("functools.lru_cache") => Keeper::LruCache,
+            Some("functools.cache") if args.is_none() => Keeper::Cache,
             _ if crate::decorators::is(d, module, |k| k.beside_cache) => continue,
             _ => return None,
         };
@@ -1245,42 +1342,408 @@ impl ProtectedReturn {
     }
 }
 
-/// The values a function's result may derive from without a deep copy: for each such variable,
-/// the step from it to the returned value, joined over the paths that return it. The walk goes
-/// back from every `return v` a run can reach (`live`), through copies, phis (along the edges a
-/// run can take), attribute and item loads, iterations, and the derivations `derive` reports for
-/// an instruction (a call's receiver and first argument); it does not pass a deep copy, and a
+impl ProtectedReturn {
+    /// The value derived from this one by `step` (none when the step shares nothing of it).
+    pub fn derived(&self, step: ReturnStep) -> Option<Self> {
+        let shared = step.apply(self.shared);
+        shared.any().then(|| Self {
+            shared,
+            contracts: self.contracts.apply(step),
+            ..self.clone()
+        })
+    }
+}
+
+/// The deepest nesting of tuple displays whose positions the return flow follows (`return a, (b, c)`
+/// is two deep), the most elements of one display it follows, and the most positions and values at
+/// positions one returned value keeps (docs/development.md "Analysis cost"): past them a position
+/// is unknown, and nothing is reported from it.
+pub const MAX_ITEM_DEPTH: usize = 3;
+pub const MAX_ITEMS: usize = 8;
+pub const MAX_ITEM_ENTRIES: usize = 32;
+
+/// A position in nested fixed-length tuples: the index in the outermost tuple, then in the tuple
+/// there, and so on. The root is the value itself.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct ItemPath {
+    len: u8,
+    at: [u8; MAX_ITEM_DEPTH],
+}
+
+impl ItemPath {
+    pub const ROOT: Self = Self {
+        len: 0,
+        at: [0; MAX_ITEM_DEPTH],
+    };
+
+    pub fn is_root(self) -> bool {
+        self.len == 0
+    }
+
+    fn indices(&self) -> &[u8] {
+        &self.at[..usize::from(self.len)]
+    }
+
+    /// The position `index` of the tuple here; none past [`MAX_ITEM_DEPTH`]. A position past
+    /// [`MAX_ITEMS`] holds no known value: no tuple display that long is followed.
+    pub fn child(self, index: usize) -> Option<Self> {
+        let len = usize::from(self.len);
+        if len == MAX_ITEM_DEPTH {
+            return None;
+        }
+        let mut at = self.at;
+        at[len] = u8::try_from(index).ok()?;
+        Some(Self {
+            len: self.len + 1,
+            at,
+        })
+    }
+
+    /// The outermost index and the position below it.
+    fn split_first(self) -> Option<(usize, Self)> {
+        let (first, rest) = self.indices().split_first()?;
+        Some((usize::from(*first), Self::of(rest)?))
+    }
+
+    fn of(indices: &[u8]) -> Option<Self> {
+        let mut at = [0; MAX_ITEM_DEPTH];
+        at.get_mut(..indices.len())?.copy_from_slice(indices);
+        let len = u8::try_from(indices.len()).ok()?;
+        Some(Self { len, at })
+    }
+
+    /// `rest` at this position; none past the bounds.
+    fn then(self, rest: Self) -> Option<Self> {
+        let joined = [self.indices(), rest.indices()].concat();
+        Self::of(&joined)
+    }
+
+    /// The position below `prefix` this one is at, when it is at or below `prefix`.
+    fn below(self, prefix: Self) -> Option<Self> {
+        let rest = self.indices().strip_prefix(prefix.indices())?;
+        Self::of(rest)
+    }
+
+    /// The positions holding this one, outermost first, the root among them.
+    fn holders(self) -> impl Iterator<Item = Self> {
+        (0..self.len).map(move |len| {
+            let mut at = [0; MAX_ITEM_DEPTH];
+            let len_at = usize::from(len);
+            at[..len_at].copy_from_slice(&self.at[..len_at]);
+            Self { len, at }
+        })
+    }
+}
+
+/// The positions a value is read at, outermost first (`pair[1][0]` and `_, (x, _) = pair` read
+/// `pair` at `[1][0]`), with how each level reads: target unpacking or a constant subscript.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct Projection {
+    pub path: ItemPath,
+    /// Bit `k`: level `k` is target unpacking ([`ReturnStep::TARGET_ITEM`]), else a constant
+    /// subscript ([`ReturnStep::ELEMENT`]).
+    unpacked: u8,
+}
+
+impl Projection {
+    pub const NONE: Self = Self {
+        path: ItemPath::ROOT,
+        unpacked: 0,
+    };
+
+    fn level_step(self, level: usize) -> ReturnStep {
+        if self.unpacked & (1 << level) != 0 {
+            ReturnStep::TARGET_ITEM
+        } else {
+            ReturnStep::ELEMENT
+        }
+    }
+
+    /// Each level: its index and its step, outermost first.
+    pub fn levels(self) -> impl Iterator<Item = (usize, ReturnStep)> {
+        (self.path.indices().to_vec().into_iter().enumerate())
+            .map(move |(level, index)| (usize::from(index), self.level_step(level)))
+    }
+
+    /// The read at `index` by `step` (as [`subscript_step`] gives it for an item that is no
+    /// slice), then this one; none past the bounds.
+    fn after_read(self, index: usize, step: ReturnStep) -> Option<Self> {
+        debug_assert!(step == ReturnStep::TARGET_ITEM || step == ReturnStep::ELEMENT);
+        let path = ItemPath::ROOT.child(index)?.then(self.path)?;
+        let unpacked = self.unpacked << 1 | u8::from(step == ReturnStep::TARGET_ITEM);
+        Some(Self { path, unpacked })
+    }
+
+    /// The outermost read, and the reads after it.
+    fn split_first(self) -> Option<(usize, Self)> {
+        let (index, path) = self.path.split_first()?;
+        Some((
+            index,
+            Self {
+                path,
+                unpacked: self.unpacked >> 1,
+            },
+        ))
+    }
+
+    /// The step from the value to what this reads of it where no tuple display decides a level:
+    /// each level an item or an element of the one before.
+    fn collapsed(self) -> ReturnStep {
+        (self.levels()).fold(ReturnStep::ITSELF, |acc, (_, step)| step.after(acc))
+    }
+}
+
+/// How a function's returned value holds one of the function's values (a call's result, a
+/// producer's value): what it reads of the value (`read`), derived by `step`, at the position
+/// `into` of the returned value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ItemFlow {
+    pub read: Projection,
+    pub into: ItemPath,
+    pub step: ReturnStep,
+}
+
+/// What the fixed-length tuples a function returns hold at each position (`MUT114` / `MUT202`
+/// return flow by position): where an exit returns a tuple display, and what the value an exit has
+/// at a position shares. [`EffectSummary::returns_protected`](crate::EffectSummary) is the value
+/// of the other exits; a read at a position of a value that may be a tuple there reads the tuples'
+/// position, and the value of an exit returning something else only as
+/// [`position_reads_other_values`] says.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReturnedItems {
+    /// The positions where some exit has a tuple display, sorted, with every position holding one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tuples: Vec<ItemPath>,
+    /// What the values at positions share, sorted by position, joined over the exits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<(ItemPath, ProtectedReturn)>,
+    /// Past [`MAX_ITEM_ENTRIES`]: the value is a tuple, and no position of it is known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+
+impl ReturnedItems {
+    pub fn is_tuple(&self, at: ItemPath) -> bool {
+        self.open || self.tuples.binary_search(&at).is_ok()
+    }
+
+    /// What the value at `at` shares, unless a tuple display is there on every exit.
+    pub fn at(&self, at: ItemPath) -> Option<&ProtectedReturn> {
+        let i = self.shared.binary_search_by_key(&at, |(p, _)| *p).ok()?;
+        Some(&self.shared[i].1)
+    }
+
+    pub fn has_shared(&self) -> bool {
+        !self.shared.is_empty()
+    }
+
+    fn give_up(&mut self) {
+        *self = Self {
+            open: true,
+            ..Self::default()
+        };
+    }
+
+    /// Give up past [`MAX_ITEM_ENTRIES`].
+    fn bound(&mut self) {
+        if self.tuples.len() + self.shared.len() > MAX_ITEM_ENTRIES {
+            self.give_up();
+        }
+    }
+
+    /// Record a tuple display at `at` (and at every position holding it).
+    pub fn mark(&mut self, at: ItemPath) {
+        if self.open {
+            return;
+        }
+        for p in at.holders().chain([at]) {
+            if let Err(i) = self.tuples.binary_search(&p) {
+                self.tuples.insert(i, p);
+            }
+        }
+        self.bound();
+    }
+
+    /// Record that the value at `at`, a position below the root, is, through `step`, the value
+    /// `produced` describes.
+    pub fn add(&mut self, at: ItemPath, produced: &ProtectedReturn, step: ReturnStep) {
+        debug_assert!(
+            !at.is_root(),
+            "the root is `EffectSummary::returns_protected`"
+        );
+        if let Some(parent) = at.holders().last() {
+            self.mark(parent);
+        }
+        if let Some(found) = produced.derived(step).filter(|_| !self.open) {
+            match self.shared.binary_search_by_key(&at, |(p, _)| *p) {
+                Ok(i) => self.shared[i].1.join(found),
+                Err(i) => self.shared.insert(i, (at, found)),
+            }
+            self.bound();
+        }
+    }
+
+    /// Put what `other` holds below its position `from` at the position `into`, each value named as
+    /// `relabel` gives it (a caller prefixes its call to the chain).
+    fn place(
+        &mut self,
+        other: &Self,
+        from: ItemPath,
+        into: ItemPath,
+        relabel: &dyn Fn(&ProtectedReturn) -> ProtectedReturn,
+    ) {
+        if other.open {
+            self.give_up();
+            return;
+        }
+        for t in &other.tuples {
+            if let Some(at) = t.below(from).and_then(|rest| into.then(rest)) {
+                self.mark(at);
+            }
+        }
+        for (p, shared) in &other.shared {
+            let rest = p.below(from).filter(|rest| !rest.is_root());
+            if let Some(at) = rest.and_then(|rest| into.then(rest)) {
+                self.add(at, &relabel(shared), ReturnStep::ITSELF);
+            }
+        }
+    }
+
+    /// A value that may be either: the positions of both, what either shares at each.
+    pub fn join(&mut self, other: &Self) {
+        self.place(other, ItemPath::ROOT, ItemPath::ROOT, &Clone::clone);
+    }
+
+    /// Zero the spans of the chains (`EffectSummary::without_locations`).
+    pub fn without_locations(&mut self) {
+        for (_, r) in &mut self.shared {
+            crate::zero_hop_spans(&mut r.chain);
+        }
+    }
+}
+
+/// Record in `root` and `items` (a function's returned value) that the function returns, along
+/// `flow`, the value that `produced` and `produced_items` describe (a callee's returned value, a
+/// producer's result): what it holds at `flow.read`, derived by `flow.step`, at `flow.into`. A read
+/// at a position of a tuple reads the tuple's position, joined, as [`position_reads_other_values`]
+/// says, with the value of the exits returning something else derived by the read's step; one where
+/// no tuple is derives the value by the step. A position past the bounds is unknown: nothing is
+/// read of the tuple there, and a returned value read through it has unknown positions. Each value
+/// moved is named as `relabel` gives it.
+pub fn returned_into(
+    root: &mut Option<Box<ProtectedReturn>>,
+    items: &mut Option<Box<ReturnedItems>>,
+    produced: Option<&ProtectedReturn>,
+    produced_items: Option<&ReturnedItems>,
+    flow: ItemFlow,
+    relabel: &dyn Fn(&ProtectedReturn) -> ProtectedReturn,
+) {
+    let mut value = produced.cloned();
+    let mut tuple = produced_items.map(|t| (t, ItemPath::ROOT));
+    for (index, step) in flow.read.levels() {
+        let Some((t, at)) = tuple.filter(|(t, at)| t.is_tuple(*at)) else {
+            value = value.and_then(|v| v.derived(step));
+            tuple = None;
+            continue;
+        };
+        let other = (value.take())
+            .filter(|_| position_reads_other_values(step))
+            .and_then(|v| v.derived(step));
+        tuple = at.child(index).filter(|_| !t.open).map(|below| (t, below));
+        let Some((_, below)) = tuple else {
+            if flow.step == ReturnStep::ITSELF {
+                items.get_or_insert_default().give_up();
+            }
+            value = other;
+            continue;
+        };
+        value = t.at(below).cloned();
+        if let Some(other) = other {
+            match &mut value {
+                Some(v) => v.join(other),
+                None => value = Some(other),
+            }
+        }
+    }
+    if let Some(v) = value {
+        let v = relabel(&v);
+        if flow.into.is_root() {
+            ProtectedReturn::add(root, v, flow.step);
+        } else {
+            items.get_or_insert_default().add(flow.into, &v, flow.step);
+        }
+    }
+    if flow.step == ReturnStep::ITSELF
+        && let Some((t, at)) = tuple
+        && (t.open || t.is_tuple(at))
+    {
+        items
+            .get_or_insert_default()
+            .place(t, at, flow.into, relabel);
+    }
+}
+
+/// What a function returns of its values ([`returned_values`]).
+#[derive(Debug, Default)]
+pub(crate) struct Returned {
+    /// For each value the result may derive from without a deep copy, the step from it to the
+    /// returned value, joined over the paths that return it, a read at a position that meets no
+    /// tuple display taken as the item or element it is.
+    pub steps: FxHashMap<VarId, ReturnStep>,
+    /// Every flow of each value that the returned value holds at a position or reads at one.
+    pub flows: FxHashMap<VarId, Vec<ItemFlow>>,
+    /// The positions where the function returns tuple displays.
+    pub tuples: ReturnedItems,
+}
+
+/// What a function's result may derive from without a deep copy ([`Returned`]). The walk goes back
+/// from every `return v` a run can reach (`live`), through copies, phis (along the edges a run can
+/// take), attribute and item loads, iterations, and the derivations `derive` reports for an
+/// instruction (a call's receiver and first argument); it does not pass a deep copy, and a
 /// generator's or coroutine's caller gets a generator or a coroutine, never the returned value,
-/// so neither is walked.
+/// so neither is walked. Each value is walked with the position it is read at (constant
+/// subscripts and target unpacking, which a tuple display answers with one of its elements) and
+/// the position of the returned value it is at (the elements of a returned tuple display, which a
+/// copy or a phi keeps), within [`MAX_ITEM_DEPTH`], [`MAX_ITEMS`] and [`MAX_ITEM_ENTRIES`]; anything
+/// else takes the read as the item or element it is, as a value with no position.
 pub(crate) fn returned_values<'t>(
     shape: &FnShape<'_>,
     defs: &FxHashMap<VarId, &Inst>,
     live: &crate::ownership::Live,
     derive: impl Fn(&InstKind) -> Vec<(VarId, Derivation)>,
     type_of: impl Fn(VarId) -> Option<&'t str>,
-) -> FxHashMap<VarId, ReturnStep> {
+) -> Returned {
+    type State = (VarId, Projection, ItemPath);
     let f = shape.f;
-    let mut steps: FxHashMap<VarId, ReturnStep> = FxHashMap::default();
+    let mut out = Returned::default();
     if !matches!(f.kind, heki_ir::FunctionKind::Sync) {
-        return steps;
+        return out;
     }
-    let mut work: Vec<(VarId, ReturnStep)> = f
+    let mut seen: FxHashMap<State, ReturnStep> = FxHashMap::default();
+    let mut work: Vec<(State, ReturnStep)> = f
         .blocks
         .iter()
         .filter(|b| live.block(b.id))
         .filter_map(|b| match b.terminator {
-            Terminator::Return(Some(v)) => Some((v, ReturnStep::ITSELF)),
+            Terminator::Return(Some(v)) => {
+                Some(((v, Projection::NONE, ItemPath::ROOT), ReturnStep::ITSELF))
+            }
             _ => None,
         })
         .collect();
     let mut phis: Option<FxHashMap<VarId, (heki_ir::BlockId, &PhiNode)>> = None;
-    while let Some((var, step)) = work.pop() {
-        let step = match steps.get(&var) {
+    while let Some((state, step)) = work.pop() {
+        let step = match seen.get(&state) {
             Some(old) if old.join(step) == *old => continue,
             Some(old) => old.join(step),
             None => step,
         };
-        steps.insert(var, step);
+        seen.insert(state, step);
+        let (var, read, into) = state;
         let Some(inst) = defs.get(&var) else {
             let phis = phis.get_or_insert_with(|| {
                 f.blocks
@@ -1293,23 +1756,75 @@ pub(crate) fn returned_values<'t>(
                     phi.incoming
                         .iter()
                         .filter(|(from, v)| *v != var && live.edge(*from, *block))
-                        .map(|(_, v)| (*v, step)),
+                        .map(|(_, v)| ((*v, read, into), step)),
                 );
             }
             continue;
         };
-        match &inst.kind {
-            InstKind::Copy { src, .. } => work.push((*src, step)),
-            InstKind::MakeIter { iterable, .. } => work.push((*iterable, step)),
-            InstKind::IterNext { iter, .. } => work.push((*iter, step.after(ReturnStep::ELEMENT))),
-            InstKind::AttrLoad { obj, .. } => work.push((*obj, step.after(ReturnStep::ELEMENT))),
-            InstKind::SubscriptLoad { obj, .. } => {
+        // A copy passes the position on, a tuple display answers it, a constant subscript reads
+        // one more.
+        let positional = match &inst.kind {
+            InstKind::Copy { src, .. } => {
+                work.push(((*src, read, into), step));
+                true
+            }
+            InstKind::AllocBuiltin {
+                kind: heki_ir::BuiltinKind::Tuple,
+                elems,
+                ..
+            } if !elems.iter().any(|v| f.is_unpacked(*v))
+                && (read != Projection::NONE
+                    || (step == ReturnStep::ITSELF && !out.tuples.open)) =>
+            {
+                if let Some((index, rest)) = read.split_first() {
+                    if let Some(elem) = elems.get(index) {
+                        work.push(((*elem, rest, into), step));
+                    }
+                } else {
+                    out.tuples.mark(into);
+                    let followed = !out.tuples.open && elems.len() <= MAX_ITEMS;
+                    for (index, elem) in elems.iter().enumerate().filter(|_| followed) {
+                        if let Some(at) = into.child(index) {
+                            let state = (*elem, Projection::NONE, at);
+                            work.push((state, ReturnStep::ITSELF));
+                        }
+                    }
+                }
+                true
+            }
+            InstKind::SubscriptLoad {
+                obj,
+                index,
+                is_slice: false,
+                ..
+            } => {
                 let derived = subscript_step(shape, inst, type_of(*obj));
-                work.push((*obj, step.after(derived)));
+                let read = (shape.int_const(*index))
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| read.after_read(i, derived));
+                read.map(|read| work.push(((*obj, read, into), step)))
+                    .is_some()
+            }
+            _ => false,
+        };
+        if positional {
+            continue;
+        }
+        // No tuple display answers the read here: the value read is an item or an element.
+        let step = step.after(read.collapsed());
+        let mut push = |operand: VarId, s: ReturnStep| {
+            work.push(((operand, Projection::NONE, into), step.after(s)));
+        };
+        match &inst.kind {
+            InstKind::MakeIter { iterable, .. } => push(*iterable, ReturnStep::ITSELF),
+            InstKind::IterNext { iter, .. } => push(*iter, ReturnStep::ELEMENT),
+            InstKind::AttrLoad { obj, .. } => push(*obj, ReturnStep::ELEMENT),
+            InstKind::SubscriptLoad { obj, .. } => {
+                push(*obj, subscript_step(shape, inst, type_of(*obj)));
             }
             InstKind::DictLiteral { .. } | InstKind::AllocBuiltin { .. } => {
                 for copied in display_copies(f, &inst.kind) {
-                    work.push((*copied, step.after(ReturnStep::SHALLOW_COPY)));
+                    push(*copied, ReturnStep::SHALLOW_COPY);
                 }
             }
             // A call's result derives from its receiver or first argument when it copies or
@@ -1317,13 +1832,34 @@ pub(crate) fn returned_values<'t>(
             kind => {
                 for (operand, derivation) in derive(kind) {
                     if let Derivation::Step(s) = derivation {
-                        work.push((operand, step.after(s)));
+                        push(operand, s);
                     }
                 }
             }
         }
     }
-    steps
+    let mut flows: FxHashMap<VarId, Vec<ItemFlow>> = FxHashMap::default();
+    for (&(var, read, into), &step) in &seen {
+        if into.is_root() {
+            let whole = step.after(read.collapsed());
+            (out.steps.entry(var))
+                .and_modify(|s| *s = s.join(whole))
+                .or_insert(whole);
+        }
+        flows
+            .entry(var)
+            .or_default()
+            .push(ItemFlow { read, into, step });
+    }
+    flows.retain(|_, fs| {
+        fs.iter()
+            .any(|f| f.read != Projection::NONE || !f.into.is_root())
+    });
+    for fs in flows.values_mut() {
+        fs.sort_unstable();
+    }
+    out.flows = flows;
+    out
 }
 
 #[cfg(test)]

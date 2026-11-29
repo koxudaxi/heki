@@ -8,7 +8,7 @@ use crate::problem::{settings_root, table_items, table_name};
 use crate::{
     CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride, EffectBoundaryRule, GroupTable,
     HekiConfig, ImportBoundaryRule, ImportsConfig, InvalidationRule, LintConfig,
-    OrderedOutputSetting, ReadOnlyReturnRule, ReadOwnerRule, WriteOwnerRule,
+    OrderedOutputSetting, PathBoundaryRule, ReadOnlyReturnRule, ReadOwnerRule, WriteOwnerRule,
 };
 use crate::{Docs, Problem};
 use serde::Serialize;
@@ -62,6 +62,7 @@ fn tables() -> &'static [Table] {
             table("readonly-returns", keys_of::<ReadOnlyReturnRule>()),
             table("invalidation", keys_of::<InvalidationRule>()),
             table("import-boundaries", keys_of::<ImportBoundaryRule>()),
+            table("path-boundaries", keys_of::<PathBoundaryRule>()),
             defaults("write-owners-defaults", keys_of::<WriteOwnerRule>()),
             defaults("read-owners-defaults", keys_of::<ReadOwnerRule>()),
             defaults("call-owners-defaults", keys_of::<CallOwnerRule>()),
@@ -75,6 +76,7 @@ fn tables() -> &'static [Table] {
                 "import-boundaries-defaults",
                 keys_of::<ImportBoundaryRule>(),
             ),
+            defaults("path-boundaries-defaults", keys_of::<PathBoundaryRule>()),
             table("groups", None),
             table(GROUP_TABLE, keys_of::<GroupTable>()),
             table("imports", keys_of::<ImportsConfig>()),
@@ -141,6 +143,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.unmatched-paths", r#""error""#),
     ("lint.unmatched-contract-entries", r#""error""#),
     ("lint.baseline-exact", "true"),
+    ("lint.baseline-reasons", r#""required""#),
     ("name", r#""generation-store""#),
     ("targets", r#"["pkg.model.DataModel.fields"]"#),
     ("message", r#""use GenerationStore.set_fields() instead""#),
@@ -153,6 +156,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("exempt-methods", r#"["__deepcopy__"]"#),
     ("allowance-reasons", r#""required""#),
     ("unused-allowances", r#""error""#),
+    (
+        "exempt-decorators",
+        r#"[{ name = "pytest.mark.allow_fail", reasons = "required" }]"#,
+    ),
     ("fresh-objects", r#""allow""#),
     ("unresolved", r#""report""#),
     ("attribution", r#""lexical""#),
@@ -233,6 +240,15 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     ("import-boundaries.type-checking", r#""report""#),
     ("import-boundaries.reach", r#""import-time""#),
+    ("import-boundaries.module-reads", r#""report""#),
+    ("path-boundaries.roots", r#"["tests/data/expected"]"#),
+    ("path-boundaries.scopes", r#"["tests.*"]"#),
+    ("path-boundaries.exempt-scopes", r#"["tests.conftest.*"]"#),
+    ("path-boundaries.forbid", r#"["read", "copy", "list"]"#),
+    (
+        "path-boundaries.sanitizers",
+        r#"["tests.conftest.stored_expected"]"#,
+    ),
     ("imports.cycle-edges", r#"["body", "lazy"]"#),
     ("imports.module-distributions", r#"{ yaml = ["PyYAML"] }"#),
     ("imports.module-distributions.*", r#"["PyYAML"]"#),

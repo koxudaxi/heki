@@ -9514,3 +9514,88 @@ symbol = "fastapi.concurrency.run_in_threadpool"
 arg = 0
 hands_back = true
 runs_on = "thread"
+
+# --- Library objects whose class serves attribute names through `__getattr__` ---
+# `pytest.mark` is `_pytest.mark.structures.MARK_GEN` (`from _pytest.mark import MARK_GEN as
+# mark`), a `MarkGenerator`, whose `__getattr__` makes a `MarkDecorator` for any name that does
+# not start with an underscore (it raises for one): `pytest.mark.skip` is no attribute any class
+# declares.
+
+[[getattr_objects]]
+symbol = "pytest.mark"
+class = "_pytest.mark.structures.MarkGenerator"
+
+# --- pytest and pytest-mock: calls replacing an attribute or an item (`[[patches]]`) ---
+# `MonkeyPatch.setattr(target, name, value)` replaces `target.name`; with a string first argument
+# (`setattr("pkg.api.run", value)`) the string names both, resolved as `unittest.mock` does.
+# pytest-mock's `mocker.patch*` apply at once and stop when the test ends; `spy` replaces the
+# attribute with a wrapper.
+
+[[patches]]
+symbol = "pytest.MonkeyPatch.setattr"
+writes = "attribute"
+object = 0
+name = 1
+value = 2
+dotted = { target = 0, value = 1 }
+
+[[patches]]
+symbol = "pytest.MonkeyPatch.delattr"
+writes = "attribute"
+deletes = true
+object = 0
+name = 1
+dotted = { target = 0 }
+
+[[patches]]
+symbol = "pytest.MonkeyPatch.setitem"
+writes = "item"
+object = 0
+name = 1
+value = 2
+
+[[patches]]
+symbol = "pytest.MonkeyPatch.delitem"
+writes = "item"
+deletes = true
+object = 0
+name = 1
+
+[[patches]]
+symbol = "pytest_mock.MockerFixture.patch"
+writes = "attribute"
+value-keyword = "new"
+dotted = { target = 0, value = 1 }
+
+[[patches]]
+symbol = "pytest_mock.MockerFixture._Patcher.object"
+writes = "attribute"
+object = 0
+name = 1
+value = 2
+value-keyword = "new"
+
+[[patches]]
+symbol = "pytest_mock.MockerFixture._Patcher.dict"
+writes = "items"
+object = 0
+dotted = { target = 0 }
+
+[[patches]]
+symbol = "pytest_mock.MockerFixture._Patcher.multiple"
+writes = "attributes"
+object = 0
+dotted = { target = 0 }
+options = ["spec", "spec_set", "create", "autospec", "new_callable"]
+
+[[patches]]
+symbol = "pytest_mock.MockerFixture.spy"
+writes = "attribute"
+object = 0
+name = 1
+
+# `mocker.patch` is a `MockerFixture._Patcher`, whose methods patch an object's attribute
+# (`mocker.patch.object`), a dictionary, or several attributes.
+[[attributes]]
+symbol = "pytest_mock.MockerFixture.patch"
+type = "pytest_mock.MockerFixture._Patcher"

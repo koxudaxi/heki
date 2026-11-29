@@ -34,6 +34,7 @@ pub(crate) mod decorators;
 mod edited;
 pub use edited::{FactChange, OffsetMap, Restated};
 mod environment;
+pub mod exempt_marks;
 pub mod fresh;
 pub mod guarded;
 pub mod guards;
@@ -55,6 +56,7 @@ pub mod dispatch;
 pub mod order_flow;
 pub mod ownership;
 mod partial;
+mod patches;
 mod query;
 pub mod readonly;
 mod report;
@@ -66,8 +68,8 @@ pub mod types;
 mod witness;
 
 pub use cache_flow::{
-    CacheEvent, CacheFlow, FlowBlock, InPlaceChange, KeptRemoval, SelfAttrWrite, attr_writes,
-    self_attr_writes,
+    CacheEvent, CacheFlow, FlowBlock, HandMemo, InPlaceChange, KeptRemoval, SelfAttrWrite,
+    attr_writes, self_attr_writes,
 };
 pub use capacity::{Bound, Capacity, CapacityOf, CapacityWait, ParamOf, SiteQueues, WhileFull};
 pub use contracts::{ContractClass, Contracts, OverrideRoles};
@@ -87,8 +89,8 @@ pub use ownership::{LocalOrigins, Origins, ResultOf, ReturnOrigins};
 pub use query::{CallerSite, Callers, CallsByCaller, ChangeChain, HandedChange, ParamChange};
 pub use readonly::container_mutator;
 pub use readonly::{
-    CacheDecorator, CachedResult, ContainerFamily, ContainerKind, ContractSharing, FamilyLevel,
-    FamilyRole, ProtectedReturn, ReturnStep, Shared,
+    CachedResult, ContainerFamily, ContainerKind, ContractSharing, FamilyLevel, FamilyRole, Keeper,
+    ProtectedReturn, ResultCache, ReturnStep, Shared,
 };
 pub use report::{BoundaryReport, boundary_reports, boundary_reports_in};
 pub use resolver::{
@@ -975,6 +977,11 @@ pub enum Unresolved {
     /// fields the class or a subclass declares (`for name in type(src).model_fields`). It adds
     /// no attribute.
     Existing(String),
+    /// An item stored or deleted with the subscript syntax (`box[k] = v`, `del box[k]`,
+    /// `box[k] += v`) on an object of unknown class, which may be an instance of any project
+    /// class holding items. A method call named like a container's (`box.add(v)`) is none: it
+    /// would be `session.add(obj)` too. Holds the key of the item when it is a constant.
+    Items(Option<String>),
 }
 
 /// A read or a call heki cannot tie to a class (`MUT206`, `MUT207`): an attribute read, or a
@@ -1415,12 +1422,21 @@ pub struct EffectSummary {
     /// producer itself (`MUT202`; seeded by the declared producers it returns from, propagated
     /// from the project callees whose result it returns). Boxed: few functions have one.
     pub returns_protected: Option<Box<ProtectedReturn>>,
+    /// The positions of the fixed-length tuples the function returns and what the value at each
+    /// shares (`MUT202` / `MUT114` return flow by position; `returns_protected` is the value of the
+    /// other exits). Boxed: few functions have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_items: Option<Box<readonly::ReturnedItems>>,
     /// `invalidation` contracts (bits) whose invalidators every normal path of the function
     /// reaches, directly or through calls (`MUT208`; propagated).
     pub must_invalidate: u64,
     /// Writes to `invalidation` targets that some normal path leaves unannounced: the function's
     /// own, and those the private helpers it calls pass up (`MUT208`; propagated).
     pub unmet_invalidation: BTreeSet<UnmetWrite>,
+    /// `invalidation` contracts (bits) whose `exempt-writers` name the function and whose
+    /// writes some normal path would leave unannounced without that: the writes of
+    /// [`Self::unmet_invalidation`] its exemption removes (`unused-allowances`; propagated).
+    pub exempt_unannounced: u64,
     /// Parameters the function may keep beyond the call: stored in an object, a container, a
     /// global, or a closure cell, yielded, captured by a closure, handed to code heki does not
     /// follow, or to a project function that keeps them. Reading, writing, or passing a
@@ -1527,13 +1543,16 @@ pub struct EffectSummary {
     /// generator; its body runs where the generator is iterated.
     pub is_generator: bool,
     pub is_cached_property: bool,
-    pub is_lru_cache: bool,
+    /// What keeps the function's results for later calls with the same arguments: a
+    /// `functools` cache by its decorator's name, or a memo the function fills itself (local).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_cache: Option<ResultCache>,
     /// What running the function's body runs of a call cycle (`EFF114`; propagated, computed
     /// only while the rule runs: [`OptInFacts::call_cycles`]; `None`: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_cycle: Option<CallCycle>,
-    /// A `functools` cache keeps the function's results, each a builtin container of one kind
-    /// (`MUT114`; a local fact, never propagated).
+    /// A cache keeps the function's results, each a builtin container of one kind (`MUT114`'s
+    /// exact claim; a local fact, never propagated).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_result: Option<readonly::CachedResult>,
     /// Module-relative class qualname of a method (`Outer.Inner`), as in `IrFunction`.
@@ -1567,7 +1586,8 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_order: Option<Box<order_flow::SetOrderFacts>>,
     /// What the contracts with `include-overrides` say of the function as an override
-    /// ([`Contracts::override_roles`]; a local fact, `None` while they say nothing).
+    /// ([`Contracts::override_roles`]), and the roles its exempting decorators give
+    /// ([`Contracts::decorated_roles`]); a local fact, `None` while they say nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_roles: Option<Box<OverrideRoles>>,
 }
@@ -2172,6 +2192,9 @@ impl EffectSummary {
         if let Some(r) = &mut out.returns_protected {
             zero_hop_spans(&mut r.chain);
         }
+        if let Some(items) = &mut out.returned_items {
+            items.without_locations();
+        }
         out.unresolved_write_sites = out
             .unresolved_write_sites
             .into_iter()
@@ -2771,6 +2794,11 @@ pub struct CallSite {
     /// The calling function may return the call's result, through this step (`MUT202` return
     /// flow: a read-only callee makes the caller a producer).
     pub returned: Option<ReturnStep>,
+    /// Every flow of the call's result when the caller's returned value holds it at a position of
+    /// a tuple or reads a position of it (`return helper(), x`, `return helper()[1]`). Boxed: few
+    /// sites have any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_flows: Option<Box<Vec<readonly::ItemFlow>>>,
     /// What follows the call on every normal path of the caller (`MUT208`; only computed when
     /// an `invalidation` contract is configured).
     pub flow: Option<SiteFlow>,
@@ -3241,6 +3269,11 @@ pub struct OptInTables {
     /// one needs besides its summary ([`OptInFacts::suggestions`]; [`AnnotationFacts`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub annotation_facts: BTreeMap<String, AnnotationFacts>,
+    /// The decorators an `exempt-decorators` entry lists that each function carries
+    /// ([`Contracts::exempt_decorators`]; local, IR-free). The contracts read them across files:
+    /// a helper that only runs inside exempt functions is allowed.
+    #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
+    pub exempt_marks: FxHashMap<FuncKey, Vec<exempt_marks::ExemptMark>>,
     /// The module-level values whose displays hold lambdas ([`lambdas::held_lambdas`]; empty
     /// unless an effect boundary has a lambda scope, [`Contracts::lambda_scopes`]). Read through
     /// [`FileSummary::lambda_holders`].
@@ -3314,6 +3347,11 @@ impl FileSummary {
     /// The opt-in tables of the file, made when it first has one of their facts.
     pub(crate) fn opt_in_tables_mut(&mut self) -> &mut OptInTables {
         self.opt_in_tables.get_or_insert_with(Box::default)
+    }
+
+    /// [`OptInTables::exempt_marks`].
+    pub fn exempt_marks(&self) -> impl Iterator<Item = (&FuncKey, &[exempt_marks::ExemptMark])> {
+        (self.opt_in_tables.iter()).flat_map(|t| t.exempt_marks.iter().map(|(k, m)| (k, &m[..])))
     }
 
     /// [`OptInTables::kept_removals`] (none while the facts are not computed).

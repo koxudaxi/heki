@@ -24,6 +24,15 @@ pub const HANG: Duration = Duration::from_secs(300);
 /// too.
 pub const SIZE_DEPENDENT_OPT_RULES: &str = "OPT103,OPT110,OPT111,OPT120,OPT121,OPT130";
 
+/// Makes `dir` the top of a Git working tree, as `git init` leaves it: a `.git` directory with
+/// `HEAD`, `objects`, and `refs`.
+pub fn init_repository(dir: &Path) {
+    for part in ["objects", "refs"] {
+        std::fs::create_dir_all(dir.join(".git").join(part)).unwrap();
+    }
+    std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
 /// The exit status of `child`, which is killed, failing the test, once it runs past [`HANG`].
 pub fn wait_or_hang(child: &mut Child, what: &str) -> ExitStatus {
     let started = Instant::now();

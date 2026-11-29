@@ -103,7 +103,7 @@ fn a_project_without_configuration_is_rooted_where_heki_runs() {
     // is `defs`, so the four statuses are a small constant and `OPT113` stays silent.
     let p = Project::new("disc_git_subdirectory");
     std::fs::remove_file(p.dir.join("pyproject.toml")).unwrap();
-    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    common::init_repository(&p.dir);
     p.write(
         "tools/proj/src/defs.py",
         "STATUS_ORDER = [\"available\", \"caveated\", \"approximate\", \"unavailable\"]\n",
