@@ -191,10 +191,10 @@ pub(crate) fn exempted(
         );
     }
     let mut out = Exempted::default();
-    for d in &hidden {
-        let Some(carriers) = kind_of(d).and_then(|kind| by_kind.get(kind)) else {
-            continue;
-        };
+    let reports = hidden
+        .iter()
+        .filter_map(|d| Some((d, by_kind.get(kind_of(d)?)?)));
+    for (d, carriers) in reports {
         let func = function_of(index, d);
         let own = (func.iter().flat_map(with_enclosing))
             .find_map(|k| carriers.carried.get(&k).and_then(|at| at.first().cloned()));
@@ -234,14 +234,14 @@ fn nearest_carrier<'i>(
             .map(|k| (*k, carried[k][0].clone()))
             .collect::<FxHashMap<_, _>>(),
     );
-    // A function is first listed by the nearest function visited before it.
+    // A function is first listed by the nearest function visited before it, so every function
+    // the walk expands is one it started from or listed.
     let next = |k: &'i FuncKey, out: &mut Vec<&'i FuncKey>| {
         graph.next(downward, k, out);
         let mut nearest = nearest.borrow_mut();
-        if let Some(at) = nearest.get(k).cloned() {
-            for w in out.iter() {
-                nearest.entry(w).or_insert_with(|| at.clone());
-            }
+        let at = nearest[k].clone();
+        for w in out.iter() {
+            nearest.entry(w).or_insert_with(|| at.clone());
         }
     };
     let _ = walk::reach_breadth_first(budget, starts, next, |_| Visit::<()>::Expand);

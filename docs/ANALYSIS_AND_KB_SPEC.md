@@ -2508,10 +2508,12 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      (`readonly::returned_into`, the one transfer for the call edge, a declared producer's seed,
      and the variant merge) into `returned_items`; `returns_protected` stays the value of the
      other exits. A read at a position of a value that may be a tuple there (in the caller, the
-     same transfer forward: `Mut202Fn::tuple_pass`) reads only what the tuples hold there,
-     never the value another exit returns; a read of a value no tuple display decides is an item
-     or an element of it, and dynamic subscripts, slices, `*` unpacking and iteration read the
-     whole value as before. The positions are bounded (`MAX_ITEM_DEPTH` 3 deep, `MAX_ITEMS` 8
+     same transfer forward: `Mut202Fn::tuple_facts`) an item of target unpacking reads only what
+     the tuples hold there, never the value another exit returns, while a constant subscript
+     reads that position and also an item of the value where it is no tuple
+     (`readonly::position_reads_other_values`); a read of a value no tuple display decides is an
+     item or an element of it, and dynamic subscripts, slices, starred targets and iteration read
+     the whole value as before. The positions are bounded (`MAX_ITEM_DEPTH` 3 deep, `MAX_ITEMS` 8
      items, `MAX_ITEM_ENTRIES` 32 positions per function and tuples per value); past a bound a
      position is unknown (`ReturnedItems::open`, absorbing), and nothing is reported from it. A
      cached function's or a declared producer's own result is shared as a whole, positions and
@@ -3621,6 +3623,26 @@ constructs the class and a contract names it by the class. It is no `[[attribute
 types an instance, nor an entry's `aliases`, which name a class by another import name only at
 class bases. `tests/sentinel/verify_ecosystem_kb.py` checks that the attribute is the class in
 the releases its distribution's `verified` range admits.
+
+A table `[[patches]]` (`heki_kb::Patch`) names the library calls that replace an attribute or an
+item of another object (`pytest.MonkeyPatch.setattr`, `unittest.mock.patch.object`,
+`pytest_mock.MockerFixture.spy`): `writes` says what (`attribute`, `attributes` for the keywords
+of `patch.multiple`, `item`, `items` changed in place), `deletes` a deletion, `object`, `name`,
+and `value` the positions of the object, the attribute name or item key, and the value
+(`value-keyword`: `new`), `dotted` the spelling naming both by a string (`target`, and the
+value's position there), and `patcher` a call making a patcher, applied by a `with` or a
+decorator; `options` lists the keywords that configure the call and name no attribute
+(`create`, `spec` of `patch.multiple`). `patches::patch_writes` is the one reading of a call against its row; a dotted string
+names its object by the longest prefix that is a project module, then a project class
+(`patches::named`), else a name outside the project as written. The contracts record the writes
+(`summary.rs`, `Extractor::patch_write`; a decorator's at the function it decorates); the
+stores pass does not read the rows yet (the rebinding facts R1 reads come from the declaration
+pass, before the fixture parameters a patch call goes through are typed). Without a value the
+call stores an object of a class heki cannot name (a `MagicMock`). The sentinels check that
+each position is a positional parameter of the callable and that the value keyword is a
+parameter (`tests/sentinel/patch_rows.py`); `mocker.patch(...)` calls the `__call__` of the
+class the `[[attributes]]` row `pytest_mock.MockerFixture.patch` gives, which the ecosystem
+sentinel reads on the `mocker` fixture's value.
 
 A table `[[fixtures]]` (`heki_kb::FixtureRow`: `name`, `type`, `distribution`) gives the class of
 a fixture pytest (`distribution = "pytest"`) or a plugin provides to every test (`monkeypatch` is

@@ -1450,6 +1450,74 @@ pub struct GetattrObject {
     pub class: String,
 }
 
+/// A library call that replaces an attribute or an item of another object (`[[patches]]`):
+/// pytest's `MonkeyPatch.setattr`, `unittest.mock.patch`, pytest-mock's `MockerFixture.spy`. The
+/// row says which arguments name what it replaces; the call is then a write of it, as
+/// `setattr(obj, name, value)` or `obj[key] = value` is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Patch {
+    /// The callable, as call resolution names it (`pytest.MonkeyPatch.setattr`).
+    pub symbol: String,
+    pub writes: PatchWrites,
+    /// It deletes what it names instead of replacing it (`MonkeyPatch.delattr`).
+    #[serde(default)]
+    pub deletes: bool,
+    /// The position of the object whose attribute it replaces, or of the container whose items
+    /// it changes.
+    #[serde(default)]
+    pub object: Option<usize>,
+    /// The position of the attribute name or of the item key.
+    #[serde(default)]
+    pub name: Option<usize>,
+    /// The position of the value it stores.
+    #[serde(default)]
+    pub value: Option<usize>,
+    /// The keyword passing the value (`new`). Without a value the call stores an object of a
+    /// class heki cannot name (a `MagicMock`, a spy).
+    #[serde(default)]
+    pub value_keyword: Option<String>,
+    /// The spelling naming the target by a dotted string, used when the argument at its
+    /// `target` is a string (`monkeypatch.setattr("pkg.api.run", f)`).
+    #[serde(default)]
+    pub dotted: Option<DottedPatch>,
+    /// The call makes a patcher, which replaces the target where it is applied: in a `with`, in
+    /// the function it decorates, or from `start()` (`unittest.mock.patch`).
+    #[serde(default)]
+    pub patcher: bool,
+    /// The keywords configuring the call, which name no attribute it replaces where `writes` is
+    /// `attributes` (`create`, `spec` of `patch.multiple`).
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+/// What a [`Patch`] replaces.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PatchWrites {
+    /// One attribute: the object and the name, or a dotted string naming both.
+    #[default]
+    Attribute,
+    /// The attributes named by the keywords of the call (`patch.multiple(obj, a=1, b=2)`).
+    Attributes,
+    /// One item of a container: the container and the key.
+    Item,
+    /// Items of a container it updates in place (`patch.dict(d, values)`).
+    Items,
+}
+
+/// The dotted-string spelling of a [`Patch`]: the string names the object by the longest prefix
+/// that is a module, then attributes, as pytest and `mock` resolve it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct DottedPatch {
+    /// The position of the string.
+    pub target: usize,
+    /// The position of the value in this spelling.
+    #[serde(default)]
+    pub value: Option<usize>,
+}
+
 /// What reading an attribute on a class object deriving from a library base gives
 /// (`[[class_attributes]]`): the base keeps, for each of its subclasses, instances of the
 /// library class `type` as class attributes. Reading `attribute` on a subclass gives an instance
@@ -1553,6 +1621,8 @@ struct EcosystemKbFile {
     #[serde(default)]
     getattr_objects: Vec<GetattrObject>,
     #[serde(default)]
+    patches: Vec<Patch>,
+    #[serde(default)]
     invokes: Vec<Invokes>,
     #[serde(default)]
     cached_properties: Vec<CachedPropertyDecorator>,
@@ -1613,6 +1683,9 @@ pub struct EffectiveEcosystemKb {
     /// their classes ([`GetattrObject`]).
     #[serde(default)]
     pub getattr_objects: BTreeMap<String, String>,
+    /// The library calls replacing an attribute or an item, by symbol ([`Patch`]).
+    #[serde(default)]
+    pub patches: BTreeMap<String, Patch>,
     /// The releases each distribution's rows were checked against ([`Distribution`]); the
     /// analysis never reads them.
     pub distributions: Vec<Distribution>,
@@ -1707,6 +1780,7 @@ impl EffectiveEcosystemKb {
             fixture_rows: Vec::new(),
             fixtures: None,
             getattr_objects: BTreeMap::new(),
+            patches: BTreeMap::new(),
             distributions: Vec::new(),
             provides: Vec::new(),
             result_of_names,
@@ -1734,6 +1808,7 @@ impl EffectiveEcosystemKb {
         let mut held_classes = BTreeMap::new();
         let mut fixture_rows = Vec::new();
         let mut getattr_objects = BTreeMap::new();
+        let mut patches = BTreeMap::new();
         let mut distributions = Vec::new();
         let mut provides = Vec::new();
         for &(file, text) in ECOSYSTEM_KB_FILES {
@@ -1751,6 +1826,7 @@ impl EffectiveEcosystemKb {
                     .into_iter()
                     .map(|o| (o.symbol, o.class)),
             );
+            patches.extend(parsed.patches.into_iter().map(|p| (p.symbol.clone(), p)));
             opaque_packages.extend(parsed.opaque_packages);
             invokes.extend(parsed.invokes.into_iter().map(|i| (i.symbol.clone(), i)));
             cached_properties.extend(
@@ -1796,11 +1872,12 @@ impl EffectiveEcosystemKb {
         let held = serde_json::to_string(&held_classes).unwrap_or_default();
         let fixtures = serde_json::to_string(&fixture_rows).unwrap_or_default();
         let served = serde_json::to_string(&getattr_objects).unwrap_or_default();
+        let patched = serde_json::to_string(&patches).unwrap_or_default();
         let provided = serde_json::to_string(&provides).unwrap_or_default();
         let stubs = blake3::hash(StubTable::text().as_bytes()).to_hex();
         kb.digest = blake3::hash(
             format!(
-                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{held}|{fixtures}|{served}|{provided}|{stubs}",
+                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{held}|{fixtures}|{served}|{patched}|{provided}|{stubs}",
                 kb.digest
             )
             .as_bytes(),
@@ -1817,6 +1894,7 @@ impl EffectiveEcosystemKb {
         kb.held_classes = held_classes;
         kb.fixture_rows = fixture_rows;
         kb.getattr_objects = getattr_objects;
+        kb.patches = patches;
         kb.distributions = distributions;
         kb.provides = provides;
         kb.user_symbols = overrides
@@ -2051,6 +2129,12 @@ impl EffectiveEcosystemKb {
     pub fn effect_through(&self, symbol: &str) -> Option<(&str, &[String])> {
         let base = self.lookup(symbol)?.effect_through.as_deref()?;
         Some((base, self.lookup(base)?.effect_methods.as_slice()))
+    }
+
+    /// The row of the library call `symbol` when it replaces an attribute or an item
+    /// ([`Patch`]).
+    pub fn patch(&self, symbol: &str) -> Option<&Patch> {
+        self.patches.get(symbol)
     }
 
     /// The catalog under the project's pytest setup: the fixtures of pytest's own rows and of
@@ -7762,6 +7846,7 @@ mod tests {
                 class == SELF_RETURN_TYPE
                     || kb.entries.keys().any(|k| k.starts_with(&members))
                     || kb.attributes.keys().any(|k| k.starts_with(&members))
+                    || kb.patches.keys().any(|k| k.starts_with(&members))
                     || class.starts_with("builtins.")
                     || class.starts_with("typing.")
             };

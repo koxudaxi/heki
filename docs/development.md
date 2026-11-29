@@ -90,7 +90,7 @@ CI runs them on CPython 3.11 to 3.15 (`ir_counterexamples.py` on 3.15 only).
 | `verify_symtable.py` | heki's scope analysis against CPython's `symtable`: the scope tree (kind, name, definition line, parent), bindings, parameters, `global` / `nonlocal` declarations, and every read. Every target must exist and every file must parse on the running CPython, except fixtures marked for a newer one in their name (`312_315`, `313_315`, `_314`, `pep810`); a run that compares no file fails. |
 | `verify_imports.py` | heki's import facts (`heki inspect --imports`) against CPython: each fixture module is imported first in a fresh interpreter that records the imports the module bodies run, and the `body` edges are compared both ways (every recorded import is one of heki's `body` sites, and every unconditional one heki lists that no `ImportError` handler guards is recorded); an `ast` reader checks the function, `TYPE_CHECKING`, and `lazy` classes. The fixtures under `py315` need CPython 3.15. |
 | `verify_soundness_kb.py` | every claim of the Layer 1 knowledge base (`kb/soundness/builtins.toml`), on the running interpreter |
-| `verify_stdlib_kb.py` | the Layer 2 rows of the standard library that type a value (`kb/ecosystem/stdlib.toml`: attribute rows, the class a method returns, a method's copy of its receiver, the value a holder's method returns), on instances it builds of each class, subclasses too |
+| `verify_stdlib_kb.py` | the Layer 2 rows of the standard library that type a value (`kb/ecosystem/stdlib.toml`: attribute rows, the class a method returns, a method's copy of its receiver, the value a holder's method returns), on instances it builds of each class, subclasses too; and that each `[[patches]]` row names positional parameters of its callable in the roles it gives them (`patch_rows.py`) |
 | `verify_container_families.py` | the container family table (`ContainerFamily::TABLE`): each row's class is in its family as the row says, every public class of the standard library that a class can derive from and that implements a family's read-only ABC has a row (and the read-only classes no class can derive from, such as `types.MappingProxyType`, are where the row says), the ABCs of the rows are nominal, and what opens a family (a registration, a subclass's `__subclasshook__`) |
 | `counterexamples.py` | that the naive rewrites heki refuses really change behavior |
 | `soundness_e2e_counterexamples.py` | that the rewrites earlier versions of heki made of these shapes change behavior; the end-to-end tests check that heki now blocks or disproves each |
@@ -110,7 +110,9 @@ each major release, it installs the release in a throwaway environment (with its
 they were a day after its upload) and checks that each `[[attributes]]` row's attribute, read on
 an instance, is of exactly the row's class, that each `[[held_classes]]` row's attribute is the
 row's class itself, that pytest passes each `[[fixtures]]` row's fixture to a generated test as
-an instance of the row's class, that each `async_safe` method is a coroutine function
+an instance of the row's class (and an `[[attributes]]` row of a class only a fixture makes is
+read on the fixture's value), that each `[[patches]]` row names positional parameters of its
+callable in the roles it gives them, that each `async_safe` method is a coroutine function
 and each blocking one is not, and that each `return_type = "Self"` method returns an instance of
 the receiver's class, also on a subclass; the clients and builders run with the network refused.
 It needs `uv` and PyPI, so it runs in its own workflow (`sentinel.yml`): when the catalog or the

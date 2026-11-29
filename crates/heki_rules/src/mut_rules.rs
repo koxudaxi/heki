@@ -21,7 +21,9 @@ use heki_effect::{
     initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::HekiConfig;
-use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
+use heki_ir::walk::{
+    self, Answer, Budget, Def, FnShape, Join, Sparse, Use, Visit, fixpoint, reach,
+};
 use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
@@ -4420,8 +4422,8 @@ struct Mut202Fn<'a> {
     key: FuncKey,
     types: FxHashMap<VarId, Val>,
     ro: FxHashMap<VarId, Ro>,
-    /// The tuples each value may be, as project functions return them ([`Self::tuple_pass`]).
-    tuples: FxHashMap<VarId, TupleOrigins<'a>>,
+    /// The tuples each value may be, as project functions return them ([`Self::tuple_facts`]).
+    tuples: Answer<FxHashMap<VarId, TupleOrigins<'a>>>,
     /// The function's call sites in the index, every role.
     sites: FnSites<'a, 'a>,
     /// The distinct facts of each project callee that the sites of one call run in the function
@@ -4479,16 +4481,6 @@ impl<'a> TupleOrigins<'a> {
         self.of.push(origin);
     }
 
-    fn join(&mut self, other: &Self) {
-        if other.open {
-            self.open = true;
-            self.of.clear();
-        }
-        for origin in &other.of {
-            self.add(origin.clone());
-        }
-    }
-
     /// The tuples at position `index` of these.
     fn at(&self, index: usize) -> Self {
         let mut out = Self {
@@ -4501,6 +4493,24 @@ impl<'a> TupleOrigins<'a> {
             }
         }
         out
+    }
+}
+
+impl Join for TupleOrigins<'_> {
+    fn join(&mut self, other: &Self) -> bool {
+        let before = (self.open, self.of.len());
+        if other.open {
+            self.open = true;
+            self.of.clear();
+        }
+        for origin in &other.of {
+            self.add(origin.clone());
+        }
+        (self.open, self.of.len()) != before
+    }
+
+    fn weight(&self) -> usize {
+        self.of.len() + 1
     }
 }
 
@@ -4597,7 +4607,7 @@ impl<'a> Mut202Fn<'a> {
             key,
             types: tcx.infer(f),
             ro: FxHashMap::default(),
-            tuples: FxHashMap::default(),
+            tuples: Answer::Known(FxHashMap::default()),
             facts_by_call: std::cell::OnceCell::new(),
             cached: std::cell::OnceCell::new(),
             shape: std::cell::OnceCell::new(),
@@ -4943,65 +4953,106 @@ impl<'a> Mut202Fn<'a> {
         usize::try_from(index).ok()
     }
 
-    /// One pass of the tuples a value may be over the block `bb`, from the project calls and
-    /// property reads returning them, through copies, phis and reads of their positions; whether
-    /// any grew. They only grow, each value's to a bounded number ([`Self::propagate`]).
-    fn tuple_pass(&mut self, bb: BlockId) -> bool {
-        let mut changed = false;
-        let block = self.f.block(bb);
-        for phi in &block.phis {
-            let mut joined = TupleOrigins::default();
-            for (_, v) in &phi.incoming {
-                if let Some(t) = self.tuples.get(v) {
-                    joined.join(t);
-                }
-            }
-            changed |= self.grow_tuples(phi.dst, &joined);
+    /// The tuples each value may be, from the project calls and property reads returning them,
+    /// through copies, phis and reads of their positions: a fixpoint over the function's values
+    /// ([`fixpoint`]) whose facts only grow, each value's to a bounded number. Past the budget the
+    /// tuples are unknown: no value's positions are known. A function with no call or getter read
+    /// has no tuple to find, and costs no step.
+    fn tuple_facts(&self) -> Answer<FxHashMap<VarId, TupleOrigins<'a>>> {
+        let shape = &self.ix.shape;
+        let f = self.f;
+        let returns_tuples = |inst: &Inst| match &inst.kind {
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => true,
+            InstKind::AttrLoad { attr, .. } => self.returns.getters.contains(attr.as_str()),
+            _ => false,
+        };
+        if !(f.blocks.iter()).any(|b| b.insts.iter().any(returns_tuples)) {
+            return Answer::Known(FxHashMap::default());
         }
-        for inst in &block.insts {
-            let Some(dst) = inst.kind.dst() else {
-                continue;
-            };
-            let found = match &inst.kind {
-                InstKind::Copy { src, .. } => self.tuples.get(src).cloned(),
-                InstKind::SubscriptLoad {
-                    obj,
-                    index,
-                    is_slice,
-                    ..
-                } => (self.position(*index, *is_slice))
-                    .and_then(|i| Some(self.tuples.get(obj)?.at(i))),
-                InstKind::AttrLoad { obj, attr, .. }
-                    if self.returns.getters.contains(attr.as_str()) =>
-                {
-                    (self.tcx.resolve_attr_load(self.types.get(obj), attr))
-                        .map(|getter| self.returned_tuples(&getter, inst.span))
-                }
-                InstKind::Call { .. } | InstKind::MethodCall { .. } => self
-                    .call_of(inst)
-                    .map(|call| self.returned_tuples(&call.callee, inst.span)),
-                _ => None,
-            };
-            if let Some(found) = found {
-                changed |= self.grow_tuples(dst, &found);
+        let vars: Vec<VarId> = (f.blocks.iter())
+            .flat_map(|b| {
+                (b.phis.iter().map(|p| p.dst)).chain(b.insts.iter().filter_map(|i| i.kind.dst()))
+            })
+            .collect();
+        let index: FxHashMap<VarId, usize> =
+            vars.iter().enumerate().map(|(i, v)| (*v, i)).collect();
+        let readers = |i: usize, out: &mut Vec<usize>| {
+            for u in shape.readers(vars[i]) {
+                let dst = match *u {
+                    Use::Inst(b, k) => f.block(b).insts[k as usize].kind.dst(),
+                    Use::Phi(b, k) => Some(f.block(b).phis[k as usize].dst),
+                    Use::Terminator(_) => None,
+                };
+                out.extend(dst.and_then(|d| index.get(&d).copied()));
             }
-        }
-        changed
+        };
+        let spec = Sparse {
+            nodes: vars.len(),
+            readers: &readers,
+            // Each visit that changes a value's tuples adds one or opens them.
+            max_visits: u32::try_from(readonly::MAX_ITEM_ENTRIES + 2).unwrap_or(u32::MAX),
+        };
+        let transfer = |i: usize, known: &walk::Facts<TupleOrigins<'a>>| {
+            let of = |w: VarId| index.get(&w).and_then(|j| known.get(*j));
+            let found = match shape.def(vars[i]) {
+                Def::Phi(b, k) => {
+                    let mut joined = TupleOrigins::default();
+                    for (_, v) in &f.block(b).phis[k as usize].incoming {
+                        if let Some(t) = of(*v) {
+                            joined.join(t);
+                        }
+                    }
+                    joined
+                }
+                Def::Inst(b, k) => {
+                    let inst = &f.block(b).insts[k as usize];
+                    self.inst_tuples(inst, of)?
+                }
+                Def::Param | Def::None => return None,
+            };
+            (!found.is_empty()).then_some(found)
+        };
+        let budget = Budget::of_function("heki_rules::mut_rules::Mut202Fn::tuple_facts", f);
+        fixpoint(&budget, spec, transfer).map(|found| {
+            (found.into_vec().into_iter().enumerate())
+                .filter_map(|(i, fact)| Some((vars[i], fact?)))
+                .collect()
+        })
     }
 
-    fn grow_tuples(&mut self, var: VarId, found: &TupleOrigins<'a>) -> bool {
-        if found.is_empty() {
-            return false;
+    /// The tuples the value `inst` defines may be, given those of its operands (`of`).
+    fn inst_tuples<'k>(
+        &self,
+        inst: &Inst,
+        of: impl Fn(VarId) -> Option<&'k TupleOrigins<'a>>,
+    ) -> Option<TupleOrigins<'a>>
+    where
+        'a: 'k,
+    {
+        match &inst.kind {
+            InstKind::Copy { src, .. } => of(*src).cloned(),
+            InstKind::SubscriptLoad {
+                obj,
+                index,
+                is_slice,
+                ..
+            } => (self.position(*index, *is_slice)).and_then(|i| Some(of(*obj)?.at(i))),
+            InstKind::AttrLoad { obj, attr, .. }
+                if self.returns.getters.contains(attr.as_str()) =>
+            {
+                (self.tcx.resolve_attr_load(self.types.get(obj), attr))
+                    .map(|getter| self.returned_tuples(&getter, inst.span))
+            }
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => self
+                .call_of(inst)
+                .map(|call| self.returned_tuples(&call.callee, inst.span)),
+            _ => None,
         }
-        let entry = self.tuples.entry(var).or_default();
-        let before = entry.clone();
-        entry.join(found);
-        *entry != before
     }
 
-    /// The origin of what position `index` of a value that may be the tuples `tuples` holds:
-    /// only what the tuples hold there, never the value another exit of the same functions
-    /// returns (a read at a position names one of the tuple's values).
+    /// The origin of what position `index` of a value that may be the tuples `tuples` holds, as
+    /// the tuples hold it (what the value is where it is no such tuple is read apart, as
+    /// [`readonly::position_reads_other_values`] says).
     fn read_position(&self, tuples: &TupleOrigins<'a>, index: usize) -> Option<Ro> {
         if tuples.open {
             return None;
@@ -5024,17 +5075,30 @@ impl<'a> Mut202Fn<'a> {
                 index,
                 is_slice,
                 ..
-            } if self.tuples.contains_key(obj) && self.position(*index, *is_slice).is_some() => {
-                let index = self.position(*index, *is_slice)?;
-                self.read_position(&self.tuples[obj], index)
-            }
-            InstKind::SubscriptLoad { obj, .. } => {
+            } => {
                 let class = match self.types.get(obj) {
                     Some(Val::Inst(class, _)) => Some(class.as_str()),
                     _ => None,
                 };
                 let step = readonly::subscript_step(&self.ix.shape, inst, class);
-                self.ro.get(obj)?.derive(step)
+                let derived = || self.ro.get(obj)?.derive(step);
+                let Some(index) = self.position(*index, *is_slice) else {
+                    return derived();
+                };
+                // A value that may be a tuple: the tuple's position, and what the value is
+                // elsewhere as the read reaches it; unknown tuples hold nothing known.
+                let at = match &self.tuples {
+                    Answer::Known(tuples) => match tuples.get(obj) {
+                        Some(t) => self.read_position(t, index),
+                        None => return derived(),
+                    },
+                    Answer::Open => None,
+                };
+                let other = derived().filter(|_| readonly::position_reads_other_values(step));
+                match (at, other) {
+                    (Some(at), Some(other)) => Some(at.join(&other)),
+                    (at, other) => at.or(other),
+                }
             }
             InstKind::AttrLoad { obj, attr, .. } => {
                 if let Some(r) = self.ro.get(obj) {
@@ -5101,15 +5165,14 @@ impl<'a> Mut202Fn<'a> {
         // A copy: the passes change `self`.
         let rpo = self.ix.shape.rpo().to_vec();
         // The tuples first, so a read at a position finds every tuple the value may be.
-        for pass in [Self::tuple_pass, Self::origin_pass] {
-            loop {
-                let mut changed = false;
-                for &bb in &rpo {
-                    changed |= pass(self, bb);
-                }
-                if !changed {
-                    break;
-                }
+        self.tuples = self.tuple_facts();
+        loop {
+            let mut changed = false;
+            for &bb in &rpo {
+                changed |= self.origin_pass(bb);
+            }
+            if !changed {
+                break;
             }
         }
     }

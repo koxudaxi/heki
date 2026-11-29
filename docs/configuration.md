@@ -1248,6 +1248,40 @@ forbidden-writers = ["tests.*"]
 - A target naming no name the analyzed modules bind is an unmatched entry
   ([Entries that match nothing](#entries-that-match-nothing)).
 
+### Patch calls
+
+A call that replaces an attribute or an item for a test writes what it replaces, as the
+assignment it stands for does, for `write-owners` and an effect boundary's `writes-targets`:
+
+```python
+def test_run(monkeypatch, mocker):
+    monkeypatch.setattr(api, "run", fake)           # writes pkg.api:run
+    monkeypatch.setattr("pkg.api.run", fake)        # the same
+    mocker.patch.object(api.Client, "send")         # writes pkg.api.Client.send
+    monkeypatch.setitem(sys.modules, "pkg.api", m)  # writes sys.modules["pkg.api"]
+
+
+@mock.patch("pkg.api.run")                          # writes pkg.api:run in test_other
+def test_other(run): ...
+```
+
+- The calls are pytest's `monkeypatch.setattr`, `delattr`, `setitem`, and `delitem`,
+  `unittest.mock.patch`, `patch.object`, `patch.dict`, and `patch.multiple`, and pytest-mock's
+  `mocker.patch`, `mocker.patch.object`, `mocker.patch.dict`, `mocker.patch.multiple`, and
+  `mocker.spy`. `delattr` and `delitem` are deletions, `patch.dict` changes the container's
+  items in place.
+- A dotted string names its object by the longest prefix that is a module, then attributes, as
+  pytest and `mock` resolve it: `"pkg.api.run"` is the `run` of `pkg.api`, and
+  `"pkg.api.Client.send"` the class attribute `send` of `pkg.api.Client`.
+- A patcher of `unittest.mock` used in a `with` writes where the `with` runs; one used as a
+  decorator writes in the function it decorates. `mocker.patch*` writes where it is called.
+- A patch heki cannot tie to a target (an object of unknown class, a computed name, a string
+  with a part heki cannot read) is an unresolved write: `MUT205` with `unresolved = "report"`.
+- The allowed and forbidden writers, `fresh-objects`, and the exemptions apply as for every
+  write. Contracts read patch calls; the inferred types do not yet, so a report in production
+  code that depends on a name a test patches stays, where an assignment of the name in the test
+  makes it unprovable.
+
 ### Symbols outside the project
 
 The `targets` of `call-owners` and `read-owners` can also name functions, classes, and module
