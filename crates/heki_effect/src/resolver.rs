@@ -7896,6 +7896,24 @@ impl ProjectDecls {
         }
     }
 
+    /// Whether an instance of the project class `class` (or, under R2, of a project subclass)
+    /// has no attribute `attr`: no class along its MRO or among the classes it may be binds the
+    /// name, every base outside the project is a plain base, and nothing may supply it on a
+    /// read (`__getattr__`, `__getattribute__`, a metaclass heki does not know, a store on a
+    /// class past its body). A value of a protocol may be of any class that has its members.
+    pub(crate) fn lacks_attribute(&self, class: &str, attr: &str) -> bool {
+        let class = self.canonical(class);
+        if !self.is_project_class(&class) || self.is_protocol(&class) {
+            return false;
+        }
+        let read = self.attr_read(&class, attr);
+        read.bases_known
+            && !read.declared
+            && read.binders.is_empty()
+            && !read.runs_hook(true)
+            && !self.bound_after_body(&[attr, "__getattr__", "__getattribute__"])
+    }
+
     /// The function an instance of the project class `class` takes `name` from: along its MRO,
     /// the first class whose body or methods bind `name` (`ClassDecl::members`) defines it.
     /// `None` when a plain class or instance attribute comes first (reading it runs nothing), a
