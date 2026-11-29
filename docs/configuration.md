@@ -916,7 +916,7 @@ The call side of `write-owners`.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses; a class target means constructing the class or a subclass, also through a `functools.partial` object holding it and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target may end in an argument list (`DataType(is_dict=True)`, `builtins.str.split("#")`, below), and `*` with an argument list names every call passing its constants, whatever it calls (`*(module="pkg.backend.*")`, `*(0="#")`). A target with a module part (`pkg:Kind`, `pkg:*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). |
+| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses; a class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target may end in an argument list (`DataType(is_dict=True)`, `builtins.str.split("#")`, below), and `*` with an argument list names every call passing its constants, whatever it calls (`*(module="pkg.backend.*")`, `*(0="#")`). A target with a module part (`pkg:Kind`, `pkg:*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). |
 | `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
@@ -949,7 +949,8 @@ The call side of `write-owners`.
   `pkg.core.decide`"; a name an import or the module body binds, read in the scope binding it, at
   the statement handing it on; a name a class body, a function, a lambda, or a comprehension
   nested in a function reads from it, a local import included, at the name): passed to a call, stored in an attribute, an item, or a global, returned,
-  yielded, raised, or held by a display that is. A use that only names it is no reference: an
+  yielded, raised, or held by a display that is. Raising a class, or naming it as the cause of
+  `raise ... from`, constructs it: a call, not a reference. A use that only names it is no reference: an
   argument of `isinstance`, `issubclass`, another builtin that only inspects its arguments
   (`print`, `getattr`, `type`), `super`, `typing.cast`, `typing.TypeVar`, `typing.NewType`, or
   `contextlib.suppress`; an `except` clause, a class's bases and keywords, a default or an
@@ -1066,8 +1067,8 @@ The call side of `write-owners`.
   a tested condition (`if decide:`), an iterated, awaited, formatted, or `with` value, a dict
   display's key, the class of a class pattern (`case Keys():`), the types of an `except` clause
   an exception may reach, a decorator, a default of a function or lambda, a keyword of a class
-  statement, and the cause of `raise ... from`, also through copies and the displays holding it
-  (`isinstance(value, (Keys, Code))`, a test of a module-level display holding it). No read: a
+  statement, and the cause of `raise ... from` that heki does not tie to a class, also through
+  copies and the displays holding it (`isinstance(value, (Keys, Code))`, a test of a module-level display holding it). No read: a
   call (a call of its own), an annotation, evaluated or not (`list[Keys]`, `Keys | None`), the
   values Python evaluates only when asked (a `type` statement's value, the bounds and defaults of
   type parameters), an import, a name bound to the target by itself in a function (a local, a

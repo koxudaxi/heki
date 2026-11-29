@@ -1,10 +1,10 @@
 //! `references = "calls"` on `call-owners` and on the `calls` token of effect boundaries, end to
-//! end through the real binary: a reference handing a target on to be called later (passed,
-//! stored, returned, yielded, raised, held by a display) counts as a call of it, while a use that
-//! only names a class (`isinstance`, `except`, a base class, `cast`, a typing subscript, an
-//! annotation, a comparison) does not. Without the key only calls are reported. With
-//! `references = "calls-and-bases"`, a class statement naming a class target among its bases
-//! counts too.
+//! end through the real binary: a reference handing a target on to be called later (passed, stored,
+//! returned, yielded, held by a display; raising a class constructs it, a call) counts as a call of
+//! it, while a use that only names a class (`isinstance`, `except`, a base class, `cast`, a typing
+//! subscript, an annotation, a comparison) does not. Without the key only calls are reported. With
+//! `references = "calls-and-bases"`, a class statement naming a class target among its bases counts
+//! too.
 
 mod common;
 
@@ -250,6 +250,12 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
             12,
             "`called` calls `core.decide` outside the call owners of `plain`",
         ),
+        // Raising a class constructs it: a call, no reference.
+        (
+            61,
+            11,
+            "`raised` constructs `pkg.core.Error` outside the call owners of `home`",
+        ),
         // The partial object is the callable `sorted` calls: one call, no reference.
         (
             107,
@@ -297,7 +303,6 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
         hands(52, 20, "stored", "pkg.core.decide"),
         hands(53, 14, "stored", "pkg.core.decide"),
         hands(57, 11, "yielded", "pkg.core.decide"),
-        hands(61, 11, "raised", "pkg.core.Error"),
         hands(65, 21, "per_item_class", "pkg.core.Rule"),
         (
             73,
@@ -1069,7 +1074,12 @@ fn every_other_use_of_a_target_counts_with_reads() {
         reads(62, 6, "decorated", "decide"),
         reads(66, 34, "decorated", "Keys"),
         reads(77, 24, "<module>", "Keys"),
-        reads(82, 34, "caused", "Error"),
+        // A class named as the cause of `raise ... from` is constructed: a call.
+        (
+            82,
+            34,
+            "`caused` constructs `pkg.core.Error` outside the call owners of `home`".to_owned(),
+        ),
         reads(88, 26, "nested.<locals>.<lambda>", "Keys"),
         (
             96,
