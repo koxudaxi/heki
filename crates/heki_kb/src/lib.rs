@@ -878,7 +878,7 @@ pub enum ArgLiteral {
 /// What the analysis knows of an argument a call passes ([`EcosystemEntry::case_for`]), or of
 /// the value a call binds to a parameter of a project function, which the callee's tests of
 /// the parameter are decided by.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ArgFact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub literal: Option<LiteralValue>,
@@ -935,6 +935,34 @@ pub enum LiteralValue {
 
 // No literal is a NaN, the one float unequal to itself.
 impl Eq for LiteralValue {}
+
+impl PartialOrd for LiteralValue {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// By kind, then by value: floats compare as numbers, which orders every literal since none
+/// is a NaN, and agrees with `==` on `0.0` and `-0.0`.
+impl Ord for LiteralValue {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let kind = |v: &Self| match v {
+            Self::Bool(_) => 0,
+            Self::Int(_) => 1,
+            Self::Float(_) => 2,
+            Self::Str(_) => 3,
+        };
+        match (self, other) {
+            (Self::Bool(a), Self::Bool(b)) => a.cmp(b),
+            (Self::Int(a), Self::Int(b)) => a.cmp(b),
+            (Self::Float(a), Self::Float(b)) => {
+                a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+            }
+            (Self::Str(a), Self::Str(b)) => a.cmp(b),
+            _ => kind(self).cmp(&kind(other)),
+        }
+    }
+}
 
 impl std::hash::Hash for LiteralValue {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -1031,6 +1059,13 @@ impl EcosystemEntry {
     /// When the call waits: its case's `emits`, or the entry's.
     pub fn emits_in(&self, case: Option<&ArgCase>) -> Emits {
         case.and_then(|c| c.emits).unwrap_or(self.emits)
+    }
+
+    /// The call returns the coroutine of an `async def` that hands back what the callable it is
+    /// handed returns ([`Self::result_of`] without a future's `return_type`): what it does with
+    /// that callable happens once the coroutine runs (`asyncio.to_thread(f)`), not at the call.
+    pub fn returns_coroutine(&self) -> bool {
+        self.result_of.is_some() && self.return_type.is_none()
     }
 
     /// The class of what the call returns, when the catalog names one.
@@ -1910,6 +1945,37 @@ mod tests {
         major: 3,
         minor: 16,
     };
+
+    #[test]
+    fn literals_order_by_kind_then_value_and_agree_with_equality() {
+        use LiteralValue::{Bool, Float, Int, Str};
+        let mut literals = vec![
+            Str("b".into()),
+            Float(1.5),
+            Int(2),
+            Bool(true),
+            Str("a".into()),
+            Float(-0.5),
+            Int(-1),
+            Bool(false),
+        ];
+        literals.sort();
+        assert_eq!(
+            literals,
+            [
+                Bool(false),
+                Bool(true),
+                Int(-1),
+                Int(2),
+                Float(-0.5),
+                Float(1.5),
+                Str("a".into()),
+                Str("b".into()),
+            ]
+        );
+        assert_eq!(Float(0.0).cmp(&Float(-0.0)), std::cmp::Ordering::Equal);
+        assert_eq!(Float(0.0), Float(-0.0));
+    }
 
     #[test]
     fn layer1_downgrades_entries_past_verified_max_python() {

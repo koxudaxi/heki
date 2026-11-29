@@ -20,8 +20,9 @@
 //! and casts spell, the names a module `__getattr__` serves, and the parameters functions return
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
 //! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
-//! through hundreds of values an effect boundary allows, and the copies of a list `__import__`
-//! takes names from.
+//! through hundreds of values an effect boundary allows, the copies of a list `__import__` takes
+//! names from, and the methods and parameters a private class's attributes are joined through, over
+//! a wide class graph or hundreds of parameters.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -9516,6 +9517,173 @@ fn stored_parameter_chain(n: usize) -> Project {
 #[test]
 fn a_parameter_stored_at_the_end_of_a_long_chain_is_resolved_in_linear_time() {
     let found = check_linear(2000, stored_parameter_chain);
+    assert_eq!(blocking_callers(&found), ["run"]);
+}
+
+/// A private class storing its method's parameter, `n` subclasses deriving one from another,
+/// each overriding the method with `super().put(fn)`, and a call of the last one's method passing
+/// a function that waits.
+fn super_chain(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_super_chain_{n}"));
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def quiet():".to_owned(),
+        "    pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class _C0:".to_owned(),
+        "    def __init__(self, hook):".to_owned(),
+        "        self.hook = hook".to_owned(),
+        String::new(),
+        "    def put(self, fn):".to_owned(),
+        "        self.hook = fn".to_owned(),
+    ];
+    for k in 1..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("class _C{k}(_C{}):", k - 1),
+            "    def put(self, fn):".to_owned(),
+            "        super().put(fn)".to_owned(),
+        ]);
+    }
+    let last = format!("_C{}", n - 1);
+    lines.extend([
+        String::new(),
+        String::new(),
+        format!("QUIET = {last}(quiet)"),
+        String::new(),
+        String::new(),
+        format!("def wire(c: {last}):"),
+        "    c.put(blocking)".to_owned(),
+        String::new(),
+        String::new(),
+        format!("async def run(c: {last}):"),
+        "    c.hook()".to_owned(),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The methods `super()` may run are looked up along the MRO of the class it is written in and
+/// of each subclass with more than one base only: a chain of single-base subclasses is read in
+/// time linear in each call site's subclasses.
+#[test]
+fn a_parameter_stored_through_a_long_chain_of_super_calls_is_resolved() {
+    let found = check_linear(400, super_chain);
+    assert_eq!(blocking_callers(&found), ["run"]);
+}
+
+/// A private class storing its method's parameter, `n` subclasses of it, and `n` functions each
+/// calling the method on an instance typed with the base, one of them passing a function that
+/// waits.
+fn wide_subclass_sites(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_wide_subclass_sites_{n}"));
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def quiet():".to_owned(),
+        "    pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class _C0:".to_owned(),
+        "    def __init__(self, hook):".to_owned(),
+        "        self.hook = hook".to_owned(),
+        String::new(),
+        "    def put(self, fn):".to_owned(),
+        "        self.hook = fn".to_owned(),
+    ];
+    for k in 1..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("class _C{k}(_C0):"),
+            "    pass".to_owned(),
+        ]);
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "QUIET = _C0(quiet)".to_owned(),
+    ]);
+    for k in 0..n {
+        let passed = if k == 0 { "blocking" } else { "quiet" };
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def _site{k}(c: _C0):"),
+            format!("    c.put({passed})"),
+        ]);
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "async def run(c: _C0):".to_owned(),
+        "    c.hook()".to_owned(),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The overrides a call on an instance may run are looked up once per receiver class and method
+/// name: `n` call sites over `n` subclasses walk the subclasses once.
+#[test]
+fn calls_of_a_method_of_a_wide_class_graph_look_up_its_overrides_once() {
+    let found = check_linear(400, wide_subclass_sites);
+    assert_eq!(blocking_callers(&found), ["run"]);
+}
+
+/// A private class whose constructor stores each of its `n` parameters, constructed with a
+/// function that waits for the last one.
+fn stored_constructor_parameters(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_stored_constructor_parameters_{n}"));
+    let params: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def quiet():".to_owned(),
+        "    pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class _Store:".to_owned(),
+        format!("    def __init__(self, {}):", params.join(", ")),
+    ];
+    lines.extend(params.iter().map(|a| format!("        self.{a} = {a}")));
+    let mut passed = vec!["quiet"; n - 1];
+    passed.push("blocking");
+    lines.extend([
+        String::new(),
+        String::new(),
+        format!("STORE = _Store({})", passed.join(", ")),
+        String::new(),
+        String::new(),
+        "async def run(store: _Store):".to_owned(),
+        format!("    store.a{}()", n - 1),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Each store of a parameter is read in constant time, whatever the number of parameters.
+#[test]
+fn a_constructor_storing_hundreds_of_parameters_reads_each_store_once() {
+    let found = check_linear(200, stored_constructor_parameters);
     assert_eq!(blocking_callers(&found), ["run"]);
 }
 

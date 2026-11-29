@@ -156,6 +156,10 @@ pub struct LintConfig {
     /// What `heki check` does with a contract entry that matches nothing in the analyzed files.
     /// Unset, a run over the whole project warns about them.
     pub unmatched_contract_entries: Option<UnmatchedEntries>,
+    /// `true`: a baseline entry that allows more than the run found (a smaller count, fewer
+    /// exact sites, a group of fewer modules) fails `heki check`, as one that matched no report
+    /// does. Defaults to `false`: such an entry gets a note.
+    pub baseline_exact: Option<bool>,
 }
 
 impl LintConfig {
@@ -182,6 +186,94 @@ pub enum UnmatchedEntries {
     Error,
     /// Not reported.
     Ignore,
+}
+
+/// Whether a contract's allowances must state a reason (`allowance-reasons`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reasons {
+    #[default]
+    Optional,
+    Required,
+}
+
+/// Whether `heki check` reports the entries of a contract's allowing keys that allowed no access
+/// in a run over the whole project (`unused-allowances`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UnusedAllowances {
+    /// Not reported.
+    #[default]
+    Ignore,
+    /// A warning: the run does not fail.
+    Warning,
+    /// An error: the run fails.
+    Error,
+}
+
+/// The keys of a contract whose entries allow what the contract would report otherwise. With
+/// `allowance-reasons = "required"`, each of their entries comes from a group with a reason.
+pub const ALLOWING_KEYS: [&str; 12] = [
+    "allowed-writers",
+    "allowed-readers",
+    "allowed-callers",
+    "allowed-imports",
+    "allowed-protocols",
+    "allowed-callees",
+    "exempt-methods",
+    "exempt-importers",
+    "ignored-imports",
+    "allow-writes",
+    "allow-reads",
+    "exempt-writers",
+];
+
+/// A group of `[groups]`: a list of entries, or a table of them with the reason they are
+/// listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum GroupSetting {
+    Entries(Vec<String>),
+    Table(GroupTable),
+}
+
+/// A group written as a table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct GroupTable {
+    /// Why the entries are listed: shown wherever one of them is reported.
+    pub reason: Option<String>,
+    pub entries: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for GroupSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+
+        struct Group;
+        impl<'de> serde::de::Visitor<'de> for Group {
+            type Value = GroupSetting;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a list of entries, or a table of `entries` and `reason`")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                Vec::deserialize(SeqAccessDeserializer::new(seq)).map(GroupSetting::Entries)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                GroupTable::deserialize(MapAccessDeserializer::new(map)).map(GroupSetting::Table)
+            }
+        }
+        deserializer.deserialize_any(Group)
+    }
 }
 
 /// `[[tool.heki.write-owners]]` contract for `MUT201`.
@@ -236,6 +328,12 @@ pub struct WriteOwnerRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
+    /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
+    pub unused_allowances: Option<UnusedAllowances>,
+    /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
+    /// with a reason; `"optional"` (default) asks for none. Metadata only.
+    pub allowance_reasons: Option<Reasons>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -279,6 +377,12 @@ pub struct ReadOwnerRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
+    /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
+    pub unused_allowances: Option<UnusedAllowances>,
+    /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
+    /// with a reason; `"optional"` (default) asks for none. Metadata only.
+    pub allowance_reasons: Option<Reasons>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -340,6 +444,12 @@ pub struct CallOwnerRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
+    /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
+    pub unused_allowances: Option<UnusedAllowances>,
+    /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
+    /// with a reason; `"optional"` (default) asks for none. Metadata only.
+    pub allowance_reasons: Option<Reasons>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -389,6 +499,9 @@ pub struct ImportBoundaryRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
+    /// with a reason; `"optional"` (default) asks for none. Metadata only.
+    pub allowance_reasons: Option<Reasons>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -472,6 +585,9 @@ pub struct EffectBoundaryRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
+    /// with a reason; `"optional"` (default) asks for none. Metadata only.
+    pub allowance_reasons: Option<Reasons>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -526,6 +642,9 @@ pub struct InvalidationRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
+    /// with a reason; `"optional"` (default) asks for none. Metadata only.
+    pub allowance_reasons: Option<Reasons>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -641,7 +760,7 @@ pub struct HekiConfig {
     pub include: Vec<String>,
     /// Named lists of entries: an entry `@name` of a list of a contract, a defaults table, or
     /// another group stands for the group's entries. The loaders write them out.
-    pub groups: BTreeMap<String, Vec<String>>,
+    pub groups: BTreeMap<String, GroupSetting>,
     /// What the loaders read besides this file, and where the contract entries come from (not
     /// a `[tool.heki]` key).
     #[serde(skip)]
@@ -1456,6 +1575,8 @@ import-probes = "report"
                 protocol_subclasses: Some(false),
                 include_overrides: None,
                 fail: None,
+                unused_allowances: None,
+                allowance_reasons: None,
                 source: None,
                 entry_sources: BTreeMap::new(),
             }
@@ -1479,6 +1600,8 @@ import-probes = "report"
                 protocol_subclasses: None,
                 include_overrides: None,
                 fail: None,
+                unused_allowances: None,
+                allowance_reasons: None,
                 source: None,
                 entry_sources: BTreeMap::new(),
             }
@@ -1509,6 +1632,7 @@ import-probes = "report"
                 unresolved: None,
                 include_overrides: None,
                 fail: None,
+                allowance_reasons: None,
                 source: None,
                 entry_sources: BTreeMap::new(),
             }
@@ -1524,6 +1648,7 @@ import-probes = "report"
                 include_overrides: Some(true),
                 message: Some("announce the change to the store".into()),
                 fail: None,
+                allowance_reasons: None,
                 source: None,
                 entry_sources: BTreeMap::new(),
             }
