@@ -12,6 +12,7 @@
 //! - Family 4 (`IMP`): Imports (`IMP101`, `IMP102`, `IMP104`, `IMP201`, `IMP202`, `IMP301`,
 //!   `IMP302`)
 
+pub mod allowance_uses;
 pub mod blind_spots;
 pub mod census;
 mod contracts;
@@ -55,6 +56,7 @@ pub use selection::{
 };
 pub use snapshot::{SNAPSHOT_FILE, SnapshotError, SummarySnapshot};
 
+use allowance_uses::AllowanceUses;
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
@@ -1237,6 +1239,9 @@ pub struct CheckExtras<'a> {
     /// The Python version the project targets (`target-version`, else `requires-python`): what
     /// a report's help and fix may use (`MUT118` recommends the builtin `sentinel` from 3.15).
     pub runtime: RuntimeProfile,
+    /// Where the rules mark the allowance entries that allow an access (`unused-allowances`);
+    /// `None` when no contract judges its allowances.
+    pub allowance_uses: Option<&'a AllowanceUses>,
 }
 
 /// The project root and how module names derive from the paths below it.
@@ -1325,6 +1330,8 @@ pub(crate) struct CheckContext<'a> {
     layout: Option<ProjectLayout<'a>>,
     /// [`CheckExtras::runtime`].
     pub runtime: RuntimeProfile,
+    /// [`CheckExtras::allowance_uses`].
+    pub allowance_uses: Option<&'a AllowanceUses>,
 }
 
 /// Whether [`check_project`] runs the rule `code` on the file at the project-relative `rel_path`:
@@ -1379,6 +1386,7 @@ pub fn check_project(
             .then(|| heki_effect::MustExplainer::new(index)),
         layout: Some(extras.layout),
         runtime: extras.runtime,
+        allowance_uses: extras.allowance_uses,
     };
     let mut out = Vec::new();
     mut_rules::mut101_mut111(&cx, &mut out);
@@ -1530,6 +1538,7 @@ impl<'a> CheckContext<'a> {
             layout: None,
             // No rule runs over the declarations alone.
             runtime: config.runtime_profile(),
+            allowance_uses: None,
         }
     }
 

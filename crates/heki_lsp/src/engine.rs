@@ -628,6 +628,7 @@ impl Workspace {
                 modules: &env.layout,
             },
             runtime: env.runtime,
+            allowance_uses: None,
         };
         check_project(&[], &env.cfg, &env.kb, &index, &selection, &extras)
             .map_err(EngineError::Rules)?;
@@ -764,6 +765,7 @@ impl Workspace {
                 modules: &self.env.layout,
             },
             runtime: self.env.runtime,
+            allowance_uses: None,
         };
         let (mut diags, reads) = self.decls.completed().record(|| {
             let mut diags = check_project(

@@ -6,9 +6,9 @@
 use crate::defaults::{NOT_DEFAULTED, SUFFIX};
 use crate::problem::{settings_root, table_items, table_name};
 use crate::{
-    CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride, EffectBoundaryRule, HekiConfig,
-    ImportBoundaryRule, ImportsConfig, InvalidationRule, LintConfig, OrderedOutputSetting,
-    ReadOnlyReturnRule, ReadOwnerRule, WriteOwnerRule,
+    CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride, EffectBoundaryRule, GroupTable,
+    HekiConfig, ImportBoundaryRule, ImportsConfig, InvalidationRule, LintConfig,
+    OrderedOutputSetting, ReadOnlyReturnRule, ReadOwnerRule, WriteOwnerRule,
 };
 use crate::{Docs, Problem};
 use serde::Serialize;
@@ -76,6 +76,7 @@ fn tables() -> &'static [Table] {
                 keys_of::<ImportBoundaryRule>(),
             ),
             table("groups", None),
+            table(GROUP_TABLE, keys_of::<GroupTable>()),
             table("imports", keys_of::<ImportsConfig>()),
             table("imports.module-distributions", None),
             table("ecosystem", keys_of::<EcosystemOverride>()),
@@ -87,8 +88,16 @@ fn tables() -> &'static [Table] {
     })
 }
 
+/// The schema of a group written as a table, whatever its name.
+const GROUP_TABLE: &str = "groups.*";
+
+/// The table at `path`: `groups.<name>` is a group's table ([`GROUP_TABLE`]).
 fn table(path: &str) -> Option<&'static Table> {
-    tables().iter().find(|t| t.path == path)
+    let find = |path: &str| tables().iter().find(|t| t.path == path);
+    find(path).or_else(|| match path.split_once('.') {
+        Some(("groups", _)) => find(GROUP_TABLE),
+        _ => None,
+    })
 }
 
 fn child(table: &str, key: &str) -> String {
@@ -111,6 +120,11 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("baseline", r#""heki-baseline.toml""#),
     ("include", r#"["contracts/store.toml"]"#),
     ("groups.*", r#"["pkg.parser.*", "pkg.cli:parse"]"#),
+    ("groups.*.entries", r#"["pkg.parser.*", "pkg.cli:parse"]"#),
+    (
+        "groups.*.reason",
+        r#""The parser fills the model before anything reads it.""#,
+    ),
     ("lint.select", r#"["EFF", "MUT101"]"#),
     ("lint.extend-select", r#"["EFF105"]"#),
     ("lint.ignore", r#"["OPT110"]"#),
@@ -126,6 +140,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.require-suppression-codes", "true"),
     ("lint.unmatched-paths", r#""error""#),
     ("lint.unmatched-contract-entries", r#""error""#),
+    ("lint.baseline-exact", "true"),
     ("name", r#""generation-store""#),
     ("targets", r#"["pkg.model.DataModel.fields"]"#),
     ("message", r#""use GenerationStore.set_fields() instead""#),
@@ -136,6 +151,8 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"{ "pkg.model.DataModel.fields" = "scripts/tables.py:131" }"#,
     ),
     ("exempt-methods", r#"["__deepcopy__"]"#),
+    ("allowance-reasons", r#""required""#),
+    ("unused-allowances", r#""error""#),
     ("fresh-objects", r#""allow""#),
     ("unresolved", r#""report""#),
     ("attribution", r#""lexical""#),
@@ -242,8 +259,10 @@ const EXAMPLES: &[(&str, &str)] = &[
 /// A line that sets the key `key` of `table` to a value it takes, and what that value is (`a
 /// string`): `select = ["EFF", "MUT101"]`, or the header of a table key (`[tool.heki.lint]`).
 fn example(layout: ConfigLayout, table: &str, key: &str) -> Option<(String, &'static str)> {
-    // A defaults table takes the values of its contract's keys.
+    // A defaults table takes the values of its contract's keys, a group's table those of
+    // `groups.*`.
     let table = table.strip_suffix(SUFFIX).unwrap_or(table);
+    let table = self::table(table).map_or(table, |t| t.path);
     let path = child(table, key);
     if table.is_empty() && self::table(&path).is_some() {
         let kind = if HekiConfig::CONTRACT_KEYS.contains(&key) || key == "ecosystem" {
@@ -527,6 +546,7 @@ mod tests {
                     path if path == "lint" || path == "imports" || path.ends_with(SUFFIX) => {
                         format!("[{path}]\n{line}\n")
                     }
+                    GROUP_TABLE => format!("[groups.parser]\n{line}\n"),
                     contract => format!("[[{contract}]]\n{line}\n"),
                 };
                 // Read, not folded: the example of `include` names a file that is not there.
