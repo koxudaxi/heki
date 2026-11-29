@@ -271,7 +271,7 @@ fn an_effect_boundary_reaches_a_call_with_the_arguments_of_a_target() {
     let p = Project::new("call_target_arguments_boundary");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.view.render\", \"pkg.view.plain\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.types.DataType(is_dict=True)\", 'os.getenv(key=\"HOME\")']\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.view.render\", \"pkg.view.plain\", \"pkg.view.home\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.types.DataType(is_dict=True)\", 'os.getenv(key=\"HOME\")']\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/types.py", TYPES)
@@ -294,8 +294,15 @@ fn an_effect_boundary_reaches_a_call_with_the_arguments_of_a_target() {
         )
     };
     // A boundary reaches every call of its scope functions' callees, whichever branch runs; a
-    // target with an argument list names nothing outside the project.
-    assert_eq!(reports(&p), vec![reached("render"), reached("plain")]);
+    // library function's position binds the parameter its stubs declare there (`key`).
+    let home = report(
+        "pkg/view.py",
+        16,
+        12,
+        "EFF201",
+        "`home` calls `os.getenv(key=\"HOME\")`, which effect boundary `pure` forbids",
+    );
+    assert_eq!(reports(&p), vec![reached("render"), reached("plain"), home]);
 }
 
 #[test]
@@ -328,7 +335,7 @@ fn an_argument_list_heki_cannot_read_is_a_configuration_error() {
     for (i, target) in [
         "DataType(is_dict=True",
         "DataType()",
-        "DataType(True)",
+        "DataType(is_dict=True, True)",
         "DataType(is_dict=yes)",
         "DataType(is_dict=True, is_dict=False)",
         "DataType(is_dict=True is_list=False)",

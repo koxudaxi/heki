@@ -349,14 +349,15 @@ fn a_function_handed_to_a_helper_that_calls_it_runs_there() {
     let p = project("handed_callables");
     let r = |rule: &str, q: &str, what: &str| (rule.to_owned(), q.to_owned(), what.to_owned());
     let unresolved = |q: &str, called: &str| r("EFF201", q, &format!("unresolved {called}"));
-    // Whether and on which paths a helper calls its parameter is the helper's: what it runs is
-    // reached, never run on every path of the caller.
+    // Whether and on which paths a helper calls its parameter is the helper's: `call` and
+    // `retry` return only once their call of it has returned, `maybe` calls it on one branch, and
+    // what `lazy` runs is called in a nested function.
     let expected = vec![
-        r("EFF101", "through_call", "pkg.blocking.fetch, heuristic"),
+        r("EFF101", "through_call", "pkg.blocking.fetch, exact"),
         r(
             "EFF101",
             "through_lambda",
-            "pkg.blocking.through_lambda.<locals>.<lambda>, heuristic",
+            "pkg.blocking.through_lambda.<locals>.<lambda>, exact",
         ),
         r(
             "EFF101",
@@ -364,7 +365,7 @@ fn a_function_handed_to_a_helper_that_calls_it_runs_there() {
             "pkg.blocking.fetch_url, heuristic",
         ),
         r("EFF101", "through_maybe", "pkg.blocking.fetch, heuristic"),
-        r("EFF101", "through_retry", "pkg.blocking.fetch, heuristic"),
+        r("EFF101", "through_retry", "pkg.blocking.fetch, exact"),
         r("EFF201", "run_awaited", "write"),
         r("EFF201", "run_bound", "write"),
         r("EFF201", "run_choice", "write"),
@@ -697,10 +698,12 @@ fn a_module_handed_to_a_helper_runs_the_functions_the_helper_calls_of_it() {
         r("EFF201", "run_hand_on", "write"),
         r("EFF201", "run_import_attribute", "write"),
         // Every return of the function gives the module.
+        // The library method calls the function it is handed once per item, through a
+        // parameter heki binds to nothing: a call the boundary cannot judge.
+        unresolved("run_library_method", "fn"),
         r("EFF201", "run_loaded", "write"),
         r("EFF201", "run_method", "write"),
         r("EFF201", "run_module", "write"),
-        // Nothing for `run_library_method`: the method handed the function is a library one.
         // The scope's own parameter: its callers are outside the reach.
         unresolved("run_own", "name"),
         // The parameter is rebound before the call: what the call passes is not called.
@@ -712,6 +715,163 @@ fn a_module_handed_to_a_helper_runs_the_functions_the_helper_calls_of_it() {
         // `use_offloaded_method`, or `use_offloaded_import`: the module's function, the function
         // the module is handed on to, the receiver's method, and the import's function a
         // decorator offloads run on a worker thread, and so does what they call.
+    ];
+    assert_eq!(found(&p), expected);
+}
+
+const PATH_HELPERS: &str = r#"def maybe(fn, enabled: bool):
+    if enabled:
+        return fn()
+    return None
+
+
+def call(fn):
+    return fn()
+
+
+def hand_on(fn):
+    return call(fn)
+
+
+def twice(fn, enabled: bool):
+    if enabled:
+        fn()
+    return fn()
+
+
+async def run_async(fn, enabled: bool):
+    if enabled:
+        return fn()
+    return None
+
+
+async def call_async(fn):
+    return fn()
+
+
+def noop() -> None:
+    return None
+
+
+def choose(fn, enabled: bool):
+    if not enabled:
+        fn = noop
+    return fn()
+
+
+def copied(fn, enabled: bool):
+    if enabled:
+        run = fn
+    else:
+        run = fn
+    return run()
+"#;
+
+const PATH_CALLERS: &str = r#"import requests
+
+from pkg.path_helpers import (
+    call,
+    call_async,
+    choose,
+    copied,
+    hand_on,
+    maybe,
+    run_async,
+    twice,
+)
+
+
+def fetch() -> int:
+    return requests.get("https://example.com").status_code
+
+
+def maybe_fetch(enabled: bool):
+    if enabled:
+        return fetch()
+    return None
+
+
+def call_fetch():
+    return fetch()
+
+
+async def direct_off() -> None:
+    maybe_fetch(False)
+
+
+async def direct_always() -> int:
+    return call_fetch()
+
+
+async def off() -> None:
+    maybe(fetch, False)
+
+
+async def on_one_branch(enabled: bool) -> None:
+    maybe(fetch, enabled)
+
+
+async def always() -> int:
+    return call(fetch)
+
+
+async def handed_on() -> int:
+    return hand_on(fetch)
+
+
+async def also_unguarded() -> int:
+    return twice(fetch, False)
+
+
+async def awaited_off() -> None:
+    await run_async(fetch, False)
+
+
+async def awaited_always() -> int:
+    return await call_async(fetch)
+
+
+async def replaced() -> None:
+    choose(fetch, False)
+
+
+async def through_copies(enabled: bool) -> int:
+    return copied(fetch, enabled)
+"#;
+
+fn paths_project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/path_helpers.py", PATH_HELPERS)
+    .write("pkg/path_callers.py", PATH_CALLERS);
+    p
+}
+
+/// A function handed to a helper in another module runs under the helper's tests of its inputs
+/// around its call, and on every path when the helper calls it on every normal return, as it
+/// does when the helper calls it by name.
+#[test]
+fn a_handed_function_runs_on_the_paths_of_the_helpers_call() {
+    let p = paths_project("handed_callable_paths");
+    let r = |q: &str, what: &str| ("EFF101".to_owned(), q.to_owned(), what.to_owned());
+    let expected = vec![
+        // The helper's second call of its parameter needs no test.
+        r("also_unguarded", "pkg.path_callers.fetch, exact"),
+        r("always", "pkg.path_callers.fetch, exact"),
+        r("awaited_always", "pkg.path_callers.fetch, exact"),
+        r("direct_always", "pkg.path_callers.call_fetch, exact"),
+        // A helper handing the function on: the second helper's facts are not followed.
+        r("handed_on", "pkg.path_callers.fetch, heuristic"),
+        r("on_one_branch", "pkg.path_callers.fetch, heuristic"),
+        // The helper's call may be of `noop` instead.
+        r("replaced", "pkg.path_callers.fetch, heuristic"),
+        // Every value the helper's call may be is its parameter.
+        r("through_copies", "pkg.path_callers.fetch, exact"),
+        // Nothing for `off`, `awaited_off`, or `direct_off`: `False` fails the helper's test.
     ];
     assert_eq!(found(&p), expected);
 }

@@ -10,11 +10,13 @@ computes the same split from `scripts/ci_test_durations.tsv`, so no test is lost
 - Every other test goes to the shard whose number is the length of the test's name modulo the
   number of shards. The names of the fast tests are spread evenly by their length, and a test the
   table does not list yet (a new one) is run by exactly one shard.
+- A binary the run leaves out (`--skip-binary`) takes no part in the split, so the shards of the
+  tests that do run stay balanced.
 
 The table is a measurement and not an input of correctness: a stale one only unbalances the shards.
 `durations` writes it again from the logs of runs.
 
-    ci_test_shards.py plan --shard K --shards N [--skip FILTERSET] --out nextest.toml
+    ci_test_shards.py plan --shard K --shards N [--skip-binary BINARY_ID] --out nextest.toml
     ci_test_shards.py durations --out scripts/ci_test_durations.tsv LOG,LOG,... [LOG,LOG,...]
 """
 
@@ -69,10 +71,13 @@ def shard_filter(tests: list[SlowTest], shard: int, shards: int) -> str:
     return " | ".join([*map(selector, mine), f"({unlisted})"])
 
 
-def plan(tests: list[SlowTest], shard: int, shards: int, skip: str) -> str:
+def plan(tests: list[SlowTest], shard: int, shards: int, skipped_binary: str) -> str:
+    if skipped_binary:
+        assert NAME.fullmatch(skipped_binary), skipped_binary
+        tests = [t for t in tests if t[1] != skipped_binary]
     expression = shard_filter(tests, shard, shards)
-    if skip:
-        expression = f"({expression}) & not ({skip})"
+    if skipped_binary:
+        expression = f"({expression}) & not binary_id(={skipped_binary})"
     lines = ["[profile.default]", f"default-filter = '{expression}'"]
     longest = max((t[0] for t in tests), default=1.0)
     for test in assign(tests, shards)[shard - 1]:
@@ -118,7 +123,7 @@ def main() -> int:
     plan_parser = commands.add_parser("plan")
     plan_parser.add_argument("--shard", type=int, required=True)
     plan_parser.add_argument("--shards", type=int, required=True)
-    plan_parser.add_argument("--skip", default="", help="a filterset of tests this run leaves out")
+    plan_parser.add_argument("--skip-binary", default="", help="a binary id this run leaves out")
     plan_parser.add_argument("--out", type=Path, required=True)
     durations_parser = commands.add_parser("durations")
     durations_parser.add_argument("--out", type=Path, default=TABLE)
@@ -127,12 +132,12 @@ def main() -> int:
     if args.command == "plan":
         if not 1 <= args.shard <= args.shards:
             parser.error("--shard must be between 1 and --shards")
-        args.out.write_text(plan(read_table(TABLE), args.shard, args.shards, args.skip))
+        args.out.write_text(plan(read_table(TABLE), args.shard, args.shards, args.skip_binary))
         return 0
     slow = measure([[Path(p) for p in group.split(",")] for group in args.groups])
     header = (
-        "# Seconds of the slow tests of a nextest run, scaled to one platform and averaged over the\n"
-        "# platforms and coverage; see scripts/ci_test_shards.py. seconds <TAB> binary id <TAB> test\n"
+        "# Seconds of the slow tests of nextest runs, scaled to the first group of logs and averaged\n"
+        "# over the groups; see scripts/ci_test_shards.py. seconds <TAB> binary id <TAB> test\n"
     )
     args.out.write_text(header + "".join(f"{s}\t{b}\t{n}\n" for s, b, n in slow))
     return 0
