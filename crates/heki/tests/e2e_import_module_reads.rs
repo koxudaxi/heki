@@ -125,6 +125,36 @@ fn modules_reached_by_value_count_as_imports() {
     );
 }
 
+/// An import that probes whether a module is installed, kept in the same module for an effect
+/// boundary reporting probes, is no read of a module.
+#[test]
+fn an_import_probe_is_no_module_read() {
+    let p = project(
+        "imp_module_reads_probe",
+        Some("report"),
+        r#"import pkg
+
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+
+def through_package():
+    pkg._impl.helper()
+"#,
+    );
+    let boundary = "\n[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"tests.*\"]\nforbid = [\"reads-environment\"]\nimport-probes = \"report\"\n";
+    p.write(
+        "pyproject.toml",
+        &format!("{}{boundary}", contract(Some("report"))),
+    );
+    assert_eq!(
+        reports(&p),
+        ["tests/test_a.py:10 IMP201 through_package pkg._impl"]
+    );
+}
+
 /// Without the key, or with `"ignore"`, only the imports by name count.
 #[test]
 fn without_the_key_reads_are_no_imports() {

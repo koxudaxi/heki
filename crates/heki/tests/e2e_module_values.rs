@@ -208,3 +208,87 @@ async def names_added():
     );
     assert_eq!(blocking(&p), Vec::<String>::new());
 }
+
+/// Names to take that are `None` or a tuple: none takes the package, a tuple of names takes the
+/// module, and a tuple unpacking an iterable could hold any.
+#[test]
+fn names_to_take_held_in_none_or_a_tuple() {
+    let p = project(
+        "module_values_tuple_names",
+        r#"async def none_taken():
+    __import__("pkg.slow", fromlist=None).slow.wait()
+
+
+async def empty_tuple():
+    __import__("pkg.slow", fromlist=()).slow.wait()
+
+
+async def tuple_of_names():
+    __import__("pkg.slow", fromlist=("wait",)).wait()
+
+
+async def unpacked_tuple(names):
+    __import__("pkg.slow", fromlist=(*names,)).slow.wait()
+"#,
+    );
+    assert_eq!(
+        blocking(&p),
+        [
+            "app/run.py:2 none_taken",
+            "app/run.py:6 empty_tuple",
+            "app/run.py:10 tuple_of_names",
+        ]
+    );
+}
+
+/// A list of names the call is not the only reader of stays unresolved when it is handed on
+/// (returned, or merged with another list after the call), since the other reader may change it.
+#[test]
+fn names_handed_on_stay_unknown() {
+    let p = project(
+        "module_values_names_handed_on",
+        r#"async def returned():
+    names = []
+    __import__("pkg.slow", fromlist=names).slow.wait()
+    return names
+
+
+async def merged(flag):
+    names = []
+    __import__("pkg.slow", fromlist=names).slow.wait()
+    if flag:
+        names = ["wait"]
+    return len(names)
+
+
+async def only_read_by_the_call():
+    names = []
+    __import__("pkg.slow", fromlist=names).slow.wait()
+"#,
+    );
+    assert_eq!(blocking(&p), ["app/run.py:17 only_read_by_the_call"]);
+}
+
+/// A call that may pass the name or the names to take through `*` or `**` stays unresolved.
+#[test]
+fn unpacked_arguments_stay_unknown() {
+    let p = project(
+        "module_values_unpacked",
+        r#"async def no_name():
+    __import__().slow.wait()
+
+
+async def starred_name(args):
+    __import__(*args).slow.wait()
+
+
+async def unpacked_names(rest):
+    __import__("pkg.slow", level=0, **rest).wait()
+
+
+async def starred_names(rest):
+    __import__("pkg.slow", *rest, level=0).wait()
+"#,
+    );
+    assert_eq!(blocking(&p), Vec::<String>::new());
+}
