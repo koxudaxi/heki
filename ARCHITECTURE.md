@@ -878,7 +878,10 @@ message = "render entry points must not mutate model state"
   the entries of its allowing keys that allowed no access in a run over the whole project. The
   owner rules mark an entry where its contract's allowance allows an access by it
   (`heki_rules::allowance_uses`); a walk that looks for allowed callers marks them only once
-  every path ends in one. `--watch` and the language server do not report them.
+  every path ends in one. An effect boundary marks an entry where it stops a forbidden effect
+  for it; where it stops at an allowed callee, the same boundary with its allowing keys empty
+  searches on from that callee once per node, and anything it finds marks the entry.
+  `--watch` and the language server do not report them.
 
 ### 9.3 Inline suppressions (no conflict with Ruff's `RUF100`)
 - **Recommended (no configuration, no conflict with Ruff)**: `# heki: ignore` /
