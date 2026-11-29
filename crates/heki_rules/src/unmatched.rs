@@ -559,12 +559,13 @@ impl MarkedWriters {
     }
 }
 
-/// [`MarkedWriters`] of each `write-owners` contract that restricts its writers; a contract
-/// whose patterns do not compile is left to the rule's configuration error.
+/// [`MarkedWriters`] of each `write-owners` contract that restricts its writers. A pattern of
+/// `allowed-writers-marked-by` that does not compile is a configuration error: no other rule
+/// reads that key.
 fn marked_writers(
     cx: &CheckContext<'_>,
     classes: &[ContractClass],
-) -> FxHashMap<usize, MarkedWriters> {
+) -> Result<FxHashMap<usize, MarkedWriters>, RuleConfigError> {
     let mut out = FxHashMap::default();
     for (i, rule) in cx.config.write_owners.iter().enumerate() {
         if !rule.marks_writers() {
@@ -577,21 +578,19 @@ fn marked_writers(
             exempt: (&[], context),
         };
         let overrides = Overrides::of(rule.include_overrides, cx, classes);
-        // A contract whose patterns do not compile is left to the rule's configuration error.
-        if let Ok(by_name) = Allowance::new(&keys, overrides) {
-            // The decorators `allowed-writers-decorated-by` lists are among those the summaries
-            // record ([`heki_effect::exempt_marks`]).
-            let listed: FxHashSet<&str> = (rule.allowed_writers_decorated_by.iter())
-                .map(String::as_str)
-                .collect();
-            let marks = cx.index.files.values().flat_map(|file| file.exempt_marks());
-            let carrying = marks
-                .filter(|(_, marks)| marks.iter().any(|m| listed.contains(m.decorator.as_str())));
-            let decorated = carrying.map(|(key, _)| key.clone()).collect();
-            out.insert(i, MarkedWriters { by_name, decorated });
-        }
+        let by_name = Allowance::new(&keys, overrides)?;
+        // The decorators `allowed-writers-decorated-by` lists are among those the summaries
+        // record ([`heki_effect::exempt_marks`]).
+        let listed: FxHashSet<&str> = (rule.allowed_writers_decorated_by.iter())
+            .map(String::as_str)
+            .collect();
+        let marks = cx.index.files.values().flat_map(|file| file.exempt_marks());
+        let carrying =
+            marks.filter(|(_, marks)| marks.iter().any(|m| listed.contains(m.decorator.as_str())));
+        let decorated = carrying.map(|(key, _)| key.clone()).collect();
+        out.insert(i, MarkedWriters { by_name, decorated });
     }
-    out
+    Ok(out)
 }
 
 /// The comparisons that finding the names like the entries that match nothing
@@ -1030,7 +1029,7 @@ pub(crate) fn unmatched_entries(
         return Ok(Vec::new());
     }
     let mut names = ProjectNames::new(cx);
-    names.marked = marked_writers(cx, &names.classes);
+    names.marked = marked_writers(cx, &names.classes)?;
     let mut found: Vec<UnmatchedEntry> = Vec::new();
     let mut judged: FxHashMap<(&str, &str, Shape), Vec<usize>> = FxHashMap::default();
     for key in keys {
@@ -1378,10 +1377,9 @@ fn names_marked_function(
     name: &str,
     context: &'static str,
 ) -> Result<bool, RuleConfigError> {
-    // A contract whose patterns do not compile restricts nothing.
-    let Some(marked) = names.marked.get(&contract) else {
-        return Ok(true);
-    };
+    // `Definition::Marked` is built only for a contract that restricts its writers, which
+    // `marked_writers` lists.
+    let marked = &names.marked[&contract];
     let one = [name.to_owned()];
     let keys = AllowanceKeys {
         allowed: (&one, context),

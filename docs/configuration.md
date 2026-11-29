@@ -2029,8 +2029,10 @@ allowed-writers-decorated-by = ["pkg.store.store_operation"]
 `unmatched-contract-entries`. An entry naming several functions passes when one of them is marked, and
 an entry that names a class or a glob is judged by the functions it matches. A decorator is
 resolved as in `exempt-decorators`: the object it is bound to, which a project function
-imported where it is used gives (`pkg.store.store_operation`). The keys judge the entries
-only; the writes are judged by `allowed-writers` as before.
+imported where it is used gives (`pkg.store.store_operation`). A decorator defined in the
+module of the functions it marks marks nothing there, as for `exempt-decorators`: put it in a
+module of its own. The keys judge the entries only; the writes are judged by `allowed-writers`
+as before.
 
 ### Entries that match nothing
 

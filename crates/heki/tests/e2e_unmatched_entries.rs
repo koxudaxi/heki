@@ -1452,6 +1452,8 @@ fn inherited(name: &str, lint: &str, targets: &str) -> Project {
     )
     .write("pkg/__init__.py", "")
     .write("pkg/model.py", INHERITED_MODEL)
+    // A class of the same name in another module is no candidate of the entries naming `Child`.
+    .write("pkg/other.py", "class Child:\n    pass\n")
     .write("pkg/store.py", "");
     p
 }
@@ -1571,6 +1573,50 @@ fn allowed_writers_can_be_restricted_to_marked_functions() {
     let p = marked_writers("marked_writers_off", "", writers);
     let (_, _, stderr) = p.heki(&["check"]);
     assert_eq!(lines(&stderr, "warning: ").len(), 1, "{stderr}");
+}
+
+/// A pattern of `allowed-writers-marked-by` that is not a valid glob is a configuration error:
+/// no other rule reads the key, so the judgement would otherwise pass every entry.
+#[test]
+fn an_invalid_marked_by_pattern_is_a_configuration_error() {
+    let keys = "allowed-writers-marked-by = [\"pkg.store.Store.[\"]\n";
+    let p = marked_writers(
+        "marked_writers_invalid",
+        keys,
+        "\"pkg.store.Store.put_kind\"",
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(stderr.contains("allowed-writers-marked-by"), "{stderr}");
+}
+
+/// A decorator is resolved through the imports of the module that uses it, as in
+/// `exempt-decorators`: one defined in the module of the functions it marks marks nothing.
+#[test]
+fn a_decorator_defined_in_the_same_module_marks_nothing() {
+    let keys = "allowed-writers-decorated-by = [\"pkg.own.store_operation\"]\n";
+    let p = marked_writers("marked_writers_own", keys, "\"pkg.own.set_kind\"");
+    p.write(
+        "pkg/own.py",
+        "\
+def store_operation(f):
+    return f
+
+
+@store_operation
+def set_kind(field) -> None:
+    field.kind = \"a\"
+",
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let got = lines(&stderr, "warning: ");
+    assert_eq!(got.len(), 1, "{stderr}");
+    assert!(got[0].contains("`pkg.own.set_kind`"), "{stderr}");
+    assert!(
+        got[0].contains("names no function or method marked by"),
+        "{stderr}"
+    );
 }
 
 /// A target naming a module of a namespace package (`pkg:api` with no `pkg/__init__.py`)
