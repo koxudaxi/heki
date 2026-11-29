@@ -11968,6 +11968,61 @@ fn lsp_diagnostics_equal_a_full_check_for_bases_named_in_their_scope() {
     s.lsp.stop(true);
 }
 
+// -------------------------------------------------------- a class outside the project as a base
+
+const OUTSIDE_BASES_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT204"]
+
+[[tool.heki.call-owners]]
+name = "no-testcase"
+targets = ["unittest.TestCase"]
+forbidden-callers = ["test_*"]
+references = "calls-and-bases"
+"#;
+
+const OUTSIDE_HELPERS: &str = "import unittest\n\n\nclass Base:\n    pass\n";
+const OUTSIDE_TEST: &str = "from helpers import Base\n\n\nclass T(Base):\n    pass\n";
+
+/// `references = "calls-and-bases"` on a class outside the project: the helper module's class
+/// starting to derive from `unittest.TestCase` makes the test's class statement naming it a
+/// subclass of the target, and dropping the base again ends it.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_a_class_outside_the_project_as_a_base() {
+    let files = vec![
+        ("helpers.py", OUTSIDE_HELPERS.to_owned()),
+        ("test_a.py", OUTSIDE_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with(
+        "lsp_oracle_outside_bases",
+        OUTSIDE_BASES_CONFIG,
+        files,
+        false,
+    );
+    let derived = OUTSIDE_HELPERS.replace("class Base:", "class Base(unittest.TestCase):");
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(&[("test_a.py", "MUT204")]),
+        Step::new(
+            "the helper's class derives from the outside class",
+            vec![save("helpers.py", &derived)],
+        )
+        .present(&[("test_a.py", "MUT204")]),
+        Step::new(
+            "the outside base is dropped",
+            vec![save("helpers.py", OUTSIDE_HELPERS)],
+        )
+        .absent(&[("test_a.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
 // --------------------------------------------------------------------- reads of a guarded class
 
 const READS_CONFIG: &str = r#"[project]

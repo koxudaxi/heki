@@ -6476,6 +6476,15 @@ impl ProjectDecls {
         })
     }
 
+    /// The classes outside the project that project classes name among their bases
+    /// (`unittest.TestCase`), each of which [`Self::subclasses_of`] knows the project subclasses
+    /// of; in no order. A name under a project module that no definition holds is none.
+    pub fn outside_bases(&self) -> impl Iterator<Item = &str> {
+        (self.subclasses.keys())
+            .filter(|class| !self.in_project_module(class))
+            .map(String::as_str)
+    }
+
     /// Every project class that (transitively) inherits from `class`, sorted.
     pub fn subclasses_of(&self, class: &str) -> Vec<String> {
         let mut out = Vec::new();
@@ -12423,9 +12432,22 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// A named fqn: a project global holding an instance becomes that instance, a module
-    /// alias the object it names.
+    /// alias the object it names, and a name outside the project the object it is
+    /// ([`Self::outside_object`]).
     pub(crate) fn named(&self, fqn: &str) -> Ty {
-        self.project.named_ty(fqn)
+        match self.project.named_ty(fqn) {
+            Ty::Ref(name) => Ty::Ref(self.outside_object(name)),
+            ty => ty,
+        }
+    }
+
+    /// The object the name `name` is: for an attribute of a library function holding a class,
+    /// that class (`pytest.fail.Exception` is `_pytest.outcomes.Failed`, [`heki_kb::HeldClass`]).
+    pub(crate) fn outside_object(&self, name: String) -> String {
+        match self.kb.held_class(&name) {
+            Some(class) if !self.project.in_project_module(&name) => class.to_owned(),
+            _ => name,
+        }
     }
 
     /// What calling the name `fqn` calls ([`ProjectDecls::symbol`]): a module global that a
@@ -12741,7 +12763,8 @@ impl<'a> TypeCtx<'a> {
                 .project
                 .call_rebound(&format!("{}.{method}", self.project.canonical(owner))),
             Recv::Ref(owner) => {
-                self.name_targets_complete(&self.project.object_named(&format!("{owner}.{method}")))
+                let named = self.project.object_named(&format!("{owner}.{method}"));
+                self.name_targets_complete(&self.outside_object(named))
             }
             // The library method `super()` finds looks names up on the instance, of any class
             // the value may be (R2).
@@ -12914,7 +12937,7 @@ impl<'a> TypeCtx<'a> {
                 if let Some(Ty::OneOf(objects)) = self.project.named_on_paths(&name) {
                     return named_targets(&objects, |f| self.call_targets(Some(Recv::Ref(f))));
                 }
-                let target = self.project.object_named(&name);
+                let target = self.outside_object(self.project.object_named(&name));
                 self.call_targets(Some(Recv::Ref(&target)))
             }
             Some(Recv::Class(class)) => {

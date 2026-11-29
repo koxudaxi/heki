@@ -4396,7 +4396,8 @@ impl<'a> Extractor<'a> {
     }
 
     /// The bases of the class statements in the function ([`Contracts::reference_bases`]), each
-    /// as a reference site of the project class it is (`Base`, `core.Base`, `Base[int]`). A base
+    /// as a reference site of the project class it is (`Base`, `core.Base`, `Base[int]`), or of
+    /// the class outside the project a contract names ([`Self::named_outside_class`]). A base
     /// is the value the statement passes ([`heki_ir::ModuleIr::class_base_values`]), typed in
     /// the statement's block as any value is, so a name it reads is what the statement's scope
     /// binds (a parameter, a local, a closure cell, a class-body name), whatever the module
@@ -4411,12 +4412,11 @@ impl<'a> Extractor<'a> {
         let mut out = Vec::new();
         for (bb, statement, base) in bases {
             self.pos = (bb, 0);
-            let named = self
-                .class_called(base)
-                .or_else(|| match &self.defs.get(&base)?.kind {
-                    InstKind::SubscriptLoad { obj, .. } => self.class_called(*obj),
-                    _ => None,
-                });
+            let class = |v: VarId| (self.class_called(v)).or_else(|| self.named_outside_class(v));
+            let named = class(base).or_else(|| match &self.defs.get(&base)?.kind {
+                InstKind::SubscriptLoad { obj, .. } => class(*obj),
+                _ => None,
+            });
             let Some(named) = named else {
                 continue;
             };
@@ -4433,6 +4433,20 @@ impl<'a> Extractor<'a> {
             });
         }
         out
+    }
+
+    /// The class outside the project `v` names (`unittest.TestCase`), when a contract names it
+    /// ([`Contracts::external_call`]).
+    fn named_outside_class(&self, v: VarId) -> Option<String> {
+        let Some(Val::Ref(class)) = self.val(v) else {
+            return None;
+        };
+        // A name under a project module no definition holds is no class outside the project.
+        (!self.cx.project.in_project_module(class)
+            && self
+                .contracts
+                .is_some_and(|c| Contracts::external_call(c, class)))
+        .then(|| class.clone())
     }
 
     /// The site of a value handed on at `span`, inside `loop_depth` loops, calling `callees` or

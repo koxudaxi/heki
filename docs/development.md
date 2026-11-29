@@ -108,7 +108,8 @@ $ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/ve
 For the oldest and the newest release the `verified` range admits, and the first and the last of
 each major release, it installs the release in a throwaway environment (with its dependencies as
 they were a day after its upload) and checks that each `[[attributes]]` row's attribute, read on
-an instance, is of exactly the row's class, that each `async_safe` method is a coroutine function
+an instance, is of exactly the row's class, that each `[[held_classes]]` row's attribute is the
+row's class itself, that each `async_safe` method is a coroutine function
 and each blocking one is not, and that each `return_type = "Self"` method returns an instance of
 the receiver's class, also on a subclass; the clients and builders run with the network refused.
 It needs `uv` and PyPI, so it runs in its own workflow (`sentinel.yml`): when the catalog or the

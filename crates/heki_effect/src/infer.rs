@@ -3151,7 +3151,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let project = &self.cx.project;
         match recv? {
             Ty::Ref(fqn) if !project.is_project_class(fqn) => {
-                Some(project.canonical(&format!("{fqn}.{name}")))
+                Some((self.cx).outside_object(project.canonical(&format!("{fqn}.{name}"))))
             }
             _ => None,
         }

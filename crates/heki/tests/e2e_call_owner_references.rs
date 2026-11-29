@@ -1186,6 +1186,120 @@ fn an_effect_boundary_counts_class_bases_with_calls_and_bases() {
     assert!(!stdout.contains("`paint`"), "{stdout}");
 }
 
+/// A helper module deriving a class from one outside the project, and a test module deriving
+/// from both ([`outside_base_reports`]).
+const OUTSIDE_HELPERS: &str = "import unittest\n\n\nclass Base(unittest.TestCase):\n    pass\n";
+
+const OUTSIDE_TESTS: &str = r#"import unittest
+from unittest import TestCase
+
+from helpers import Base
+
+
+class T1(unittest.TestCase): ...
+
+
+class T2(Base): ...
+
+
+class T3(TestCase): ...
+
+
+def factory(base: type) -> type:
+    class T4(base): ...
+
+    return T4
+
+
+def built() -> object:
+    return Base()
+
+
+def typed_factory(base: type[unittest.TestCase]) -> type:
+    class T5(base): ...
+
+    return T5
+"#;
+
+/// `(line, column, message)` of the `MUT204` reports of [`OUTSIDE_TESTS`] under a contract
+/// naming `unittest.TestCase` with `keys`.
+fn outside_base_reports(keys: &str) -> Vec<(u64, u64, String)> {
+    let p = Project::new(&format!("references_outside_bases_{}", keys.len()));
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"no-testcase\"\ntargets = [\"unittest.TestCase\"]\nforbidden-callers = [\"test_*\"]\n{keys}"
+        ),
+    )
+    .write("helpers.py", OUTSIDE_HELPERS)
+    .write("test_a.py", OUTSIDE_TESTS);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert!(code <= 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut out: Vec<(u64, u64, String)> = (diags.iter())
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["column"].as_u64().unwrap(),
+                d["message"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_class_outside_the_project_counts_as_a_base_with_calls_and_bases() {
+    let at = |line: u64, column: u64| {
+        (
+            line,
+            column,
+            "`<module>` subclasses `unittest.TestCase` inside the forbidden callers of `no-testcase`"
+                .to_owned(),
+        )
+    };
+    // The class itself, by its module or imported, and a project class deriving from it in
+    // another module; an imported name is reported at the class statement. A base heki cannot
+    // name (a parameter, also one typed `type[unittest.TestCase]`) stays open, and constructing
+    // a project subclass calls no outside class.
+    let every = vec![at(7, 10), at(10, 1), at(13, 1)];
+    assert_eq!(
+        outside_base_reports("references = \"calls-and-bases\"\n"),
+        every
+    );
+    assert_eq!(outside_base_reports("references = \"reads\"\n"), every);
+    assert_eq!(
+        outside_base_reports("references = \"calls-and-bases\"\nsubclasses = false\n"),
+        vec![at(7, 10), at(13, 1)]
+    );
+    assert_eq!(outside_base_reports("references = \"calls\"\n"), Vec::new());
+    assert_eq!(outside_base_reports(""), Vec::new());
+}
+
+#[test]
+fn an_effect_boundary_counts_a_class_outside_the_project_as_a_base() {
+    let p = Project::new("references_boundary_outside_bases");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid = [\"calls\"]\ncall-targets = [\"unittest.TestCase\"]\nreferences = \"calls-and-bases\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/bases.py", OUTSIDE_HELPERS.replace("Base", "Case").as_str())
+    .write(
+        "pkg/pure.py",
+        "from pkg.bases import Case\n\n\ndef render() -> type:\n    class Local(Case):\n        pass\n\n    return Local\n",
+    );
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains(
+            "pkg/pure.py:5:17: EFF201 [heuristic] `render` subclasses `unittest.TestCase`, which effect boundary `pure` forbids"
+        ),
+        "{stdout}"
+    );
+}
+
 #[test]
 fn an_effect_boundary_counts_reads_with_reads() {
     let boundary = |references: &str| {
