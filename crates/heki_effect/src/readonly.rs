@@ -1379,12 +1379,6 @@ impl ProtectedReturn {
         }
     }
 
-    /// What the value shares under either origin.
-    pub fn shared(&self) -> Shared {
-        self.origins()
-            .fold(Shared::default(), |all, o| all.join(o.shared))
-    }
-
     pub fn origins(&self) -> impl Iterator<Item = &ReturnOrigin> {
         self.cached.iter().chain(&self.declared)
     }
