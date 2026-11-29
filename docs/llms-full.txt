@@ -3999,8 +3999,9 @@ import-probes = "report"
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The boundary's name in reports. |
-| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary; nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). |
+| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary; nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). Lambdas are named with `<lambda>` ([Lambda scopes](https://heki.koxudaxi.dev/configuration/#lambda-scopes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
+| `self-type` | none | The class of the first parameter of the lambdas the lambda scopes select, as their module names it (`Parser`) or by its full dotted name ([Lambda scopes](https://heki.koxudaxi.dev/configuration/#lambda-scopes)). |
 | `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, and `Class[*]` / `Class["key"]` the items of a container class, as in `write-owners`. |
 | `read-targets` | `[]` | `Class.attr` targets of `reads-targets`, required with it: reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below). |
 | `call-targets` | `[]` | Functions, methods, or classes of `calls`, required with it, matched as the `targets` of `call-owners` (also with an argument list). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
@@ -4105,6 +4106,39 @@ does not have. A `call-targets` entry naming `importlib.import_module` matches e
 - A violation inside another scope function is reported there only, once.
 - One report per scope function and forbidden kind (or target) stands for every distinct site of
   it that the function reaches.
+
+#### Lambda scopes
+
+A `scopes` entry ending in `:<lambda>` names lambdas: `pkg.gates:<lambda>` every lambda of the
+module `pkg.gates` (in its functions and class bodies too), and `pkg.gates:GATES:<lambda>` the
+lambdas the module-level value `GATES` holds in its tuple, list, set, or dict display, nested
+displays included. The boundary judges their bodies as it judges a function's. A lambda's first
+parameter is typed by the boundary's `self-type`, or else by the annotation of the value holding
+it, which gives the lambda's place a `Callable[[Parser, ...], R]`:
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["pkg.gates:GATES:<lambda>"]
+self-type = "Parser"
+read-universe = ["Parser.*"]
+allow-reads = ["Parser.config"]
+```
+
+```python
+GATES = (
+    ("option", lambda self, _: self.config.flag),
+    ("fact", lambda self, _: bool(self.results)),  # EFF201: reads `Parser.results`
+)
+```
+
+Without `self-type`, `GATES: tuple[tuple[str, Callable[[Parser, object], bool]], ...]` types
+`self` the same way: a tuple by position (or `tuple[X, ...]` by its item), a list, set, or
+sequence by its item, and a dict or mapping by its key or value, also inside `Final`. Only the
+lambdas a lambda scope selects are typed, and when two boundaries type one lambda, the first in
+the configuration wins. The lambdas of one function are one function to the reports, so a read
+repeated in several of them is one report with more sites. An entry whose module has no lambda,
+or whose value holds none, matches nothing ([Entries that match nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing)).
 
 ### `readonly-returns`
 
