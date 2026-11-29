@@ -10209,9 +10209,10 @@ set that a cached function returned:
 The other changes of a cached function's result are heuristic reports: an object below the
 result (`cached(k)["rows"].append(x)`), an instance of a class, a value handed out through
 other functions that return it on some path (a function returning a tuple hands out at each
-position what it holds there, so `up, (down, _) = bundle(k)` reads the cached value `bundle`
-puts at `[1][0]`, not the one another of its returns hands out), a change made by a helper the
-value is passed to, a function that returns its cached value on some paths only, a memo that
+position what it holds there: `up, (down, _) = bundle(k)` reads only what the tuples `bundle`
+returns hold at `[1][0]`, while `bundle(k)[1][0]` also reads an item of what `bundle` returns
+where it hands out no such tuple, such as a cached dict), a change made by a helper the value is
+passed to, a function that returns its cached value on some paths only, a memo that
 stores the value it returns on some paths only or changes the container between that store or
 read and the return, a memo that is not known to be a builtin `dict` or whose function has no
 return annotation naming the kind, and a call that may run a function heki does not see, such as
@@ -14862,9 +14863,12 @@ be a view of it (`numpy`) and stays shared. A `copy()` method of a project class
 deeply as its body does: its result is shared only when the method returns a shared value. A
 wrapper that returns a copy on one path and the shared value on another still returns a shared
 value. A wrapper returning a tuple (`return schema, (copy.copy(other), n)`) hands out at each
-position what it holds there: unpacking its result (`s, (o, _) = wrapper()`) or reading a constant
-index (`wrapper()[1][0]`) gives that position's value, and never the value another `return` of
-the wrapper hands out.
+position what it holds there. Unpacking its result (`s, (o, _) = wrapper()`) reads only the
+unpacked position of the tuples the returns build: when two returns put different values at that
+position, the result may be either, and a return that hands out no such tuple adds nothing. A
+constant index (`wrapper()[1][0]`) reads that position the same way and also takes an item of
+what the wrapper returns where it hands out no such tuple. In `s, *rest = wrapper()`, `s` reads
+its position and `rest` is a new list of the value's items, a shallow copy of the whole value.
 
 Filling a memo of the shared object, directly or in a method or helper it is handed to, is no
 mutation: an in-place change of an attribute named as a cache or memo (`self._style_cache[k] =
