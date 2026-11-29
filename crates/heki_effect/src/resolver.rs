@@ -13553,6 +13553,11 @@ impl<'a> TypeCtx<'a> {
 
     pub(crate) fn method_call_targets(&self, recv: Option<Recv<'_>>, method: &str) -> Callee {
         let recv = recv.filter(|r| !r.says_nothing());
+        let declared = match recv {
+            Some(Recv::Ref(fqn)) => self.followed_class(fqn, method),
+            _ => None,
+        };
+        let recv = declared.as_deref().map(Recv::Inst).or(recv);
         if let Some(callee) = recv.and_then(|r| self.alias_call_targets(r, method)) {
             return callee;
         }
@@ -13566,9 +13571,6 @@ impl<'a> TypeCtx<'a> {
             Some(Recv::Ref(fqn)) => {
                 if self.project.is_project_class(fqn) {
                     return self.through_class(self.project.class_targets(fqn, method, self.kb));
-                }
-                if let Some(declared) = self.followed_class(fqn, method) {
-                    return self.method_call_targets(Some(Recv::Inst(&declared)), method);
                 }
                 // A module alias called through its module (`aliased.nap(1)`) is the object it
                 // names, as the name imported from the module is.
