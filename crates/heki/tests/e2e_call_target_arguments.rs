@@ -1813,14 +1813,18 @@ def anything(value):
 
 def unpacked(refs: list[Ref]) -> Ref:
     return replace(*refs)
+
+
+def of_class() -> Ref:
+    return replace(Ref, name="x")
 "#;
 
 /// `dataclasses.replace` and `copy.replace` call the class of their original with the changes:
 /// a class target counts them as constructions, and an argument target reads the changes as
 /// keywords of the call. `copy.replace` runs the `__replace__` a dataclass or a named tuple
 /// gets, and a class's own `__replace__` decides what it returns (`dataclasses.replace` does
-/// not call it). A replace of an instance of a plain class raises, and one of a value of no
-/// class heki knows, or one `*` unpacking passes, may be of any class.
+/// not call it). A replace of an instance of a plain class raises, and one of a class object, of
+/// a value of no class heki knows, or one `*` unpacking passes, builds nothing heki claims.
 #[test]
 fn a_replace_constructs_its_arguments_class() {
     let p = Project::new("call_target_arguments_replaces");

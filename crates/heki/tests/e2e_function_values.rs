@@ -904,6 +904,7 @@ fn a_dataclass_or_transform_field_holds_what_its_constructions_pass() {
 
 const BUILT_DEFS: &str = r#"from __future__ import annotations
 
+from abc import ABCMeta
 from collections.abc import Callable
 from dataclasses import field
 from typing import Any, Literal, dataclass_transform, overload
@@ -928,6 +929,10 @@ def model_field(
     return default
 
 
+def loose_field(*, default: Any = None, kw_only: bool | None = None) -> Any:
+    return default
+
+
 def other_field(*, default: Any = None) -> Any:
     return default
 
@@ -949,7 +954,15 @@ def over_field(*, default: Any = None, init: bool = True) -> Any:
 
 
 @dataclass_transform(
-    field_specifiers=(model_field, hidden_field, keyword_field, over_field, lib_field, field)
+    field_specifiers=(
+        model_field,
+        hidden_field,
+        keyword_field,
+        loose_field,
+        over_field,
+        lib_field,
+        field,
+    )
 )
 def model(cls: Any) -> Any:
     return cls
@@ -966,6 +979,11 @@ class ListingBase(metaclass=ListingMeta):
 
 @dataclass_transform(kw_only_default=True)
 class ModelMeta(type):
+    pass
+
+
+@dataclass_transform()
+class AbstractMeta(ABCMeta):
     pass
 
 
@@ -1007,6 +1025,10 @@ class ModelBase(metaclass=ModelMeta):
 
 
 class _Item(ModelBase):
+    run: Callable[[Field], bool]
+
+
+class _Abstract(metaclass=AbstractMeta):
     run: Callable[[Field], bool]
 
 
@@ -1117,6 +1139,11 @@ class _Overloaded:
 
 
 @model
+class _Loose:
+    run: Callable[[Field], bool] = loose_field(default=noop)
+
+
+@model
 class _Library:
     run: Callable[[Field], bool] = lib_field(default=noop)
 
@@ -1150,6 +1177,8 @@ ITEMS = (
     _Keyworded(require),
     _Overloaded(run=require),
     _Library(run=require),
+    _Loose(require),
+    _Abstract(run=require),
     _Standard(run=require),
 )
 "#;
@@ -1157,6 +1186,7 @@ ITEMS = (
 const BUILT_CALLS: &str = r#"from __future__ import annotations
 
 from pkg.defs import (
+    _Abstract,
     _Aliased,
     _Called,
     _Colliding,
@@ -1169,6 +1199,7 @@ from pkg.defs import (
     _Keyworded,
     _Layered,
     _Library,
+    _Loose,
     _Made,
     _Ordered,
     _Overloaded,
@@ -1189,6 +1220,10 @@ def metaclass_transform(item: _Item, field: Field) -> None:
 
 def metaclass_in_view(field: Field) -> bool:
     return _Item(run=noop).run(field)
+
+
+def abstract_metaclass(item: _Abstract, field: Field) -> None:
+    item.run(field)  # writes
 
 
 def metaclass_call(item: _Called, field: Field) -> None:
@@ -1277,6 +1312,10 @@ def library_specifier(item: _Library, field: Field) -> None:
     item.run(field)  # unresolved
 
 
+def specifier_default_no_literal(item: _Loose, field: Field) -> None:
+    item.run(field)  # writes
+
+
 def standard_specifier(item: _Standard, field: Field) -> None:
     item.run(field)  # writes
 "#;
@@ -1288,7 +1327,9 @@ def standard_specifier(item: _Standard, field: Field) -> None:
 /// `__call__`. A field bound to a field specifier the transform lists, passed only literals of
 /// `default`, `default_factory` / `factory`, `kw_only` and `alias`, is a field: `alias` names
 /// the keyword binding it, and `kw_only` takes it out of the positions; omitted, the literal
-/// default of the specifier's parameter of that name decides. `converter`, `init=False` (passed,
+/// default of the specifier's parameter of that name decides, and a default that is no `True`
+/// or `False` literal leaves the class's setting. A metaclass deriving from `abc.ABCMeta`
+/// carries the transform as one deriving from `type` does. `converter`, `init=False` (passed,
 /// a signature default, or a class keyword keeping the inherited constructor), a value that is
 /// no literal, two fields one keyword binds, a specifier the transform does not list, and one
 /// whose signature heki does not read (overloads, outside the project but `dataclasses.field`)
@@ -1912,6 +1953,12 @@ fn a_frozen_field_stays_unknown_where_an_untyped_store_gets_past_its_guard() {
         (
             "unnamed",
             "def patch(obj, name, f):\n    object.__setattr__(obj, name, f)\n",
+            vec![spec],
+        ),
+        ("in place", "def patch(obj, f):\n    obj.run |= f\n", vec![]),
+        (
+            "in place by name",
+            "def patch(obj, f):\n    value = obj.run\n    value |= f\n    object.__setattr__(obj, \"run\", value)\n",
             vec![spec],
         ),
         (
