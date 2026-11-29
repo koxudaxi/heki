@@ -160,6 +160,13 @@ def test_plain():
         pytest.fail(\"x\")
 
     inner()
+
+
+class TestTupleMarked:
+    pytestmark = (pytest.mark.slow, pytest.mark.allow_fail(\"a tuple of marks\"))
+
+    def test_c(self):
+        pytest.fail(\"x\")
 ";
     let p = project("exempt_applied", CALL_CONTRACT, "", source);
     p.write("tests/helpers.py", "unknown_mark = object()\n");

@@ -1461,9 +1461,11 @@ module's). Like `call_sites`, they are local facts: the language server compares
 its call sites (`Workspace::caller_view`) and shows them in call chains.
 
 `CallSite.arguments` holds, only when a call target has an argument list
-(`Contracts::marked_params`), the constants the call passes for the parameters those lists name,
-those every callee the call may run, on every way the mappings it unpacks may be built, agrees
-on (`summary::keywords::agreed_marks`): by keyword, by position, or as a default decided by its
+(`Contracts::marked_params`), what the call passes for the parameters those lists name
+(`ArgValue`: a constant, an integer expression `FnIndex::fixed_int` fixes, or `Dynamic` for a
+value heki cannot bound), for those every callee the call may run, on every way the mappings it
+unpacks may be built, passes, `Dynamic` where they differ (`summary::keywords::agreed_marks`):
+by keyword, by position, or as a default decided by its
 class and truthiness, as the parameter binding of the extraction binds them, a keyword only for a
 class without a project `__init__` and for a library method building its receiver's class
 (Layer 2 `builds_receiver`: the keywords of `model_construct`, the entries of the mapping
@@ -3537,6 +3539,25 @@ the base along its MRO (`ProjectDecls::effect_methods_replaced`, one walk over t
 project subclasses kept for the life of the indexes); otherwise the **Every implementation**
 premise is open.
 
+A table `[[held_classes]]` (`heki_kb::HeldClass`) gives the class an attribute of a library
+function holds (`symbol = "pytest.fail.Exception"`, `class = "_pytest.outcomes.Failed"`: pytest's
+`fail`, `skip`, `xfail`, and `exit` keep the class they raise as `Exception`). Reading the name
+gives that class object itself, not an instance (`TypeCtx::named`), so a call or a `raise` of it
+constructs the class and a contract names it by the class. It is no `[[attributes]]` row, which
+types an instance, nor an entry's `aliases`, which name a class by another import name only at
+class bases. `tests/sentinel/verify_ecosystem_kb.py` checks that the attribute is the class in
+the releases its distribution's `verified` range admits.
+
+A table `[[fixtures]]` (`heki_kb::FixtureRow`: `name`, `type`, `distribution`) gives the class of
+a fixture pytest (`distribution = "pytest"`) or a plugin provides to every test (`monkeypatch` is
+a `pytest.MonkeyPatch`, pytest-mock's `mocker` a `pytest_mock.MockerFixture`). The project's
+setup selects the rows it reaches (`EffectiveEcosystemKb::with_pytest`: pytest's own, and a
+plugin's where `pyproject.toml` declares its distribution among the dependencies, extras, or
+development groups) and whether pytest's discovery is known at all (R9). A parameter of a test or
+fixture pytest calls reads a row only after the project's own fixtures (`resolver/fixtures.rs`).
+`tests/sentinel/verify_ecosystem_kb.py` runs pytest on a generated test requesting each row's
+fixture and checks the instance's class.
+
 A fourth table, `[[attributes]]` (`heki_kb::AttributeType`), gives the class of what reading an
 attribute on an instance of a library class gives (`symbol = "openai.OpenAI.chat"`,
 `type = "openai.resources.chat.Chat"`), read as section 2.1 says. A row states that in every
@@ -3650,8 +3671,10 @@ The type a builtin or standard-library call returns, and the type of an attribut
 a standard-library instance, come from typeshed's stubs. `scripts/build_typeshed_kb.py` reads the
 `stdlib/` stubs at the revision it pins and writes the table, which is checked in: heki has no
 run-time dependency on typeshed, and CI runs the script with `--check`. The rows (`C` MRO, `A`
-spelling, `F` call result, `R` read) and their type text are described in the script's
-docstring. Every `sys.version_info` and `sys.platform` branch is read and joined, so a row holds
+spelling, `F` call result, `R` read, `P` positional parameters) and their type text are
+described in the script's docstring. The `P` rows bind the arguments of a library call to the
+parameters a call target's argument list names (`builtins.str.split("#")`, by position or by
+keyword: `StubTable::signature`). Every `sys.version_info` and `sys.platform` branch is read and joined, so a row holds
 on every Python and platform; a class defined in a private module is spelled by its public
 re-export (`io.TextIOWrapper`).
 
