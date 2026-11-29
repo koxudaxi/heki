@@ -194,6 +194,12 @@ pub(super) fn agreed_marks(
     (!values.is_empty()).then(|| Box::new(ArgumentValues(values)))
 }
 
+/// The key of `position` among a call's arguments in [`CallSite::arguments`], when an argument
+/// list names it (`0="#"`): its decimal digits, which no parameter name is.
+fn position_key(position: usize, marked: &FxHashSet<String>) -> Option<String> {
+    Some(position.to_string()).filter(|key| marked.contains(key))
+}
+
 impl<'a> Extractor<'a> {
     /// [`Contracts::marked_params`], when `call` may pass them: a builtin calling the callees
     /// per item passes them no constant of the caller.
@@ -202,20 +208,85 @@ impl<'a> Extractor<'a> {
         (!marked.is_empty() && call.per_item.is_none()).then_some(marked)
     }
 
-    /// [`CallSite::arguments`] of a class without a project `__init__` (a dataclass, a pydantic
-    /// model): only a keyword names a parameter there.
+    /// [`CallSite::arguments`] of a call whose callee's parameters heki does not know (a class
+    /// without a project `__init__`, a dataclass or a pydantic model; a value of unknown class):
+    /// a keyword names its parameter, and a position is the one written.
     pub(super) fn keyword_marks(&self, call: &Call<'_>) -> Option<Box<ArgumentValues>> {
         let marked = self.marked_params(call)?;
         agreed_marks(self.keyword_ways(call).into_iter().map(|passed| {
             if passed.repeated {
                 return None;
             }
-            let values = passed
-                .named
-                .iter()
+            let keywords = (passed.named.iter())
                 .filter(|(name, _)| marked.contains(name.as_ref()))
                 .filter_map(|(name, v)| Some((name.to_string(), self.kw_value(*v)?)));
-            Some(values.collect())
+            let positions = (self.positional_slots(call, 0).into_iter())
+                .filter_map(|(slot, v)| Some((position_key(slot, marked)?, self.arg_value(v)?)));
+            Some(keywords.chain(positions).collect())
+        }))
+    }
+
+    /// [`CallSite::arguments`] of a call of the library function or method `symbol`, bound to
+    /// its parameters as the stubs declare them ([`heki_kb::StubTable::signature`]); a method
+    /// called through its class (`str.split(text, "#")`) takes its receiver first. Without a
+    /// signature, or where heki cannot tell whether the receiver is bound, as
+    /// [`Self::keyword_marks`]. A keyword naming a positional-only parameter binds none, and a
+    /// call binding a parameter both by position and by keyword passes nothing.
+    pub(super) fn library_marks(
+        &self,
+        call: &Call<'_>,
+        symbol: &str,
+    ) -> Option<Box<ArgumentValues>> {
+        let marked = self.marked_params(call)?;
+        let Some(signature) = self.cx.kb.stubs().signature(symbol) else {
+            return self.keyword_marks(call);
+        };
+        let receiver_written = match signature.kind {
+            heki_kb::StubKind::Method => match call.recv_var.and_then(|r| self.val(r)) {
+                Some(Val::Inst(..) | Val::Union(_) | Val::Super(_)) => 0,
+                Some(Val::Ref(_) | Val::Class(_)) => 1,
+                Some(Val::OneOf(_)) | None => return self.keyword_marks(call),
+            },
+            heki_kb::StubKind::Function | heki_kb::StubKind::OnClass => 0,
+        };
+        let keys = |position: usize| {
+            let name = signature
+                .positional(position)
+                .filter(|n| marked.contains(*n));
+            let name = name.map(str::to_owned);
+            name.into_iter()
+                .chain(position_key(position, marked))
+                .collect()
+        };
+        let slots = self.positional_slots(call, 0);
+        let written = slots.len().saturating_sub(receiver_written);
+        agreed_marks(self.keyword_ways(call).into_iter().map(|passed| {
+            // A keyword binding a parameter a position binds too raises `TypeError` before the
+            // call runs, as a repeated keyword does.
+            let doubled = (passed.named.iter()).any(|(name, _)| {
+                signature
+                    .keyword_position(name)
+                    .is_some_and(|p| p < written)
+            });
+            if passed.repeated || doubled {
+                return None;
+            }
+            let mut out = Vec::new();
+            for (name, v) in &passed.named {
+                let named = match signature.keyword_position(name) {
+                    Some(position) => keys(position),
+                    None if signature.names().any(|n| n == name.as_ref()) => Vec::new(),
+                    None if marked.contains(name.as_ref()) => vec![name.to_string()],
+                    None => Vec::new(),
+                };
+                self.bind_marks(&mut out, named, *v);
+            }
+            for &(slot, v) in &slots {
+                if let Some(position) = slot.checked_sub(receiver_written) {
+                    self.bind_marks(&mut out, keys(position), KwArg::Var(v));
+                }
+            }
+            Some(out)
         }))
     }
 
@@ -333,33 +404,60 @@ impl<'a> Extractor<'a> {
         if bindings.raises(decl, offset) {
             return None;
         }
-        let name_of = |p: usize| decl.param_names.get(p).filter(|n| marked.contains(*n));
+        // The receiver of a method is no position: the positions start after it.
+        let receiver = usize::from(decl.is_method && !decl.is_staticmethod);
+        let position = |slot: usize| {
+            (slot.checked_sub(receiver)).and_then(|position| position_key(position, marked))
+        };
+        let keys = |p: usize| {
+            let name = decl
+                .param_names
+                .get(p)
+                .filter(|n| marked.contains(*n))
+                .cloned();
+            name.into_iter()
+                .chain(decl.positional_param(p).and_then(position))
+                .collect::<Vec<_>>()
+        };
         let mut out = Vec::new();
         for (name, v, p) in &bindings.keywords {
-            // In `**kwargs`, the keyword passes nothing to a parameter of its name (a
-            // positional-only one, or `*args` / `**kwargs` itself).
-            if !marked.contains(name.as_ref())
-                || (p.is_none() && decl.param_names.iter().any(|n| n == name))
-            {
-                continue;
-            }
-            out.extend(self.kw_value(*v).map(|value| (name.to_string(), value)));
+            let named = match p {
+                Some(p) => keys(*p),
+                // In `**kwargs`, the keyword passes nothing to a parameter of its name (a
+                // positional-only one, or `*args` / `**kwargs` itself).
+                None if decl.param_names.iter().any(|n| n == name) => Vec::new(),
+                None if marked.contains(name.as_ref()) => vec![name.to_string()],
+                None => Vec::new(),
+            };
+            self.bind_marks(&mut out, named, *v);
         }
         for &(slot, a) in &bindings.slots {
-            if let Some(name) = decl.positional_param(slot).and_then(name_of) {
-                out.extend(self.arg_value(a).map(|value| (name.clone(), value)));
-            }
+            let named = match decl.positional_param(slot) {
+                Some(p) => keys(p),
+                // Past the positional parameters, in `*args`.
+                None => position(slot).into_iter().collect(),
+            };
+            self.bind_marks(&mut out, named, KwArg::Var(a));
         }
         for (p, c) in bindings.defaults(call, decl, offset) {
-            if let Some(name) = name_of(p) {
-                out.extend(
-                    crate::ConstArg::of_fact(c)
-                        .and_then(|c| ArgValue::decided(&c))
-                        .map(|value| (name.clone(), value)),
-                );
+            let named = keys(p);
+            if !named.is_empty()
+                && let Some(value) = crate::ConstArg::of_fact(c).and_then(|c| ArgValue::decided(&c))
+            {
+                out.extend(named.into_iter().map(|k| (k, value.clone())));
             }
         }
         Some(out)
+    }
+
+    /// Add to `out` the constant `v` holds under each of `keys`, when it is one.
+    fn bind_marks(&self, out: &mut Vec<(String, ArgValue)>, keys: Vec<String>, v: KwArg<'_>) {
+        if keys.is_empty() {
+            return;
+        }
+        if let Some(value) = self.kw_value(v) {
+            out.extend(keys.into_iter().map(|k| (k, value.clone())));
+        }
     }
 
     /// How `call` binds the parameters of `decl`, whose first positional argument binds

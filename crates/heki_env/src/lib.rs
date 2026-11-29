@@ -400,7 +400,9 @@ pub struct ReadOwnerRule {
 pub struct CallOwnerRule {
     pub name: String,
     /// Project functions, methods (`Class.method`, overrides in subclasses included), or classes
-    /// (constructing them), as dotted names or globs.
+    /// (constructing them), as dotted names or globs, each optionally with an argument list of
+    /// constants by parameter, by position, or bare (`DataType(is_dict=True)`,
+    /// `builtins.str.split("#")`, `*(0="#")`).
     pub targets: Vec<String>,
     pub allowed_callers: Vec<String>,
     /// When set, only calls by these functions are reported (see `WriteOwnerRule`).
