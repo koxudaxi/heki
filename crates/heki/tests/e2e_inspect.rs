@@ -3258,6 +3258,10 @@ def set_named(obj, key, value):
     setattr(obj, key, value)
 
 
+def set_below(obj, key, value):
+    setattr(obj.inner, key, value)
+
+
 def set_named_object(obj, key, value):
     object.__setattr__(obj, key, value)
 
@@ -3318,6 +3322,7 @@ fn changes_land_on_the_object_the_call_hands_over() {
         ("m.add_bound", &["items"], "impure"),
         ("m.copies", &[], "pure"),
         ("m.set_named", &["obj"], "impure"),
+        ("m.set_below", &["obj"], "impure"),
         ("m.set_named_object", &["obj"], "impure"),
         ("m.Config.load", &["self"], "impure"),
         ("m.reads_named", &[], "pure"),
@@ -3337,6 +3342,8 @@ fn changes_land_on_the_object_the_call_hands_over() {
     // A name computed at run time is an attribute write, not a change in place.
     let set_named = report(&p, "m.set_named");
     assert_eq!(set_named["changes"]["params"][0]["what"], json!(["*"]));
+    let set_below = report(&p, "m.set_below");
+    assert_eq!(set_below["changes"]["params"][0]["what"], json!(["inner"]));
     // What a change of `**kwargs` is to the caller: the values it holds.
     let touch = report(&p, "m.touch");
     assert_eq!(touch["changes"]["params"][0]["what"], json!(["[]"]));
