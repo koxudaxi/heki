@@ -1394,9 +1394,10 @@ def positions_unpacked_at_the_call(xs: list):
 /// Calling a `functools.partial` object calls the callable it holds with the positions it holds
 /// first and its keywords, which a keyword the call writes replaces: the call of the object is
 /// the call site, where the callable runs (the `partial(...)` call only keeps the arguments, so
-/// with `references = "calls"` it is no reference there). An object the function does not make
-/// through copies, or a call unpacking a mapping that may replace the keywords it holds, is not
-/// followed; one only returned is a reference, which passes no arguments.
+/// with `references = "calls"` it is no reference there). An object made on two paths passes
+/// the keywords its type keeps, those both objects hold. An object handed in, or a call
+/// unpacking a mapping that may replace the keywords it holds, is not followed; one only
+/// returned is a reference, which passes no arguments.
 #[test]
 fn a_call_of_a_partial_object_passes_what_the_object_holds() {
     let p = Project::new("call_target_arguments_partial");
@@ -1438,6 +1439,7 @@ fn a_call_of_a_partial_object_passes_what_the_object_holds() {
                 "MUT204",
                 "`constructs` constructs `pkg.sig.Record` outside the call owners of `records`",
             ),
+            call(52, 5, "made_on_two_paths", "plain(kind=True)"),
             report(
                 "pkg/use.py",
                 56,
@@ -1446,6 +1448,94 @@ fn a_call_of_a_partial_object_passes_what_the_object_holds() {
                 "`kept_for_later` hands on `pkg.sig.Record` outside the call owners of `records`",
             ),
             call(65, 5, "positions_unpacked_at_the_call", "two(kind=True)"),
+        ]
+    );
+}
+
+const HELD_FLAG: &str = r#"from functools import partial
+
+from pkg.sig import plain
+
+FLAG = partial(plain, kind=True)
+"#;
+
+const HELD_ELSEWHERE: &str = r#"from functools import partial
+
+from pkg import flags
+from pkg.sig import plain
+
+TEXT = partial(plain, kind="row")
+NUMBER = partial(plain, kind=3)
+NOTHING = partial(plain, kind=None)
+FRACTION = partial(plain, kind=1.5)
+EITHER = {"a": partial(plain, kind=True), "b": partial(plain, kind=False)}
+WRAPPED = {"a": partial(flags.FLAG)}
+OPENED = {"a": partial(flags.FLAG, **{"kind": False})}
+"#;
+
+const HELD_ELSEWHERE_USE: &str = r#"from pkg.held import EITHER, FRACTION, NOTHING, NUMBER, OPENED, TEXT, WRAPPED
+
+
+def text():
+    TEXT()
+
+
+def number():
+    NUMBER()
+
+
+def nothing():
+    NOTHING()
+
+
+def fraction():
+    FRACTION()
+
+
+def either(key):
+    EITHER[key]()
+
+
+def wrapped():
+    WRAPPED["a"]()
+
+
+def opened():
+    OPENED["a"]()
+"#;
+
+/// A `functools.partial` object of another module, a module global or a table's item, passes
+/// the constants it holds as the call written out does. A float names no argument value; two
+/// items holding different values pass neither; a partial of a global's partial passes what the
+/// inner one holds unless the outer one replaces it, and a mapping it unpacks may replace any.
+#[test]
+fn a_partial_object_read_elsewhere_passes_the_constants_it_holds() {
+    let p = Project::new("call_target_arguments_partial_elsewhere");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"plain(kind=True)\", \"plain(kind='row')\", \"plain(kind=3)\", \"plain(kind=None)\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/sig.py", DISPLAY_SIGNATURES)
+    .write("pkg/flags.py", HELD_FLAG)
+    .write("pkg/held.py", HELD_ELSEWHERE)
+    .write("pkg/use.py", HELD_ELSEWHERE_USE);
+    let call = |line: u64, func: &str, target: &str| {
+        report(
+            "pkg/use.py",
+            line,
+            5,
+            "MUT204",
+            &format!("`{func}` calls `{target}` outside the call owners of `c`"),
+        )
+    };
+    assert_eq!(
+        reports(&p),
+        vec![
+            call(5, "text", "plain(kind='row')"),
+            call(9, "number", "plain(kind=3)"),
+            call(13, "nothing", "plain(kind=None)"),
+            call(25, "wrapped", "plain(kind=True)"),
         ]
     );
 }

@@ -34,10 +34,10 @@ use crate::readonly::{
 };
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
-    self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, TypeCtx, Val, func_qualname,
-    is_generator_function, is_overload, self_aliases,
+    self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, Recv, TypeCtx, Val,
+    func_qualname, is_generator_function, is_overload, self_aliases,
 };
-use crate::types::{Held, Ty};
+use crate::types::{Held, HeldKeywords, Ty};
 use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, ArgValue, AttrKeyPath, BoundCallee, CallHop,
@@ -75,7 +75,7 @@ mod references;
 mod sentinels;
 pub(crate) mod statements;
 
-use keywords::agreed_marks;
+use keywords::{KwArg, agreed_marks};
 
 /// The (value, place) pairs the store walk of `return_origins` may take per byte of a function's
 /// source, above a floor: a function past it returns objects of unknown origin.
@@ -1655,8 +1655,7 @@ impl<'a> Extractor<'a> {
         } else if fact.class.as_deref().is_some_and(|c| !kb.decides_class(c)) {
             fact.class = None;
         }
-        fact.flags.retain(|f| kb.decides_flag(f));
-        b.fact = (fact != heki_kb::ArgFact::default()).then(|| Box::new(fact));
+        b.fact = self.kept_fact(fact);
         b.from_params = self.opt_in.must_effects
             && resolver::from_parameter(
                 &|d| self.defs.get(&d).copied(),
@@ -1665,6 +1664,13 @@ impl<'a> Extractor<'a> {
                 var,
             );
         b
+    }
+
+    /// `fact` as an argument binding keeps it ([`ArgBinding::fact`]): the flags the catalog
+    /// decides, when anything is left.
+    fn kept_fact(&self, mut fact: heki_kb::ArgFact) -> Option<Box<heki_kb::ArgFact>> {
+        fact.flags.retain(|f| self.cx.kb.decides_flag(f));
+        (fact != heki_kb::ArgFact::default()).then(|| Box::new(fact))
     }
 
     /// What the function knows of `var` as an argument of a catalogued call
@@ -2873,7 +2879,7 @@ impl<'a> Extractor<'a> {
                 Some(_) => self.class_called(*c),
                 None => self
                     .typed_partial(*c)?
-                    .0
+                    .callable
                     .class_object(project)
                     .map(str::to_owned),
             },
@@ -2936,13 +2942,20 @@ impl<'a> Extractor<'a> {
     /// of a table, `POLICY[kind]`) of a named object, or of one of several, holding no
     /// positions: its type says so, and calling it runs what a call of the callable written out
     /// runs. One the function makes is [`Self::partial`]'s.
-    fn typed_partial(&self, var: VarId) -> Option<(Val, Held)> {
+    fn typed_partial(&self, var: VarId) -> Option<TypedPartial> {
         if self.partial(var).is_some() {
             return None;
         }
         match self.inferred.ty(var)? {
-            Ty::Partial(callable, held) if *held != Held::Positions => {
-                Some((callable.val()?, *held))
+            Ty::Partial(callable, held, keywords) if *held != Held::Positions => {
+                let val = callable.val()?;
+                let inner = self.cx.called_keywords(Some(&val));
+                Some(TypedPartial {
+                    names: Ty::named(callable).to_vec(),
+                    callable: val,
+                    held: *held,
+                    keywords: keywords.over(&inner),
+                })
             }
             _ => None,
         }
@@ -3203,12 +3216,13 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// Whether calling `var`, a bound method (`m = obj.method`), passes keywords the call does
-    /// not show: those of a `functools.partial` class attribute ([`Call::unseen_keywords`]).
-    fn calls_unseen_keywords(&self, var: VarId) -> bool {
-        self.bound_method(var).is_some_and(|(recv, method)| {
-            self.cx.calls_partial_with_keywords(self.val(recv), &method)
-        })
+    /// The keywords calling `var`, a bound method (`m = obj.method`), passes besides those the
+    /// call writes: those of a `functools.partial` class attribute ([`Call::held`]).
+    fn held_keywords(&self, var: VarId) -> HeldKeywords {
+        self.bound_method(var)
+            .map_or_else(HeldKeywords::default, |(recv, method)| {
+                self.cx.method_keywords(self.val(recv), &method)
+            })
     }
 
     /// The project class `recv.method(...)` constructs when `method` holds it: an attribute of
@@ -3231,7 +3245,7 @@ impl<'a> Extractor<'a> {
             None => match self.val(recv)? {
                 Val::Ref(owner) if !project.is_project_class(owner) => {
                     let member = project.object_named(&format!("{owner}.{method}"));
-                    let (callable, _) = self.cx.global_partial(&member)?;
+                    let (callable, ..) = self.cx.global_partial(&member)?;
                     callable.val()?.class_object(project)?.to_owned()
                 }
                 Val::Ref(owner) | Val::Inst(owner, _) | Val::Class(owner) => {
@@ -5808,7 +5822,6 @@ impl<'a> Extractor<'a> {
                 }
                 let callee = self.method_callee(*recv, method);
                 self.unresolved_access(method, Access::Call, *recv, span);
-                self.deep_copy(&callee, args, kwargs, *star_from, span);
                 // `obj.prop(...)` reads the property and calls the value read, which binds no
                 // receiver and changes no container `obj` is.
                 let calls_property = self.cx.calls_property(self.val(*recv), method);
@@ -5858,6 +5871,12 @@ impl<'a> Extractor<'a> {
                     }
                 };
                 let constructs = self.construction(kind);
+                let held = match (calls_property, &callee) {
+                    (true, _) | (false, Callee::Unresolved | Callee::TooMany(_)) => {
+                        HeldKeywords::default()
+                    }
+                    (false, _) => self.cx.method_keywords(self.val(*recv), method),
+                };
                 let call = Call {
                     dst: Some(*dst),
                     value: None,
@@ -5871,10 +5890,10 @@ impl<'a> Extractor<'a> {
                     recv_is_self,
                     constructs,
                     per_item: None,
-                    unseen_keywords: matches!(callee, Callee::Project(..))
-                        && self.cx.calls_partial_with_keywords(self.val(*recv), method),
+                    held: &held,
                     span,
                 };
+                self.deep_copy(&callee, call.passed(), span);
                 self.call_inst((bb, index), method, callee, &call);
             }
             InstKind::Call {
@@ -5896,12 +5915,7 @@ impl<'a> Extractor<'a> {
                     self.child_iteration(bb, FunctionId(id), *iterable, span);
                 }
                 // `make = functools.partial(f, ...); make(...)` calls `f` here.
-                let passed = Passed {
-                    args,
-                    kwargs,
-                    star_from: *star_from,
-                    recv: None,
-                };
+                let passed = Passed::written(args, kwargs, *star_from);
                 if let Some(v) = callee_var.filter(|v| self.val(*v).is_none())
                     && let Some(partial) = self
                         .partial(v)
@@ -5922,6 +5936,7 @@ impl<'a> Extractor<'a> {
                         // call, not a reference.
                         self.handed.extend(partial.calls.iter().copied());
                     }
+                    let held = self.held_keywords(partial.callable);
                     let call = Call {
                         dst: Some(*dst),
                         value: Some(partial.callable),
@@ -5935,7 +5950,7 @@ impl<'a> Extractor<'a> {
                         recv_is_self,
                         constructs: self.class_called(partial.callable),
                         per_item: None,
-                        unseen_keywords: self.calls_unseen_keywords(partial.callable),
+                        held: &held,
                         span,
                     };
                     self.call_inst((bb, index), callee, target, &call);
@@ -5953,6 +5968,7 @@ impl<'a> Extractor<'a> {
                     self.held_calls_complete.insert((bb, index), complete);
                     self.unresolved_access(&method, Access::Call, recv, span);
                     let (recv_origin, recv_is_self) = self.receiver(recv, bb);
+                    let held = self.cx.method_keywords(self.val(recv), &method);
                     let call = Call {
                         dst: Some(*dst),
                         value: *callee_var,
@@ -5966,7 +5982,7 @@ impl<'a> Extractor<'a> {
                         recv_is_self,
                         constructs: None,
                         per_item: None,
-                        unseen_keywords: self.calls_unseen_keywords(held),
+                        held: &held,
                         span,
                     };
                     self.call_inst((bb, index), &method, target, &call);
@@ -5977,10 +5993,15 @@ impl<'a> Extractor<'a> {
                     (None, Some(v)) => self.typed_partial(*v),
                     _ => None,
                 };
-                let callable = callee_val.or(partial.as_ref().map(|(c, _)| c));
+                let callable = callee_val.or(partial.as_ref().map(|p| &p.callable));
+                let held = match &partial {
+                    Some(p) => p.keywords.clone(),
+                    None => self.cx.called_keywords(callable),
+                };
                 let target = match (callee_var, &partial) {
-                    (Some(_), Some((c, held))) => {
-                        TypeCtx::through_partial(*held, self.cx.resolve_call(Some(c)))
+                    (Some(_), Some(p)) => {
+                        let named = |c: &str| self.cx.call_targets(Some(Recv::Ref(c)));
+                        (self.cx).partial_targets(&p.names, p.held, &p.keywords, named)
                     }
                     (Some(_), None) => self.cx.resolve_call(callable),
                     // Non-inlined comprehension (Python 3.11, `__comp_<function id>`) runs
@@ -5994,7 +6015,6 @@ impl<'a> Extractor<'a> {
                     let complete = self.cx.call_targets_complete(callable, &target);
                     self.held_calls_complete.insert((bb, index), complete);
                 }
-                self.deep_copy(&target, args, kwargs, *star_from, span);
                 let constructs = self.construction(kind);
                 let call = Call {
                     dst: Some(*dst),
@@ -6009,9 +6029,10 @@ impl<'a> Extractor<'a> {
                     recv_is_self: false,
                     constructs,
                     per_item: None,
-                    unseen_keywords: partial.is_some_and(|(_, held)| held == Held::Keywords),
+                    held: &held,
                     span,
                 };
+                self.deep_copy(&target, call.passed(), span);
                 self.call_inst((bb, index), callee, target, &call);
             }
             // A generator expression's body runs where it is consumed — almost always
@@ -6038,7 +6059,7 @@ impl<'a> Extractor<'a> {
                     recv_is_self: false,
                     constructs: None,
                     per_item: None,
-                    unseen_keywords: false,
+                    held: HeldKeywords::NONE,
                     span,
                 };
                 self.call(bb, &target, &call);
@@ -6351,7 +6372,7 @@ impl<'a> Extractor<'a> {
             recv_is_self,
             constructs: None,
             per_item: None,
-            unseen_keywords: false,
+            held: HeldKeywords::NONE,
             span,
         };
         match dst {
@@ -8068,6 +8089,18 @@ impl<'a> Extractor<'a> {
                         if params.len() <= pos {
                             params.resize(pos + 1, ArgOrigin::default());
                         }
+                        // A value a partial object holds is no object of this function.
+                        let v = match v {
+                            KwArg::Var(v) => v,
+                            KwArg::Held(fact) => {
+                                params[pos] = ArgOrigin::default();
+                                params[pos].binding = Some(ArgBinding {
+                                    fact: fact.and_then(|f| self.kept_fact(f.clone())),
+                                    ..ArgBinding::default()
+                                });
+                                continue;
+                            }
+                        };
                         params[pos] = self.origin(v);
                         params[pos].binding = Some(self.binding(v, loops));
                         handed.extend(self.handed_queue(key, pos, v));
@@ -8184,12 +8217,7 @@ impl<'a> Extractor<'a> {
                 // `@d def f` is `f = d(f)`: the call runs `d(f)`, which runs `f` on a worker.
                 for symbol in offloaders {
                     let offloaded: Vec<VarId> = call.value.into_iter().collect();
-                    let passed = Passed {
-                        args: &offloaded,
-                        kwargs: &[],
-                        star_from: None,
-                        recv: None,
-                    };
+                    let passed = Passed::written(&offloaded, &[], None);
                     self.external_call(bb, symbol, passed, call.is_awaited, call.span, true);
                 }
                 // The site the hand-overs above name comes first; the worker's follows it.
@@ -8577,9 +8605,9 @@ impl<'a> Extractor<'a> {
         } else {
             held.into_iter().chain(passed.iter().copied()).collect()
         };
-        let unseen_keywords = match member {
-            Some(name) => (self.cx).calls_partial_with_keywords(self.val(callable), name),
-            None => self.calls_unseen_keywords(target),
+        let held = match member {
+            Some(name) => (self.cx).method_keywords(self.val(callable), name),
+            None => self.held_keywords(target),
         };
         let handed = Call {
             dst: call.dst,
@@ -8596,7 +8624,7 @@ impl<'a> Extractor<'a> {
             recv_is_self,
             constructs: None,
             per_item: items.as_ref(),
-            unseen_keywords,
+            held: &held,
             span: call.span,
         };
         let per_item = per_item.map(|p| {
@@ -8639,12 +8667,7 @@ impl<'a> Extractor<'a> {
         let Some(slot) = catalog.and_then(|entry| self.cx.kb.unawaited_callable(entry)) else {
             return;
         };
-        let Some(callable) = resolver::passed_var(
-            call.args,
-            call.kwargs,
-            call.star_from,
-            (slot.arg, slot.param.as_deref()),
-        ) else {
+        let Some(callable) = call.passed().var((slot.arg, slot.param.as_deref())) else {
             return;
         };
         let target = self.partial(callable).map_or(callable, |p| p.callable);
@@ -8676,8 +8699,7 @@ impl<'a> Extractor<'a> {
         let Some(arg) = entry.offloads_executor_arg else {
             return entry.offloads_to;
         };
-        let executor =
-            resolver::passed_var(call.args, call.kwargs, call.star_from, (Some(arg), None));
+        let executor = call.passed().var((Some(arg), None));
         executor.map_or(OffloadsTo::ThreadOrProcess, |e| self.executor_target(e))
     }
 
@@ -9538,11 +9560,7 @@ impl<'a> Extractor<'a> {
         if entry.excluded {
             return;
         }
-        let case = entry.case_for(|i, k| {
-            resolver::passed_arg(passed.args, passed.kwargs, passed.star_from, (i, k), |v| {
-                self.arg_fact(v)
-            })
-        });
+        let case = entry.case_for(|i, k| passed.fact((i, k), |v| self.arg_fact(v)));
         // Stage 0-A filters: an awaited call never blocks the loop itself; loop-sensitive
         // effects (`DbQuery`, `UnpooledClientAlloc`, ...) are kept for EFF102 / EFF103. A schema
         // or setting statement is no data query, though running it still blocks.
@@ -9740,13 +9758,7 @@ impl<'a> Extractor<'a> {
         effects: &BTreeSet<ExecEffectKind>,
     ) -> u16 {
         let from_caller = entry.cases.iter().any(|c| {
-            resolver::passed_var(
-                passed.args,
-                passed.kwargs,
-                passed.star_from,
-                (c.arg, c.param.as_deref()),
-            )
-            .is_some_and(|v| {
+            passed.var((c.arg, c.param.as_deref())).is_some_and(|v| {
                 resolver::from_parameter(
                     &|d| self.defs.get(&d).copied(),
                     &|x, next| self.phi_inputs(x, next),
@@ -9784,7 +9796,7 @@ impl<'a> Extractor<'a> {
             .filter(|e| unconditional & crate::effect_bit(*e) == 0);
         let argument = entry
             .case_slot()
-            .and_then(|at| resolver::passed_var(passed.args, passed.kwargs, passed.star_from, at))
+            .and_then(|at| passed.var(at))
             .and_then(|v| self.own_param(v));
         let method = symbol.rsplit('.').next().unwrap_or(symbol);
         let receiver = passed
@@ -9899,7 +9911,7 @@ impl<'a> Extractor<'a> {
                 return None;
             }
             let at = (c.arg, c.param.as_deref());
-            let v = resolver::passed_var(passed.args, passed.kwargs, passed.star_from, at)?;
+            let v = passed.var(at)?;
             let (p, None) = self.param_alias.get(&v)? else {
                 return None;
             };
@@ -9927,7 +9939,7 @@ impl<'a> Extractor<'a> {
         let mut out = Vec::new();
         if let Some(param) = entry
             .case_slot()
-            .and_then(|at| resolver::passed_var(passed.args, passed.kwargs, passed.star_from, at))
+            .and_then(|at| passed.var(at))
             .and_then(|v| self.own_param(v))
         {
             for &e in effects {
@@ -10110,7 +10122,8 @@ impl StateCall<'_> {
     }
 }
 
-/// The arguments a call passes, as written.
+/// The arguments a call passes, as written, and the keywords a `functools.partial` object it
+/// calls holds.
 #[derive(Clone, Copy)]
 struct Passed<'c> {
     args: &'c [VarId],
@@ -10119,15 +10132,84 @@ struct Passed<'c> {
     star_from: Option<u8>,
     /// The bound receiver of a method call.
     recv: Option<VarId>,
+    /// [`Call::held`].
+    held: &'c HeldKeywords,
 }
 
-impl Passed<'_> {
+impl<'c> Passed<'c> {
     const NOTHING: Passed<'static> = Passed {
         args: &[],
         kwargs: &[],
         star_from: None,
         recv: None,
+        held: HeldKeywords::NONE,
     };
+
+    /// The arguments `args`, `kwargs` and `star_from` of a call passing nothing else.
+    fn written(
+        args: &'c [VarId],
+        kwargs: &'c [(Option<String>, VarId)],
+        star_from: Option<u8>,
+    ) -> Self {
+        Self {
+            args,
+            kwargs,
+            star_from,
+            recv: None,
+            held: HeldKeywords::NONE,
+        }
+    }
+
+    /// What the call binds to the parameter at position `index` that `keyword` also names
+    /// ([`resolver::bound_arg`]): a keyword held for it and not written is an argument with no
+    /// variable here, as one a mapping unpacked with `**` passes.
+    fn bound(&self, at: (Option<u8>, Option<&str>)) -> resolver::BoundArg {
+        match resolver::bound_arg(self.args, self.kwargs, self.star_from, at) {
+            resolver::BoundArg::Unbound if self.holds(at.1) => resolver::BoundArg::Unpacked,
+            bound => bound,
+        }
+    }
+
+    /// The variable the call passes there ([`Self::bound`]).
+    fn var(&self, at: (Option<u8>, Option<&str>)) -> Option<VarId> {
+        match self.bound(at) {
+            resolver::BoundArg::Var(v) => Some(v),
+            resolver::BoundArg::Unbound | resolver::BoundArg::Unpacked => None,
+        }
+    }
+
+    /// What the call passes there for the catalog's argument cases ([`resolver::passed_arg`]),
+    /// `fact` describing a variable: a held keyword's own fact.
+    fn fact(
+        &self,
+        at: (Option<u8>, Option<&str>),
+        fact: impl Fn(VarId) -> heki_kb::ArgFact,
+    ) -> Option<heki_kb::ArgFact> {
+        match resolver::bound_arg(self.args, self.kwargs, self.star_from, at) {
+            resolver::BoundArg::Unbound if self.holds(at.1) => Some(
+                at.1.and_then(|k| self.held.get(k))
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            _ => resolver::passed_arg(self.args, self.kwargs, self.star_from, at, fact),
+        }
+    }
+
+    /// Whether a held keyword may pass `keyword`.
+    fn holds(&self, keyword: Option<&str>) -> bool {
+        keyword.is_some_and(|k| self.held.open || self.held.get(k).is_some())
+    }
+}
+
+/// A `functools.partial` object a call reads ([`Extractor::typed_partial`]).
+struct TypedPartial {
+    callable: Val,
+    /// The named objects `callable` is one of.
+    names: Vec<String>,
+    held: Held,
+    /// The keywords a call through it passes, the callable's own among them when it is a module
+    /// global holding a partial object too ([`HeldKeywords::over`]).
+    keywords: HeldKeywords,
 }
 
 /// One call instruction as [`Extractor::call`] sees it.
@@ -10156,10 +10238,10 @@ struct Call<'c> {
     /// A builtin or a pool calls the callees once per item (`CallSite::per_item`), passing them
     /// these items: `dst` holds what the API returns, never what they return.
     per_item: Option<&'c PassedItems>,
-    /// The call passes keywords the code does not show, which may bind any parameter: those a
-    /// `functools.partial` object of a class attribute holds
-    /// ([`TypeCtx::calls_partial_with_keywords`]).
-    unseen_keywords: bool,
+    /// The keywords a `functools.partial` object the call calls holds, which the code does not
+    /// show (a table's item, a module global, a class attribute: [`TypeCtx::method_keywords`],
+    /// [`TypeCtx::called_keywords`]); one the call writes replaces it.
+    held: &'c HeldKeywords,
     span: Span,
 }
 
@@ -10170,6 +10252,7 @@ impl<'c> Call<'c> {
             kwargs: self.kwargs,
             star_from: self.star_from,
             recv: self.recv_var,
+            held: self.held,
         }
     }
 }
@@ -10183,7 +10266,7 @@ struct Bindings<'c> {
     /// Each keyword the call passes by name ([`Keywords`]) with the parameter it binds
     /// ([`FunctionDecl::keyword_param`]); one binding none lands in `**kwargs`, or the call
     /// raises `TypeError`.
-    keywords: Vec<(Cow<'c, str>, VarId, Option<usize>)>,
+    keywords: Vec<(Cow<'c, str>, KwArg<'c>, Option<usize>)>,
     /// `*` unpacking, or `**` unpacking of anything but a constant dict display, may pass any
     /// parameter an argument binds.
     unpacks: bool,

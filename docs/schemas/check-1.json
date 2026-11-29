@@ -177,7 +177,7 @@
           "type": "string"
         },
         "unresolved_sites": {
-          "description": "Every site of an effect boundary's `unresolved-calls` or `unresolved-writes` report\n(`sites` counts them), ordered by path, line, and column: those the walk from the scope\nfunction records, not the code behind them, which heki does not follow. Written to JSON\nonly when not empty; no other output writes them.",
+          "description": "Every site of an effect boundary's `unresolved-calls`, `unresolved-writes`, or\n`unresolved-reads` report (`sites` counts them), ordered by path, line, and column: those\nthe walk from the scope function records, not the code behind them, which heki does not\nfollow. Written to JSON only when not empty; no other output writes them.",
           "items": {
             "$ref": "#/$defs/UnresolvedSite"
           },
@@ -203,6 +203,13 @@
         "fix"
       ],
       "type": "object"
+    },
+    "ReadAccess": {
+      "description": "The `access` of an [`UnresolvedRead`].",
+      "enum": [
+        "read"
+      ],
+      "type": "string"
     },
     "RelatedLocation": {
       "additionalProperties": false,
@@ -346,16 +353,70 @@
       ],
       "type": "object"
     },
+    "UnresolvedRead": {
+      "additionalProperties": false,
+      "description": "A read, on an object of unknown class, of an attribute the boundary names, or a read under a\nname heki cannot read on an object that may have one.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/ReadAccess",
+          "description": "`read`: what tells a read from a write, which has the other fields too."
+        },
+        "attribute": {
+          "description": "The attribute read; `null` for a name computed at run time (`getattr(obj, name)`,\n`vars(obj).pop(name)`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "column": {
+          "description": "The 1-based byte column of the read.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "function": {
+          "description": "The function holding the read, by fully qualified name.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "How it is read: `direct_attr`, `get_attr` (also `object.__getattribute__`), `has_attr`,\nor `dict_direct` (an item of `__dict__` or `vars(obj)`).",
+          "type": "string"
+        },
+        "line": {
+          "description": "The 1-based line of the read.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The file, as reports print paths.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "column",
+        "function",
+        "attribute",
+        "kind",
+        "access"
+      ],
+      "type": "object"
+    },
     "UnresolvedSite": {
       "anyOf": [
         {
           "$ref": "#/$defs/UnresolvedCall"
         },
         {
+          "$ref": "#/$defs/UnresolvedRead"
+        },
+        {
           "$ref": "#/$defs/UnresolvedWrite"
         }
       ],
-      "description": "A site an effect boundary with `unresolved = \"report\"` cannot judge, one of those its\n`unresolved-calls` or `unresolved-writes` report stands for."
+      "description": "A site an effect boundary with `unresolved = \"report\"` cannot judge, one of those its\n`unresolved-calls`, `unresolved-writes`, or `unresolved-reads` report stands for."
     },
     "UnresolvedWrite": {
       "additionalProperties": false,

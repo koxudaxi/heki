@@ -98,13 +98,16 @@ pub struct AllowedExample {
 }
 
 /// A site an effect boundary with `unresolved = "report"` cannot judge, one of those its
-/// `unresolved-calls` or `unresolved-writes` report stands for.
+/// `unresolved-calls`, `unresolved-writes`, or `unresolved-reads` report stands for.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
 )]
 #[serde(untagged)]
 pub enum UnresolvedSite {
     Call(UnresolvedCall),
+    // Before `Write`, whose fields a read has too: an untagged value takes the first variant
+    // that reads it, and only a read has `access`.
+    Read(UnresolvedRead),
     Write(UnresolvedWrite),
 }
 
@@ -162,10 +165,47 @@ pub struct UnresolvedWrite {
     pub kind: String,
 }
 
+/// A read, on an object of unknown class, of an attribute the boundary names, or a read under a
+/// name heki cannot read on an object that may have one.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[schemars(deny_unknown_fields)]
+pub struct UnresolvedRead {
+    /// The file, as reports print paths.
+    #[serde(serialize_with = "report_path")]
+    #[schemars(with = "String")]
+    pub path: PathBuf,
+    /// The 1-based line of the read.
+    pub line: u32,
+    /// The 1-based byte column of the read.
+    pub column: u32,
+    /// The function holding the read, by fully qualified name.
+    pub function: String,
+    /// The attribute read; `null` for a name computed at run time (`getattr(obj, name)`,
+    /// `vars(obj).pop(name)`).
+    pub attribute: Option<String>,
+    /// How it is read: `direct_attr`, `get_attr` (also `object.__getattribute__`), `has_attr`,
+    /// or `dict_direct` (an item of `__dict__` or `vars(obj)`).
+    pub kind: String,
+    /// `read`: what tells a read from a write, which has the other fields too.
+    pub access: ReadAccess,
+}
+
+/// The `access` of an [`UnresolvedRead`].
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadAccess {
+    Read,
+}
+
 impl UnresolvedSite {
     pub fn path_mut(&mut self) -> &mut PathBuf {
         match self {
             Self::Call(c) => &mut c.path,
+            Self::Read(r) => &mut r.path,
             Self::Write(w) => &mut w.path,
         }
     }
@@ -285,10 +325,10 @@ pub struct Diagnostic {
     /// only when above 1.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub sites: u32,
-    /// Every site of an effect boundary's `unresolved-calls` or `unresolved-writes` report
-    /// (`sites` counts them), ordered by path, line, and column: those the walk from the scope
-    /// function records, not the code behind them, which heki does not follow. Written to JSON
-    /// only when not empty; no other output writes them.
+    /// Every site of an effect boundary's `unresolved-calls`, `unresolved-writes`, or
+    /// `unresolved-reads` report (`sites` counts them), ordered by path, line, and column: those
+    /// the walk from the scope function records, not the code behind them, which heki does not
+    /// follow. Written to JSON only when not empty; no other output writes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unresolved_sites: Vec<UnresolvedSite>,
     /// What the report shares with others that output may fold into one: the blocking root cause
@@ -1365,6 +1405,14 @@ impl RatchetBaseline {
             }
         }
         out
+    }
+
+    /// Whether the stale entry `entry` ([`Self::compare`]) still allows more than `found`, the
+    /// sites of its key with others the comparison did not see (reports a run withholds): in
+    /// this baseline's terms for a key of one place; a group entry can shrink to the groups of
+    /// [`StaleEntry::within`] whatever else is found.
+    pub fn shrinks(&self, entry: &StaleEntry, found: Tally) -> bool {
+        entry.key.is_group() || entry.allowed.shrinks_to(found, self.version)
     }
 
     /// The key this baseline holds the report `d` under: its own, or, for a report of a name an

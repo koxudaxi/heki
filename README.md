@@ -201,6 +201,12 @@ can miss a rule written in its instructions, but not a contract that `heki check
   (experimental) writes the configuration, a Ratchet baseline of today's reports, and the Agent
   Skill and an `AGENTS.md` section in one run.
 - List `heki.toml` and `heki-baseline.toml` in `CODEOWNERS`: moving a wall takes a review.
+- With `allowance-reasons = "required"`, every exception in an `allowed-*` list comes from a
+  group that says why ([Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances)).
+- With `baseline-exact = true`, a baseline entry that can shrink fails the run, so a fixed finding
+  cannot come back unnoticed ([Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines)).
+- With `unused-allowances = "error"`, an exception in an owner contract that no longer allows
+  any access fails the run, so it cannot hide a later break ([Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances)).
 - Run `heki check --report-suppressed <PATH>` in CI: it lists every inline `# heki: ignore` and `# noqa`
   that silences a report, so a change that goes around a wall shows in review ([details](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)).
 - A contract's `message` starts the help line of its reports, so the agent reads it as the fix.

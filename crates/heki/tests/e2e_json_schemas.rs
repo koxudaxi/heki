@@ -191,6 +191,7 @@ allowed-readers = [\"app.Store.*\"]
 const BLIND: &str = "\
 def run(text, thing):
     thing.value = text.strip()
+    return thing.value
 ";
 
 const BOUNDARY: &str = "\
@@ -199,6 +200,8 @@ name = \"blind\"
 scopes = [\"app.run\"]
 write-universe = [\"Model.value\"]
 allow-writes = []
+read-universe = [\"Model.value\"]
+allow-reads = []
 unresolved = \"report\"
 ";
 
@@ -256,6 +259,7 @@ fn the_diagnostics_array_meets_its_schema() {
         "TextEdit",
         "AllowedExample",
         "UnresolvedCall",
+        "UnresolvedRead",
         "UnresolvedWrite",
         "Span",
     ] {
@@ -858,6 +862,7 @@ fn the_inspect_output_meets_its_schema() {
         "Returns",
         "OriginsInfo",
         "SharedWith",
+        "CalleeEntry",
         "CallersInfo",
         "CallerEntry",
         "Report",

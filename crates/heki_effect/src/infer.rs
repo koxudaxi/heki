@@ -37,7 +37,7 @@ use crate::resolver::{
     Val,
 };
 use crate::stub_types::{self, Index};
-use crate::types::{Added, Args, Change, Container, Elem, Held, Obj, Operands, Ty};
+use crate::types::{Added, Args, Change, Container, Elem, Held, HeldKeywords, Obj, Operands, Ty};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use heki_ir::{
@@ -2337,6 +2337,20 @@ impl<'e, 'a> Engine<'e, 'a> {
         )
     }
 
+    /// [`crate::partial::held_fact`] of `var`, a value a `functools.partial` object holds.
+    fn held_fact(&self, var: VarId) -> ArgFact {
+        let name_of = |n| match self.need(n).ok().flatten()? {
+            Ty::Ref(fqn) => Some(fqn.clone()),
+            _ => None,
+        };
+        crate::partial::held_fact(
+            |d| self.shape.inst(d),
+            name_of,
+            &|inst| self.cx.module_constant(inst, &name_of),
+            var,
+        )
+    }
+
     fn step(&self, inst: &Inst) -> Step {
         let cx = self.cx;
         if let Some(namespace) = self.namespace(&inst.kind) {
@@ -3065,17 +3079,17 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
             // `next(it, default)`: a `None` default adds nothing.
             "builtins.next" if !args.is_empty() => {
-                let default = bound_elem(call.bound(1, None), |d| self.fact(d).elem());
-                return item_ty(items(0).join(&default));
+                return item_ty(items(0).join(&self.passed_default(call, 1)));
             }
             "functools.partial" if !args.is_empty() => {
                 let held = crate::partial::parts(args, call.kwargs, call.star_from)
                     .map_or(Held::Positions, |(_, held, kwargs, open)| {
                         Held::of(held, open, kwargs)
                     });
+                let keywords = HeldKeywords::of(call.kwargs, |v| self.held_fact(v));
                 return Ok(self
                     .need(args[0])?
-                    .map(|t| Ty::Partial(Box::new(t.clone()), held)));
+                    .map(|t| Ty::Partial(Box::new(t.clone()), held, keywords)));
             }
             // `typing.cast(T, value)` returns `value`, which `T` declares.
             _ if CASTS.contains(&fqn) && !args.is_empty() => {
@@ -3144,7 +3158,6 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     fn method_call(&self, recv: VarId, method: &str, call: Passed<'_>) -> Step {
-        let args = call.args;
         let cx = self.cx;
         let r = self.need(recv)?;
         if let Some(member) = self.module_member(r, method) {
@@ -3161,7 +3174,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
         if let Some(o) = r.and_then(Ty::obj)
             && let Some(item) = self
-                .container_method(o, method, args)
+                .container_method(o, method, call)
                 .or_else(|| self.held_value(o, method, call))
         {
             return item_ty(item);
@@ -3180,17 +3193,16 @@ impl<'e, 'a> Engine<'e, 'a> {
         // The held classes are library classes, so the method is the catalog's `Class.method`.
         let symbol = format!("{}.{method}", cx.project.canonical(&o.class));
         let returns = cx.catalog(&symbol)?.returns_held?;
-        let Some(at) = returns.default.map(usize::from) else {
-            return Some((**held).clone());
-        };
-        // A `*` argument may pass the default.
-        if call.star_from.is_some_and(|s| usize::from(s) <= at) {
-            return Some(Elem::Unknown);
-        }
-        Some(match call.args.get(at) {
-            Some(default) => held.join(&self.fact(*default).elem()),
+        Some(match returns.default {
+            Some(at) => held.join(&self.passed_default(call, at)),
             None => (**held).clone(),
         })
+    }
+
+    /// The item the default a call passes by position `at` adds to what the method returns:
+    /// none when the call passes none, unknown when `*` unpacking may pass it.
+    fn passed_default(&self, call: Passed<'_>, at: u8) -> Elem {
+        bound_elem(call.bound(at, None), |d| self.fact(d).elem())
     }
 
     /// The class the static type of a member of `recv` comes from, whether the lookup starts
@@ -3404,8 +3416,11 @@ impl<'e, 'a> Engine<'e, 'a> {
                 // Whether it binds the instance or not, the partial object calls the callable it
                 // holds, which gives what it returns.
                 ([], None, Some(partial)) => {
-                    let callable =
-                        Ty::Partial(Box::new(cx.named(&partial.callable)), partial.held());
+                    let callable = Ty::Partial(
+                        Box::new(cx.named(&partial.callable)),
+                        partial.held(),
+                        partial.keywords.clone(),
+                    );
                     self.called(&callable, call)
                 }
                 _ => None,
@@ -3488,7 +3503,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         .flatten();
                     if let Some(item) = view
                         .as_ref()
-                        .and_then(|v| self.container_method(v, method, call.args))
+                        .and_then(|v| self.container_method(v, method, call))
                     {
                         return match item {
                             Elem::Of(t) => Some(t),
@@ -3522,7 +3537,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             Ty::Ref(fqn) => named(fqn, CalledThrough::Name),
             Ty::Class(fqn) => named(fqn, CalledThrough::ClassObject),
             // What the partial object binds shifts the arguments: they are not followed.
-            Ty::Partial(inner, _) => self.called(inner, Passed::unknown()),
+            Ty::Partial(inner, ..) => self.called(inner, Passed::unknown()),
             Ty::OneOf(fqns) => join_all(fqns.iter().map(|fqn| named(fqn, CalledThrough::Name))),
             other => {
                 let depth = self.call_depth.get();
@@ -3568,13 +3583,10 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// What a method of a container with known arguments returns: the views and values of a
     /// mapping, and the item `pop` removes.
-    fn container_method(&self, o: &Obj, method: &str, args: &[VarId]) -> Option<Elem> {
+    fn container_method(&self, o: &Obj, method: &str, call: Passed<'_>) -> Option<Elem> {
         let view = |class: &str, item: Elem| Elem::Of(Ty::container(class, Args::items(item)));
         // A `None` default adds nothing.
-        let or_default = |v: &Elem| match args.get(1) {
-            Some(d) => v.join(&self.fact(*d).elem()),
-            None => v.clone(),
-        };
+        let or_default = |v: &Elem| v.join(&self.passed_default(call, 1));
         Some(match (&o.args, method) {
             (Args::Map(k, v), "items") => {
                 view("typing.ItemsView", pair((**k).clone(), (**v).clone()))
