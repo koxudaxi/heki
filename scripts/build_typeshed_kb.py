@@ -20,7 +20,10 @@ Rows, one per line, tab separated:
   in a private module of a class a public module re-exports).
 - `F <fqn> <kind> <result>...`: what a call returns; kind `f` (a module function), `m` (a method),
   `c` (a class or static method). A result of `__getitem__` may start with `i:` (the subscript is
-  no slice) or `s:` (a slice); the results of one row are joined.
+  no slice) or `s:` (a slice); where the overloads of another call give different results, each
+  starts with `p<least>-<most>:`, the number of arguments a call passing them all by position
+  passes to that overload (`<most>` empty: any number). The results that hold for a call are
+  joined.
 - `R <fqn> <type>`: what reading an attribute or a property gives.
 - `V <fqn> <type>`: what a module variable holds, by its annotation (`sys.stdout`,
   `os.environ`); a read of the variable is followed once, to the members of that type.
@@ -661,8 +664,10 @@ class Table:
         self._mro[fqn] = linear
         return linear
 
-    def result(self, defs: list[FuncDef], scope: Scope, subscript: bool) -> list[str]:
-        alts = []
+    def result(
+        self, defs: list[FuncDef], scope: Scope, subscript: bool, called: bool = True
+    ) -> list[str]:
+        typed = []
         for d in defs:
             t = self.convert.convert(d.node.returns, scope)
             if t == NONE or t == NEVER:
@@ -670,6 +675,14 @@ class Table:
             text = serialize(union([t]))
             if subscript:
                 text = f"{subscript_condition(d, scope, self.convert)}{text}"
+            typed.append((d, text))
+        # Overloads giving different results are told apart by how many arguments a call
+        # passes by position; a subscript's are told apart by its index.
+        by_positions = called and not subscript and len({text for _, text in typed}) > 1
+        alts = []
+        for d, text in typed:
+            if by_positions:
+                text = f"{positions_condition(d)}{text}"
             if text not in alts:
                 alts.append(text)
         if all(a.rpartition(":")[2] == "?" for a in alts):
@@ -694,7 +707,7 @@ class Table:
                     continue
                 getters = [d for d in defs if d.kind == "p"]
                 if getters:
-                    alts = self.result(getters, scope, False)
+                    alts = self.result(getters, scope, False, called=False)
                     if alts:
                         out.add(f"R\t{name}.{method}\t{'|'.join(alts)}")
                     continue
@@ -762,6 +775,18 @@ def positional_parameters(defs: list[FuncDef]) -> list[str] | None:
         tokens.append("/")
     tokens.extend(longest[positional_only:])
     return tokens
+
+
+def positions_condition(d: FuncDef) -> str:
+    """`p<least>-<most>:`, the number of arguments a call passing them all by position passes to
+    the definition `d` (the receiver left out); `<most>` is empty when `d` takes `*args`."""
+    args = d.node.args
+    params = args.posonlyargs + args.args
+    if d.kind == "m" or "classmethod" in decorator_names(d.node):
+        params = params[1:]
+    least = max(len(params) - len(args.defaults), 0)
+    most = "" if args.vararg else str(len(params))
+    return f"p{least}-{most}:"
 
 
 def is_old_positional_only(name: str) -> bool:

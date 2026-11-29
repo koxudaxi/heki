@@ -236,8 +236,9 @@ pub enum Args {
     Returns(Box<Ty>),
     /// The type arguments an annotation gives an instance of a project class with type
     /// parameters (`Site[Schema]`), by position: what its attributes annotated with a parameter
-    /// hold (`crate::resolver::ClassDecl::param_attrs`). An argument that may be `None` is
-    /// unknown.
+    /// hold (`crate::resolver::ClassDecl::param_attrs`); or the arguments of a library class
+    /// that is no generic container (`re.Match[str]`), for the `~N` of its stub rows
+    /// (`crate::stub_types`). An argument that may be `None` is unknown.
     TypeArgs(Vec<Elem>),
 }
 
