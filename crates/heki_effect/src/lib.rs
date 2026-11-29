@@ -1421,6 +1421,10 @@ pub struct EffectSummary {
     /// Writes to `invalidation` targets that some normal path leaves unannounced: the function's
     /// own, and those the private helpers it calls pass up (`MUT208`; propagated).
     pub unmet_invalidation: BTreeSet<UnmetWrite>,
+    /// `invalidation` contracts (bits) whose `exempt-writers` name the function and whose
+    /// writes some normal path would leave unannounced without that: the writes of
+    /// [`Self::unmet_invalidation`] its exemption removes (`unused-allowances`; propagated).
+    pub exempt_unannounced: u64,
     /// Parameters the function may keep beyond the call: stored in an object, a container, a
     /// global, or a closure cell, yielded, captured by a closure, handed to code heki does not
     /// follow, or to a project function that keeps them. Reading, writing, or passing a

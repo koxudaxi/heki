@@ -379,3 +379,333 @@ fn an_access_through_a_protocol_marks_only_the_contracts_whose_target_it_accesse
         assert!(stdout.contains(code), "{code}: {stdout}");
     }
 }
+
+/// An `import-boundaries` project: `pkg.api` imports `pkg.core`, which imports the forbidden
+/// `pkg.db`; `pkg.cli` (exempt) imports `pkg.core` too, and `pkg.tools` (exempt) only `os`.
+fn import_project(name: &str, reach: &str, paths: &[&str]) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP201\"]\n\n\
+             [tool.heki.groups]\nlegacy = {{ reason = \"The old CLI loads the store.\", entries = [\"pkg.tools\"] }}\n\n\
+             [[tool.heki.import-boundaries]]\nname = \"no-db\"\nimporters = [\"pkg.api\", \"pkg.cli\", \"pkg.tools\"]\n\
+             exempt-importers = [\"pkg.cli\", \"@legacy\"]\nforbidden-imports = [\"pkg.db\"]\n\
+             allowed-imports = [\"pkg.core\", \"pkg.db\"]\n\
+             ignored-imports = [\"pkg.core -> pkg.db\", \"pkg.web -> pkg.db\"]\n{reach}\n\
+             unused-allowances = \"error\"\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/core.py", "import pkg.db\n")
+    .write("pkg/db.py", "")
+    .write("pkg/web.py", "")
+    .write("pkg/api.py", "import pkg.core\n")
+    .write("pkg/cli.py", "import pkg.core\n")
+    .write("pkg/tools.py", "import os\n");
+    for path in paths {
+        p.write(path, "");
+    }
+    p
+}
+
+#[test]
+fn import_boundaries_judge_their_allowing_keys() {
+    // Each import judged by itself: `pkg.core` is no importer, so its pair accepts nothing, and
+    // `pkg.core` is no forbidden module, so its allowed entry allows nothing.
+    let p = import_project("unused_allowances_imports", "", &[]);
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "error: `allowed-imports` entry `pkg.core` of import-boundaries `no-db` allowed no access",
+            "error: `allowed-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
+            "error: `exempt-importers` entry `pkg.cli` of import-boundaries `no-db` allowed no access",
+            "error: `exempt-importers` entry `pkg.tools` of import-boundaries `no-db` allowed no access",
+            "error: `ignored-imports` entry `pkg.core -> pkg.db` of import-boundaries `no-db` allowed no access",
+            "error: `ignored-imports` entry `pkg.web -> pkg.db` of import-boundaries `no-db` allowed no access",
+        ],
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "(from group `legacy` at pyproject.toml:8, reason \"The old CLI loads the store.\""
+        ),
+        "{stderr}"
+    );
+    assert_eq!(code, 1, "{stderr}");
+}
+
+#[test]
+fn a_walk_marks_the_entries_on_its_chains() {
+    // `pkg.cli` reaches `pkg.db` through `pkg.core` once its exemption is gone, and the walk
+    // from `pkg.api` stops at the accepted pair.
+    let p = import_project("unused_allowances_import_walk", "reach = \"all\"", &[]);
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "error: `allowed-imports` entry `pkg.core` of import-boundaries `no-db` allowed no access",
+            "error: `allowed-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
+            "error: `exempt-importers` entry `pkg.tools` of import-boundaries `no-db` allowed no access",
+            "error: `ignored-imports` entry `pkg.web -> pkg.db` of import-boundaries `no-db` allowed no access",
+        ],
+        "{stderr}"
+    );
+    // An allowed module the contract forbids is used; a partial run judges nothing.
+    p.write("pkg/api.py", "import pkg.core\nimport pkg.db\n");
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert!(!stderr.contains("entry `pkg.db` of"), "{stderr}");
+    p.write("pkg/other/__init__.py", "");
+    let (_, _, stderr) = p.heki(&["check", "pkg/other"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+}
+
+/// An `invalidation` project: `bulk_load` writes and announces nothing, `batch` announces
+/// what its helper writes, `reader` writes nothing, and `edit` writes only when `migrate`, an
+/// exempt writer, calls it.
+const OPS: &str = "\
+from pkg.model import Model, Store
+
+
+def bulk_load(m: Model) -> None:
+    m.items = [1]
+
+
+def _fill(m: Model) -> None:
+    m.items = [2]
+
+
+def batch(m: Model, s: Store) -> None:
+    _fill(m)
+    s.changed()
+
+
+def reader(m: Model) -> int:
+    return len(m.items)
+
+
+def edit(m: Model) -> None:
+    m.items = [3]
+
+
+def migrate(m: Model) -> None:
+    edit(m)
+";
+
+#[test]
+fn invalidation_judges_its_exempt_writers() {
+    let p = Project::new("unused_allowances_invalidation");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\"]\n\n\
+         [[tool.heki.invalidation]]\nname = \"index\"\ntargets = [\"pkg.model.Model.items\"]\n\
+         invalidators = [\"pkg.model:Store.changed\"]\n\
+         exempt-writers = [\"pkg.ops:bulk_load\", \"pkg.ops:batch\", \"pkg.ops:reader\", \"pkg.ops:migrate\"]\n\
+         unused-allowances = \"warning\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "class Model:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n\n\
+         class Store:\n    def changed(self) -> None:\n        pass\n",
+    )
+    .write("pkg/ops.py", OPS);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "warning: `exempt-writers` entry `pkg.ops:batch` of invalidation `index` allowed no access",
+            "warning: `exempt-writers` entry `pkg.ops:reader` of invalidation `index` allowed no access",
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.contains("MUT208"), "{stdout}");
+}
+
+/// A project with one `import-boundaries` contract (`contract` is the rest of its keys), the
+/// empty modules `pkg.db` and `pkg.rel`, and `files` written next to them.
+fn contract_project(name: &str, contract: &str, files: &[(&str, &str)]) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP201\", \"IMP202\"]\n\n\
+             [[tool.heki.import-boundaries]]\nname = \"no-db\"\nunused-allowances = \"error\"\n{contract}\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/db.py", "")
+    .write("pkg/rel.py", "");
+    for (path, text) in files {
+        p.write(path, text);
+    }
+    p
+}
+
+#[test]
+fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
+    let importers = "importers = [\"pkg.api\"]\nforbidden-imports = [\"pkg.db\"]\n";
+    // The accepted import is one the contract forbids: used, in a statement check and in a walk.
+    for reach in ["", "reach = \"all\"\n"] {
+        let p = contract_project(
+            "unused_allowances_ignored_used",
+            &format!("{importers}ignored-imports = [\"pkg.api -> pkg.db\"]\n{reach}"),
+            &[("pkg/api.py", "import pkg.db\n")],
+        );
+        let (code, _, stderr) = p.heki(&["check"]);
+        assert!(unused(&stderr).is_empty(), "{reach}: {stderr}");
+        assert_eq!(code, 0, "{reach}: {stderr}");
+    }
+    // The accepted import is one the contract allows anyway: unused. A walk marks the pair
+    // that cuts it without asking, so only the statement check judges it.
+    let p = contract_project(
+        "unused_allowances_ignored_unused",
+        &format!("{importers}ignored-imports = [\"pkg.api -> pkg.rel\"]\n"),
+        &[("pkg/api.py", "import pkg.rel\n")],
+    );
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "error: `ignored-imports` entry `pkg.api -> pkg.rel` of import-boundaries `no-db` allowed no access"
+        ],
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_accepted_import_of_a_relative_module_is_used_only_where_it_is_written_in_full() {
+    let contract = "importers = [\"pkg.api\"]\nallowed-imports = [\"<stdlib>\"]\n\
+                    relative-imports = [\"pkg.rel\"]\nignored-imports = [\"pkg.api -> pkg.rel\"]\n";
+    for (import, used) in [("import pkg.rel", true), ("from . import rel", false)] {
+        let p = contract_project(
+            "unused_allowances_ignored_relative",
+            contract,
+            &[("pkg/api.py", &format!("{import}\n"))],
+        );
+        let (_, _, stderr) = p.heki(&["check"]);
+        let ignored = unused(&stderr)
+            .into_iter()
+            .filter(|l| l.contains("`ignored-imports`"))
+            .count();
+        assert_eq!(ignored, usize::from(!used), "{import}: {stderr}");
+    }
+}
+
+#[test]
+fn a_module_of_relative_imports_is_allowed_where_a_walk_reaches_it() {
+    let p = contract_project(
+        "unused_allowances_walk_relative",
+        "importers = [\"pkg.api\"]\nallowed-imports = [\"<stdlib>\"]\nrelative-imports = [\"pkg.rel\"]\n\
+         reach = \"all\"\n",
+        &[("pkg/api.py", "from . import rel\n")],
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert!(!stderr.contains("IMP201"), "{stderr}");
+    assert_eq!(
+        unused(&stderr),
+        [
+            "error: `allowed-imports` entry `<stdlib>` of import-boundaries `no-db` allowed no access"
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 1, "{stderr}");
+}
+
+#[test]
+fn an_allowed_pattern_covering_an_open_import_is_used_only_where_the_contract_may_break() {
+    let by_name = "import importlib\n\n\ndef plugin(name: str) -> object:\n    \
+                   return importlib.import_module(f\"pkg.plugins.{name}\")\n";
+    let unused_entry = "error: `allowed-imports` entry `pkg.plugins.*` of import-boundaries `no-db` allowed no access";
+    for (contract, is_used) in [
+        // Nothing forbidden: the open import may break the contract by not being allowed.
+        (
+            "allowed-imports = [\"<stdlib>\", \"pkg.plugins.*\"]\nunresolved = \"report\"\n",
+            true,
+        ),
+        // The open import is not reported without `unresolved = "report"`.
+        (
+            "allowed-imports = [\"<stdlib>\", \"pkg.plugins.*\"]\n",
+            false,
+        ),
+        // A forbidden pattern that may match under the head, or none that can.
+        (
+            "forbidden-imports = [\"pkg.*\"]\nallowed-imports = [\"pkg.plugins.*\"]\nunresolved = \"report\"\n",
+            true,
+        ),
+        (
+            "forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.plugins.*\"]\nunresolved = \"report\"\n",
+            false,
+        ),
+    ] {
+        let p = contract_project(
+            "unused_allowances_open_import",
+            &format!("importers = [\"app\"]\n{contract}"),
+            &[("pkg/plugins/__init__.py", ""), ("app.py", by_name)],
+        );
+        let (_, _, stderr) = p.heki(&["check"]);
+        assert_eq!(
+            unused(&stderr).iter().any(|l| l == unused_entry),
+            !is_used,
+            "{contract}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn an_exempt_importer_reading_a_forbidden_module_by_value_is_used_with_module_reads() {
+    let reads = "import pkg\n\n\ndef run():\n    return pkg.db\n";
+    for (module_reads, is_used) in [("module-reads = \"report\"\n", true), ("", false)] {
+        let p = contract_project(
+            "unused_allowances_exempt_module_read",
+            &format!(
+                "importers = [\"pkg.*\"]\nforbidden-imports = [\"pkg.db\"]\n\
+                 exempt-importers = [\"pkg.cli\"]\n{module_reads}"
+            ),
+            &[
+                ("pkg/__init__.py", "from . import db\n"),
+                ("pkg/cli.py", reads),
+            ],
+        );
+        let (_, _, stderr) = p.heki(&["check"]);
+        let expected: &[&str] = if is_used {
+            &[]
+        } else {
+            &[
+                "error: `exempt-importers` entry `pkg.cli` of import-boundaries `no-db` allowed no access",
+            ]
+        };
+        assert_eq!(unused(&stderr), expected, "{module_reads}: {stderr}");
+    }
+}
+
+/// A chain of `modules` project modules, each importing the next, the last one `json`, under
+/// a contract judging every module of it.
+fn long_chain(name: &str, modules: usize, contract: &str) -> Project {
+    let p = contract_project(name, contract, &[("c/__init__.py", "")]);
+    for i in 0..modules {
+        let next = if i + 1 < modules {
+            format!("import c.m{}\n", i + 1)
+        } else {
+            "import json\n".to_owned()
+        };
+        p.write(&format!("c/m{i}.py"), &next);
+    }
+    p
+}
+
+#[test]
+fn a_walk_past_its_budget_marks_every_allowance_of_its_contract() {
+    // Each of the 2,000 modules walks the rest of the chain: the walks share one budget, so
+    // the later ones cannot tell which entries they need.
+    let p = long_chain(
+        "unused_allowances_walk_budget",
+        2_000,
+        "importers = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n\
+         allowed-imports = [\"pkg.rel\"]\nignored-imports = [\"c.m1 -> c.m2\"]\n",
+    );
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+}

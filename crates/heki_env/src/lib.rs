@@ -507,6 +507,9 @@ pub struct ImportBoundaryRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
+    /// allowing keys that allowed no import; `"ignore"` (default) does not.
+    pub unused_allowances: Option<UnusedAllowances>,
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
@@ -729,6 +732,9 @@ pub struct InvalidationRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of
+    /// `exempt-writers` that let no write go unannounced; `"ignore"` (default) does not.
+    pub unused_allowances: Option<UnusedAllowances>,
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
@@ -1742,6 +1748,7 @@ import-probes = "report"
                 include_overrides: Some(true),
                 message: Some("announce the change to the store".into()),
                 fail: None,
+                unused_allowances: None,
                 allowance_reasons: None,
                 source: None,
                 entry_sources: BTreeMap::new(),

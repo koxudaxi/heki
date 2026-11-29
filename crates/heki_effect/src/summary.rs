@@ -6850,21 +6850,24 @@ impl<'a> Extractor<'a> {
             let initializer = invalidation::is_initializer(self.key);
             let own_init = invalidation::builds_written_object(initializer, reach, obj.params);
             // The class and its project bases: a target class covers its subclasses.
-            let mut mask = c.target_of(&ContractClass::lineage(c, self.cx.project, &class), attr);
+            let mask = c.target_of(&ContractClass::lineage(c, self.cx.project, &class), attr);
+            let mut exempt = 0;
             if mask != 0 {
                 let key = self.key;
                 let overriding =
                     (self.summary.override_roles.as_deref()).map_or(0, |roles| roles.exempt_writer);
-                mask &= !*self
-                    .exempt
-                    .get_or_insert_with(|| c.exempt_writer(&key.fqn(), &key.qualname) | overriding);
+                exempt = mask
+                    & *self.exempt.get_or_insert_with(|| {
+                        c.exempt_writer(&key.fqn(), &key.qualname) | overriding
+                    });
             }
             if mask != 0 && !own_init {
                 events.writes.push((
                     self.pos.0,
                     self.pos.1,
                     FlowWrite {
-                        contracts: mask,
+                        contracts: mask & !exempt,
+                        exempt,
                         class_qualname: class.clone(),
                         attr: attr.to_owned(),
                         kind,
