@@ -98,7 +98,7 @@ pub(super) fn mut205(
                         name_family = families(&hits);
                         (&name_family, Callers::Ignored)
                     }
-                    (Unresolved::Receiver(_) | Unresolved::Items, None) => {
+                    (Unresolved::Receiver(_) | Unresolved::Items(_), None) => {
                         (&no_class, Callers::TieEveryClass)
                     }
                     (Unresolved::Anything, None) => (
@@ -122,7 +122,7 @@ pub(super) fn mut205(
                         cx.decls.class_qualname(class).unwrap_or(class).to_owned()
                     }
                     Unresolved::Anything => "*".to_owned(),
-                    Unresolved::Items => heki_effect::ITEMS_ATTR.to_owned(),
+                    Unresolved::Items(_) => heki_effect::ITEMS_ATTR.to_owned(),
                 };
                 let guarded = match unlisted {
                     Some(classes) => listed(
@@ -150,7 +150,7 @@ pub(super) fn mut205(
                         "writes an attribute named at run time ({}) on an object of unknown class",
                         w.kind.describe()
                     ),
-                    Unresolved::Items => format!(
+                    Unresolved::Items(_) => format!(
                         "changes an item ({}) of an object of unknown class",
                         w.kind.describe()
                     ),

@@ -967,8 +967,8 @@ pub enum Unresolved {
     /// An item stored or deleted with the subscript syntax (`box[k] = v`, `del box[k]`,
     /// `box[k] += v`) on an object of unknown class, which may be an instance of any project
     /// class holding items. A method call named like a container's (`box.add(v)`) is none: it
-    /// would be `session.add(obj)` too.
-    Items,
+    /// would be `session.add(obj)` too. Holds the key of the item when it is a constant.
+    Items(Option<String>),
 }
 
 /// A read or a call heki cannot tie to a class (`MUT206`, `MUT207`): an attribute read, or a

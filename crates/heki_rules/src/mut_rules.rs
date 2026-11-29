@@ -936,7 +936,13 @@ impl ContractTarget {
                 !self.names_items() && self.classes.contains(class)
             }
             Unresolved::Anything => !self.names_items(),
-            Unresolved::Items => self.names_items(),
+            Unresolved::Items(key) => {
+                self.names_items()
+                    && match (&self.key, key) {
+                        (Some(wanted), Some(written)) => wanted == written,
+                        _ => true,
+                    }
+            }
         }
     }
 
@@ -1182,7 +1188,7 @@ pub fn class_member_names(index: &ProjectIndex) -> BTreeSet<MemberName<&str>> {
                         out.insert(MemberName::Computed(class.as_str()));
                     }
                     // A name the instance has already adds none, and an item is no member.
-                    Unresolved::Existing(_) | Unresolved::Anything | Unresolved::Items => {}
+                    Unresolved::Existing(_) | Unresolved::Anything | Unresolved::Items(_) => {}
                 }
             }
         }

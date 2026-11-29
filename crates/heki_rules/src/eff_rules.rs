@@ -3043,7 +3043,7 @@ impl<'a> Reach<'a> {
                 Unresolved::Receiver(attr) => (None, Some(attr.clone())),
                 Unresolved::Name(class) | Unresolved::Existing(class) => (Some(class), None),
                 Unresolved::Anything => (None, None),
-                Unresolved::Items => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
+                Unresolved::Items(_) => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
             };
             let entries = named.iter().copied();
             if b.allows_unresolved(

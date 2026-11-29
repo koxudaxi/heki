@@ -823,3 +823,35 @@ fn an_item_changed_on_an_object_of_unknown_class_cannot_be_told() {
         message("EFF201")
     );
 }
+
+const UNKNOWN_KEYS: &str = r#"def change(box, name) -> None:
+    box["os"] = 1
+    box["typing"] = 2
+    box[name] = 3
+    del box["os"]
+    box["os"] += 1
+    box["typing"] += 1
+"#;
+
+/// An item changed on an object of unknown class names the key it is written under: an entry
+/// target `Class["key"]` is reported for that key and for a key heki cannot read, not for another
+/// constant key; a `Class[*]` target is reported for every key.
+#[test]
+fn an_item_changed_on_an_object_of_unknown_class_keeps_its_key() {
+    let p = items_project("items_unknown_keys", "");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"entry\"\n\
+         targets = [\"pkg.containers.Imports[\\\"typing\\\"]\"]\n\
+         allowed-writers = [\"pkg.containers.*\"]\nunresolved = \"report\"\n",
+    )
+    .write("pkg/keys.py", UNKNOWN_KEYS);
+    let diags = diagnostics(&p);
+    let mut lines: Vec<u64> = (found(&diags).into_iter())
+        .filter(|(path, ..)| path == "pkg/keys.py")
+        .map(|(_, line, ..)| line)
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, vec![3, 4, 7], "{diags:#?}");
+}

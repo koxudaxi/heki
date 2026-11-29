@@ -7624,7 +7624,8 @@ impl<'a> Extractor<'a> {
             self.external_write(holder, Some(key), WriteKind::ContainerMut, span);
         }
         if self.unknown_class(obj) {
-            self.unresolved(Unresolved::Items, Some(obj), WriteKind::ContainerMut, span);
+            let key = self.key_of(key_const, index);
+            self.unresolved(Unresolved::Items(key), Some(obj), WriteKind::ContainerMut, span);
         }
         self.container_mut(obj, method, false, key_const, item_key, span);
     }
