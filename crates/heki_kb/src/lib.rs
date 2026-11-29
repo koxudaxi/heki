@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 pub mod stubs;
-pub use stubs::{StubCall, StubKind, StubMember, StubTable};
+pub use stubs::{StubCall, StubKind, StubMember, StubSignature, StubTable};
 
 /// Embedded Layer 1 files (`kb/soundness/*.toml`): `(path relative to the repository, contents)`.
 const SOUNDNESS_KB_FILES: &[(&str, &str)] = &[(
@@ -1055,6 +1055,13 @@ impl EcosystemEntry {
     /// When the call waits: its case's `emits`, or the entry's.
     pub fn emits_in(&self, case: Option<&ArgCase>) -> Emits {
         case.and_then(|c| c.emits).unwrap_or(self.emits)
+    }
+
+    /// The call returns the coroutine of an `async def` that hands back what the callable it is
+    /// handed returns ([`Self::result_of`] without a future's `return_type`): what it does with
+    /// that callable happens once the coroutine runs (`asyncio.to_thread(f)`), not at the call.
+    pub fn returns_coroutine(&self) -> bool {
+        self.result_of.is_some() && self.return_type.is_none()
     }
 
     /// The class of what the call returns, when the catalog names one.
