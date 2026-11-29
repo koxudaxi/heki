@@ -399,7 +399,7 @@ pub enum ResultItems {
 
 /// How much of its operand a copy sanitizer copies (`MUT202`): the object only, so the values
 /// below it stay shared (`copy.copy`), or everything below it too (`copy.deepcopy`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CopyDepth {
     Shallow,

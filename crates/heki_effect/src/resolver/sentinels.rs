@@ -9,7 +9,6 @@ use super::{
 };
 use crate::ModuleInput;
 
-use crate::types::MAX_NAMED;
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
 use heki_ir::{
@@ -483,8 +482,7 @@ fn bound_on_paths(
         }
     }
     let one_name = paths.len() == 1 && !defined;
-    (!paths.is_empty() && !one_name && paths.len() + usize::from(defined) <= MAX_NAMED)
-        .then_some((paths, defined))
+    (!paths.is_empty() && !one_name).then_some((paths, defined))
 }
 
 /// The value `staticmethod(value)` wraps, when `value` holds such a call of the builtin
@@ -678,8 +676,8 @@ pub(super) fn abc_registrations(
 ) -> BTreeMap<String, BTreeSet<String>> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (qualname, class) in &decls.classes {
-        for (head, _) in &class.decorators {
-            if let Some(receiver) = head.strip_suffix(".register") {
+        for dec in &class.decorators {
+            if let Some(receiver) = dec.head.strip_suffix(".register") {
                 (out.entry(receiver.to_owned()).or_default())
                     .insert(format!("{}.{qualname}", decls.module_name));
             }

@@ -1,5 +1,5 @@
 //! The pytest settings in a project's files that decide which functions pytest calls with
-//! fixtures (assumption R8: pytest runs with the configuration in the project's files; options
+//! fixtures (assumption R9: pytest runs with the configuration in the project's files; options
 //! from the command line and the environment are not read).
 
 use std::path::Path;

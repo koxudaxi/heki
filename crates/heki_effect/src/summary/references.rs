@@ -196,7 +196,7 @@ impl HandedValues {
         names_only_at: impl Fn(Position) -> bool,
         handed_back_at: impl Fn(Position, &[VarId], Option<u8>) -> Option<VarId>,
         handed: &FxHashSet<(VarId, VarId)>,
-        raised: &[(VarId, Span)],
+        raised: &FxHashSet<(VarId, Span)>,
         reads: bool,
     ) -> Self {
         let reads = reads.then_some(ir);
@@ -380,8 +380,16 @@ impl HandedValues {
             }
         }
         let statement_uses = reads.into_iter().flat_map(|ir| ir.statement_uses_of(f.id));
+        // The `raise` statements of one function do not overlap: the one holding a use is the
+        // last starting at or before it.
+        let mut raising: Vec<Span> = raised.iter().map(|(_, statement)| *statement).collect();
+        raising.sort_unstable();
+        raising.dedup();
         let caused = |v: VarId, at: Span| {
-            (raised.iter()).any(|&(r, s)| r == v && s.start <= at.start && at.end <= s.end)
+            let holding = raising
+                .partition_point(|s| s.start <= at.start)
+                .checked_sub(1);
+            holding.is_some_and(|i| at.end <= raising[i].end && raised.contains(&(v, raising[i])))
         };
         for (value, span) in statement_uses.filter(|&(v, at)| !caused(v, at)) {
             flow.add(value, span, Usage::Reads);

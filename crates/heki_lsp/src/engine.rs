@@ -350,7 +350,7 @@ struct CheckReads {
 }
 
 /// The number of fields of [`DeclKeys`].
-const DECL_KEY_KINDS: usize = 10;
+const DECL_KEY_KINDS: usize = 11;
 
 impl CheckReads {
     /// Every field of `keys` (destructured without `..`: a new kind of key does not compile
@@ -361,6 +361,7 @@ impl CheckReads {
             subclasses,
             property_names,
             returning_names,
+            binding_names,
             alias_names,
             class_facts,
             protocols,
@@ -373,6 +374,7 @@ impl CheckReads {
             subclasses,
             property_names,
             returning_names,
+            binding_names,
             alias_names,
             class_facts,
             protocols,

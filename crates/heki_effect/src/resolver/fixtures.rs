@@ -1,5 +1,5 @@
 //! The fixture pytest binds to a parameter of a test or a fixture it calls: the parameter reads
-//! as if annotated with what calling the fixture gives (assumption R8). The module facts come
+//! as if annotated with what calling the fixture gives (assumption R9). The module facts come
 //! from the declarations pass ([`PytestDecls`]); [`TypeCtx::fixture_param`] is the one lookup,
 //! which only the Advisory lane's parameter seeding reads.
 

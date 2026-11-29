@@ -124,11 +124,22 @@ fn result(call: StubCall, binding: &Binding<'_>, index: Option<Index>) -> Option
 }
 
 /// The binding of a member of `class` found at `base` along its MRO, called or read on `recv`:
-/// the receiver's type arguments are the class's parameters only when it is an instance of
-/// that class itself (a project subclass's are its own).
-fn binding<'r>(stubs: &StubTable, class: &str, recv: &'r Ty, base: Option<&str>) -> Binding<'r> {
-    let own = match recv {
-        Ty::Inst(o) if stubs.canonical(&o.class) == stubs.canonical(class) => params(o),
+/// the receiver's type arguments are the class's parameters when it is an instance of that
+/// class itself; an instance of a project subclass has those of `view`, the instance of the
+/// class the subclass is ([`ProjectDecls::library_view`]), and none without one.
+///
+/// [`ProjectDecls::library_view`]: crate::resolver::ProjectDecls::library_view
+fn binding<'r>(
+    stubs: &StubTable,
+    class: &str,
+    recv: &'r Ty,
+    view: Option<&Obj>,
+    base: Option<&str>,
+) -> Binding<'r> {
+    let of_class = |o: &Obj| stubs.canonical(&o.class) == stubs.canonical(class);
+    let own = match (recv, view) {
+        (Ty::Inst(o), _) if of_class(o) => params(o),
+        (_, Some(v)) if of_class(v) => params(v),
         _ => Vec::new(),
     };
     let receiver = Binding {
@@ -165,18 +176,20 @@ pub(crate) fn function_result(stubs: &StubTable, fqn: &str) -> Option<Ty> {
     let instance = Ty::inst(class);
     result(
         member.found,
-        &binding(stubs, class, &instance, member.base),
+        &binding(stubs, class, &instance, None, member.base),
         None,
     )
 }
 
 /// What calling the method `symbol` (`class.method`, the library method a call resolves to) on
 /// `recv` returns; `on_instance` tells whether `recv` is an instance, which an instance method
-/// needs.
+/// needs, and `view` is the instance of a library class an instance of a project class is
+/// ([`binding`]).
 pub(crate) fn method_result(
     stubs: &StubTable,
     symbol: &str,
     recv: &Ty,
+    view: Option<&Obj>,
     on_instance: bool,
     index: Option<Index>,
 ) -> Option<Ty> {
@@ -187,7 +200,7 @@ pub(crate) fn method_result(
     }
     result(
         member.found,
-        &binding(stubs, class, recv, member.base),
+        &binding(stubs, class, recv, view, member.base),
         index,
     )
 }
@@ -201,7 +214,7 @@ pub(crate) fn attribute_result(
     recv: &Ty,
 ) -> Option<Ty> {
     let member = stubs.attribute(class, attr)?;
-    binding(stubs, class, recv, member.base).decode(member.found)
+    binding(stubs, class, recv, None, member.base).decode(member.found)
 }
 
 #[cfg(test)]
@@ -272,8 +285,16 @@ mod tests {
     fn an_instance_method_needs_an_instance() {
         let kb = heki_kb::EffectiveEcosystemKb::load_builtin(&[]).unwrap();
         let text = Ty::inst("builtins.str");
-        let strip =
-            |on_instance| method_result(kb.stubs(), "builtins.str.strip", &text, on_instance, None);
+        let strip = |on_instance| {
+            method_result(
+                kb.stubs(),
+                "builtins.str.strip",
+                &text,
+                None,
+                on_instance,
+                None,
+            )
+        };
         assert_eq!(strip(true), Some(Ty::inst("builtins.str")));
         assert_eq!(strip(false), None);
     }

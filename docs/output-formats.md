@@ -35,7 +35,8 @@ A report of a contract rule gives, in `contract_locations` of the JSON diagnosti
 configuration defines each contract it is of, then the entry of the contract the report is
 about, when there is one. For `effect-boundaries` (`EFF201`), `invalidation` (`MUT208`), and
 `import-boundaries` (`IMP201`), that is the entry the access matched, glob or module part
-included: the `call-targets`, `read-targets`, `write-targets`, or `write-universe` entry, or the
+included: the `call-targets`, `read-targets`, `write-targets`, `write-universe`, or
+`read-universe` entry, or the
 `forbid` token, of a boundary; the `targets` entry of an invalidation contract; the
 `forbidden-imports` pattern of a forbidden import, or the `relative-imports` one of a module
 imported by its full name. A report of an access several entries match points at the first,
@@ -52,9 +53,10 @@ places are no part of a baseline key.
 
 ## What an effect boundary cannot judge
 
-An effect boundary with `unresolved = "report"` reports, under `EFF201`, the calls and writes it
-cannot judge in a scope function's reach, one report per kind
-(`<boundary>:unresolved-calls`, `<boundary>:unresolved-writes:<attribute>`) at the first one. In
+An effect boundary with `unresolved = "report"` reports, under `EFF201`, the calls, writes, and
+reads it cannot judge in a scope function's reach, one report per kind
+(`<boundary>:unresolved-calls`, `<boundary>:unresolved-writes:<attribute>`,
+`<boundary>:unresolved-reads:<attribute>`) at the first one. In
 the JSON diagnostics, `unresolved_sites` of such a report lists every site it stands for, ordered by
 `path`, `line`, and `column`, with `function`, the function holding the site by its fully
 qualified name. `sites` is the number of listed sites and is written only above one: a report
@@ -74,6 +76,11 @@ without `sites` stands for one site. A call has:
 
 A write has `attribute` (`null` for a name computed at run time, `setattr(obj, name, v)`) and
 `kind`, as `heki inspect` names write kinds (`direct_attr`, `set_attr`, `container_mut`, ...).
+
+A read has `attribute` (`null` for a name heki cannot read, `getattr(obj, name)`,
+`vars(obj).pop(name)`), `kind` (`direct_attr`, `get_attr`, `has_attr`, or `dict_direct` for an
+item of `__dict__` or `vars(obj)`, or either used whole), and `access`, always `read`: the field
+that tells a read from a write, which has no `access`.
 
 ```json
 "unresolved_sites": [
