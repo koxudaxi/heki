@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A contract kind whose allowances a run judges: its section, the rule that judges its
 /// accesses, and its allowing keys (an owner contract's: the functions allowed, the exempt
-/// methods, and the protocols accesses through which are allowed).
+/// methods, the protocols accesses through which are allowed, and the decorators that exempt
+/// the functions they mark).
 struct Kind {
     kind: &'static str,
     rule: &'static str,
@@ -23,17 +24,32 @@ const KINDS: [Kind; 5] = [
     Kind {
         kind: "write-owners",
         rule: "MUT201",
-        keys: &["allowed-writers", "exempt-methods", "allowed-protocols"],
+        keys: &[
+            "allowed-writers",
+            "exempt-methods",
+            "allowed-protocols",
+            "exempt-decorators",
+        ],
     },
     Kind {
         kind: "read-owners",
         rule: "MUT203",
-        keys: &["allowed-readers", "exempt-methods", "allowed-protocols"],
+        keys: &[
+            "allowed-readers",
+            "exempt-methods",
+            "allowed-protocols",
+            "exempt-decorators",
+        ],
     },
     Kind {
         kind: "call-owners",
         rule: "MUT204",
-        keys: &["allowed-callers", "exempt-methods", "allowed-protocols"],
+        keys: &[
+            "allowed-callers",
+            "exempt-methods",
+            "allowed-protocols",
+            "exempt-decorators",
+        ],
     },
     Kind {
         kind: "import-boundaries",
@@ -53,8 +69,13 @@ struct Contract<'c> {
     index: usize,
     name: &'c str,
     judged: Option<UnusedAllowances>,
-    /// The entries of each of the kind's keys, in the order of [`Kind::keys`].
-    lists: Vec<&'c [String]>,
+    /// The entries of each of the kind's keys, in the order of [`Kind::keys`] (an
+    /// `exempt-decorators` entry by its decorator's name).
+    lists: Vec<Vec<&'c str>>,
+}
+
+fn texts(entries: &[String]) -> Vec<&str> {
+    entries.iter().map(String::as_str).collect()
 }
 
 fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
@@ -71,33 +92,45 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     };
     for (i, r) in config.write_owners.iter().enumerate() {
         let lists = vec![
-            &r.allowed_writers[..],
-            &r.exempt_methods,
-            &r.allowed_protocols,
+            texts(&r.allowed_writers),
+            texts(&r.exempt_methods),
+            texts(&r.allowed_protocols),
+            r.exempt_decorators
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect(),
         ];
         add(write, i, &r.name, r.unused_allowances, lists);
     }
     for (i, r) in config.read_owners.iter().enumerate() {
         let lists = vec![
-            &r.allowed_readers[..],
-            &r.exempt_methods,
-            &r.allowed_protocols,
+            texts(&r.allowed_readers),
+            texts(&r.exempt_methods),
+            texts(&r.allowed_protocols),
+            r.exempt_decorators
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect(),
         ];
         add(read, i, &r.name, r.unused_allowances, lists);
     }
     for (i, r) in config.call_owners.iter().enumerate() {
         let lists = vec![
-            &r.allowed_callers[..],
-            &r.exempt_methods,
-            &r.allowed_protocols,
+            texts(&r.allowed_callers),
+            texts(&r.exempt_methods),
+            texts(&r.allowed_protocols),
+            r.exempt_decorators
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect(),
         ];
         add(call, i, &r.name, r.unused_allowances, lists);
     }
     for (i, r) in config.import_boundaries.iter().enumerate() {
         let lists = vec![
-            &r.allowed_imports[..],
-            &r.exempt_importers,
-            &r.ignored_imports,
+            texts(&r.allowed_imports),
+            texts(&r.exempt_importers),
+            texts(&r.ignored_imports),
         ];
         add(import, i, &r.name, r.unused_allowances, lists);
     }
@@ -107,7 +140,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             i,
             &r.name,
             r.unused_allowances,
-            vec![&r.exempt_writers[..]],
+            vec![texts(&r.exempt_writers)],
         );
     }
     out
@@ -143,11 +176,15 @@ pub(crate) struct OwnerMarks {
     pub allowed: EntryMarks,
     pub exempt: EntryMarks,
     pub protocols: EntryMarks,
+    pub decorators: EntryMarks,
 }
 
 impl OwnerMarks {
     pub(crate) fn is_on(&self) -> bool {
-        self.allowed.is_on() || self.exempt.is_on() || self.protocols.is_on()
+        self.allowed.is_on()
+            || self.exempt.is_on()
+            || self.protocols.is_on()
+            || self.decorators.is_on()
     }
 }
 
@@ -220,6 +257,7 @@ impl AllowanceUses {
             allowed: marks(0),
             exempt: marks(1),
             protocols: marks(2),
+            decorators: marks(3),
         }
     }
 
@@ -241,8 +279,10 @@ impl AllowanceUses {
                     out.push(UnusedAllowance {
                         kind,
                         key,
-                        entry: defined
-                            .map_or_else(|| entries[position].clone(), |(text, _)| text.to_owned()),
+                        entry: defined.map_or_else(
+                            || entries[position].to_owned(),
+                            |(text, _)| text.to_owned(),
+                        ),
                         contract: match heki_env::contract_label(kind, c.index, c.name) {
                             label if c.name.is_empty() => label,
                             label => format!("{kind} {label}"),

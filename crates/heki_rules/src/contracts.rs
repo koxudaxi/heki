@@ -128,6 +128,9 @@ pub(crate) struct ConfigContracts {
     writers: Vec<Allowance>,
     /// The masks of [`Contracts::writer_contexts`] by name.
     writer_contexts: NameMasks,
+    /// Each `write-owners` contract's `exempt-decorators`, in configuration order
+    /// ([`Contracts::decorated_writer_contexts`]).
+    writer_decorators: Vec<Vec<heki_env::ExemptDecorator>>,
     /// Whether an `invalidation` or `write-owners` contract has `include-overrides`: only then
     /// may a function have [`Contracts::override_roles`].
     include_overrides: bool,
@@ -142,6 +145,8 @@ pub(crate) struct ConfigContracts {
     references: References,
     /// [`Contracts::marked_params`].
     marked_params: FxHashSet<String>,
+    /// [`Contracts::exempt_decorators`].
+    exempt_decorators: FxHashSet<String>,
     /// [`Contracts::any_callee_arguments`].
     any_callee_arguments: bool,
     /// [`Contracts::module_members`].
@@ -345,6 +350,9 @@ impl ConfigContracts {
             invalidators: NameMasks::default(),
             writers,
             writer_contexts: NameMasks::default(),
+            writer_decorators: (config.write_owners.iter())
+                .map(|r| r.exempt_decorators.clone())
+                .collect(),
             include_overrides,
             computed_reads: !boundary_reads.is_empty(),
             unresolved_reads: (last_names(reads.flat_map(|r| &r.targets), "read-owners.targets")?)
@@ -354,6 +362,7 @@ impl ConfigContracts {
             unresolved_calls: call_last_names(calls.flat_map(|r| &r.targets))?,
             references: counts_references(config),
             marked_params: marked_params(config),
+            exempt_decorators: heki_env::exempt_decorator_names(config).cloned().collect(),
             any_callee_arguments: call_target_texts(config).any(|t| names_every_callee(t)),
             module_members: call_target_texts(config).any(|t| {
                 split_arguments(t, "call-targets").is_ok_and(|(name, _)| name.contains(':'))
@@ -459,6 +468,13 @@ impl Contracts for ConfigContracts {
         })
     }
 
+    fn decorated_writer_contexts(&self, marks: &[heki_effect::exempt_marks::ExemptMark]) -> u64 {
+        (self.writer_decorators.iter().enumerate()).fold(0, |acc, (k, entries)| {
+            let exempt = heki_effect::exempt_marks::exempting(entries, marks).next();
+            acc | u64::from(exempt.is_some()) << (2 * (k % 32))
+        })
+    }
+
     fn exempt_writer(&self, fqn: &str, qualname: &str) -> u64 {
         mask(&self.invalidations, |c| {
             c.names_exempt_writer(fqn, qualname)
@@ -556,6 +572,10 @@ impl Contracts for ConfigContracts {
 
     fn reference_reads(&self) -> bool {
         self.references == References::Reads
+    }
+
+    fn exempt_decorators(&self) -> &FxHashSet<String> {
+        &self.exempt_decorators
     }
 
     fn marked_params(&self) -> &FxHashSet<String> {

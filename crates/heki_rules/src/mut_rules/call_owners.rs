@@ -9,7 +9,7 @@
 use super::{
     AccessGroups, Allowance, AllowanceKeys, DelegatedReport, FunctionMatcher, InsideAllowed,
     MemberPattern, MergedReports, Named, Overrides, References, Sites, allows_own_receiver,
-    attribution, binds_receiver, counts_references, delegated_reports, escaping_for,
+    attribution, binds_receiver, counts_references, decorated_for, delegated_reports, escaping_for,
     implemented_within, matched_name, named_protocols, place_functions, project_classes,
     reports_unresolved, targets_call_each_other,
 };
@@ -968,7 +968,7 @@ pub(crate) fn mut204<'c>(
     }
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let escaping = std::cell::OnceCell::new();
+    let (escaping, decorated) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
     for (index, rule) in cx.config.call_owners.iter().enumerate() {
         let report_unresolved =
             reports_unresolved(rule.unresolved.as_deref(), "call-owners", &rule.name)?;
@@ -1007,6 +1007,10 @@ pub(crate) fn mut204<'c>(
                 "call-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_exempt_decorators(
+                &rule.exempt_decorators,
+                decorated_for(cx, &rule.exempt_decorators, &decorated),
+            )
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "call-owners",

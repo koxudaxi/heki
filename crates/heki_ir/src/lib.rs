@@ -925,6 +925,23 @@ pub struct IrFunction {
     /// `global` declaration of its name is named as a module-level one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enclosing: Option<FunctionId>,
+    /// Each decorator as a [`Mark`], in the order of [`Self::decorators`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decorator_marks: Vec<Mark>,
+    /// A module or class body: the marks its last `pytestmark = ...` statement assigns, each
+    /// element of a list or tuple display (or the one value) with its source text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pytestmark: Vec<(String, Mark)>,
+}
+
+/// A decorator, or an element of a `pytestmark` assignment: where it is written, and whether it
+/// is a call passing one non-empty string literal and nothing else
+/// (`@pytest.mark.allow_fail("the plugin calls fail")`), the reason an `exempt-decorators`
+/// entry asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub span: Span,
+    pub states_reason: bool,
 }
 
 impl IrFunction {

@@ -34,6 +34,7 @@ pub(crate) mod decorators;
 mod edited;
 pub use edited::{FactChange, OffsetMap, Restated};
 mod environment;
+pub mod exempt_marks;
 pub mod fresh;
 pub mod guarded;
 pub mod guards;
@@ -1545,7 +1546,8 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_order: Option<Box<order_flow::SetOrderFacts>>,
     /// What the contracts with `include-overrides` say of the function as an override
-    /// ([`Contracts::override_roles`]; a local fact, `None` while they say nothing).
+    /// ([`Contracts::override_roles`]), and the writer contexts its exempting decorators give
+    /// ([`Contracts::decorated_writer_contexts`]); a local fact, `None` while they say nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_roles: Option<Box<OverrideRoles>>,
 }
@@ -3147,6 +3149,11 @@ pub struct OptInTables {
     /// one needs besides its summary ([`OptInFacts::suggestions`]; [`AnnotationFacts`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub annotation_facts: BTreeMap<String, AnnotationFacts>,
+    /// The decorators an `exempt-decorators` entry lists that each function carries
+    /// ([`Contracts::exempt_decorators`]; local, IR-free). The contracts read them across files:
+    /// a helper that only runs inside exempt functions is allowed.
+    #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
+    pub exempt_marks: FxHashMap<FuncKey, Vec<exempt_marks::ExemptMark>>,
 }
 
 /// A call heki binds to no project function or class: of a function or class outside the
@@ -3215,6 +3222,11 @@ impl FileSummary {
     /// The opt-in tables of the file, made when it first has one of their facts.
     pub(crate) fn opt_in_tables_mut(&mut self) -> &mut OptInTables {
         self.opt_in_tables.get_or_insert_with(Box::default)
+    }
+
+    /// [`OptInTables::exempt_marks`].
+    pub fn exempt_marks(&self) -> impl Iterator<Item = (&FuncKey, &[exempt_marks::ExemptMark])> {
+        (self.opt_in_tables.iter()).flat_map(|t| t.exempt_marks.iter().map(|(k, m)| (k, &m[..])))
     }
 
     /// [`OptInTables::kept_removals`] (none while the facts are not computed).

@@ -234,6 +234,12 @@ fn extract_module(
             module: input.module_name.clone(),
             qualname: func_qualname(f).to_owned(),
         };
+        let marks = match contracts.map(|c| c.exempt_decorators()) {
+            Some(listed) if !listed.is_empty() && !f.is_module_body => {
+                crate::exempt_marks::marks_of(input.ir, f, cx.module, listed)
+            }
+            _ => Vec::new(),
+        };
         let shape = FnShape::new(f);
         let Extracted {
             mut summary,
@@ -262,6 +268,15 @@ fn extract_module(
         .run();
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
+        if !marks.is_empty() {
+            let decorated = contracts.map_or(0, |c| c.decorated_writer_contexts(&marks));
+            if decorated != 0 {
+                let roles = summary.override_roles.get_or_insert_with(Box::default);
+                roles.writer_contexts |= decorated;
+            }
+            let slot = file.opt_in_tables_mut().exempt_marks.entry(key.clone());
+            slot.or_default().extend(marks);
+        }
         if opt_in.dispatch {
             summary.dispatch = crate::dispatch::extract(&cx, input.ir, f);
         }

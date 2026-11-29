@@ -154,6 +154,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("exempt-methods", r#"["__deepcopy__"]"#),
     ("allowance-reasons", r#""required""#),
     ("unused-allowances", r#""error""#),
+    (
+        "exempt-decorators",
+        r#"[{ name = "pytest.mark.allow_fail", reasons = "required" }]"#,
+    ),
     ("fresh-objects", r#""allow""#),
     ("unresolved", r#""report""#),
     ("attribution", r#""lexical""#),
