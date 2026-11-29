@@ -5769,7 +5769,8 @@ impl ProjectDecls {
     /// ([`Self::lookup_rebound`]), how an item is read or iterated (`__getitem__`,
     /// `__missing__`, `__iter__`) or `method`: by a `def`, an assignment, an alias, or a
     /// decorator's result, its items or the method's result may be other objects than the
-    /// arguments name.
+    /// arguments name. A store through a receiver that may be any class object (a class
+    /// decorator's `cls.__missing__ = f`) may bind one on it too ([`Self::bound_after_body`]).
     pub(crate) fn library_view(&self, class: &str, method: &str) -> Option<crate::types::Obj> {
         let class = self.canonical(class);
         if !self.is_project_class(&class) {
@@ -5786,7 +5787,7 @@ impl ProjectDecls {
                 })
             })
         };
-        if self.value_classes(&class).iter().any(binds) {
+        if self.value_classes(&class).iter().any(binds) || self.bound_after_body(&names) {
             return None;
         }
         self.declared_ty(&Ty::Inst(base.clone()))?.obj().cloned()

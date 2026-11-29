@@ -3065,8 +3065,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
             // `next(it, default)`: a `None` default adds nothing.
             "builtins.next" if !args.is_empty() => {
-                let default = bound_elem(call.bound(1, None), |d| self.fact(d).elem());
-                return item_ty(items(0).join(&default));
+                return item_ty(items(0).join(&self.passed_default(call, 1)));
             }
             "functools.partial" if !args.is_empty() => {
                 let held = crate::partial::parts(args, call.kwargs, call.star_from)
@@ -3144,7 +3143,6 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     fn method_call(&self, recv: VarId, method: &str, call: Passed<'_>) -> Step {
-        let args = call.args;
         let cx = self.cx;
         let r = self.need(recv)?;
         if let Some(member) = self.module_member(r, method) {
@@ -3161,7 +3159,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
         if let Some(o) = r.and_then(Ty::obj)
             && let Some(item) = self
-                .container_method(o, method, args)
+                .container_method(o, method, call)
                 .or_else(|| self.held_value(o, method, call))
         {
             return item_ty(item);
@@ -3180,17 +3178,16 @@ impl<'e, 'a> Engine<'e, 'a> {
         // The held classes are library classes, so the method is the catalog's `Class.method`.
         let symbol = format!("{}.{method}", cx.project.canonical(&o.class));
         let returns = cx.catalog(&symbol)?.returns_held?;
-        let Some(at) = returns.default.map(usize::from) else {
-            return Some((**held).clone());
-        };
-        // A `*` argument may pass the default.
-        if call.star_from.is_some_and(|s| usize::from(s) <= at) {
-            return Some(Elem::Unknown);
-        }
-        Some(match call.args.get(at) {
-            Some(default) => held.join(&self.fact(*default).elem()),
+        Some(match returns.default {
+            Some(at) => held.join(&self.passed_default(call, at)),
             None => (**held).clone(),
         })
+    }
+
+    /// The item the default a call passes by position `at` adds to what the method returns:
+    /// none when the call passes none, unknown when `*` unpacking may pass it.
+    fn passed_default(&self, call: Passed<'_>, at: u8) -> Elem {
+        bound_elem(call.bound(at, None), |d| self.fact(d).elem())
     }
 
     /// The class the static type of a member of `recv` comes from, whether the lookup starts
@@ -3488,7 +3485,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         .flatten();
                     if let Some(item) = view
                         .as_ref()
-                        .and_then(|v| self.container_method(v, method, call.args))
+                        .and_then(|v| self.container_method(v, method, call))
                     {
                         return match item {
                             Elem::Of(t) => Some(t),
@@ -3568,13 +3565,10 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// What a method of a container with known arguments returns: the views and values of a
     /// mapping, and the item `pop` removes.
-    fn container_method(&self, o: &Obj, method: &str, args: &[VarId]) -> Option<Elem> {
+    fn container_method(&self, o: &Obj, method: &str, call: Passed<'_>) -> Option<Elem> {
         let view = |class: &str, item: Elem| Elem::Of(Ty::container(class, Args::items(item)));
         // A `None` default adds nothing.
-        let or_default = |v: &Elem| match args.get(1) {
-            Some(d) => v.join(&self.fact(*d).elem()),
-            None => v.clone(),
-        };
+        let or_default = |v: &Elem| v.join(&self.passed_default(call, 1));
         Some(match (&o.args, method) {
             (Args::Map(k, v), "items") => {
                 view("typing.ItemsView", pair((**k).clone(), (**v).clone()))
