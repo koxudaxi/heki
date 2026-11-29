@@ -106,12 +106,12 @@ $ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/ve
 $ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/verify_typeshed_thirdparty.py [--layout-only] [--only NAMESPACE]
 ```
 
-The second checks the layout of the bundled library stubs (`kb/ecosystem/typeshed_thirdparty.tsv`)
+The second script checks the layout of the bundled library stubs (`kb/ecosystem/typeshed_thirdparty.tsv`)
 and, against a release of each library in the range its `D` row names, that the classes, module
 functions and module variables the rows name publicly are there.
 
 For the oldest and the newest release the `verified` range admits, and the first and the last of
-each major release, it installs the release in a throwaway environment (with its dependencies as
+each major release, the first script installs the release in a throwaway environment (with its dependencies as
 they were a day after its upload) and checks that each `[[attributes]]` row's attribute, read on
 an instance, is of exactly the row's class, that each `[[held_classes]]` row's attribute is the
 row's class itself, that pytest passes each `[[fixtures]]` row's fixture to a generated test as

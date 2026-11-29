@@ -213,8 +213,8 @@ heki infers:
 
 Its limits: a method with several overloads gets the join of their results, and no result when
 one is `Any`, `object`, or a type variable of the function itself, so `d.get(key).upper()` on a
-`dict` stays unresolved, as does `json.loads(text).get(...)`. Nothing from a package outside the
-standard library is typed.
+`dict` stays unresolved, as does `json.loads(text).get(...)`. Apart from the nine libraries
+whose stubs are bundled, nothing from a package outside the standard library is typed.
 
 A call the stubs resolve is a call of a library function by name: the catalog answers for the
 method of the declared class by its exact name (`typing.TextIO.write`), and a method it does not
