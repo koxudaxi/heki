@@ -729,7 +729,17 @@ on one parameter reaching another subclass's override on a second needs both; at
 an instance of exactly a class runs a way only when the class has the subclass on its MRO
 (inheriting the override counts), a call on a receiver of known class only when that class and
 the receiver's derive one from the other, and a call passing its own parameter as itself leaves
-that need to its callers under that parameter (any other argument meets it). An async client sharing a command mixin with a sync one runs the async implementation.
+that need to its callers under that parameter (any other argument meets it). A call on an
+attribute of a parameter (`self.loader.load()`) records the need on that attribute
+(`Need::field`): a call passing an instance whose construction is in view decides it by the
+classes the construction bound there (`ArgOrigin::held`, a way needing an unrelated class does not
+run), a call passing its own parameter as itself leaves it to its callers under that parameter
+and attribute, and any other argument, an attribute of an attribute among them, meets it. A
+construction carries what a hand-written `__init__` stores as passed (`self.loader = loader`)
+when that store is the only one of the name (`ClassDecl::init_alone`,
+`ProjectDecls::injected_params`): an instance of project classes there is kept as its classes
+alone (`Args::Fields`), so a local or a global holding the construction reads the attribute as
+that class. An async client sharing a command mixin with a sync one runs the async implementation.
 Calling an `async def` that no decorator replaces gives a coroutine (`Ty::Coroutine`): its return
 annotation is what awaiting it gives (`await`, and the target of `async with`), and awaiting a
 future or a task gives an untracked result. The catalog types an external awaitable by what
