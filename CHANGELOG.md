@@ -284,7 +284,7 @@ under "Breaking changes".
   heuristic reports of 0.12.0 that become exact) and 17,296 -> 17,249 heuristic. The heuristic
   movement is `MUT114` +65, `MUT115` -111 (6 added, 117 removed), `EFF105` +3, `MUT112` +2,
   `EFF114` -1, and `EFF102` -5 (2 of them now exact). The `MUT115` reports that fixture typing
-  removed were false in a hand-read sample.
+  removed were false in a hand-read sample; the 6 it adds are false too, from one cause (#879).
 
 ### Added
 
