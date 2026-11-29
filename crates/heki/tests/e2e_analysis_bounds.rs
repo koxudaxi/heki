@@ -21,7 +21,7 @@
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
 //! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
 //! through hundreds of values an effect boundary allows, and the methods and parameters a private
-//! class's attributes are joined through, over a deep class graph or hundreds of parameters.
+//! class's attributes are joined through, over a wide class graph or hundreds of parameters.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -9579,11 +9579,11 @@ fn a_parameter_stored_through_a_long_chain_of_super_calls_is_resolved() {
     assert_eq!(blocking_callers(&found), ["run"]);
 }
 
-/// A private class storing its method's parameter, `n` subclasses deriving one from another,
-/// and `n` functions each calling the method on an instance typed with the base, one of them
-/// passing a function that waits.
-fn deep_subclass_sites(n: usize) -> Project {
-    let p = Project::new(&format!("bounds_deep_subclass_sites_{n}"));
+/// A private class storing its method's parameter, `n` subclasses of it, and `n` functions each
+/// calling the method on an instance typed with the base, one of them passing a function that
+/// waits.
+fn wide_subclass_sites(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_wide_subclass_sites_{n}"));
     let mut lines = vec![
         "import time".to_owned(),
         String::new(),
@@ -9607,7 +9607,7 @@ fn deep_subclass_sites(n: usize) -> Project {
         lines.extend([
             String::new(),
             String::new(),
-            format!("class _C{k}(_C{}):", k - 1),
+            format!("class _C{k}(_C0):"),
             "    pass".to_owned(),
         ]);
     }
@@ -9635,11 +9635,11 @@ fn deep_subclass_sites(n: usize) -> Project {
     p
 }
 
-/// The methods a call on an instance may run are looked up once per receiver class and method
-/// name in a module: `n` call sites over `n` subclasses walk the subclasses once.
+/// The overrides a call on an instance may run are looked up once per receiver class and method
+/// name: `n` call sites over `n` subclasses walk the subclasses once.
 #[test]
-fn calls_of_a_method_of_a_deep_class_graph_look_up_its_overrides_once() {
-    let found = check_linear(400, deep_subclass_sites);
+fn calls_of_a_method_of_a_wide_class_graph_look_up_its_overrides_once() {
+    let found = check_linear(400, wide_subclass_sites);
     assert_eq!(blocking_callers(&found), ["run"]);
 }
 

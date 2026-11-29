@@ -24,10 +24,8 @@ use heki_ir::{ConstLiteral, GlobalStores, InstKind, IrFunction, LastBindings, Va
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
 
 /// The owner of the budget of resolving the parameters the join names
 /// ([`ProjectDecls::resolve_passed`]).
@@ -680,11 +678,6 @@ pub(super) fn field_values(
 ) -> Option<Box<FieldValues>> {
     let mut out = FieldValues::default();
     let mut tracked: FxHashMap<String, Tracked> = FxHashMap::default();
-    let dispatch = Dispatch {
-        budget: Budget::of_functions(OWNER, &input.ir.functions),
-        found: RefCell::default(),
-        based: RefCell::default(),
-    };
     let held_names = held_names_stored_elsewhere(cx, decls, &mut tracked);
     for f in &input.ir.functions {
         let makes = may_make_instances(f, cx, &mut tracked);
@@ -701,7 +694,6 @@ pub(super) fn field_values(
             f,
             shape: FnShape::new(f),
             fqn: (cx.project).canonical(&format!("{module}.{}", super::func_qualname(f))),
-            dispatch: &dispatch,
         };
         if let Some(scope) = &stores {
             values.other_stores(f, scope, &mut tracked, &mut out);
@@ -1207,107 +1199,6 @@ struct Values<'v, 'a> {
     shape: FnShape<'v>,
     /// The function's fqn, which names its parameters ([`Self::held`]).
     fqn: String,
-    dispatch: &'v Dispatch,
-}
-
-/// The project functions a method call on a receiver of a project class may run
-/// ([`Values::implementations`]), kept per module by the receiver's class, the method's name and
-/// the lookup, and found within the module's budget: a call site of a class with many subclasses
-/// walks them once.
-struct Dispatch {
-    budget: Budget,
-    found: RefCell<FxHashMap<DispatchKey, Option<Vec<String>>>>,
-    /// Of a class: its project subclasses with more than one base, each once
-    /// ([`Dispatch::multiple_bases`]); `None` past the budget.
-    based: RefCell<FxHashMap<String, Option<Rc<[String]>>>>,
-}
-
-/// The receiver's canonical class, the method's name, and the lookup of [`Dispatch::methods`].
-type DispatchKey = (String, Box<str>, Lookup);
-
-/// How a call finds the methods it may run on a receiver of a project class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Lookup {
-    /// The class itself: the definition its MRO finds.
-    Exact,
-    /// An instance, or a class object that may be a subclass: also the subclasses' overrides.
-    Overrides,
-    /// `super()` in the class ([`ProjectDecls::super_definitions`]).
-    Super,
-}
-
-impl Dispatch {
-    /// The fqns of the functions `method` may run on a receiver of the project class `class`
-    /// found by `lookup`: `None` where heki cannot tell (a `super()` whose subclass's MRO lacks
-    /// the class) or past the budget.
-    fn methods(
-        &self,
-        project: &ProjectDecls,
-        class: &str,
-        method: &str,
-        lookup: Lookup,
-    ) -> Option<Vec<String>> {
-        let class = project.canonical(class);
-        let key = (class, Box::from(method), lookup);
-        if let Some(found) = self.found.borrow().get(&key) {
-            return found.clone();
-        }
-        let (class, budget) = (&key.0, &self.budget);
-        let found = match lookup {
-            Lookup::Exact => project.definitions_metered(budget, class, method, false),
-            Lookup::Overrides => project.definitions_metered(budget, class, method, true),
-            Lookup::Super => {
-                let classes = self.multiple_bases(project, class);
-                classes.and_then(|cs| {
-                    project.super_definitions(class, method, cs.iter().map(String::as_str))
-                })
-            }
-        };
-        let found: Option<Vec<String>> =
-            found.map(|keys| keys.into_iter().map(|k| k.fqn()).collect());
-        self.found.borrow_mut().insert(key, found.clone());
-        found
-    }
-
-    /// The project subclasses of the canonical class `class` with more than one base, each
-    /// once: the union over its direct subclasses of the subclass (when it has more bases) and
-    /// its own, kept per class, so a chain of subclasses is read once. Each class read is
-    /// charged its direct subclasses and what it keeps; `None` past the budget.
-    fn multiple_bases(&self, project: &ProjectDecls, class: &str) -> Option<Rc<[String]>> {
-        // Depth first, a class decided after its direct subclasses; a cycle reads as none.
-        let mut stack: Vec<(String, bool)> = vec![(class.to_owned(), false)];
-        let mut open: FxHashSet<String> = FxHashSet::default();
-        while let Some((c, expanded)) = stack.pop() {
-            if self.based.borrow().contains_key(&c) {
-                continue;
-            }
-            let subs = project.direct_subclasses(&c);
-            if !expanded {
-                open.insert(c.clone());
-                stack.push((c, true));
-                let pending = subs.iter().filter(|s| !open.contains(*s));
-                stack.extend(pending.map(|s| (s.clone(), false)));
-                continue;
-            }
-            let mut out: BTreeSet<String> = BTreeSet::new();
-            let mut known = true;
-            for sub in subs {
-                project.read(|k| note(&mut k.class_facts, sub));
-                if project.class(sub).is_none_or(|d| d.bases.len() > 1) {
-                    out.insert(sub.clone());
-                }
-                match self.based.borrow().get(sub) {
-                    Some(Some(more)) => out.extend(more.iter().cloned()),
-                    Some(None) => known = false,
-                    None => {}
-                }
-            }
-            let kept = (known && self.budget.take(1 + subs.len() + out.len()))
-                .then(|| out.into_iter().collect::<Rc<[String]>>());
-            self.based.borrow_mut().insert(c, kept);
-        }
-        self.based.borrow().get(class).cloned().flatten()
-    }
 }
 
 /// What a call's callee is, by the types of the function.
@@ -1731,23 +1622,24 @@ impl Values<'_, '_> {
     /// receiver itself (a method of an instance, `self`, `super()`) rather than passing it (a
     /// class object, whose method takes it as its first argument; a module's function). The
     /// class itself runs the definition its MRO finds; a class object that may be a subclass
-    /// (`cls`) or an instance also a subclass's override ([`Dispatch`]). `None` for a receiver
-    /// of unknown class, or typed with a protocol, whose implementations need not be its
-    /// subclasses, and past the module's budget.
+    /// (`cls`) or an instance also a subclass's override. `None` for a receiver of unknown
+    /// class, or typed with a protocol, whose implementations need not be its subclasses.
     fn implementations(&self, recv: VarId, method: &str) -> Option<(Vec<String>, bool)> {
         let project = self.cx.project;
-        let along = |class: &str, lookup: Lookup| -> Option<Vec<String>> {
-            self.dispatch.methods(project, class, method, lookup)
+        let fqns = |keys: Vec<super::FuncKey>| -> Vec<String> {
+            keys.into_iter().map(|k| k.fqn()).collect()
+        };
+        let along = |class: &str, overrides: bool| -> Vec<String> {
+            let class = project.canonical(class);
+            fqns(project.definitions(&class, method, false, overrides, |_| true))
         };
         match self.types.ty(recv)? {
             Ty::Ref(m) if project.module(m).is_some() => {
                 Some((objects_named(project, &format!("{m}.{method}")), false))
             }
-            Ty::Ref(c) if project.is_project_class(c) => Some((along(c, Lookup::Exact)?, false)),
-            Ty::Class(c) if project.is_project_class(c) => {
-                Some((along(c, Lookup::Overrides)?, false))
-            }
-            Ty::Super(c) => Some((along(c, Lookup::Super)?, true)),
+            Ty::Ref(c) if project.is_project_class(c) => Some((along(c, false), false)),
+            Ty::Class(c) if project.is_project_class(c) => Some((along(c, true), false)),
+            Ty::Super(c) => Some((fqns(project.super_definitions(c, method)?), true)),
             t @ (Ty::Inst(_) | Ty::Union(_)) => {
                 let mut found = Vec::new();
                 for o in t.members() {
@@ -1758,7 +1650,7 @@ impl Values<'_, '_> {
                     if any || project.protocol(&o.class).is_some() {
                         return None;
                     }
-                    found.extend(along(&o.class, Lookup::Overrides)?);
+                    found.extend(along(&o.class, true));
                 }
                 Some((found, true))
             }
