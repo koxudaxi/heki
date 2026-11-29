@@ -3028,7 +3028,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
             // A call importing a module by a constant name gives the module.
             _ if let Some(module) =
-                (self.cx).module_loaded(fqn, self.shape, (args, call.kwargs, call.star_from)) =>
+                (self.cx).module_loaded(fqn, self.shape, args, call.kwargs, call.star_from) =>
             {
                 self.cx.named(&module)
             }
@@ -3143,8 +3143,6 @@ impl<'e, 'a> Engine<'e, 'a> {
         })
     }
 
-    /// The member `name` of the module or library class `recv` names (`os.listdir`), by its
-    /// canonical name.
     /// What reading `attr` on `recv`, a named object or a class object that may be a subclass,
     /// gives: a member of an enumeration is an instance of it, a class attribute the catalog
     /// types an instance of its class, and any other name the object it names.
@@ -3182,6 +3180,8 @@ impl<'e, 'a> Engine<'e, 'a> {
         project.names_module(&name).then(|| self.cx.named(&name))
     }
 
+    /// The member `name` of the module or library class `recv` names (`os.listdir`), by its
+    /// canonical name.
     fn module_member(&self, recv: Option<&Ty>, name: &str) -> Option<String> {
         let project = &self.cx.project;
         match recv? {

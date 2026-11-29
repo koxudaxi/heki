@@ -13379,7 +13379,9 @@ impl<'a> TypeCtx<'a> {
         &self,
         fqn: &str,
         shape: &FnShape<'_>,
-        (args, kwargs, star_from): (&[VarId], &[(Option<String>, VarId)], Option<u8>),
+        args: &[VarId],
+        kwargs: &[(Option<String>, VarId)],
+        star_from: Option<u8>,
     ) -> Option<String> {
         let loads = self.catalog(fqn)?.loads_module.as_deref()?;
         let bound = |slot: &heki_kb::ArgSlot| {
