@@ -905,8 +905,10 @@ fn a_dataclass_or_transform_field_holds_what_its_constructions_pass() {
 const BUILT_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, dataclass_transform
+from dataclasses import field
+from typing import Any, Literal, dataclass_transform, overload
 
+from ext.fields import lib_field
 from ext.meta import ExternalMeta
 from pkg.model import Field, noop, require
 
@@ -930,9 +932,36 @@ def other_field(*, default: Any = None) -> Any:
     return default
 
 
-@dataclass_transform(field_specifiers=(model_field,))
+def hidden_field(*, default: Any = None, init: bool = False) -> Any:
+    return default
+
+
+def keyword_field(*, default: Any = None, kw_only: bool = True) -> Any:
+    return default
+
+
+@overload
+def over_field(*, default: Any, init: Literal[False]) -> Any: ...
+@overload
+def over_field(*, default: Any) -> Any: ...
+def over_field(*, default: Any = None, init: bool = True) -> Any:
+    return default
+
+
+@dataclass_transform(
+    field_specifiers=(model_field, hidden_field, keyword_field, over_field, lib_field, field)
+)
 def model(cls: Any) -> Any:
     return cls
+
+
+@dataclass_transform(field_specifiers=(model_field,))
+class ListingMeta(type):
+    pass
+
+
+class ListingBase(metaclass=ListingMeta):
+    pass
 
 
 @dataclass_transform(kw_only_default=True)
@@ -1061,6 +1090,42 @@ class _Unlisted:
     run: Callable[[Field], bool] = other_field(default=noop)
 
 
+class _Pair(ListingBase):
+    first: Callable[[Field], bool]
+    second: Callable[[Field], bool]
+
+
+class _Inherited(_Pair, init=False):
+    first: Callable[[Field], bool] = model_field(kw_only=True, default=noop)
+
+
+@model
+class _Implicit:
+    first: Callable[[Field], bool] = hidden_field(default=noop)
+    second: Callable[[Field], bool] = model_field(default=noop)
+
+
+@model
+class _Keyworded:
+    first: Callable[[Field], bool] = keyword_field(default=noop)
+    second: Callable[[Field], bool] = model_field(default=noop)
+
+
+@model
+class _Overloaded:
+    run: Callable[[Field], bool] = over_field(default=noop)
+
+
+@model
+class _Library:
+    run: Callable[[Field], bool] = lib_field(default=noop)
+
+
+@model
+class _Standard:
+    run: Callable[[Field], bool] = field(default=noop)
+
+
 ITEMS = (
     _Item(run=require),
     _Called(run=require),
@@ -1080,6 +1145,12 @@ ITEMS = (
     _Converted(run=require),
     _Hidden(),
     _Unlisted(run=require),
+    _Inherited(require, noop),
+    _Implicit(require),
+    _Keyworded(require),
+    _Overloaded(run=require),
+    _Library(run=require),
+    _Standard(run=require),
 )
 "#;
 
@@ -1092,12 +1163,18 @@ from pkg.defs import (
     _Converted,
     _Foreign,
     _Hidden,
+    _Implicit,
+    _Inherited,
     _Item,
+    _Keyworded,
     _Layered,
+    _Library,
     _Made,
     _Ordered,
+    _Overloaded,
     _Rebound,
     _Renamed,
+    _Standard,
     _Unlisted,
     _Unpacked,
     _Unread,
@@ -1177,6 +1254,31 @@ def hidden(item: _Hidden, field: Field) -> None:
 
 def unlisted(item: _Unlisted, field: Field) -> None:
     item.run(field)  # unresolved
+
+
+def inherited_constructor(item: _Inherited, field: Field) -> None:
+    item.first(field)  # unresolved
+
+
+def implicitly_hidden(item: _Implicit, field: Field) -> None:
+    item.second(field)  # unresolved
+
+
+def implicitly_keyword_only(item: _Keyworded, field: Field) -> None:
+    item.second(field)  # writes
+    item.first(field)
+
+
+def overloaded_specifier(item: _Overloaded, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def library_specifier(item: _Library, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def standard_specifier(item: _Standard, field: Field) -> None:
+    item.run(field)  # writes
 "#;
 
 /// A class a metaclass carrying `dataclass_transform` builds (named by a base) holds in its
@@ -1185,9 +1287,12 @@ def unlisted(item: _Unlisted, field: Field) -> None:
 /// statement unpacks no keywords and names no unknown base, and no subclass's metaclass defines
 /// `__call__`. A field bound to a field specifier the transform lists, passed only literals of
 /// `default`, `default_factory` / `factory`, `kw_only` and `alias`, is a field: `alias` names
-/// the keyword binding it, and `kw_only` takes it out of the positions. `converter`,
-/// `init=False`, a value that is no literal, two fields one keyword binds, and a specifier the
-/// transform does not list leave the class without fields.
+/// the keyword binding it, and `kw_only` takes it out of the positions; omitted, the literal
+/// default of the specifier's parameter of that name decides. `converter`, `init=False` (passed,
+/// a signature default, or a class keyword keeping the inherited constructor), a value that is
+/// no literal, two fields one keyword binds, a specifier the transform does not list, and one
+/// whose signature heki does not read (overloads, outside the project but `dataclasses.field`)
+/// leave the class without fields.
 #[test]
 fn a_metaclass_transform_or_a_listed_field_specifier_builds_constructor_fields() {
     check_marks("function_values_built", BUILT_DEFS, BUILT_CALLS);

@@ -888,6 +888,10 @@ pub struct ClassDecl {
     /// The `kw_only=` keyword of the class statement (`class C(Base, kw_only=True)`).
     #[serde(default, skip_serializing_if = "PassedFlag::is_absent")]
     pub kw_only_keyword: PassedFlag,
+    /// The `init=` keyword of the class statement (`class C(Base, init=False)`): a class a base or
+    /// metaclass transform builds keeps the constructor it inherits when it is `False` (PEP 681).
+    #[serde(default, skip_serializing_if = "PassedFlag::is_absent")]
+    pub init_keyword: PassedFlag,
     /// The class statement passes a keyword other than `metaclass=`, or unpacks a mapping of
     /// them (`class M(BaseModel, validate_assignment=True)`): a configuration of what a base or
     /// the metaclass makes of the class ([`ProjectDecls::attr_write_stores_value`]).
@@ -1176,6 +1180,10 @@ pub struct FunctionDecl {
     /// that bound the name, so the parameters listed here may not be those it binds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub definitions_differ: bool,
+    /// The module has `typing.overload` signatures of the name: the parameters and defaults
+    /// listed here are the implementation's, not those of the signature a call matches.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overloaded: bool,
     /// A property getter that reading the attribute on an instance runs: a method decorated
     /// with the builtin `property` or a `cached_property` (by the name of what the decorator is
     /// bound to, `decorators::Decorator::getter`) whose every definition is such a getter. A
@@ -8763,9 +8771,12 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 )
             });
         let frozen_keyword = keyword("frozen").and_then(bool_literal);
-        let kw_only_keyword = keyword("kw_only").map_or(PassedFlag::Absent, |v| {
-            bool_literal(v).map_or(PassedFlag::Unread, PassedFlag::Literal)
-        });
+        let flag = |name: &str| {
+            keyword(name).map_or(PassedFlag::Absent, |v| {
+                bool_literal(v).map_or(PassedFlag::Unread, PassedFlag::Literal)
+            })
+        };
+        let (kw_only_keyword, init_keyword) = (flag("kw_only"), flag("init"));
         let passes_keywords = class.keywords.iter().any(|(k, _)| k != "metaclass");
         let closed_keyword = keyword("closed").map(|v| bool_literal(v) == Some(true));
         let opens_typed_dict_keys = class
@@ -8796,6 +8807,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.unpacks_keywords = unpacks_keywords;
             c.frozen_keyword = frozen_keyword;
             c.kw_only_keyword = kw_only_keyword;
+            c.init_keyword = init_keyword;
             c.passes_keywords = passes_keywords;
             c.closed_keyword = closed_keyword;
             c.opens_typed_dict_keys = opens_typed_dict_keys;
@@ -8951,6 +8963,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     }
     let captured_params = crate::infer::captured_params(input.ir);
     let differing = differing_definitions(input.ir, &decls);
+    let overloaded: FxHashSet<&str> = (input.ir.functions.iter())
+        .filter(|f| is_summarized_function(f) && is_overload(f))
+        .map(|f| f.qualname.as_str())
+        .collect();
     for f in &input.ir.functions {
         if !is_summarized_function(f) {
             continue;
@@ -9001,6 +9017,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             is_generator: is_generator_function(f, &decls),
             called_as_defined: is_called_as_defined(f, &decls),
             definitions_differ: differing.contains(f.qualname.as_str()),
+            overloaded: overloaded.contains(f.qualname.as_str()),
             is_property: getters_only[f.qualname.as_str()],
             readonly_params,
             mutable_params,
