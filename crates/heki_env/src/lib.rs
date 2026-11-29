@@ -197,6 +197,20 @@ pub enum Reasons {
     Required,
 }
 
+/// Whether `heki check` reports the entries of a contract's allowing keys that allowed no access
+/// in a run over the whole project (`unused-allowances`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UnusedAllowances {
+    /// Not reported.
+    #[default]
+    Ignore,
+    /// A warning: the run does not fail.
+    Warning,
+    /// An error: the run fails.
+    Error,
+}
+
 /// The keys of a contract whose entries allow what the contract would report otherwise. With
 /// `allowance-reasons = "required"`, each of their entries comes from a group with a reason.
 pub const ALLOWING_KEYS: [&str; 12] = [
@@ -314,6 +328,9 @@ pub struct WriteOwnerRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
+    /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
+    pub unused_allowances: Option<UnusedAllowances>,
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
@@ -360,6 +377,9 @@ pub struct ReadOwnerRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
+    /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
+    pub unused_allowances: Option<UnusedAllowances>,
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
@@ -424,6 +444,9 @@ pub struct CallOwnerRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
+    /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
+    pub unused_allowances: Option<UnusedAllowances>,
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
@@ -1548,6 +1571,7 @@ import-probes = "report"
                 protocol_subclasses: Some(false),
                 include_overrides: None,
                 fail: None,
+                unused_allowances: None,
                 allowance_reasons: None,
                 source: None,
                 entry_sources: BTreeMap::new(),
@@ -1572,6 +1596,7 @@ import-probes = "report"
                 protocol_subclasses: None,
                 include_overrides: None,
                 fail: None,
+                unused_allowances: None,
                 allowance_reasons: None,
                 source: None,
                 entry_sources: BTreeMap::new(),

@@ -24,6 +24,8 @@ A contract rule is on as soon as a contract table exists. Its reports are warnin
 
 Each exception an `allowed-*` or `exempt-*` list grants can say why: list it in a [group with a `reason`](configuration.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`baseline-exact = true`](adoption.md#exact-baselines), a baseline entry that can shrink fails the run, so a fixed break cannot come back unnoticed.
 
+An exception outlives the code it allowed: a function that no longer writes the target keeps its place in `allowed-writers`, and a later write there passes unseen. Set [`unused-allowances = "warning"` or `"error"`](configuration.md#unused-allowances) (opt-in, default `"ignore"`) on a `write-owners`, `read-owners`, or `call-owners` contract or its defaults table, and `heki check` over the whole project reports each `allowed-*`, `exempt-methods`, and `allowed-protocols` entry that allowed no access of the targets.
+
 ### Only the store changes the order
 
 ```toml
