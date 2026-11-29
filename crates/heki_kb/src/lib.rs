@@ -1611,13 +1611,13 @@ struct EcosystemKbFile {
     #[serde(default)]
     class_attributes: Vec<ClassAttribute>,
     #[serde(default)]
-    getattr_objects: Vec<GetattrObject>,
-    #[serde(default)]
-    patches: Vec<Patch>,
-    #[serde(default)]
     held_classes: Vec<HeldClass>,
     #[serde(default)]
     fixtures: Vec<FixtureRow>,
+    #[serde(default)]
+    getattr_objects: Vec<GetattrObject>,
+    #[serde(default)]
+    patches: Vec<Patch>,
     #[serde(default)]
     invokes: Vec<Invokes>,
     #[serde(default)]
@@ -1664,13 +1664,6 @@ pub struct EffectiveEcosystemKb {
     /// ([`ClassAttribute`]).
     #[serde(default)]
     pub class_attributes: Vec<ClassAttribute>,
-    /// The library objects serving attribute names through `__getattr__`, by symbol, with
-    /// their classes ([`GetattrObject`]).
-    #[serde(default)]
-    pub getattr_objects: BTreeMap<String, String>,
-    /// The library calls replacing an attribute or an item, by symbol ([`Patch`]).
-    #[serde(default)]
-    pub patches: BTreeMap<String, Patch>,
     /// The attribute of a library function -> the class it holds ([`HeldClass`]).
     #[serde(default)]
     pub held_classes: BTreeMap<String, String>,
@@ -1682,6 +1675,13 @@ pub struct EffectiveEcosystemKb {
     /// when heki cannot tell which functions pytest calls with fixtures.
     #[serde(default)]
     pub fixtures: Option<BTreeMap<String, String>>,
+    /// The library objects serving attribute names through `__getattr__`, by symbol, with
+    /// their classes ([`GetattrObject`]).
+    #[serde(default)]
+    pub getattr_objects: BTreeMap<String, String>,
+    /// The library calls replacing an attribute or an item, by symbol ([`Patch`]).
+    #[serde(default)]
+    pub patches: BTreeMap<String, Patch>,
     /// The releases each distribution's rows were checked against ([`Distribution`]); the
     /// analysis never reads them.
     pub distributions: Vec<Distribution>,
@@ -1772,11 +1772,11 @@ impl EffectiveEcosystemKb {
             annotation_readers: Vec::new(),
             attributes: BTreeMap::new(),
             class_attributes: Vec::new(),
-            getattr_objects: BTreeMap::new(),
-            patches: BTreeMap::new(),
             held_classes: BTreeMap::new(),
             fixture_rows: Vec::new(),
             fixtures: None,
+            getattr_objects: BTreeMap::new(),
+            patches: BTreeMap::new(),
             distributions: Vec::new(),
             provides: Vec::new(),
             result_of_names,
@@ -1801,10 +1801,10 @@ impl EffectiveEcosystemKb {
         let mut annotation_readers = Vec::new();
         let mut attributes = BTreeMap::new();
         let mut class_attributes = Vec::new();
-        let mut getattr_objects = BTreeMap::new();
-        let mut patches = BTreeMap::new();
         let mut held_classes = BTreeMap::new();
         let mut fixture_rows = Vec::new();
+        let mut getattr_objects = BTreeMap::new();
+        let mut patches = BTreeMap::new();
         let mut distributions = Vec::new();
         let mut provides = Vec::new();
         for &(file, text) in ECOSYSTEM_KB_FILES {
@@ -1814,6 +1814,8 @@ impl EffectiveEcosystemKb {
             raw.extend(parsed.entries.into_iter().map(|e| (e.symbol.clone(), e)));
             attributes.extend(parsed.attributes.into_iter().map(|a| (a.symbol, a.class)));
             class_attributes.extend(parsed.class_attributes);
+            held_classes.extend(parsed.held_classes.into_iter().map(|h| (h.symbol, h.class)));
+            fixture_rows.extend(parsed.fixtures);
             getattr_objects.extend(
                 parsed
                     .getattr_objects
@@ -1821,8 +1823,6 @@ impl EffectiveEcosystemKb {
                     .map(|o| (o.symbol, o.class)),
             );
             patches.extend(parsed.patches.into_iter().map(|p| (p.symbol.clone(), p)));
-            held_classes.extend(parsed.held_classes.into_iter().map(|h| (h.symbol, h.class)));
-            fixture_rows.extend(parsed.fixtures);
             opaque_packages.extend(parsed.opaque_packages);
             invokes.extend(parsed.invokes.into_iter().map(|i| (i.symbol.clone(), i)));
             cached_properties.extend(
@@ -1865,15 +1865,15 @@ impl EffectiveEcosystemKb {
         let readers = serde_json::to_string(&annotation_readers).unwrap_or_default();
         let read = serde_json::to_string(&attributes).unwrap_or_default();
         let class_read = serde_json::to_string(&class_attributes).unwrap_or_default();
-        let served = serde_json::to_string(&getattr_objects).unwrap_or_default();
-        let patched = serde_json::to_string(&patches).unwrap_or_default();
         let held = serde_json::to_string(&held_classes).unwrap_or_default();
         let fixtures = serde_json::to_string(&fixture_rows).unwrap_or_default();
+        let served = serde_json::to_string(&getattr_objects).unwrap_or_default();
+        let patched = serde_json::to_string(&patches).unwrap_or_default();
         let provided = serde_json::to_string(&provides).unwrap_or_default();
         let stubs = blake3::hash(StubTable::text().as_bytes()).to_hex();
         kb.digest = blake3::hash(
             format!(
-                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{served}|{patched}|{held}|{fixtures}|{provided}|{stubs}",
+                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{held}|{fixtures}|{served}|{patched}|{provided}|{stubs}",
                 kb.digest
             )
             .as_bytes(),
@@ -1887,10 +1887,10 @@ impl EffectiveEcosystemKb {
         kb.annotation_readers = annotation_readers;
         kb.attributes = attributes;
         kb.class_attributes = class_attributes;
-        kb.getattr_objects = getattr_objects;
-        kb.patches = patches;
         kb.held_classes = held_classes;
         kb.fixture_rows = fixture_rows;
+        kb.getattr_objects = getattr_objects;
+        kb.patches = patches;
         kb.distributions = distributions;
         kb.provides = provides;
         kb.user_symbols = overrides
@@ -2127,14 +2127,6 @@ impl EffectiveEcosystemKb {
         Some((base, self.lookup(base)?.effect_methods.as_slice()))
     }
 
-    /// Whether the `__getattr__` of the library object `object` serves its attribute `name`
-    /// ([`GetattrObject`]): `skip` of `pytest.mark`. A name starting with an underscore is left
-    /// to the class's own attributes: Python looks dunder names up on the class, and
-    /// `MarkGenerator` raises for a private one.
-    pub fn getattr_object_serves(&self, object: &str, name: &str) -> bool {
-        !name.starts_with('_') && self.getattr_objects.contains_key(object)
-    }
-
     /// The row of the library call `symbol` when it replaces an attribute or an item
     /// ([`Patch`]).
     pub fn patch(&self, symbol: &str) -> Option<&Patch> {
@@ -2177,6 +2169,14 @@ impl EffectiveEcosystemKb {
     /// ([`HeldClass`]).
     pub fn held_class(&self, symbol: &str) -> Option<&str> {
         self.held_classes.get(symbol).map(String::as_str)
+    }
+
+    /// Whether the `__getattr__` of the library object `object` serves its attribute `name`
+    /// ([`GetattrObject`]): `skip` of `pytest.mark`. A name starting with an underscore is left
+    /// to the class's own attributes: Python looks dunder names up on the class, and
+    /// `MarkGenerator` raises for a private one.
+    pub fn getattr_object_serves(&self, object: &str, name: &str) -> bool {
+        !name.starts_with('_') && self.getattr_objects.contains_key(object)
     }
 
     /// The rows of `[[class_attributes]]` for the library base `base` ([`ClassAttribute`]).

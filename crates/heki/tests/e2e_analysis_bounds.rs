@@ -21,8 +21,8 @@
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
 //! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
 //! through hundreds of values an effect boundary allows, the copies of a list `__import__` takes
-//! names from, the methods and parameters a private class's attributes are joined through, over
-//! a wide class graph or hundreds of parameters, and the classes thousands of `raise` statements
+//! names from, the methods and parameters a private class's attributes are joined through, over a
+//! wide class graph or hundreds of parameters, and the classes thousands of `raise` statements
 //! construct.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
