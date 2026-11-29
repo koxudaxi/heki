@@ -153,9 +153,10 @@ fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
 fn types(report: &RecommendReport) -> Option<String> {
     let (exact, _) = report.suggestions.totals();
     (exact > 0).then(|| {
+        let recommend = rules::analysis_command(&report.analyzed, "recommend");
         format!(
             "Types to apply: {exact} exact group(s) of read-only parameters whose annotation can \
-             say so; heki recommend --focus types --diff | git apply adds them (Types the code \
+             say so; {recommend} --focus types --diff | git apply adds them (Types the code \
              already keeps)"
         )
     })

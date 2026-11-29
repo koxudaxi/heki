@@ -2584,6 +2584,34 @@ fn long_lists_fold_into_counts_in_the_text() {
     assert!(!out.contains("a trial, not a fact"), "{out}");
 }
 
+/// Receivers whose trial changes a report and unresolved rows past the ten the text lists are
+/// counted, and a function missed for two reasons is one row.
+#[test]
+fn rows_past_the_text_limit_are_counted() {
+    let p = Project::new("recommend_rows_past_the_limit");
+    let imports: String = (0..11).map(|i| format!("import lib{i}\n")).collect();
+    let calls: String = (0..11).map(|i| format!("    lib{i}.go()\n")).collect();
+    p.write("pyproject.toml", "[project]\nname = \"proj\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "app/main.py",
+            &format!("{imports}\n\nasync def main():\n{calls}"),
+        );
+    for i in 0..11 {
+        p.write(
+            &format!("app/m{i:02}.py"),
+            "def f(a, b):\n    a.run()\n    b.walk()\n",
+        );
+    }
+    let (_, out, _) = p.heki(&["recommend"]);
+    for line in [
+        "    and 1 more receiver(s) whose trial changes a report",
+        "    and 1 more row(s)",
+    ] {
+        assert!(out.lines().any(|l| l == line), "{line}\n{out}");
+    }
+}
+
 #[test]
 fn a_project_heki_sees_whole_says_so() {
     let p = Project::new("recommend_nothing_unseen");

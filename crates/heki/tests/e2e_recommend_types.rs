@@ -2676,6 +2676,13 @@ fn the_takeaways_name_the_types_path_when_exact_groups_exist() {
     let (_, out, _) = project("recommend_types_takeaway").heki(&["recommend"]);
     let takeaways = out.split("\n\nReports now").next().unwrap();
     assert!(takeaways.contains(line), "{out}");
+    // The command keeps the paths the report analyzed.
+    let (_, out, _) = project("recommend_types_takeaway_paths").heki(&["recommend", "app"]);
+    let takeaways = out.split("\n\nReports now").next().unwrap();
+    assert!(
+        takeaways.contains("heki recommend app --focus types --diff | git apply adds them"),
+        "{out}"
+    );
     let none = Project::new("recommend_types_takeaway_none");
     none.write(
         "app.py",

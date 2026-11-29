@@ -1621,10 +1621,9 @@ fn unresolved_table(out: &mut String, section: &BlindSpotsSection) {
         .partition(|(_, groups)| groups[0].code == Code::Own);
     let shown = &own[..own.len().min(MAX_TEXT_ROWS)];
     let functions: Vec<String> = (shown.iter())
-        .map(|(functions, _)| match functions.as_slice() {
-            [one] => (*one).to_owned(),
-            [first, rest @ ..] => format!("{first} and {} more", rest.len()),
-            [] => String::new(),
+        .map(|(functions, _)| match functions.len() {
+            1 => functions[0].to_owned(),
+            n => format!("{} and {} more", functions[0], n - 1),
         })
         .collect();
     if !shown.is_empty() {
