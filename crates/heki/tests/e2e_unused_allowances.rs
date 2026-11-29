@@ -379,3 +379,147 @@ fn an_access_through_a_protocol_marks_only_the_contracts_whose_target_it_accesse
         assert!(stdout.contains(code), "{code}: {stdout}");
     }
 }
+
+/// An `import-boundaries` project: `pkg.api` imports `pkg.core`, which imports the forbidden
+/// `pkg.db`; `pkg.cli` (exempt) imports `pkg.core` too, and `pkg.tools` (exempt) only `os`.
+fn import_project(name: &str, reach: &str, paths: &[&str]) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP201\"]\n\n\
+             [tool.heki.groups]\nlegacy = {{ reason = \"The old CLI loads the store.\", entries = [\"pkg.tools\"] }}\n\n\
+             [[tool.heki.import-boundaries]]\nname = \"no-db\"\nimporters = [\"pkg.api\", \"pkg.cli\", \"pkg.tools\"]\n\
+             exempt-importers = [\"pkg.cli\", \"@legacy\"]\nforbidden-imports = [\"pkg.db\"]\n\
+             allowed-imports = [\"pkg.core\", \"pkg.db\"]\n\
+             ignored-imports = [\"pkg.core -> pkg.db\", \"pkg.web -> pkg.db\"]\n{reach}\n\
+             unused-allowances = \"error\"\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/core.py", "import pkg.db\n")
+    .write("pkg/db.py", "")
+    .write("pkg/web.py", "")
+    .write("pkg/api.py", "import pkg.core\n")
+    .write("pkg/cli.py", "import pkg.core\n")
+    .write("pkg/tools.py", "import os\n");
+    for path in paths {
+        p.write(path, "");
+    }
+    p
+}
+
+#[test]
+fn import_boundaries_judge_their_allowing_keys() {
+    // Each import judged by itself: `pkg.core` is no importer, so its pair accepts nothing, and
+    // `pkg.core` is no forbidden module, so its allowed entry allows nothing.
+    let p = import_project("unused_allowances_imports", "", &[]);
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "error: `allowed-imports` entry `pkg.core` of import-boundaries `no-db` allowed no access",
+            "error: `allowed-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
+            "error: `exempt-importers` entry `pkg.cli` of import-boundaries `no-db` allowed no access",
+            "error: `exempt-importers` entry `pkg.tools` of import-boundaries `no-db` allowed no access",
+            "error: `ignored-imports` entry `pkg.core -> pkg.db` of import-boundaries `no-db` allowed no access",
+            "error: `ignored-imports` entry `pkg.web -> pkg.db` of import-boundaries `no-db` allowed no access",
+        ],
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "(from group `legacy` at pyproject.toml:8, reason \"The old CLI loads the store.\""
+        ),
+        "{stderr}"
+    );
+    assert_eq!(code, 1, "{stderr}");
+}
+
+#[test]
+fn a_walk_marks_the_entries_on_its_chains() {
+    // `pkg.cli` reaches `pkg.db` through `pkg.core` once its exemption is gone, and the walk
+    // from `pkg.api` stops at the accepted pair.
+    let p = import_project("unused_allowances_import_walk", "reach = \"all\"", &[]);
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "error: `allowed-imports` entry `pkg.core` of import-boundaries `no-db` allowed no access",
+            "error: `allowed-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
+            "error: `exempt-importers` entry `pkg.tools` of import-boundaries `no-db` allowed no access",
+            "error: `ignored-imports` entry `pkg.web -> pkg.db` of import-boundaries `no-db` allowed no access",
+        ],
+        "{stderr}"
+    );
+    // An allowed module the contract forbids is used; a partial run judges nothing.
+    p.write("pkg/api.py", "import pkg.core\nimport pkg.db\n");
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert!(!stderr.contains("entry `pkg.db` of"), "{stderr}");
+    p.write("pkg/other/__init__.py", "");
+    let (_, _, stderr) = p.heki(&["check", "pkg/other"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+}
+
+/// An `invalidation` project: `bulk_load` writes and announces nothing, `batch` announces
+/// what its helper writes, `reader` writes nothing, and `edit` writes only when `migrate`, an
+/// exempt writer, calls it.
+const OPS: &str = "\
+from pkg.model import Model, Store
+
+
+def bulk_load(m: Model) -> None:
+    m.items = [1]
+
+
+def _fill(m: Model) -> None:
+    m.items = [2]
+
+
+def batch(m: Model, s: Store) -> None:
+    _fill(m)
+    s.changed()
+
+
+def reader(m: Model) -> int:
+    return len(m.items)
+
+
+def edit(m: Model) -> None:
+    m.items = [3]
+
+
+def migrate(m: Model) -> None:
+    edit(m)
+";
+
+#[test]
+fn invalidation_judges_its_exempt_writers() {
+    let p = Project::new("unused_allowances_invalidation");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\"]\n\n\
+         [[tool.heki.invalidation]]\nname = \"index\"\ntargets = [\"pkg.model.Model.items\"]\n\
+         invalidators = [\"pkg.model:Store.changed\"]\n\
+         exempt-writers = [\"pkg.ops:bulk_load\", \"pkg.ops:batch\", \"pkg.ops:reader\", \"pkg.ops:migrate\"]\n\
+         unused-allowances = \"warning\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "class Model:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n\n\
+         class Store:\n    def changed(self) -> None:\n        pass\n",
+    )
+    .write("pkg/ops.py", OPS);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "warning: `exempt-writers` entry `pkg.ops:batch` of invalidation `index` allowed no access",
+            "warning: `exempt-writers` entry `pkg.ops:reader` of invalidation `index` allowed no access",
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.contains("MUT208"), "{stdout}");
+}

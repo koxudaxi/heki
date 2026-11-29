@@ -506,10 +506,12 @@ allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*`
 
 An entry of an allowing key stays after the code it allowed is gone: a function that no longer
 writes the target keeps its place in `allowed-writers`, and a later write there is allowed
-unseen. `unused-allowances` on a `write-owners`, `read-owners`, or `call-owners` contract, or
-in its [defaults table](#defaults-for-the-tables-of-a-kind), reports each entry of
-`allowed-writers`, `allowed-readers`, `allowed-callers`, `exempt-methods`, and
-`allowed-protocols` that allowed no access of the contract's targets:
+unseen. `unused-allowances` on a `write-owners`, `read-owners`, `call-owners`,
+`import-boundaries`, or `invalidation` contract, or in its
+[defaults table](#defaults-for-the-tables-of-a-kind), reports each entry of its allowing keys
+(`allowed-writers`, `allowed-readers`, `allowed-callers`, `exempt-methods`, `allowed-protocols`,
+`allowed-imports`, `exempt-importers`, `ignored-imports`, `exempt-writers`) that allowed no
+access the contract would report without them:
 
 ```toml
 [[tool.heki.write-owners]]
@@ -530,6 +532,16 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   or an allowed caller of a function that only runs inside allowed functions; an
   `exempt-methods` entry, the method; an `allowed-protocols` entry, the protocol the access
   goes through. A caller of a function that is reported anyway allowed nothing.
+- An `import-boundaries` entry allowed an import the contract would report with its allowing
+  keys empty: an `allowed-imports` entry, a module it allows that `forbidden-imports` names or
+  that the contract would not allow otherwise (an open import only with
+  `unresolved = "report"`); an `ignored-imports` pair, an import it accepts, or a step of a
+  walk it stops (`reach`), whatever lies past it; an `exempt-importers` entry, a module the
+  contract would report an import of, with its allowing keys empty, if the module were not
+  exempt. A walk that runs out of its budget counts every entry of its contract as used.
+- An `exempt-writers` entry allowed a write that a function it names leaves unannounced on some
+  path, or the call of an exempt writer that announces a write for a function it calls. A
+  private helper counts whether or not its callers announce the change.
 - Each contract is judged by itself: a group several contracts use is judged in each that
   opts in, and its entry is reported for each contract it allowed nothing in.
 - The report names the entry's place, its group and reason, and the contract's table, as for
@@ -537,8 +549,9 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
 - Only a run over the whole project judges: a file the paths leave out may hold the access an
   entry allows. A run over some paths that cannot tell (the count of the files below the root
   stops at 10,000 entries, or at one it cannot read) does not judge. `--touched` analyzes the whole project, so an entry used outside the touched
-  files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, or `MUT204`
-  left out of the selection) is not judged. `--watch` and the language server do not report
+  files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
+  `IMP201`, or `MUT208` left out of the selection) is not judged. `effect-boundaries` does not
+  take the key yet. `--watch` and the language server do not report
   them.
 
 ### Several configuration files
@@ -1370,6 +1383,7 @@ message = "tell the store which models changed"
 | `include-overrides` | `false` | `true`: an `invalidators` or `exempt-writers` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-writers` that let no write go unannounced; see [Unused allowances](#unused-allowances). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-writers` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 
 An invalidator call counts when it runs on every path from the write to the function's normal
@@ -1431,6 +1445,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the imports whose module heki cannot name are reported under [`IMP202`](rules/unresolved-guarded-import.md): a name the code does not fix, a call that may be `importlib.import_module` or `__import__` (a method of that name on an object of unknown class, a name bound to one on some path), and a relative import that climbs past the top-level package. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` that allowed no import; see [Unused allowances](#unused-allowances). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 
 - An import counts wherever it runs: in the module body, a class body, a function, or lazily,
