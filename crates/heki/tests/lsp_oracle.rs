@@ -2563,12 +2563,18 @@ const HAND_HELPERS: &str = "def call(fn):\n    return fn()\n";
 const HAND_USE: &str = "from pkg.hand_defs import blocking\nfrom pkg.hand_helpers import call\n\n\nasync def use():\n    call(blocking)\n";
 
 /// A helper of another module calls the function it is handed (`FunctionDecl::calls_params`),
-/// so the caller passing a function that waits runs it there (`EFF101`, heuristic: whether the
-/// helper calls it on every path is the helper's); the helper stores the function instead, then
-/// calls it in a nested function it calls; the caller passes a function that does not wait, then
-/// the waiting one again, which then becomes a generator (calling it runs nothing) and back.
+/// so the caller passing a function that waits runs it there (`EFF101`, exact: the helper calls
+/// it on every path); the helper stores the function instead, then calls it in a nested function
+/// it calls (heuristic: the nested function's paths are not followed); the caller passes a
+/// function that does not wait, then the waiting one again, which then becomes a generator
+/// (calling it runs nothing) and back.
 fn steps_handed_callables() -> Vec<Step> {
+    const EXACT: &[(&str, &str)] = &[("pkg/hand_use.py", "EFF101")];
     const USE: &[(&str, &str)] = &[("pkg/hand_use.py", "EFF101 [heuristic]")];
+    const EITHER: &[(&str, &str)] = &[
+        ("pkg/hand_use.py", "EFF101"),
+        ("pkg/hand_use.py", "EFF101 [heuristic]"),
+    ];
     vec![
         Step::new(
             "a helper of another module calls the function it is handed",
@@ -2578,7 +2584,7 @@ fn steps_handed_callables() -> Vec<Step> {
                 Action::Create("pkg/hand_use.py", HAND_USE.to_owned()),
             ],
         )
-        .present(USE),
+        .present(EXACT),
         Step::new(
             "the helper keeps the function instead of calling it",
             vec![save(
@@ -2586,7 +2592,7 @@ fn steps_handed_callables() -> Vec<Step> {
                 "KEPT = []\n\n\ndef call(fn):\n    KEPT.append(fn)\n",
             )],
         )
-        .absent(USE),
+        .absent(EITHER),
         Step::new(
             "the helper calls the function in a nested function it calls",
             vec![save(
@@ -2602,7 +2608,7 @@ fn steps_handed_callables() -> Vec<Step> {
                 &HAND_USE.replace("blocking", "quiet"),
             )],
         )
-        .absent(USE),
+        .absent(EITHER),
         Step::new(
             "the caller passes the waiting function again",
             vec![save("pkg/hand_use.py", HAND_USE)],
@@ -2615,12 +2621,62 @@ fn steps_handed_callables() -> Vec<Step> {
                 &HAND_DEFS.replace("time.sleep(1)\n", "time.sleep(1)\n    yield\n"),
             )],
         )
-        .absent(USE),
+        .absent(EITHER),
         Step::new(
             "the function waits without yielding again",
             vec![save("pkg/hand_defs.py", HAND_DEFS)],
         )
         .present(USE),
+    ]
+}
+
+const PATHS_DEFS: &str =
+    "import requests\n\n\ndef fetch():\n    return requests.get(\"https://example.com\")\n";
+const PATHS_HELPERS: &str = "def call(fn):\n    return fn()\n";
+const PATHS_BRANCH: &str =
+    "def call(fn, enabled: bool = True):\n    if enabled:\n        return fn()\n    return None\n";
+const PATHS_USE: &str = "from pkg.paths_defs import fetch\nfrom pkg.paths_helpers import call\n\n\nasync def use():\n    call(fetch)\n";
+
+/// A helper of another module calls the function it is handed on every path, so the caller's
+/// report is exact (`EffectSummary::param_calls`); the helper's call moves under a test of an
+/// input the caller leaves at its default (heuristic), the default then fails the test (no
+/// report), and the helper calls it on every path again.
+fn steps_handed_paths() -> Vec<Step> {
+    const EXACT: &[(&str, &str)] = &[("pkg/paths_use.py", "EFF101")];
+    const HEURISTIC: &[(&str, &str)] = &[("pkg/paths_use.py", "EFF101 [heuristic]")];
+    const EITHER: &[(&str, &str)] = &[
+        ("pkg/paths_use.py", "EFF101"),
+        ("pkg/paths_use.py", "EFF101 [heuristic]"),
+    ];
+    vec![
+        Step::new(
+            "a helper of another module calls the function it is handed on every path",
+            vec![
+                Action::Create("pkg/paths_defs.py", PATHS_DEFS.to_owned()),
+                Action::Create("pkg/paths_helpers.py", PATHS_HELPERS.to_owned()),
+                Action::Create("pkg/paths_use.py", PATHS_USE.to_owned()),
+            ],
+        )
+        .present(EXACT),
+        Step::new(
+            "the helper's call moves under a test of its input",
+            vec![save("pkg/paths_helpers.py", PATHS_BRANCH)],
+        )
+        .present(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "the input's default fails the helper's test",
+            vec![save(
+                "pkg/paths_helpers.py",
+                &PATHS_BRANCH.replace("= True", "= False"),
+            )],
+        )
+        .absent(EITHER),
+        Step::new(
+            "the helper calls the function on every path again",
+            vec![save("pkg/paths_helpers.py", PATHS_HELPERS)],
+        )
+        .present(EXACT),
     ]
 }
 
@@ -9552,6 +9608,7 @@ sessions!(editing, Session::start, {
     declared_types: steps_declared_types,
     held_functions: steps_held_functions,
     handed_callables: steps_handed_callables,
+    handed_paths: steps_handed_paths,
     handed_members: steps_handed_members,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
