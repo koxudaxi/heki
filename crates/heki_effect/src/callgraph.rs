@@ -740,7 +740,7 @@ fn site_steps(
     gaps: &mut impl FnMut(MustGap) -> ControlFlow<()>,
 ) -> Option<SiteMust> {
     let mut steps = Steps { gaps, open: false };
-    if !site.runs_targets_here() {
+    if !index.runs_targets_at(site) {
         steps.stops_at(MustGap::NotRunAtCall(None));
         return None;
     }
@@ -1633,9 +1633,14 @@ fn transfer(
         let Some(tail) = arrival.tail() else {
             continue;
         };
-        let Some(mut through) =
-            guards::through_call(site, bc, facts.exec_guards.get(e), &index.param_capacities)
-        else {
+        let handed = index.handed_call(site);
+        let Some(mut through) = guards::through_call(
+            site,
+            bc,
+            facts.exec_guards.get(e),
+            handed.map(|(by, call)| (&by.helper, &call.guards)),
+            &index.param_capacities,
+        ) else {
             continue;
         };
         through.guards.inputs.retain(|g| {
