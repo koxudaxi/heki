@@ -14,7 +14,8 @@ and coding agents can check what they read. The schemas are in
 | Effect summary snapshot | `heki snapshot --write`, or `heki snapshot` on stdout | [summary-snapshot-1](schemas/summary-snapshot-1.json) |
 | Ratchet baseline, version 1 | files written before baselines counted sites | [baseline-1](schemas/baseline-1.json) |
 | Ratchet baseline, version 2 | files that count sites | [baseline-2](schemas/baseline-2.json) |
-| Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline` | [baseline-3](schemas/baseline-3.json) |
+| Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline`, for a file without groups | [baseline-3](schemas/baseline-3.json) |
+| Ratchet baseline, version 4 | `heki check --baseline FILE --update-baseline`, for a file with [groups](adoption.md#reasons-for-entries) | [baseline-4](schemas/baseline-4.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](schemas/inspect-1.json) |
 | Import facts | `heki inspect --imports MODULE --output-format json` | [inspect-imports-1](schemas/inspect-imports-1.json) |
 | Rule metadata | `heki rule [CODE] --output-format json` | [rule-1](schemas/rule-1.json) |
