@@ -15,6 +15,10 @@ Rows, one per line, tab separated:
   `c` (a class or static method). A result of `__getitem__` may start with `i:` (the subscript is
   no slice) or `s:` (a slice); the results of one row are joined.
 - `R <fqn> <type>`: what reading an attribute or a property gives.
+- `P <fqn> <kind> <name>...`: the positional parameters of a function or method, the receiver of
+  an instance or class method left out, in order, with `/` after the positional-only ones; kind as
+  for `F`. Definitions (overloads, version branches) taking fewer positions than another take the
+  same first ones; a function whose definitions bind one position to different names has no row.
 
 Types: `cls`, `cls[a, b]`, `a|b`, `~N`, `Self`, `type[X]`, `...`, `()`, and `?` for what the stubs
 leave open (`Any`, `object`, a function's own type variable). Every `sys.version_info` and
@@ -649,6 +653,9 @@ class Table:
                     if alts:
                         out.add(f"R\t{name}.{method}\t{'|'.join(alts)}")
                     continue
+                parameters = positional_parameters(defs)
+                if parameters is not None:
+                    out.add("\t".join(["P", f"{name}.{method}", *parameters]))
                 kind = "c" if all(d.kind == "c" for d in defs) else "m"
                 alts = self.result(defs, scope, method == "__getitem__")
                 if alts:
@@ -658,11 +665,57 @@ class Table:
                 if t not in (UNKNOWN, NONE, NEVER):
                     out.add(f"R\t{name}.{attr}\t{serialize(t)}")
         for fqn, defs in self.stubs.functions.items():
+            parameters = positional_parameters(defs)
+            if parameters is not None:
+                out.add("\t".join(["P", fqn, *parameters]))
             module = self.stubs.modules[fqn.rpartition(".")[0]]
             alts = self.result(defs, Scope(module, ()), False)
             if alts:
                 out.add("\t".join(["F", fqn, "f", *alts]))
         return sorted(out)
+
+
+def positional_parameters(defs: list[FuncDef]) -> list[str] | None:
+    """The kind and positional parameters of a `P` row, or `None` when the definitions differ.
+
+    Definitions agree when they are of one kind and each one's parameters start the longest
+    one's: an overload taking fewer positions (`getenv(key)`, `getenv(key, default)`) binds
+    the ones it takes alike. A parameter positional-only in one of them is positional-only in
+    the row. A parameter spelled `__name` (not a dunder) is positional-only, as type checkers
+    read the stubs written before PEP 570.
+    """
+    kinds = set()
+    longest: list[str] = []
+    positional_only = 0
+    for d in defs:
+        kind = d.kind if d.kind in ("m", "c") else "f"
+        kinds.add(kind)
+        args = d.node.args
+        params = [a.arg for a in args.posonlyargs + args.args]
+        only = len(args.posonlyargs)
+        if kind == "m" or "classmethod" in decorator_names(d.node):
+            if not params:
+                return None
+            params = params[1:]
+            only = max(only - 1, 0)
+        while only < len(params) and is_old_positional_only(params[only]):
+            only += 1
+        shorter, longer = sorted([params, longest], key=len)
+        if longer[: len(shorter)] != shorter:
+            return None
+        longest = longer
+        positional_only = max(positional_only, only)
+    if len(kinds) != 1:
+        return None
+    tokens = [kinds.pop(), *longest[:positional_only]]
+    if positional_only:
+        tokens.append("/")
+    tokens.extend(longest[positional_only:])
+    return tokens
+
+
+def is_old_positional_only(name: str) -> bool:
+    return name.startswith("__") and not name.endswith("__")
 
 
 def subscript_condition(d: FuncDef, scope: Scope, convert: Converter) -> str:
