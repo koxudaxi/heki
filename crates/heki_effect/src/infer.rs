@@ -37,7 +37,7 @@ use crate::resolver::{
     Val,
 };
 use crate::stub_types::{self, Index};
-use crate::types::{Added, Args, Change, Container, Elem, Held, Obj, Operands, Ty};
+use crate::types::{Added, Args, Change, Container, Elem, Held, HeldKeywords, Obj, Operands, Ty};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use heki_ir::{
@@ -1700,7 +1700,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         ),
                         t => t,
                     }),
-                    None => Fact::Unknown,
+                    None => cx.fixture_param(f, i).map_or(Fact::Unknown, Fact::Known),
                 },
             };
             self.facts[p.var.0 as usize] = fact;
@@ -2334,6 +2334,20 @@ impl<'e, 'a> Engine<'e, 'a> {
                     v,
                 )
             },
+        )
+    }
+
+    /// [`crate::partial::held_fact`] of `var`, a value a `functools.partial` object holds.
+    fn held_fact(&self, var: VarId) -> ArgFact {
+        let name_of = |n| match self.need(n).ok().flatten()? {
+            Ty::Ref(fqn) => Some(fqn.clone()),
+            _ => None,
+        };
+        crate::partial::held_fact(
+            |d| self.shape.inst(d),
+            name_of,
+            &|inst| self.cx.module_constant(inst, &name_of),
+            var,
         )
     }
 
@@ -3072,9 +3086,10 @@ impl<'e, 'a> Engine<'e, 'a> {
                     .map_or(Held::Positions, |(_, held, kwargs, open)| {
                         Held::of(held, open, kwargs)
                     });
+                let keywords = HeldKeywords::of(call.kwargs, |v| self.held_fact(v));
                 return Ok(self
                     .need(args[0])?
-                    .map(|t| Ty::Partial(Box::new(t.clone()), held)));
+                    .map(|t| Ty::Partial(Box::new(t.clone()), held, keywords)));
             }
             // `typing.cast(T, value)` returns `value`, which `T` declares.
             _ if CASTS.contains(&fqn) && !args.is_empty() => {
@@ -3136,7 +3151,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let project = &self.cx.project;
         match recv? {
             Ty::Ref(fqn) if !project.is_project_class(fqn) => {
-                Some(project.canonical(&format!("{fqn}.{name}")))
+                Some((self.cx).outside_object(project.canonical(&format!("{fqn}.{name}"))))
             }
             _ => None,
         }
@@ -3401,8 +3416,11 @@ impl<'e, 'a> Engine<'e, 'a> {
                 // Whether it binds the instance or not, the partial object calls the callable it
                 // holds, which gives what it returns.
                 ([], None, Some(partial)) => {
-                    let callable =
-                        Ty::Partial(Box::new(cx.named(&partial.callable)), partial.held());
+                    let callable = Ty::Partial(
+                        Box::new(cx.named(&partial.callable)),
+                        partial.held(),
+                        partial.keywords.clone(),
+                    );
                     self.called(&callable, call)
                 }
                 _ => None,
@@ -3519,7 +3537,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             Ty::Ref(fqn) => named(fqn, CalledThrough::Name),
             Ty::Class(fqn) => named(fqn, CalledThrough::ClassObject),
             // What the partial object binds shifts the arguments: they are not followed.
-            Ty::Partial(inner, _) => self.called(inner, Passed::unknown()),
+            Ty::Partial(inner, ..) => self.called(inner, Passed::unknown()),
             Ty::OneOf(fqns) => join_all(fqns.iter().map(|fqn| named(fqn, CalledThrough::Name))),
             other => {
                 let depth = self.call_depth.get();

@@ -16,6 +16,7 @@ fn contract_kind(code: &str) -> Option<&'static str> {
         "EFF201" => "effect-boundaries",
         "MUT208" => "invalidation",
         "IMP201" | "IMP202" => "import-boundaries",
+        "EFF202" => "path-boundaries",
         "MUT202" => "readonly-returns",
         _ => return None,
     })
@@ -35,6 +36,9 @@ fn fails_of(config: &HekiConfig, kind: &str) -> Vec<bool> {
         "import-boundaries" => (config.import_boundaries.iter())
             .map(|r| fails(&r.fail))
             .collect(),
+        "path-boundaries" => (config.path_boundaries.iter())
+            .map(|r| fails(&r.fail))
+            .collect(),
         _ => (config.readonly_returns.iter())
             .map(|r| fails(&r.fail))
             .collect(),
@@ -50,6 +54,7 @@ fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c s
         "effect-boundaries" => &config.effect_boundaries.get(index)?.name,
         "invalidation" => &config.invalidation.get(index)?.name,
         "import-boundaries" => &config.import_boundaries.get(index)?.name,
+        "path-boundaries" => &config.path_boundaries.get(index)?.name,
         _ => &config.readonly_returns.get(index)?.name,
     };
     Some(name)
@@ -117,7 +122,8 @@ fn contract_locations(config: &HekiConfig, kind: &str, d: &Diagnostic) -> Vec<Co
         if let Some((key, text, at)) = entry {
             let group = (at.place.group.as_ref())
                 .map_or_else(String::new, |g| format!(" from group `{g}`"));
-            let message = format!("`{key}` entry `{text}`{group}");
+            let reason = at.place.reason_suffix();
+            let message = format!("`{key}` entry `{text}`{group}{reason}");
             out.push(location(at, message));
         }
     }

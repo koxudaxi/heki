@@ -22,6 +22,10 @@ The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its str
 
 A contract rule is on as soon as a contract table exists. Its reports are warnings until you set `fail = true` in the table. Record today's findings in a [Ratchet baseline](adoption.md#ratchet-baselines) first, so only new breaks fail.
 
+Each exception an `allowed-*` or `exempt-*` list grants can say why: list it in a [group with a `reason`](configuration.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`baseline-exact = true`](adoption.md#exact-baselines), a baseline entry that can shrink fails the run, so a fixed break cannot come back unnoticed.
+
+An exception outlives the code it allowed: a function that no longer writes the target keeps its place in `allowed-writers`, and a later write there passes unseen. Set [`unused-allowances = "warning"` or `"error"`](configuration.md#unused-allowances) (opt-in, default `"ignore"`) on a `write-owners`, `read-owners`, or `call-owners` contract or its defaults table, and `heki check` over the whole project reports each `allowed-*`, `exempt-methods`, and `allowed-protocols` entry that allowed no access of the targets.
+
 ### Only the store changes the order
 
 ```toml
@@ -49,6 +53,10 @@ Found 1 diagnostic(s) in 4 file(s).
 ```
 
 The run exits with code 1. `read-owners` and `call-owners` take the same shape with `allowed-readers` and `allowed-callers`. A target covers the subclasses of its class too, and a read or call through a value typed with a project `Protocol` that only the class and its subclasses implement: with `Order` the one class implementing `HasItems`, `cart.items` with `cart: HasItems` reads `Order.items` ([`read-owners`](configuration.md#read-owners)).
+
+A `call-owners` target may also name a class outside the project. With `references = "calls-and-bases"` or `"reads"`, a class statement naming it among its bases (`class T(unittest.TestCase)`) subclasses it, and, unless `subclasses = false`, so does one naming a project class deriving from it in any module (`class T(Base)` with `class Base(unittest.TestCase)`). A base heki cannot name, such as a parameter, is not reported (`MUT204`, heuristic, contract, opt-in through `references`; [`call-owners`](configuration.md#call-owners)).
+
+A `call-owners` target can end in an argument list and then names only the calls passing its constants (`MUT204`, heuristic, contract). An entry names a parameter (`DataType(is_dict=True)`), a position (`0="#"`, the receiver of a method not counted), or is a bare value for the next position: `builtins.str.split("#")` names `text.split("#")`, `text.split(sep="#")`, and `str.split(text, "#")` alike, since the stubs declare `sep` at position 0, and `*(0="#")` names every call passing `"#"` first, whatever it calls. A function outside the project takes an argument list too (`os.getenv("HOME")`); where heki knows no signature, a position is the one written ([`call-owners`](configuration.md#call-owners)).
 
 A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method the class inherits, and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](configuration.md#items-of-a-container-class); `MUT201`, heuristic, contract). With `unlisted-attributes = "report"`, the contract also reports a write of an attribute that no `write-owners` target names on an object of a class its targets cover, under the same allowed writers, and with `unresolved = "report"` such an attribute written on an object of unknown class (`MUT205`, heuristic, contract).
 

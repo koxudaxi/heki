@@ -128,6 +128,12 @@ name = "dial"
 targets = ["pkg.dials:*.level"]
 invalidators = ["pkg.dials:recalibrate"]
 
+[[tool.heki.path-boundaries]]
+name = "expected-files"
+roots = ["pkg/data/expected"]
+scopes = ["pkg.pb_use"]
+forbid = ["read"]
+
 [[tool.heki.effect-boundaries]]
 name = "portable"
 scopes = ["pkg.portable", "pkg.portable_boot:<module>"]
@@ -854,12 +860,14 @@ const CALLABLE_ATTRIBUTE_USE: &str = "from pkg.callable_factory import Settings\
 const HELD_DEFS: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 const HELD_DEFS_POSITIONED_TABLE: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze, 2.0)}\n";
 const HELD_DEFS_QUIET_FACTORY: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    return rest\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
+const HELD_DEFS_NO_WAIT_TABLE: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze, seconds=0)}\n";
 const HELD_DEFS_PLAIN_VIEW: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View:\n    def __init__(self, run: Callable[[], None]) -> None:\n        self.run = run\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 const HELD_DEFS_QUIET_PARTIAL: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(rest))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 // A module constant bound to a `functools.partial` object (`ModuleDecls::global_types`) and a
 // factory returning a pair of functions it defines (`ReturnFact::ty`), called in other modules.
 const HELD_CONSTS: &str = "import time\nfrom functools import partial\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\ndef rest(seconds: float = 1.0) -> None:\n    pass\n\n\ndef pair():\n    def waiter() -> None:\n        time.sleep(1)\n\n    def idle() -> None:\n        pass\n\n    return waiter, idle\n\n\nDOZE = partial(doze, seconds=2.0)\n";
 const HELD_CONSTS_QUIET: &str = "import time\nfrom functools import partial\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\ndef rest(seconds: float = 1.0) -> None:\n    pass\n\n\ndef pair():\n    def waiter() -> None:\n        time.sleep(1)\n\n    def idle() -> None:\n        pass\n\n    return waiter, idle\n\n\nDOZE = partial(rest, seconds=2.0)\n";
+const HELD_CONSTS_NO_WAIT: &str = "import time\nfrom functools import partial\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\ndef rest(seconds: float = 1.0) -> None:\n    pass\n\n\ndef pair():\n    def waiter() -> None:\n        time.sleep(1)\n\n    def idle() -> None:\n        pass\n\n    return waiter, idle\n\n\nDOZE = partial(doze, seconds=0)\n";
 const HELD_CONSTS_SWAPPED: &str = "import time\nfrom functools import partial\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\ndef rest(seconds: float = 1.0) -> None:\n    pass\n\n\ndef pair():\n    def waiter() -> None:\n        time.sleep(1)\n\n    def idle() -> None:\n        pass\n\n    return idle, waiter\n\n\nDOZE = partial(doze, seconds=2.0)\n";
 const HELD_CONST_USE: &str =
     "from pkg.held_consts import DOZE\n\n\nasync def through_constant() -> None:\n    DOZE()\n";
@@ -1012,6 +1020,15 @@ const ML_SHADOW_HOOKED: &str = "from pkg.ml_base import Steady\n\n\nclass Shadow
 // another module binds; the constant switches between no time and a wait, and a third module
 // starts and stops rebinding it.
 const LC_SETTINGS: &str = "PAUSE = 0\n";
+
+/// A path constant below the root of the `expected-files` path boundary, read by `pb_use`.
+const PB_PATHS: &str =
+    "from pathlib import Path\n\nEXPECTED = Path(__file__).parent / \"data\" / \"expected\"\n";
+
+const PB_PATHS_ELSEWHERE: &str =
+    "from pathlib import Path\n\nEXPECTED = Path(__file__).parent / \"data\" / \"other\"\n";
+
+const PB_USE: &str = "from pkg.pb_paths import EXPECTED\n\n\ndef load():\n    return (EXPECTED / \"a.txt\").read_text()\n";
 const LC_SETTINGS_WAIT: &str = "PAUSE = 1\n";
 const LC_SETTINGS_COMPUTED: &str = "BASE = 2\nPAUSE = BASE - 2\n";
 const LC_USE: &str = "import time\n\nfrom pkg.lc_settings import PAUSE\n\n\nasync def nap():\n    time.sleep(PAUSE)\n";
@@ -1515,6 +1532,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/st_lite.py", ST_LITE),
         ("pkg/st_lite_use.py", ST_LITE_USE),
         ("pkg/lc_settings.py", LC_SETTINGS),
+        ("pkg/pb_paths.py", PB_PATHS),
+        ("pkg/pb_use.py", PB_USE),
         ("pkg/lc_use.py", LC_USE),
         ("pkg/ml_base.py", ML_BASE),
         ("pkg/ml_use.py", ML_USE),
@@ -2261,7 +2280,8 @@ fn steps_declared_types() -> Vec<Step> {
 /// that does not wait, a class that is no named tuple (whose attribute holds what a parameter
 /// declares), a partial class attribute or module constant of a function that does not wait, and
 /// a factory's pair whose items swap each take the wait away from their callers in other
-/// modules, and the definitions written back bring it back. An attribute of a private class
+/// modules, and the definitions written back bring it back; so does a partial object of a table
+/// or a module constant holding `seconds=0`, a keyword the call passes. An attribute of a private class
 /// holds what every construction passes: a construction in another module adds a function that
 /// waits, a public subclass defined there leaves the attribute unknown and a private one does
 /// not; a store through a receiver of the class in another module joins what it binds (a
@@ -2283,10 +2303,10 @@ fn steps_held_functions() -> Vec<Step> {
         ("pkg/generated_loose_use.py", "EFF101 [heuristic]"),
         ("pkg/generated_modeled_use.py", "EFF101 [heuristic]"),
     ];
-    const CONSTANT: &[(&str, &str)] = &[("pkg/held_const_use.py", "EFF101 [heuristic]")];
+    const CONSTANT: &[(&str, &str)] = &[("pkg/held_const_use.py", "EFF101")];
     const PAIR: &[(&str, &str)] = &[("pkg/held_pair_use.py", "EFF101")];
     const CONSTANT_AND_PAIR: &[(&str, &str)] = &[
-        ("pkg/held_const_use.py", "EFF101 [heuristic]"),
+        ("pkg/held_const_use.py", "EFF101"),
         ("pkg/held_pair_use.py", "EFF101"),
     ];
     const ALL: &[(&str, &str)] = &[
@@ -2520,6 +2540,28 @@ fn steps_held_functions() -> Vec<Step> {
         )
         .present(TABLE),
         Step::new(
+            "the partial object in the table holds a keyword that waits for nothing",
+            vec![save("pkg/held_defs.py", HELD_DEFS_NO_WAIT_TABLE)],
+        )
+        .absent(TABLE)
+        .present(ALL),
+        Step::new(
+            "the partial object in the table holds nothing again, so the default waits",
+            vec![save("pkg/held_defs.py", HELD_DEFS)],
+        )
+        .present(TABLE),
+        Step::new(
+            "the constant's partial object holds a keyword that waits for nothing",
+            vec![save("pkg/held_consts.py", HELD_CONSTS_NO_WAIT)],
+        )
+        .absent(CONSTANT)
+        .present(PAIR),
+        Step::new(
+            "the constant's partial object holds a keyword that waits again",
+            vec![save("pkg/held_consts.py", HELD_CONSTS)],
+        )
+        .present(CONSTANT_AND_PAIR),
+        Step::new(
             "the constant's partial object holds a function that does not wait",
             vec![save("pkg/held_consts.py", HELD_CONSTS_QUIET)],
         )
@@ -2545,12 +2587,18 @@ const HAND_HELPERS: &str = "def call(fn):\n    return fn()\n";
 const HAND_USE: &str = "from pkg.hand_defs import blocking\nfrom pkg.hand_helpers import call\n\n\nasync def use():\n    call(blocking)\n";
 
 /// A helper of another module calls the function it is handed (`FunctionDecl::calls_params`),
-/// so the caller passing a function that waits runs it there (`EFF101`, heuristic: whether the
-/// helper calls it on every path is the helper's); the helper stores the function instead, then
-/// calls it in a nested function it calls; the caller passes a function that does not wait, then
-/// the waiting one again, which then becomes a generator (calling it runs nothing) and back.
+/// so the caller passing a function that waits runs it there (`EFF101`, exact: the helper calls
+/// it on every path); the helper stores the function instead, then calls it in a nested function
+/// it calls (heuristic: the nested function's paths are not followed); the caller passes a
+/// function that does not wait, then the waiting one again, which then becomes a generator
+/// (calling it runs nothing) and back.
 fn steps_handed_callables() -> Vec<Step> {
+    const EXACT: &[(&str, &str)] = &[("pkg/hand_use.py", "EFF101")];
     const USE: &[(&str, &str)] = &[("pkg/hand_use.py", "EFF101 [heuristic]")];
+    const EITHER: &[(&str, &str)] = &[
+        ("pkg/hand_use.py", "EFF101"),
+        ("pkg/hand_use.py", "EFF101 [heuristic]"),
+    ];
     vec![
         Step::new(
             "a helper of another module calls the function it is handed",
@@ -2560,7 +2608,7 @@ fn steps_handed_callables() -> Vec<Step> {
                 Action::Create("pkg/hand_use.py", HAND_USE.to_owned()),
             ],
         )
-        .present(USE),
+        .present(EXACT),
         Step::new(
             "the helper keeps the function instead of calling it",
             vec![save(
@@ -2568,7 +2616,7 @@ fn steps_handed_callables() -> Vec<Step> {
                 "KEPT = []\n\n\ndef call(fn):\n    KEPT.append(fn)\n",
             )],
         )
-        .absent(USE),
+        .absent(EITHER),
         Step::new(
             "the helper calls the function in a nested function it calls",
             vec![save(
@@ -2584,7 +2632,7 @@ fn steps_handed_callables() -> Vec<Step> {
                 &HAND_USE.replace("blocking", "quiet"),
             )],
         )
-        .absent(USE),
+        .absent(EITHER),
         Step::new(
             "the caller passes the waiting function again",
             vec![save("pkg/hand_use.py", HAND_USE)],
@@ -2597,12 +2645,62 @@ fn steps_handed_callables() -> Vec<Step> {
                 &HAND_DEFS.replace("time.sleep(1)\n", "time.sleep(1)\n    yield\n"),
             )],
         )
-        .absent(USE),
+        .absent(EITHER),
         Step::new(
             "the function waits without yielding again",
             vec![save("pkg/hand_defs.py", HAND_DEFS)],
         )
         .present(USE),
+    ]
+}
+
+const PATHS_DEFS: &str =
+    "import requests\n\n\ndef fetch():\n    return requests.get(\"https://example.com\")\n";
+const PATHS_HELPERS: &str = "def call(fn):\n    return fn()\n";
+const PATHS_BRANCH: &str =
+    "def call(fn, enabled: bool = True):\n    if enabled:\n        return fn()\n    return None\n";
+const PATHS_USE: &str = "from pkg.paths_defs import fetch\nfrom pkg.paths_helpers import call\n\n\nasync def use():\n    call(fetch)\n";
+
+/// A helper of another module calls the function it is handed on every path, so the caller's
+/// report is exact (`EffectSummary::param_calls`); the helper's call moves under a test of an
+/// input the caller leaves at its default (heuristic), the default then fails the test (no
+/// report), and the helper calls it on every path again.
+fn steps_handed_paths() -> Vec<Step> {
+    const EXACT: &[(&str, &str)] = &[("pkg/paths_use.py", "EFF101")];
+    const HEURISTIC: &[(&str, &str)] = &[("pkg/paths_use.py", "EFF101 [heuristic]")];
+    const EITHER: &[(&str, &str)] = &[
+        ("pkg/paths_use.py", "EFF101"),
+        ("pkg/paths_use.py", "EFF101 [heuristic]"),
+    ];
+    vec![
+        Step::new(
+            "a helper of another module calls the function it is handed on every path",
+            vec![
+                Action::Create("pkg/paths_defs.py", PATHS_DEFS.to_owned()),
+                Action::Create("pkg/paths_helpers.py", PATHS_HELPERS.to_owned()),
+                Action::Create("pkg/paths_use.py", PATHS_USE.to_owned()),
+            ],
+        )
+        .present(EXACT),
+        Step::new(
+            "the helper's call moves under a test of its input",
+            vec![save("pkg/paths_helpers.py", PATHS_BRANCH)],
+        )
+        .present(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "the input's default fails the helper's test",
+            vec![save(
+                "pkg/paths_helpers.py",
+                &PATHS_BRANCH.replace("= True", "= False"),
+            )],
+        )
+        .absent(EITHER),
+        Step::new(
+            "the helper calls the function on every path again",
+            vec![save("pkg/paths_helpers.py", PATHS_HELPERS)],
+        )
+        .present(EXACT),
     ]
 }
 
@@ -3010,6 +3108,23 @@ fn steps_imported_constants() -> Vec<Step> {
     ]
 }
 
+/// A path constant of another module moves out of a path boundary's root and back: the module
+/// reading below it is re-checked (`ModuleDecls::path_constants`).
+fn steps_path_constants() -> Vec<Step> {
+    vec![
+        Step::new(
+            "the imported path constant moves out of the root",
+            vec![save("pkg/pb_paths.py", PB_PATHS_ELSEWHERE)],
+        )
+        .absent(&[("pkg/pb_use.py", "EFF202")]),
+        Step::new(
+            "it moves back below the root",
+            vec![save("pkg/pb_paths.py", PB_PATHS)],
+        )
+        .present(&[("pkg/pb_use.py", "EFF202")]),
+    ]
+}
+
 /// Looking up a method raises nothing only when no class the value may be runs code on the read
 /// (`ProjectDecls::method_read_runs_no_code`): a subclass in another module shadowing the method
 /// with a getter, or defining `__getattribute__`, puts an exception edge before the wait.
@@ -3397,6 +3512,66 @@ fn steps_class_bodies() -> Vec<Step> {
     ]
 }
 
+const GATE_MODEL: &str = "class Options:\n    flag = True\n\n\nclass Parser:\n    config = Options()\n    results: list[int] = []\n";
+
+fn gates(body: &str) -> String {
+    format!(
+        "GATES = (\n    (\"option\", lambda self, _: self.config.flag),\n    (\"fact\", lambda self, _: {body}),\n)\n"
+    )
+}
+
+/// A boundary over the lambdas of a module-level value, their first parameter typed by
+/// `self-type`: editing a lambda's body to read an attribute the boundary does not allow is
+/// reported in the lambda's file, and editing it back, or renaming the value, takes the report
+/// away.
+fn steps_lambda_scopes() -> Vec<Step> {
+    let lambdas = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.gates:GATES:<lambda>\"]\nself-type = \"pkg.gate_model.Parser\"\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+    );
+    vec![
+        Step::new(
+            "a boundary over the lambdas of a table, which read allowed attributes",
+            vec![
+                Action::Create("pkg/gate_model.py", GATE_MODEL.to_owned()),
+                Action::Create("pkg/gates.py", gates("self.config is None")),
+                Action::Configure(lambdas),
+            ],
+        )
+        .absent(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "a lambda's body reads an attribute the boundary does not allow",
+            vec![save("pkg/gates.py", &gates("bool(self.results)"))],
+        )
+        .present(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "the value holding the lambdas is renamed",
+            vec![save(
+                "pkg/gates.py",
+                &gates("bool(self.results)").replace("GATES", "CHECKS"),
+            )],
+        )
+        .absent(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "the name and the read come back",
+            vec![save("pkg/gates.py", &gates("bool(self.results)"))],
+        )
+        .present(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "the body reads an allowed attribute again",
+            vec![save("pkg/gates.py", &gates("self.config.flag"))],
+        )
+        .absent(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "the boundary and the files are removed",
+            vec![
+                Action::Configure(CONFIG.to_owned()),
+                Action::Delete("pkg/gates.py"),
+                Action::Delete("pkg/gate_model.py"),
+            ],
+        ),
+    ]
+}
+
 /// `references = "calls-and-bases"` and `attribution = "lexical"` on the `ledger` call contract:
 /// a class of another module derives from the guarded dataclass, whose renaming and restoring
 /// in its own module turns the base off and on; then the private helper's construction is
@@ -3557,6 +3732,47 @@ fn steps_callee_globs() -> Vec<Step> {
     ]
 }
 
+/// A call target naming a position: a keyword binds the position of the parameter it names in
+/// the callee's signature, which another module declares, so moving that parameter changes the
+/// match.
+fn steps_positional_targets() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"second-hash\"\ntargets = ['*(1=\"#\")']\nforbidden-callers = [\"pkg.pos_use:*\"]\n"
+    );
+    let library = |params: &str| format!("def cut({params}):\n    return []\n");
+    let using = "from pkg.pos_lib import cut\n\n\ndef split(reference):\n    return cut(reference, sep=\"#\")\n";
+    vec![
+        Step::new(
+            "a keyword binds the second parameter of the callee",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/pos_lib.py", library("text, sep=\"/\"")),
+                Action::Create("pkg/pos_use.py", using.to_owned()),
+            ],
+        )
+        .present(&[("pkg/pos_use.py", "MUT204")]),
+        Step::new(
+            "the other module moves the parameter first",
+            vec![save("pkg/pos_lib.py", &library("sep=\"/\", text=\"\""))],
+        )
+        .absent(&[("pkg/pos_use.py", "MUT204")]),
+        Step::new(
+            "it moves the parameter back",
+            vec![save("pkg/pos_lib.py", &library("text, sep=\"/\""))],
+        )
+        .present(&[("pkg/pos_use.py", "MUT204")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/pos_use.py"),
+                Action::Delete("pkg/pos_lib.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/pos_use.py", "MUT204")]),
+    ]
+}
+
 /// A call target naming every callee, below a boundary scope and a private helper's caller in
 /// another module: editing only the string a helper passes to a parameter's call changes no
 /// summary, yet the scope's `EFF201` and the caller's `MUT204` follow it.
@@ -3597,6 +3813,56 @@ fn steps_unbound_helpers() -> Vec<Step> {
             vec![
                 Action::Delete("pkg/ub_scope.py"),
                 Action::Delete("pkg/ub_helper.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(REPORTS),
+    ]
+}
+
+/// A scope calling a helper of another module that hands a writing function to
+/// `asyncio.to_thread` (`EFF201`, `CallSite::worker_unstarted`): the helper only returning the
+/// coroutine starts no worker, so the write does not count; the helper making it a task does.
+fn steps_unstarted_workers() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-touch\"\nscopes = [\"pkg.uw_scope.run\"]\nwrite-universe = [\"Dial.*\"]\n"
+    );
+    let helper = |body: &str| {
+        format!(
+            "import asyncio\n\n\nclass Dial:\n    def __init__(self) -> None:\n        self.level = 0\n\n\ndef touch(d: Dial) -> None:\n    d.level = 1\n\n\n{body}"
+        )
+    };
+    let returned = helper("def later(d: Dial):\n    return asyncio.to_thread(touch, d)\n");
+    let scheduled = helper(
+        "def later(d: Dial):\n    return asyncio.ensure_future(asyncio.to_thread(touch, d))\n",
+    );
+    let scope = "from pkg.uw_ops import Dial, later\n\n\ndef run(d: Dial) -> None:\n    later(d)\n";
+    const REPORTS: &[(&str, &str)] = &[("pkg/uw_scope.py", "EFF201")];
+    vec![
+        Step::new(
+            "a helper of another module returns the coroutine of a writing worker",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/uw_ops.py", returned.clone()),
+                Action::Create("pkg/uw_scope.py", scope.to_owned()),
+            ],
+        )
+        .absent(REPORTS),
+        Step::new(
+            "the helper makes it a task",
+            vec![save("pkg/uw_ops.py", &scheduled)],
+        )
+        .present(REPORTS),
+        Step::new(
+            "the helper returns it again",
+            vec![save("pkg/uw_ops.py", &returned)],
+        )
+        .absent(REPORTS),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/uw_scope.py"),
+                Action::Delete("pkg/uw_ops.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         )
@@ -3800,6 +4066,57 @@ fn steps_container_items() -> Vec<Step> {
             vec![
                 Action::Delete("pkg/items_use.py"),
                 Action::Delete("pkg/items_kinds.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
+/// A helper in another module storing an item of the instance it is handed: the constant key it
+/// stores, a fact of its summary, decides whether the caller writes the entry an entry target
+/// names; a key the helper computes names no single entry.
+fn steps_helper_keys() -> Vec<Step> {
+    const KINDS: &str = "from collections import defaultdict\n\n\nclass Imports(defaultdict[str, set[str]]):\n    pass\n";
+    const FILL: &str = "def fill(target):\n    target[\"os\"] = set()\n";
+    const USE: &str = "from pkg.keys_fill import fill\nfrom pkg.keys_kinds import Imports\n\n\ndef hand(imports: Imports) -> None:\n    fill(imports)\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"typing\"\ntargets = ['pkg.keys_kinds.Imports[\"typing\"]']\nallowed-writers = []\n"
+    );
+    let typing = FILL.replace("\"os\"", "\"typing\"");
+    let computed = FILL.replace("\"os\"", "str(len(target))");
+    let written: Reported = &[(6, "MUT201")];
+    vec![
+        Step::new(
+            "a helper in another module stores another key of the instance",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/keys_kinds.py", KINDS.to_owned()),
+                Action::Create("pkg/keys_fill.py", FILL.to_owned()),
+                Action::Create("pkg/keys_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/keys_use.py", &[]),
+        Step::new(
+            "the helper stores the key the target names",
+            vec![save("pkg/keys_fill.py", &typing)],
+        )
+        .reported("pkg/keys_use.py", written),
+        Step::new(
+            "the helper computes the key it stores",
+            vec![save("pkg/keys_fill.py", &computed)],
+        )
+        .reported("pkg/keys_use.py", &[]),
+        Step::new(
+            "the helper stores the key alone again",
+            vec![save("pkg/keys_fill.py", &typing)],
+        )
+        .reported("pkg/keys_use.py", written),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/keys_use.py"),
+                Action::Delete("pkg/keys_fill.py"),
+                Action::Delete("pkg/keys_kinds.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),
@@ -4733,28 +5050,12 @@ fn steps_small_displays() -> Vec<Step> {
     ]
 }
 
-/// Constant keys, objects under construction, and the strict modes. A key constant is a
-/// declaration another module's summary resolves names through: one without `Final` stops
-/// being one when a third module rebinds it, and a class constant when a subclass in another
-/// module defines the name again or lists a base defining it first, or code rebinds it on the
-/// class or a subclass, and a `Final` one when a decorator in another module building its class
-/// becomes a `dataclass_transform` (a project-wide fact); whether a helper keeps the object its caller hands it is a summary fact
-/// of the helper, and so are the tests of its parameters under which a helper keeps that object
-/// or the one it returns, and whether a copy helper returns an element of an optional table only
-/// where the table defaults to a value without elements, and whether a factory's result holds
-/// itself through the new objects it links; whether a model's write validates the value (its
-/// class keywords, or a configuration in a subclass of another module), and whether an operator
-/// on a linked object runs project code that may return what it reads out of it, is a
-/// declaration of the modules of its classes; whether a helper returns its parameter
-/// is a declaration of its module; whether a parameter is typed, and with which class, is a fact of
-/// the callers the strict modes walk (`MUT205` writes, `MUT206` reads, `MUT207` calls), and
-/// whether that class defines a method a call target naming no class names is a declaration of
-/// the class's module.
-fn steps_keys_fresh_strict() -> Vec<Step> {
-    let storing = FRESH_OPS.replace(
-        "    r.entries.append(1)\n",
-        "    KEPT.append(r)\n    r.entries.append(1)\n",
-    );
+/// Constant keys of modules. A key constant is a declaration another module's summary resolves
+/// names through: one without `Final` stops being one when a third module rebinds it, and a
+/// `Final` one while another module calls a `__getattr__` of its module that may rebind it;
+/// whether a store operation writes the entry its caller passes is a summary fact of the
+/// operation.
+fn steps_module_keys() -> Vec<Step> {
     let fixed_key = EXTRAS.replace("e.values[key]", "e.values[\"other\"]");
     vec![
         Step::new(
@@ -4921,6 +5222,15 @@ fn steps_keys_fresh_strict() -> Vec<Step> {
             ],
         )
         .present(&[("pkg/key_writer.py", "MUT201")]),
+    ]
+}
+
+/// Constant keys of classes. A class constant stops being one when a subclass in another module
+/// defines the name again or lists a base defining it first, or code rebinds it on the class or
+/// a subclass, and a `Final` one when a decorator in another module building its class becomes
+/// a `dataclass_transform` (a project-wide fact).
+fn steps_class_keys() -> Vec<Step> {
+    vec![
         Step::new(
             "a subclass in another module defines the class constant again",
             vec![Action::Create(
@@ -5018,6 +5328,24 @@ fn steps_keys_fresh_strict() -> Vec<Step> {
         )
         .present(&[("pkg/field_reader.py", "MUT201")])
         .absent(&[("pkg/field_reader.py", "MUT205")]),
+    ]
+}
+
+/// Objects under construction. Whether a helper keeps the object its caller hands it is a summary
+/// fact of the helper, and so are the tests of its parameters under which a helper keeps that
+/// object or the one it returns, and whether a copy helper returns an element of an optional
+/// table only where the table defaults to a value without elements, and whether a factory's
+/// result holds itself through the new objects it links; whether a model's write validates the
+/// value (its class keywords, or a configuration in a subclass of another module), and whether
+/// an operator on a linked object runs project code that may return what it reads out of it, is
+/// a declaration of the modules of its classes; whether a helper returns its parameter is a
+/// declaration of its module.
+fn steps_fresh_objects() -> Vec<Step> {
+    let storing = FRESH_OPS.replace(
+        "    r.entries.append(1)\n",
+        "    KEPT.append(r)\n    r.entries.append(1)\n",
+    );
+    vec![
         Step::new(
             "a helper starts storing the fresh object before writing it",
             vec![Action::Save("pkg/fresh_ops.py", storing)],
@@ -5028,74 +5356,6 @@ fn steps_keys_fresh_strict() -> Vec<Step> {
             vec![save("pkg/fresh_ops.py", FRESH_OPS)],
         )
         .absent(&[("pkg/fresh_build.py", "MUT201")]),
-        Step::new(
-            "the caller stops typing the object it hands the helper",
-            vec![Action::Save(
-                "pkg/strict_use.py",
-                STRICT_USE.replace("def run(r: Registry):", "def run(r):"),
-            )],
-        )
-        .present(&[("pkg/strict_ops.py", "MUT205")])
-        .absent(&[("pkg/strict_use.py", "MUT201")]),
-        Step::new(
-            "the caller types it again",
-            vec![save("pkg/strict_use.py", STRICT_USE)],
-        )
-        .present(&[("pkg/strict_use.py", "MUT201")])
-        .absent(&[("pkg/strict_ops.py", "MUT205")]),
-        Step::new(
-            "a caller in another module binds the helpers' object to another class",
-            vec![Action::Create("pkg/seal_use.py", SEAL_USE.to_owned())],
-        )
-        .absent(&[
-            ("pkg/seal_peek.py", "MUT206"),
-            ("pkg/seal_peek.py", "MUT207"),
-        ]),
-        Step::new(
-            "the caller binds a guarded object",
-            vec![Action::Save(
-                "pkg/seal_use.py",
-                SEAL_USE
-                    .replace("def use(p: Plain):", "def use(p: Seal):")
-                    .replace(
-                        "import crack, peek\n",
-                        "import crack, peek\nfrom pkg.seal import Seal\n",
-                    ),
-            )],
-        )
-        .present(&[
-            ("pkg/seal_peek.py", "MUT206"),
-            ("pkg/seal_peek.py", "MUT207"),
-        ]),
-        Step::new(
-            "the caller binds the other class again",
-            vec![save("pkg/seal_use.py", SEAL_USE)],
-        )
-        .absent(&[
-            ("pkg/seal_peek.py", "MUT206"),
-            ("pkg/seal_peek.py", "MUT207"),
-        ]),
-        Step::new(
-            "the caller is deleted",
-            vec![Action::Delete("pkg/seal_use.py")],
-        )
-        .present(&[
-            ("pkg/seal_peek.py", "MUT206"),
-            ("pkg/seal_peek.py", "MUT207"),
-        ]),
-        Step::new(
-            "the class bound to the helper's object renames the method a target names",
-            vec![save(
-                "pkg/sealer.py",
-                &SEALER.replace("def reseal(self):", "def close(self):"),
-            )],
-        )
-        .absent(&[("pkg/reseal_helper.py", "MUT207")]),
-        Step::new(
-            "the class defines the method again",
-            vec![save("pkg/sealer.py", SEALER)],
-        )
-        .present(&[("pkg/reseal_helper.py", "MUT207")]),
         Step::new(
             "the constructor of another module's class binds the list to a shared one",
             vec![Action::Save(
@@ -5263,6 +5523,82 @@ fn steps_keys_fresh_strict() -> Vec<Step> {
             vec![save("pkg/copy_ops.py", COPY_OPS)],
         )
         .absent(&[("pkg/link_neg_pass.py", "EFF201")]),
+    ]
+}
+
+/// The strict modes. Whether a parameter is typed, and with which class, is a fact of the callers
+/// the strict modes walk (`MUT205` writes, `MUT206` reads, `MUT207` calls), and whether that class
+/// defines a method a call target naming no class names is a declaration of the class's module.
+fn steps_strict_modes() -> Vec<Step> {
+    vec![
+        Step::new(
+            "the caller stops typing the object it hands the helper",
+            vec![Action::Save(
+                "pkg/strict_use.py",
+                STRICT_USE.replace("def run(r: Registry):", "def run(r):"),
+            )],
+        )
+        .present(&[("pkg/strict_ops.py", "MUT205")])
+        .absent(&[("pkg/strict_use.py", "MUT201")]),
+        Step::new(
+            "the caller types it again",
+            vec![save("pkg/strict_use.py", STRICT_USE)],
+        )
+        .present(&[("pkg/strict_use.py", "MUT201")])
+        .absent(&[("pkg/strict_ops.py", "MUT205")]),
+        Step::new(
+            "a caller in another module binds the helpers' object to another class",
+            vec![Action::Create("pkg/seal_use.py", SEAL_USE.to_owned())],
+        )
+        .absent(&[
+            ("pkg/seal_peek.py", "MUT206"),
+            ("pkg/seal_peek.py", "MUT207"),
+        ]),
+        Step::new(
+            "the caller binds a guarded object",
+            vec![Action::Save(
+                "pkg/seal_use.py",
+                SEAL_USE
+                    .replace("def use(p: Plain):", "def use(p: Seal):")
+                    .replace(
+                        "import crack, peek\n",
+                        "import crack, peek\nfrom pkg.seal import Seal\n",
+                    ),
+            )],
+        )
+        .present(&[
+            ("pkg/seal_peek.py", "MUT206"),
+            ("pkg/seal_peek.py", "MUT207"),
+        ]),
+        Step::new(
+            "the caller binds the other class again",
+            vec![save("pkg/seal_use.py", SEAL_USE)],
+        )
+        .absent(&[
+            ("pkg/seal_peek.py", "MUT206"),
+            ("pkg/seal_peek.py", "MUT207"),
+        ]),
+        Step::new(
+            "the caller is deleted",
+            vec![Action::Delete("pkg/seal_use.py")],
+        )
+        .present(&[
+            ("pkg/seal_peek.py", "MUT206"),
+            ("pkg/seal_peek.py", "MUT207"),
+        ]),
+        Step::new(
+            "the class bound to the helper's object renames the method a target names",
+            vec![save(
+                "pkg/sealer.py",
+                &SEALER.replace("def reseal(self):", "def close(self):"),
+            )],
+        )
+        .absent(&[("pkg/reseal_helper.py", "MUT207")]),
+        Step::new(
+            "the class defines the method again",
+            vec![save("pkg/sealer.py", SEALER)],
+        )
+        .present(&[("pkg/reseal_helper.py", "MUT207")]),
     ]
 }
 
@@ -9323,12 +9659,14 @@ sessions!(editing, Session::start, {
     declared_types: steps_declared_types,
     held_functions: steps_held_functions,
     handed_callables: steps_handed_callables,
+    handed_paths: steps_handed_paths,
     handed_members: steps_handed_members,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     helper_witnesses: steps_helper_witnesses,
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
+    path_constants: steps_path_constants,
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
     private_names: steps_private_names,
@@ -9338,18 +9676,25 @@ sessions!(editing, Session::start, {
     include_overrides: steps_include_overrides,
     references: steps_references,
     class_bodies: steps_class_bodies,
+    lambda_scopes: steps_lambda_scopes,
     bases_and_attribution: steps_bases_and_attribution,
     argument_lists: steps_argument_lists,
     callee_globs: steps_callee_globs,
+    positional_targets: steps_positional_targets,
     unbound_helpers: steps_unbound_helpers,
+    unstarted_workers: steps_unstarted_workers,
     module_members: steps_module_members,
     enum_facts: steps_enum_facts,
     container_items: steps_container_items,
+    helper_keys: steps_helper_keys,
     environment: steps_environment,
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
     boundary_reads_and_callees: steps_boundary_reads_and_callees,
-    keys_fresh_strict: steps_keys_fresh_strict,
+    module_keys: steps_module_keys,
+    class_keys: steps_class_keys,
+    fresh_objects: steps_fresh_objects,
+    strict_modes: steps_strict_modes,
     files: steps_files,
     configuration: steps_configuration,
     workspace_members: steps_workspace_members,
@@ -11666,6 +12011,182 @@ fn lsp_diagnostics_equal_a_full_check_for_bases_named_in_their_scope() {
             )],
         )
         .absent(&[("pkg/site.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+// -------------------------------------------------------- a class outside the project as a base
+
+const OUTSIDE_BASES_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT204"]
+
+[[tool.heki.call-owners]]
+name = "no-testcase"
+targets = ["unittest.TestCase"]
+forbidden-callers = ["test_*"]
+references = "calls-and-bases"
+"#;
+
+const OUTSIDE_HELPERS: &str = "import unittest\n\n\nclass Base:\n    pass\n";
+const OUTSIDE_TEST: &str = "from helpers import Base\n\n\nclass T(Base):\n    pass\n";
+
+/// `references = "calls-and-bases"` on a class outside the project: the helper module's class
+/// starting to derive from `unittest.TestCase` makes the test's class statement naming it a
+/// subclass of the target, and dropping the base again ends it.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_a_class_outside_the_project_as_a_base() {
+    let files = vec![
+        ("helpers.py", OUTSIDE_HELPERS.to_owned()),
+        ("test_a.py", OUTSIDE_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with(
+        "lsp_oracle_outside_bases",
+        OUTSIDE_BASES_CONFIG,
+        files,
+        false,
+    );
+    let derived = OUTSIDE_HELPERS.replace("class Base:", "class Base(unittest.TestCase):");
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(&[("test_a.py", "MUT204")]),
+        Step::new(
+            "the helper's class derives from the outside class",
+            vec![save("helpers.py", &derived)],
+        )
+        .present(&[("test_a.py", "MUT204")]),
+        Step::new(
+            "the outside base is dropped",
+            vec![save("helpers.py", OUTSIDE_HELPERS)],
+        )
+        .absent(&[("test_a.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+// -------------------------------------------------------- the fixtures pytest binds to parameters
+
+const FIXTURES_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT204"]
+
+[[tool.heki.call-owners]]
+name = "guarded"
+targets = ["pkg.db.Db.save", "pytest.MonkeyPatch.setattr"]
+allowed-callers = ["pkg.db.*"]
+"#;
+
+const FIXTURES_DB: &str = "class Db:\n    def save(self) -> None: ...\n\n\nclass Other:\n    def save(self) -> None: ...\n";
+const FIXTURES_CONFTEST: &str = "import pytest\n\nfrom pkg.db import Db, Other\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n";
+const FIXTURES_TEST: &str =
+    "def test_a(db, monkeypatch):\n    db.save()\n    monkeypatch.setattr(db, \"x\", 1)\n";
+
+/// A test's parameters follow the fixtures other files define: a conftest fixture starting to
+/// shadow a builtin one, a fixture's return annotation changed, a nearer conftest added, and
+/// `pytest_generate_tests` added.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_pytest_fixtures() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/db.py", FIXTURES_DB.to_owned()),
+        ("tests/conftest.py", FIXTURES_CONFTEST.to_owned()),
+        ("tests/sub/test_a.py", FIXTURES_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_pytest_fixtures", FIXTURES_CONFIG, files, false);
+    let shadowing = format!(
+        "{FIXTURES_CONFTEST}\n\n@pytest.fixture\ndef monkeypatch() -> Other:\n    return Other()\n"
+    );
+    let retyped = shadowing.replace("def db() -> Db:", "def db() -> Other:");
+    let nearer = "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n";
+    let generating = format!("{nearer}\n\ndef pytest_generate_tests(metafunc):\n    pass\n");
+    let steps = [
+        Step::new("initial index", Vec::new()).present(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "a conftest fixture shadows monkeypatch",
+            vec![save("tests/conftest.py", &shadowing)],
+        )
+        .present(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "the fixture's return annotation changes",
+            vec![save("tests/conftest.py", &retyped)],
+        )
+        .absent(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "a nearer conftest is added",
+            vec![Action::Create("tests/sub/conftest.py", nearer.to_owned())],
+        )
+        .present(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new(
+            "pytest_generate_tests is added",
+            vec![save("tests/sub/conftest.py", &generating)],
+        )
+        .absent(&[("tests/sub/test_a.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+const PYTEST_BOUND_FIXTURES: &str = "import pytest\n\nfrom pkg.db import Db, Other\n\n\n@pytest.fixture\ndef made() -> Other:\n    return Other()\n\n\n@pytest.fixture\ndef mp() -> Db:\n    return Db()\n";
+const PYTEST_BOUND_CONFTEST: &str = "import pytest\n\nfrom pkg.db import Db\n\npytest_plugins = [\"pkg.fixtures\"]\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(db):\n    db.save()\n    return db\n";
+const PYTEST_BOUND_TEST: &str =
+    "from pkg.fixtures import mp\n\n\ndef test_a(monkeypatch, client):\n    monkeypatch.save()\n";
+
+/// Fixtures registered by the names modules bind them to, and a plugin's hook: a test module
+/// importing a fixture as `db` makes it one the conftest's `client(db)` may get, a fixture the
+/// test module imports renamed by `name=` registers by that name, and `pytest_generate_tests`
+/// added to the plugin a conftest loads opens every test.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_fixtures_modules_bind() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/db.py", FIXTURES_DB.to_owned()),
+        ("pkg/fixtures.py", PYTEST_BOUND_FIXTURES.to_owned()),
+        ("tests/conftest.py", PYTEST_BOUND_CONFTEST.to_owned()),
+        ("tests/test_a.py", PYTEST_BOUND_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_bound_fixtures", FIXTURES_CONFIG, files, false);
+    let aliased = PYTEST_BOUND_TEST.replace("import mp", "import made as db, mp");
+    let renamed = PYTEST_BOUND_FIXTURES.replace(
+        "@pytest.fixture\ndef mp()",
+        "@pytest.fixture(name=\"monkeypatch\")\ndef mp()",
+    );
+    let generating = format!("{renamed}\n\ndef pytest_generate_tests(metafunc):\n    pass\n");
+    let steps = [
+        Step::new("initial index", Vec::new())
+            .present(&[("tests/conftest.py", "MUT204")])
+            .absent(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "a test module imports another fixture as db",
+            vec![save("tests/test_a.py", &aliased)],
+        )
+        .absent(&[("tests/conftest.py", "MUT204")]),
+        Step::new(
+            "the fixture the test module imports is renamed to monkeypatch",
+            vec![save("pkg/fixtures.py", &renamed)],
+        )
+        .present(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "the plugin defines pytest_generate_tests",
+            vec![save("pkg/fixtures.py", &generating)],
+        )
+        .absent(&[("tests/test_a.py", "MUT204")]),
     ];
     let mut failures = Vec::new();
     for step in &steps {

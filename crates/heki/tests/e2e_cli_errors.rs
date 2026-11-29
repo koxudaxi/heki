@@ -66,7 +66,7 @@ fn configuration_errors_name_the_fix_and_the_section() {
             &[
                 "error: pyproject.toml:6:1: unknown key `targets` in [[tool.heki.import-boundaries]]",
                 "  = help: `targets` is a key of [[tool.heki.write-owners]], [[tool.heki.read-owners]], [[tool.heki.call-owners]], [[tool.heki.invalidation]]: move it there",
-                "  = help: [[tool.heki.import-boundaries]] takes `allowed-imports`, `entry-sources`, `exempt-importers`, `fail`, `forbidden-imports`, `ignored-imports`, `importers`, `message`, `name`, `reach`, `relative-imports`, `source`, `type-checking`, `unresolved`",
+                "  = help: [[tool.heki.import-boundaries]] takes `allowance-reasons`, `allowed-imports`, `entry-sources`, `exempt-importers`, `fail`, `forbidden-imports`, `ignored-imports`, `importers`, `message`, `name`, `reach`, `relative-imports`, `source`, `type-checking`, `unresolved`",
                 &docs("configuration/#write-owners"),
             ],
         ),
@@ -102,7 +102,7 @@ fn configuration_errors_name_the_fix_and_the_section() {
             "[tool.heki]\nnope = 1\n",
             &[
                 "error: pyproject.toml:5:1: unknown key `nope` in [tool.heki]",
-                "  = help: expected one of `baseline`, `call-owners`, `call-owners-defaults`, `ecosystem`, `effect-boundaries`, `effect-boundaries-defaults`, `exclude`, `extend-exclude`, `groups`, `import-boundaries`, `import-boundaries-defaults`, `imports`, `include`, `invalidation`, `invalidation-defaults`, `lint`, `read-owners`, `read-owners-defaults`, `readonly-returns`, `readonly-returns-defaults`, `required-version`, `src`, `target-version`, `write-owners`, `write-owners-defaults`",
+                "  = help: expected one of `baseline`, `call-owners`, `call-owners-defaults`, `ecosystem`, `effect-boundaries`, `effect-boundaries-defaults`, `exclude`, `extend-exclude`, `groups`, `import-boundaries`, `import-boundaries-defaults`, `imports`, `include`, `invalidation`, `invalidation-defaults`, `lint`, `path-boundaries`, `path-boundaries-defaults`, `read-owners`, `read-owners-defaults`, `readonly-returns`, `readonly-returns-defaults`, `required-version`, `src`, `target-version`, `write-owners`, `write-owners-defaults`",
                 &docs("configuration/#top-level-settings"),
             ],
         ),

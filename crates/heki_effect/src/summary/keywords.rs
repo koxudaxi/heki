@@ -1,4 +1,4 @@
-//! The keywords a call passes by name, and the constants it passes for the parameters an
+//! The keywords a call passes by name, and the values it passes for the parameters an
 //! argument list names (`CallSite::arguments`): written, or the entries of a mapping the function
 //! builds and unpacks with `**` (a dict display, a merge of displays, `dict(...)`, `a | b`, or
 //! one of several on different paths), the field values a library API builds its receiver's
@@ -21,12 +21,23 @@ use std::rc::Rc;
 /// ways. Past it, the mapping may hold anything.
 const MAPPING_WAYS: usize = 8;
 
+/// The value a call passes for a keyword ([`Keywords::named`]).
+#[derive(Clone, Copy)]
+pub(super) enum KwArg<'c> {
+    /// Written, or an entry of a mapping it unpacks.
+    Var(VarId),
+    /// Held by the `functools.partial` object called ([`Call::held`]), with what a call passing
+    /// it knows of it; `None` where a mapping heki does not build may replace it.
+    Held(Option<&'c heki_kb::ArgFact>),
+}
+
 /// The keywords a call passes by name on one way the mappings it unpacks may be built
 /// ([`Extractor::keyword_ways`]).
 #[derive(Clone)]
 pub(super) struct Keywords<'c> {
-    /// Each keyword written, and each entry of a `**` operand the function builds.
-    pub(super) named: Vec<(Cow<'c, str>, VarId)>,
+    /// Each keyword written, each entry of a `**` operand the function builds, and each
+    /// keyword held ([`KwArg`]).
+    pub(super) named: Vec<(Cow<'c, str>, KwArg<'c>)>,
     /// Another `**` operand may pass any keyword.
     pub(super) open: bool,
     /// Two of `named` share a name: the call raises `TypeError`.
@@ -162,7 +173,8 @@ impl Node {
 }
 
 /// [`CallSite::arguments`] from what each way a call may run passes for the marked parameters
-/// (`None`: one where the call cannot run): the constants every way agrees on.
+/// (`None`: one where the call cannot run): the parameters every way passes, with the value
+/// they agree on, or [`ArgValue::Dynamic`] where they differ.
 pub(super) fn agreed_marks(
     each: impl IntoIterator<Item = Option<Vec<(String, ArgValue)>>>,
 ) -> Option<Box<ArgumentValues>> {
@@ -174,13 +186,23 @@ pub(super) fn agreed_marks(
     let mut values = each.next()??;
     for other in each {
         let other = other?;
-        values.retain(|(name, value)| {
-            other
-                .binary_search_by(|(n, _)| n.as_str().cmp(name))
-                .is_ok_and(|i| &other[i].1 == value)
+        values.retain_mut(|(name, value)| {
+            let Ok(i) = other.binary_search_by(|(n, _)| n.as_str().cmp(name)) else {
+                return false;
+            };
+            if other[i].1 != *value {
+                *value = ArgValue::Dynamic;
+            }
+            true
         });
     }
     (!values.is_empty()).then(|| Box::new(ArgumentValues(values)))
+}
+
+/// The key of `position` among a call's arguments in [`CallSite::arguments`], when an argument
+/// list names it (`0="#"`): its decimal digits, which no parameter name is.
+fn position_key(position: usize, marked: &FxHashSet<String>) -> Option<String> {
+    Some(position.to_string()).filter(|key| marked.contains(key))
 }
 
 impl<'a> Extractor<'a> {
@@ -191,21 +213,101 @@ impl<'a> Extractor<'a> {
         (!marked.is_empty() && call.per_item.is_none()).then_some(marked)
     }
 
-    /// [`CallSite::arguments`] of a class without a project `__init__` (a dataclass, a pydantic
-    /// model): only a keyword names a parameter there.
+    /// [`CallSite::arguments`] of a call whose callee's parameters heki does not know (a class
+    /// without a project `__init__`, a dataclass or a pydantic model; a value of unknown class):
+    /// a keyword names its parameter, and a position is the one written.
     pub(super) fn keyword_marks(&self, call: &Call<'_>) -> Option<Box<ArgumentValues>> {
         let marked = self.marked_params(call)?;
         agreed_marks(self.keyword_ways(call).into_iter().map(|passed| {
             if passed.repeated {
                 return None;
             }
-            let values = passed
-                .named
-                .iter()
+            let keywords = (passed.named.iter())
                 .filter(|(name, _)| marked.contains(name.as_ref()))
-                .filter_map(|(name, v)| Some((name.to_string(), self.arg_value(*v)?)));
-            Some(values.collect())
+                .filter_map(|(name, v)| Some((name.to_string(), self.kw_value(*v)?)));
+            let positions = (self.positional_slots(call, 0).into_iter())
+                .filter_map(|(slot, v)| Some((position_key(slot, marked)?, self.arg_value(v)?)));
+            Some(keywords.chain(positions).collect())
         }))
+    }
+
+    /// [`CallSite::arguments`] of a call of the library function or method `symbol`, bound to
+    /// its parameters as the stubs declare them ([`heki_kb::StubTable::signature`]); a method
+    /// called through its class (`str.split(text, "#")`) takes its receiver first. Without a
+    /// signature, or where heki cannot tell whether the receiver is bound, as
+    /// [`Self::keyword_marks`]. A keyword naming a positional-only parameter binds none, and a
+    /// call binding a parameter both by position and by keyword passes nothing.
+    pub(super) fn library_marks(
+        &self,
+        call: &Call<'_>,
+        symbol: &str,
+    ) -> Option<Box<ArgumentValues>> {
+        let marked = self.marked_params(call)?;
+        let Some(signature) = self.cx.kb.stubs().signature(symbol) else {
+            return self.keyword_marks(call);
+        };
+        let receiver_written = match signature.kind {
+            heki_kb::StubKind::Method => match call.recv_var.and_then(|r| self.val(r)) {
+                Some(Val::Inst(..) | Val::Union(_) | Val::Super(_)) => 0,
+                Some(Val::Ref(_) | Val::Class(_)) => 1,
+                Some(Val::OneOf(_)) | None => return self.keyword_marks(call),
+            },
+            heki_kb::StubKind::Function | heki_kb::StubKind::OnClass => 0,
+        };
+        let keys = |position: usize| {
+            let name = signature
+                .positional(position)
+                .filter(|n| marked.contains(*n));
+            let name = name.map(str::to_owned);
+            name.into_iter()
+                .chain(position_key(position, marked))
+                .collect()
+        };
+        let slots = self.positional_slots(call, 0);
+        let written = slots.len().saturating_sub(receiver_written);
+        agreed_marks(self.keyword_ways(call).into_iter().map(|passed| {
+            // A keyword binding a parameter a position binds too raises `TypeError` before the
+            // call runs, as a repeated keyword does.
+            let doubled = (passed.named.iter()).any(|(name, _)| {
+                signature
+                    .keyword_position(name)
+                    .is_some_and(|p| p < written)
+            });
+            if passed.repeated || doubled {
+                return None;
+            }
+            let mut out = Vec::new();
+            for (name, v) in &passed.named {
+                let named = match signature.keyword_position(name) {
+                    Some(position) => keys(position),
+                    None if signature.names().any(|n| n == name.as_ref()) => Vec::new(),
+                    None if marked.contains(name.as_ref()) => vec![name.to_string()],
+                    None => Vec::new(),
+                };
+                self.bind_marks(&mut out, named, *v);
+            }
+            for &(slot, v) in &slots {
+                if let Some(position) = slot.checked_sub(receiver_written) {
+                    self.bind_marks(&mut out, keys(position), KwArg::Var(v));
+                }
+            }
+            Some(out)
+        }))
+    }
+
+    /// What a call passes for a keyword ([`Self::arg_value`]; a held one's fact,
+    /// [`ArgValue::of_fact`], else [`ArgValue::Dynamic`] as for a written value). A held one a
+    /// mapping heki does not build may replace is passed too, by a value heki cannot bound.
+    pub(super) fn kw_value(&self, arg: KwArg<'_>) -> Option<ArgValue> {
+        match arg {
+            KwArg::Var(v) => self.arg_value(v),
+            KwArg::Held(Some(fact)) => ArgValue::of_fact(fact).or_else(|| {
+                // A float is no value an argument list names.
+                let float = matches!(fact.literal, Some(heki_kb::LiteralValue::Float(_)));
+                (!float).then_some(ArgValue::Dynamic)
+            }),
+            KwArg::Held(None) => Some(ArgValue::Dynamic),
+        }
     }
 
     /// [`CallSite::arguments`] of a call building an instance of its receiver's class from
@@ -276,15 +378,12 @@ impl<'a> Extractor<'a> {
     fn copied_class(&self, symbol: &str, call: &Call<'_>) -> Option<String> {
         use resolver::BoundArg;
         let depth = resolver::copy_protocol_depth(symbol)?;
-        let passed = |index: u8, keyword: &str| {
-            let at = (Some(index), Some(keyword));
-            resolver::bound_arg(call.args, call.kwargs, call.star_from, at)
-        };
+        let passed = |index: u8, keyword: &str| call.passed().bound((Some(index), Some(keyword)));
         let memo = depth == heki_kb::CopyDepth::Deep && passed(1, "memo") != BoundArg::Unbound;
         let BoundArg::Var(original) = passed(0, "x") else {
             return None;
         };
-        if memo || call.unseen_keywords {
+        if memo {
             return None;
         }
         let Val::Inst(class, _) = self.val(original)? else {
@@ -298,11 +397,10 @@ impl<'a> Extractor<'a> {
 
     /// The mapping `call` passes where `fields` takes the fields' values from.
     fn field_mapping(&self, call: &Call<'_>, fields: &FieldValues) -> Option<VarId> {
-        let at = (fields.arg, fields.param.as_deref());
-        resolver::passed_var(call.args, call.kwargs, call.star_from, at)
+        call.passed().var((fields.arg, fields.param.as_deref()))
     }
 
-    /// The constants `call` passes to `decl` (whose first positional argument binds parameter
+    /// What `call` passes to `decl` (whose first positional argument binds parameter
     /// `offset`) for its parameters an argument list names (`marked`), as `bindings` binds them,
     /// with the name of a keyword landing in `**kwargs` as a parameter of its own. `None` when
     /// the call raises `TypeError` instead of running `decl` ([`Bindings::raises`]).
@@ -317,33 +415,60 @@ impl<'a> Extractor<'a> {
         if bindings.raises(decl, offset) {
             return None;
         }
-        let name_of = |p: usize| decl.param_names.get(p).filter(|n| marked.contains(*n));
+        // The receiver of a method is no position: the positions start after it.
+        let receiver = usize::from(decl.is_method && !decl.is_staticmethod);
+        let position = |slot: usize| {
+            (slot.checked_sub(receiver)).and_then(|position| position_key(position, marked))
+        };
+        let keys = |p: usize| {
+            let name = decl
+                .param_names
+                .get(p)
+                .filter(|n| marked.contains(*n))
+                .cloned();
+            name.into_iter()
+                .chain(decl.positional_param(p).and_then(position))
+                .collect::<Vec<_>>()
+        };
         let mut out = Vec::new();
         for (name, v, p) in &bindings.keywords {
-            // In `**kwargs`, the keyword passes nothing to a parameter of its name (a
-            // positional-only one, or `*args` / `**kwargs` itself).
-            if !marked.contains(name.as_ref())
-                || (p.is_none() && decl.param_names.iter().any(|n| n == name))
-            {
-                continue;
-            }
-            out.extend(self.arg_value(*v).map(|value| (name.to_string(), value)));
+            let named = match p {
+                Some(p) => keys(*p),
+                // In `**kwargs`, the keyword passes nothing to a parameter of its name (a
+                // positional-only one, or `*args` / `**kwargs` itself).
+                None if decl.param_names.iter().any(|n| n == name) => Vec::new(),
+                None if marked.contains(name.as_ref()) => vec![name.to_string()],
+                None => Vec::new(),
+            };
+            self.bind_marks(&mut out, named, *v);
         }
         for &(slot, a) in &bindings.slots {
-            if let Some(name) = decl.positional_param(slot).and_then(name_of) {
-                out.extend(self.arg_value(a).map(|value| (name.clone(), value)));
-            }
+            let named = match decl.positional_param(slot) {
+                Some(p) => keys(p),
+                // Past the positional parameters, in `*args`.
+                None => position(slot).into_iter().collect(),
+            };
+            self.bind_marks(&mut out, named, KwArg::Var(a));
         }
         for (p, c) in bindings.defaults(call, decl, offset) {
-            if let Some(name) = name_of(p) {
-                out.extend(
-                    crate::ConstArg::of_fact(c)
-                        .and_then(|c| ArgValue::decided(&c))
-                        .map(|value| (name.clone(), value)),
-                );
+            let named = keys(p);
+            if !named.is_empty()
+                && let Some(value) = crate::ConstArg::of_fact(c).and_then(|c| ArgValue::decided(&c))
+            {
+                out.extend(named.into_iter().map(|k| (k, value.clone())));
             }
         }
         Some(out)
+    }
+
+    /// Add to `out` what `v` passes under each of `keys` ([`Self::kw_value`]).
+    fn bind_marks(&self, out: &mut Vec<(String, ArgValue)>, keys: Vec<String>, v: KwArg<'_>) {
+        if keys.is_empty() {
+            return;
+        }
+        if let Some(value) = self.kw_value(v) {
+            out.extend(keys.into_iter().map(|k| (k, value.clone())));
+        }
     }
 
     /// How `call` binds the parameters of `decl`, whose first positional argument binds
@@ -424,7 +549,7 @@ impl<'a> Extractor<'a> {
         }
         let written = call.kwargs.iter().filter_map(|(name, v)| {
             let name = name.as_deref()?;
-            Some((Cow::Borrowed(name), *v))
+            Some((Cow::Borrowed(name), KwArg::Var(*v)))
         });
         Keywords {
             named: written.collect(),
@@ -443,14 +568,15 @@ impl<'a> Extractor<'a> {
     pub(super) fn keyword_ways<'c>(&self, call: &Call<'c>) -> Vec<Keywords<'c>> {
         let mut ways = vec![Keywords {
             named: Vec::new(),
-            open: call.unseen_keywords,
+            open: false,
             repeated: false,
         }];
         let mut unpacked = false;
         for (name, v) in call.kwargs {
             if let Some(name) = name {
                 for way in &mut ways {
-                    way.named.push((Cow::Borrowed(name.as_str()), *v));
+                    way.named
+                        .push((Cow::Borrowed(name.as_str()), KwArg::Var(*v)));
                 }
                 continue;
             }
@@ -474,7 +600,7 @@ impl<'a> Extractor<'a> {
                         let mut out = way.clone();
                         let entries = mapping.entries.iter();
                         out.named
-                            .extend(entries.map(|(k, v)| (Cow::Owned(k.clone()), *v)));
+                            .extend(entries.map(|(k, v)| (Cow::Owned(k.clone()), KwArg::Var(*v))));
                         out.open |= mapping.open;
                         out
                     })
@@ -487,6 +613,18 @@ impl<'a> Extractor<'a> {
                 let mut seen = FxHashSet::default();
                 way.repeated = !way.named.iter().all(|(n, _)| seen.insert(n.as_ref()));
             }
+        }
+        // Python merges the call's keywords over those the object holds: one the call passes
+        // replaces a held one, and a mapping heki does not build may replace any.
+        for way in &mut ways {
+            let replaced = way.open;
+            for (name, fact) in &call.held.named {
+                if !way.named.iter().any(|(n, _)| n.as_ref() == &**name) {
+                    let fact = (!replaced).then_some(fact);
+                    way.named.push((Cow::Borrowed(&**name), KwArg::Held(fact)));
+                }
+            }
+            way.open |= call.held.open;
         }
         ways
     }

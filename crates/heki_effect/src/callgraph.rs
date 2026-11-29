@@ -747,7 +747,7 @@ fn site_steps(
     gaps: &mut impl FnMut(MustGap) -> ControlFlow<()>,
 ) -> Option<SiteMust> {
     let mut steps = Steps { gaps, open: false };
-    if !site.runs_targets_here() {
+    if !index.runs_targets_at(site) {
         steps.stops_at(MustGap::NotRunAtCall(None));
         return None;
     }
@@ -1648,9 +1648,14 @@ fn transfer(
         let Some(tail) = arrival.tail() else {
             continue;
         };
-        let Some(mut through) =
-            guards::through_call(site, bc, facts.exec_guards.get(e), &index.param_capacities)
-        else {
+        let handed = index.handed_call(site);
+        let Some(mut through) = guards::through_call(
+            site,
+            bc,
+            facts.exec_guards.get(e),
+            handed.map(|(by, call)| (&by.helper, &call.guards)),
+            &index.param_capacities,
+        ) else {
             continue;
         };
         through.guards.inputs.retain(|g| {
@@ -1760,7 +1765,7 @@ fn transfer(
         match &o.param {
             Some((p, None)) => {
                 for path in paths {
-                    t.note_param_change(*p, path.clone(), memo(path));
+                    t.note_keyed_param_change(*p, path.clone(), memo(path), facts.store_keys(i));
                 }
                 if let Some(attrs) = facts.changed_param_attrs.get(&i) {
                     t.changed_param_attrs
@@ -1900,26 +1905,40 @@ fn transfer_typed_writes(
             _ => Construction::No,
         };
         let via_chain = w.via_chain(lead);
-        insert_site(
-            t,
-            caller,
-            TypedFieldWriteSite {
-                class_qualname: w.class.to_owned(),
-                attr: w.attr.to_owned(),
-                kind: w.kind,
-                span: site.span,
-                obj_params: w.obj_params,
-                fresh: w.origin.fresh,
-                key: None,
-                construction,
-                // The caller's own write gains no function of a chain.
-                contexts: if via_chain.is_empty() { 0 } else { contexts },
-                via_chain,
-                through_protocol: false,
-                key_from: EntryKey::Written,
-                passed: false,
-            },
-        );
+        let written = TypedFieldWriteSite {
+            class_qualname: w.class.to_owned(),
+            attr: w.attr.to_owned(),
+            kind: w.kind,
+            span: site.span,
+            obj_params: w.obj_params,
+            fresh: w.origin.fresh,
+            key: None,
+            construction,
+            // The caller's own write gains no function of a chain.
+            contexts: if via_chain.is_empty() { 0 } else { contexts },
+            via_chain,
+            through_protocol: false,
+            key_from: EntryKey::Written,
+            passed: false,
+        };
+        // A helper storing the items of constant keys writes those entries, as a store of the
+        // caller's own under each key does.
+        match w.keys {
+            Some(keys) => {
+                for key in keys {
+                    let key = key.clone();
+                    insert_site(
+                        t,
+                        caller,
+                        TypedFieldWriteSite {
+                            key,
+                            ..written.clone()
+                        },
+                    );
+                }
+            }
+            None => insert_site(t, caller, written),
+        }
     }
     // A callee's site, as the caller keeps it.
     let copy = |w: &TypedFieldWriteSite| TypedFieldWriteSite {
@@ -2193,6 +2212,10 @@ pub(crate) struct IndirectWrite<'a> {
     /// field's value and the callee changes that receiver in place: the caller's own change at
     /// the call, with no hops, as a builtin container's changing method makes it.
     pub kind: WriteKind,
+    /// What the callee's changes of the value itself store or remove
+    /// ([`EffectSummary::param_store_keys`]): the write changes the entries of those keys
+    /// (`None`: entries heki cannot tell).
+    pub keys: Option<&'a BTreeSet<Option<String>>>,
 }
 
 impl IndirectWrite<'_> {
@@ -2273,14 +2296,16 @@ pub(crate) fn indirect_writes<'a>(
                     paths.contains(""),
                     WriteKind::ContainerMut,
                     WriteKind::IndirectHelper,
+                    facts.store_keys(param),
                 ),
                 (
                     facts.entry_change_params >> param & 1 != 0,
                     WriteKind::ItemMut,
                     WriteKind::IndirectItemMut,
+                    None,
                 ),
             ];
-            for (changed, own, through_helper) in kinds {
+            for (changed, own, through_helper, keys) in kinds {
                 if changed {
                     out.push(IndirectWrite {
                         param,
@@ -2290,6 +2315,7 @@ pub(crate) fn indirect_writes<'a>(
                         attr,
                         obj_params,
                         kind: if at_call { own } else { through_helper },
+                        keys,
                     });
                 }
             }
@@ -2308,6 +2334,7 @@ pub(crate) fn indirect_writes<'a>(
                             attr,
                             obj_params: origin.may_params,
                             kind: WriteKind::IndirectHelper,
+                            keys: None,
                         }),
                 );
             }

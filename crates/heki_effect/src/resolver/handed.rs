@@ -10,12 +10,13 @@
 //! of handed callables).
 
 use super::Callee;
+use super::binding;
 use super::forwarded::{self, ForwardingCall};
 use super::{CapturedParams, FunctionDecl, ModuleDecls, ProjectDecls};
 use super::{func_qualname, is_any_module, is_summarized_function};
 use crate::{FuncKey, ModuleInput};
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, KeySet, Or, Sparse, Visit, fixpoint, reach};
-use heki_ir::{BlockId, InstKind, IrFunction, ModuleIr, VarId};
+use heki_ir::{InstKind, IrFunction, ModuleIr, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -147,15 +148,11 @@ impl Own {
         let defs: FxHashMap<VarId, &InstKind> = (f.blocks.iter().flat_map(|b| &b.insts))
             .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
             .collect();
-        let phis: FxHashMap<VarId, &[(BlockId, VarId)]> = (f.blocks.iter().flat_map(|b| &b.phis))
-            .map(|p| (p.dst, p.incoming.as_slice()))
-            .collect();
         let values = Values {
             ir,
             f,
             shape: FnShape::new(f),
             defs: &defs,
-            phis: &phis,
             cells,
             captured,
         };
@@ -321,6 +318,43 @@ fn receiver_call(
     Some(call)
 }
 
+/// The function's own parameters (bit `i`) `var` may be as itself, as [`Values::params`] finds
+/// them: a call of `var` is a call of each in [`FunctionDecl::calls_params`].
+pub(crate) fn own_params(shape: &FnShape<'_>, f: &IrFunction, var: VarId) -> u64 {
+    (binding::choices(shape, f, var)).fold(0, |m, v| {
+        m | binding::own_param(f, v).map_or(0, |i| 1u64 << i)
+    })
+}
+
+/// The parameter of the function that `var` is whichever value it holds, through copies and one
+/// choice: only then is a call of `var` a call of that parameter and of nothing else.
+pub(crate) fn sole_param(shape: &FnShape<'_>, f: &IrFunction, var: VarId) -> Option<u8> {
+    let mut sole = None;
+    for v in binding::choices(shape, f, var) {
+        let i = binding::own_param(f, v)?;
+        if sole.is_some_and(|k| k != i) {
+            return None;
+        }
+        sole = Some(i);
+    }
+    sole
+}
+
+impl FunctionDecl {
+    /// The parameters a call handing values on ([`Self::handing`]) may bind: every one when it
+    /// calls a nested function, which reads them through its closure cells.
+    pub(crate) fn hands_on_params(&self) -> u64 {
+        (self.handing.iter().flatten()).fold(0, |m, h| {
+            if h.nested {
+                return u64::MAX;
+            }
+            let positional = h.call.positional.iter().flatten();
+            let keywords = h.call.keywords.iter().map(|(_, p)| p);
+            m | positional.chain(keywords).fold(0, |m, p| m | bit(*p))
+        })
+    }
+}
+
 /// The parameter a mask of [`Values::params`] names, when it names one.
 fn one_param(mask: u64) -> Option<u8> {
     (mask.count_ones() == 1).then(|| u8::try_from(mask.trailing_zeros()).ok())?
@@ -337,7 +371,6 @@ struct Values<'a> {
     f: &'a IrFunction,
     shape: FnShape<'a>,
     defs: &'a FxHashMap<VarId, &'a InstKind>,
-    phis: &'a FxHashMap<VarId, &'a [(BlockId, VarId)]>,
     cells: &'a crate::infer::ParamCells,
     captured: Option<&'a CapturedParams>,
 }
@@ -347,21 +380,12 @@ impl Values<'_> {
     /// position) `var` may hold as itself, through copies and one choice: a parameter rebound
     /// before is another value, and `*args` / `**kwargs` hold no one callable.
     fn params(&self, var: VarId) -> u64 {
-        let root = self.copied(var);
-        match self.phis.get(&root) {
-            Some(incoming) => {
-                (incoming.iter()).fold(0, |m, (_, v)| m | self.param_bit(self.copied(*v)))
-            }
-            None => self.param_bit(root),
-        }
+        (binding::choices(&self.shape, self.f, var)).fold(0, |m, v| m | self.param_bit(v))
     }
 
     /// The parameter `var` is, as a mask: one of the function's own, or a cell of one.
     fn param_bit(&self, var: VarId) -> u64 {
-        let own = (self.f.params.iter())
-            .position(|p| p.var == var && !p.is_vararg && !p.is_kwarg)
-            .filter(|i| *i < 64);
-        match (own, self.defs.get(&var)) {
+        match (binding::own_param(self.f, var), self.defs.get(&var)) {
             (Some(i), _) => 1u64 << i,
             (None, Some(InstKind::LoadDeref { name, .. })) => self.captured_bit(name),
             _ => 0,

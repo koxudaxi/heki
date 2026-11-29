@@ -45,6 +45,14 @@ pub struct EntryPoint {
 }
 
 impl Declared {
+    /// Every distribution the project declares: its dependencies, its extras', and its
+    /// development groups'.
+    pub fn distributions(&self) -> impl Iterator<Item = &String> {
+        (self.dependencies.iter())
+            .chain(self.extras.values().flatten())
+            .chain(self.groups.values().flatten())
+    }
+
     /// The declarations of the `pyproject.toml` parsed as `table`: `None` when it has neither a
     /// `[project]` nor a `[tool.poetry]` table, where the dependencies live elsewhere
     /// (`setup.py`, `setup.cfg`) or nowhere.

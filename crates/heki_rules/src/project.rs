@@ -3,6 +3,7 @@
 //! parallel parse → semantic model → IR, inline-suppression filtering, and the index the
 //! commands that report from `heki check`'s analysis build.
 
+use crate::allowance_uses::AllowanceUses;
 use crate::{
     CheckExtras, ModuleUnit, ProjectLayout, RuleConfigError, RuleSelection, SummarySnapshot,
     check_project, find_rule,
@@ -783,7 +784,7 @@ impl ProjectEnv {
                 .ok_or_else(|| ProjectError::TargetVersion(t.to_owned()))?,
             None => cfg.runtime_profile(),
         };
-        let kb = Self::catalog(&cfg)?;
+        let kb = Self::catalog(&root, &cfg)?;
         let soundness_kb = EffectiveSoundnessKb::load_builtin(runtime.python_version)?;
         let removed = opts.removed;
         let layout = ModuleLayout::detect_without(&root, &cfg, &|p| {
@@ -800,15 +801,27 @@ impl ProjectEnv {
         })
     }
 
-    /// The ecosystem catalog of `cfg`: heki's own, with the configuration's
-    /// `[[ecosystem]]` entries over it.
-    pub fn catalog(cfg: &HekiConfig) -> Result<EffectiveEcosystemKb, ProjectError> {
+    /// How pytest runs the tests of the project at `root` ([`heki_kb::PytestSetup`]).
+    fn pytest_setup(root: &Path, cfg: &HekiConfig) -> heki_kb::PytestSetup {
+        heki_kb::PytestSetup {
+            declared: (cfg.declared.iter())
+                .flat_map(heki_env::Declared::distributions)
+                .cloned()
+                .collect(),
+            discovery_open: heki_env::pytest_discovery_open(root),
+        }
+    }
+
+    /// The ecosystem catalog of `cfg` for the project at `root`: heki's own, with the
+    /// configuration's `[[ecosystem]]` entries over it, under the project's pytest setup.
+    pub fn catalog(root: &Path, cfg: &HekiConfig) -> Result<EffectiveEcosystemKb, ProjectError> {
         let overrides = cfg
             .ecosystem
             .iter()
             .map(EcosystemPatch::try_from)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(EffectiveEcosystemKb::load_builtin(&overrides)?)
+        let kb = EffectiveEcosystemKb::load_builtin(&overrides)?;
+        Ok(kb.with_pytest(&Self::pytest_setup(root, cfg)))
     }
 }
 
@@ -1029,7 +1042,7 @@ impl Project {
             cfg.src == self.env.cfg.src && cfg.target_version == self.env.cfg.target_version,
             "the module names and the parse follow `src` and `target-version`"
         );
-        self.env.kb = ProjectEnv::catalog(&cfg)?;
+        self.env.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
         Ok(std::mem::replace(&mut self.env.cfg, cfg))
     }
 
@@ -1117,6 +1130,9 @@ pub struct Indexed {
     pub selection: RuleSelection,
     pub snapshot: Option<SummarySnapshot>,
     pub index: ProjectIndex,
+    /// Where the rules mark the allowance entries that allow an access, when a contract judges
+    /// its allowances (`unused-allowances`).
+    pub allowance_uses: Option<AllowanceUses>,
 }
 
 impl Indexed {
@@ -1129,11 +1145,13 @@ impl Indexed {
     ) -> Result<Self, RuleConfigError> {
         let env = &project.env;
         let index = project.index(IndexFacts::of(facts, &env.cfg, &env.kb, &selection)?);
+        let allowance_uses = AllowanceUses::of(&env.cfg, &selection);
         Ok(Self {
             project,
             selection,
             snapshot,
             index,
+            allowance_uses,
         })
     }
 
@@ -1255,6 +1273,7 @@ impl Indexed {
                 modules: &env.layout,
             },
             runtime: env.runtime,
+            allowance_uses: self.allowance_uses.as_ref(),
         };
         check_project(
             units,
@@ -1326,6 +1345,10 @@ impl RulesRun<'_> {
         self.lint.require_suppression_codes.unwrap_or(false)
     }
 
+    fn baseline_exact(&self) -> bool {
+        self.lint.baseline_exact.unwrap_or(false)
+    }
+
     /// Whether the check ran what reports `code` on the file at the project-relative
     /// `rel_path`: the rule ([`crate::runs_on`]), or the setting of a suppression report. A
     /// rule that did not run (a heuristic rule left off, a rule `per-file-ignores` turns off
@@ -1339,11 +1362,19 @@ impl RulesRun<'_> {
         }
     }
 
+    /// Whether the check judged the baseline entry `key`: its files were checked (`checked`
+    /// holds the project-relative paths) and its rule ran there. `files` are the files of the
+    /// entry ([`Project::entry_files`]): every one must be checked and run the rule.
+    fn judges_entry(&self, key: &BaselineKey, files: &[&str], checked: &FxHashSet<&str>) -> bool {
+        files
+            .iter()
+            .all(|f| checked.contains(f) && self.reports(&key.rule_code, f))
+    }
+
     /// Whether the baseline entry `key`, which `found` reports of this check matched (the
     /// heuristic reports the selection withholds among them), is reported for matching none:
-    /// with `lint.report-unused-suppressions`, when its file was checked (`checked` holds the
-    /// project-relative paths) and its rule ran there. `files` are the files of the entry
-    /// ([`Project::entry_files`]): every one must be checked and run the rule.
+    /// with `lint.report-unused-suppressions` or `lint.baseline-exact`, when the check judged
+    /// it ([`Self::judges_entry`]).
     pub fn unused_entry(
         &self,
         key: &BaselineKey,
@@ -1351,11 +1382,20 @@ impl RulesRun<'_> {
         files: &[&str],
         checked: &FxHashSet<&str>,
     ) -> bool {
-        self.unused_reported()
+        (self.unused_reported() || self.baseline_exact())
             && found == 0
-            && files
-                .iter()
-                .all(|f| checked.contains(f) && self.reports(&key.rule_code, f))
+            && self.judges_entry(key, files, checked)
+    }
+
+    /// Whether the baseline entry `key`, which allows more than the check found, fails the run:
+    /// with `lint.baseline-exact`, when the check judged it ([`Self::judges_entry`]).
+    pub fn shrinking_entry_fails(
+        &self,
+        key: &BaselineKey,
+        files: &[&str],
+        checked: &FxHashSet<&str>,
+    ) -> bool {
+        self.baseline_exact() && self.judges_entry(key, files, checked)
     }
 }
 

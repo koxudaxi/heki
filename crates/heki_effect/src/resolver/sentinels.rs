@@ -8,6 +8,7 @@ use super::{
     is_summarized_function, qualifiers, split_top_level,
 };
 use crate::ModuleInput;
+use crate::types::HeldKeywords;
 
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
@@ -539,9 +540,13 @@ fn partial_of(
         return None;
     };
     (partial == "functools.partial" && kwargs.iter().all(|(k, _)| k.is_some())).then_some(())?;
+    let fact = |v| {
+        let name_of = |n| named_value(shape, n, decls, stores);
+        crate::partial::held_fact(|d| shape.inst(d), name_of, &|_| None, v)
+    };
     Some(PartialAttr {
         callable: named_value(shape, callable, decls, stores)?,
-        keywords: !kwargs.is_empty(),
+        keywords: HeldKeywords::of(kwargs, fact),
         is_static,
     })
 }

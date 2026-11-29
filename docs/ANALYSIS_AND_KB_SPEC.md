@@ -913,10 +913,8 @@ the call's arguments first and gives what it returns. Read through the class obj
 in `staticmethod`, a call through it calls the name (constructs a class it names); a plain
 `partial` read on an instance is a method descriptor from Python 3.14 on, which binds the
 instance as its first argument, and older versions bind nothing, so such a call is unresolved.
-The keywords it holds are values the call does not show: its binding of the callable's
-parameters may pass any of them, so no parameter takes its default there
-(`Call::unseen_keywords`), and a library callable, whose catalog cases the arguments a call shows
-select, leaves the call unresolved. A partial holding a positional argument is not followed.
+The keywords it holds (`PartialAttr::keywords`, `types::HeldKeywords`) are passed as a call
+writing them passes them, below. A partial holding a positional argument is not followed.
 
 A module-level function or class that the module body binds again, to named objects only, holds
 in the same way what binds it last (`ModuleDecls::aliases`), or one of the objects the bindings
@@ -988,14 +986,29 @@ partial object of another global's partial object, whose names may lead back to 
 whose callable is one or several named objects and which holds no positions, is a call of those
 objects with the call's arguments as written (`Extractor::typed_partial`): their targets, the
 class it constructs, whether they are every implementation it can run, and what each returns,
-a new object only when every one returns one. The keywords the object holds are values the call
-does not show (`Call::unseen_keywords`); when the callable is a library function and the
-object holds keywords, the call stays unresolved, since the catalog selects its case from the
-arguments the call shows. A named object joins a partial object into a partial
-object of one of them (`{"a": f, "b": partial(g)}`), holding what the partial object holds. A
-partial object holding positions, and a table one value of which heki does not know, or that
-something changes in place or binds again with values heki does not know, leave the call
-unresolved.
+a new object only when every one returns one.
+
+The type also keeps the keywords the object holds (`types::HeldKeywords`), each with what a call
+passing its value there knows of it (`partial::held_fact`: a literal's fact, a module constant,
+the flags named constants set), and whether a `**` mapping may pass others. A call through a
+partial object of a table, a module global, or a class attribute passes them as keywords it
+writes (`Call::held`, `TypeCtx::called_keywords`, `TypeCtx::method_keywords`; a global's own
+partial object under another's, `HeldKeywords::over`): one the call writes, or an entry of a
+mapping it unpacks, replaces a held one, and a mapping heki does not build leaves them bound to
+values it does not know (`Extractor::keyword_ways`). A held keyword binds its parameter with its
+fact, so the parameter does not take its default, the callee's tests of it are decided, and
+`call-owners` argument lists read its constant; a library call's catalog cases read it
+(`Passed::fact`), and any other reader of a library call's arguments sees an argument it does not
+know, as for `**` unpacking (`Passed::bound`). A library callable runs only while every value
+held is a constant (`HeldKeywords::all_constant`: a literal, a value of an exact class, or flags
+the catalog decides): any other value may select a case, or be a callable the library calls, so
+the call stays unresolved; a project class is constructed either way (`TypeCtx::partial_targets`).
+A named object joins a partial object into a partial object of one of them
+(`{"a": f, "b": partial(g)}`), holding what the partial object holds; two joined objects pass
+the keywords both hold, with the value both hold or one heki does not know, and any other keyword
+where their names differ. A partial object holding positions, and a table one value of which heki
+does not know, or that something changes in place or binds again with values heki does not know,
+leave the call unresolved.
 
 A function every `return` of which gives what one import binds, an import in the function (`from
 pkg import ops`, then `return ops`, which breaks an import cycle) or one of its module, with no
@@ -1188,6 +1201,11 @@ EffectSummary(f) = {
                                                            // check guards); with ArgOrigin::param_entries,
                                                            // which argument is such an entry; contract-only
                                                            // (IndirectItemMut)
+    param_store_keys:         Map<ParamIdx, Set<Key?>>,    // what the changes of parameter i itself store or
+                                                           // remove: the constant key of each item (p["k"] = v,
+                                                           // p.pop("k")), none for any other change; a helper
+                                                           // handed a typed container writes those entries;
+                                                           // contract-only
     changed_param_attrs:      Map<ParamIdx, Set<AttrName>>,// attributes (and "[]") whose objects change (in place
                                                            // or deeper), not just rebound: what a shallow copy
                                                            // shares (MUT202)
@@ -1446,9 +1464,11 @@ module's). Like `call_sites`, they are local facts: the language server compares
 its call sites (`Workspace::caller_view`) and shows them in call chains.
 
 `CallSite.arguments` holds, only when a call target has an argument list
-(`Contracts::marked_params`), the constants the call passes for the parameters those lists name,
-those every callee the call may run, on every way the mappings it unpacks may be built, agrees
-on (`summary::keywords::agreed_marks`): by keyword, by position, or as a default decided by its
+(`Contracts::marked_params`), what the call passes for the parameters those lists name
+(`ArgValue`: a constant, an integer expression `FnIndex::fixed_int` fixes, or `Dynamic` for a
+value heki cannot bound), for those every callee the call may run, on every way the mappings it
+unpacks may be built, passes, `Dynamic` where they differ (`summary::keywords::agreed_marks`):
+by keyword, by position, or as a default decided by its
 class and truthiness, as the parameter binding of the extraction binds them, a keyword only for a
 class without a project `__init__` and for a library method building its receiver's class
 (Layer 2 `builds_receiver`: the keywords of `model_construct`, the entries of the mapping
@@ -3540,6 +3560,25 @@ the base along its MRO (`ProjectDecls::effect_methods_replaced`, one walk over t
 project subclasses kept for the life of the indexes); otherwise the **Every implementation**
 premise is open.
 
+A table `[[held_classes]]` (`heki_kb::HeldClass`) gives the class an attribute of a library
+function holds (`symbol = "pytest.fail.Exception"`, `class = "_pytest.outcomes.Failed"`: pytest's
+`fail`, `skip`, `xfail`, and `exit` keep the class they raise as `Exception`). Reading the name
+gives that class object itself, not an instance (`TypeCtx::named`), so a call or a `raise` of it
+constructs the class and a contract names it by the class. It is no `[[attributes]]` row, which
+types an instance, nor an entry's `aliases`, which name a class by another import name only at
+class bases. `tests/sentinel/verify_ecosystem_kb.py` checks that the attribute is the class in
+the releases its distribution's `verified` range admits.
+
+A table `[[fixtures]]` (`heki_kb::FixtureRow`: `name`, `type`, `distribution`) gives the class of
+a fixture pytest (`distribution = "pytest"`) or a plugin provides to every test (`monkeypatch` is
+a `pytest.MonkeyPatch`, pytest-mock's `mocker` a `pytest_mock.MockerFixture`). The project's
+setup selects the rows it reaches (`EffectiveEcosystemKb::with_pytest`: pytest's own, and a
+plugin's where `pyproject.toml` declares its distribution among the dependencies, extras, or
+development groups) and whether pytest's discovery is known at all (R9). A parameter of a test or
+fixture pytest calls reads a row only after the project's own fixtures (`resolver/fixtures.rs`).
+`tests/sentinel/verify_ecosystem_kb.py` runs pytest on a generated test requesting each row's
+fixture and checks the instance's class.
+
 A fourth table, `[[attributes]]` (`heki_kb::AttributeType`), gives the class of what reading an
 attribute on an instance of a library class gives (`symbol = "openai.OpenAI.chat"`,
 `type = "openai.resources.chat.Chat"`), read as section 2.1 says. A row states that in every
@@ -3653,8 +3692,10 @@ The type a builtin or standard-library call returns, and the type of an attribut
 a standard-library instance, come from typeshed's stubs. `scripts/build_typeshed_kb.py` reads the
 `stdlib/` stubs at the revision it pins and writes the table, which is checked in: heki has no
 run-time dependency on typeshed, and CI runs the script with `--check`. The rows (`C` MRO, `A`
-spelling, `F` call result, `R` read) and their type text are described in the script's
-docstring. Every `sys.version_info` and `sys.platform` branch is read and joined, so a row holds
+spelling, `F` call result, `R` read, `P` positional parameters) and their type text are
+described in the script's docstring. The `P` rows bind the arguments of a library call to the
+parameters a call target's argument list names (`builtins.str.split("#")`, by position or by
+keyword: `StubTable::signature`). Every `sys.version_info` and `sys.platform` branch is read and joined, so a row holds
 on every Python and platform; a class defined in a private module is spelled by its public
 re-export (`io.TextIOWrapper`).
 
