@@ -10936,7 +10936,8 @@ fn the_marks_of_nested_classes_are_decided_once_per_body() {
 /// The positions of the tuples functions return, with a change of the cached value at each
 /// position the caller reads (`MUT114`): a tuple of 8 items, nested 3 deep, and 28 positions are
 /// followed; one of 9 items, nested 4 deep, or past 32 positions holds no known position, so a
-/// read there reports nothing and reads no other exit's value either. A function returning its own
+/// read there reports nothing of the tuple (a subscript still reaches the items of what another
+/// exit returns, `forward_nine`). A function returning its own
 /// value inside a tuple converges, and both positions keep the cached value.
 const RETURNED_POSITIONS: &str = r#"from functools import cache
 
@@ -11014,7 +11015,7 @@ def change(key):
     d.pop(key)
     positions_28(key)[2][7].pop(key)  # reported
     positions_37(key)[3][7].pop(key)
-    forward_nine(key).pop(key)
+    forward_nine(key).pop(key)  # reported
     forward_37(key)[7].pop(key)
     forward_all_37(key)[0][0].pop(key)
     inner, last = nested(key, 3)
@@ -11035,6 +11036,41 @@ fn positions_of_returned_tuples_stay_within_their_bounds() {
         .map(|(_, n)| n)
         .collect();
     assert_eq!(reported, expected);
+}
+
+/// A returned tuple handed along `n` variables by a loop whose copies run against the order of
+/// the blocks, one more each time round, then read at a position. Each variable starts as a tuple
+/// of the same kind holding nothing shared, so the variables' types are known at once.
+fn rotated_tuples(n: usize) -> String {
+    let start: String = (1..=n)
+        .map(|k| format!("    v{k} = fresh(key)\n"))
+        .collect();
+    let rotate: String = (1..=n)
+        .rev()
+        .map(|k| format!("        v{k} = v{}\n", k - 1))
+        .collect();
+    format!(
+        "from functools import cache\n\n\n@cache\ndef table(key):\n    return {{key: []}}\n\n\ndef pair(key):\n    return table(key), None\n\n\ndef fresh(key):\n    return [], None\n\n\ndef rotate(key, flag):\n    v0 = pair(key)\n{start}    while flag:\n{rotate}    v{n}[0].pop(key)\n"
+    )
+}
+
+/// The tuples a function's values may be go to their fixpoint in visits per value, not in passes
+/// over the function per variable a loop hands them along: the read at the end reaches the cached
+/// value.
+#[test]
+fn tuples_handed_along_a_loop_take_visits_per_value() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_rotated_tuples_{n}"));
+        p.write("m.py", &rotated_tuples(n));
+        p
+    };
+    let reported = |found: Vec<Value>| -> usize {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "MUT114")
+            .count()
+    };
+    assert_eq!(reported(check(&shape(4))), 1);
+    assert_eq!(reported(check_linear(400, shape)), 1);
 }
 
 /// A path below the root `data` joined from `segments` names, read; and a path a loop joins

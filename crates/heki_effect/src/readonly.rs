@@ -47,6 +47,15 @@ pub fn subscript_step(shape: &FnShape<'_>, inst: &Inst, obj_type: Option<&str>) 
     }
 }
 
+/// Whether a read at a constant position (`step`, as [`subscript_step`] gives it) of a value that
+/// may be a fixed-length tuple there also reads what the value is where it is no such tuple (another
+/// exit's value, another input of a phi): a constant subscript does, an index into a dict or a list
+/// reaching its items; target unpacking does not, its targets naming the tuple's positions (a
+/// mapping unpacks to its keys).
+pub fn position_reads_other_values(step: ReturnStep) -> bool {
+    step != ReturnStep::TARGET_ITEM
+}
+
 /// The values a display that only unpacks others copies into the container it makes: the
 /// one `**m` entry of a dict display, or the starred elements of a list, tuple, or set display
 /// (`{**m}`, `[*xs, *ys]`). The new container is a shallow copy of each
@@ -1452,8 +1461,9 @@ pub struct ItemFlow {
 /// What the fixed-length tuples a function returns hold at each position (`MUT114` / `MUT202`
 /// return flow by position): where an exit returns a tuple display, and what the value an exit has
 /// at a position shares. [`EffectSummary::returns_protected`](crate::EffectSummary) is the value
-/// of the other exits; a read at a position of a value that may be a tuple there reads only the
-/// tuples' positions, never the value of an exit returning something else.
+/// of the other exits; a read at a position of a value that may be a tuple there reads the tuples'
+/// position, and the value of an exit returning something else only as
+/// [`position_reads_other_values`] says.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReturnedItems {
     /// The positions where some exit has a tuple display, sorted, with every position holding one.
@@ -1570,8 +1580,11 @@ impl ReturnedItems {
 /// Record in `root` and `items` (a function's returned value) that the function returns, along
 /// `flow`, the value that `produced` and `produced_items` describe (a callee's returned value, a
 /// producer's result): what it holds at `flow.read`, derived by `flow.step`, at `flow.into`. A read
-/// at a position of a tuple reads only the tuple's position; one where no tuple is derives the
-/// value by the read's step. Each value moved is named as `relabel` gives it.
+/// at a position of a tuple reads the tuple's position, joined, as [`position_reads_other_values`]
+/// says, with the value of the exits returning something else derived by the read's step; one where
+/// no tuple is derives the value by the step. A position past the bounds is unknown: nothing is
+/// read of the tuple there, and a returned value read through it has unknown positions. Each value
+/// moved is named as `relabel` gives it.
 pub fn returned_into(
     root: &mut Option<Box<ProtectedReturn>>,
     items: &mut Option<Box<ReturnedItems>>,
@@ -1583,17 +1596,27 @@ pub fn returned_into(
     let mut value = produced.cloned();
     let mut tuple = produced_items.map(|t| (t, ItemPath::ROOT));
     for (index, step) in flow.read.levels() {
-        match tuple {
-            Some((t, at)) if t.is_tuple(at) => {
-                let Some(below) = at.child(index).filter(|_| !t.open) else {
-                    return;
-                };
-                value = t.at(below).cloned();
-                tuple = Some((t, below));
+        let Some((t, at)) = tuple.filter(|(t, at)| t.is_tuple(*at)) else {
+            value = value.and_then(|v| v.derived(step));
+            tuple = None;
+            continue;
+        };
+        let other = (value.take())
+            .filter(|_| position_reads_other_values(step))
+            .and_then(|v| v.derived(step));
+        tuple = at.child(index).filter(|_| !t.open).map(|below| (t, below));
+        let Some((_, below)) = tuple else {
+            if flow.step == ReturnStep::ITSELF {
+                items.get_or_insert_default().give_up();
             }
-            _ => {
-                value = value.and_then(|v| v.derived(step));
-                tuple = None;
+            value = other;
+            continue;
+        };
+        value = t.at(below).cloned();
+        if let Some(other) = other {
+            match &mut value {
+                Some(v) => v.join(other),
+                None => value = Some(other),
             }
         }
     }

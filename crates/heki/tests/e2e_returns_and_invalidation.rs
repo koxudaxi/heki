@@ -508,6 +508,10 @@ struct Bundle {
     /// The line of the cached call whose value the change reaches (none: nothing changed is
     /// shared).
     reached: Option<u64>,
+    /// The line of the cached call whose value the subscript of `use_subscript` reaches: the
+    /// position, and also the items of what the `return up` exit returns, as heki does not rule
+    /// out an exit by a constant argument (`return_down=True`).
+    subscripted: Option<u64>,
 }
 
 const BUNDLES: &[Bundle] = &[
@@ -519,6 +523,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
+        subscripted: Some(14),
     },
     Bundle {
         module: "dict_copy",
@@ -528,6 +533,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
+        subscripted: Some(14),
     },
     Bundle {
         module: "method_copy",
@@ -537,6 +543,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
+        subscripted: Some(14),
     },
     Bundle {
         module: "no_copy",
@@ -546,6 +553,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: Some(18),
+        subscripted: Some(18),
     },
     Bundle {
         module: "both_copied",
@@ -555,6 +563,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
+        subscripted: Some(14),
     },
     Bundle {
         module: "tuples_copy",
@@ -564,6 +573,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
+        subscripted: None,
     },
     Bundle {
         module: "tuples_no_copy",
@@ -573,6 +583,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: Some(18),
+        subscripted: Some(18),
     },
     Bundle {
         module: "up_changed",
@@ -582,6 +593,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "up",
         index: "0",
         reached: Some(14),
+        subscripted: Some(14),
     },
 ];
 
@@ -764,21 +776,28 @@ fn mut114_reads_each_position_of_a_returned_tuple() {
         .write("pkg/settings_pair.py", SETTINGS_PAIR)
         .write("pkg/forwarded.py", FORWARDED);
     let diags = diagnostics(&p, &["--select", "MUT114,MUT202"]);
-    // What the change reaches is decided by the position it reads: the cached value of the
+    // What unpacking reaches is decided by the position it reads: the cached value of the
     // `down=True` call (line 18) or of the `down=False` call (line 14), never the value another
-    // exit returns, and nothing through a copy of the value at that position.
+    // exit returns, and nothing through a copy of the value at that position. A subscript reads
+    // the position and the items of the other exit's value too.
     let mut expected = Vec::new();
     for b in BUNDLES {
+        let path = format!("pkg/{}.py", b.module);
         if b.reached.is_some() {
-            let path = format!("pkg/{}.py", b.module);
             expected.push(d(&path, 30, "MUT114", "use"));
+        }
+        if b.subscripted.is_some() {
             expected.push(d(&path, 34, "MUT114", "use_subscript"));
         }
     }
     expected.push(d("pkg/bundle_users.py", 7, "MUT114", "change_shared"));
     expected.push(d("pkg/forwarded.py", 18, "MUT114", "change_forwarded"));
+    // A subscript of the copied wrapper's tuple also reads the items of its `return up` exit.
+    expected.push(d("pkg/forwarded.py", 19, "MUT114", "change_forwarded"));
     expected.push(d("pkg/forwarded.py", 25, "MUT114", "change_nested"));
     expected.push(d("pkg/forwarded.py", 41, "MUT114", "change_variant"));
+    // `second` is the copied wrapper's value: its subscript also reads the `return up` exit's items.
+    expected.push(d("pkg/forwarded.py", 43, "MUT114", "change_variant"));
     expected.push(d("pkg/forwarded.py", 54, "MUT114", "change_property"));
     expected.push(d("pkg/forwarded.py", 60, "MUT114", "change_either"));
     expected.push(d("pkg/shallow_positions.py", 37, "MUT114", "change_either"));
@@ -790,11 +809,13 @@ fn mut114_reads_each_position_of_a_returned_tuple() {
     expected.sort();
     assert_eq!(reported, expected, "{diags:#?}");
     for b in BUNDLES {
-        let (name, Some(line)) = (b.module, b.reached) else {
-            continue;
-        };
+        let name = b.module;
         let path = format!("pkg/{name}.py");
-        for qualname in ["use", "use_subscript"] {
+        let reports = [("use", b.reached), ("use_subscript", b.subscripted)];
+        for (qualname, line) in reports {
+            let Some(line) = line else {
+                continue;
+            };
             let diag = (diags.iter())
                 .find(|x| x["path"] == path.as_str() && x["qualname"] == qualname)
                 .unwrap();
@@ -818,6 +839,81 @@ fn mut114_reads_each_position_of_a_returned_tuple() {
             ("`bundle` calls `pkg.no_copy.configs`".to_owned(), 18),
         ]
     );
+}
+
+/// A value that is a cached dict on one path and a tuple of copies on the other, chosen in the
+/// caller (`chosen`) or by a helper's two returns (`helper`): a subscript reaches the dict's items
+/// (`# MUT114`), unpacking reads the tuple's position only, and nothing is reported when the dict
+/// is a deep copy too.
+const CHOSEN_TUPLES: &str = r#"import copy
+from functools import lru_cache
+
+
+@lru_cache
+def cached_dict(k):
+    return {0: [1]}
+
+
+@lru_cache
+def cached_list(k):
+    return [[1]]
+
+
+def copied_tuple(k):
+    return (list(cached_list(k)[0]),)
+
+
+def chosen(k, flag):
+    x = cached_dict(k) if flag else copied_tuple(k)
+    x[0].append(2)  # MUT114
+
+
+def chosen_copies(k, flag):
+    x = copy.deepcopy(cached_dict(k)) if flag else copied_tuple(k)
+    x[0].append(2)
+
+
+def helper(k, flag):
+    if flag:
+        return cached_dict(k)
+    return copied_tuple(k)
+
+
+def helper_copies(k, flag):
+    if flag:
+        return copy.deepcopy(cached_dict(k))
+    return copied_tuple(k)
+
+
+def through_helper(k, flag):
+    helper(k, flag)[0].append(2)  # MUT114
+    y = helper(k, flag)
+    y[0].append(2)  # MUT114
+    helper_copies(k, flag)[0].append(2)
+    (first,) = helper(k, flag)
+    first.append(2)
+"#;
+
+#[test]
+fn mut114_a_subscript_of_a_cached_dict_or_a_copied_tuple_reaches_the_dict_items() {
+    let p = Project::new("mut114_chosen_tuples");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/chosen.py", CHOSEN_TUPLES);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let lines: Vec<u64> = (CHOSEN_TUPLES.lines().zip(1..))
+        .filter(|(line, _)| line.ends_with("# MUT114"))
+        .map(|(_, n)| n)
+        .collect();
+    let mut reported: Vec<u64> = (diags.iter())
+        .map(|x| x["line"].as_u64().unwrap())
+        .collect();
+    reported.sort_unstable();
+    assert_eq!(reported, lines, "{diags:#?}");
+    for diag in &diags {
+        assert_eq!(diag["certainty"], "heuristic", "{diag:#?}");
+        assert_eq!(diag["target"], "pkg.chosen.cached_dict", "{diag:#?}");
+    }
 }
 
 /// Comprehensions collecting what wrappers of a shared value return.
