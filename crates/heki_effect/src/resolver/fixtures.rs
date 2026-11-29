@@ -204,7 +204,9 @@ impl PytestDecls {
                     kwargs,
                     ..
                 } if parametrize(callee)
-                    || decls.resolve_dotted(callee, false).is_some_and(|s| parametrize(&s))
+                    || decls
+                        .resolve_dotted(callee, false)
+                        .is_some_and(|s| parametrize(&s))
                     || callee_var.and_then(origin).is_some_and(
                         |d| matches!(d, InstKind::AttrLoad { attr, .. } if attr == "parametrize"),
                     ) =>
@@ -795,8 +797,8 @@ impl TypeCtx<'_> {
             let mut seen = FxHashSet::default();
             let mut found = Vec::new();
             for module in self.project.pytest_modules(PLUGINS) {
-                let plugins = (self.project.module(module)?.pytest.as_ref())
-                    .and_then(|d| d.plugins.as_ref());
+                let plugins =
+                    (self.project.module(module)?.pytest.as_ref()).and_then(|d| d.plugins.as_ref());
                 let Some(Plugins::Named(named)) = plugins else {
                     return None;
                 };
@@ -835,8 +837,8 @@ impl TypeCtx<'_> {
                 .collect();
             let mut loaded = FxHashSet::default();
             while let Some(m) = queue.pop() {
-                let plugins = (self.project.module(&m))
-                    .and_then(|d| d.pytest.as_ref()?.plugins.as_ref());
+                let plugins =
+                    (self.project.module(&m)).and_then(|d| d.pytest.as_ref()?.plugins.as_ref());
                 let Some(Plugins::Named(named)) = plugins else {
                     continue;
                 };

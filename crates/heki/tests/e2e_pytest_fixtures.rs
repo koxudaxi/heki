@@ -637,7 +637,10 @@ fn pytest_plugins_heki_cannot_list_leave_the_names_open() {
         let conftest = plugins_conftest(plugins);
         p.write("tests/conftest.py", &conftest)
             .write("pkg/more.py", MORE_FIXTURES)
-            .write("pkg/plugin_list.py", "pytest_plugins = [\"pkg.fixtures\"]\n");
+            .write(
+                "pkg/plugin_list.py",
+                "pytest_plugins = [\"pkg.fixtures\"]\n",
+            );
         let db = line_of(&conftest, "    db.save()");
         assert_eq!(
             reports(&p),
@@ -776,7 +779,10 @@ fn parametrize_aliases_in_class_bodies_and_other_modules() {
 
     // A decorator bound in another module or in a class body is no mark heki reads: the tests
     // it decorates stay open.
-    let p = plugin_project("pytest_fixtures_imported_alias", "[project]\nname = \"t\"\n");
+    let p = plugin_project(
+        "pytest_fixtures_imported_alias",
+        "[project]\nname = \"t\"\n",
+    );
     p.write(
         "pkg/marks.py",
         "import pytest\n\nfrom pkg.db import Db\n\nparams = pytest.mark.parametrize\nwith_db = pytest.mark.parametrize(\"db\", [Db()])\n",

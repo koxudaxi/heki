@@ -12087,7 +12087,8 @@ fn lsp_diagnostics_equal_a_full_check_for_fixtures_modules_bind() {
     s.lsp.stop(true);
 }
 
-const PYTEST_PLUGIN_TEST: &str = "def test_a(monkeypatch):\n    monkeypatch.setattr(object, \"x\", 1)\n";
+const PYTEST_PLUGIN_TEST: &str =
+    "def test_a(monkeypatch):\n    monkeypatch.setattr(object, \"x\", 1)\n";
 
 /// Plugins any module's `pytest_plugins` loads reach every test: another test module naming a
 /// plugin outside the project opens `monkeypatch`, naming a project module that gives none
