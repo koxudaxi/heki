@@ -10683,3 +10683,36 @@ fn the_marks_of_nested_classes_are_decided_once_per_body() {
     let plain_call = (chains * (2 + 3 * depth) + 4) as u64;
     assert_eq!(reported, [("test_plain", plain_call)], "{found:#?}");
 }
+
+/// What every exempting decorator hid, and which hid nothing, is found by walks from all
+/// decorated functions and all hidden reports at once, not by a walk per report: a chain of
+/// helpers below one decorated test, each calling the target, hides a report in each helper.
+#[test]
+fn what_the_decorators_hid_is_found_by_one_walk_per_direction() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nreport-unused-suppressions = true\n\n\
+                  [[tool.heki.call-owners]]\nname = \"no-fail\"\ntargets = [\"pytest.fail\"]\n\
+                  forbidden-callers = [\"tests.*\"]\n\
+                  exempt-decorators = [{ name = \"pytest.mark.allow_fail\" }]\n";
+    let helpers = 2000;
+    let found = check_linear(helpers, |helpers| {
+        let mut source = String::from("import pytest\n\n\n");
+        for i in 0..helpers {
+            source.push_str(&format!(
+                "def h{i}():\n    pytest.fail(\"x\")\n    h{}()\n\n\n",
+                i + 1
+            ));
+        }
+        source.push_str(&format!("def h{helpers}():\n    pass\n\n\n"));
+        source
+            .push_str("@pytest.mark.allow_fail(\"runs the chain\")\ndef test_chain():\n    h0()\n");
+        let p = Project::new(&format!("bounds_exempt_hidden_{helpers}"));
+        p.write("pyproject.toml", config)
+            .write("tests/__init__.py", "")
+            .write("tests/test_x.py", &source);
+        p
+    });
+    let reported: Vec<&Value> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .collect();
+    assert!(reported.is_empty(), "{reported:#?}");
+}

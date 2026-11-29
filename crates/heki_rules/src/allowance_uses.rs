@@ -54,12 +54,17 @@ const KINDS: [Kind; 5] = [
     Kind {
         kind: "import-boundaries",
         rule: "IMP201",
-        keys: &["allowed-imports", "exempt-importers", "ignored-imports"],
+        keys: &[
+            "allowed-imports",
+            "exempt-importers",
+            "ignored-imports",
+            "exempt-decorators",
+        ],
     },
     Kind {
         kind: "invalidation",
         rule: "MUT208",
-        keys: &["exempt-writers"],
+        keys: &["exempt-writers", "exempt-decorators"],
     },
 ];
 
@@ -76,6 +81,11 @@ struct Contract<'c> {
 
 fn texts(entries: &[String]) -> Vec<&str> {
     entries.iter().map(String::as_str).collect()
+}
+
+/// The `exempt-decorators` entries by their decorators' names.
+fn names(entries: &[heki_env::ExemptDecorator]) -> Vec<&str> {
+    entries.iter().map(|e| e.name.as_str()).collect()
 }
 
 fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
@@ -95,10 +105,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             texts(&r.allowed_writers),
             texts(&r.exempt_methods),
             texts(&r.allowed_protocols),
-            r.exempt_decorators
-                .iter()
-                .map(|e| e.name.as_str())
-                .collect(),
+            names(&r.exempt_decorators),
         ];
         add(write, i, &r.name, r.unused_allowances, lists);
     }
@@ -107,10 +114,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             texts(&r.allowed_readers),
             texts(&r.exempt_methods),
             texts(&r.allowed_protocols),
-            r.exempt_decorators
-                .iter()
-                .map(|e| e.name.as_str())
-                .collect(),
+            names(&r.exempt_decorators),
         ];
         add(read, i, &r.name, r.unused_allowances, lists);
     }
@@ -119,10 +123,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             texts(&r.allowed_callers),
             texts(&r.exempt_methods),
             texts(&r.allowed_protocols),
-            r.exempt_decorators
-                .iter()
-                .map(|e| e.name.as_str())
-                .collect(),
+            names(&r.exempt_decorators),
         ];
         add(call, i, &r.name, r.unused_allowances, lists);
     }
@@ -131,6 +132,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             texts(&r.allowed_imports),
             texts(&r.exempt_importers),
             texts(&r.ignored_imports),
+            names(&r.exempt_decorators),
         ];
         add(import, i, &r.name, r.unused_allowances, lists);
     }
@@ -140,7 +142,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             i,
             &r.name,
             r.unused_allowances,
-            vec![texts(&r.exempt_writers)],
+            vec![texts(&r.exempt_writers), names(&r.exempt_decorators)],
         );
     }
     out

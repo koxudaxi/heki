@@ -19,10 +19,12 @@ pub(crate) use dependencies::imp301_imp302;
 pub(crate) use development::imp104;
 
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
-use crate::mut_rules::{contract_places, mode, reports_unresolved};
+use crate::exempt_scopes::ExemptScopes;
+use crate::mut_rules::{contract_places, decorated_for, mode, reports_unresolved};
 use crate::patterns::PartIndex;
 use crate::{CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection};
 use heki_diagnostics::{ContractEntry, Diagnostic, RelatedLocation};
+use heki_effect::FuncKey;
 use heki_effect::imports::{
     ChainStep, ImportForm, ImportGraph, ImportSite, ModuleRef, Named, ReadTime, Target, Timing,
     path_cuts,
@@ -308,6 +310,9 @@ struct ImportContract<'c> {
     reach: Reach,
     report_unresolved: bool,
     marks: ImportMarks,
+    /// `exempt-decorators`: the contract accepts the imports in the body of a function carrying
+    /// one, and in the scopes nested in it.
+    exempt: ExemptScopes,
 }
 
 /// Where the entries of a contract's allowing keys that allowed an import are marked
@@ -317,6 +322,7 @@ struct ImportMarks {
     allowed: EntryMarks,
     exempt: EntryMarks,
     ignored: EntryMarks,
+    decorators: EntryMarks,
 }
 
 impl ImportMarks {
@@ -326,6 +332,7 @@ impl ImportMarks {
             allowed: marks("allowed-imports"),
             exempt: marks("exempt-importers"),
             ignored: marks("ignored-imports"),
+            decorators: marks("exempt-decorators"),
         }
     }
 }
@@ -558,6 +565,7 @@ impl<'c> ImportContracts<'c> {
                     &rule.name,
                 )?,
                 marks: ImportMarks::of(uses, c),
+                exempt: ExemptScopes::default(),
             });
         }
         Ok(Self {
@@ -918,7 +926,16 @@ pub(crate) fn imp201_imp202(
     if !judges_imports(cx.config, cx.selection) {
         return Ok(());
     }
-    let contracts = ImportContracts::new(&cx.config.import_boundaries, cx.allowance_uses)?;
+    let mut contracts = ImportContracts::new(&cx.config.import_boundaries, cx.allowance_uses)?;
+    let decorated = std::cell::OnceCell::new();
+    for (contract, rule) in contracts
+        .contracts
+        .iter_mut()
+        .zip(&cx.config.import_boundaries)
+    {
+        let marks = decorated_for(cx, &rule.exempt_decorators, &decorated);
+        contract.exempt = ExemptScopes::new(&rule.exempt_decorators, marks);
+    }
     let walks = (contracts.contracts.iter()).any(|c| c.reach != Reach::Statement);
     let checked: FxHashSet<&str> = (cx.units.iter())
         .map(|u| u.input.module_name.as_str())
@@ -1042,9 +1059,36 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let contract = &self.contracts.contracts[c];
         let graph: &'r ImportGraph<'g> = self.graph;
         (graph.sites(m).into_iter().flatten().enumerate())
-            .filter(|(_, (site, _))| contract.counts(site.timing))
+            .filter(|(_, (site, target))| {
+                contract.counts(site.timing) && !self.decorated(c, m, site, Some(target))
+            })
             .map(|(j, (site, target))| (j, *site, target))
             .collect()
+    }
+
+    /// Whether contract `c` accepts the import `site` of module `m` because its function carries
+    /// an `exempt-decorators` entry ([`ExemptScopes::exempting`]). The entries are marked when
+    /// the contract would judge `target` a break otherwise; a walk's step (`target` `None`)
+    /// marks them whatever it leads to.
+    fn decorated(&self, c: usize, m: u32, site: &ImportSite, target: Option<&Target>) -> bool {
+        let contract = &self.contracts.contracts[c];
+        let key = FuncKey {
+            module: self.graph.name(ModuleRef::Project(m)).to_owned(),
+            qualname: site.qualname.clone(),
+        };
+        let exempting = contract.exempt.exempting(&key);
+        if exempting.is_empty() {
+            return false;
+        }
+        let marks = &contract.marks.decorators;
+        let breaks = || {
+            target
+                .is_none_or(|t| !matches!(self.verdict(c, m, site, t, true, false), Verdict::Fine))
+        };
+        if marks.is_on() && breaks() {
+            exempting.into_iter().for_each(|p| marks.set(p));
+        }
+        true
     }
 
     /// Contract `c` on the statements of module `m`: each import site it counts.
@@ -1330,6 +1374,9 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             let Some(t) = target.certain().filter(|_| contract.counts(site.timing)) else {
                 continue;
             };
+            if self.decorated(c, from, site, None) {
+                continue;
+            }
             let imported = Imported::of(graph, t).at(site);
             if contracts.cuts(c, from_name, imported) {
                 continue;

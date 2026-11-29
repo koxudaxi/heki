@@ -9,9 +9,10 @@
 //! announced either), and a function every caller path of which announces the change after
 //! calling it (invalidation in bulk by a caller) is not reported.
 
-use super::{MergedReports, is_private, place_functions};
+use super::{MergedReports, decorated_for, is_private, place_functions};
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
-use crate::contracts::ConfigContracts;
+use crate::contracts::{ConfigContracts, InvalidationNames};
+use crate::exempt_scopes::ExemptScopes;
 use crate::{CheckContext, RuleConfigError, SitesByCaller};
 use heki_diagnostics::{ContractEntry, Diagnostic};
 use heki_effect::{
@@ -28,12 +29,20 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     let names = ConfigContracts::new(cx.config, cx.kb)?;
     let sites = cx.sites_by_caller();
     let covers = CoveredAfter::new(cx.index);
-    // Per contract: where the `exempt-writers` entries that let a write go unannounced are
-    // marked (`unused-allowances`).
-    let exempt_marks: Vec<EntryMarks> = (0..cx.config.invalidation.len())
-        .map(|c| AllowanceUses::marks(cx.allowance_uses, "invalidation", c, "exempt-writers"))
+    let decorated = std::cell::OnceCell::new();
+    let exempt: Vec<Exemption<'_>> = (cx.config.invalidation.iter().enumerate())
+        .map(|(c, rule)| {
+            let marks = |key| AllowanceUses::marks(cx.allowance_uses, "invalidation", c, key);
+            let functions = decorated_for(cx, &rule.exempt_decorators, &decorated);
+            Exemption {
+                names: &names.invalidations[c],
+                writers: marks("exempt-writers"),
+                decorators: marks("exempt-decorators"),
+                decorated: ExemptScopes::new(&rule.exempt_decorators, functions),
+            }
+        })
         .collect();
-    mark_exempt_writers(cx, &names, &exempt_marks);
+    mark_exempt_writers(cx, &exempt);
     let mut paths: Vec<_> = cx.index.files.keys().collect();
     paths.sort();
     // Per contract: two contracts naming one target are two reports.
@@ -73,8 +82,8 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             for u in &s.unmet_invalidation {
                 // The index was built with these contracts, so the contract exists.
                 let rule = &cx.config.invalidation[usize::from(u.contract)];
-                let marks = &exempt_marks[usize::from(u.contract)];
-                if announced_by_callers(cx, (&sites, &covers), (&names, marks), key, u) {
+                let exempt = &exempt[usize::from(u.contract)];
+                if announced_by_callers(cx, (&sites, &covers), exempt, key, u) {
                     continue;
                 }
                 // The configured target that names the write, as the summary matched it.
@@ -148,7 +157,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             };
             for (key, path, s) in place_functions(cx, |_| true) {
                 // An exempt writer's writes need no announcement of their own.
-                if contract.exempts(cx.decls, key) {
+                if exempt[c].exempts(cx, key) {
                     let own = s
                         .typed_field_write_sites
                         .iter()
@@ -183,18 +192,46 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     Ok(())
 }
 
-/// Mark the `exempt-writers` entries naming a function whose writes its exemption leaves
-/// unannounced (`EffectSummary::exempt_unannounced`): they allowed a write `MUT208` would judge.
-fn mark_exempt_writers(cx: &CheckContext<'_>, names: &ConfigContracts, marks: &[EntryMarks]) {
-    if !marks.iter().any(EntryMarks::is_on) {
+/// What makes a function an exempt writer of one contract: its `exempt-writers` entries and the
+/// `exempt-decorators` entries whose decorators it carries (the summaries give it those bits of
+/// [`heki_effect::Contracts::exempt_writer`], `Contracts::decorated_roles`), with the marks of
+/// both keys (`unused-allowances`).
+struct Exemption<'n> {
+    names: &'n InvalidationNames,
+    writers: EntryMarks,
+    decorators: EntryMarks,
+    decorated: ExemptScopes,
+}
+
+impl Exemption<'_> {
+    fn exempts(&self, cx: &CheckContext<'_>, key: &FuncKey) -> bool {
+        self.names.exempts(cx.decls, key) || !self.decorated.exempting_exactly(key).is_empty()
+    }
+
+    /// Mark the entries of both keys that make `key` an exempt writer.
+    fn mark(&self, cx: &CheckContext<'_>, key: &FuncKey) {
+        if self.writers.is_on() {
+            (self.names.exempt_entries(cx.decls, key)).for_each(|p| self.writers.set(p));
+        }
+        if self.decorators.is_on() {
+            (self.decorated.exempting_exactly(key).into_iter())
+                .for_each(|p| self.decorators.set(p));
+        }
+    }
+}
+
+/// Mark the `exempt-writers` and `exempt-decorators` entries exempting a function whose writes
+/// its exemption leaves unannounced (`EffectSummary::exempt_unannounced`): they allowed a write
+/// `MUT208` would judge.
+fn mark_exempt_writers(cx: &CheckContext<'_>, exempt: &[Exemption<'_>]) {
+    if !(exempt.iter()).any(|e| e.writers.is_on() || e.decorators.is_on()) {
         return;
     }
     // A private writer counts whether or not its callers announce what it leaves unannounced.
     for (key, s) in cx.defined_functions() {
-        for (c, marks) in marks.iter().enumerate() {
+        for (c, exempt) in exempt.iter().enumerate() {
             if s.exempt_unannounced & 1 << c != 0 {
-                let contract = &names.invalidations[c];
-                (contract.exempt_entries(cx.decls, key)).for_each(|p| marks.set(p));
+                exempt.mark(cx, key);
             }
         }
     }
@@ -217,17 +254,16 @@ fn reported_names(contract: &str, target: &str, class: &str, attr: &str) -> (Str
 /// distant caller). The walk goes breadth first over the written object as each function sees
 /// it (where it comes from, and the parameters it may be), like `MUT201`'s allowed-context walk:
 /// a function without project callers ends a path unannounced, and paths that only cycle
-/// announce nothing. Once every path is announced, the `exempt-writers` entries naming the
-/// exempt callers the paths end in are marked in `marks`.
+/// announce nothing. Once every path is announced, the entries that make the exempt callers
+/// the paths end in exempt writers are marked.
 fn announced_by_callers<'i>(
     cx: &CheckContext<'i>,
     (sites, covers): (&SitesByCaller<'i>, &CoveredAfter<'i>),
-    (names, marks): (&ConfigContracts, &EntryMarks),
+    exempt: &Exemption<'_>,
     func: &FuncKey,
     u: &UnmetWrite,
 ) -> bool {
     let bit = 1u64 << u.contract;
-    let contract = &names.invalidations[usize::from(u.contract)];
     let mut exempt_callers: Vec<&FuncKey> = Vec::new();
     let start = (func.clone(), u.reach, u.obj_params);
     let mut queue = VecDeque::from([start.clone()]);
@@ -247,7 +283,7 @@ fn announced_by_callers<'i>(
         let mut callers: Vec<&FuncKey> = callers.iter().collect();
         callers.sort();
         for caller in callers {
-            if contract.exempts(cx.decls, caller) {
+            if exempt.exempts(cx, caller) {
                 exempt_callers.push(caller);
                 announced = true;
                 continue;
@@ -282,9 +318,9 @@ fn announced_by_callers<'i>(
         }
     }
     if announced {
-        for caller in exempt_callers.into_iter().filter(|_| marks.is_on()) {
-            (contract.exempt_entries(cx.decls, caller)).for_each(|p| marks.set(p));
-        }
+        exempt_callers
+            .into_iter()
+            .for_each(|caller| exempt.mark(cx, caller));
     }
     announced
 }

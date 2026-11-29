@@ -1556,8 +1556,8 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_order: Option<Box<order_flow::SetOrderFacts>>,
     /// What the contracts with `include-overrides` say of the function as an override
-    /// ([`Contracts::override_roles`]), and the writer contexts its exempting decorators give
-    /// ([`Contracts::decorated_writer_contexts`]); a local fact, `None` while they say nothing.
+    /// ([`Contracts::override_roles`]), and the roles its exempting decorators give
+    /// ([`Contracts::decorated_roles`]); a local fact, `None` while they say nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_roles: Option<Box<OverrideRoles>>,
 }

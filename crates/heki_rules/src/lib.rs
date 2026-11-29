@@ -18,6 +18,8 @@ pub mod census;
 mod contracts;
 mod data_rules;
 mod eff_rules;
+mod exempt_scopes;
+pub mod exempted;
 pub mod experimental;
 mod gates;
 mod imp_rules;

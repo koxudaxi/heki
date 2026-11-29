@@ -1902,7 +1902,12 @@ impl Allowance {
         self.exempts(key)
             || self.names_allowed(key)
             || self.targets.as_ref().is_some_and(|t| t.any(key))
-            || self.exempting_decorators(key).next().is_some()
+            || self.decorates(key)
+    }
+
+    /// Whether an `exempt-decorators` entry exempts `key`.
+    pub(crate) fn decorates(&self, key: &FuncKey) -> bool {
+        self.exempting_decorators(key).next().is_some()
     }
 
     /// The positions of the `exempt-decorators` entries that exempt `key`.
