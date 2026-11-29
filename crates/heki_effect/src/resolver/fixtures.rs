@@ -498,9 +498,20 @@ struct Requester<'f> {
     overriding: Option<&'f Fixture>,
 }
 
-/// The plugin modules giving a fixture of one name, with its type
-/// ([`TypeCtx::plugin_fixtures`]).
-pub(super) type PluginFixtures = Vec<(String, Ty)>;
+/// The plugin modules giving a fixture of one name ([`TypeCtx::plugin_fixtures`]).
+pub(super) type PluginFixtures = Vec<PluginFixture>;
+
+/// A fixture a plugin module of `pytest_plugins` registers.
+#[derive(Clone)]
+pub(super) struct PluginFixture {
+    /// The entry of `pytest_plugins` that registers it.
+    plugin: String,
+    /// The module defining the fixture function, which a module binding it registers under its
+    /// own name, and the function's qualname.
+    module: String,
+    function: String,
+    ty: Ty,
+}
 
 /// What one place of the lookup gives for a name.
 #[derive(Clone)]
@@ -765,7 +776,7 @@ impl TypeCtx<'_> {
                 Step::Next => {}
             }
         }
-        self.plugin_lookup(name)
+        self.plugin_lookup(name, skip)
     }
 
     /// What the plugins `pytest_plugins` loads and pytest's own fixtures give for `name`, past
@@ -774,11 +785,25 @@ impl TypeCtx<'_> {
     /// test's module or a `conftest.py` above it loads (or one those load in turn) is registered
     /// before the test; one only another module loads may come after it, so the test may get
     /// pytest's own fixture too. Of two plugins giving the name, the one registered later wins.
-    fn plugin_lookup(&self, name: &str) -> Option<Ty> {
-        let found = self.plugin_fixtures(name)?;
+    ///
+    /// A fixture overriding the name asks for the fixture it overrides: its own registration is
+    /// left out. Another plugin may be registered before or after it, which heki cannot tell,
+    /// so the name is open then; with none, the overridden fixture is pytest's own.
+    fn plugin_lookup(&self, name: &str, overriding: Option<&Fixture>) -> Option<Ty> {
+        let mut found = self.plugin_fixtures(name)?;
+        if let Some(own) = overriding {
+            let before = found.len();
+            found.retain(|p| !(p.module == self.module_name() && p.function == own.function));
+            if found.len() < before {
+                return match found.is_empty() {
+                    true => self.kb.fixture_class(name).map(Ty::inst),
+                    false => None,
+                };
+            }
+        }
         let loaded = self.loaded_plugins();
-        let registered = found.iter().any(|(plugin, _)| loaded.contains(plugin));
-        let mut types = found.into_iter().map(|(_, ty)| ty);
+        let registered = found.iter().any(|p| loaded.contains(&p.plugin));
+        let mut types = found.into_iter().map(|p| p.ty);
         let first = if registered {
             types.next()
         } else {
@@ -816,7 +841,12 @@ impl TypeCtx<'_> {
                     }
                     let decls = self.project.module(entry)?;
                     match self.module_step(entry, decls, name) {
-                        Step::Found(m, f) => found.push((entry.clone(), self.fixture_ty(&m, &f)?)),
+                        Step::Found(m, f) => found.push(PluginFixture {
+                            plugin: entry.clone(),
+                            ty: self.fixture_ty(&m, &f)?,
+                            module: m,
+                            function: f.function,
+                        }),
                         Step::Open => return None,
                         Step::Next => {}
                     }

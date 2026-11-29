@@ -1076,3 +1076,76 @@ fn fixtures_and_tests_in_nested_places() {
         ]
     );
 }
+
+const WRAPPING_CONFTEST: &str = "pytest_plugins = [\"pkg.wrap\"]\n";
+
+const WRAPPING_TESTS: &str = r#"def test_it(tmp_path):
+    tmp_path.save()
+"#;
+
+/// A plugin fixture `tmp_path` requesting the `tmp_path` it overrides, declared to return `returns`.
+fn wrapping_plugin(returns: &str) -> String {
+    format!(
+        "import pytest\nfrom pathlib import Path\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef tmp_path(tmp_path) -> {returns}:\n    tmp_path.write_text(\"\")\n    tmp_path.save()\n    return Db()\n"
+    )
+}
+
+fn wrapping_project(name: &str, plugin: &str) -> Project {
+    let p = project(name, "[project]\nname = \"t\"\n");
+    p.write("pkg/wrap.py", plugin)
+        .write("conftest.py", WRAPPING_CONFTEST)
+        .write("tests/test_wrap.py", WRAPPING_TESTS);
+    p
+}
+
+#[test]
+fn a_plugin_fixture_overriding_a_builtin_gets_the_original() {
+    // The wrapper's `tmp_path` is pytest's `Path`, not the `Db` the wrapper returns; a test
+    // gets the wrapper.
+    let p = wrapping_project("pytest_fixtures_wrapping", &wrapping_plugin("Db"));
+    assert_eq!(
+        reports(&p),
+        [
+            calls("pkg/wrap.py", 9, "tmp_path", "pathlib.Path.write_text"),
+            calls("tests/test_wrap.py", 2, "test_it", "pkg.db.Db.save"),
+        ]
+    );
+
+    // A wrapper returning the same class as the fixture it wraps.
+    let p = wrapping_project("pytest_fixtures_wrapping_same", &wrapping_plugin("Path"));
+    assert_eq!(
+        reports(&p),
+        [calls(
+            "pkg/wrap.py",
+            9,
+            "tmp_path",
+            "pathlib.Path.write_text"
+        )]
+    );
+
+    // A plugin fixture of another name asks for the builtin `tmp_path`.
+    let other = wrapping_plugin("Db").replace("def tmp_path(", "def wrapped(");
+    let p = wrapping_project("pytest_fixtures_wrapping_other", &other);
+    assert_eq!(
+        reports(&p),
+        [calls(
+            "pkg/wrap.py",
+            9,
+            "wrapped",
+            "pathlib.Path.write_text"
+        )]
+    );
+
+    // Another plugin may register `tmp_path` before the wrapper: its parameter stays open.
+    let p = wrapping_project("pytest_fixtures_wrapping_twice", &wrapping_plugin("Db"));
+    p.write(
+        "conftest.py",
+        "pytest_plugins = [\"pkg.wrap\", \"pkg.wrap_too\"]\n",
+    )
+    .write("pkg/wrap_too.py", &wrapping_plugin("Db"));
+    let got = reports(&p);
+    assert!(
+        !got.iter().any(|r| r.0 == "pkg/wrap.py" && r.1 == 9),
+        "{got:?}"
+    );
+}
