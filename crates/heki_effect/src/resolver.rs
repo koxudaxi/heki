@@ -2175,7 +2175,7 @@ impl ModuleDecls {
         }
         let params = *split_top_level(inner, ',').first()?;
         let params = params.strip_prefix('[')?.strip_suffix(']')?;
-        let first = unquote(*split_top_level(params, ',').first()?);
+        let first = unquote(split_top_level(params, ',').first()?);
         (!first.is_empty()).then_some(first)
     }
 
