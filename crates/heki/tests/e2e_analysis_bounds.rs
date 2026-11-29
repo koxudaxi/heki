@@ -21,7 +21,8 @@
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
 //! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
 //! through hundreds of values an effect boundary allows, and the methods and parameters a private
-//! class's attributes are joined through, over a wide class graph or hundreds of parameters.
+//! class's attributes are joined through, over a wide class graph, a long chain of bases, or
+//! hundreds of parameters.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -9726,6 +9727,76 @@ fn wide_subclass_sites(n: usize) -> Project {
 #[test]
 fn calls_of_a_method_of_a_wide_class_graph_look_up_its_overrides_once() {
     let found = check_linear(400, wide_subclass_sites);
+    assert_eq!(blocking_callers(&found), ["run"]);
+}
+
+/// A private class storing its method's parameter, a chain of `n` public classes each deriving
+/// the previous one, the first defining a method of the same name, and `n` functions each
+/// calling the method on an instance of the last class.
+fn deep_class_sites(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_deep_class_sites_{n}"));
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def quiet():".to_owned(),
+        "    pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class _Store:".to_owned(),
+        "    def __init__(self, hook):".to_owned(),
+        "        self.hook = hook".to_owned(),
+        String::new(),
+        "    def put(self, fn):".to_owned(),
+        "        self.hook = fn".to_owned(),
+        String::new(),
+        String::new(),
+        "STORE = _Store(quiet)".to_owned(),
+        String::new(),
+        String::new(),
+        "class P0:".to_owned(),
+        "    def put(self, fn):".to_owned(),
+        "        pass".to_owned(),
+    ];
+    for k in 1..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("class P{k}(P{}):", k - 1),
+            "    pass".to_owned(),
+        ]);
+    }
+    let last = format!("P{}", n - 1);
+    for k in 0..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def site{k}(c: {last}, s: _Store):"),
+            "    c.put(quiet)".to_owned(),
+        ]);
+        if k == 0 {
+            lines.push("    s.put(blocking)".to_owned());
+        }
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "async def run(s: _Store):".to_owned(),
+        "    s.hook()".to_owned(),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The definition a method call finds along the MRO is looked up once per receiver class and
+/// name: `n` call sites on a class at the end of a chain of `n` bases walk the chain once.
+#[test]
+fn calls_on_a_class_deep_in_a_chain_of_bases_look_up_its_definitions_once() {
+    let found = check_linear(400, deep_class_sites);
     assert_eq!(blocking_callers(&found), ["run"]);
 }
 
