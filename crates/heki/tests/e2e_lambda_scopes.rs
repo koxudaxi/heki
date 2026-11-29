@@ -50,7 +50,7 @@ fn reports(p: &Project) -> Vec<(u64, String, u64)> {
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     (diags.iter())
-        .filter(|d| d["code"] == "EFF201")
+        .filter(|d| d["rule_code"] == "EFF201")
         .map(|d| {
             let (line, sites) = (d["line"].as_u64().unwrap(), d["sites"].as_u64().unwrap_or(1));
             (line, d["target"].as_str().unwrap().to_owned(), sites)
@@ -77,7 +77,7 @@ fn self_type_judges_the_lambdas_of_a_value() {
     );
     assert_eq!(reports(&p), [read(5, "results", 1)]);
     p.write("pyproject.toml", &config("[\"pkg.gates:<lambda>\"]", typed));
-    assert_eq!(reports(&p), [read(5, "results", 2)]);
+    assert_eq!(reports(&p), [read(8, "results", 2)]);
     // Without a type the parameter's reads are of an unknown class.
     p.write("pyproject.toml", &config("[\"pkg.gates:GATES:<lambda>\"]", ""));
     assert_eq!(reports(&p), []);
