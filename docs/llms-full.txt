@@ -207,6 +207,10 @@ in its instructions, but not a contract that `heki check` enforces:
   writes the configuration, a Ratchet baseline of today's reports, and the Agent Skill and an
   `AGENTS.md` section in one run.
 - List `heki.toml` and `heki-baseline.toml` in `CODEOWNERS`: moving a wall takes a review.
+- With `allowance-reasons = "required"`, every exception in an `allowed-*` list comes from a
+  group that says why ([Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances)).
+- With `baseline-exact = true`, a baseline entry that can shrink fails the run, so a fixed finding
+  cannot come back unnoticed ([Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines)).
 - Run `heki check --report-suppressed <PATH>` in CI: it lists every inline `# heki: ignore` and `# noqa`
   that silences a report, so a change that goes around a wall shows in review ([details](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)).
 - A contract's `message` starts the help line of its reports, so the agent reads it as the fix.
@@ -680,6 +684,8 @@ Some rules belong to your project, not to Python: only `app.store` may append to
 The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. Set `unresolved = "report"` in the contract to get it.
 
 A contract rule is on as soon as a contract table exists. Its reports are warnings until you set `fail = true` in the table. Record today's findings in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) first, so only new breaks fail.
+
+Each exception an `allowed-*` or `exempt-*` list grants can say why: list it in a [group with a `reason`](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`baseline-exact = true`](https://heki.koxudaxi.dev/adoption/#exact-baselines), a baseline entry that can shrink fails the run, so a fixed break cannot come back unnoticed.
 
 ### Only the store changes the order
 
@@ -1229,6 +1235,8 @@ A value that an annotation declares as a union of up to eight classes is each of
 
 A `scopes` or `allowed-callees` entry naming a method (`Class.method`) names that method only. With `include-overrides = true` in the boundary (or in its [defaults table](https://heki.koxudaxi.dev/configuration/#defaults-for-the-tables-of-a-kind)) it also names the overrides in the project subclasses of `Class`, nested scopes included, so a subclass written later is in scope or allowed with no change of the configuration. The key is off by default for that reason.
 
+An `allowed-callees` or `allow-writes` entry can say why it is allowed: list it in a [group with a `reason`](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances), and set `allowance-reasons = "required"` on the boundary or its defaults table so that an entry without one is a configuration error.
+
 ## 📸 Public API effect changes across pull requests
 
 A change in what a public function does is worth a review even when no rule fires: it starts changing an argument, or doing network I/O. `heki snapshot` saves the effect summaries of the project, and `MUT103` ([`summary-effect-regression`](https://heki.koxudaxi.dev/rules/summary-effect-regression/), heuristic, opt-in) reports each function that gained an effect since.
@@ -1386,6 +1394,8 @@ Found 1 diagnostic(s) in 5 file(s).
 ```
 
 The run exits with code 1. A table can also list `allowed-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"`, an import whose module heki cannot name is reported as `IMP202`.
+
+An `allowed-imports`, `exempt-importers`, or `ignored-imports` entry can say why it is there: list it in a [group with a `reason`](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error.
 
 ## 🔬 Inspecting the module load graph
 
@@ -3205,9 +3215,9 @@ allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*`
 
 - An entry's reason is the reason of the innermost group it comes through that has one: the
   group that lists it, else the group that names that group, and so on. In the example,
-  `tests.fixtures.loader` has the reason of `fixtures-as-user-code`, and so would an entry of a
-  group without a reason that `legacy-writers` names. An entry written in a contract or a
-  defaults table has none.
+  `tests.fixtures.loader` has the reason of `fixtures-as-user-code`, and an entry of a group
+  without a reason that `legacy-writers` names would have the reason of `legacy-writers`. An
+  entry written in a contract or a defaults table has none.
 - Every report of an entry shows its reason after its group:
   [entries that match nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing) (``from group `legacy-writers` at
   pyproject.toml:6, reason "Writers from before the store; remove with the old loader."``), the
