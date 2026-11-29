@@ -5273,4 +5273,30 @@ fn unlisted_attributes_inventory_counts_declarations_and_initializer_writes() {
         message_at(&diags, m, 15),
         "`Field.__init__` writes `pkg.model.Field.required` (by attribute), an attribute no target names, outside the write owners of `fields`"
     );
+    // A contract allowing every writer reports none; one that forbids a function judges that one.
+    let allowing = inventory_project("inventory_allowed", "unlisted-attributes = \"inventory\"\n")
+        .read("pyproject.toml")
+        .replace(
+            "allowed-writers = [\"pkg.store.*\"]",
+            "allowed-writers = [\"*\"]",
+        );
+    let p = inventory_project(
+        "inventory_allowing",
+        "unlisted-attributes = \"inventory\"\n",
+    );
+    p.write("pyproject.toml", &allowing);
+    assert_eq!(found(&diagnostics(&p, &[])), vec![]);
+    let forbidding = allowing.replace(
+        "allowed-writers = [\"*\"]\nunlisted",
+        "forbidden-writers = [\"pkg.store.*\"]\nunlisted",
+    );
+    p.write("pyproject.toml", &forbidding);
+    let s = "pkg/store.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(s, 5, "MUT201", "save", "pkg.model.Field.name"),
+            d(s, 6, "MUT201", "save", "Field.required"),
+        ]
+    );
 }

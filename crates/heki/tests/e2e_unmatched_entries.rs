@@ -1550,7 +1550,7 @@ class Store:
 fn allowed_writers_can_be_restricted_to_marked_functions() {
     let writers = "\"pkg.store.Store.set_kind\", \"pkg.store.Store.model_key\", \
                    \"pkg.store.Store.put_kind\", \"pkg.store.Store.{set_kind,model_key}\", \
-                   \"pkg.store.Store.gone\"";
+                   \"pkg.store.Store.*\", \"pkg.store.Store\", \"pkg.store.Store.gone\"";
     let keys = "allowed-writers-marked-by = [\"pkg.store.Store.put_kind\"]\n\
                 allowed-writers-decorated-by = [\"pkg.ops.store_operation\"]\n";
     let p = marked_writers("marked_writers", keys, writers);

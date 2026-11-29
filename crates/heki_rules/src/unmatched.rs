@@ -577,20 +577,19 @@ fn marked_writers(
             exempt: (&[], context),
         };
         let overrides = Overrides::of(rule.include_overrides, cx, classes);
-        let Ok(by_name) = Allowance::new(&keys, overrides) else {
-            continue;
-        };
-        // The decorators `allowed-writers-decorated-by` lists are among those the summaries
-        // record ([`heki_effect::exempt_marks`]).
-        let listed: FxHashSet<&str> = (rule.allowed_writers_decorated_by.iter())
-            .map(String::as_str)
-            .collect();
-        let marks = cx.index.files.values().flat_map(|file| file.exempt_marks());
-        let decorated = (marks
-            .filter(|(_, marks)| marks.iter().any(|m| listed.contains(m.decorator.as_str()))))
-        .map(|(key, _)| key.clone())
-        .collect();
-        out.insert(i, MarkedWriters { by_name, decorated });
+        // A contract whose patterns do not compile is left to the rule's configuration error.
+        if let Ok(by_name) = Allowance::new(&keys, overrides) {
+            // The decorators `allowed-writers-decorated-by` lists are among those the summaries
+            // record ([`heki_effect::exempt_marks`]).
+            let listed: FxHashSet<&str> = (rule.allowed_writers_decorated_by.iter())
+                .map(String::as_str)
+                .collect();
+            let marks = cx.index.files.values().flat_map(|file| file.exempt_marks());
+            let carrying = marks
+                .filter(|(_, marks)| marks.iter().any(|m| listed.contains(m.decorator.as_str())));
+            let decorated = carrying.map(|(key, _)| key.clone()).collect();
+            out.insert(i, MarkedWriters { by_name, decorated });
+        }
     }
     out
 }
@@ -1379,6 +1378,7 @@ fn names_marked_function(
     name: &str,
     context: &'static str,
 ) -> Result<bool, RuleConfigError> {
+    // A contract whose patterns do not compile restricts nothing.
     let Some(marked) = names.marked.get(&contract) else {
         return Ok(true);
     };
