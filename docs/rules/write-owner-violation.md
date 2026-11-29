@@ -120,16 +120,19 @@ A target can also name the items of the instances of a project class deriving fr
 deriving from one included): `Class[*]` all of them, `Class["key"]` the entry of one constant key,
 as `Class.attr["key"]` does. They match item stores and deletions (`imports["k"] = v`,
 `del imports["k"]`), the mutating methods the class inherits (`setdefault`, `pop`, `update`,
-`clear`, `add`, `append`, ...), and changes in place of an item (`imports["k"].add(v)`), also of
+`clear`, `add`, `append`, ...), the in-place operators it inherits (`imports |= other`,
+`names += more`, `-=`, `&=`, `^=` on a set, also stored back as in `model.imports |= other`), and
+changes in place of an item (`imports["k"].add(v)`), also of
 an instance an attribute holds (`model.imports["k"] = v` writes `Model.imports` and the items) and
 through a helper handed the instance or that attribute (`fill(model.imports)`), reported at the
 call, under each constant key the helper stores or removes. An item read under an `isinstance`
 test of a value (`if isinstance(x, Imports): x["k"].add(v)`) is one of the class's items. The class's own methods are writers
 like any other; a class whose MRO has a project `__setitem__` or `__delitem__` runs that method
-for the store or the deletion, which is its write (`super().__setitem__(key, value)`). A change
-through a value of unknown class is not tied to such a target, and neither an in-place operator
-(`imports |= other`) nor a change of an item a loop over the instance itself steps to
-(`for row in rows: row.append(x)`) is followed.
+for the store or the deletion, which is its write (`super().__setitem__(key, value)`), and one
+defining an in-place method runs it for the operator. A change through a value of unknown class
+is not tied to such a target (an item stored or deleted on one is `MUT205` with `unresolved =
+"report"`), and a change of an item a loop over the instance itself steps to (`for row in rows:
+row.append(x)`) is not followed.
 
 The written object's class is the one heki infers for it, with annotations as hints: a
 parameter, local, attribute, or return annotation, including the items of `list[...]`,

@@ -725,7 +725,7 @@ The run exits with code 1. `read-owners` and `call-owners` take the same shape w
 
 A `call-owners` target can end in an argument list and then names only the calls passing its constants (`MUT204`, heuristic, contract). An entry names a parameter (`DataType(is_dict=True)`), a position (`0="#"`, the receiver of a method not counted), or is a bare value for the next position: `builtins.str.split("#")` names `text.split("#")`, `text.split(sep="#")`, and `str.split(text, "#")` alike, since the stubs declare `sep` at position 0, and `*(0="#")` names every call passing `"#"` first, whatever it calls. A function outside the project takes an argument list too (`os.getenv("HOME")`); where heki knows no signature, a position is the one written ([`call-owners`](https://heki.koxudaxi.dev/configuration/#call-owners)).
 
-A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method the class inherits, and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](https://heki.koxudaxi.dev/configuration/#items-of-a-container-class); `MUT201`, heuristic, contract). With `unlisted-attributes = "report"`, the contract also reports a write of an attribute that no `write-owners` target names on an object of a class its targets cover, under the same allowed writers, and with `unresolved = "report"` such an attribute written on an object of unknown class (`MUT205`, heuristic, contract).
+A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method or in-place operator the class inherits (`imports |= other`), and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](https://heki.koxudaxi.dev/configuration/#items-of-a-container-class); `MUT201`, heuristic, contract). With `unlisted-attributes = "report"`, the contract also reports a write of an attribute that no `write-owners` target names on an object of a class its targets cover, under the same allowed writers, and with `unresolved = "report"` such an attribute written on an object of unknown class, and an item stored or deleted on one (`box["k"] = v`), which may be one of the items (`MUT205`, heuristic, contract).
 
 A `write-owners` or `read-owners` target can also name a name of a module's namespace: `app.api:run` is the `run` that `app.api` binds, and `app.api:*` every name it binds. An assignment, `del`, `setattr`, or `delattr` through the module object, and a store in a function that declares the name `global`, write it; `app.api.LIMIT`, `getattr(api, "LIMIT")`, and an import of the name with each use of what it binds read it ([Names of a module's namespace](https://heki.koxudaxi.dev/configuration/#names-of-a-modules-namespace); `MUT201`, `MUT203`, heuristic, contract). A `write-owners` target also names an attribute of a module or class outside the project by its full name, such as `sys.stdin`, `pathlib.Path.*`, or the entries `sys.modules["app.*"]`, so one contract keeps tests from patching them ([Symbols outside the project](https://heki.koxudaxi.dev/configuration/#symbols-outside-the-project)).
 
@@ -3482,10 +3482,16 @@ replaces the store or the deletion, the caller's `imports["k"] = v` runs that me
 writes (`super().__setitem__(key, value)`) are judged in it. Reading an item is no write, also
 when the read of a missing key inserts one (the default of a `defaultdict`): a `__missing__` the
 class defines is a method like the others, so the stores in its body are judged in it. A change
-through a value heki cannot type is not tied to the items (`MUT205` and the boundaries'
-`unresolved` name attributes), and an in-place operator on the instance (`imports |= other`) and
-a change of an item a loop over the instance itself steps to (`for row in rows: row.append(x)`)
-are not followed.
+An in-place operator the class inherits from its builtin base changes the items too
+(`imports |= other`, `names += more`, `-=`, `&=`, `^=` on a set), also when the instance is
+stored back to an attribute (`model.imports |= other`); a class defining the in-place method runs
+it, as for `__setitem__`. An item stored or deleted with the subscript syntax on a value heki
+cannot type (`box["k"] = v`, `del box["k"]`, `box["k"] += v`, also `holder.imports["k"] = v`) may
+be one of the items: with `unresolved = "report"` it is `MUT205` and a boundary's
+`unresolved-writes`, unless every caller hands the value as an instance of a known class, where
+`MUT201` reports the call. A method named like a container's on such a value (`box.update(x)`,
+`box["k"].add(v)`, `session.add(obj)`) is not tied to the items. A change of an item a loop over
+the instance itself steps to (`for row in rows: row.append(x)`) is not followed.
 
 A write into the entries of a target's container (`model.meta["kw"][name] = v`) is a write of
 the target. So is a write through a local alias of the container (`kw = model.meta["kw"]`), also
@@ -11156,7 +11162,9 @@ called, a function a worker or a builtin is handed to run, `pool.submit(job, x)`
 unannotated `job`), a function it does not model (`eval`, a body too large) or whose body only a
 stub declares, and a write of an attribute `write-targets` or `write-universe` names on an object of
 unknown class or under a name computed at run time (`thing.required = True` of an unannotated
-`thing`, `setattr(thing, name, v)`), and a read of an attribute `read-targets` (with
+`thing`, `setattr(thing, name, v)`), an item stored or deleted with the subscript syntax on an
+object of unknown class where they name the items of a class (`box["k"] = v` for `Imports[*]`,
+target `unresolved-writes:[*]`), and a read of an attribute `read-targets` (with
 `reads-targets`) or `read-universe` names on an object of unknown class (`other.debug` of an
 unannotated `other`; a glob matches there the names its classes have from project code, as for
 `MUT206`), or under a name heki cannot read on an object that may be of one of their classes or
@@ -15886,7 +15894,7 @@ Strict mode of a `write-owners` contract (`unresolved = "report"`): writing an a
 ## What it does
 The strict mode of a `[[tool.heki.write-owners]]` contract that sets `unresolved = "report"`:
 reports the writes outside the write owners that `MUT201` cannot tie to a target class, so a clean
-`MUT201` run says how much it did not check. Four kinds of writes are reported, each once, at the
+`MUT201` run says how much it did not check. These writes are reported, each once, at the
 write:
 
 - an attribute named like a target attribute (`fields` for `Model.fields`, any name for
@@ -15914,6 +15922,11 @@ write:
   `target` in `setattr(target, name, v)` or `target.__dict__[key] = v`), which may be any target
   naming an attribute. Writing an attribute stores no item, so neither computed name is a write
   of the items of a class (`Class[*]`);
+- an item stored or deleted with the subscript syntax on an object of unknown class (`box["k"] =
+  v`, `del box["k"]`, `box["k"] += v`, `holder.imports["k"] = v`), which may be an item of a
+  target naming the items of a class (`Class[*]`, `Class["key"]`). A method named like a
+  container's (`box.update(x)`, `box["k"].add(v)`) is none: it would match `session.add(obj)` as
+  well;
 - with `unlisted-dict-keys = "report"`, a constant `__dict__` key written on an object of unknown
   class (`field.__dict__["_name_cache"] = v`, `field.__dict__.setdefault(KEY, v)`, `del
   vars(field)["k"]`) that no target of any `write-owners` contract names for some class this
@@ -16367,16 +16380,19 @@ A target can also name the items of the instances of a project class deriving fr
 deriving from one included): `Class[*]` all of them, `Class["key"]` the entry of one constant key,
 as `Class.attr["key"]` does. They match item stores and deletions (`imports["k"] = v`,
 `del imports["k"]`), the mutating methods the class inherits (`setdefault`, `pop`, `update`,
-`clear`, `add`, `append`, ...), and changes in place of an item (`imports["k"].add(v)`), also of
+`clear`, `add`, `append`, ...), the in-place operators it inherits (`imports |= other`,
+`names += more`, `-=`, `&=`, `^=` on a set, also stored back as in `model.imports |= other`), and
+changes in place of an item (`imports["k"].add(v)`), also of
 an instance an attribute holds (`model.imports["k"] = v` writes `Model.imports` and the items) and
 through a helper handed the instance or that attribute (`fill(model.imports)`), reported at the
 call, under each constant key the helper stores or removes. An item read under an `isinstance`
 test of a value (`if isinstance(x, Imports): x["k"].add(v)`) is one of the class's items. The class's own methods are writers
 like any other; a class whose MRO has a project `__setitem__` or `__delitem__` runs that method
-for the store or the deletion, which is its write (`super().__setitem__(key, value)`). A change
-through a value of unknown class is not tied to such a target, and neither an in-place operator
-(`imports |= other`) nor a change of an item a loop over the instance itself steps to
-(`for row in rows: row.append(x)`) is followed.
+for the store or the deletion, which is its write (`super().__setitem__(key, value)`), and one
+defining an in-place method runs it for the operator. A change through a value of unknown class
+is not tied to such a target (an item stored or deleted on one is `MUT205` with `unresolved =
+"report"`), and a change of an item a loop over the instance itself steps to (`for row in rows:
+row.append(x)`) is not followed.
 
 The written object's class is the one heki infers for it, with annotations as hints: a
 parameter, local, attribute, or return annotation, including the items of `list[...]`,
