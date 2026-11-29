@@ -518,7 +518,8 @@ const PAIR_SHARED: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef 
 const PAIR_USER: &str = "from pkg.pair import bundle\n\n\ndef use(key):\n    _, down = bundle(key, True)\n    down.pop(key)\n";
 // `MUT114` at a position counted from the end: the tuple a function in another module returns
 // grows by one element, so the caller's `[-2]` reads a fresh value instead of the cached one.
-const ENDS: &str = "from pkg.pair import configs\n\n\ndef ends(key):\n    return configs(key), {}\n";
+const ENDS: &str =
+    "from pkg.pair import configs\n\n\ndef ends(key):\n    return configs(key), {}\n";
 const ENDS_LONGER: &str =
     "from pkg.pair import configs\n\n\ndef ends(key):\n    return configs(key), {}, {}\n";
 const ENDS_USER: &str =

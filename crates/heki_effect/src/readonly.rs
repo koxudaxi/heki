@@ -1841,7 +1841,9 @@ pub fn returned_into(
         let other = (value.take())
             .filter(|_| position_reads_other_values(step))
             .and_then(|v| v.derived(step));
-        tuple = (t.position(at, index)).filter(|_| !t.open).map(|below| (t, below));
+        tuple = (t.position(at, index))
+            .filter(|_| !t.open)
+            .map(|below| (t, below));
         let Some((_, below)) = tuple else {
             if flow.step == ReturnStep::ITSELF {
                 items.get_or_insert_default().give_up();
