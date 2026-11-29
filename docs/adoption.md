@@ -11,6 +11,10 @@ this page shows how to adopt heki step by step:
    rules where they matter.
 4. For a library, save [effect snapshots](#effect-snapshots-mut103) of its public functions.
 
+`heki init` (experimental) does the first step in one command, and writes `heki.toml` with the
+contract candidates of `heki recommend` commented out: see
+[Set up a repository](getting-started.md#set-up-a-repository-heki-init-experimental).
+
 To have a coding agent do this, ask it to adopt heki: the [Agent Skill](coding-agents.md#agent-skill-experimental)
 carries a playbook that proposes the first one or two contracts, writes `heki.toml` with a
 `CODEOWNERS` line, the baseline, the hook and the CI job, and runs the whole project before it
@@ -28,7 +32,7 @@ Record today's findings, so that only new ones fail, and commit `heki-baseline.t
 configuration, the hook, and the CI step:
 
 ```console
-$ uvx heki==0.11.0 check --baseline heki-baseline.toml --update-baseline
+$ uvx heki==0.12.0 check --baseline heki-baseline.toml --update-baseline
 ```
 
 ```toml
@@ -41,14 +45,14 @@ baseline = "heki-baseline.toml"
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.11.0
+    rev: v0.12.0
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
 
 ```yaml
 # A step of the CI job, with uv installed
-- run: uvx heki==0.11.0 check
+- run: uvx heki==0.12.0 check
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
@@ -56,8 +60,9 @@ baseline; the CI step checks the whole project. Both fail on new exact errors.
 
 ### An async web or database service
 
-`EFF101` (a blocking call that holds up the event loop), `EFF103` (a query on every iteration
-of a loop), and `EFF109` (a lock taken again while it is held) are exact and run by default.
+`EFF101` (a blocking call that holds up the event loop), `EFF102` (a new HTTP or database
+client on every iteration of a loop), `EFF103` (a query on every iteration of a loop), and
+`EFF109` (a lock taken again while it is held) are exact and run by default.
 Add the checks that fit the service:
 
 ```toml
@@ -72,12 +77,12 @@ extend-select = [
 
 | Rule | Certainty | Add it when the service |
 | ---- | --------- | ----------------------- |
-| [`EFF105`](rules/async-blocking-fs.md) | heuristic | reads or writes files, templates, or static assets in `async def` handlers |
+| [`EFF105`](rules/async-blocking-fs.md) | exact | reads or writes files, templates, or static assets in `async def` handlers |
 | [`EFF106`](rules/lock-or-tx-held-across-io.md) | heuristic | holds a `threading` lock or a database transaction around network I/O or an `await` |
 | [`EFF107`](rules/unretained-async-task.md) | heuristic | starts background work with `asyncio.create_task` |
 | [`EFF110`](rules/exclusive-object-fanout.md) | heuristic, experimental | shares a connection, a stream, or a WebSocket between tasks started with `asyncio.gather` or a task group |
 | [`EFF115`](rules/async-def-as-sync-callback.md) | heuristic, experimental | hands `async def` functions to threads, executors, or signal handlers |
-| [`EFF102`](rules/loop-unpooled-client.md), [`EFF117`](rules/unlocked-write-of-guarded-state.md) | heuristic | creates HTTP or database clients in loops, or changes state its threads share without the lock its other writers hold; these two are not opt-in and run with `--heuristic` |
+| [`EFF117`](rules/unlocked-write-of-guarded-state.md) | heuristic | changes state its threads share without the lock its other writers hold; it is not opt-in and runs with `--heuristic` |
 
 Their reports can be wrong about the code: they are printed, and fail the run only with
 `fail-on = "warning"`. A [contract](configuration.md#contracts) can make its own reports fail it with
@@ -177,7 +182,7 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.11.0 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.12.0 check --update-baseline`), so that only new ones fail.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]` or `# noqa` from hiding a report. In
   review and in CI, write `heki check --report-suppressed head.json` for the pull request and for
@@ -233,9 +238,9 @@ The recorded set can only shrink:
 | Situation | `heki check` | `heki check --update-baseline` |
 | --------- | ------------ | ------------------------------ |
 | No baseline file yet | an error (exit code 2) | records today's findings |
-| A finding was fixed | a note that the entry can shrink; with [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1) | records the smaller entry |
+| A finding was fixed | a note that the entry can shrink; with [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1); with [`baseline-exact`](#exact-baselines), every entry that can shrink is | records the smaller entry |
 | An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an exact error, and for a warning or a heuristic report with [`fail-on = "warning"`](configuration.md#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1) |
-| A recorded exact report is heuristic now | a note that the entry can shrink | records it as heuristic |
+| A recorded exact report is heuristic now | a note that the entry can shrink; an error with [`baseline-exact`](#exact-baselines) | records it as heuristic |
 | A file could not be analyzed (a syntax error, an unreadable file) | reports the error and the other files' findings (exit code 2); a run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 To record new findings on purpose, delete the baseline and record it again.
@@ -245,6 +250,80 @@ updates only the entries of the files below its paths: the entries of the other 
 they are, since the run did not analyze them. A baseline written before version 3 is updated
 whole first. `--update-baseline` takes directories: a file given to `heki check` selects what is
 shown, and a baseline records every report of what a run covers.
+
+### Exact baselines
+
+By default an entry that allows more than the run found only gets a note, so a fixed finding
+stays allowed until someone runs `--update-baseline`. To make the baseline hold exactly today's
+findings, set `baseline-exact`:
+
+```toml
+[tool.heki.lint]
+baseline-exact = true
+```
+
+```console
+$ heki check
+error: baseline entry app/x.py::f MUT204 `app.db:Session.commit` can shrink 2 -> 1 (`--update-baseline`)
+```
+
+- Every entry that can shrink is an error (exit code 1): a smaller count, a recorded exact
+  report that is heuristic now, an [import cycle group](#import-cycle-groups) that lost modules,
+  and an entry that matched no report, as with
+  [`report-unused-suppressions`](configuration.md#unused-suppressions).
+- An entry is judged as an unused one is: when the run checked its files and its rule ran on
+  each. An entry of a rule the run left off (not selected, a heuristic rule without
+  `--heuristic`, `per-file-ignores`) keeps its note; a run over part of the project judges the
+  entries of the files below its paths, and `--touched` the entries in view.
+- A heuristic report that the run withholds (an exact rule's report without `--heuristic`)
+  counts for its entry, so an entry it fills is no error.
+
+### Reasons for entries
+
+A baseline that shrinks over time can say why each part of it is still there. Give it
+`version = 4`, declare `[[groups]]` with a `name` and a `reason`, and put an entry in one with
+`group`:
+
+```toml
+version = 4
+
+[[groups]]
+name = "legacy-sleeps"
+reason = "Predates the async rule; shrink only."
+
+[[entries]]
+path = "app/jobs.py"
+qualname = "refresh"
+rule_code = "EFF101"
+target = "time.sleep"
+count = 2
+heuristic = 1
+group = "legacy-sleeps"
+```
+
+- Groups are no part of a key or a count: an entry in a group allows what it allows without one.
+- `--update-baseline` keeps the group of every entry it keeps, also of an entry that shrinks,
+  and of the [import cycle groups](#import-cycle-groups) an entry shrinks or splits to (when all
+  the entries holding one name the same group). It never puts a new entry in a group, and drops
+  a group left without entries. It writes `version = 4` only while the file has a group, and
+  `version = 3` otherwise.
+- With `baseline-reasons = "required"`, every entry in no group is an error (exit code 1):
+
+  ```toml
+  [tool.heki.lint]
+  baseline-reasons = "required"
+  ```
+
+  ```console
+  $ heki check
+  error: baseline entry app/api.py::get_user EFF101 `requests.get` is in no group (`lint.baseline-reasons = "required"`)
+  ```
+
+  Every run that compares with the baseline judges every entry, whatever its paths:
+  `--update-baseline` writes the entries it records in no group, for you to give them one.
+- A reason may not be blank, a group name is declared once, an entry names a declared group,
+  and a file of an earlier version has no groups: each is an error (exit code 2). heki 0.12.0
+  and earlier cannot read version 4.
 
 ### What an entry allows
 
@@ -279,6 +358,8 @@ heki 0.5.0 and earlier cannot read:
 - `--update-baseline` compares in the file's own terms first, so nothing that grew is taken in,
   then rewrites the file.
 
+A version 4 file is a version 3 file with [groups](#reasons-for-entries).
+
 A version this heki does not know is an error, and so is a file listing one entry twice (a hand
 merge of two baselines).
 
@@ -308,7 +389,8 @@ A group is covered when one entry holds all of its modules, whichever import clo
 its report shows and whichever function holds that import:
 
 - A group that lost modules, or split into several groups, is covered: a note says the entry
-  can shrink to the groups there are now, and `--update-baseline` records them.
+  can shrink to the groups there are now (an error with [`baseline-exact`](#exact-baselines)),
+  and `--update-baseline` records them.
 - A group with a module no entry of it holds is a regression, and so is a group joining two
   recorded groups: the note names the groups it joins and the modules none of them holds. A
   renamed module is such a module.
@@ -326,7 +408,7 @@ the baseline must be newer than 0.4.0 before a rewritten baseline is committed.
 
 ## pre-commit
 
-The hook passes the staged Python and TOML files to `heki check --touched`, which passes over a
+The hook passes the staged Python, stub (`.pyi`), and TOML files to `heki check --touched`, which passes over a
 TOML file that is not part of the configuration. heki follows calls across files, so it still
 analyzes the whole project, but it shows and fails on only the reports in those files and the
 reports whose call chain reaches one of them: after a change to `app/users.py`, the `EFF101` in
@@ -348,6 +430,10 @@ report cannot be told from the code after it, so:
   shows every report, as a run without `--touched` does: a contract added to `heki.toml` is checked in the
   whole project.
 
+pre-commit passes only the files a commit leaves in place, so a commit that deletes a configuration
+file, a stub, or a module does not run the hook for it: the whole-project run in continuous
+integration covers it.
+
 Use `--touched` while editing and in the hook, and run the whole project, with the baseline, before
 finishing a change and in continuous integration. A local hook may also pass the files as paths
 (`entry: heki check`): a file given to `heki check` is checked in its project, as with `--touched`.
@@ -358,7 +444,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.11.0
+    rev: v0.12.0
     hooks:
       - id: heki
 ```
@@ -379,10 +465,10 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.11.0 check --touched
+            entry: uvx heki==0.12.0 check --touched
             language: system   # needs uv on PATH
-            types_or: [python, toml]
-            files: '(\.py|^(pyproject|heki|\.heki)\.toml)$'
+            types_or: [python, pyi, toml]
+            files: '\.(py|pyi|toml)$'
             pass_filenames: true
             require_serial: true
             verbose: true      # show warnings: they do not fail the hook
@@ -399,9 +485,9 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.11.0]
-            types_or: [python, toml]
-            files: '(\.py|^(pyproject|heki|\.heki)\.toml)$'
+            additional_dependencies: [heki==0.12.0]
+            types_or: [python, pyi, toml]
+            files: '\.(py|pyi|toml)$'
             pass_filenames: true
             require_serial: true
             verbose: true      # show warnings: they do not fail the hook
@@ -444,22 +530,32 @@ the run now.
 === "GitHub Actions annotations"
 
     ```yaml
-    - run: uvx heki==0.11.0 check --output-format github
+    - run: uvx heki==0.12.0 check --output-format github
     ```
 
 === "Code scanning (SARIF)"
 
     ```yaml
     # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.11.0 check --output-format sarif > heki.sarif || test "$?" -eq 1
+    - run: uvx heki==0.12.0 check --output-format sarif > heki.sarif || test "$?" -eq 1
     - uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: heki.sarif
     ```
 
-Warnings and heuristic reports become annotations without failing the step (a heuristic report
-of an `error` rule is an `error` annotation); `fail-on = "warning"` in `[tool.heki.lint]` (or
-`--fail-on warning`) makes them fail it, as in pre-commit.
+Each annotation is one workflow command at the reported location: its title names the rule
+(`heki EFF101`, `heki EFF101 (heuristic)` for a heuristic report), and its body is the message followed by one
+`related: <path>:<line>:<col>: <message>` line per related location (the hops of a call chain, in order).
+
+The level of an annotation says whether its report fails the run. A report that fails it keeps
+its severity, `error` or `warning`; one that does not is a `warning`, so an annotation reads as
+a failure only when the step fails on it. Warnings and heuristic reports do not fail the step:
+by default a heuristic report of an `error` rule is a `warning` annotation. `fail-on =
+"warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes them fail it, as in pre-commit,
+and the heuristic `error` is then an `error` annotation; so are the reports of a contract with
+[`fail = true`](configuration.md#failing-on-a-contract) and of a rule
+[`lint.fail`](configuration.md#rule-selection-toolhekilint) names. The JSON, SARIF, and text
+formats give each report its severity.
 
 In GitHub Actions (`GITHUB_ACTIONS=true`), `heki check` writes these annotations without
 `--output-format github`. To keep the text output there, pass `--output-format full`, or set
@@ -474,13 +570,38 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' pyproject.toml heki.toml .heki.toml | xargs -0 -r uvx heki==0.11.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.12.0 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
 
-`--diff-filter=d` leaves out deleted files, and `xargs -r` skips the run when no Python file
-changed.
+`'*.toml'` takes in every configuration file, also one listed in
+[`include`](configuration.md#several-configuration-files) under another name; heki passes over a
+TOML file that is not part of its configuration. `--diff-filter=d` leaves out deleted files, and
+`xargs -r` skips the run when no Python, stub, or TOML file changed. A path that names no
+analyzed file (a typo, a file outside the analyzed directories, an excluded one) is named in a
+warning, and the run goes on with the others. With `--unmatched-paths error` (or
+[`unmatched-paths = "error"`](configuration.md#rule-selection-toolhekilint) in `[tool.heki.lint]`),
+it stops the run with exit code 2 instead, so a wrong path fails the job rather than passing it on
+nothing.
+
+A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
+though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
+request that deletes one should run the whole project (`uvx heki==0.12.0 check`). With
+`--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
+variable before it is tested, so the test holds under `set -o pipefail` too:
+
+```yaml
+- run: |
+    deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml')
+    if [ -n "$deleted" ]; then
+      uvx heki==0.12.0 check
+    else
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.12.0 check --touched
+    fi
+  env:
+    BASE: ${{ github.base_ref }}
+```
 
 With SARIF:
 
@@ -584,7 +705,8 @@ features can change in any release: `heki recommend`, `heki inspect`, `heki skil
 
     | Rule | Certainty | Turn it on for |
     | ---- | --------- | -------------- |
-    | [`EFF105`](rules/async-blocking-fs.md), [`EFF107`](rules/unretained-async-task.md) | heuristic | async services |
+    | [`EFF105`](rules/async-blocking-fs.md) | exact | async services |
+    | [`EFF107`](rules/unretained-async-task.md) | heuristic | async services |
     | [`EFF106`](rules/lock-or-tx-held-across-io.md) | heuristic | threaded code, and code that holds database transactions |
     | [`MUT103`](rules/summary-effect-regression.md) | heuristic | library APIs (with [effect snapshots](#effect-snapshots-mut103)) |
     | [`MUT106`](rules/iterator-double-consumption.md) | heuristic | code that passes iterators and generators around |

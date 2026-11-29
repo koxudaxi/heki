@@ -1209,6 +1209,39 @@ fn a_baseline_entry_of_an_import_holds_the_name() {
     );
 }
 
+/// `--update-baseline` writes the entry of a module per name, each in the group of the module's
+/// entry: the reason stays, and required reasons still pass.
+#[test]
+fn a_baseline_entry_of_an_import_keeps_its_group_when_written_per_name() {
+    let contract = format!("[tool.heki.lint]\nbaseline-reasons = \"required\"\n{NAMES_CONTRACT}");
+    let p = names_project("imp_names_baseline_group", &contract, "B");
+    let group = "\n[[groups]]\nname = \"legacy\"\nreason = \"Predates the boundary.\"\n";
+    let entry = |target: &str, count: u32| {
+        format!(
+            "\n[[entries]]\npath = \"app/ref/use.py\"\nqualname = \"f\"\nrule_code = \"IMP201\"\ntarget = \"{target}\"\ncount = {count}\nheuristic = {count}\ngroup = \"legacy\"\n"
+        )
+    };
+    p.write(
+        "b.toml",
+        &format!("version = 4\n{group}{}", entry("app.model.names", 2)),
+    );
+    let (code, err) = ratchet(&p, &[]);
+    assert_eq!(code, 0, "{err}");
+    let (code, err) = ratchet(&p, &["--update-baseline"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        p.read("b.toml"),
+        format!(
+            "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\nversion = 4\n{group}{}{}",
+            entry("app.model.names.A", 1),
+            entry("app.model.names.B", 1)
+        )
+    );
+    let (code, err) = ratchet(&p, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("in no group"), "{err}");
+}
+
 /// `allowed-imports` and the imported side of `ignored-imports` name one name of a module
 /// (`module:name`): the import takes that name, and another name of the module is a report.
 #[test]

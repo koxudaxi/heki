@@ -20,6 +20,7 @@ A list of diagnostics. Each one has:
 | `blocker` | the obligation that blocks an automatic fix, if any |
 | `fix` | byte-span edits for proven-safe rewrites |
 | `sites` | the violation sites a contract report stands for, when more than one |
+| `unresolved_sites` | for an effect boundary's `unresolved-calls`, `unresolved-writes`, or `unresolved-reads` report, every site it stands for, with why heki cannot judge it ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)) |
 | `allowed_examples` | for a contract report, up to three public functions (`fqn`, `path`) that do the same from a place the contract allows, which `help` names |
 
 `severity` is `error` for a bug that can be critical (a wrong result, an exception, a lost
@@ -44,6 +45,7 @@ line, an array of them from one analysis, in the order of the names):
 | `returns` | whether its result is a new object, a parameter, or state that outlives the call |
 | `registered` | each registration that may reach it through a table of callbacks and a lookup by name (`getattr(self, <name>)`), with the parameter bound to the registering object and its class, the condition (`selector` equals the function's name; `others_open` when the name is not a constant), the sites on the way, and what it changes of that parameter under the context. Advisory: no other fact or report assumes it |
 | `purity` | `pure`, `impure` with the reasons, or `unknown` with the reasons; whatever the verdict, the functions below it whose calls heki cannot resolve, nearest first, each with the call chain to it; and what the verdict assumes |
+| `callees` | the project functions its calls run, in the order of the calls, each with the place of the call and `candidates`, how many functions the call may run (1: heki resolved it to that function alone; a call of a method subclasses override lists each of them). Calls heki cannot resolve and library calls are not in it (`purity.unknown_reach`, `effects`) |
 | `callers` | who calls it, whether in a loop; with `--callers`, transitively |
 | `reports` | what `heki check` reports in it; with `--callers`, also above it |
 | `contracts` | the contracts that name it, with its roles in them, and the contracts the reports above are of (role `reported`) |

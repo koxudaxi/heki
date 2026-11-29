@@ -72,6 +72,10 @@ impl Reach {
 pub struct FlowWrite {
     /// Contracts whose targets the written attribute is (the function's exempt ones removed).
     pub contracts: u64,
+    /// Contracts whose targets the written attribute is and whose `exempt-writers` name the
+    /// function: their writes need no announcement (`unused-allowances` asks whether one was
+    /// needed).
+    pub exempt: u64,
     /// Fully qualified class of the written object.
     pub class_qualname: String,
     pub attr: String,
@@ -881,8 +885,11 @@ pub(crate) fn propagate_facts(
             .fold(all, |acc, e| acc & covers.after(path, e, all))
     });
     let mut unmet: BTreeSet<UnmetWrite> = BTreeSet::new();
+    // The contracts whose writes the function's exemption leaves unannounced.
+    let mut exempt_unannounced = 0;
     // The function's own writes leave out the contracts it is an exempt writer of already.
     for w in flows.into_iter().flat_map(|fl| &fl.writes) {
+        exempt_unannounced |= w.exempt & !covers.after(path, &w.flow, w.exempt);
         let mask = w.contracts;
         let open = mask & !covers.after(path, &w.flow, mask);
         for k in bits(open) {
@@ -937,12 +944,16 @@ pub(crate) fn propagate_facts(
                         .iter()
                         .find(|line| line[0].fqn == w.class)
                         .map_or(0, |line| contracts.target_of(line, w.attr)),
+                    // No `invalidation` target names the items of an instance.
+                    Through::Items => 0,
                 };
                 let reach = w.origin.reach;
                 if mask == 0 || builds_written_object(initializer, reach, w.obj_params) {
                     continue;
                 }
-                let mask = mask & !exempt_of();
+                let exempted = mask & exempt_of();
+                exempt_unannounced |= exempted & !covers.after(site_path, &flow, exempted);
+                let mask = mask & !exempted;
                 let open = mask & !covers.after(site_path, &flow, mask);
                 for k in bits(open) {
                     unmet.insert(UnmetWrite {
@@ -971,9 +982,7 @@ pub(crate) fn propagate_facts(
         for (bc, callee, d) in helpers {
             for u in &callee.unmet_invalidation {
                 let bit = 1u64 << u.contract;
-                if exempt_of() & bit != 0
-                    || u.via_chain.last().is_some_and(|h| h.callee == func.fqn())
-                {
+                if u.via_chain.last().is_some_and(|h| h.callee == func.fqn()) {
                     continue;
                 }
                 let reach = reach_across(u.reach, bc);
@@ -982,6 +991,10 @@ pub(crate) fn propagate_facts(
                     continue;
                 }
                 if covers.after(site_path, &flow, bit) & bit != 0 {
+                    continue;
+                }
+                if exempt_of() & bit != 0 {
+                    exempt_unannounced |= bit;
                     continue;
                 }
                 let mut via_chain = crate::callgraph::lead_hops(site, site_path, &bc.callee, d.via);
@@ -1001,6 +1014,7 @@ pub(crate) fn propagate_facts(
         }
     }
     s.unmet_invalidation = shortest_chains(unmet);
+    s.exempt_unannounced = exempt_unannounced;
 }
 
 /// Whether a function builds the object it writes, so the write announces nothing: an object

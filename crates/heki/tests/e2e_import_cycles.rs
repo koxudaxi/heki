@@ -602,6 +602,76 @@ fn a_group_that_loses_modules_is_covered_and_its_entry_can_shrink() {
     assert_eq!(p.read("b.toml"), group_entries(&[]));
 }
 
+/// With `lint.baseline-exact`, the entry of a group that lost modules fails the run.
+#[test]
+fn an_exact_baseline_fails_on_a_group_that_lost_modules() {
+    let p = package(
+        "import_cycles_baseline_exact",
+        &[("a", &["b"]), ("b", &["c"]), ("c", &["a"])],
+    );
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nbaseline-exact = true\n",
+    );
+    record(&p);
+    modules(&p, &[("b", &["a"]), ("c", &[])]);
+    let (code, err) = ratchet(&p, &[]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains(
+            "error: baseline entry IMP101 `pkg.a, pkg.b, pkg.c` can shrink to `pkg.a, pkg.b` (`--update-baseline`)"
+        ),
+        "{err}"
+    );
+    record(&p);
+    assert_eq!(ratchet(&p, &[]).0, 0);
+}
+
+/// The groups an entry shrinks or splits to stay in its baseline group; a group held by entries
+/// of different baseline groups is in none.
+#[test]
+fn a_group_keeps_the_baseline_group_of_the_entries_holding_it() {
+    let p = package(
+        "import_cycles_baseline_groups",
+        &[("a", &["b"]), ("b", &["c"]), ("c", &["d"]), ("d", &["a"])],
+    );
+    let reasons = "version = 4\n\n[[groups]]\nname = \"cycles\"\nreason = \"Old.\"\n\n[[groups]]\nname = \"other\"\nreason = \"Older.\"\n";
+    let entry = |target: &str, group: &str| {
+        format!(
+            "\n[[entries]]\nrule_code = \"IMP101\"\ntarget = \"{target}\"\ncount = 1\nheuristic = 1\ngroup = \"{group}\"\n"
+        )
+    };
+    p.write(
+        "b.toml",
+        &format!("{reasons}{}", entry("pkg.a, pkg.b, pkg.c, pkg.d", "cycles")),
+    );
+    modules(&p, &[("b", &["a"]), ("d", &["c"])]);
+    record(&p);
+    let header =
+        "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\n";
+    assert_eq!(
+        p.read("b.toml"),
+        format!(
+            "{header}version = 4\n\n[[groups]]\nname = \"cycles\"\nreason = \"Old.\"\n{}{}",
+            entry("pkg.a, pkg.b", "cycles"),
+            entry("pkg.c, pkg.d", "cycles")
+        )
+    );
+    // Two entries of different groups hold `pkg.a, pkg.b`.
+    p.write(
+        "b.toml",
+        &format!(
+            "{reasons}{}{}",
+            entry("pkg.a, pkg.b, pkg.c", "cycles"),
+            entry("pkg.a, pkg.b, pkg.d", "other")
+        ),
+    );
+    modules(&p, &[("d", &[])]);
+    assert_eq!(reports(&p, &[]), ["pkg/b.py:1 <module> [pkg.a, pkg.b]"]);
+    record(&p);
+    assert_eq!(p.read("b.toml"), group_entries(&["pkg.a, pkg.b"]));
+}
+
 /// A group that splits into two is covered by its entry, which can shrink to both.
 #[test]
 fn a_group_that_splits_is_covered_and_its_entry_can_shrink() {

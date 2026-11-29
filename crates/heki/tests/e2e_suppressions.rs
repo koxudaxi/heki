@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 const UNUSED: &str = "[tool.heki.lint]\nreport-unused-suppressions = true\n";
 const CODES_REQUIRED: &str = "[tool.heki.lint]\nrequire-suppression-codes = true\n";
+const EXACT: &str = "[tool.heki.lint]\nbaseline-exact = true\n";
 
 /// A blocking call in `async def` (`EFF101`, exact and on by default) under each kind of
 /// suppression.
@@ -117,7 +118,7 @@ fn codes_that_suppressed_nothing_are_reported_only_when_asked() {
 #[test]
 fn only_codes_of_rules_that_ran_on_the_file_are_judged() {
     // `--select` leaves `EFF101` off; `per-file-ignores` turns it off in `a.py`; a heuristic
-    // rule left off (`EFF102`) did not run either.
+    // rule left off (`EFF117`) did not run either.
     let p = project("unused_ran", UNUSED, SUPPRESSED);
     let (code, stdout, _) = p.heki(&["check", "--select", "DATA101", "--output-format", "json"]);
     assert_eq!((code, json_reports(&stdout).len()), (0, 0), "{stdout}");
@@ -131,7 +132,7 @@ fn only_codes_of_rules_that_ran_on_the_file_are_judged() {
     let p = project(
         "unused_heuristic",
         UNUSED,
-        "def f(xs):\n    return [x for x in xs]  # heki: ignore[EFF102]\n",
+        "def f(xs):\n    return [x for x in xs]  # heki: ignore[EFF117]\n",
     );
     let (code, stdout, _) = p.heki(&["check", "--output-format", "json"]);
     assert_eq!((code, json_reports(&stdout).len()), (0, 0), "{stdout}");
@@ -139,7 +140,7 @@ fn only_codes_of_rules_that_ran_on_the_file_are_judged() {
     assert_eq!(code, 1);
     assert_eq!(
         found(&json_reports(&stdout)),
-        [(2, "unused-suppression", "EFF102")]
+        [(2, "unused-suppression", "EFF117")]
     );
 }
 
@@ -252,15 +253,19 @@ fn baseline_entries_that_matched_nothing_fail_the_run_when_asked() {
         "version = 2\n\n{}{}{}",
         entry("a.py", "EFF101", "time.sleep"),
         entry("b.py", "EFF101", "time.sleep"),
-        entry("a.py", "EFF102", "requests.Session"),
+        entry("a.py", "EFF117", "Shared.items"),
     );
     let clean = "async def handler():\n    return 1\n";
-    for (name, config, unused) in [("entries_off", "", false), ("entries_on", UNUSED, true)] {
+    for (name, config, unused) in [
+        ("entries_off", "", false),
+        ("entries_on", UNUSED, true),
+        ("entries_exact", EXACT, true),
+    ] {
         let p = project(name, config, clean);
         p.write("b.py", clean);
         p.write("heki-baseline.toml", &baseline);
         let (code, _, stderr) = p.heki(&["check", "--baseline", "heki-baseline.toml", "a.py"]);
-        // `b.py` was not checked, and `EFF102` (heuristic, left off) did not run.
+        // `b.py` was not checked, and `EFF117` (heuristic, left off) did not run.
         let reported = "error: baseline entry a.py::handler EFF101 `time.sleep` matched no report (`--update-baseline` removes it)";
         assert_eq!(stderr.contains(reported), unused, "{stderr}");
         assert_eq!(code, i32::from(unused), "{stderr}");
@@ -269,7 +274,7 @@ fn baseline_entries_that_matched_nothing_fail_the_run_when_asked() {
             "{stderr}"
         );
         assert!(
-            !stderr.contains("EFF102 `requests.Session` matched"),
+            !stderr.contains("EFF117 `Shared.items` matched"),
             "{stderr}"
         );
         assert_eq!(
@@ -277,6 +282,39 @@ fn baseline_entries_that_matched_nothing_fail_the_run_when_asked() {
             !unused,
             "{stderr}"
         );
+        // An entry of a rule that did not run is not judged.
+        assert!(
+            stderr.contains(
+                "note: baseline entry a.py::handler EFF117 `Shared.items` can shrink 1 -> 0"
+            ),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn an_exact_baseline_fails_on_an_entry_that_can_shrink() {
+    let two = "import time\n\n\nasync def handler():\n    time.sleep(1)\n    time.sleep(2)\n";
+    for (name, config, fails) in [("exact_off", "", false), ("exact_on", EXACT, true)] {
+        let p = project(name, config, two);
+        let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "--update-baseline"]);
+        assert_eq!(code, 0, "{stderr}");
+        let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+        assert_eq!(code, 0, "{stderr}");
+        assert!(!stderr.contains("can shrink"), "{stderr}");
+        p.write("a.py", &two.replace("    time.sleep(2)\n", ""));
+        let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+        let level = if fails { "error" } else { "note" };
+        assert!(
+            stderr.contains(&format!("{level}: baseline entry a.py::handler EFF101 `time.sleep` can shrink 2 -> 1 (`--update-baseline`)")),
+            "{stderr}"
+        );
+        assert_eq!(code, i32::from(fails), "{stderr}");
+        // A `--touched` run judges the entries in view only.
+        p.write("b.py", "x = 1\n");
+        let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "--touched", "b.py"]);
+        assert_eq!(code, 0, "{stderr}");
+        assert!(!stderr.contains("can shrink"), "{stderr}");
     }
 }
 
@@ -285,7 +323,15 @@ fn a_baseline_entry_of_a_withheld_heuristic_report_still_matches() {
     // `OPT101` is exact, and its report here is heuristic (`x` escapes to `sink`, so the rewrite
     // is not proven): recorded with `--heuristic`, it is withheld without it.
     let escaping = "def build(items, sink):\n    x = []\n    for i in items:\n        x = x + [i]\n        sink(x)\n    return x\n";
-    let p = project("entries_withheld", UNUSED, escaping);
+    for (name, config) in [
+        ("entries_withheld", UNUSED),
+        ("entries_withheld_exact", EXACT),
+    ] {
+        withheld_report_matches_its_entry(&project(name, config, escaping));
+    }
+}
+
+fn withheld_report_matches_its_entry(p: &Project) {
     let (code, _, stderr) = p.heki(&[
         "check",
         "--heuristic",
@@ -419,4 +465,169 @@ fn baseline_entries_of_reports_on_comments_are_judged_by_their_settings() {
     ] {
         assert!(stderr.contains(entry), "{stderr}");
     }
+}
+
+/// Two blocking calls in `handler` and one in `other` (`EFF101`).
+const BLOCKING: &str = "import time\n\n\nasync def handler():\n    time.sleep(1)\n    time.sleep(2)\n\n\nasync def other():\n    time.sleep(1)\n";
+
+const HEADER: &str =
+    "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\n";
+
+/// A baseline entry of `EFF101` at `time.sleep` in `qualname`, in `group` unless it is empty.
+fn sleep_entry(qualname: &str, count: u32, group: &str) -> String {
+    let group = if group.is_empty() {
+        String::new()
+    } else {
+        format!("group = \"{group}\"\n")
+    };
+    format!(
+        "\n[[entries]]\npath = \"a.py\"\nqualname = \"{qualname}\"\nrule_code = \"EFF101\"\ntarget = \"time.sleep\"\ncount = {count}\n{group}"
+    )
+}
+
+/// A `[[groups]]` table.
+fn baseline_group(name: &str) -> String {
+    format!("\n[[groups]]\nname = \"{name}\"\nreason = \"Predates the rule; shrink only.\"\n")
+}
+
+/// `--update-baseline` keeps the group of each entry it keeps, drops a group without entries,
+/// and writes version 4 only while a group is left.
+#[test]
+fn baseline_entries_keep_their_groups_through_an_update() {
+    let p = project("baseline_groups", "", BLOCKING);
+    let update = ["check", "--baseline", "b.toml", "--update-baseline"];
+    let (code, _, stderr) = p.heki(&update);
+    assert_eq!(code, 0, "{stderr}");
+    let recorded = p.read("b.toml");
+    let plain = format!(
+        "{HEADER}version = 3\n{}{}",
+        sleep_entry("handler", 2, ""),
+        sleep_entry("other", 1, "")
+    );
+    assert_eq!(recorded, plain);
+    // A version 3 file is read and written as it is.
+    assert_eq!(p.heki(&update).0, 0);
+    assert_eq!(p.read("b.toml"), plain);
+
+    let grouped = |handler: u32| {
+        format!(
+            "{HEADER}version = 4\n{}{}{}",
+            baseline_group("legacy"),
+            sleep_entry("handler", handler, "legacy"),
+            sleep_entry("other", 1, "")
+        )
+    };
+    p.write(
+        "b.toml",
+        &format!(
+            "version = 4\n{}{}{}{}",
+            baseline_group("spare"),
+            baseline_group("legacy"),
+            sleep_entry("handler", 2, "legacy"),
+            sleep_entry("other", 1, "")
+        ),
+    );
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{stderr}");
+    // The group with no entry is dropped.
+    assert_eq!(p.heki(&update).0, 0);
+    assert_eq!(p.read("b.toml"), grouped(2));
+    // An entry that shrinks stays in its group.
+    p.write("a.py", &BLOCKING.replace("    time.sleep(2)\n", ""));
+    let (code, _, stderr) = p.heki(&update);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(p.read("b.toml"), grouped(1));
+    // A new report is no regression only in a new baseline, so no update puts one in a group:
+    // one that grew leaves the file as it is.
+    p.write("a.py", BLOCKING);
+    let (code, _, stderr) = p.heki(&update);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(p.read("b.toml"), grouped(1));
+    // An emptied group goes with its last entry, and the file is version 3 again.
+    p.write(
+        "a.py",
+        "import time\n\n\nasync def other():\n    time.sleep(1)\n",
+    );
+    assert_eq!(p.heki(&update).0, 0);
+    assert_eq!(
+        p.read("b.toml"),
+        format!("{HEADER}version = 3\n{}", sleep_entry("other", 1, ""))
+    );
+}
+
+/// `lint.baseline-reasons = "required"`: an entry in no group fails the run.
+#[test]
+fn required_baseline_reasons_fail_on_an_entry_in_no_group() {
+    for (name, reasons, fails) in [
+        ("baseline_reasons_optional", "optional", false),
+        ("baseline_reasons_required", "required", true),
+    ] {
+        let config = format!("[tool.heki.lint]\nbaseline-reasons = \"{reasons}\"\n");
+        let p = project(name, &config, BLOCKING);
+        // An update records the reports; the groups are the user's to give.
+        let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "--update-baseline"]);
+        assert_eq!(code, 0, "{stderr}");
+        let error = |qualname: &str| {
+            format!(
+                "error: baseline entry a.py::{qualname} EFF101 `time.sleep` is in no group (`lint.baseline-reasons = \"required\"`)"
+            )
+        };
+        let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+        assert_eq!(code, i32::from(fails), "{stderr}");
+        for qualname in ["handler", "other"] {
+            assert_eq!(stderr.contains(&error(qualname)), fails, "{stderr}");
+        }
+        p.write(
+            "b.toml",
+            &format!(
+                "version = 4\n{}{}{}",
+                baseline_group("legacy"),
+                sleep_entry("handler", 2, "legacy"),
+                sleep_entry("other", 1, "")
+            ),
+        );
+        // A run over part of the project judges every entry: the groups are the file's.
+        p.write("b.py", "x = 1\n");
+        let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "b.py"]);
+        assert_eq!(code, i32::from(fails), "{stderr}");
+        assert!(!stderr.contains(&error("handler")), "{stderr}");
+        assert_eq!(stderr.contains(&error("other")), fails, "{stderr}");
+        p.write(
+            "b.toml",
+            &p.read("b.toml")
+                .replace("count = 1\n", "count = 1\ngroup = \"legacy\"\n"),
+        );
+        let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+        assert_eq!(code, 0, "{stderr}");
+    }
+}
+
+/// `lint.baseline-exact` judges an entry in a group as any other, and the update that shrinks it
+/// keeps its group.
+#[test]
+fn an_exact_baseline_judges_grouped_entries() {
+    let p = project("baseline_groups_exact", EXACT, BLOCKING);
+    let grouped = |handler: u32| {
+        format!(
+            "{HEADER}version = 4\n{}{}{}",
+            baseline_group("legacy"),
+            sleep_entry("handler", handler, "legacy"),
+            sleep_entry("other", 1, "legacy")
+        )
+    };
+    p.write("b.toml", &grouped(2));
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{stderr}");
+    p.write("a.py", &BLOCKING.replace("    time.sleep(2)\n", ""));
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("error: baseline entry a.py::handler EFF101 `time.sleep` can shrink 2 -> 1 (`--update-baseline`)"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(p.read("b.toml"), grouped(1));
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{stderr}");
 }

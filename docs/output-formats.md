@@ -14,7 +14,8 @@ and coding agents can check what they read. The schemas are in
 | Effect summary snapshot | `heki snapshot --write`, or `heki snapshot` on stdout | [summary-snapshot-1](schemas/summary-snapshot-1.json) |
 | Ratchet baseline, version 1 | files written before baselines counted sites | [baseline-1](schemas/baseline-1.json) |
 | Ratchet baseline, version 2 | files that count sites | [baseline-2](schemas/baseline-2.json) |
-| Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline` | [baseline-3](schemas/baseline-3.json) |
+| Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline`, for a file without groups | [baseline-3](schemas/baseline-3.json) |
+| Ratchet baseline, version 4 | `heki check --baseline FILE --update-baseline`, for a file with [groups](adoption.md#reasons-for-entries) | [baseline-4](schemas/baseline-4.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](schemas/inspect-1.json) |
 | Import facts | `heki inspect --imports MODULE --output-format json` | [inspect-imports-1](schemas/inspect-imports-1.json) |
 | Rule metadata | `heki rule [CODE] --output-format json` | [rule-1](schemas/rule-1.json) |
@@ -35,7 +36,8 @@ A report of a contract rule gives, in `contract_locations` of the JSON diagnosti
 configuration defines each contract it is of, then the entry of the contract the report is
 about, when there is one. For `effect-boundaries` (`EFF201`), `invalidation` (`MUT208`), and
 `import-boundaries` (`IMP201`), that is the entry the access matched, glob or module part
-included: the `call-targets`, `read-targets`, `write-targets`, or `write-universe` entry, or the
+included: the `call-targets`, `read-targets`, `write-targets`, `write-universe`, or
+`read-universe` entry, or the
 `forbid` token, of a boundary; the `targets` entry of an invalidation contract; the
 `forbidden-imports` pattern of a forbidden import, or the `relative-imports` one of a module
 imported by its full name. A report of an access several entries match points at the first,
@@ -49,6 +51,52 @@ file, an included one, a defaults table, or a group. A table's
 which are given instead. SARIF output adds the same places to `relatedLocations`, after the
 steps of the report's chain, and the [language server](lsp.md) to its related information. The
 places are no part of a baseline key.
+
+## What an effect boundary cannot judge
+
+An effect boundary with `unresolved = "report"` reports, under `EFF201`, the calls, writes, and
+reads it cannot judge in a scope function's reach, one report per kind
+(`<boundary>:unresolved-calls`, `<boundary>:unresolved-writes:<attribute>`,
+`<boundary>:unresolved-reads:<attribute>`) at the first one. In
+the JSON diagnostics, `unresolved_sites` of such a report lists every site it stands for, ordered by
+`path`, `line`, and `column`, with `function`, the function holding the site by its fully
+qualified name. `sites` is the number of listed sites and is written only above one: a report
+without `sites` stands for one site. A call has:
+
+- `callee`: the method or value called (`get` of `table.get(...)`), `null` for a value computed in
+  place (`make()(...)`), or for a body heki does not follow, that function's full name.
+- `reason`: why heki does not follow it. For a call it resolves to no function, the reasons
+  `heki recommend` gives: `unannotated-parameter`, `unresolved-annotation`, `any-value`,
+  `callable-value`, `unbound-name`, `unlisted-protocol`, `call-result`, `attribute`,
+  `computed-name`, `too-many-implementations`, `unknown-member`, or `untyped-value`. For a call
+  of a function whose body heki does not model (`eval`, a body too large), `unmodeled-body`; for
+  one only a stub declares, `stub-body`. A scope function whose own body is one of these is
+  listed at its definition, as its own `function` and `callee`.
+- `parameter`: the parameter a reason is about (`unannotated-parameter`, `unresolved-annotation`),
+  else `null`.
+
+A write has `attribute` (`null` for a name computed at run time, `setattr(obj, name, v)`) and
+`kind`, as `heki inspect` names write kinds (`direct_attr`, `set_attr`, `container_mut`, ...).
+
+A read has `attribute` (`null` for a name heki cannot read, `getattr(obj, name)`,
+`vars(obj).pop(name)`), `kind` (`direct_attr`, `get_attr`, `has_attr`, or `dict_direct` for an
+item of `__dict__` or `vars(obj)`, or either used whole), and `access`, always `read`: the field
+that tells a read from a write, which has no `access`.
+
+```json
+"unresolved_sites": [
+  {"path": "pkg/m.py", "line": 7, "column": 9, "function": "pkg.m.run",
+   "callee": "strip", "reason": "unannotated-parameter", "parameter": "text"},
+  {"path": "pkg/m.py", "line": 9, "column": 5, "function": "pkg.m.run",
+   "callee": "fn", "reason": "unannotated-parameter", "parameter": "fn"}
+]
+```
+
+The list holds the sites the walk from the scope function records: the code behind a call heki
+does not follow is not in it. A site several scope functions reach is listed in each of their
+reports. Other diagnostics have no `unresolved_sites`, and the text output, SARIF, and the
+language server do not show the list. A baseline entry keys such a report by its target, which
+names no site, and counts its sites.
 
 ## Versions
 

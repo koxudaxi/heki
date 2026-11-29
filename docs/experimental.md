@@ -11,6 +11,7 @@ On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, th
 | ID | Kind | Target | Since | Tracking |
 | -- | ---- | ------ | ----- | -------- |
 | `cli-option.generate-prompt` | cli-option | `heki check --generate-prompt` | 0.2.2 | - |
+| `command.init` | command | `heki init` | 0.12.0 | - |
 | `command.inspect` | command | `heki inspect` | 0.2.1 | - |
 | `command.recommend` | command | `heki recommend` | 0.2.2 | - |
 | `command.skill` | command | `heki skill` | 0.2.5 | - |
@@ -18,6 +19,7 @@ On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, th
 | `rule.EFF112` | rule | [`EFF112`](rules/set-order-output.md) | 0.2.4 | - |
 | `rule.EFF114` | rule | [`EFF114`](rules/recursion-error-as-value.md) | 0.2.4 | - |
 | `rule.EFF115` | rule | [`EFF115`](rules/async-def-as-sync-callback.md) | 0.2.5 | - |
+| `rule.EFF202` | rule | [`EFF202`](rules/path-boundary-violation.md) | 0.13.0 | <https://github.com/koxudaxi/heki/issues/738> |
 | `rule.IMP101` | rule | [`IMP101`](rules/import-cycle.md) | 0.2.7 | - |
 | `rule.IMP102` | rule | [`IMP102`](rules/circular-import-failure.md) | 0.3.0 | - |
 | `rule.IMP104` | rule | [`IMP104`](rules/development-code-import.md) | 0.3.0 | - |
@@ -38,6 +40,14 @@ On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, th
 - **Since:** 0.2.2
 
 What the prompt holds and how it says it can still change as it is tried with models, and so can its JSON object, whose schema `heki check --output-format-json-schema generate-prompt` prints; the object's `version` changes when a field is removed or changes meaning.
+
+## `command.init`
+
+- **Kind:** command
+- **Target:** `heki init`
+- **Since:** 0.12.0
+
+Its questions, their defaults, and the files it writes can still change as projects try it; the keys it adds follow `heki recommend`, and the skill and the agents' instructions follow `heki skill`.
 
 ## `command.inspect`
 
@@ -94,6 +104,15 @@ Its precision is measured on a sample of reports of one corpus only, and its pre
 - **Since:** 0.2.5
 
 The development corpus has no report of it, so its precision is not measured, and its premises are not yet certified.
+
+## `rule.EFF202`
+
+- **Kind:** rule
+- **Target:** [`EFF202`](rules/path-boundary-violation.md)
+- **Since:** 0.13.0
+- **Tracking:** <https://github.com/koxudaxi/heki/issues/738>
+
+It is new, and so is its contract: the keys of `path-boundaries`, the paths heki places, and the calls it counts as reading, copying, or listing can still change as projects try it.
 
 ## `rule.IMP101`
 

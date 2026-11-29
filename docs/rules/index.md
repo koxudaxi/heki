@@ -2,7 +2,7 @@
 
 # Rules
 
-heki has 55 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 56 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The exact rules run by default, and for a prefix such as `EFF` or `ALL`. A report of an exact rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown where a heuristic rule would run.
 - A heuristic rule runs when `select` / `extend-select` names its code or name. With `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by default and for a prefix or `ALL`.
@@ -54,9 +54,9 @@ Work that runs where it should not: blocking calls on the event loop, clients an
 | Code | Name | Message | |
 | ---- | ---- | ------- | ------: |
 | EFF101 | [async-blocking-call](async-blocking-call.md) | A call in `async def` that always runs a network, database, subprocess, or sleep call that waits on the event loop; its heuristic reports, a call that can reach a blocking call. |  |
-| EFF102 | [loop-unpooled-client](loop-unpooled-client.md) | Allocating an unpooled HTTP/DB/RPC client or sessionless request inside a loop. | ≈ |
+| EFF102 | [loop-unpooled-client](loop-unpooled-client.md) | A loop over data whose every iteration makes an unpooled HTTP/DB/RPC client or a sessionless request; its heuristic reports, a loop that can make one on every iteration. |  |
 | EFF103 | [loop-db-query](loop-db-query.md) | A loop over data whose every iteration sends a database statement; its heuristic reports, a loop that can run a database query on every iteration. |  |
-| EFF105 | [async-blocking-fs](async-blocking-fs.md) | Opt-in: blocking local filesystem I/O reachable from `async def`. | ≈ 🔌 |
+| EFF105 | [async-blocking-fs](async-blocking-fs.md) | Opt-in: a call in `async def` that always runs blocking local filesystem I/O on the event loop; its heuristic reports, a call that can reach it. | 🔌 |
 | EFF106 | [lock-or-tx-held-across-io](lock-or-tx-held-across-io.md) | Opt-in: `await` or blocking network I/O while holding a `threading` lock or a DB transaction. | ≈ 🔌 |
 | EFF107 | [unretained-async-task](unretained-async-task.md) | Opt-in: an `asyncio.create_task` result bound to a local variable but never awaited, returned, or stored. | ≈ 🔌 |
 | EFF109 | [lock-reacquired-while-held](lock-reacquired-while-held.md) | A non-reentrant lock (`threading.Lock`, `asyncio.Lock`) taken again, directly or through a call, while it is held (the thread or task waits for itself). |  |
@@ -68,6 +68,7 @@ Work that runs where it should not: blocking calls on the event loop, clients an
 | EFF117 | [unlocked-write-of-guarded-state](unlocked-write-of-guarded-state.md) | State that another writer changes holding a thread lock (`threading.Lock`, `RLock`, `Condition`, `Semaphore`), changed here holding none, where a thread heki resolves can run one of the writes: an update can be lost. | ≈ |
 | EFF118 | [unshielded-cleanup-checkpoint](unshielded-cleanup-checkpoint.md) | A cleanup (a `finally` body, an `except` taking the cancellation, an `__aexit__`) that awaits a call reaching an AnyIO or Trio cancellation checkpoint with no shield on the way: in a cancelled scope the cleanup stops there. | ≈ |
 | EFF201 | [effect-boundary-violation](effect-boundary-violation.md) | Reaching a forbidden effect (directly or through calls) from a declared `effect-boundaries` scope. | ≈ 📜 |
+| EFF202 | [path-boundary-violation](path-boundary-violation.md) | Reading, copying, or listing a file whose path is built from a constant path below a root of a declared `path-boundaries` contract, in one of its scopes. | ≈ 📜 🧪 |
 
 ## Data Pipelines (DATA)
 

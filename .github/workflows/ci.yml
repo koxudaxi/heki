@@ -187,11 +187,19 @@ jobs:
         with:
           # install-action checks the download against the checksum it pins for this version.
           tool: cargo-nextest@0.9.152
+      # A pull request builds the workspace crates on Windows and macOS at `opt-level` 0: the
+      # dependencies stay at 3 (`[profile.ci.package."*"]`) and come from the cache of main's
+      # build, only the crates of the workspace are compiled, in about half the time. `test-macos`
+      # and `test-windows` leave out the tests that need the optimized binary (`lsp_oracle`;
+      # Linux builds at 1 and runs it). The variable is set on this
+      # step alone because `rust-cache` puts the `CARGO_*` variables into its key; `1` is what
+      # `Cargo.toml` says.
       - name: Build and archive the tests
         shell: bash
         env:
           TREE: ${{ runner.os == 'Linux' && 'sdist-tree' || '.' }}
           CARGO_NET_GIT_FETCH_WITH_CLI: ${{ runner.os == 'Windows' && 'true' || 'false' }}
+          CARGO_PROFILE_CI_OPT_LEVEL: ${{ runner.os != 'Linux' && github.event_name == 'pull_request' && '0' || '1' }}
         run: >-
           cargo nextest archive --workspace --locked --cargo-profile ci
           --manifest-path "$TREE/Cargo.toml" --archive-file tests.tar.zst
@@ -251,10 +259,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps: *test-build-steps
 
-  # Each shard runs a fixed part of its platform's archived tests (`--partition count:k/n`: every
-  # n-th test). The tests read the files of the tree they were built in (`CARGO_MANIFEST_DIR`)
-  # and run `heki` from where it was built (`CARGO_BIN_EXE_heki`), so a shard checks out (or
-  # unpacks) the same tree at the same path and extracts the binaries back into it.
+  # Each shard runs a fixed part of its platform's archived tests: `scripts/ci_test_shards.py`
+  # spreads the slow tests of `scripts/ci_test_durations.tsv` over the shards by their measured
+  # time and the others by the length of their names, and starts the slowest first. The tests
+  # read the files of the tree they were built in (`CARGO_MANIFEST_DIR`) and run `heki` from
+  # where it was built (`CARGO_BIN_EXE_heki`), so a shard checks out (or unpacks) the same tree
+  # at the same path and extracts the binaries back into it.
   test-linux:
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-linux]
@@ -267,8 +277,8 @@ jobs:
         shards: [4]
     runs-on: ${{ matrix.os }}
     steps: &test-steps
-      - if: runner.os != 'Linux'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The checkout holds `scripts/ci_test_shards.py`; the tests run from the archive.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -290,29 +300,46 @@ jobs:
         env:
           HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
           TREE: ${{ runner.os == 'Linux' && 'sdist-tree' || '.' }}
-          PARTITION: count:${{ matrix.shard }}/${{ matrix.shards }}
-        run: >-
-          cargo nextest run --archive-file tests.tar.zst --extract-to "$TREE" --extract-overwrite
-          --workspace-remap "$TREE" --partition "$PARTITION" --no-fail-fast
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
+        run: |
+          python scripts/ci_test_shards.py plan --shard "$SHARD" --shards "$SHARDS" \
+            --skip-binary "${SKIPPED_ON_PULL_REQUEST:-}" --out "$RUNNER_TEMP/shard.toml"
+          cargo nextest run --archive-file tests.tar.zst --extract-to "$TREE" --extract-overwrite \
+            --workspace-remap "$TREE" --config-file "$RUNNER_TEMP/shard.toml" --no-fail-fast
 
   test-macos:
-    # The account runs at most 5 macOS jobs at once: the build, then these 4.
+    # The account runs at most 5 macOS jobs at once. A pull request runs 2 shards of the tests
+    # without `lsp_oracle` (5 minutes each): its build and shards take 3 jobs, so the macOS jobs of
+    # two pull requests seldom wait for each other. Every other run runs all tests in 4 shards.
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-macos]
     if: *full-run
+    # A pull request runs the binaries `test-build-macos` built at `opt-level` 0 and leaves out
+    # `lsp_oracle`, 80 % of the suite's time, which would take several times as long there: it
+    # compares the language server with `heki check` on one machine, over files in a temporary
+    # directory, and no part of it depends on the platform. Linux (pull requests too) and the
+    # coverage shards run it, and every push to main, release, and manual run builds the
+    # optimized binaries and runs all of it on every platform. `test-windows` shares the list.
+    env: &skipped-on-pull-request
+      SKIPPED_ON_PULL_REQUEST: ${{ github.event_name == 'pull_request' && 'heki::lsp_oracle' || '' }}
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15]
-        shard: [1, 2, 3, 4]
-        shards: [4]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2]' || '[1, 2, 3, 4]') }}
+        shards: ${{ fromJSON(github.event_name == 'pull_request' && '[2]' || '[4]') }}
     runs-on: ${{ matrix.os }}
     steps: *test-steps
 
   test-windows:
+    # A pull request runs the binaries `test-build-windows` built at `opt-level` 0 and leaves out
+    # `lsp_oracle` as `test-macos` does (it would take four times as long here). Every other test
+    # runs on Windows, `lsp_server` among them.
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-windows]
     if: *full-run
+    env: *skipped-on-pull-request
     strategy:
       fail-fast: false
       matrix:
@@ -463,12 +490,16 @@ jobs:
       - name: Run the shard
         env:
           HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
-          PARTITION: count:${{ matrix.shard }}/${{ matrix.shards }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
           LLVM_PROFILE_FILE: ${{ github.workspace }}/coverage/target/heki-%p-%14m.profraw
         run: |
           mkdir -p coverage
+          python scripts/ci_test_shards.py plan --shard "$SHARD" --shards "$SHARDS" \
+            --out "$RUNNER_TEMP/shard.toml"
           cargo nextest run --archive-file coverage-tests.tar.zst --extract-to coverage \
-            --extract-overwrite --workspace-remap . --partition "$PARTITION" --no-fail-fast
+            --extract-overwrite --workspace-remap . --config-file "$RUNNER_TEMP/shard.toml" \
+            --no-fail-fast
       - name: Merge the shard's profiles
         env:
           SHARD: ${{ matrix.shard }}
@@ -557,6 +588,10 @@ jobs:
         run: python tests/sentinel/verify_soundness_kb.py
       - name: Standard library catalog sentinels
         run: python tests/sentinel/verify_stdlib_kb.py
+      # The table of declared results against typeshed's stubs at the pinned revision.
+      - name: Declared results generated from typeshed
+        if: matrix.python == '3.15'
+        run: python scripts/build_typeshed_kb.py --check
       - name: Container family table sentinels
         run: python tests/sentinel/verify_container_families.py
       - name: Adversarial counterexamples
@@ -645,9 +680,10 @@ jobs:
       - run: uv run --only-group scripts-tests --isolated --python 3.12 pytest scripts/tests
 
   pre-commit-hook:
-    # `.pre-commit-hooks.yaml` as a project's configuration uses it: pre-commit builds heki from
-    # this checkout and runs the hook on a project with one report, then on its configuration
-    # file alone, and on a file the configuration includes alone.
+    # `.pre-commit-hooks.yaml` as a project's configuration uses it: the project's
+    # `.pre-commit-config.yaml` names this checkout and its commit as `repo` and `rev`, pre-commit
+    # builds heki from it once, and runs the hook on a project with one report, then on its
+    # configuration file alone, and on a file the configuration includes alone.
     name: pre-commit hook
     needs: changes
     if: *full-run
@@ -671,14 +707,21 @@ jobs:
         shell: bash
         env:
           HOOK_REPOSITORY: ${{ github.workspace }}
+          # The store of every run: the later runs reuse the installed hook, as a project's do.
+          # (`pre-commit try-repo` installs into a new temporary store on each call.)
+          PRE_COMMIT_HOME: ${{ runner.temp }}/pre-commit
           # In GitHub Actions heki prints annotations by default; the step reads the text lines.
           HEKI_OUTPUT_FORMAT: full
+        # The output goes outside the project: a file `git add .` stages and the next run
+        # rewrites would fail that run as "files were modified by this hook".
         run: |
           hook() {
-            uv run --project "$GITHUB_WORKSPACE" --only-group hooks --isolated pre-commit try-repo "$HOOK_REPOSITORY" heki "$@" | tee output.txt
+            uv run --project "$GITHUB_WORKSPACE" --only-group hooks --isolated pre-commit run heki "$@" | tee ../output.txt
           }
           mkdir -p project/app
           cd project
+          printf 'repos:\n  - repo: %s\n    rev: %s\n    hooks:\n      - id: heki\n' \
+            "$HOOK_REPOSITORY" "$(git -C "$HOOK_REPOSITORY" rev-parse HEAD)" > .pre-commit-config.yaml
           printf '[project]\nname = "hook-check"\n' > pyproject.toml
           printf 'def concat(items):\n    out = []\n    for x in items:\n        out = out + [x]\n    return out\n' > app/slow.py
           git init --quiet
@@ -686,7 +729,7 @@ jobs:
           # A warning does not fail the hook, and the hook sets `verbose: true`, so a passing run
           # still prints it.
           hook --all-files
-          grep -qF "app/slow.py:4:9: OPT101 (list-quadratic-concat) [warning]" output.txt
+          grep -qF "app/slow.py:4:9: OPT101 (list-quadratic-concat) [warning]" ../output.txt
           # An exact error fails it.
           printf 'import time\n\n\nasync def handler() -> None:\n    time.sleep(1)\n' > app/handler.py
           git add .
@@ -694,14 +737,14 @@ jobs:
             echo "the hook passed on an exact EFF101 error" >&2
             exit 1
           fi
-          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" output.txt
+          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" ../output.txt
           # The hook runs on the configuration file, which can change any report: every report
           # is shown.
           if hook --files pyproject.toml; then
             echo "the hook passed on pyproject.toml with an exact EFF101 error in the project" >&2
             exit 1
           fi
-          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" output.txt
+          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" ../output.txt
           # So does a file the configuration includes, whatever its name.
           printf '\n[tool.heki]\ninclude = ["contracts/handlers.toml"]\n' >> pyproject.toml
           mkdir -p contracts
@@ -711,7 +754,7 @@ jobs:
             echo "the hook passed on an included configuration file with an exact EFF101 error in the project" >&2
             exit 1
           fi
-          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" output.txt
+          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" ../output.txt
 
   workflow-lint:
     name: workflow lint

@@ -18,7 +18,7 @@ use crate::{
     KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins,
     PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ProjectIndex, ProtectedReturn, Provided, ResultCache,
     ReturnsNew, Runner, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite,
-    TypedFieldWriteSite, UnresolvedWriteSite, WriteKind, cache_flow,
+    TypedFieldWriteSite, UnresolvedWriteSite, WriteKind, cache_flow, readonly,
 };
 use heki_ast::Span;
 use heki_kb::ExecEffectKind;
@@ -385,6 +385,13 @@ fn recompute(
         }
         s.consumes_params |= consumed.unwrap_or(0) & s.unconditional_forwards;
     }
+    // Tuple positions holding nothing shared tell a caller nothing when no exit returns a shared
+    // value either.
+    if s.returns_protected.is_none()
+        && (s.returned_items.as_deref()).is_some_and(|i| !i.has_shared() && !i.open)
+    {
+        s.returned_items = None;
+    }
     if index.opt_in.return_origins {
         returned_results(
             index,
@@ -526,7 +533,7 @@ fn must_through_calls(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut 
     }
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
-        if site.project_callees().is_empty() || !site.made_on_every_return() {
+        if site.project_callees().is_empty() {
             continue;
         }
         let kinds: BTreeSet<ExecEffectKind> = site
@@ -534,6 +541,7 @@ fn must_through_calls(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut 
             .iter()
             .filter_map(|bc| index.summary(&bc.callee)?.must_exec.as_deref())
             .flat_map(|m| m.effects.keys().copied().chain(m.given.effects()))
+            .filter(|e| site.made_on_every_return(*e))
             .collect();
         for e in kinds {
             let found = site_steps(index, path, site, e, true, &mut |_| ControlFlow::Break(()));
@@ -573,8 +581,8 @@ fn must_through_calls(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut 
 }
 
 /// The locks the function attempts to take whenever it returns normally through the project
-/// calls it has made whenever it returns ([`CallSite::made_on_every_return`]): each lock that
-/// every implementation of such a call attempts whenever it returns
+/// calls that have returned whenever it returns ([`crate::OnEveryReturn::returned`]): each
+/// lock that every implementation of such a call attempts whenever it returns
 /// ([`ProjectIndex::site_must_take`]), unless the function may give it back
 /// (`LockFacts::gives_back`). A name bound to two definitions gains nothing, as for
 /// [`must_through_calls`].
@@ -598,7 +606,7 @@ fn must_takes_through_calls(
     let mut found: Vec<Option<crate::locks::LockAcquire>> = vec![None; open.len()];
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
-        if site.project_callees().is_empty() || !site.made_on_every_return() {
+        if site.project_callees().is_empty() || !site.on_every_return.returned {
             continue;
         }
         for (lock, best) in open.iter().zip(&mut found) {
@@ -670,8 +678,6 @@ fn given_chain<'m>(
 /// an effect whenever it returns, or a call of a chain to have made the next one.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MustGap {
-    /// No path reaches the call: it is behind a branch the code decides against.
-    NotReached,
     /// The call never returns normally: every target is abstract or always raises.
     NeverReturns,
     /// The caller returns normally on a path on which it has not made the call
@@ -741,7 +747,7 @@ fn site_steps(
     gaps: &mut impl FnMut(MustGap) -> ControlFlow<()>,
 ) -> Option<SiteMust> {
     let mut steps = Steps { gaps, open: false };
-    if !site.runs_targets_here() {
+    if !index.runs_targets_at(site) {
         steps.stops_at(MustGap::NotRunAtCall(None));
         return None;
     }
@@ -936,7 +942,7 @@ impl<'i> MustExplainer<'i> {
             let Some((path, site)) = at.take() else {
                 break;
             };
-            if hop > 0 && !site.made_on_every_return() {
+            if hop > 0 && !site.made_on_every_return(e) {
                 out.push(HopGap {
                     hop,
                     gap: MustGap::NotOnEveryReturn,
@@ -1251,10 +1257,7 @@ fn return_flow_edge(
     callee: &EffectSummary,
     path: &Path,
 ) {
-    let Some(step) = site.returned else {
-        return;
-    };
-    if !runs_at_call(callee, site) {
+    if site.returned.is_none() && site.returned_flows.is_none() || !runs_at_call(callee, site) {
         return;
     }
     let fqn = bc.callee.fqn();
@@ -1264,45 +1267,55 @@ fn return_flow_edge(
         span: site.span,
         path: path.to_path_buf(),
     });
+    // The callee's returned value, its chains starting below the call (`relabel` adds the call).
     let kept_by = |cache: &ResultCache| ProtectedReturn {
         producer: fqn.clone(),
         shared: cache.shared(),
-        chain: vec![hop.clone()],
+        chain: Vec::new(),
         declared: false,
         contracts: ContractSharing::default(),
     };
     let declared = || contracts.and_then(|c| c.readonly_producer(&fqn, &bc.callee.qualname));
     // A `functools` cache goes before a declared producer, which goes before a memo the
     // function fills itself: a contract naming such a function reports under its own rule.
-    let produced = match &callee.result_cache {
-        Some(cache @ ResultCache::Decorator) => kept_by(cache),
+    let (produced, items) = match &callee.result_cache {
+        Some(cache @ ResultCache::Decorator) => (Some(kept_by(cache)), None),
         memo => {
             if let Some(contracts) = declared() {
-                ProtectedReturn {
+                let produced = ProtectedReturn {
                     producer: fqn,
                     shared: contracts.shared(),
-                    chain: vec![hop],
+                    chain: Vec::new(),
                     declared: true,
                     contracts,
-                }
+                };
+                (Some(produced), None)
             } else if let Some(memo) = memo {
-                kept_by(memo)
-            } else if let Some(r) = &callee.returns_protected {
-                let mut chain = vec![hop];
-                chain.extend(r.chain.iter().cloned());
-                ProtectedReturn {
-                    producer: r.producer.clone(),
-                    shared: r.shared,
-                    chain,
-                    declared: r.declared,
-                    contracts: r.contracts.clone(),
-                }
+                (Some(kept_by(memo)), None)
             } else {
-                return;
+                let root = callee.returns_protected.as_deref().cloned();
+                (root, callee.returned_items.as_deref())
             }
         }
     };
-    ProtectedReturn::add(&mut s.returns_protected, produced, step);
+    if produced.is_none() && items.is_none() {
+        return;
+    }
+    let relabel = |r: &ProtectedReturn| {
+        let mut chain = vec![hop.clone()];
+        chain.extend(r.chain.iter().cloned());
+        ProtectedReturn { chain, ..r.clone() }
+    };
+    let whole = (site.returned).map(|step| readonly::ItemFlow {
+        read: readonly::Projection::NONE,
+        into: readonly::ItemPath::ROOT,
+        step,
+    });
+    let flows = (site.returned_flows.as_deref()).map_or(whole.as_slice(), Vec::as_slice);
+    for flow in flows {
+        let (root, into) = (&mut s.returns_protected, &mut s.returned_items);
+        readonly::returned_into(root, into, produced.as_ref(), items, *flow, &relabel);
+    }
 }
 
 /// `MUT112` return flow: what the project calls whose results the function may return
@@ -1514,6 +1527,7 @@ fn apply_edge(
     transfer(index, target, local, &edge, &lead, rewrite);
     target.join_removes_kept(facts.removes_kept());
     if index.typed_writes == crate::TypedWrites::Propagated
+        && !site.passes_copies()
         && (!facts.typed_field_write_sites.is_empty() || !facts.mutated_param_paths.is_empty())
     {
         // The functions the chains gain at this call: the callee, and the one iterating it.
@@ -1622,13 +1636,6 @@ fn transfer(
     //    so its blocking effects never reach the caller.
     t.offloads_blocking_params |= caller_params(facts.offloads_blocking_params, bc);
 
-    // Shared state that outlives the call.
-    if facts.changes_globals() && !t.changes_globals() {
-        t.change_shared_state(|f| f.globals = true);
-    }
-    add_cell_changes(t, local, site, bc, facts);
-    add_handed_changes(t, local, site, bc, facts);
-
     // b. Execution effects, with the shortest chain to each. An effect whose guard the call
     //    decides against does not run here; the others take the call's guards and the
     //    callee's undecided tests of caller inputs (except of an attribute the caller assigns
@@ -1647,9 +1654,14 @@ fn transfer(
         let Some(tail) = arrival.tail() else {
             continue;
         };
-        let Some(mut through) =
-            guards::through_call(site, bc, facts.exec_guards.get(e), &index.param_capacities)
-        else {
+        let handed = index.handed_call(site);
+        let Some(mut through) = guards::through_call(
+            site,
+            bc,
+            facts.exec_guards.get(e),
+            handed.map(|(by, call)| (&by.helper, &call.guards)),
+            &index.param_capacities,
+        ) else {
             continue;
         };
         through.guards.inputs.retain(|g| {
@@ -1677,6 +1689,19 @@ fn transfer(
             }
         }
     }
+
+    // A worker in another process changes copies of the arguments and module state of its own:
+    // only what it runs reaches the caller.
+    if site.passes_copies() {
+        return;
+    }
+
+    // Shared state that outlives the call.
+    if facts.changes_globals() && !t.changes_globals() {
+        t.change_shared_state(|f| f.globals = true);
+    }
+    add_cell_changes(t, local, site, bc, facts);
+    add_handed_changes(t, local, site, bc, facts);
 
     // c. Mutation & state effects.
     if site.recv_is_self && callee.owner_class_qualname.is_some() {
@@ -1746,7 +1771,7 @@ fn transfer(
         match &o.param {
             Some((p, None)) => {
                 for path in paths {
-                    t.note_param_change(*p, path.clone(), memo(path));
+                    t.note_keyed_param_change(*p, path.clone(), memo(path), facts.store_keys(i));
                 }
                 if let Some(attrs) = facts.changed_param_attrs.get(&i) {
                     t.changed_param_attrs
@@ -1876,34 +1901,50 @@ fn transfer_typed_writes(
     let origin = |k: usize| bc.params.get(k);
     for w in indirect_writes(index, site, bc, callee, facts, lead) {
         // A new object the caller hands over and the helper does not keep is under
-        // construction.
+        // construction: its attributes and its items, which the argument itself holds.
         let construction = match (w.through, here) {
-            (Through::Instance, Some(r)) if !may_keep_at_call(facts, w.param, site, bc) => {
+            (Through::Instance | Through::Items, Some(r))
+                if !may_keep_at_call(facts, w.param, site, bc) =>
+            {
                 r.through_arg(Some(w.origin), true)
             }
             _ => Construction::No,
         };
         let via_chain = w.via_chain(lead);
-        insert_site(
-            t,
-            caller,
-            TypedFieldWriteSite {
-                class_qualname: w.class.to_owned(),
-                attr: w.attr.to_owned(),
-                kind: w.kind,
-                span: site.span,
-                obj_params: w.obj_params,
-                fresh: w.origin.fresh,
-                key: None,
-                construction,
-                // The caller's own write gains no function of a chain.
-                contexts: if via_chain.is_empty() { 0 } else { contexts },
-                via_chain,
-                through_protocol: false,
-                key_from: EntryKey::Written,
-                passed: false,
-            },
-        );
+        let written = TypedFieldWriteSite {
+            class_qualname: w.class.to_owned(),
+            attr: w.attr.to_owned(),
+            kind: w.kind,
+            span: site.span,
+            obj_params: w.obj_params,
+            fresh: w.origin.fresh,
+            key: None,
+            construction,
+            // The caller's own write gains no function of a chain.
+            contexts: if via_chain.is_empty() { 0 } else { contexts },
+            via_chain,
+            through_protocol: false,
+            key_from: EntryKey::Written,
+            passed: false,
+        };
+        // A helper storing the items of constant keys writes those entries, as a store of the
+        // caller's own under each key does.
+        match w.keys {
+            Some(keys) => {
+                for key in keys {
+                    let key = key.clone();
+                    insert_site(
+                        t,
+                        caller,
+                        TypedFieldWriteSite {
+                            key,
+                            ..written.clone()
+                        },
+                    );
+                }
+            }
+            None => insert_site(t, caller, written),
+        }
     }
     // A callee's site, as the caller keeps it.
     let copy = |w: &TypedFieldWriteSite| TypedFieldWriteSite {
@@ -2154,6 +2195,9 @@ pub(crate) enum Through {
     Field,
     /// `helper(obj)` writing attributes of a parameter the helper does not type.
     Instance,
+    /// `helper(imports)` changing the items of the instance of a project class holding items it
+    /// is handed, also one an attribute holds (`helper(obj.imports)`).
+    Items,
 }
 
 /// A typed field write a call makes through one of its arguments, which the callee cannot tie
@@ -2174,6 +2218,10 @@ pub(crate) struct IndirectWrite<'a> {
     /// field's value and the callee changes that receiver in place: the caller's own change at
     /// the call, with no hops, as a builtin container's changing method makes it.
     pub kind: WriteKind,
+    /// What the callee's changes of the value itself store or remove
+    /// ([`EffectSummary::param_store_keys`]): the write changes the entries of those keys
+    /// (`None`: entries heki cannot tell).
+    pub keys: Option<&'a BTreeSet<Option<String>>>,
 }
 
 impl IndirectWrite<'_> {
@@ -2240,10 +2288,11 @@ pub(crate) fn indirect_writes<'a>(
         // `EffectSummary::entry_change_params`), each its own write: a helper may leave one to
         // an allowed callee and make the other itself. A helper writing the value's own
         // attributes writes those, as `obj.attr.x = v` does.
-        if let Some((class, attr)) = &origin.typed_field {
-            let obj_params = match &origin.param {
-                Some((p, Some(path))) if path == attr => 1u64 << p,
-                _ => 0,
+        for (class, attr, obj_params) in origin.fields() {
+            let through = if attr == crate::ITEMS_ATTR {
+                Through::Items
+            } else {
+                Through::Field
             };
             // The method's body runs at the call itself (no function iterating its generator
             // in between).
@@ -2253,23 +2302,26 @@ pub(crate) fn indirect_writes<'a>(
                     paths.contains(""),
                     WriteKind::ContainerMut,
                     WriteKind::IndirectHelper,
+                    facts.store_keys(param),
                 ),
                 (
                     facts.entry_change_params >> param & 1 != 0,
                     WriteKind::ItemMut,
                     WriteKind::IndirectItemMut,
+                    None,
                 ),
             ];
-            for (changed, own, through_helper) in kinds {
+            for (changed, own, through_helper, keys) in kinds {
                 if changed {
                     out.push(IndirectWrite {
                         param,
                         origin,
-                        through: Through::Field,
+                        through,
                         class,
                         attr,
                         obj_params,
                         kind: if at_call { own } else { through_helper },
+                        keys,
                     });
                 }
             }
@@ -2288,6 +2340,7 @@ pub(crate) fn indirect_writes<'a>(
                             attr,
                             obj_params: origin.may_params,
                             kind: WriteKind::IndirectHelper,
+                            keys: None,
                         }),
                 );
             }

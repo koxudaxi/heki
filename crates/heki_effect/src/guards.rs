@@ -58,7 +58,7 @@ impl EffectGuards {
     /// The guards of two occurrences together: the tests both need, lazy initialization only
     /// when both are lazy (from the parameters of either), and a bounded queue only when both
     /// wait on the same one.
-    fn join(&mut self, other: &Self) {
+    pub(crate) fn join(&mut self, other: &Self) {
         self.inputs.retain(|g| other.inputs.contains(g));
         self.once_per = self.once_per.zip(other.once_per).map(|(a, b)| a | b);
         self.bounded_queue = self
@@ -623,19 +623,31 @@ pub(crate) struct Through {
 
 /// Map the guards `callee` of one effect of `bc` across `site`: `None` when an argument or a
 /// test the caller has made decides a guard against the effect (it does not run here). A queue
-/// a call binds is bounded when `capacities` shows what it gives the parameter bounded.
+/// a call binds is bounded when `capacities` shows what it gives the parameter bounded. At the
+/// site of a callable a project helper runs (`CallSite::handed_by`), `handed` is the helper as
+/// the call binds it and the guards of its own calls of the parameter: the effect runs only
+/// where the helper's call does, so those are mapped across the call first.
 pub(crate) fn through_call(
     site: &CallSite,
     bc: &BoundCallee,
     callee: Option<&EffectGuards>,
+    handed: Option<(&BoundCallee, &EffectGuards)>,
     capacities: &ParamCapacities,
 ) -> Option<Through> {
-    let mut guards = EffectGuards {
-        inputs: site.guards.iter().cloned().collect(),
-        once_per: site.once_per,
-        bounded_queue: None,
+    let Through {
+        mut guards,
+        mut once_loops,
+    } = match handed {
+        Some((helper, calls)) => through_call(site, helper, Some(calls), None, capacities)?,
+        None => Through {
+            guards: EffectGuards {
+                inputs: site.guards.iter().cloned().collect(),
+                once_per: site.once_per,
+                bounded_queue: None,
+            },
+            once_loops: site.once_loops,
+        },
     };
-    let mut once_loops = site.once_loops;
     let Some(callee) = callee else {
         return Some(Through { guards, once_loops });
     };
@@ -1541,8 +1553,9 @@ pub fn loop_bit(lp: &NaturalLoop) -> u64 {
     1u64 << lp.depth.saturating_sub(1).min(63)
 }
 
-/// The bit of the loop a builtin runs a callable in once per item (`Runner::PerItem`), at a
-/// call inside `depth` loops: it is one level deeper than every loop around the call.
+/// The bit of the loop a builtin or a pool runs a callable in once per item
+/// (`CallSite::per_item`), at a call inside `depth` loops: it is one level deeper than every
+/// loop around the call.
 pub fn per_item_bit(depth: u16) -> u64 {
     1u64 << depth.min(63)
 }

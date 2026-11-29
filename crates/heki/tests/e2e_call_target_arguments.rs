@@ -271,7 +271,7 @@ fn an_effect_boundary_reaches_a_call_with_the_arguments_of_a_target() {
     let p = Project::new("call_target_arguments_boundary");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.view.render\", \"pkg.view.plain\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.types.DataType(is_dict=True)\", 'os.getenv(key=\"HOME\")']\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.view.render\", \"pkg.view.plain\", \"pkg.view.home\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.types.DataType(is_dict=True)\", 'os.getenv(key=\"HOME\")']\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/types.py", TYPES)
@@ -294,8 +294,15 @@ fn an_effect_boundary_reaches_a_call_with_the_arguments_of_a_target() {
         )
     };
     // A boundary reaches every call of its scope functions' callees, whichever branch runs; a
-    // target with an argument list names nothing outside the project.
-    assert_eq!(reports(&p), vec![reached("render"), reached("plain")]);
+    // library function's position binds the parameter its stubs declare there (`key`).
+    let home = report(
+        "pkg/view.py",
+        16,
+        12,
+        "EFF201",
+        "`home` calls `os.getenv(key=\"HOME\")`, which effect boundary `pure` forbids",
+    );
+    assert_eq!(reports(&p), vec![reached("render"), reached("plain"), home]);
 }
 
 #[test]
@@ -328,7 +335,7 @@ fn an_argument_list_heki_cannot_read_is_a_configuration_error() {
     for (i, target) in [
         "DataType(is_dict=True",
         "DataType()",
-        "DataType(True)",
+        "DataType(is_dict=True, True)",
         "DataType(is_dict=yes)",
         "DataType(is_dict=True, is_dict=False)",
         "DataType(is_dict=True is_list=False)",
@@ -1394,9 +1401,10 @@ def positions_unpacked_at_the_call(xs: list):
 /// Calling a `functools.partial` object calls the callable it holds with the positions it holds
 /// first and its keywords, which a keyword the call writes replaces: the call of the object is
 /// the call site, where the callable runs (the `partial(...)` call only keeps the arguments, so
-/// with `references = "calls"` it is no reference there). An object the function does not make
-/// through copies, or a call unpacking a mapping that may replace the keywords it holds, is not
-/// followed; one only returned is a reference, which passes no arguments.
+/// with `references = "calls"` it is no reference there). An object made on two paths passes
+/// the keywords its type keeps, those both objects hold. An object handed in, or a call
+/// unpacking a mapping that may replace the keywords it holds, is not followed; one only
+/// returned is a reference, which passes no arguments.
 #[test]
 fn a_call_of_a_partial_object_passes_what_the_object_holds() {
     let p = Project::new("call_target_arguments_partial");
@@ -1438,6 +1446,7 @@ fn a_call_of_a_partial_object_passes_what_the_object_holds() {
                 "MUT204",
                 "`constructs` constructs `pkg.sig.Record` outside the call owners of `records`",
             ),
+            call(52, 5, "made_on_two_paths", "plain(kind=True)"),
             report(
                 "pkg/use.py",
                 56,
@@ -1446,6 +1455,94 @@ fn a_call_of_a_partial_object_passes_what_the_object_holds() {
                 "`kept_for_later` hands on `pkg.sig.Record` outside the call owners of `records`",
             ),
             call(65, 5, "positions_unpacked_at_the_call", "two(kind=True)"),
+        ]
+    );
+}
+
+const HELD_FLAG: &str = r#"from functools import partial
+
+from pkg.sig import plain
+
+FLAG = partial(plain, kind=True)
+"#;
+
+const HELD_ELSEWHERE: &str = r#"from functools import partial
+
+from pkg import flags
+from pkg.sig import plain
+
+TEXT = partial(plain, kind="row")
+NUMBER = partial(plain, kind=3)
+NOTHING = partial(plain, kind=None)
+FRACTION = partial(plain, kind=1.5)
+EITHER = {"a": partial(plain, kind=True), "b": partial(plain, kind=False)}
+WRAPPED = {"a": partial(flags.FLAG)}
+OPENED = {"a": partial(flags.FLAG, **{"kind": False})}
+"#;
+
+const HELD_ELSEWHERE_USE: &str = r#"from pkg.held import EITHER, FRACTION, NOTHING, NUMBER, OPENED, TEXT, WRAPPED
+
+
+def text():
+    TEXT()
+
+
+def number():
+    NUMBER()
+
+
+def nothing():
+    NOTHING()
+
+
+def fraction():
+    FRACTION()
+
+
+def either(key):
+    EITHER[key]()
+
+
+def wrapped():
+    WRAPPED["a"]()
+
+
+def opened():
+    OPENED["a"]()
+"#;
+
+/// A `functools.partial` object of another module, a module global or a table's item, passes
+/// the constants it holds as the call written out does. A float names no argument value; two
+/// items holding different values pass neither; a partial of a global's partial passes what the
+/// inner one holds unless the outer one replaces it, and a mapping it unpacks may replace any.
+#[test]
+fn a_partial_object_read_elsewhere_passes_the_constants_it_holds() {
+    let p = Project::new("call_target_arguments_partial_elsewhere");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"plain(kind=True)\", \"plain(kind='row')\", \"plain(kind=3)\", \"plain(kind=None)\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/sig.py", DISPLAY_SIGNATURES)
+    .write("pkg/flags.py", HELD_FLAG)
+    .write("pkg/held.py", HELD_ELSEWHERE)
+    .write("pkg/use.py", HELD_ELSEWHERE_USE);
+    let call = |line: u64, func: &str, target: &str| {
+        report(
+            "pkg/use.py",
+            line,
+            5,
+            "MUT204",
+            &format!("`{func}` calls `{target}` outside the call owners of `c`"),
+        )
+    };
+    assert_eq!(
+        reports(&p),
+        vec![
+            call(5, "text", "plain(kind='row')"),
+            call(9, "number", "plain(kind=3)"),
+            call(13, "nothing", "plain(kind=None)"),
+            call(25, "wrapped", "plain(kind=True)"),
         ]
     );
 }
@@ -1534,6 +1631,240 @@ def copy_either(model: DataType | Reference):
 def library_class():
     return BaseModel.model_construct()
 "#;
+
+const COPIED: &str = r#"import copy
+
+
+class Ref:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+class Hooked:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __copy__(self) -> "Hooked":
+        return self
+
+    def __deepcopy__(self, memo: dict) -> "Hooked":
+        return self
+
+
+def duplicate(ref: Ref) -> Ref:
+    return copy.copy(ref)
+
+
+def duplicate_deep(ref: Ref) -> Ref:
+    return copy.deepcopy(ref)
+
+
+def duplicate_hooked(item: Hooked) -> Hooked:
+    return copy.copy(item)
+
+
+def duplicate_hooked_deep(item: Hooked) -> Hooked:
+    return copy.deepcopy(item)
+
+
+def duplicate_anything(value):
+    return copy.copy(value)
+
+
+def duplicate_list(names: list[str]) -> list[str]:
+    return copy.deepcopy(names)
+
+
+def duplicate_by_keyword(ref: Ref) -> Ref:
+    return copy.copy(x=ref)
+
+
+def duplicate_with_memo(ref: Ref, memo: dict) -> Ref:
+    return copy.deepcopy(ref, memo)
+
+
+def duplicate_with_memo_keyword(ref: Ref, memo: dict) -> Ref:
+    return copy.deepcopy(ref, memo=memo)
+
+
+def duplicate_unpacked(refs: list[Ref]) -> Ref:
+    return copy.copy(*refs)
+
+
+class Items:
+    def __init__(self, names: list[str]) -> None:
+        self.names = names
+
+    def __iter__(self):
+        return iter(self.names)
+
+
+def listed(items: Items) -> list[str]:
+    return list(items)
+
+
+def duplicate_class() -> type[Ref]:
+    return copy.copy(Ref)
+"#;
+
+/// `copy.copy` and `copy.deepcopy` make a new instance of their argument's class where the copy
+/// protocol copies its attributes: a class target counts them as constructions. A class whose
+/// own copy hook decides the copy, a value of no class heki knows, a library class, a deep copy
+/// handed a `memo` (which may already hold the copy), `*` unpacking, a container built from an
+/// instance's items, and a copy of a class object (which is the class itself) are no
+/// construction of a project class.
+#[test]
+fn a_copy_constructs_its_arguments_class() {
+    let p = Project::new("call_target_arguments_copies");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"refs\"\ntargets = [\"pkg.models.Ref\", \"pkg.models.Hooked\", \"pkg.models.Items\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/models.py", COPIED);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert!(code == 0 || code == 1, "exit {code}: {stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut found: Vec<(u64, String)> = diags
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT204")
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["message"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    found.sort();
+    let constructs = |line: u64, func: &str| {
+        (
+            line,
+            format!("`{func}` constructs `pkg.models.Ref` outside the call owners of `refs`"),
+        )
+    };
+    assert_eq!(
+        found,
+        vec![
+            constructs(21, "duplicate"),
+            constructs(25, "duplicate_deep"),
+            constructs(45, "duplicate_by_keyword"),
+        ]
+    );
+}
+
+const REPLACED: &str = r#"import copy
+import dataclasses
+from dataclasses import dataclass, replace
+from typing import NamedTuple
+
+
+@dataclass(frozen=True)
+class Ref:
+    name: str
+    kind: bool = False
+
+
+class Pair(NamedTuple):
+    left: int
+    right: int
+
+
+@dataclass
+class Own:
+    name: str
+
+    def __replace__(self, **changes) -> "Own":
+        return self
+
+
+class Plain:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+def renamed(ref: Ref) -> Ref:
+    return replace(ref, name="x")
+
+
+def kind(ref: Ref) -> Ref:
+    return dataclasses.replace(ref, kind=True)
+
+
+def copied(ref: Ref) -> Ref:
+    return copy.replace(ref, name="x")
+
+
+def pair(p: Pair) -> Pair:
+    return copy.replace(p, left=1)
+
+
+def own(o: Own) -> Own:
+    return copy.replace(o, name="x")
+
+
+def own_by_dataclasses(o: Own) -> Own:
+    return replace(o, name="x")
+
+
+def plain(p: Plain) -> Plain:
+    return replace(p, name="x")
+
+
+def plain_copy(p: Plain) -> Plain:
+    return copy.replace(p, name="x")
+
+
+def anything(value):
+    return replace(value, name="x")
+
+
+def unpacked(refs: list[Ref]) -> Ref:
+    return replace(*refs)
+
+
+def of_class() -> Ref:
+    return replace(Ref, name="x")
+"#;
+
+/// `dataclasses.replace` and `copy.replace` call the class of their original with the changes:
+/// a class target counts them as constructions, and an argument target reads the changes as
+/// keywords of the call. `copy.replace` runs the `__replace__` a dataclass or a named tuple
+/// gets, and a class's own `__replace__` decides what it returns (`dataclasses.replace` does
+/// not call it). A replace of an instance of a plain class raises, and one of a class object, of
+/// a value of no class heki knows, or one `*` unpacking passes, builds nothing heki claims.
+#[test]
+fn a_replace_constructs_its_arguments_class() {
+    let p = Project::new("call_target_arguments_replaces");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"refs\"\ntargets = [\"pkg.models.Ref\", \"pkg.models.Pair\", \"pkg.models.Own\", \"pkg.models.Plain\"]\n\n[[tool.heki.call-owners]]\nname = \"kinds\"\ntargets = [\"pkg.models.Ref(kind=True)\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/models.py", REPLACED);
+    let built = |line: u64, func: &str, target: &str, contract: &str| {
+        report(
+            "pkg/models.py",
+            line,
+            12,
+            "MUT204",
+            &format!("`{func}` constructs `{target}` outside the call owners of `{contract}`"),
+        )
+    };
+    let refs = |line: u64, func: &str, class: &str| {
+        built(line, func, &format!("pkg.models.{class}"), "refs")
+    };
+    assert_eq!(
+        reports(&p),
+        vec![
+            refs(32, "renamed", "Ref"),
+            built(36, "kind", "pkg.models.Ref(kind=True)", "kinds"),
+            refs(36, "kind", "Ref"),
+            refs(40, "copied", "Ref"),
+            refs(44, "pair", "Pair"),
+            refs(52, "own_by_dataclasses", "Own"),
+        ]
+    );
+}
 
 /// The catalog's builders of a pydantic model (Layer 2 `builds_receiver`) construct the class of
 /// their receiver from the field values they take: `model_construct` from its keywords,

@@ -8,8 +8,8 @@ use super::{
     is_summarized_function, qualifiers, split_top_level,
 };
 use crate::ModuleInput;
+use crate::types::HeldKeywords;
 
-use crate::types::MAX_NAMED;
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
 use heki_ir::{
@@ -117,11 +117,7 @@ pub(super) fn named_value(
     decls: &ModuleDecls,
     stores: &GlobalStores<'_>,
 ) -> Option<String> {
-    let global = |var: VarId| match shape.inst(shape.copy_root(var)).map(|i| &i.kind) {
-        Some(InstKind::LoadGlobal { name, .. }) => Some(name.as_str()),
-        _ => None,
-    };
-    if let Some(name) = global(value) {
+    if let Some(name) = module_read(shape, value) {
         let own = if decls.classes.contains_key(name) || decls.functions.contains_key(name) {
             stores.once(name)
         } else {
@@ -133,9 +129,22 @@ pub(super) fn named_value(
         return decls.fixed_import(name).cloned();
     }
     match shape.inst(shape.copy_root(value)).map(|i| &i.kind) {
-        Some(InstKind::AttrLoad { obj, attr, .. }) => {
-            Some(format!("{}.{attr}", decls.fixed_import(global(*obj)?)?))
-        }
+        Some(InstKind::AttrLoad { obj, attr, .. }) => Some(format!(
+            "{}.{attr}",
+            decls.fixed_import(module_read(shape, *obj)?)?
+        )),
+        _ => None,
+    }
+}
+
+/// The module-level name `var` reads: a global, or in a class body a name the body binds but
+/// has not bound on the way to the read, or deleted (`copy = staticmethod(partial(copy))`).
+/// A class body looks such a name up in the module's globals, then the builtins, never in an
+/// enclosing function. In a function body the same read is of an unbound local.
+fn module_read<'s>(shape: &FnShape<'s>, var: VarId) -> Option<&'s str> {
+    match shape.inst(shape.copy_root(var)).map(|i| &i.kind) {
+        Some(InstKind::LoadGlobal { name, .. }) => Some(name.as_str()),
+        Some(InstKind::LoadName { name, .. }) if shape.f.is_class_body => Some(name.as_str()),
         _ => None,
     }
 }
@@ -474,8 +483,7 @@ fn bound_on_paths(
         }
     }
     let one_name = paths.len() == 1 && !defined;
-    (!paths.is_empty() && !one_name && paths.len() + usize::from(defined) <= MAX_NAMED)
-        .then_some((paths, defined))
+    (!paths.is_empty() && !one_name).then_some((paths, defined))
 }
 
 /// The value `staticmethod(value)` wraps, when `value` holds such a call of the builtin
@@ -523,10 +531,7 @@ fn partial_of(
             star_from: None,
             ..
         }) => {
-            let module = match shape.inst(shape.copy_root(*recv)).map(|i| &i.kind) {
-                Some(InstKind::LoadGlobal { name, .. }) => decls.fixed_import(name)?,
-                _ => return None,
-            };
+            let module = decls.fixed_import(module_read(shape, *recv)?)?;
             (format!("{module}.{method}"), args, kwargs)
         }
         _ => return None,
@@ -535,9 +540,13 @@ fn partial_of(
         return None;
     };
     (partial == "functools.partial" && kwargs.iter().all(|(k, _)| k.is_some())).then_some(())?;
+    let fact = |v| {
+        let name_of = |n| named_value(shape, n, decls, stores);
+        crate::partial::held_fact(|d| shape.inst(d), name_of, &|_| None, v)
+    };
     Some(PartialAttr {
         callable: named_value(shape, callable, decls, stores)?,
-        keywords: !kwargs.is_empty(),
+        keywords: HeldKeywords::of(kwargs, fact),
         is_static,
     })
 }
@@ -556,14 +565,10 @@ fn called_name(
             ..
         }) => named_value(shape, *callee, decls, stores),
         // A name of an imported module (`models.CharField(...)`).
-        Some(InstKind::MethodCall { recv, method, .. }) => {
-            match shape.inst(shape.copy_root(*recv)).map(|i| &i.kind) {
-                Some(InstKind::LoadGlobal { name, .. }) => {
-                    Some(format!("{}.{method}", decls.fixed_import(name)?))
-                }
-                _ => None,
-            }
-        }
+        Some(InstKind::MethodCall { recv, method, .. }) => Some(format!(
+            "{}.{method}",
+            decls.fixed_import(module_read(shape, *recv)?)?
+        )),
         _ => None,
     }
 }
@@ -676,8 +681,8 @@ pub(super) fn abc_registrations(
 ) -> BTreeMap<String, BTreeSet<String>> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (qualname, class) in &decls.classes {
-        for (head, _) in &class.decorators {
-            if let Some(receiver) = head.strip_suffix(".register") {
+        for dec in &class.decorators {
+            if let Some(receiver) = dec.head.strip_suffix(".register") {
                 (out.entry(receiver.to_owned()).or_default())
                     .insert(format!("{}.{qualname}", decls.module_name));
             }

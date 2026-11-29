@@ -97,6 +97,120 @@ pub struct AllowedExample {
     pub path: PathBuf,
 }
 
+/// A site an effect boundary with `unresolved = "report"` cannot judge, one of those its
+/// `unresolved-calls`, `unresolved-writes`, or `unresolved-reads` report stands for.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(untagged)]
+pub enum UnresolvedSite {
+    Call(UnresolvedCall),
+    // Before `Write`, whose fields a read has too: an untagged value takes the first variant
+    // that reads it, and only a read has `access`.
+    Read(UnresolvedRead),
+    Write(UnresolvedWrite),
+}
+
+/// A call whose code heki does not follow: a call it resolves to no function, or a call of a
+/// function whose body it does not model or only a stub declares.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[schemars(deny_unknown_fields)]
+pub struct UnresolvedCall {
+    /// The file, as reports print paths.
+    #[serde(serialize_with = "report_path")]
+    #[schemars(with = "String")]
+    pub path: PathBuf,
+    /// The 1-based line of the call.
+    pub line: u32,
+    /// The 1-based byte column of the call.
+    pub column: u32,
+    /// The function holding the call, by fully qualified name; the scope function itself, at
+    /// its definition, when its own body is the one heki does not follow.
+    pub function: String,
+    /// The method or value called (`get` of `table.get(...)`, `handler` of `handler(...)`),
+    /// `null` for a value computed in place (`make()(...)`); for a body heki does not follow,
+    /// that function, by fully qualified name.
+    pub callee: Option<String>,
+    /// Why heki does not follow it: the reasons `heki recommend` gives for a call it resolves
+    /// to no function (`unannotated-parameter`, `callable-value`, `call-result`,
+    /// `unknown-member`, ...), `unmodeled-body` for a body heki does not model (`eval`, a body
+    /// too large), or `stub-body` for a function only a stub declares.
+    pub reason: String,
+    /// The parameter the reason is about (`unannotated-parameter`, `unresolved-annotation`).
+    pub parameter: Option<String>,
+}
+
+/// A write, on an object of unknown class, of an attribute the boundary names.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[schemars(deny_unknown_fields)]
+pub struct UnresolvedWrite {
+    /// The file, as reports print paths.
+    #[serde(serialize_with = "report_path")]
+    #[schemars(with = "String")]
+    pub path: PathBuf,
+    /// The 1-based line of the write.
+    pub line: u32,
+    /// The 1-based byte column of the write.
+    pub column: u32,
+    /// The function holding the write, by fully qualified name.
+    pub function: String,
+    /// The attribute written; `null` for a name computed at run time (`setattr(obj, name, v)`).
+    pub attribute: Option<String>,
+    /// How it is written, as `heki inspect` names write kinds (`direct_attr`, `set_attr`,
+    /// `container_mut`, ...).
+    pub kind: String,
+}
+
+/// A read, on an object of unknown class, of an attribute the boundary names, or a read under a
+/// name heki cannot read on an object that may have one.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[schemars(deny_unknown_fields)]
+pub struct UnresolvedRead {
+    /// The file, as reports print paths.
+    #[serde(serialize_with = "report_path")]
+    #[schemars(with = "String")]
+    pub path: PathBuf,
+    /// The 1-based line of the read.
+    pub line: u32,
+    /// The 1-based byte column of the read.
+    pub column: u32,
+    /// The function holding the read, by fully qualified name.
+    pub function: String,
+    /// The attribute read; `null` for a name computed at run time (`getattr(obj, name)`,
+    /// `vars(obj).pop(name)`).
+    pub attribute: Option<String>,
+    /// How it is read: `direct_attr`, `get_attr` (also `object.__getattribute__`), `has_attr`,
+    /// or `dict_direct` (an item of `__dict__` or `vars(obj)`).
+    pub kind: String,
+    /// `read`: what tells a read from a write, which has the other fields too.
+    pub access: ReadAccess,
+}
+
+/// The `access` of an [`UnresolvedRead`].
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadAccess {
+    Read,
+}
+
+impl UnresolvedSite {
+    pub fn path_mut(&mut self) -> &mut PathBuf {
+        match self {
+            Self::Call(c) => &mut c.path,
+            Self::Read(r) => &mut r.path,
+            Self::Write(w) => &mut w.path,
+        }
+    }
+}
+
 /// Minimal byte-span text edit (preserves formatting and comments).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -211,6 +325,12 @@ pub struct Diagnostic {
     /// only when above 1.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub sites: u32,
+    /// Every site of an effect boundary's `unresolved-calls`, `unresolved-writes`, or
+    /// `unresolved-reads` report (`sites` counts them), ordered by path, line, and column: those
+    /// the walk from the scope function records, not the code behind them, which heki does not
+    /// follow. Written to JSON only when not empty; no other output writes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_sites: Vec<UnresolvedSite>,
     /// What the report shares with others that output may fold into one: the blocking root cause
     /// and effect of an `async def` boundary (`EFF101` / `EFF105`), with the blocking call a
     /// helper on its chain makes, so that sites reaching the API through different helpers stay
@@ -375,7 +495,10 @@ pub enum OutputFormat {
     Full,
     Concise,
     Json,
-    Github,
+    /// GitHub Actions workflow commands, for a run that fails on reports at `fail_on`.
+    Github {
+        fail_on: Severity,
+    },
     Sarif,
 }
 
@@ -435,7 +558,7 @@ pub fn render(
             s.push('\n');
             s
         }
-        OutputFormat::Github => render_github(diags),
+        OutputFormat::Github { fail_on } => render_github(diags, fail_on),
         OutputFormat::Sarif => {
             let mut s = serde_json::to_string_pretty(&sarif(diags, failures, source_line))
                 .expect("a `serde_json::Value` always serializes");
@@ -673,14 +796,33 @@ fn gh_escape(s: &str, property: bool) -> String {
     out
 }
 
-fn render_github(diags: &[Diagnostic]) -> String {
+/// One workflow command per report. Its level is the report's severity when the report fails the
+/// run at `fail_on` ([`Diagnostic::fails_run`]), and `warning` when it does not: GitHub shows an
+/// `error` annotation as a failure, which such a report does not cause.
+fn render_github(diags: &[Diagnostic], fail_on: Severity) -> String {
     let mut out = String::new();
     for d in diags {
+        let level = if d.fails_run(fail_on) {
+            d.severity
+        } else {
+            Severity::Warning
+        };
         let label = d.certainty.label().map(|l| format!(" ({l})"));
+        let mut body = d.message.clone();
+        for r in &d.related {
+            let _ = write!(
+                body,
+                "\nrelated: {}:{}:{}: {}",
+                path_text(&r.path),
+                r.line,
+                r.column,
+                r.message
+            );
+        }
         let _ = writeln!(
             out,
             "::{} file={},line={},col={},title={}::{}",
-            d.severity.word(),
+            level.word(),
             gh_escape(&path_text(&d.path), true),
             d.line,
             d.column,
@@ -688,7 +830,7 @@ fn render_github(diags: &[Diagnostic]) -> String {
                 &format!("heki {}{}", d.rule_code, label.unwrap_or_default()),
                 true
             ),
-            gh_escape(&d.message, false)
+            gh_escape(&body, false)
         );
     }
     out
@@ -910,9 +1052,13 @@ pub enum BaselineVersion {
     /// Counts violation sites, without telling the heuristic ones apart: any of them may be
     /// exact.
     V2,
-    /// Counts violation sites, and how many of them were heuristic ([`BASELINE_VERSION`]).
+    /// Counts violation sites, and how many of them were heuristic: what this heki writes for a
+    /// file without groups.
     #[default]
     V3,
+    /// Version 3 with groups that give entries a reason ([`BaselineGroups`]): what this heki
+    /// writes for a file with a group.
+    V4,
 }
 
 impl BaselineVersion {
@@ -921,7 +1067,8 @@ impl BaselineVersion {
         match number {
             None | Some(1) => Some(Self::V1),
             Some(2) => Some(Self::V2),
-            Some(BASELINE_VERSION) => Some(Self::V3),
+            Some(3) => Some(Self::V3),
+            Some(BASELINE_VERSION) => Some(Self::V4),
             Some(_) => None,
         }
     }
@@ -931,7 +1078,8 @@ impl BaselineVersion {
         match self {
             Self::V1 => 1,
             Self::V2 => 2,
-            Self::V3 => BASELINE_VERSION,
+            Self::V3 => 3,
+            Self::V4 => BASELINE_VERSION,
         }
     }
 
@@ -939,26 +1087,30 @@ impl BaselineVersion {
     pub fn unit(self) -> CountUnit {
         match self {
             Self::V1 => CountUnit::Diagnostics,
-            Self::V2 | Self::V3 => CountUnit::Sites,
+            Self::V2 | Self::V3 | Self::V4 => CountUnit::Sites,
         }
     }
 
     /// Whether an entry records how many of its sites were heuristic.
     pub fn records_heuristic(self) -> bool {
-        self == Self::V3
+        self >= Self::V3
     }
 
     /// Whether a report whose shortest chain ends in another call than the one it names
     /// ([`Diagnostic::key_target`]) is keyed by the chain's call. Earlier files keyed it by the
     /// call it names.
     fn keys_by_chain_call(self) -> bool {
-        self == Self::V3
+        self >= Self::V3
+    }
+
+    /// Whether entries can be in groups.
+    fn has_groups(self) -> bool {
+        self == Self::V4
     }
 }
 
-/// The baseline format this version writes: counts are violation sites, with the heuristic ones
-/// among them.
-pub const BASELINE_VERSION: u32 = 3;
+/// The newest baseline format this heki reads and writes ([`BaselineVersion::V4`]).
+pub const BASELINE_VERSION: u32 = 4;
 
 /// The sites (or diagnostics) of a baseline key: an entry's allowance, or what a run found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1010,6 +1162,17 @@ impl std::iter::Sum for Tally {
 pub struct RatchetBaseline {
     pub counts: BTreeMap<BaselineKey, Tally>,
     pub version: BaselineVersion,
+    pub groups: BaselineGroups,
+}
+
+/// The groups of a baseline of version 4: each says why its entries are allowed. They are no
+/// part of a key or a count.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineGroups {
+    /// The reason of each group, by name.
+    pub reasons: BTreeMap<String, String>,
+    /// The group of each entry that is in one.
+    pub of: BTreeMap<BaselineKey, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1063,6 +1226,20 @@ pub enum BaselineError {
     Version { path: PathBuf, version: u32 },
     #[error("baseline {path} lists {key} more than once; keep one entry")]
     Duplicate { path: PathBuf, key: BaselineKey },
+    #[error(
+        "baseline {path} has groups, which version {version} does not have; set `version = {BASELINE_VERSION}`"
+    )]
+    GroupsBeforeV4 { path: PathBuf, version: u32 },
+    #[error("baseline {path} declares group `{name}` more than once")]
+    DuplicateGroup { path: PathBuf, name: String },
+    #[error("baseline {path} gives group `{name}` a blank reason")]
+    BlankReason { path: PathBuf, name: String },
+    #[error("baseline {path} puts {key} in group `{name}`, which no `[[groups]]` declares")]
+    UnknownGroup {
+        path: PathBuf,
+        key: Box<BaselineKey>,
+        name: String,
+    },
 }
 
 impl heki_env::Explain for BaselineError {
@@ -1100,11 +1277,40 @@ impl heki_env::Explain for BaselineError {
                 format!("the baseline lists {key} more than once"),
                 "keep one of the entries",
             ),
+            Self::GroupsBeforeV4 { path, version } => (
+                path,
+                format!("the baseline has groups, which version {version} does not have"),
+                "set `version = 4`, or remove the groups",
+            ),
+            Self::DuplicateGroup { path, name } => (
+                path,
+                format!("the baseline declares group `{name}` more than once"),
+                "keep one `[[groups]]` of the name",
+            ),
+            Self::BlankReason { path, name } => (
+                path,
+                format!("baseline group `{name}` has a blank reason"),
+                "say why the entries of the group are allowed",
+            ),
+            Self::UnknownGroup { path, key, name } => (
+                path,
+                format!(
+                    "baseline entry {key} is in group `{name}`, which no `[[groups]]` declares"
+                ),
+                "declare the group with a `name` and a `reason`, or name a declared one",
+            ),
+        };
+        let docs = match self {
+            Self::GroupsBeforeV4 { .. }
+            | Self::DuplicateGroup { .. }
+            | Self::BlankReason { .. }
+            | Self::UnknownGroup { .. } => heki_env::Docs::BaselineReasons,
+            _ => heki_env::Docs::Baselines,
         };
         heki_env::Problem::new(message)
             .at_file(path)
             .help(help)
-            .docs(heki_env::Docs::Baselines)
+            .docs(docs)
     }
 }
 
@@ -1117,9 +1323,24 @@ struct BaselineFile {
     /// ([`BaselineVersion`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     version: Option<u32>,
+    /// The groups entries can be in, each with the reason its entries are allowed, sorted by
+    /// name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<BaselineGroup>,
     /// The reports the baseline allows, sorted by path, qualified name, rule code, and target.
     #[serde(default)]
     entries: Vec<BaselineEntry>,
+}
+
+/// A group of baseline entries.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+struct BaselineGroup {
+    /// The name entries give in `group`; no two groups share one.
+    name: String,
+    /// Why the entries of the group are allowed; not blank.
+    reason: String,
 }
 
 /// The entry of a group names no file or function. One written before a group was keyed by its
@@ -1146,12 +1367,16 @@ struct BaselineEntry {
     /// version 3.
     #[serde(default, skip_serializing_if = "is_zero")]
     heuristic: u32,
+    /// The name of the group the entry is in, one of `groups`; left out for an entry in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    group: Option<String>,
 }
 
 /// The JSON Schema of a baseline file of `version`, for its contents read as JSON (the file is
 /// TOML, and a TOML parser gives the same values). Each version keeps the meaning its files
 /// were written with: version 1 counts diagnostics and has no `version`, or 1; version 2 counts
-/// sites; version 3 also counts the heuristic ones.
+/// sites; version 3 also counts the heuristic ones; version 4 adds groups.
 pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
     let number = version.number();
     let mut schema = heki_env::published_schema::<BaselineFile>(
@@ -1171,6 +1396,10 @@ pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
             "3: the counts are violation sites, and `heuristic` says how many of them were heuristic.",
             "How many violation sites the entry allows.",
         ),
+        BaselineVersion::V4 => (
+            "4: version 3, with groups that give entries a reason.",
+            "How many violation sites the entry allows.",
+        ),
     };
     schema["properties"]["version"] = serde_json::json!({
         "description": version_note,
@@ -1182,11 +1411,22 @@ pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
     }
     let entry = &mut schema["$defs"]["BaselineEntry"]["properties"];
     entry["count"]["description"] = count_note.into();
+    let entry = entry.as_object_mut().expect("an entry has properties");
     if !version.records_heuristic() {
-        entry
+        entry.remove("heuristic");
+    }
+    if version.has_groups() {
+        schema["$defs"]["BaselineGroup"]["properties"]["reason"]["pattern"] = r"\S".into();
+    } else {
+        entry.remove("group");
+        let file = schema["properties"]
             .as_object_mut()
-            .expect("an entry has properties")
-            .remove("heuristic");
+            .expect("a file has properties");
+        file.remove("groups");
+        let defs = schema["$defs"]
+            .as_object_mut()
+            .expect("a file has definitions");
+        defs.remove("BaselineGroup");
     }
     schema
 }
@@ -1203,7 +1443,55 @@ impl RatchetBaseline {
         Self {
             counts: counts.into_iter().filter(|(_, c)| c.count > 0).collect(),
             version: BaselineVersion::V3,
+            groups: BaselineGroups::default(),
         }
+    }
+
+    /// This baseline rewritten to allow `counts` ([`Self::from_counts`]), each entry in the group
+    /// of the entry it comes from ([`Self::group_passed_to`]; `entries` from
+    /// [`Self::entries_of`]): a new report is in no group. A group left without entries is
+    /// dropped, and the file has version 4 only while it has a group.
+    pub fn rewritten(
+        &self,
+        counts: BTreeMap<BaselineKey, Tally>,
+        entries: &BTreeMap<BaselineKey, BaselineKey>,
+    ) -> Self {
+        let mut out = Self::from_counts(counts);
+        out.groups.of = (out.counts.keys())
+            .filter_map(|key| Some((key.clone(), self.group_passed_to(key, entries)?.clone())))
+            .collect();
+        let used: BTreeSet<&String> = out.groups.of.values().collect();
+        out.groups.reasons = (self.groups.reasons.iter())
+            .filter(|(name, _)| used.contains(name))
+            .map(|(name, reason)| (name.clone(), reason.clone()))
+            .collect();
+        if !out.groups.reasons.is_empty() {
+            out.version = BaselineVersion::V4;
+        }
+        out
+    }
+
+    /// The group a rewrite puts the entry `key` in: the group of the entry its reports were
+    /// counted under (`entries`, else its own); for an import cycle group, the one named by every
+    /// entry holding it (the entry it shrank or split from).
+    fn group_passed_to(
+        &self,
+        key: &BaselineKey,
+        entries: &BTreeMap<BaselineKey, BaselineKey>,
+    ) -> Option<&String> {
+        if !key.is_group() {
+            return self.groups.of.get(entries.get(key).unwrap_or(key));
+        }
+        let mut holders = (self.counts.keys())
+            .filter(|entry| entry.holds(key))
+            .map(|entry| self.groups.of.get(entry));
+        let first = holders.next()??;
+        holders.all(|group| group == Some(first)).then_some(first)
+    }
+
+    /// The entries in no group.
+    pub fn ungrouped(&self) -> impl Iterator<Item = &BaselineKey> {
+        (self.counts.keys()).filter(|key| !self.groups.of.contains_key(key))
     }
 
     /// Compare current diagnostic counts against baseline (monotonic shrink). A group is
@@ -1265,6 +1553,14 @@ impl RatchetBaseline {
         out
     }
 
+    /// Whether the stale entry `entry` ([`Self::compare`]) still allows more than `found`, the
+    /// sites of its key with others the comparison did not see (reports a run withholds): in
+    /// this baseline's terms for a key of one place; a group entry can shrink to the groups of
+    /// [`StaleEntry::within`] whatever else is found.
+    pub fn shrinks(&self, entry: &StaleEntry, found: Tally) -> bool {
+        entry.key.is_group() || entry.allowed.shrinks_to(found, self.version)
+    }
+
     /// The key this baseline holds the report `d` under: its own, or, for a report of a name an
     /// import takes (`Diagnostic::key_module`) that this baseline has no entry for, the entry of
     /// the module, as baselines wrote it before reports named the import.
@@ -1284,6 +1580,24 @@ impl RatchetBaseline {
             }
             _ => key,
         }
+    }
+
+    /// The entry of this baseline ([`Self::key_of`]) that each key of `diags` in the written
+    /// format comes from, where the two differ: the entry of a module, for the reports of the
+    /// names it covers, which `--update-baseline` writes per name.
+    pub fn entries_of(
+        &self,
+        diags: &[Diagnostic],
+        key_path: &dyn Fn(&Path) -> String,
+    ) -> BTreeMap<BaselineKey, BaselineKey> {
+        (diags.iter())
+            .filter_map(|d| {
+                let path = key_path(&d.path);
+                let written = baseline_key(d, path.clone(), BaselineVersion::V3);
+                let entry = self.key_of(d, path);
+                (entry != written).then_some((written, entry))
+            })
+            .collect()
     }
 
     /// The counts of `diags` per key of this baseline ([`Self::key_of`]), in its unit.
@@ -1326,6 +1640,30 @@ impl RatchetBaseline {
             path: path.to_path_buf(),
             version: file.version.unwrap_or_default(),
         })?;
+        let groups_before_v4 =
+            !file.groups.is_empty() || file.entries.iter().any(|e| e.group.is_some());
+        if groups_before_v4 && !version.has_groups() {
+            return Err(BaselineError::GroupsBeforeV4 {
+                path: path.to_path_buf(),
+                version: version.number(),
+            });
+        }
+        let mut groups = BaselineGroups::default();
+        for g in file.groups {
+            if g.reason.trim().is_empty() {
+                return Err(BaselineError::BlankReason {
+                    path: path.to_path_buf(),
+                    name: g.name,
+                });
+            }
+            if groups.reasons.contains_key(&g.name) {
+                return Err(BaselineError::DuplicateGroup {
+                    path: path.to_path_buf(),
+                    name: g.name,
+                });
+            }
+            groups.reasons.insert(g.name, g.reason);
+        }
         // heki writes one entry per key; two (a hand merge of two baselines) would add their
         // allowances up, while each recorded the same findings.
         let mut counts = BTreeMap::new();
@@ -1348,18 +1686,38 @@ impl RatchetBaseline {
                     key,
                 });
             }
+            if let Some(name) = e.group {
+                if !groups.reasons.contains_key(&name) {
+                    return Err(BaselineError::UnknownGroup {
+                        path: path.to_path_buf(),
+                        key: Box::new(key),
+                        name,
+                    });
+                }
+                groups.of.insert(key.clone(), name);
+            }
             let tally = Tally {
                 count: e.count,
                 heuristic: e.heuristic,
             };
             counts.insert(key, tally);
         }
-        Ok(Self { counts, version })
+        Ok(Self {
+            counts,
+            version,
+            groups,
+        })
     }
 
     pub fn to_toml_string(&self) -> String {
         let file = BaselineFile {
             version: Some(self.version.number()),
+            groups: (self.groups.reasons.iter())
+                .map(|(name, reason)| BaselineGroup {
+                    name: name.clone(),
+                    reason: reason.clone(),
+                })
+                .collect(),
             entries: self
                 .counts
                 .iter()
@@ -1370,6 +1728,7 @@ impl RatchetBaseline {
                     target: k.target.clone(),
                     count,
                     heuristic,
+                    group: self.groups.of.get(k).cloned(),
                 })
                 .collect(),
         };
@@ -1456,6 +1815,11 @@ fn counted_by(
 mod tests {
     use super::*;
 
+    /// The `github` format of a run with the default `fail-on`.
+    const GITHUB: OutputFormat = OutputFormat::Github {
+        fail_on: Severity::Error,
+    };
+
     fn key(path: &str, qualname: &str, target: &str) -> BaselineKey {
         BaselineKey {
             path: path.into(),
@@ -1491,6 +1855,7 @@ mod tests {
             contract_locations: Vec::new(),
             fix: None,
             sites: 1,
+            unresolved_sites: Vec::new(),
             fold_key: None,
             open_records: Vec::new(),
             contracts: Vec::new(),
@@ -1515,6 +1880,7 @@ mod tests {
         let baseline = RatchetBaseline {
             counts: BTreeMap::from([(k1.clone(), sites(1, 0)), (k2.clone(), sites(2, 0))]),
             version: BaselineVersion::V3,
+            groups: BaselineGroups::default(),
         };
         let current = BTreeMap::from([(k1.clone(), sites(2, 0)), (k2.clone(), sites(1, 0))]);
         let cmp = baseline.compare(&current);
@@ -1545,6 +1911,7 @@ mod tests {
             let baseline = RatchetBaseline {
                 counts: BTreeMap::from([(k.clone(), allowed)]),
                 version,
+                groups: BaselineGroups::default(),
             };
             let cmp = baseline.compare(&BTreeMap::from([(k.clone(), found)]));
             (!cmp.regressions.is_empty(), !cmp.stale_entries.is_empty())
@@ -1675,7 +2042,7 @@ mod tests {
             .to_string();
         assert_eq!(
             err,
-            "baseline b.toml has version 7; this heki reads versions 1 to 3"
+            "baseline b.toml has version 7; this heki reads versions 1 to 4"
         );
     }
 
@@ -1826,6 +2193,49 @@ mod tests {
     }
 
     #[test]
+    fn github_body_lists_related_locations_on_one_command_line() {
+        let mut d = diag(2, "EFF101", "calls `f`");
+        d.related = vec![
+            RelatedLocation {
+                path: PathBuf::from("src/b\r\n::error::x.py"),
+                line: 3,
+                column: 1,
+                span: Span { start: 0, end: 0 },
+                message: "100% a\r\n::error file=z::forged".into(),
+            },
+            RelatedLocation {
+                path: PathBuf::from("src/c.py"),
+                line: 4,
+                column: 2,
+                span: Span { start: 0, end: 0 },
+                message: "then `g`".into(),
+            },
+        ];
+        let none = |_: &Path, _: u32| None;
+        let out = render(&[d], &[], GITHUB, &Stylesheet::plain(), &none);
+        assert_eq!(
+            out,
+            "::error file=src/a.py,line=2,col=5,title=heki EFF101::calls `f`\
+             %0Arelated: src/b%0D%0A::error::x.py:3:1: 100%25 a%0D%0A::error file=z::forged\
+             %0Arelated: src/c.py:4:2: then `g`\n"
+        );
+        assert_eq!(out.lines().count(), 1);
+        assert!(!out.contains('\r'));
+    }
+
+    #[test]
+    fn github_without_related_entries_prints_the_message_alone() {
+        let mut d = diag(2, "EFF101", "a: b, c");
+        d.related.clear();
+        d.path = PathBuf::from("src/x,y:z.py");
+        let none = |_: &Path, _: u32| None;
+        assert_eq!(
+            render(&[d], &[], GITHUB, &Stylesheet::plain(), &none),
+            "::error file=src/x%2Cy%3Az.py,line=2,col=5,title=heki EFF101::a: b, c\n"
+        );
+    }
+
+    #[test]
     fn formats_render_every_style() {
         let mut diags = vec![diag(2, "MUT201", "write, outside: owners\nsecond")];
         diags[0].help = Some("use the store".into());
@@ -1849,14 +2259,8 @@ mod tests {
             "src/a.py:2:5: MUT201 write, outside: owners\nsecond\n"
         );
         assert_eq!(
-            render(
-                &diags,
-                &[],
-                OutputFormat::Github,
-                &Stylesheet::plain(),
-                &line
-            ),
-            "::error file=src/a.py,line=2,col=5,title=heki MUT201::write, outside: owners%0Asecond\n"
+            render(&diags, &[], GITHUB, &Stylesheet::plain(), &line),
+            "::error file=src/a.py,line=2,col=5,title=heki MUT201::write, outside: owners%0Asecond%0Arelated: src/b.py:3:1: calls helper\n"
         );
         let json: Vec<Diagnostic> = serde_json::from_str(&render(
             &diags,
@@ -1917,16 +2321,24 @@ mod tests {
             ),
             "src/a.py:2:5: EFF102 [heuristic] m\nsrc/a.py:3:5: MUT201 m\n"
         );
+        // A heuristic report fails the run only at `fail-on = "warning"`.
         assert_eq!(
+            render(&diags, &[], GITHUB, &Stylesheet::plain(), &none),
+            "::warning file=src/a.py,line=2,col=5,title=heki EFF102 (heuristic)::m\n\
+             ::error file=src/a.py,line=3,col=5,title=heki MUT201::m\n"
+        );
+        let failing_on_warnings = OutputFormat::Github {
+            fail_on: Severity::Warning,
+        };
+        assert!(
             render(
                 &diags,
                 &[],
-                OutputFormat::Github,
+                failing_on_warnings,
                 &Stylesheet::plain(),
                 &none
-            ),
-            "::error file=src/a.py,line=2,col=5,title=heki EFF102 (heuristic)::m\n\
-             ::error file=src/a.py,line=3,col=5,title=heki MUT201::m\n"
+            )
+            .starts_with("::error file=src/a.py,line=2,col=5,title=heki EFF102 (heuristic)::m\n")
         );
         let json: serde_json::Value = serde_json::from_str(&render(
             &diags,

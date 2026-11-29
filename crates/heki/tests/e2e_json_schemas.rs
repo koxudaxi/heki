@@ -188,6 +188,23 @@ targets = [\"Model.value\"]
 allowed-readers = [\"app.Store.*\"]
 ";
 
+const BLIND: &str = "\
+def run(text, thing):
+    thing.value = text.strip()
+    return thing.value
+";
+
+const BOUNDARY: &str = "\
+[[tool.heki.effect-boundaries]]
+name = \"blind\"
+scopes = [\"app.run\"]
+write-universe = [\"Model.value\"]
+allow-writes = []
+read-universe = [\"Model.value\"]
+allow-reads = []
+unresolved = \"report\"
+";
+
 fn check_json(p: &Project, args: &[&str]) -> Vec<Value> {
     let mut all = vec!["check", "--output-format", "json"];
     all.extend_from_slice(args);
@@ -217,11 +234,17 @@ fn the_diagnostics_array_meets_its_schema() {
         ],
     );
     let counted = project("schema_check_sites", READERS, &[("app.py", HELPER_READS)]);
+    let blind = project(
+        "schema_check_unresolved_sites",
+        BOUNDARY,
+        &[("app.py", &format!("{BLIND}\n\n{HELPER_READS}"))],
+    );
     let mut all = Vec::new();
     for (p, args) in [
         (&chain, vec!["--heuristic"]),
         (&owners, vec!["--select", "MUT201"]),
         (&counted, vec!["--select", "MUT203"]),
+        (&blind, vec!["--select", "EFF201"]),
     ] {
         let found = check_json(p, &args);
         assert!(!found.is_empty());
@@ -235,6 +258,9 @@ fn the_diagnostics_array_meets_its_schema() {
         "RelatedLocation",
         "TextEdit",
         "AllowedExample",
+        "UnresolvedCall",
+        "UnresolvedRead",
+        "UnresolvedWrite",
         "Span",
     ] {
         assert_all_used(&schema, std::slice::from_ref(&all), name, &[]);
@@ -390,6 +416,23 @@ target = \"a, b\"
 count = 1
 ";
 
+const V4: &str = "\
+version = 4
+
+[[groups]]
+name = \"legacy\"
+reason = \"Predates the rule.\"
+
+[[entries]]
+path = \"a.py\"
+qualname = \"handler\"
+rule_code = \"EFF101\"
+target = \"time.sleep\"
+count = 2
+heuristic = 1
+group = \"legacy\"
+";
+
 #[test]
 fn every_baseline_version_heki_reads_meets_its_schema() {
     let p = project(
@@ -400,7 +443,7 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
             "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
         )],
     );
-    let schemas: Vec<Value> = (1..=3).map(|v| schema(&format!("baseline-{v}"))).collect();
+    let schemas: Vec<Value> = (1..=4).map(|v| schema(&format!("baseline-{v}"))).collect();
     for (v, schema) in schemas.iter().enumerate() {
         assert_closed_and_described(&format!("baseline-{}", v + 1), schema);
     }
@@ -417,7 +460,22 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
     p.write("empty.toml", "version = 3\nentries = []\n");
     assert_valid(&schemas[2], &baseline_json(&p.read("empty.toml")));
 
-    for (version, text) in [(1, V1), (2, V2), (3, V3)] {
+    // The file heki writes with a group.
+    p.write("grouped.toml", V4);
+    assert_eq!(
+        p.heki(&["check", "--baseline", "grouped.toml", "--update-baseline"])
+            .0,
+        0
+    );
+    let written = baseline_json(&p.read("grouped.toml"));
+    assert_eq!(written["version"], json!(4));
+    assert_valid(&schemas[3], &written);
+    // A blank reason is refused.
+    let mut blank = baseline_json(V4);
+    blank["groups"][0]["reason"] = json!(" ");
+    assert!(!errors(&schemas[3], &blank).is_empty());
+
+    for (version, text) in [(1, V1), (2, V2), (3, V3), (4, V4)] {
         p.write("old.toml", text);
         // The file is one this heki reads.
         let (code, out, err) = p.heki(&["check", "--baseline", "old.toml"]);
@@ -437,6 +495,10 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
     }
     let v3 = baseline_json(V3);
     assert_all_used(&schemas[2], std::slice::from_ref(&v3), "BaselineEntry", &[]);
+    let v4 = baseline_json(V4);
+    for def in ["BaselineEntry", "BaselineGroup"] {
+        assert_all_used(&schemas[3], std::slice::from_ref(&v4), def, &[]);
+    }
     // Version 1 files may leave out `version`, and say it is 1.
     let mut one = baseline_json(V1);
     one["version"] = json!(1);
@@ -836,6 +898,7 @@ fn the_inspect_output_meets_its_schema() {
         "Returns",
         "OriginsInfo",
         "SharedWith",
+        "CalleeEntry",
         "CallersInfo",
         "CallerEntry",
         "Report",
@@ -848,10 +911,10 @@ fn the_inspect_output_meets_its_schema() {
         "Candidate",
         "InspectError",
     ] {
-        // `Report` flattens a diagnostic: its two properties written only for some reports are
-        // used by the `check` test.
+        // `Report` flattens a diagnostic: its properties written only for some reports are used
+        // by the `check` test.
         let unused: &[&str] = if name == "Report" {
-            &["allowed_examples", "sites"]
+            &["allowed_examples", "sites", "unresolved_sites"]
         } else {
             &[]
         };

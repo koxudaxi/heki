@@ -12,6 +12,7 @@
 //! - Family 4 (`IMP`): Imports (`IMP101`, `IMP102`, `IMP104`, `IMP201`, `IMP202`, `IMP301`,
 //!   `IMP302`)
 
+pub mod allowance_uses;
 pub mod blind_spots;
 pub mod census;
 mod contracts;
@@ -55,6 +56,7 @@ pub use selection::{
 };
 pub use snapshot::{SNAPSHOT_FILE, SnapshotError, SummarySnapshot};
 
+use allowance_uses::AllowanceUses;
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
@@ -530,13 +532,13 @@ pub const CORE_RULES: &[RuleMeta] = &[
         code: "EFF102",
         slug: "loop-unpooled-client",
         family: RuleFamily::Eff,
-        certainty: Certainty::Heuristic,
+        certainty: Certainty::Exact,
         activation: Activation::Default,
         consequence: Consequence::Slowdown,
         size_dependent_fix: false,
         unsafe_fix: false,
         auto_fix_default: false,
-        summary: "Allocating an unpooled HTTP/DB/RPC client or sessionless request inside a loop.",
+        summary: "A loop over data whose every iteration makes an unpooled HTTP/DB/RPC client or a sessionless request; its heuristic reports, a loop that can make one on every iteration.",
         doc: include_str!("../rule-docs/EFF102.md"),
     },
     RuleMeta {
@@ -556,13 +558,13 @@ pub const CORE_RULES: &[RuleMeta] = &[
         code: "EFF105",
         slug: "async-blocking-fs",
         family: RuleFamily::Eff,
-        certainty: Certainty::Heuristic,
+        certainty: Certainty::Exact,
         activation: Activation::OptIn,
         consequence: Consequence::Slowdown,
         size_dependent_fix: false,
         unsafe_fix: false,
         auto_fix_default: false,
-        summary: "Opt-in: blocking local filesystem I/O reachable from `async def`.",
+        summary: "Opt-in: a call in `async def` that always runs blocking local filesystem I/O on the event loop; its heuristic reports, a call that can reach it.",
         doc: include_str!("../rule-docs/EFF105.md"),
     },
     RuleMeta {
@@ -707,6 +709,19 @@ pub const CORE_RULES: &[RuleMeta] = &[
         auto_fix_default: false,
         summary: "Reaching a forbidden effect (directly or through calls) from a declared `effect-boundaries` scope.",
         doc: include_str!("../rule-docs/EFF201.md"),
+    },
+    RuleMeta {
+        code: "EFF202",
+        slug: "path-boundary-violation",
+        family: RuleFamily::Eff,
+        certainty: Certainty::Heuristic,
+        activation: Activation::Contract,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        summary: "Reading, copying, or listing a file whose path is built from a constant path below a root of a declared `path-boundaries` contract, in one of its scopes.",
+        doc: include_str!("../rule-docs/EFF202.md"),
     },
     RuleMeta {
         code: "DATA101",
@@ -980,13 +995,16 @@ pub enum RuleConfigError {
         section: &'static str,
         target: String,
     },
-    /// A container entry (`Class.attr["key"]`) among read targets.
+    /// A container entry (`Class.attr["key"]`) or items (`Class[*]`) among read targets.
     #[error(
-        "invalid {section} target `{target}`: a container entry (`Class.attr[\"key\"]`) is a write target only; reads are of `Class.attr`"
+        "invalid {section} target `{target}`: a container entry (`Class.attr[\"key\"]`) or the items of a class (`Class[*]`) is a write target only; reads are of `Class.attr`"
     )]
     ItemTarget {
         section: &'static str,
         target: String,
+        /// The target names the items of a class (`Class[*]`, `Class["key"]`), not an entry of
+        /// an attribute's container.
+        items: bool,
     },
     #[error(
         "unknown `forbid` token `{token}` in effect-boundaries `{boundary}` (expected {expected})"
@@ -1006,10 +1024,22 @@ pub enum RuleConfigError {
     },
     #[error("effect-boundaries `{0}` sets `allow-writes` but no `write-universe`")]
     AllowWritesWithoutUniverse(String),
+    #[error("effect-boundaries `{0}` sets `allow-reads` but no `read-universe`")]
+    AllowReadsWithoutUniverse(String),
     #[error(
         "effect-boundaries `{0}` sets `import-probes = \"report\"` but does not forbid `reads-environment`"
     )]
     ImportProbesWithoutEnvironment(String),
+    #[error("effect-boundaries `{boundary}` has the lambda scope `{entry}`, which names no module")]
+    BadLambdaScope { boundary: String, entry: String },
+    #[error("effect-boundaries `{0}` sets `self-type` but has no lambda scope")]
+    SelfTypeWithoutLambdas(String),
+    #[error("`self-type` `{class}` of effect-boundaries `{boundary}` names no class in `{module}`")]
+    SelfTypeNamesNoClass {
+        boundary: String,
+        class: String,
+        module: String,
+    },
     /// A mode key of a contract (`fresh-objects`, `unresolved`) with an unknown value.
     #[error("unknown `{key}` value `{value}` in {section} `{contract}` (expected {expected})")]
     UnknownMode {
@@ -1098,6 +1128,16 @@ pub enum RuleConfigError {
     },
     #[error("{0} `invalidation` contracts declared; at most {MAX_INVALIDATIONS} are supported")]
     TooManyInvalidations(usize),
+    /// A `forbid` token or a `roots` entry of a path boundary heki cannot read.
+    #[error(
+        "invalid `{key}` entry `{value}` in path-boundaries `{contract}` (expected {expected})"
+    )]
+    PathBoundaryEntry {
+        contract: String,
+        key: &'static str,
+        value: String,
+        expected: &'static str,
+    },
 }
 
 impl Explain for RuleConfigError {
@@ -1123,13 +1163,24 @@ impl Explain for RuleConfigError {
                 problem.help("write a target as a class and its attribute: `\"pkg.model.DataModel.fields\"`, `\"DataModel.*\"`"),
                 in_table(section, "", None, Some(target)),
             ),
-            Self::ItemTarget { section, target } => (
-                problem.help("a read target is `Class.attr`: drop the `[\"key\"]`, or make the entry a `write-owners` target"),
+            Self::ItemTarget { section, target, items } => (
+                problem.help(if *items {
+                    "a read target is `Class.attr`: name an attribute of the class, or make the entry a `write-owners` target"
+                } else {
+                    "a read target is `Class.attr`: drop the `[\"key\"]`, or make the entry a `write-owners` target"
+                }),
                 in_table(section, "", None, Some(target)),
             ),
             Self::UnknownForbid { boundary: name, token, values, .. } => (
                 problem.did_you_mean(near(token, values)),
                 boundary(name, "forbid", Some(token)),
+            ),
+            Self::PathBoundaryEntry { contract, key, value, .. } => (
+                match *key {
+                    "forbid" => problem.did_you_mean(near(value, eff_rules::PATH_OPERATIONS)),
+                    _ => problem.help("write a root as a directory relative to the project root, with `/` between its names: `\"tests/data/expected\"`"),
+                },
+                in_table("path-boundaries", contract, Some(key), Some(value)),
             ),
             Self::MissingTargets { boundary: name, token, key } => (
                 problem.help(format!("add `{key}` to the boundary, or take `{token}` out of `forbid`")),
@@ -1139,9 +1190,25 @@ impl Explain for RuleConfigError {
                 problem.help("add `write-universe`, the attributes whose writes the boundary judges; `allow-writes` lists the ones of them it allows"),
                 boundary(name, "allow-writes", None),
             ),
+            Self::AllowReadsWithoutUniverse(name) => (
+                problem.help("add `read-universe`, the attributes whose reads the boundary judges; `allow-reads` lists the ones of them it allows"),
+                boundary(name, "allow-reads", None),
+            ),
             Self::ImportProbesWithoutEnvironment(name) => (
                 problem.help("add `reads-environment` to `forbid`, or remove `import-probes`"),
                 boundary(name, "import-probes", None),
+            ),
+            Self::BadLambdaScope { boundary: name, entry } => (
+                problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`"),
+                boundary(name, "scopes", Some(entry)),
+            ),
+            Self::SelfTypeWithoutLambdas(name) => (
+                problem.help("`self-type` types the first parameter of the lambdas the boundary's lambda scopes select: add one (`\"pkg.gates:<lambda>\"`), or remove `self-type`"),
+                boundary(name, "self-type", None),
+            ),
+            Self::SelfTypeNamesNoClass { boundary: name, class, .. } => (
+                problem.help("name a project class as the lambdas' module names it, or by its full dotted name"),
+                boundary(name, "self-type", Some(class)),
             ),
             Self::UnknownMode { section, contract, key, value, values, .. } => (
                 problem.did_you_mean(near(value, values)),
@@ -1224,6 +1291,9 @@ pub struct CheckExtras<'a> {
     /// The Python version the project targets (`target-version`, else `requires-python`): what
     /// a report's help and fix may use (`MUT118` recommends the builtin `sentinel` from 3.15).
     pub runtime: RuntimeProfile,
+    /// Where the rules mark the allowance entries that allow an access (`unused-allowances`);
+    /// `None` when no contract judges its allowances.
+    pub allowance_uses: Option<&'a AllowanceUses>,
 }
 
 /// The project root and how module names derive from the paths below it.
@@ -1312,6 +1382,8 @@ pub(crate) struct CheckContext<'a> {
     layout: Option<ProjectLayout<'a>>,
     /// [`CheckExtras::runtime`].
     pub runtime: RuntimeProfile,
+    /// [`CheckExtras::allowance_uses`].
+    pub allowance_uses: Option<&'a AllowanceUses>,
 }
 
 /// Whether [`check_project`] runs the rule `code` on the file at the project-relative `rel_path`:
@@ -1366,6 +1438,7 @@ pub fn check_project(
             .then(|| heki_effect::MustExplainer::new(index)),
         layout: Some(extras.layout),
         runtime: extras.runtime,
+        allowance_uses: extras.allowance_uses,
     };
     let mut out = Vec::new();
     mut_rules::mut101_mut111(&cx, &mut out);
@@ -1389,6 +1462,7 @@ pub fn check_project(
         snapshot::mut103(&cx, snap, &mut out);
     }
     let readonly = mut_rules::ReadOnlyReturns::new(&cx)?;
+    let path_boundaries = eff_rules::PathBoundaries::new(&cx)?;
     // Assumption A1(b) is project-wide: one module patching `builtins` taints them all.
     let opt_opts = heki_soundness::AnalysisOptions {
         project_patches_builtins: extras.project_patches_builtins.unwrap_or_else(|| {
@@ -1409,6 +1483,7 @@ pub fn check_project(
                 eff_rules::eff117(&cx, view, u, &mut d);
             }
             eff_rules::eff118(&cx, u, &mut d);
+            project::exemption_without_reason(&cx, u, &mut d);
             mut_rules::mut106(&cx, u, &mut d);
             mut_rules::mut202(&cx, u, &readonly, &mut d);
             mut_rules::mut119(&cx, u, &mut d);
@@ -1421,6 +1496,7 @@ pub fn check_project(
             eff_rules::eff114(&cx, u, &mut d);
             eff_rules::eff115(&cx, u, &mut d);
             eff_rules::eff116(&cx, u, &mut d);
+            eff_rules::eff202(&cx, &path_boundaries, u, &mut d);
             data_rules::data101(&cx, u, &mut d);
             opt_rules::opt(&cx, u, &opt_opts, &mut d);
             opt_rules::opt112(&cx, u, &mut d);
@@ -1517,6 +1593,7 @@ impl<'a> CheckContext<'a> {
             layout: None,
             // No rule runs over the declarations alone.
             runtime: config.runtime_profile(),
+            allowance_uses: None,
         }
     }
 
@@ -1669,6 +1746,18 @@ impl<'a> CheckContext<'a> {
             .collect()
     }
 
+    /// The listed decorators each project function carries (`FileSummary::exempt_marks`), for
+    /// the contracts' `exempt-decorators`; empty while no contract lists one.
+    pub fn decorated_functions(
+        &self,
+    ) -> FxHashMap<FuncKey, Vec<heki_effect::exempt_marks::ExemptMark>> {
+        let files = self.index.files.values();
+        let marks = files.flat_map(|file| file.exempt_marks());
+        marks
+            .map(|(key, marks)| (key.clone(), marks.to_vec()))
+            .collect()
+    }
+
     /// The reference sites of every summarized function (`FileSummary::reference_sites`), as
     /// [`Self::sites_by_caller`] keeps the call sites.
     pub fn reference_sites_by_caller(&self) -> SitesByCaller<'a> {
@@ -1705,17 +1794,21 @@ impl<'a> CheckContext<'a> {
         )
     }
 
+    /// The lines of `path`: a checked file's, or, for a file that is not checked, built from its
+    /// text. `None` when its text cannot be read; positions in it are then `(0, 0)`.
+    pub fn lines_of(&self, path: &Path) -> Option<Cow<'a, LineIndex>> {
+        if let Some(u) = self.unit(path) {
+            return Some(Cow::Borrowed(&u.lines));
+        }
+        let text = (self.text_of?)(path)?;
+        Some(Cow::Owned(LineIndex::from_source(&text)))
+    }
+
     /// A related location at `span` of `path`.
     pub fn related_at(&self, path: &Path, span: Span, message: String) -> RelatedLocation {
-        // A file that is not checked: the position comes from its text.
         let (line, column) = self
-            .unit(path)
-            .map(|u| u.lines.line_col(span.start))
-            .or_else(|| {
-                let text = (self.text_of?)(path)?;
-                Some(LineIndex::from_source(&text).line_col(span.start))
-            })
-            .unwrap_or((0, 0));
+            .lines_of(path)
+            .map_or((0, 0), |lines| lines.line_col(span.start));
         RelatedLocation {
             path: path.to_path_buf(),
             line,
@@ -1773,6 +1866,7 @@ impl<'a> CheckContext<'a> {
             contract_locations: Vec::new(),
             fix: None,
             sites: 1,
+            unresolved_sites: Vec::new(),
             fold_key: None,
             open_records: Vec::new(),
             contracts: Vec::new(),
@@ -1845,7 +1939,7 @@ impl NamePart {
         self.glob.as_ref()
     }
 
-    fn is_match(&self, name: &str) -> bool {
+    pub fn is_match(&self, name: &str) -> bool {
         self.glob
             .as_ref()
             .map_or(name == self.text, |glob| glob.is_match(name))

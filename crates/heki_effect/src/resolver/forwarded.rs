@@ -3,6 +3,7 @@
 //! decides [`FunctionDecl::returns_param`] of its such functions against what the callees
 //! return in pass 1, through any number of calls ([`complete`]).
 
+use super::binding::{Arguments, Bound};
 use super::{FunctionDecl, ModuleDecls, ProjectDecls, Symbol};
 use crate::types::Ty;
 use crate::{FuncKey, ModuleInput};
@@ -114,12 +115,24 @@ impl ForwardingCall {
 
     /// The parameter of the calling function the call binds to the parameter `k` of `callee`.
     fn binds(&self, callee: &FunctionDecl, k: u8) -> Option<u8> {
-        let k = usize::from(k);
-        match self.positional.get(k) {
-            Some(param) => *param,
-            None => (self.keywords.iter())
-                .find(|(name, _)| callee.keyword_param(name) == Some(k))
-                .map(|(_, param)| *param),
+        self.binds_past(callee, k, 0)
+    }
+
+    /// [`Self::binds`] of a call whose first `skipped` positions bind no parameter of `callee`
+    /// (the receiver of a static method called on an instance), as [`Arguments::bound`] binds
+    /// them.
+    pub(super) fn binds_past(&self, callee: &FunctionDecl, k: u8, skipped: usize) -> Option<u8> {
+        let positional = self.positional.get(skipped..).unwrap_or_default();
+        let call = Arguments {
+            positional: positional.len(),
+            first: 0,
+            keywords: &self.keywords,
+            unpacked: false,
+        };
+        match call.bound(callee, k) {
+            Bound::Position(p) => positional[p],
+            Bound::Keyword(i) => Some(self.keywords[i].1),
+            Bound::Twice | Bound::Unpacked | Bound::Unbound => None,
         }
     }
 }
@@ -300,7 +313,7 @@ fn decide<'d>(
 /// The declaration of `key`: the module's own functions are those of its file, since pass 1
 /// `project` may hold those of another file of the same module name (a `.py` implementation next
 /// to its `.pyi` stub).
-fn decl_of<'d>(
+pub(super) fn decl_of<'d>(
     decls: &'d ModuleDecls,
     project: &'d ProjectDecls,
     key: &FuncKey,
@@ -349,7 +362,7 @@ fn returned(node: &Node, facts: &Facts<Returned>) -> Option<Returned> {
 /// The project function `call` calls, as `project` names it, and its key: not a method, whose
 /// receiver or class a call by this name would not bind as a parameter, nor a function the
 /// project may bind again, whose call may run another object ([`ProjectDecls::call_rebound`]).
-fn callee<'p>(
+pub(super) fn callee<'p>(
     project: &'p ProjectDecls,
     call: &ForwardingCall,
 ) -> Option<(FuncKey, &'p FunctionDecl)> {

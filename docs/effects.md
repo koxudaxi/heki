@@ -1,19 +1,20 @@
 # Async and Execution Effects
 
-heki finds blocking calls in async code, database queries and clients in loops, and lock and task hazards, keeps scopes free of an effect with `effect-boundaries`, and reports functions that gained an effect with `heki snapshot`.
+heki finds blocking calls in async code, database queries and clients in loops, and lock and task hazards, keeps scopes free of an effect with `effect-boundaries` and away from the files below a directory with `path-boundaries` (experimental), and reports functions that gained an effect with `heki snapshot`.
 
 An effect is what a call does besides returning a value: it waits on the network, sends a query, takes a lock, writes a field. heki follows effects through helper calls and across files, so a report names the function that does the work and the chain of calls that leads to it. [Rules](rules/index.md) has one page per rule, and [Contracts](configuration.md#contracts) has every contract key.
 
 ## 🔍 What runs without configuration
 
-Two rules are exact and run by default, and two more are exact by default and are described with the problems they belong to. Their reports show the call chain, and an error fails `heki check`.
+Three rules are exact and run by default, and two more are exact by default and are described with the problems they belong to. Their reports show the call chain, and an error fails `heki check`.
 
 | Rule | Reports | Tier |
 | --- | --- | --- |
 | [`EFF101`](rules/async-blocking-call.md) | a call in an `async def` that always runs a network, database, subprocess, or sleep call that waits on the event loop, however many helpers below | exact, default |
+| [`EFF102`](rules/loop-unpooled-client.md) | a loop over data whose every iteration makes an HTTP, database, or RPC client, or a sessionless request | exact, default |
 | [`EFF103`](rules/loop-db-query.md) | a loop over data whose every iteration sends a database statement | exact, default |
 
-`EFF103` also has heuristic reports, where a premise of the claim is open (a loop that can run a query on every iteration). They appear with `--heuristic`.
+`EFF102` and `EFF103` also have heuristic reports, where a premise of the claim is open (a loop that can make a client or run a query on every iteration). They appear with `--heuristic`.
 
 `EFF103` knows Django's model managers from the ecosystem catalog. `Model.objects`, read on a model class or on `cls`, is the `Manager` Django adds, or the manager the model's body declares (`objects = StreamManager()`, a project subclass of `models.Manager`). Its query methods (`get`, `count`, `create`, `get_or_create`, `update`, ...) send a statement on every call, so calling one per item of a loop over data is an exact, default `EFF103` report; `filter`, `exclude`, and `all` only build a `QuerySet`. A method the manager adds is followed as project code. Some managers keep the report heuristic (with `--heuristic`) or unknown:
 
@@ -24,17 +25,51 @@ Two rules are exact and run by default, and two more are exact by default and ar
 
 `EFF109` (a lock taken again while it is held) is under [Exclusive use and lock safety](#a-lock-taken-again-while-it-is-held), and `EFF116` (a generator that nothing iterates) is on [State Ownership and Mutation](ownership.md#a-generator-that-is-never-iterated). Both are exact and run by default.
 
-One more rule runs by default only when you pass `--heuristic` (or set `lint.heuristic = true`), because it can be wrong about the code:
-
-| Rule | Reports | Tier |
-| --- | --- | --- |
-| [`EFF102`](rules/loop-unpooled-client.md) | an HTTP, database, or RPC client, or a sessionless request, created inside a loop | heuristic, runs with `--heuristic` |
-
-Two more rules that run the same way are about locks and cancellation: `EFF117` is under [Exclusive use and lock safety](#exclusive-use-and-lock-safety), and `EFF118` under [Resource and cancellation lifetimes](#resource-and-cancellation-lifetimes).
+Two rules run by default only when you pass `--heuristic` (or set `lint.heuristic = true`), because they can be wrong about the code. They are about locks and cancellation: `EFF117` is under [Exclusive use and lock safety](#exclusive-use-and-lock-safety), and `EFF118` under [Resource and cancellation lifetimes](#resource-and-cancellation-lifetimes).
 
 The knowledge base names the calls that wait. Besides `requests` and `httpx.Client`, it lists the synchronous clients of Xinference (`xinference_client.RESTfulClient` and the handles of its models) and of Supabase and PostgREST (`supabase.Client`, `postgrest.SyncPostgrestClient`): building a table query, including through `.not_`, sends nothing, and `execute()` waits for the server, so `EFF101` and `EFF103` report it there. Tier: exact, default ([`EFF101`](rules/async-blocking-call.md), [`EFF103`](rules/loop-db-query.md)).
 
+A call through a module object resolves as the same call through an import of the module: `importlib.import_module("time")` and `__import__("time")` with a constant name (a relative one anchored at a constant package or at `__package__`), `sys.modules["time"]` with a constant key, and `getattr(m, "sleep")` on such a module. `__import__("a.b")` gives the package `a`, and the module `a.b` when it takes names: a tuple, or a list nothing changes before the call, fixes that. So `importlib.import_module("time").sleep(1)` in an `async def` is reported as `time.sleep(1)` is. A name, a package, or names to take that heki cannot fix leave the call unresolved, and `sys.modules["m"]` is taken to hold the module `m`. Tier: exact, default ([`EFF101`](rules/async-blocking-call.md) and the other effect rules).
+
 `DATA101` (exact, default, [`loop-carried-concat`](rules/loop-carried-concat.md)) also reports an array grown through `numpy.r_[...]` or `numpy.c_[...]` on every iteration (`arr = np.r_[arr, chunk]`), also when a helper returns that concatenation (`arr = grow(arr, chunk)`), as it does for `numpy.hstack`.
+
+A function handed to a thread or process pool runs once per item for these rules:
+`executor.submit(f, ...)` in a loop counts as a call of `f` on every iteration, and
+`executor.map(f, items)` as one call of `f` per item, for the `concurrent.futures` executors;
+`loop.run_in_executor(executor, f, ...)` in a loop is the same. `EFF102` then reports a client `f`
+makes per item, and `EFF103` a query `f` sends per item. Through a pool both reports are heuristic
+(with `--heuristic`), since the pool runs `f` after `submit` returns. A worker in another process
+(`ProcessPoolExecutor`, `anyio.to_process.run_sync`) runs on copies of its arguments, so what it
+changes in them does not reach the caller, and rules that follow changes to the caller's objects
+do not follow it there.
+
+A function handed to a project helper runs where the helper calls it. heki follows a helper that
+calls its parameter (`each(items, visit)` calling `visit(item)`), directly, in a nested function,
+or by handing the parameter on to another project function: by name, as an attribute of an import
+(`helpers.each(items, visit)`), or as a method of its own receiver (`self.each(items, visit)`,
+where every project implementation of the method may run). A module handed as an argument is
+followed too: a helper that calls a member of a parameter with no annotation or one annotated
+`types.ModuleType` (`c.save(item)`) runs the module's function of that name when the caller
+passes a project module, also one that a function returns on every path. Where the helper calls
+its parameter itself and hands it on to no other call, the function runs on the helper's paths of
+that call: a call whose arguments fail the helper's test around it (`maybe(fetch, False)` with
+`if enabled: return fn()`) runs nothing there, and a helper that calls it on every normal return
+(`def call(fn): return fn()`) gives the exact `EFF101` report the direct call gives, when that call
+can be no other value (a helper that may replace it first, `if not enabled: fn = noop`, keeps the
+heuristic report). Otherwise
+`EFF101` reports a blocking call reached this way as heuristic (with `--heuristic`). Nothing runs on the caller's thread through
+a generator function, an `async def` the call does not await, or a function an offloading
+decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
+helper, a function the helper hands the value on to, or the function handed over.
+
+In an [effect boundary](#contracts-for-execution-effects) (`EFF201`, heuristic, contract), a
+call of such a parameter is judged by what every followed call binds it to: the functions, or
+the modules' functions of the member's name, and their effects. With `unresolved = "report"`,
+the call stays a call heki cannot resolve when the parameter is the scope function's own, an
+argument is unpacked with `*`, the parameter is rebound before the call, a nested function runs
+away from the function that defines it, or the member is a class (constructing it is not
+followed). Only modules are followed for members: an instance passed in place of the module, a
+method's receiver (`self`), and a parameter annotated with a class are not.
 
 The first page of the docs shows [`EFF101` two helpers below an `async def` and `EFF103` one helper below a loop](index.md), with their output.
 
@@ -52,7 +87,7 @@ extend-select = ["EFF105", "EFF107"]
 
 | Rule | Reports | Tier |
 | --- | --- | --- |
-| [`EFF105`](rules/async-blocking-fs.md) | blocking local file I/O reached from an `async def` | heuristic, opt-in |
+| [`EFF105`](rules/async-blocking-fs.md) | a call in an `async def` that always runs blocking local file I/O on the event loop | exact, opt-in |
 | [`EFF107`](rules/unretained-async-task.md) | an `asyncio.create_task` result bound to a local variable that is never awaited, returned, or stored; a call whose result is discarded is not reported | heuristic, opt-in |
 | [`EFF112`](rules/set-order-output.md) | the iteration order of a set of strings, which changes between runs, reaching a file, a stream, or a serializer | heuristic, experimental, opt-in |
 | [`EFF114`](rules/recursion-error-as-value.md) | an `except` around a recursion that takes the `RecursionError` and goes on, so the result depends on the stack depth | heuristic, experimental, opt-in |
@@ -241,7 +276,38 @@ Found 1 diagnostic(s) in 3 file(s).
 
 The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `writes-targets`, `reads-targets`, `calls`, and `reads-environment`. [`effect-boundaries`](configuration.md#effect-boundaries) lists them all with their extra keys.
 
+`write-targets`, `write-universe`, and `allow-writes` take the targets `write-owners` takes, also the items of a project class that derives from a builtin `dict`, `list`, or `set` (`Imports[*]`, `Imports["typing"]`). An attribute pattern such as `Model.*` never names the items, so a boundary that guards them lists them on their own.
+
+`call-targets` entries take the argument lists of `call-owners` targets, also on functions outside the project: `call-targets = ['os.getenv("HOME")']` with `calls` reports a reached `os.getenv("HOME")` or `os.getenv(key="HOME")` and no other `os.getenv` call, and `'builtins.str.split("#")'` matches the constant passed at position 0 or as `sep` (`EFF201`, heuristic, contract).
+
+A value that an annotation declares as a union of up to eight classes is each of them, so a call on it reaches the method of each class; a union that different assignments join keeps three. A loop over a `TypedDict`'s keys or items that calls `setattr(obj, name, value)` writes the keys the class declares only for a closed `TypedDict` (`closed=True`, or a base that is closed). For an open one the write stays an attribute named at run time (`unresolved-writes`), because a subclass value may carry more keys.
+
+A `call-targets` entry may name a class outside the project. With `references = "calls-and-bases"` or `"reads"` in the boundary, a class statement in scope naming it among its bases (`class T(unittest.TestCase)`) reaches it, and so does one naming a project class deriving from it in any module, as for `call-owners` (`EFF201`, heuristic, contract, opt-in through `references`).
+
 A `scopes` or `allowed-callees` entry naming a method (`Class.method`) names that method only. With `include-overrides = true` in the boundary (or in its [defaults table](configuration.md#defaults-for-the-tables-of-a-kind)) it also names the overrides in the project subclasses of `Class`, nested scopes included, so a subclass written later is in scope or allowed with no change of the configuration. The key is off by default for that reason.
+
+`read-universe` and `allow-reads` keep a scope's reads to a list, the way `write-universe` and `allow-writes` do for writes (opt-in, contract). A reached read of a `Class.attr` entry of `read-universe` that no `allow-reads` entry names is reported under `EFF201`, in every form `reads-targets` follows. With `unresolved = "report"` the boundary also reports a read it cannot tell: an attribute of an object of unknown class, or one under a name computed at run time (`getattr(x, name)`, `obj.__dict__[key]`, `vars(obj).pop(key)`, `obj.__dict__.popitem()`).
+
+With `unresolved = "report"`, a write or a read on an object of unknown class, or under a name computed at run time, is allowed when the allowances name it for every class it may be of, since it is then no forbidden access whatever the object is: `allow-writes = ["*.updated_at"]` allows `thing.updated_at = now` of an unannotated `thing` for every class, and `allow-writes = ["Model.updated_at"]` allows it where only `Model` entries name `updated_at` (`write-universe = ["Model.*"]`), not where `Other.*` names it too. Several allowances may cover the classes together. A name computed at run time (`setattr(model, name, v)`, `getattr(x, name)`) needs an allowance naming every attribute of each class (`Model.*`); `allow-reads` covers reads the same way (heuristic, contract).
+
+The boundary follows a function a worker runs like a call of it, since what the function does still happens, on another thread or process: `pool.submit(step.execute, x)`, `executor.map(f, xs)`, `loop.run_in_executor(None, f)`, `asyncio.to_thread(f)`, `anyio.to_thread.run_sync(f)`, and a call of a function `@sync_to_async` decorates (heuristic, contract). What the function writes, changes of its arguments, reads, calls, and its I/O count for the scope. Its blocking calls (`blocking`, `blocking-net`, `sleep`, ...) do not: they make the worker's thread wait, not the scope's. A process worker (`ProcessPoolExecutor`, `anyio.to_process.run_sync`) works on copies of its arguments and on module state of its own process, so what it writes and changes stays there and does not count either; what it runs (its reads, calls, I/O, and environment reads) does. `asyncio.to_thread(f)`, the `run_sync` APIs, and a call of a decorated function return a coroutine that starts the worker only once it runs: a scope that builds it without awaiting it, or only returns it, starts no worker, so `f` is not searched there, while one awaited, gathered (`asyncio.gather`), or made a task is. A pool's `submit` and `map` and `loop.run_in_executor` start the worker at the call. With `unresolved = "report"`, a function handed to a worker or to a builtin that calls it (`map(f, xs)`, `xs.sort(key=f)`) that heki resolves to no function is a call the boundary cannot judge, and `allowed-callees` naming the worker function stops the search there.
+
+A call that heki resolves to many functions, such as one through a table of more than eight entries, is judged by `allowed-callees` when the list names every function it may reach. The call no longer stays unresolved past the candidate limit.
+
+An `allowed-callees`, `allow-writes`, or `allow-reads` entry can say why it is allowed: list it in a [group with a `reason`](configuration.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the boundary or its defaults table so that an entry without one is a configuration error.
+
+`path-boundaries` (experimental) keeps scopes from reading, copying, or listing the files below a directory: tests that must not read the expected outputs they are compared with, except through the helper that stores them. A call that reads, copies, or lists a path heki builds from a constant path at or below a root (`__file__`, module constants, also imported ones, locals, `/`, `joinpath`, `os.path.join`, `.parent`) is reported as [`EFF202`](rules/path-boundary-violation.md) (heuristic, contract, experimental). The result of a `sanitizers` function may be read or copied, not listed, and a path heki cannot place (a parameter, another call's result) is reported only with `unresolved = "report"`.
+
+```toml
+# heki.toml
+[[path-boundaries]]
+name = "expected-outputs"
+roots = ["tests/data/expected"]
+scopes = ["tests.*"]
+exempt-scopes = ["tests.conftest.*"]
+forbid = ["read", "copy", "list"]
+sanitizers = ["tests.conftest.stored_expected"]
+```
 
 ## 📸 Public API effect changes across pull requests
 
@@ -274,7 +340,7 @@ The run exits with code 1. When the new effect is intended, refresh the snapshot
 
 ## 👉 Next steps
 
-- [Configuration: effect-boundaries](configuration.md#effect-boundaries) lists every key and `forbid` token.
+- [Configuration: effect-boundaries](configuration.md#effect-boundaries) lists every key and `forbid` token, and [path-boundaries](configuration.md#path-boundaries) the keys of a path boundary.
 - [Adopting heki in a code base](adoption.md) shows how to start with a baseline, and has the [blocking and database-write contracts of a web service](adoption.md#an-async-web-or-database-service) to copy.
 - `heki inspect app.render.render_page` (experimental) shows what one function reaches, with the call chains. See [Coding agents](coding-agents.md#what-a-function-does-heki-inspect-experimental).
 - [State Ownership and Mutation](ownership.md) covers the contracts about who may change, read, or call a thing, and the rules for borrowed, shared, and single-use values.

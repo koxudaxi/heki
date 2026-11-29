@@ -91,7 +91,8 @@ open: an `OPT` rewrite heki could not prove safe, a size-dependent `OPT` rewrite
 trip count the data does not decide (the code fixes or caps it, or the loop's items are not a
 parameter, the rows of a query, the lines of a file, or the entries of a directory), an `OPT113`
 join whose rule page premises do not all hold, or
-an `EFF101`, `EFF103`, `EFF109`, `EFF116`, `DATA101`, `MUT110`, `MUT114`, or `MUT119` report whose rule page premises are not all established. Only exact reports are shown by
+an `EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `MUT110`, `MUT114`, or
+`MUT119` report whose rule page premises are not all established. Only exact reports are shown by
 default, and only those of the exact rules that are not opt-in.
 
 - A heuristic rule runs when `select` or `extend-select` names its code or name. With
@@ -107,12 +108,12 @@ default, and only those of the exact rules that are not opt-in.
   fails the run only with `fail-on = "warning"`, or when its contract table sets `fail = true`. A
   false heuristic report never stops a CI or a hook that keeps the default.
 
-See [Rule selection](configuration.md#rule-selection-toolhekilint). `EFF101`, `EFF103`,
-`EFF109`, `EFF116`, `DATA101`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`
+See [Rule selection](configuration.md#rule-selection-toolhekilint). `EFF101`, `EFF102`,
+`EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`
 rewrite rules, and the exact tier of `OPT113` are exact (certified below); the other rules are
 heuristic. `MUT101`, `MUT111`, and the six size-dependent `OPT` rules (`OPT103`, `OPT110`,
 `OPT111`, `OPT120`, `OPT121`, `OPT130`) are exact and opt-in, for their share of real harm
-(below).
+(below); `EFF105` is exact and opt-in, as local file I/O is usually fast.
 
 ## What a report states
 
@@ -169,7 +170,7 @@ premises it left open, if any.
 An exact report's message states its claim and the witnesses of its premises, nothing else: no
 cost estimate such as "(N+1)", and no advice (that goes into the help).
 
-Exact claims hold in every run consistent with seven assumptions
+Exact claims hold in every run consistent with eight assumptions
 ([ARCHITECTURE.md, section 3.4](https://github.com/koxudaxi/heki/blob/main/ARCHITECTURE.md)):
 
 - **R1**: the functions and classes on a call chain are not replaced at run time. A special
@@ -197,11 +198,40 @@ Exact claims hold in every run consistent with seven assumptions
   up) unless heki establishes otherwise, and so are the arguments that opened the connection it
   runs on (a SQLAlchemy engine or another DB-API connection opened from a URL heki does not
   know waits). `sqlite3.connect` is the one exception, as its in-memory form is common: a SQLite
-  connection waits only when heki establishes that it was opened on a file.
+  connection waits only when heki establishes that it was opened on a file. In the same way, an
+  argument selects none of the cases of its call's catalog entry unless heki establishes
+  otherwise, so the call has the entry's own effects: `open(name)` opens a path, not a file
+  descriptor, and `openai.OpenAI(http_client=client)` makes a client of its own.
 - **R7**: no asynchronous or resource-exhaustion exception (`MemoryError`, `KeyboardInterrupt`, a
   signal) is raised. Under it, loading a local, a module name bound once, a builtin, or a member
   of an imported module, and building a `list` or `tuple` display, do not raise; other attribute
   loads, subscripts, `set` and `dict` displays, calls, awaits, and operators may.
+- **R8**: the constructor a `dataclass_transform` (PEP 681) of the project generates binds each
+  field to its argument unchanged, as the stdlib dataclass constructor does, also where a
+  metaclass carrying the transform builds the class, and reads a call of a field specifier the
+  transform lists as PEP 681 describes. A class with a field specifier passed another keyword
+  (`converter`), not listed, overloaded, or defaulting `init` to `False`, a construction hook, a
+  metaclass defining `__call__` or not carrying the transform, or a decorator argument or class
+  keyword turning `init` off has no such fields, and a field holds its value only while no code of the project stores it (of a
+  private class, what its constructions and the other stores heki reads bind): the transform
+  is not taken to guard it, frozen or not.
+- **R9**: pytest runs with the configuration in the project's files (options from the command
+  line and the environment are not read), and plugins outside the catalog do not replace
+  pytest's own fixtures. A parameter of a test pytest collects by default, or of a fixture, with
+  no annotation and no default reads as annotated with the type of the fixture pytest binds to
+  its name: its return annotation or what its body gives, for a generator fixture what it
+  yields. pytest's lookup decides the fixture: the test's class, its module, the nearest
+  `conftest.py` up to the project root, the project modules `pytest_plugins` names, then
+  pytest's own fixtures and those of the plugins the catalog lists where the project declares
+  the plugin's distribution (pytest-mock's `mocker`). A module registers a fixture it imports
+  or aliases by that name (`from fixtures import other as db` is `db`), or by the fixture's
+  `name=`. A fixture's parameter may be another fixture of the name for another test, so it is
+  the join of them. Left open: settings that change discovery or load plugins (`python_files`,
+  `python_classes`, `python_functions`, `addopts` with `-p`), `pytest_generate_tests` in the
+  module, a conftest above it, or any other module (pytest may load it as a plugin, whose hook
+  sees every test), a name a parametrize mark of the module names, async tests and fixtures, a
+  test with a decorator other than pytest's marks, a fixture whose declaration gives no class,
+  and a name heki does not find.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an
@@ -244,7 +274,7 @@ A rule is certified exact when all four hold:
    by hand by two reviewers. A false claim needs a minimal reproduction, and is fixed as a
    defect of a premise's fact, never by a list of exclusions.
 3. **Holdout**: one run on a frozen holdout corpus of 100 packages, never looked at while the
-   rule was designed or fixed, finds no false claim outside a violation of R1-R7.
+   rule was designed or fixed, finds no false claim outside a violation of R1-R9.
 4. **Run-time oracle**: the claimed events (the call that runs, the statement executed on each
    iteration) happen where the code ran, checked with `sys.monitoring` on the differential test
    suite and on datamodel-code-generator and, for a rule whose sites those do not have, on
@@ -320,6 +350,8 @@ before reports reaching one waiting call are folded together.
 | `MUT119` | 0.2.5 | 23 / 0 | 2 / 0 | - |
 | `EFF109` | 0.10.0 | 6 / 0 | 1 / 0 | 7 |
 | `EFF116` | 0.10.0 | 10 / 0 | 0 / 0 | - |
+| `EFF105` | 0.12.0 | 1289 / 0 | 1514 / 0 | - |
+| `EFF102` | 0.12.0 | 54 / 0 | 30 / 0 | - |
 
 <!-- End of the generated certifications. -->
 
@@ -334,7 +366,8 @@ a defect, and [Measurements](#measurements) gives the real-harm share of each in
 
 The certification runs of the `OPT` rules classed the harm of their exact reports. The census
 reused the classes of an earlier pre-check, which classed a sample, so some census reports have
-none.
+none. The census of `EFF105` classed each site once, so the reports that share a site with
+another have none.
 
 <!-- Generated by scripts/build_docs.py from crates/heki_rules/src/precision.rs: harm. -->
 
@@ -351,6 +384,8 @@ none.
 | `OPT113` | 0 / 2 / 6 / 0 | 0 / 0 / 6 / 0 |
 | `EFF109` | 3 / 3 / 0 / 0 | 1 / 0 / 0 / 0 |
 | `EFF116` | 1 / 4 / 5 / 0 | 0 / 0 / 0 / 0 |
+| `EFF105` | 43 / 419 / 809 / 18 | 48 / 493 / 973 / 0 |
+| `EFF102` | 1 / 14 / 39 / 0 | 5 / 16 / 9 / 0 |
 
 <!-- End of the generated harm. -->
 
@@ -387,7 +422,7 @@ loop a fixed 4 times, which is not data-sized.
 | Rule | Certainty | Measured | Sample | C / P / B / F | Right about the code | 95% interval | Real harm |
 | ---- | --------- | -------- | -----: | ------------- | -------------------: | ------------ | --------: |
 | `EFF101` | exact | round 3, 2026-11-21 | 50 | 3 / 13 / 25 / 9 | 82% | 69-90% | 32% |
-| `EFF102` | heuristic | round 3, 2026-11-21 | 50 | 0 / 2 / 25 / 23 | 54% | 40-67% | 4% |
+| `EFF102` | exact | round 3, 2026-11-21 | 50 | 0 / 2 / 25 / 23 | 54% | 40-67% | 4% |
 | `EFF103` | exact | round 3, 2026-11-21 | 50 | 0 / 8 / 29 / 13 | 74% | 60-84% | 16% |
 | `DATA101` | exact | round 3, 2026-11-21 | 28 | 0 / 3 / 17 / 8 | 71% | 53-85% | 11% |
 | `MUT107` | heuristic | round 3, 2026-11-21 | 50 | 1 / 1 / 37 / 11 | 78% | 65-87% | 4% |

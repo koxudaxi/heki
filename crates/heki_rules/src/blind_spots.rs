@@ -26,7 +26,7 @@ pub struct CallCounts {
     /// The calls that are awaited: whatever they run, they do not hold up the event loop that
     /// awaits them.
     pub awaited: usize,
-    /// The calls, not awaited, in a function on an event loop
+    /// The calls, not awaited and not run on a worker, in a function on an event loop
     /// ([`BlindSpotReach::on_event_loop`]): one that waits holds the loop up.
     pub on_event_loop: usize,
     /// The calls inside a loop of their function, or in a function below a loop
@@ -133,7 +133,7 @@ impl<'i> BlindSpots<'i> {
                             calls.counts.add(counts);
                             calls.sites.push(site);
                         }
-                        Blind::Unresolved { name, reason } => {
+                        Blind::Unresolved { name, reason, .. } => {
                             let group = by_reason.entry(reason).or_insert(UnresolvedCalls {
                                 function,
                                 path: &file.path,
@@ -211,7 +211,9 @@ fn counts_of(call: &BlindCall, function: &FuncKey, reach: &BlindSpotReach) -> Ca
     CallCounts {
         calls: 1,
         awaited: usize::from(call.is_awaited),
-        on_event_loop: usize::from(!call.is_awaited && reach.on_event_loop.contains(function)),
+        on_event_loop: usize::from(
+            !call.is_awaited && !call.on_worker && reach.on_event_loop.contains(function),
+        ),
         in_loops: usize::from(call.loop_depth > 0 || reach.below_loop.contains(function)),
     }
 }

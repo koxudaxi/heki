@@ -3,7 +3,8 @@
 //! cells child scopes read, the entries of a contract target's container through views and aliases,
 //! and through items and attributes a helper handed it reaches, once per narrowing scope, the
 //! stores of the cells a comprehension's assignment expressions bind and the reads seeing them, the
-//! iterables child scopes receive from the functions creating them, the fixpoint joining the stores
+//! iterables child scopes receive from the functions creating them, the displays many loops
+//! iterate, whose items decide the loops' branches, the fixpoint joining the stores
 //! of attributes, the names its functions store and read, the stores through namespaces and
 //! `setattr`, the classes whose code may store into an instance, the size of the Soundness lane's
 //! proof state, the values `EFF107` follows from a task factory, the walk to the callable a builtin
@@ -18,7 +19,11 @@
 //! for many parameters, or from many implementations of one call, and the type expressions aliases
 //! and casts spell, the names a module `__getattr__` serves, and the parameters functions return
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
-//! the instance a model's `save` hands `super()` through the copies a loop carries.
+//! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
+//! through hundreds of values an effect boundary allows, the copies of a list `__import__` takes
+//! names from, the methods and parameters a private class's attributes are joined through, over a
+//! wide class graph or hundreds of parameters, the classes thousands of `raise` statements
+//! construct, and the marks the class bodies around many nested methods pass on to them.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -330,6 +335,26 @@ fn types_past_the_inference_pass_bound_are_unknown() {
     let blocking = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "EFF101").count();
     assert_eq!(blocking(check(&shape(4))), 1);
     assert_eq!(blocking(check_linear(30, shape)), 0);
+}
+
+/// A loop rebinding a string to a chain of `links` library calls, each on the declared result of
+/// the one before (`text.strip().lower()...`, `kb/ecosystem/typeshed_stdlib.tsv`).
+fn chain_of_declared_results(links: usize) -> String {
+    let chain = ".strip().lower()".repeat(links);
+    format!(
+        "def chain(text: str, items: list[str]) -> str:\n    for _ in items:\n        text = text{chain}\n    return text\n"
+    )
+}
+
+/// Each declared result is one lookup of a row along a precomputed MRO: the steps grow with
+/// the chain, not faster.
+#[test]
+fn declared_results_of_a_long_chain_take_linear_steps() {
+    check_linear(50, |links| {
+        let p = Project::new(&format!("bounds_declared_{links}"));
+        p.write("m.py", &chain_of_declared_results(links));
+        p
+    });
 }
 
 /// A class whose `__init__` binds an attribute to a client, then `links` attributes in turn each
@@ -900,6 +925,56 @@ fn reads_of_cells_a_comprehension_stores_stay_within_its_budget() {
     );
 }
 
+/// A class whose `__init__` stores `attrs` clients, `attrs` subclasses of it, a function deleting
+/// an attribute of one of them under a computed name and then one by name, and a read of the
+/// first client on the event loop.
+fn deletions_through_a_wide_family(attrs: usize) -> String {
+    let mut lines = vec![
+        "import httpx".to_owned(),
+        String::new(),
+        String::new(),
+        "class Wide:".to_owned(),
+        "    def __init__(self) -> None:".to_owned(),
+    ];
+    lines.extend((0..attrs).map(|k| format!("        self.a{k} = httpx.Client()")));
+    for k in 0..attrs {
+        lines.extend([String::new(), String::new(), format!("class Sub{k}(Wide):")]);
+        lines.push("    pass".to_owned());
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "def drop(item: Wide, name: str) -> None:".to_owned(),
+        "    delattr(item, name)".to_owned(),
+        "    del item.a0".to_owned(),
+        String::new(),
+        String::new(),
+        "async def fetch(item: Wide) -> None:".to_owned(),
+        "    item.a0.get(\"https://example.com\")".to_owned(),
+    ]);
+    lines.join("\n") + "\n"
+}
+
+/// A deletion under a computed name deletes each name a class-level binding of the receiver's
+/// classes may give, one step per name and class asked, within the budget of the function: past
+/// it the deletion may delete any attribute, so the client the read finds is unknown.
+#[test]
+fn a_deletion_under_a_computed_name_stays_within_the_budget_of_its_function() {
+    let found = check_past_budgets(64, &["store targets"], |attrs| {
+        let p = Project::new(&format!("bounds_computed_deletions_{attrs}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n",
+        )
+        .write("m.py", &deletions_through_a_wide_family(attrs));
+        p
+    });
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "EFF101"),
+        "{found:?}"
+    );
+}
+
 /// A list comprehension that stores `names` variables with assignment expressions in its
 /// element, and the function reads each one: a single block in the comprehension's scope, so the
 /// walks over its cells grow with the number of cells alone.
@@ -1232,6 +1307,50 @@ fn entries_down_a_long_chain_of_views_and_aliases_are_found_in_one_fixpoint() {
         vec![("scan", 5 * links as u64 + 10)],
         "{found:#?}"
     );
+}
+
+/// A function with a long chain of values sharing the entries of a `write-owners` target's list
+/// (`s{i + 1}` a slice, `list(...)`, `sorted(...)`, or `reversed(...)` of `s{i}`), a loop over
+/// the last one, and a change of its step (`MUT201`): the entries go down the chain in the same
+/// fixpoint, each value visited again only when a fact it reads grows.
+#[test]
+fn entries_down_a_long_chain_of_slices_and_copies_are_found_in_one_fixpoint() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+                  [[tool.heki.write-owners]]\nname = \"rows\"\ntargets = [\"m.Holder.rows\"]\n\
+                  allowed-writers = [\"m.Holder.*\"]\n";
+    let links = 800;
+    let found = check_linear(links, |links| {
+        let mut lines = vec![
+            "class Holder:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.rows: list[set[str]] = []".to_owned(),
+            String::new(),
+            String::new(),
+            "def scan(holder: Holder) -> None:".to_owned(),
+            "    s0 = holder.rows".to_owned(),
+        ];
+        for i in 0..links {
+            let shared = match i % 4 {
+                0 => format!("s{i}[1:]"),
+                1 => format!("list(s{i})"),
+                2 => format!("sorted(s{i}, key=len)"),
+                _ => format!("reversed(s{i})"),
+            };
+            lines.push(format!("    s{} = {shared}", i + 1));
+        }
+        lines.push(format!("    for row in s{links}:"));
+        lines.push("        row.discard(\"v\")".to_owned());
+        let p = Project::new(&format!("bounds_entry_shared_chain_{links}"));
+        p.write("pyproject.toml", config)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reported: Vec<(&str, u64)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(reported, vec![("scan", links as u64 + 9)], "{found:#?}");
 }
 
 /// A function creating `children` child scopes, each over a value it binds just before and
@@ -2349,11 +2468,10 @@ fn lists_that_extend_each_other_are_not_fixed() {
 }
 
 /// A thousand lists, each extending the next: the size of each asks for the size of the next, a
-/// thousand questions deep, more than a worker thread's stack holds in a test build when each is
-/// decided inside the one asking it (the modules of a project of several files are analyzed on
-/// worker threads). The sizes are decided a bounded depth at a time, with the answers of the
-/// whole recursion: the chain, followed to its end, holds one item, and closed into a cycle, its
-/// sizes depend on themselves and are not fixed. The loop copying the chain's items into the
+/// thousand questions deep, a stack frame for each when each is decided inside the one asking
+/// it. The sizes are decided a bounded depth at a time, with the answers of the whole recursion:
+/// the chain, followed to its end, holds one item, and closed into a cycle, its sizes depend on
+/// themselves and are not fixed. The loop copying the chain's items into the
 /// queried list runs as many times as the chain holds: its count is asked under the waits too.
 #[test]
 fn a_chain_of_lists_extending_each_other_is_followed_to_its_end() {
@@ -2554,6 +2672,53 @@ fn names_unpacked_from_one_display_find_its_starred_elements_once() {
     assert!(
         !found.iter().any(|d| d["rule_code"] == "DATA101"),
         "{found:#?}"
+    );
+}
+
+/// `loops` loops over one tuple display of `loops` starred elements and a plain one, each
+/// leaving on its first item, with a blocking call in the body and one in the `else`.
+fn loops_over_one_starred_display(loops: usize) -> String {
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "async def scan(xs):".to_owned(),
+        format!("    names = ({}1,)", "*xs, ".repeat(loops)),
+    ];
+    for _ in 0..loops {
+        lines.extend(
+            [
+                "    for _ in names:",
+                "        time.sleep(1)",
+                "        break",
+                "    else:",
+                "        time.sleep(2)",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Many loops over one display with as many starred elements before its plain one: whether it
+/// yields an item is decided once for the display, not once per loop, so every `else` is dead
+/// and only the bodies' calls are reported.
+#[test]
+fn loops_over_one_display_decide_its_items_once() {
+    let found = check_linear(512, |n| {
+        let p = Project::new(&format!("bounds_loops_one_display_{n}"));
+        p.write("m.py", &loops_over_one_starred_display(n));
+        p
+    });
+    // One report for the function, at the first body: the 512 bodies, no `else`.
+    let blocking: Vec<(u64, &str)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| (d["line"].as_u64().unwrap(), d["message"].as_str().unwrap()))
+        .collect();
+    assert!(
+        matches!(blocking[..], [(7, m)] if m.contains("(+511 more async call sites")),
+        "{blocking:#?}"
     );
 }
 
@@ -3279,6 +3444,133 @@ fn module_names_bound_along_a_long_attribute_chain_take_a_bounded_walk() {
         for module in ["m0.py", "m1.py", "m2.py", "m3.py"] {
             p.write(module, &source);
         }
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Six thousand test classes each defining a fixture `fx` that requests `fx`: a fixture's
+/// parameter joins every fixture of its name (a test below may see any of them), which the
+/// module joins once, not once per fixture, and each lookup finds a class's fixture by its key.
+#[test]
+fn fixtures_of_one_name_requesting_it_join_once_per_module() {
+    let found = check_linear(6_000, |classes| {
+        let mut lines = vec![
+            "import pytest".to_owned(),
+            String::new(),
+            "from pkg.db import Db".to_owned(),
+        ];
+        for i in 0..classes {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Test{i}:"),
+                "    @pytest.fixture".to_owned(),
+                "    def fx(self, fx) -> Db:".to_owned(),
+                "        return fx".to_owned(),
+                String::new(),
+                "    def test_a(self, fx):".to_owned(),
+                "        fx.save()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fixture_joins_{classes}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "tests/conftest.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n",
+            )
+            .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Six thousand tests requesting a fixture renamed `fx` by `name=`, in a module binding six
+/// thousand names by imports: pytest registers a renamed fixture by its `name=` whatever name a
+/// module binds it to, so the lookup of `fx` reads the names a module binds, once per module and
+/// name, not once per test.
+#[test]
+fn names_a_module_binds_are_read_once_per_fixture_name() {
+    let found = check_linear(6_000, |tests| {
+        let mut lines = Vec::new();
+        for i in 0..tests {
+            lines.push(format!("from pkg.db import Db as D{i}"));
+        }
+        for i in 0..tests {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def test_{i}(fx):"),
+                "    fx.save()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fixture_bindings_{tests}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "tests/conftest.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture(name=\"fx\")\ndef _fx() -> Db:\n    return Db()\n",
+            )
+            .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A conftest fixture `client(fx)` while a test module defines six thousand class fixtures `fx`:
+/// the join of every fixture of the name a fixture parameter takes is a step per fixture of the
+/// conftest's budget, past which `fx` stays open.
+#[test]
+fn fixtures_joined_for_a_small_module_stop_at_its_budget() {
+    let found = check_past_budgets(6_000, &["fixture joins"], |classes| {
+        let mut lines = vec![
+            "import pytest".to_owned(),
+            String::new(),
+            "from pkg.db import Db".to_owned(),
+        ];
+        for i in 0..classes {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Test{i}:"),
+                "    @pytest.fixture".to_owned(),
+                "    def fx(self) -> Db:".to_owned(),
+                "        return Db()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fixture_joins_small_{classes}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "tests/conftest.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(fx):\n    fx.save()\n    return fx\n",
+            )
+            .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A test module requesting a fixture renamed `fx` by `name=` from a conftest binding six
+/// thousand names: the names a module binds are read for a renamed fixture as steps of the
+/// requesting module's budget, past which `fx` stays open.
+#[test]
+fn names_a_conftest_binds_stop_at_the_budget_of_the_test_module() {
+    let found = check_past_budgets(6_000, &["fixture bindings"], |names| {
+        let mut lines: Vec<String> = (0..names)
+            .map(|i| format!("from pkg.db import Db as D{i}"))
+            .collect();
+        lines.push("from pkg.fx import _fx".to_owned());
+        let p = Project::new(&format!("bounds_fixture_conftest_bindings_{names}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "pkg/fx.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture(name=\"fx\")\ndef _fx() -> Db:\n    return Db()\n",
+            )
+            .write("tests/conftest.py", &(lines.join("\n") + "\n"))
+            .write("tests/test_one.py", "def test_one(fx):\n    fx.save()\n");
         p
     });
     assert!(found.is_empty(), "{found:#?}");
@@ -4171,6 +4463,65 @@ fn argument_lists_are_looked_up_from_the_bound_parameters() {
     assert!(diags.iter().all(|d| d["qualname"] == "u0"));
 }
 
+/// A call through a protocol of eight implementations binds its arguments to the parameters of
+/// each to drop those it cannot take (`Extractor::callable_targets`), once besides the call's
+/// own binding of each: thousands of functions, each making four such calls that unpack a
+/// mapping display, take work linear in the calls. The four implementations needing another
+/// argument, which write the field the boundary forbids, run nowhere.
+#[test]
+fn the_candidates_a_call_cannot_take_are_dropped_in_the_work_of_its_arguments() {
+    let mut model = vec![
+        "from typing import Protocol".to_owned(),
+        String::new(),
+        String::new(),
+        "class Field:".to_owned(),
+        "    def __init__(self) -> None:".to_owned(),
+        "        self.required = False".to_owned(),
+        String::new(),
+        String::new(),
+        "CURRENT = Field()".to_owned(),
+        String::new(),
+        String::new(),
+        "class Step(Protocol):".to_owned(),
+        "    def run(self, x, a=0, b=0) -> None: ...".to_owned(),
+    ];
+    for i in 0..4 {
+        model.extend([
+            String::new(),
+            String::new(),
+            format!("class Fits{i}:"),
+            "    def run(self, x, a=0, b=0) -> None:".to_owned(),
+            "        pass".to_owned(),
+            String::new(),
+            String::new(),
+            format!("class Wide{i}:"),
+            "    def run(self, x, y, a=0, b=0) -> None:".to_owned(),
+            "        CURRENT.required = True".to_owned(),
+        ]);
+    }
+    let model = model.join("\n") + "\n";
+    let found = check_linear(2_000, |functions| {
+        let mut calls = vec!["from model import Step".to_owned()];
+        for f in 0..functions {
+            calls.extend([
+                String::new(),
+                String::new(),
+                format!("def call{f}(step: Step, x):"),
+            ]);
+            calls.extend((0..4).map(|_| "    step.run(x, **{\"a\": 1, \"b\": 2})".to_owned()));
+        }
+        let p = Project::new(&format!("bounds_call_candidates_{functions}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-required\"\nscopes = [\"calls\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Field.required\"]\n",
+        )
+        .write("model.py", &model)
+        .write("calls.py", &(calls.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// The names offered for a contract entry that matches nothing are found among the names one
 /// part away from it, under one budget for the run that grows with the project's functions and
 /// classes, not with the entries: each of a thousand functions of a module is one part away from
@@ -4283,6 +4634,48 @@ fn references_carried_by_a_long_phi_chain_are_found_in_one_walk() {
             .count();
         assert_eq!(taken, 2000, "{references}");
     }
+}
+
+/// Thousands of `raise` statements in one function, each constructing a `call-owners` target by
+/// raising it or naming it as the cause (with `references = "reads"`): each statement and each
+/// cause finds the classes it constructs in one lookup, not by scanning every other `raise`.
+#[test]
+fn raised_classes_are_looked_up_once_per_statement() {
+    let found = check_linear(2000, |raises| {
+        let mut lines = vec![
+            "class Failed(Exception):".to_owned(),
+            "    pass".to_owned(),
+            String::new(),
+            String::new(),
+            "def check(flags, items):".to_owned(),
+        ];
+        for i in 0..raises {
+            lines.push(format!("    if flags[{i}]:"));
+            lines.push(if i % 2 == 0 {
+                "        raise Failed".to_owned()
+            } else {
+                format!("        raise ValueError(items[{i}]) from Failed")
+            });
+        }
+        let p = Project::new(&format!("bounds_raised_classes_{raises}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n\
+             [[tool.heki.call-owners]]\nname = \"failures\"\ntargets = [\"m.Failed\"]\n\
+             allowed-callers = [\"m.Failed\"]\nreferences = \"reads\"\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let messages: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .filter_map(|d| d["message"].as_str())
+        .collect();
+    assert_eq!(messages.len(), 2000, "{messages:#?}");
+    assert!(
+        messages.iter().all(|m| m.contains("constructs")),
+        "{messages:#?}"
+    );
 }
 
 /// Puts after each of many branches that may build a new unbounded queue: the queue of each put
@@ -4879,6 +5272,58 @@ fn implementations_past_the_class_bound_are_not_complete() {
     };
     assert_eq!(codes(check(&shape(3))), ["EFF101"]);
     assert_eq!(codes(check_linear(300, shape)), ["EFF101 [heuristic]"]);
+}
+
+/// A module of `members` classes whose `run` sleeps in the first, a `TypeAlias` of the union of
+/// all of them, and `calls` coroutines each calling `run` on a parameter the alias annotates.
+fn declared_union_calls(members: usize, calls: usize) -> Project {
+    let mut lines = vec![
+        "import time".to_owned(),
+        "from typing import TypeAlias".to_owned(),
+    ];
+    for i in 0..members {
+        let body = if i == 0 { "time.sleep(1)" } else { "pass" };
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("class C{i}:"),
+            "    def run(self):".to_owned(),
+            format!("        {body}"),
+        ]);
+    }
+    let classes: Vec<String> = (0..members).map(|i| format!("C{i}")).collect();
+    lines.extend([
+        String::new(),
+        String::new(),
+        format!("Kinds: TypeAlias = {}", classes.join(" | ")),
+    ]);
+    for k in 0..calls {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("async def handler{k}(c: Kinds):"),
+            "    c.run()".to_owned(),
+        ]);
+    }
+    let p = Project::new(&format!("bounds_declared_unions_{members}_{calls}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// A call on a union an annotation declares runs the method of each of its classes, as many as
+/// a call through a class hierarchy follows (`resolver::CHA_CANDIDATE_LIMIT`, eight): the walks
+/// grow with the calls, never with calls times classes, and a union of nine classes has no
+/// tracked type, so a call on it reaches nothing heki can name. The many coroutines reaching
+/// the one blocking call share one report.
+#[test]
+fn calls_on_a_declared_union_run_at_most_the_candidate_limit() {
+    let blocking = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "EFF101").count();
+    assert_eq!(blocking(check(&declared_union_calls(9, 3))), 0);
+    assert_eq!(blocking(check(&declared_union_calls(8, 3))), 3);
+    assert_eq!(
+        blocking(check_linear(1_000, |calls| declared_union_calls(8, calls))),
+        1
+    );
 }
 
 /// A project selecting `EFF109` with the class `C` (a helper `helper` taking `self._lock`, and
@@ -8086,6 +8531,48 @@ fn star_imports_are_followed_a_bounded_depth() {
     );
 }
 
+/// A public module star-importing the first of a chain of `levels` private modules, each
+/// star-importing the next and the last importing the first back, with a public class holding a
+/// blocking function on every level, constructed there, which a function calls through an
+/// instance of the last level's class.
+fn star_reexported_chain(levels: usize) -> Project {
+    let p = Project::new(&format!("bounds_star_reexported_{levels}"));
+    p.write("pkg/__init__.py", "from pkg._c0 import *\n");
+    for level in 0..levels {
+        let next = (level + 1) % levels;
+        let text = format!(
+            "import time\n\nfrom pkg._c{next} import *\n\n\ndef nap{level}():\n    time.sleep(1)\n\n\n\
+             class Store{level}:\n    def __init__(self, hook):\n        self.hook = hook\n\n\n\
+             ITEMS{level} = (Store{level}(nap{level}),)\n"
+        );
+        p.write(&format!("pkg/_c{level}.py"), &text);
+    }
+    let last = levels - 1;
+    p.write(
+        "pkg/users.py",
+        &format!(
+            "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from pkg._c{last} import Store{last}\n\n\n\
+             async def use(store: \"Store{last}\"):\n    store.hook()\n"
+        ),
+    );
+    p
+}
+
+/// The names a public module's star imports bind through a chain of private modules are read
+/// once per module of the chain: each class the chain holds is reachable from outside, so the
+/// call through its attribute stays unresolved at every size.
+#[test]
+fn star_imports_through_private_modules_are_read_once_each() {
+    assert_eq!(
+        blocking_callers(&check(&star_reexported_chain(4))),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        blocking_callers(&check_linear(8 * SCALE, star_reexported_chain)),
+        Vec::<String>::new()
+    );
+}
+
 /// A chain of `n` modules, each star-importing the next, with a blocking `near` on the third
 /// and a blocking `far` on the last, which a function calls each through the first module.
 fn star_import_chain(n: usize) -> Project {
@@ -8187,6 +8674,47 @@ fn class_aliases_past_the_dispatch_limit_run_unknown_code() {
     let blocking = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "EFF101").count();
     assert_eq!(blocking(check(&shape(63))), 2);
     assert_eq!(blocking(check_linear(512, shape)), 0);
+}
+
+/// `n` functions, a dict of them, and a function picking one of them through a chain of `n`
+/// branches before calling it.
+fn allowed_values(n: usize) -> String {
+    let mut out = vec!["class Knob:\n    pass\n".to_owned()];
+    out.extend((0..n).map(|k| format!("\ndef f{k}(knob):\n    return None\n")));
+    let entries: Vec<String> = (0..n).map(|k| format!("\"f{k}\": f{k}")).collect();
+    out.push(format!("\nTABLE = {{{}}}\n", entries.join(", ")));
+    out.push("\ndef run(knob, kind):\n    TABLE[kind](knob)\n".to_owned());
+    out.push("\ndef pick(knob, c):\n    g = f0".to_owned());
+    out.extend((1..n).map(|k| format!("    if c == {k}:\n        g = f{k}")));
+    out.push("    g(knob)\n".to_owned());
+    out.join("\n")
+}
+
+/// A call through a table of `n` functions, and through a name a chain of `n` branches binds to
+/// one of them, under a boundary reporting what it cannot judge with `allowed-callees` naming
+/// every one: a value keeps each function it may be, as many as a table keeps (256), the call
+/// lists them past the cap (`resolver::CHA_CANDIDATE_LIMIT`), and the walk judges it without
+/// entering them. One function more is no table, and the chain's value has no type: both calls
+/// stay unresolved.
+#[test]
+fn calls_through_hundreds_of_allowed_values_are_judged() {
+    let shape = |n| {
+        let p = Project::new(&format!("bounds_allowed_values_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"m:run\", \"m:pick\"]\nread-universe = [\"Knob.*\"]\nallowed-callees = [\"m:f*\"]\nunresolved = \"report\"\n",
+        )
+        .write("m.py", &allowed_values(n));
+        p
+    };
+    let found = check_linear(256, shape);
+    assert!(found.is_empty(), "{found:#?}");
+    let found = check(&shape(257));
+    let mut reported: Vec<&str> = (found.iter())
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    reported.sort_unstable();
+    assert_eq!(reported, ["pick", "run"], "{found:#?}");
 }
 
 /// `n` module lists of a function that does not block, a function choosing one of them through a
@@ -8627,16 +9155,14 @@ fn the_kinds_of_read_join_through_cycles_and_long_chains_once() {
     assert_eq!(h0["only_reads"]["reads"]["xs"], json!(["item access"]));
 }
 
-/// `aliases` type aliases of a subscript and a union each, one alias of a union wider than the
-/// bound of parts, and a function casting a value to a subscript `aliases` times and once to a
-/// union doubling its text in each of `DOUBLINGS` links: each type expression is spelled once,
-/// the wide and the doubling union only up to their bound of parts. The wide union has a fixed
-/// width: a chain of operators as long as `aliases` overflows the 1 MiB main thread stack of a
-/// debug build on Windows. The doubling union has few enough links that its values (two a link)
-/// stay within the bound, so only the parts its text writes stop it: without that bound, its
-/// text would grow to 2^`DOUBLINGS` parts.
+/// `aliases` type aliases of a subscript and a union each, one alias of a union of `aliases`
+/// classes, wider than the bound of parts, and a function casting a value to a subscript
+/// `aliases` times and once to a union doubling its text in each of `DOUBLINGS` links: each type
+/// expression is spelled once, the wide and the doubling union only up to their bound of parts.
+/// The doubling union has few enough links that its values (two a link) stay within the bound,
+/// so only the parts its text writes stop it: without that bound, its text would grow to
+/// 2^`DOUBLINGS` parts.
 fn type_expressions(aliases: usize) -> String {
-    const WIDE: usize = 70;
     const DOUBLINGS: usize = 29;
     let mut out = vec![
         "from typing import TypeAlias, cast".to_owned(),
@@ -8652,7 +9178,7 @@ fn type_expressions(aliases: usize) -> String {
             "A{i}: TypeAlias = dict[str, list[tuple[C, int]]] | None"
         ));
     }
-    out.push(format!("Wide = {}", vec!["C"; WIDE].join(" | ")));
+    out.push(format!("Wide = {}", vec!["C"; aliases].join(" | ")));
     out.extend([
         String::new(),
         String::new(),
@@ -9213,13 +9739,15 @@ fn forwarding_fan_out(branches: usize) -> String {
 }
 
 /// Every visit of a function is charged its calls, so a fan-out of forwarding calls past the
-/// module's budget answers open instead of reading the calls once per resolving callee.
+/// module's budget answers open instead of reading the calls once per resolving callee; the
+/// calls hand the parameter on too, and the same holds for what the functions call of it.
 #[test]
 fn a_fan_out_of_forwarding_calls_is_charged_for_each_visit() {
     check_past_budgets(
         3000,
         &[
             "heki_effect::resolver::forwarded",
+            "heki_effect::resolver::handed",
             "heki_effect::summary::Extractor::path_facts",
         ],
         |n| {
@@ -9228,6 +9756,385 @@ fn a_fan_out_of_forwarding_calls_is_charged_for_each_visit() {
             p
         },
     );
+}
+
+/// `h{k}(fn)` handing `fn` to `h{k-1}`, and `h0` calling it: `use` hands `h{n-1}` a function
+/// that sleeps, and `top`, an effect boundary's scope, its own parameter, which the reach binds
+/// to nothing along the chain.
+fn handing_chain(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_handing_chain_{n}"));
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"top\"\nscopes = [\"m.top\"]\nwrite-universe = [\"Node.*\"]\nunresolved = \"report\"\n",
+    );
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def h0(fn):".to_owned(),
+        "    fn()".to_owned(),
+    ];
+    for k in 1..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def h{k}(fn):"),
+            format!("    h{}(fn)", k - 1),
+        ]);
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "async def use():".to_owned(),
+        format!("    h{}(blocking)", n - 1),
+        String::new(),
+        String::new(),
+        "def top(fn):".to_owned(),
+        format!("    h{}(fn)", n - 1),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// A long chain of functions handing a parameter on to the one calling it: completing the
+/// declarations visits each function a bounded number of times, and so does the reach deciding
+/// what the scope's calls bind.
+#[test]
+fn a_parameter_handed_down_a_long_chain_of_calls_is_decided_in_linear_time() {
+    let found = check_linear(4000, handing_chain);
+    assert_eq!(blocking_callers(&found), ["use"]);
+    let unjudged = (found.iter()).filter(|d| {
+        d["rule_code"] == "EFF201" && d["message"].as_str().unwrap().contains("cannot resolve")
+    });
+    assert_eq!(unjudged.count(), 1);
+}
+
+/// A private class whose method stores its parameter, called at the end of a chain of `n`
+/// private functions each handing its own parameter on, the first passed a function that waits,
+/// and `n` attributes the method stores the same parameter in.
+fn stored_parameter_chain(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_stored_parameter_chain_{n}"));
+    let attrs: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def quiet():".to_owned(),
+        "    pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class _Store:".to_owned(),
+        format!("    def __init__(self, {}):", attrs.join(", ")),
+    ];
+    lines.extend(attrs.iter().map(|a| format!("        self.{a} = {a}")));
+    lines.extend([String::new(), "    def use(self, fn):".to_owned()]);
+    lines.extend(attrs.iter().map(|a| format!("        self.{a} = fn")));
+    lines.extend([
+        String::new(),
+        String::new(),
+        format!("QUIET = _Store({})", vec!["quiet"; n].join(", ")),
+        String::new(),
+        String::new(),
+        "def _h0(store: _Store, fn):".to_owned(),
+        "    store.use(fn)".to_owned(),
+    ]);
+    for k in 1..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def _h{k}(store: _Store, fn):"),
+            format!("    _h{}(store, fn)", k - 1),
+        ]);
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "def wire(store: _Store):".to_owned(),
+        format!("    _h{}(store, blocking)", n - 1),
+        String::new(),
+        String::new(),
+        "async def run(store: _Store):".to_owned(),
+        "    store.a0()".to_owned(),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Resolving a stored parameter through the calls handing it down a long chain reads each
+/// function once, and the attributes the same parameter binds share the answer.
+#[test]
+fn a_parameter_stored_at_the_end_of_a_long_chain_is_resolved_in_linear_time() {
+    let found = check_linear(2000, stored_parameter_chain);
+    assert_eq!(blocking_callers(&found), ["run"]);
+}
+
+/// A private class storing its method's parameter, `n` subclasses deriving one from another,
+/// each overriding the method with `super().put(fn)`, and a call of the last one's method passing
+/// a function that waits.
+fn super_chain(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_super_chain_{n}"));
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def quiet():".to_owned(),
+        "    pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class _C0:".to_owned(),
+        "    def __init__(self, hook):".to_owned(),
+        "        self.hook = hook".to_owned(),
+        String::new(),
+        "    def put(self, fn):".to_owned(),
+        "        self.hook = fn".to_owned(),
+    ];
+    for k in 1..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("class _C{k}(_C{}):", k - 1),
+            "    def put(self, fn):".to_owned(),
+            "        super().put(fn)".to_owned(),
+        ]);
+    }
+    let last = format!("_C{}", n - 1);
+    lines.extend([
+        String::new(),
+        String::new(),
+        format!("QUIET = {last}(quiet)"),
+        String::new(),
+        String::new(),
+        format!("def wire(c: {last}):"),
+        "    c.put(blocking)".to_owned(),
+        String::new(),
+        String::new(),
+        format!("async def run(c: {last}):"),
+        "    c.hook()".to_owned(),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The methods `super()` may run are looked up along the MRO of the class it is written in and
+/// of each subclass with more than one base only: a chain of single-base subclasses is read in
+/// time linear in each call site's subclasses.
+#[test]
+fn a_parameter_stored_through_a_long_chain_of_super_calls_is_resolved() {
+    let found = check_linear(400, super_chain);
+    assert_eq!(blocking_callers(&found), ["run"]);
+}
+
+/// A private class storing its method's parameter, `n` subclasses of it, and `n` functions each
+/// calling the method on an instance typed with the base, one of them passing a function that
+/// waits.
+fn wide_subclass_sites(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_wide_subclass_sites_{n}"));
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def quiet():".to_owned(),
+        "    pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class _C0:".to_owned(),
+        "    def __init__(self, hook):".to_owned(),
+        "        self.hook = hook".to_owned(),
+        String::new(),
+        "    def put(self, fn):".to_owned(),
+        "        self.hook = fn".to_owned(),
+    ];
+    for k in 1..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("class _C{k}(_C0):"),
+            "    pass".to_owned(),
+        ]);
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "QUIET = _C0(quiet)".to_owned(),
+    ]);
+    for k in 0..n {
+        let passed = if k == 0 { "blocking" } else { "quiet" };
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def _site{k}(c: _C0):"),
+            format!("    c.put({passed})"),
+        ]);
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "async def run(c: _C0):".to_owned(),
+        "    c.hook()".to_owned(),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The overrides a call on an instance may run are looked up once per receiver class and method
+/// name: `n` call sites over `n` subclasses walk the subclasses once.
+#[test]
+fn calls_of_a_method_of_a_wide_class_graph_look_up_its_overrides_once() {
+    let found = check_linear(400, wide_subclass_sites);
+    assert_eq!(blocking_callers(&found), ["run"]);
+}
+
+/// A private class whose constructor stores each of its `n` parameters, constructed with a
+/// function that waits for the last one.
+fn stored_constructor_parameters(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_stored_constructor_parameters_{n}"));
+    let params: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def quiet():".to_owned(),
+        "    pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class _Store:".to_owned(),
+        format!("    def __init__(self, {}):", params.join(", ")),
+    ];
+    lines.extend(params.iter().map(|a| format!("        self.{a} = {a}")));
+    let mut passed = vec!["quiet"; n - 1];
+    passed.push("blocking");
+    lines.extend([
+        String::new(),
+        String::new(),
+        format!("STORE = _Store({})", passed.join(", ")),
+        String::new(),
+        String::new(),
+        "async def run(store: _Store):".to_owned(),
+        format!("    store.a{}()", n - 1),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Each store of a parameter is read in constant time, whatever the number of parameters.
+#[test]
+fn a_constructor_storing_hundreds_of_parameters_reads_each_store_once() {
+    let found = check_linear(200, stored_constructor_parameters);
+    assert_eq!(blocking_callers(&found), ["run"]);
+}
+
+/// `a(fn)` handing `fn` to `branches` functions `g{i}`, each handing it to `h`, which calls it:
+/// `a` is read again each time one of them grows.
+fn handing_fan_out(branches: usize) -> Project {
+    let p = Project::new(&format!("bounds_handing_fan_out_{branches}"));
+    let mut lines = vec!["def h(fn):".to_owned(), "    fn()".to_owned()];
+    lines.extend([String::new(), String::new(), "def a(fn):".to_owned()]);
+    lines.extend((0..branches).map(|i| format!("    g{i}(fn)")));
+    for i in 0..branches {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def g{i}(fn):"),
+            "    h(fn)".to_owned(),
+        ]);
+    }
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Every visit of a function is charged its calls, so a fan-out of handing calls past the
+/// module's budget leaves the facts open instead of reading the calls once per callee that grows.
+#[test]
+fn a_fan_out_of_handing_calls_is_charged_for_each_visit() {
+    check_past_budgets(3000, &["heki_effect::resolver::handed"], handing_fan_out);
+}
+
+/// `h0(c)` calling `n / 2` members of its parameter (`c.m0()`, `c.m1()`, ...), and `h{k}(c)`
+/// handing `c` on to `h{k-1}` down a chain of `n / 2` functions: each function of the chain calls
+/// every member, `n * n / 4` facts in all.
+fn member_handing_chain(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_member_handing_chain_{n}"));
+    let half = n / 2;
+    let mut lines = vec!["def h0(c):".to_owned()];
+    lines.extend((0..half).map(|i| format!("    c.m{i}()")));
+    for k in 1..half {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def h{k}(c):"),
+            format!("    h{}(c)", k - 1),
+        ]);
+    }
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Every member a function of the chain calls is charged where it is read and where it is
+/// joined, so the members of a parameter handed down a long chain leave the facts open past the
+/// module's budget instead of growing with the square of the source.
+#[test]
+fn many_members_of_a_parameter_handed_down_a_long_chain_are_charged_for_each_fact() {
+    check_past_budgets(
+        3000,
+        &["heki_effect::resolver::handed"],
+        member_handing_chain,
+    );
+}
+
+/// `h(fn)` copying its parameter down a chain (`f1 = f0`, `f2 = f1`, ...) and calling the last
+/// copy once per copy, and `use` handing it a function that sleeps.
+fn handing_copy_chain(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_handing_copy_chain_{n}"));
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def h(fn):".to_owned(),
+        "    f0 = fn".to_owned(),
+    ];
+    lines.extend((1..n).map(|i| format!("    f{i} = f{}", i - 1)));
+    lines.extend((0..n).map(|_| format!("    f{}()", n - 1)));
+    lines.extend([
+        String::new(),
+        String::new(),
+        "async def use():".to_owned(),
+        "    h(blocking)".to_owned(),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Recording which parameters a function calls finds each value's copy root once, so calls
+/// through the last of a long chain of copies take time linear in the function, and the call
+/// handing the helper a function runs it.
+#[test]
+fn calls_through_a_long_copy_chain_of_a_parameter_find_its_root_once() {
+    let found = check_linear(4000, handing_copy_chain);
+    assert_eq!(blocking_callers(&found), ["use"]);
 }
 
 /// `a1` and `a2`, each returning one of `branches` calls of functions returning their
@@ -9265,6 +10172,7 @@ fn a_module_reading_calls_past_its_budget_stops_reading_them() {
         3000,
         &[
             "heki_effect::resolver::forwarded",
+            "heki_effect::resolver::handed",
             "heki_effect::summary::Extractor::path_facts",
         ],
         forwarding_fan_outs,
@@ -9311,9 +10219,10 @@ fn many_returns_of_one_attribute_read_share_one_walk() {
     );
 }
 
-/// A chain of modules, each function returning what the one of the module before returns: each
-/// module's completion walks the rest of the chain, within a budget proportional to the module,
-/// past which it decides nothing. A chain a size smaller is decided.
+/// A chain of modules, each function returning what the one of the module before returns, and
+/// so handing its parameter on: each module's completion of both facts walks the rest of the
+/// chain, within a budget proportional to the module, past which it decides nothing. A chain a
+/// size smaller is decided.
 fn forwarding_modules(n: usize) -> Project {
     let p = Project::new(&format!("bounds_forwarding_modules_{n}"));
     p.write("c/__init__.py", "")
@@ -9339,9 +10248,12 @@ fn forwarding_modules(n: usize) -> Project {
 
 #[test]
 fn a_parameter_returned_across_a_long_chain_of_modules_stays_within_the_budgets() {
-    let owner = "heki_effect::resolver::forwarded";
+    let owners = [
+        "heki_effect::resolver::forwarded",
+        "heki_effect::resolver::handed",
+    ];
     let n = 2000;
-    let found = check_past_budgets(n, &[owner], forwarding_modules);
+    let found = check_past_budgets(n, &owners, forwarding_modules);
     assert_eq!(mut110_callers(&found), []);
     assert_eq!(
         mut110_callers(&check(&forwarding_modules(n / SCALE))),
@@ -9618,6 +10530,76 @@ fn values_constructions_bind_to_frozen_fields_are_read_once_per_call() {
     };
     let changed = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "MUT108").count();
     assert_eq!(changed(check_linear(2000, shape)), 0);
+}
+
+/// The objects constructions and other stores bind to an attribute of a private class
+/// (`FieldValues::held`, `ProjectDecls::constructed_value`): `n` functions, each passed to one
+/// construction of a private frozen dataclass, of one that is not frozen, of a class a
+/// `dataclass_transform` builds, and of a private class whose `__init__` stores it, and stored
+/// into the last two by a function of its own, and a call through each attribute in another
+/// module, which past the candidate limit runs too many functions to name.
+#[test]
+fn objects_constructions_bind_to_private_attributes_are_joined_once() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_constructed_values_{n}"));
+        let mut model = vec![
+            "from dataclasses import dataclass".to_owned(),
+            "from typing import dataclass_transform".to_owned(),
+            String::new(),
+            String::new(),
+            "@dataclass_transform()".to_owned(),
+            "def model(cls):".to_owned(),
+            "    return cls".to_owned(),
+            String::new(),
+            String::new(),
+            "@dataclass(frozen=True)".to_owned(),
+            "class _Spec:".to_owned(),
+            "    run: object".to_owned(),
+            String::new(),
+            String::new(),
+            "@dataclass".to_owned(),
+            "class _Loose:".to_owned(),
+            "    run: object".to_owned(),
+            String::new(),
+            String::new(),
+            "@model".to_owned(),
+            "class _Modeled:".to_owned(),
+            "    run: object".to_owned(),
+            String::new(),
+            String::new(),
+            "class _Store:".to_owned(),
+            "    def __init__(self, hook):".to_owned(),
+            "        self.hook = hook".to_owned(),
+        ];
+        for i in 0..n {
+            model.extend([
+                String::new(),
+                String::new(),
+                format!("def step{i}(x):"),
+                "    return x".to_owned(),
+                String::new(),
+                String::new(),
+                format!("SPEC{i} = _Spec(step{i})"),
+                format!("LOOSE{i} = _Loose(step{i})"),
+                format!("MODELED{i} = _Modeled(step{i})"),
+                format!("STORE{i} = _Store(step{i})"),
+                String::new(),
+                String::new(),
+                format!("def set{i}(store: _Store, loose: _Loose):"),
+                format!("    store.hook = step{i}"),
+                format!("    loose.run = step{i}"),
+            ]);
+        }
+        p.write("pkg/__init__.py", "")
+            .write("pkg/model.py", &(model.join("\n") + "\n"))
+            .write(
+                "pkg/run.py",
+                "from pkg.model import _Loose, _Modeled, _Spec, _Store\n\n\ndef run(spec: _Spec, store: _Store, loose: _Loose, modeled: _Modeled) -> None:\n    step = spec.run\n    step(1)\n    store.hook(2)\n    loose.run(3)\n    modeled.run(4)\n",
+            );
+        p
+    };
+    let errors = |found: Vec<Value>| found.iter().filter(|d| d["severity"] == "error").count();
+    assert_eq!(errors(check_linear(2000, shape)), 0);
 }
 
 /// A handler of a recursion with `returns` clauses, each reporting the error and returning an exit
@@ -9966,4 +10948,258 @@ fn a_save_handing_super_an_instance_through_loop_copies_takes_linear_steps() {
     };
     assert_eq!(exact_creates(check(&shape(4))), 1);
     assert_eq!(exact_creates(check_linear(1600, shape)), 1);
+}
+
+/// An `async def` passing `__import__` an empty list as the names to take through `copies` copies
+/// of it.
+fn names_through_copies(copies: usize) -> String {
+    let mut out = vec!["async def load():".to_owned(), "    c0 = []".to_owned()];
+    for k in 1..=copies {
+        out.push(format!("    c{k} = c{}", k - 1));
+    }
+    out.push(format!(
+        "    __import__(\"pkg.slow\", fromlist=c{copies}).slow.wait()"
+    ));
+    out.join("\n") + "\n"
+}
+
+/// Whether nothing but the import call reads the list it takes names from is a walk over the
+/// copies of the list, in steps linear in them: the call still gives the package, and the call
+/// on it stays an exact `EFF101`.
+#[test]
+fn names_to_take_through_many_copies_take_linear_steps() {
+    let shape = |copies: usize| {
+        let p = Project::new(&format!("bounds_import_names_copies_{copies}"));
+        p.write("pkg/__init__.py", "");
+        p.write(
+            "pkg/slow.py",
+            "import time\n\n\ndef wait():\n    time.sleep(1)\n",
+        );
+        p.write("app/run.py", &names_through_copies(copies));
+        p
+    };
+    let exact_blocking = |found: Vec<Value>| {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF101" && d["certainty"] != "heuristic")
+            .count()
+    };
+    assert_eq!(exact_blocking(check(&shape(4))), 1);
+    assert_eq!(exact_blocking(check_linear(1600, shape)), 1);
+}
+
+/// `chains` decorated classes, each holding classes nested `depth` deep with a test in each, the
+/// methods of a contract's `exempt-decorators`, and one test without the mark.
+fn exempt_marks_down_nested_classes(chains: usize, depth: usize) -> String {
+    let mut out = vec!["import pytest".to_owned()];
+    for c in 0..chains {
+        out.push(String::new());
+        out.push(format!("@pytest.mark.allow_fail(\"chain {c}\")"));
+        for d in 0..depth {
+            let indent = "    ".repeat(d);
+            out.push(format!("{indent}class TestC{c}D{d}:"));
+            out.push(format!("{indent}    def test_{d}(self):"));
+            out.push(format!("{indent}        pytest.fail(\"x\")"));
+        }
+    }
+    out.extend(["", "def test_plain():", "    pytest.fail(\"x\")"].map(str::to_owned));
+    out.join("\n") + "\n"
+}
+
+/// The marks a class body passes on to the functions in it are decided once per body, not walked
+/// up again from each method: every test below a decorated class is exempt, and only the one
+/// without the mark is reported.
+#[test]
+fn the_marks_of_nested_classes_are_decided_once_per_body() {
+    let config = "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"no-fail\"\n\
+                  targets = [\"pytest.fail\"]\nforbidden-callers = [\"tests.*\"]\n\
+                  exempt-decorators = [{ name = \"pytest.mark.allow_fail\" }]\n";
+    let depth = 8;
+    let chains = 600;
+    let found = check_linear(chains, |chains| {
+        let p = Project::new(&format!("bounds_exempt_marks_{chains}"));
+        p.write("pyproject.toml", config)
+            .write("tests/__init__.py", "")
+            .write(
+                "tests/test_x.py",
+                &exempt_marks_down_nested_classes(chains, depth),
+            );
+        p
+    });
+    let reported: Vec<(&str, u64)> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    let plain_call = (chains * (2 + 3 * depth) + 4) as u64;
+    assert_eq!(reported, [("test_plain", plain_call)], "{found:#?}");
+}
+
+/// The positions of the tuples functions return, with a change of the cached value at each
+/// position the caller reads (`MUT114`): a tuple of 8 items, nested 3 deep, and 28 positions are
+/// followed; one of 9 items, nested 4 deep, or past 32 positions holds no known position, so a
+/// read there reports nothing and reads no other exit's value either. A function returning its own
+/// value inside a tuple converges, and both positions keep the cached value.
+const RETURNED_POSITIONS: &str = r#"from functools import cache
+
+
+@cache
+def table(key):
+    return {key: []}
+
+
+def eight(key, flag):
+    if flag:
+        return table(key)
+    return 1, 2, 3, 4, 5, 6, 7, table(key)
+
+
+def nine(key, flag):
+    if flag:
+        return table(key)
+    return 1, 2, 3, 4, 5, 6, 7, 8, table(key)
+
+
+def three_deep(key, flag):
+    if flag:
+        return table(key)
+    return (((table(key),),),)
+
+
+def four_deep(key, flag):
+    if flag:
+        return table(key)
+    return ((((table(key),),),),)
+
+
+def positions_28(key):
+    t = table(key)
+    return (t, t, t, t, t, t, t, t), (t, t, t, t, t, t, t, t), (t, t, t, t, t, t, t, t)
+
+
+def positions_37(key):
+    t = table(key)
+    return (
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+    )
+
+
+def forward_nine(key):
+    return nine(key, False)[8]
+
+
+def forward_37(key):
+    return positions_37(key)[3]
+
+
+def forward_all_37(key):
+    return positions_37(key)
+
+
+def nested(key, n):
+    if n:
+        return nested(key, n - 1), table(key)
+    return table(key)
+
+
+def change(key):
+    _, _, _, _, _, _, _, a = eight(key, False)
+    a.pop(key)  # reported
+    _, _, _, _, _, _, _, _, b = nine(key, False)
+    b.pop(key)
+    (((c,),),) = three_deep(key, False)
+    c.pop(key)  # reported
+    ((((d,),),),) = four_deep(key, False)
+    d.pop(key)
+    positions_28(key)[2][7].pop(key)  # reported
+    positions_37(key)[3][7].pop(key)
+    forward_nine(key).pop(key)
+    forward_37(key)[7].pop(key)
+    forward_all_37(key)[0][0].pop(key)
+    inner, last = nested(key, 3)
+    last.pop(key)  # reported
+    inner.pop(key)  # reported
+"#;
+
+#[test]
+fn positions_of_returned_tuples_stay_within_their_bounds() {
+    let p = Project::new("bounds_returned_positions");
+    p.write("m.py", RETURNED_POSITIONS);
+    let reported: Vec<u64> = (check(&p).iter())
+        .filter(|d| d["rule_code"] == "MUT114")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    let expected: Vec<u64> = (RETURNED_POSITIONS.lines().zip(1..))
+        .filter(|(line, _)| line.ends_with("# reported"))
+        .map(|(_, n)| n)
+        .collect();
+    assert_eq!(reported, expected);
+}
+
+/// A path below the root `data` joined from `segments` names, read; and a path a loop joins
+/// again on each pass, read after it.
+fn joined_paths(segments: usize) -> String {
+    let names: String = (0..segments).map(|k| format!(" / \"s{k}\"")).collect();
+    format!(
+        "from pathlib import Path\n\nROOT = Path(__file__).parent / \"data\"\n\n\ndef deep(flag):\n    p = ROOT{names}\n    p.read_text()\n    q = ROOT\n    while flag:\n        q = q / \"x\"\n    q.read_text()\n"
+    )
+}
+
+/// A path keeps a bounded number of segments: past them the path is unknown and `EFF202` does not
+/// report it; a path a loop joins again is unknown.
+#[test]
+fn path_segments_past_their_bound_are_unknown() {
+    let shape = |segments: usize| {
+        let p = Project::new(&format!("bounds_path_segments_{segments}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
+        )
+        .write("m.py", &joined_paths(segments));
+        p
+    };
+    let lines = |found: Vec<Value>| -> Vec<u64> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF202")
+            .map(|d| d["line"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(lines(check(&shape(4))), [8]);
+    assert_eq!(lines(check_linear(400, shape)), Vec::<u64>::new());
+}
+
+/// A path joined again before each of `reads` reads of it.
+fn reads_along_a_chain(reads: usize) -> String {
+    let body: String = (0..reads)
+        .map(|_| "    p = p / \"a\"\n    p.read_text()\n")
+        .collect();
+    format!(
+        "from pathlib import Path\n\nROOT = Path(__file__).parent / \"data\"\n\n\ndef deep():\n    p = ROOT\n{body}"
+    )
+}
+
+/// Each value of a chain of joins is placed once, not once per read further down the chain: the
+/// reads within the segment bound are reported, the rest are unknown.
+#[test]
+fn a_chain_of_joins_read_at_each_link_is_placed_once_per_value() {
+    let shape = |reads: usize| {
+        let p = Project::new(&format!("bounds_path_chain_{reads}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
+        )
+        .write("m.py", &reads_along_a_chain(reads));
+        p
+    };
+    let lines = |found: Vec<Value>| -> Vec<u64> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF202")
+            .map(|d| d["line"].as_u64().unwrap())
+            .collect()
+    };
+    // `ROOT` has two segments (`..`, `data`), each join one more, up to `MAX_PATH_SEGMENTS`.
+    let within: Vec<u64> = (0..14).map(|k| 9 + 2 * k).collect();
+    assert_eq!(lines(check(&shape(4))), within[..4]);
+    assert_eq!(lines(check_linear(1600, shape)), within);
 }

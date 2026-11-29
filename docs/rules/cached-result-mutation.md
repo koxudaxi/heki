@@ -75,14 +75,16 @@ set that a cached function returned:
 
 The other changes of a cached function's result are heuristic reports: an object below the
 result (`cached(k)["rows"].append(x)`), an instance of a class, a value handed out through
-other functions that return it on some path, a change made by a helper the value is passed to,
-a function that returns its cached value on some paths only, a memo that stores the value it
-returns on some paths only or changes the container between that store or read and the return,
-a memo that is not known to be a builtin `dict` or whose function has no return annotation naming
-the kind, and a call that may
-run a function heki does not see, such as a method called on a value typed by a protocol whose
-one implementer in the project is cached. A memo function named as a producer of a `readonly-returns` contract reports
-under `MUT202` instead.
+other functions that return it on some path (a function returning a tuple hands out at each
+position what it holds there, so `up, (down, _) = bundle(k)` reads the cached value `bundle`
+puts at `[1][0]`, not the one another of its returns hands out), a change made by a helper the
+value is passed to, a function that returns its cached value on some paths only, a memo that
+stores the value it returns on some paths only or changes the container between that store or
+read and the return, a memo that is not known to be a builtin `dict` or whose function has no
+return annotation naming the kind, and a call that may run a function heki does not see, such as
+a method called on a value typed by a protocol whose one implementer in the project is cached. A
+memo function named as a producer of a `readonly-returns` contract reports under `MUT202`
+instead.
 
 Mutations through attributes, subscripts, container methods, in-place operators, and helpers
 that mutate their argument are followed for the heuristic reports, with the same copies and

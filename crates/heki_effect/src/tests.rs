@@ -822,13 +822,17 @@ fn gate_5_handbuilt_file_summaries() {
         constructs: None,
         role: crate::SiteRole::Call,
         returned: None,
+        returned_flows: None,
         flow: None,
         guards: Vec::new(),
         once_per: None,
         once_loops: 0,
         runner: crate::Runner::Caller,
+        offloads_to: heki_kb::OffloadsTo::Thread,
+        worker_unstarted: false,
         binds_recv: false,
         handed_callable: None,
+        handed_by: None,
         per_item: None,
         dispatch: None,
         result_discarded: false,
@@ -1441,24 +1445,76 @@ fn mut108_dataclass_decorators() {
 #[test]
 fn mut108_dataclass_transform_decorators() {
     use crate::resolver::transform_decorator;
-    let f = |d: &str| transform_decorator(d, &mut108_resolve);
+    let f = |d: &str| {
+        transform_decorator(d, &mut108_resolve).map(|t| (t.frozen_default, t.kw_only_default))
+    };
     assert_eq!(
         f("dataclass_transform(frozen_default=True, field_specifiers=(field,))"),
-        Some(true)
+        Some((true, Some(false)))
     );
     assert_eq!(
         f("te.dataclass_transform(frozen_default = True)"),
-        Some(true)
+        Some((true, Some(false)))
     );
-    assert_eq!(f("dataclass_transform(frozen_default=False)"), Some(false));
+    assert_eq!(
+        f("dataclass_transform(frozen_default=False)"),
+        Some((false, Some(false)))
+    );
     assert_eq!(
         f("dataclass_transform(field_specifiers=(field,))"),
-        Some(false)
+        Some((false, Some(false)))
     );
-    assert_eq!(f("dataclass_transform"), Some(false));
+    assert_eq!(f("dataclass_transform"), Some((false, Some(false))));
+    assert_eq!(
+        f("dataclass_transform(kw_only_default=True)"),
+        Some((false, Some(true)))
+    );
+    assert_eq!(
+        f("dataclass_transform(kw_only_default=KW)"),
+        Some((false, None))
+    );
+    assert_eq!(f("dataclass_transform(**OPTIONS)"), Some((false, None)));
     assert_eq!(f("other.dataclass_transform(frozen_default=True)"), None);
     assert_eq!(f("dataclass(frozen=True)"), None);
     assert_eq!(f("unknown.dataclass_transform(frozen_default=True)"), None);
+}
+
+#[test]
+fn dataclass_transform_field_specifiers() {
+    use crate::resolver::transform_decorator;
+    let f =
+        |d: &str| transform_decorator(d, &mut108_resolve).map(|t| t.field_specifiers.into_vec());
+    let none: Vec<String> = Vec::new();
+    assert_eq!(
+        f("dataclass_transform(field_specifiers=(dc.field,))"),
+        Some(vec!["dataclasses.field".to_owned()])
+    );
+    assert_eq!(
+        f(
+            "dataclass_transform(field_specifiers=(other.b, dc.field, other.b), frozen_default=True)"
+        ),
+        Some(vec![
+            "dataclasses.field".to_owned(),
+            "pkg.other.b".to_owned()
+        ])
+    );
+    assert_eq!(
+        f("dataclass_transform(field_specifiers=(unknown, Box))"),
+        Some(vec!["pkg.Box".to_owned()])
+    );
+    assert_eq!(
+        f("dataclass_transform(field_specifiers=())"),
+        Some(none.clone())
+    );
+    assert_eq!(
+        f("dataclass_transform(field_specifiers=SPECS)"),
+        Some(none.clone())
+    );
+    assert_eq!(
+        f("dataclass_transform(field_specifiers=(Box,), **OPTIONS)"),
+        Some(none.clone())
+    );
+    assert_eq!(f("dataclass_transform()"), Some(none));
 }
 
 // =================================================================== limits and invariant guards
@@ -1559,13 +1615,17 @@ fn callers_left_without_a_defining_file_are_skipped() {
         constructs: None,
         role: crate::SiteRole::Call,
         returned: None,
+        returned_flows: None,
         flow: None,
         guards: Vec::new(),
         once_per: None,
         once_loops: 0,
         runner: crate::Runner::Caller,
+        offloads_to: heki_kb::OffloadsTo::Thread,
+        worker_unstarted: false,
         binds_recv: false,
         handed_callable: None,
+        handed_by: None,
         per_item: None,
         dispatch: None,
         result_discarded: false,
@@ -1599,13 +1659,17 @@ fn callers_left_without_a_defining_file_are_skipped() {
         constructs: None,
         role: crate::SiteRole::Call,
         returned: None,
+        returned_flows: None,
         flow: None,
         guards: Vec::new(),
         once_per: None,
         once_loops: 0,
         runner: crate::Runner::Caller,
+        offloads_to: heki_kb::OffloadsTo::Thread,
+        worker_unstarted: false,
         binds_recv: false,
         handed_callable: None,
+        handed_by: None,
         per_item: None,
         dispatch: None,
         result_discarded: false,
@@ -1637,13 +1701,17 @@ fn callers_left_without_a_defining_file_are_skipped() {
         constructs: None,
         role: crate::SiteRole::Call,
         returned: None,
+        returned_flows: None,
         flow: None,
         guards: Vec::new(),
         once_per: None,
         once_loops: 0,
         runner: crate::Runner::Caller,
+        offloads_to: heki_kb::OffloadsTo::Thread,
+        worker_unstarted: false,
         binds_recv: false,
         handed_callable: None,
+        handed_by: None,
         per_item: None,
         dispatch: None,
         result_discarded: false,

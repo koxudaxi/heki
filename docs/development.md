@@ -49,6 +49,19 @@ $ cargo nextest run --workspace --cargo-profile ci
   [cargo-nextest](https://nexte.st), each test in a process of its own. A test that holds a long
   sequence of steps, such as the language server's editing sessions, is split into independent
   tests, so the shards stay short.
+- `scripts/ci_test_shards.py` splits the tests over the shards by their measured time, from
+  `scripts/ci_test_durations.tsv`: the slow tests go to the shard with the least work so far, the
+  others by the length of their names, and the slowest of a shard start first. A binary a run
+  leaves out takes no part in the split. A test missing from the table still runs in exactly one
+  shard; a stale table only unbalances them. After a change that adds slow tests, write the table
+  again from the logs of a run (`ci_test_shards.py durations`, one comma-separated list of logs
+  per platform or coverage).
+- A pull request builds the workspace crates on Windows and macOS at `opt-level` 0 (the
+  dependencies stay optimized and cached) and leaves `lsp_oracle` out of the Windows and macOS
+  shards: it compares the language server with `heki check` on one machine, does not depend on the
+  platform, and would take several times as long at that level. Without it, macOS runs in 2 shards
+  instead of 4. Linux and the coverage shards run it on pull requests. Pushes to main, releases,
+  and manual runs build the optimized tests and run everything on every platform.
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
 - Coverage runs the same way, in the `ci-coverage` profile (the workspace crates as in `dev`: optimizing them changes
@@ -95,7 +108,9 @@ $ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/ve
 For the oldest and the newest release the `verified` range admits, and the first and the last of
 each major release, it installs the release in a throwaway environment (with its dependencies as
 they were a day after its upload) and checks that each `[[attributes]]` row's attribute, read on
-an instance, is of exactly the row's class, that each `async_safe` method is a coroutine function
+an instance, is of exactly the row's class, that each `[[held_classes]]` row's attribute is the
+row's class itself, that pytest passes each `[[fixtures]]` row's fixture to a generated test as
+an instance of the row's class, that each `async_safe` method is a coroutine function
 and each blocking one is not, and that each `return_type = "Self"` method returns an instance of
 the receiver's class, also on a subclass; the clients and builders run with the network refused.
 It needs `uv` and PyPI, so it runs in its own workflow (`sentinel.yml`): when the catalog or the
@@ -155,14 +170,14 @@ table from another build, to check a release older than the table with it, and `
 keeps only the rules it names, for the oracle run of one rule's certification.
 
 For the rules whose heuristic reports record the premises they leave open (`OPEN_PREMISE_RULES`
-in `premise_generator.py`: `EFF101`, `EFF103`, the `OPT` rewrites, `OPT113`, `DATA101`,
+in `premise_generator.py`: `EFF101`, `EFF102`, `EFF103`, `EFF105`, the `OPT` rewrites, `OPT113`, `DATA101`,
 `MUT110`, and `MUT114`), a program with a premise stripped is also run through `heki
 dump-open-premises`: each heuristic report of the claim has to name the stripped premise among
 its open ones, since the causes come from the decision that made the report heuristic. A report that does not is an oracle finding of its own kind, written to
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
 
-A refutation is a heki bug unless the program breaks one of the assumptions R1 to R7; the oracle
+A refutation is a heki bug unless the program breaks one of the assumptions R1 to R9; the oracle
 reports such a case as a violation instead (for example a library call whose deciding argument is
 computed, R6), and the generator keeps its programs inside them. The output directory holds
 `summary.json` and one folder per refutation with the project, `finding.json`, and with
@@ -207,10 +222,10 @@ $ python3 scripts/check_memory.py --heki target/release/heki
   project exceeds its budget in the script.
 - The peak heap is the most bytes heki holds at once, counted by the allocator of a
   `count-alloc` build (release builds leave the feature off). The counting build also runs its
-  parallel work on the main thread alone, what `RAYON_NUM_THREADS=1` asks without the second
-  thread whose timing would move the peak. No allocator cache, memory pressure, or thread timing
-  changes the count: every run reads the same bytes, and one run per mode suffices. The total of
-  the bytes allocated is printed next to it.
+  parallel work on the thread running the command alone, what `RAYON_NUM_THREADS=1` asks
+  without the second thread whose timing would move the peak. No allocator cache, memory
+  pressure, or thread timing changes the count: every run reads the same bytes, and one run per
+  mode suffices. The total of the bytes allocated is printed next to it.
 - Each budget is the peak on CI's Linux runner when it was set, plus 25 %, except those of
   `heki recommend`, an experimental command that runs several analyses and that no editor waits
   on: the owner set them to 100 MiB. Another machine reads a few hundred bytes more or less,
@@ -301,11 +316,24 @@ the call graph, or the class hierarchy goes through them:
   (the size facts: the size of a list asks for the size of each list extending it) to 64 nested
   decisions at a time. A question asked deeper waits while the decisions under way unwind, and
   is decided first with the same questions open: the answers are those of the whole recursion,
-  whose depth would otherwise follow a chain in the source past a thread's stack (2 MiB for the
-  threads analyzing the files of a project). The questions open are then decided again, so a
-  question with many deep ones below it runs once per deep one: from the first wait on, the
-  decisions take their steps from one budget of the owner, and past it the questions still open
-  are unknown.
+  whose depth would otherwise follow a chain in the source, a stack frame for each link. The
+  questions open are then decided again, so a question with many deep ones below it runs once
+  per deep one: from the first wait on, the decisions take their steps from one budget of the
+  owner, and past it the questions still open are unknown.
+- The parser, the lowering, and the walks over the syntax tree (the semantic model, the
+  annotation readers, the walks down the operands of an expression) recurse once per level of
+  the tree, which is as deep as an expression is long: a chain of ten thousand `+` operands is
+  ten thousand levels. They run on threads whose stack holds such a chain, never on the main
+  thread (1 MiB on Windows) or a thread of the default 2 MiB: `heki check`, `inspect`,
+  `recommend`, `snapshot`, and the `--watch` engine run on one thread of
+  `heki::stack::ANALYSIS_STACK` (256 MiB), the thread pool of the parallel work and the
+  language server's threads get the same stack. A level takes under 2 KiB in a release build
+  (about 10 KiB in a debug build), so the stack holds several times the deepest chain CPython
+  compiles; the platforms map a thread's stack as it is used, so the size costs nothing until
+  a source needs it. A host that refuses the reservation (a limit on virtual memory) runs them
+  on the platform's default stack after one warning, and a command that reads no source
+  (`rule`, `version`) starts neither the thread nor the pool. Dropping a parsed module does not
+  recurse: the tree is taken apart a node at a time.
 - A `Budget` per owner (a rule run on one function, the summary of one function, the store
   types of one module) counts the steps of all the owner's walks, and the weight of every fact
   they join, which bounds both the work of joining and the memory of the facts kept: 64 per IR

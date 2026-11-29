@@ -66,7 +66,7 @@ fn configuration_errors_name_the_fix_and_the_section() {
             &[
                 "error: pyproject.toml:6:1: unknown key `targets` in [[tool.heki.import-boundaries]]",
                 "  = help: `targets` is a key of [[tool.heki.write-owners]], [[tool.heki.read-owners]], [[tool.heki.call-owners]], [[tool.heki.invalidation]]: move it there",
-                "  = help: [[tool.heki.import-boundaries]] takes `allowed-imports`, `entry-sources`, `exempt-importers`, `fail`, `forbidden-imports`, `ignored-imports`, `importers`, `message`, `name`, `reach`, `relative-imports`, `source`, `type-checking`, `unresolved`",
+                "  = help: [[tool.heki.import-boundaries]] takes `allowance-reasons`, `allowed-imports`, `entry-sources`, `exempt-importers`, `fail`, `forbidden-imports`, `ignored-imports`, `importers`, `message`, `module-reads`, `name`, `reach`, `relative-imports`, `source`, `type-checking`, `unresolved`",
                 &docs("configuration/#write-owners"),
             ],
         ),
@@ -102,7 +102,7 @@ fn configuration_errors_name_the_fix_and_the_section() {
             "[tool.heki]\nnope = 1\n",
             &[
                 "error: pyproject.toml:5:1: unknown key `nope` in [tool.heki]",
-                "  = help: expected one of `baseline`, `call-owners`, `call-owners-defaults`, `ecosystem`, `effect-boundaries`, `effect-boundaries-defaults`, `exclude`, `extend-exclude`, `groups`, `import-boundaries`, `import-boundaries-defaults`, `imports`, `include`, `invalidation`, `invalidation-defaults`, `lint`, `read-owners`, `read-owners-defaults`, `readonly-returns`, `readonly-returns-defaults`, `required-version`, `src`, `target-version`, `write-owners`, `write-owners-defaults`",
+                "  = help: expected one of `baseline`, `call-owners`, `call-owners-defaults`, `ecosystem`, `effect-boundaries`, `effect-boundaries-defaults`, `exclude`, `extend-exclude`, `groups`, `import-boundaries`, `import-boundaries-defaults`, `imports`, `include`, `invalidation`, `invalidation-defaults`, `lint`, `path-boundaries`, `path-boundaries-defaults`, `read-owners`, `read-owners-defaults`, `readonly-returns`, `readonly-returns-defaults`, `required-version`, `src`, `target-version`, `write-owners`, `write-owners-defaults`",
                 &docs("configuration/#top-level-settings"),
             ],
         ),
@@ -373,7 +373,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.read-owners]]\nname = \"r\"\ntargets = ['M.attr[\"k\"]']\n".to_owned(),
             vec![
-                "error: pyproject.toml:6:12: invalid read-owners target `M.attr[\"k\"]`: a container entry (`Class.attr[\"key\"]`) is a write target only; reads are of `Class.attr`",
+                "error: pyproject.toml:6:12: invalid read-owners target `M.attr[\"k\"]`: a container entry (`Class.attr[\"key\"]`) or the items of a class (`Class[*]`) is a write target only; reads are of `Class.attr`",
                 "  = help: a read target is `Class.attr`: drop the `[\"key\"]`, or make the entry a `write-owners` target",
             ],
             "configuration/#read-owners",
@@ -455,9 +455,62 @@ fn file_errors_say_what_to_do_with_the_file() {
         &p,
         &["check", "--baseline", "b.toml"],
         &[
-            "error: b.toml: the baseline has version 9; this heki reads versions 1 to 3",
+            "error: b.toml: the baseline has version 9; this heki reads versions 1 to 4",
             rewrite,
             &baselines,
+        ],
+    );
+    // Groups: only version 4 has them, each needs a reason, and an entry names a declared one.
+    let reasons = docs("adoption/#reasons-for-entries");
+    let group = "[[groups]]\nname = \"legacy\"\nreason = \"Predates the rule.\"\n\n";
+    let entry = |group: &str| {
+        format!(
+            "[[entries]]\npath = \"a.py\"\nqualname = \"f\"\nrule_code = \"EFF101\"\ntarget = \"time.sleep\"\ncount = 1\ngroup = \"{group}\"\n"
+        )
+    };
+    let group_cases = [
+        (
+            format!("version = 3\n\n{group}"),
+            "error: b.toml: the baseline has groups, which version 3 does not have",
+            "  = help: set `version = 4`, or remove the groups",
+        ),
+        (
+            format!("version = 3\n\n{}", entry("legacy")),
+            "error: b.toml: the baseline has groups, which version 3 does not have",
+            "  = help: set `version = 4`, or remove the groups",
+        ),
+        (
+            format!("version = 4\n\n{group}{group}"),
+            "error: b.toml: the baseline declares group `legacy` more than once",
+            "  = help: keep one `[[groups]]` of the name",
+        ),
+        (
+            "version = 4\n\n[[groups]]\nname = \"legacy\"\nreason = \" \"\n".to_owned(),
+            "error: b.toml: baseline group `legacy` has a blank reason",
+            "  = help: say why the entries of the group are allowed",
+        ),
+        (
+            format!("version = 4\n\n{group}{}", entry("other")),
+            "error: b.toml: baseline entry a.py::f EFF101 `time.sleep` is in group `other`, which no `[[groups]]` declares",
+            "  = help: declare the group with a `name` and a `reason`, or name a declared one",
+        ),
+    ];
+    for (text, error, help) in group_cases {
+        p.write("b.toml", &text);
+        for args in [
+            &["check", "--baseline", "b.toml"][..],
+            &["check", "--baseline", "b.toml", "--update-baseline"],
+        ] {
+            fails_with(&p, args, &[error, help, &reasons]);
+        }
+    }
+    p.write("b.toml", "version = 4\n\n[[groups]]\nname = \"legacy\"\n");
+    fails_with(
+        &p,
+        &["check", "--baseline", "b.toml"],
+        &[
+            "error: b.toml: invalid baseline: missing field `reason`",
+            rewrite,
         ],
     );
     p.write("b.toml", "version = [\n");

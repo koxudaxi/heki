@@ -9,12 +9,13 @@ use crate::{AnalysisArgs, CheckArgs, ColorChoice, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BASELINE_VERSION, BaselineKey, BaselineVersion, CountUnit, Diagnostic, FileFailure,
-    RatchetBaseline, Regression, StaleEntry, Stylesheet, Tally, TextEdit, baseline_counts,
-    fix_python_source, github_escape, path_text, render, unified_diff,
+    BaselineKey, BaselineVersion, CountUnit, Diagnostic, FileFailure, RatchetBaseline, Regression,
+    StaleEntry, Stylesheet, Tally, TextEdit, baseline_counts, fix_python_source, github_escape,
+    path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
-use heki_env::{Docs, LintConfig, Problem, Severity, UnmatchedEntries};
+use heki_env::{Docs, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries};
+use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedFile, Project, ProjectEnv,
     ProjectOptions, RulesRun, baseline_key, canonical, canonical_allowing_missing,
@@ -58,6 +59,13 @@ pub(crate) fn selection(selectors: &Selectors, project: &Project) -> Result<Rule
 pub(crate) fn fail_on(args: &CheckArgs, lint: &LintConfig) -> Severity {
     args.fail_on
         .map_or_else(|| lint.fail_on_severity(), Severity::from)
+}
+
+/// `--unmatched-paths` over `lint.unmatched-paths`: what a run does with a path it is given to
+/// report on that names no analyzed file ([`Touched::of_run`]).
+pub(crate) fn unmatched_paths(args: &CheckArgs, lint: &LintConfig) -> Severity {
+    args.unmatched_paths
+        .map_or_else(|| lint.unmatched_paths_severity(), Severity::from)
 }
 
 /// Whether one of the reports `diags` makes the run fail (exit code 1) at `fail_on`
@@ -115,7 +123,7 @@ pub(crate) fn load(
         working_dir: None,
         target_version: analysis.target_version.as_deref(),
         overrides,
-        removed: None,
+        ..ProjectOptions::default()
     })?;
     let selection = selection(selectors, &project)?;
     let snapshot = snapshot_for(
@@ -156,6 +164,8 @@ struct Analyzed {
     snapshot: bool,
     /// The files of `--touched`, when it is given.
     touched: Option<Touched>,
+    /// The allowance entries the rules found allowing an access (`unused-allowances`).
+    allowance_uses: Option<AllowanceUses>,
 }
 
 impl Analyzed {
@@ -193,9 +203,9 @@ fn analyze(
         index,
         selection,
         snapshot,
+        allowance_uses,
     } = indexed;
-    let wide = project_wide_files(&args.analysis, &project.env);
-    let touched = Touched::of(&args.touched, &paths.files, &project, &wide);
+    let touched = Touched::of_run(args, paths, &project)?;
     Ok(Analyzed {
         project,
         index,
@@ -206,6 +216,7 @@ fn analyze(
         selection,
         snapshot: snapshot.is_some(),
         touched,
+        allowance_uses,
     })
 }
 
@@ -376,6 +387,33 @@ impl Touched {
         })
     }
 
+    /// The files a `heki check` run with `args` over `paths` reports on in `project`. A given path
+    /// that names no analyzed file stops the run when [`unmatched_paths`] is an error, before it
+    /// prints a report, a diff, or a prompt, or rewrites a file: a gate given a wrong path would
+    /// pass on nothing. Otherwise [`Self::warn`] names it.
+    pub(crate) fn of_run(
+        args: &CheckArgs,
+        paths: &CommandPaths,
+        project: &Project,
+    ) -> Result<Option<Self>> {
+        let wide = project_wide_files(&args.analysis, &project.env);
+        let touched = Self::of(&args.touched, &paths.files, project, &wide);
+        let lint = &project.env.cfg.lint;
+        let unmatched = touched.as_ref().map(Self::unmatched).unwrap_or_default();
+        if unmatched.is_empty() || unmatched_paths(args, lint) == Severity::Warning {
+            return Ok(touched);
+        }
+        let problem = Problem::new(unmatched.join("; "))
+            .help("name the Python files the run analyzes: below PATHS, and not left out by `exclude` or `extend-exclude`")
+            .docs(Docs::CliCheck);
+        // A path is an error only by the setting: the error shows the key that made it one.
+        Err(match (args.unmatched_paths, lint.unmatched_paths) {
+            (None, Some(_)) => problem.setting(Setting::of_context("lint.unmatched-paths", None)),
+            _ => problem,
+        }
+        .into())
+    }
+
     /// These files as the run reports on them: `None` when a named file selects every report.
     pub(crate) fn selecting(touched: Option<&Self>) -> Option<&Self> {
         touched.filter(|t| !t.every_report)
@@ -477,31 +515,37 @@ impl Touched {
         }
     }
 
-    /// Warn once about the given paths that name no analyzed file.
-    pub(crate) fn warn(&self, format: OutputFormat) {
-        let listed = |paths: &[PathBuf]| -> Vec<String> {
-            paths
-                .iter()
+    /// What the given paths that name no analyzed file are: one sentence for the files of PATHS,
+    /// one for the paths of `--touched`, and none when every path names one.
+    fn unmatched(&self) -> Vec<String> {
+        let listed = |paths: &[PathBuf]| -> String {
+            (paths.iter())
                 .map(|p| format!("`{}`", path_text(p)))
-                .collect()
+                .collect::<Vec<_>>()
+                .join(", ")
         };
+        let mut sentences = Vec::new();
         if !self.unknown_files.is_empty() {
-            let paths = listed(&self.unknown_files);
-            log!(
-                format,
-                "warning: PATHS name {} file(s) that are not among the analyzed files (not a Python file of the project or below the directories given, or excluded): {}",
-                paths.len(),
-                paths.join(", ")
-            );
+            sentences.push(format!(
+                "PATHS name {} file(s) that are not among the analyzed files (not a Python file of the project or below the directories given, or excluded): {}",
+                self.unknown_files.len(),
+                listed(&self.unknown_files)
+            ));
         }
         if !self.unknown.is_empty() {
-            let paths = listed(&self.unknown);
-            log!(
-                format,
-                "warning: `--touched` names {} path(s) that are not among the analyzed files (missing, not a Python file under PATHS, or excluded): {}",
-                paths.len(),
-                paths.join(", ")
-            );
+            sentences.push(format!(
+                "`--touched` names {} path(s) that are not among the analyzed files (missing, not a Python file under PATHS, or excluded): {}",
+                self.unknown.len(),
+                listed(&self.unknown)
+            ));
+        }
+        sentences
+    }
+
+    /// Warn once about the given paths that name no analyzed file.
+    pub(crate) fn warn(&self, format: OutputFormat) {
+        for sentence in self.unmatched() {
+            log!(format, "warning: {sentence}");
         }
     }
 }
@@ -824,6 +868,12 @@ pub(crate) fn show_paths(diags: &mut [Diagnostic]) {
         for c in &mut d.contract_locations {
             c.path = shown_path(&c.path);
         }
+        for s in &mut d.unresolved_sites {
+            let path = s.path_mut();
+            *path = shown_path(path);
+        }
+        // The stored paths fixed the order, and shown paths can order differently.
+        d.unresolved_sites.sort();
     }
 }
 
@@ -880,8 +930,8 @@ fn regression_note(regression: &Regression, unit: CountUnit) -> String {
     format!("note: {key} is a new group: {how}")
 }
 
-/// The note of a run compared with a baseline written before [`BASELINE_VERSION`]: what its
-/// entries allow that the current format does not, until `--update-baseline` rewrites it.
+/// The note of a run compared with a baseline written before version 3: what its entries allow
+/// that the current format does not, until `--update-baseline` rewrites it.
 fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputFormat) {
     let path = path.display();
     match version {
@@ -892,9 +942,10 @@ fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputForm
         ),
         BaselineVersion::V2 => log!(
             fmt,
-            "note: baseline {path} does not record which sites were heuristic (written before version {BASELINE_VERSION}), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them"
+            "note: baseline {path} does not record which sites were heuristic (written before version {}), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them",
+            BaselineVersion::V3.number()
         ),
-        BaselineVersion::V3 => {}
+        BaselineVersion::V3 | BaselineVersion::V4 => {}
     }
 }
 
@@ -928,12 +979,18 @@ fn report(
         _ => None,
     };
     let current = baseline_counts(&diags, &key_path, BaselineVersion::V3);
+    // The entries the rewrite takes groups from, known before the check keeps only regressions.
+    let entries_of = (recorded.as_ref())
+        .filter(|_| args.update_baseline)
+        .map(|b| b.entries_of(&diags, &key_path))
+        .unwrap_or_default();
     let found = diags.len();
     let mut regressions = 0;
     // The update the run was asked for did not happen: it fails whatever the reports' severity.
     let mut refused_update = false;
-    // A baseline entry matched no report (`lint.report-unused-suppressions`): an error.
-    let mut unused_entries = false;
+    // A baseline entry matched no report (`lint.report-unused-suppressions`), or can shrink
+    // (`lint.baseline-exact`): an error.
+    let mut failing_entries = false;
     // A run over part of the project knows nothing of the other files' reports: it leaves their
     // entries as they are.
     let covered = project.covers_entry();
@@ -949,6 +1006,15 @@ fn report(
         let unit = baseline.version.unit();
         if !args.update_baseline {
             outdated_baseline_note(bp, baseline.version, fmt);
+            if project.env.cfg.lint.baseline_reasons == Some(Reasons::Required) {
+                for key in baseline.ungrouped() {
+                    log!(
+                        fmt,
+                        "error: baseline entry {key} is in no group (`lint.baseline-reasons = \"required\"`)"
+                    );
+                    failing_entries = true;
+                }
+            }
         }
         // Legacy entries compare in their own unit, before `--update-baseline` rewrites them.
         let cmp = baseline.keep_regressions(&mut diags, &key_path);
@@ -959,33 +1025,42 @@ fn report(
             // A report withheld because `lint.heuristic` is off still matches its entry.
             let judged =
                 (cmp.stale_entries.iter()).filter(|e| covered(&e.key) && shown(&e.key, &e.within));
-            for StaleEntry {
-                key,
-                allowed,
-                found,
-                within,
-            } in judged
-            {
+            for entry in judged {
+                let StaleEntry {
+                    key,
+                    allowed,
+                    found,
+                    within,
+                } = entry;
                 let (files, _) = project.entry_files(key);
-                let matched = (*found + key.found_in(&withheld)).count;
-                if run.unused_entry(key, matched, &files, &checked) {
+                let matched = *found + key.found_in(&withheld);
+                if run.unused_entry(key, matched.count, &files, &checked) {
                     log!(
                         fmt,
                         "error: baseline entry {key} matched no report (`--update-baseline` removes it)"
                     );
-                    unused_entries = true;
+                    failing_entries = true;
                     continue;
                 }
+                // An exact baseline holds every report of the key, the withheld ones among them.
+                let fails = run.shrinking_entry_fails(key, &files, &checked)
+                    && baseline.shrinks(entry, matched);
+                failing_entries |= fails;
+                let (level, found) = if fails {
+                    ("error", matched)
+                } else {
+                    ("note", *found)
+                };
                 if within.is_empty() {
-                    let (allowed, found) = tallies(*allowed, *found, "");
+                    let (allowed, found) = tallies(*allowed, found, "");
                     log!(
                         fmt,
-                        "note: baseline entry {key} can shrink {allowed} -> {found} (`--update-baseline`)"
+                        "{level}: baseline entry {key} can shrink {allowed} -> {found} (`--update-baseline`)"
                     );
                 } else {
                     log!(
                         fmt,
-                        "note: baseline entry {key} can shrink to {} (`--update-baseline`)",
+                        "{level}: baseline entry {key} can shrink to {} (`--update-baseline`)",
                         targets(within)
                     );
                 }
@@ -1061,7 +1136,10 @@ fn report(
                 covered(key)
             });
             counts.extend(kept.into_iter().map(|(key, count)| (key.clone(), *count)));
-            let baseline = RatchetBaseline::from_counts(counts);
+            let baseline = match &recorded {
+                Some(recorded) => recorded.rewritten(counts, &entries_of),
+                None => RatchetBaseline::from_counts(counts),
+            };
             baseline.save(bp)?;
             log!(
                 fmt,
@@ -1074,6 +1152,7 @@ fn report(
     }
 
     let unmatched_entries = report_unmatched_entries(args, analyzed)?;
+    let unused_allowances = report_unused_allowances(args, analyzed)?;
     note_imports_left_out(project, fmt)?;
     let errors = Touched::errors(touched, &project.errors, fmt);
     let fail_on = fail_on(args, &project.env.cfg.lint);
@@ -1105,7 +1184,7 @@ fn report(
         render(
             &diags,
             &failures,
-            format_of(args.output_format),
+            format_of(args.output_format, fail_on),
             styles,
             &source_line
         )
@@ -1118,7 +1197,7 @@ fn report(
         summary(
             &diags,
             errors.len(),
-            refused_update || unused_entries || unmatched_entries,
+            refused_update || failing_entries || unmatched_entries || unused_allowances,
             project.files.len(),
             baseline_path.is_some(),
             touched.map(Touched::file_count),
@@ -1145,12 +1224,16 @@ fn report(
     if matches!(args.output_format, OutputFormat::Full) {
         rule_pages(&diags);
     }
-    let code =
-        if refused_update || unused_entries || unmatched_entries || any_failing(&diags, fail_on) {
-            ExitCode::from(1)
-        } else {
-            ExitCode::SUCCESS
-        };
+    let code = if refused_update
+        || failing_entries
+        || unmatched_entries
+        || unused_allowances
+        || any_failing(&diags, fail_on)
+    {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    };
     finish(args.output_format, &failure::of_files(errors), code)
 }
 
@@ -1179,12 +1262,8 @@ fn report_unmatched_entries(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
     let fails = severity == Severity::Error;
     // Without the key, only a run over the whole project judges: an entry naming code in a file
     // the paths leave out would look unmatched.
-    if configured.is_none() {
-        let limit = recommend::MAX_CENSUS_ENTRIES;
-        let (left_out, _) = paths_leave_out(&analyzed.project, 1, limit)?;
-        if !left_out.is_empty() {
-            return Ok(fails && !unused_groups.is_empty());
-        }
+    if configured.is_none() && !analyzes_whole_project(&analyzed.project)? {
+        return Ok(fails && !unused_groups.is_empty());
     }
     let entries = heki_rules::unmatched_entries(env, &analyzed.index, &analyzed.selection)?;
     for entry in &entries {
@@ -1196,6 +1275,41 @@ fn report_unmatched_entries(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
         );
     }
     Ok(fails && !(entries.is_empty() && unused_groups.is_empty()))
+}
+
+/// Print the allowance entries that allowed no access (`unused-allowances`), in a run over the
+/// whole project only: a file the paths leave out may hold the access an entry allows. Whether
+/// one of them makes the run fail (`"error"`).
+fn report_unused_allowances(args: &CheckArgs, analyzed: &Analyzed) -> Result<bool> {
+    let Some(uses) = &analyzed.allowance_uses else {
+        return Ok(false);
+    };
+    if !analyzes_whole_project(&analyzed.project)? {
+        return Ok(false);
+    }
+    let unused = uses.unused(&analyzed.project.env.cfg);
+    for entry in &unused {
+        let severity = if entry.error {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
+        log!(
+            args.output_format,
+            "{}: {}",
+            severity.word(),
+            entry.message()
+        );
+    }
+    Ok(unused.iter().any(|e| e.error))
+}
+
+/// Whether the run analyzes every Python file of the project: its paths leave none out, and
+/// the census of the files saw every entry below the root (one that stops at its cap or at an
+/// entry it cannot read may have missed a file the paths leave out).
+fn analyzes_whole_project(project: &Project) -> Result<bool> {
+    let (left_out, complete) = paths_leave_out(project, 1, recommend::MAX_CENSUS_ENTRIES)?;
+    Ok(left_out.is_empty() && complete)
 }
 
 /// Note the project modules the analyzed files import and the paths of the run leave out
@@ -1257,8 +1371,7 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
         config: args.config.as_deref(),
         working_dir: None,
         target_version: args.target_version.as_deref(),
-        overrides: None,
-        removed: None,
+        ..ProjectOptions::default()
     })?;
     warn_files_not_analyzed(&paths, &project, OutputFormat::Full);
     let index = project.index(IndexFacts::snapshot());
@@ -1296,7 +1409,7 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
 /// Why a run that could not analyze every file keeps the `what` at `path` as it is: written
 /// from the other files, it would drop the entries of the failed ones, and a later run would
 /// compare them against nothing.
-fn not_written(what: &str, path: &Path, failed: usize) -> Problem {
+pub(crate) fn not_written(what: &str, path: &Path, failed: usize) -> Problem {
     let docs = if what == "baseline" {
         Docs::Baselines
     } else {
@@ -1444,12 +1557,13 @@ pub(crate) fn stdout_styles(choice: ColorChoice) -> Stylesheet {
     Stylesheet::styled()
 }
 
-pub(crate) fn format_of(f: OutputFormat) -> heki_diagnostics::OutputFormat {
+/// `f` as `heki_diagnostics` renders it, `github` with the `fail_on` of the run.
+pub(crate) fn format_of(f: OutputFormat, fail_on: Severity) -> heki_diagnostics::OutputFormat {
     match f {
         OutputFormat::Full => heki_diagnostics::OutputFormat::Full,
         OutputFormat::Concise => heki_diagnostics::OutputFormat::Concise,
         OutputFormat::Json => heki_diagnostics::OutputFormat::Json,
-        OutputFormat::Github => heki_diagnostics::OutputFormat::Github,
+        OutputFormat::Github => heki_diagnostics::OutputFormat::Github { fail_on },
         OutputFormat::Sarif => heki_diagnostics::OutputFormat::Sarif,
     }
 }
@@ -1492,6 +1606,7 @@ mod tests {
                 replacement: "y".to_owned(),
             }]),
             sites: 1,
+            unresolved_sites: Vec::new(),
             fold_key: None,
             open_records: Vec::new(),
             contracts: Vec::new(),
@@ -1502,6 +1617,38 @@ mod tests {
             key_module: None,
             fails_run_by_config: false,
         }
+    }
+
+    #[test]
+    fn unresolved_sites_are_in_path_order_as_shown() {
+        // Stored as absolute and relative paths, `<cwd>/z.py` sorts before `a.py`; shown
+        // relative, it sorts after it.
+        let site = |path: PathBuf| {
+            heki_diagnostics::UnresolvedSite::Write(heki_diagnostics::UnresolvedWrite {
+                path,
+                line: 1,
+                column: 1,
+                function: "f".to_owned(),
+                attribute: None,
+                kind: "set_attr".to_owned(),
+            })
+        };
+        let inside = std::env::current_dir().unwrap().join("z.py");
+        let mut report = fixable("a.py", &[]);
+        report.unresolved_sites = vec![site(PathBuf::from("a.py")), site(inside)];
+        report.unresolved_sites.sort();
+        let order = |d: &mut Diagnostic| {
+            (d.unresolved_sites.iter_mut())
+                .map(|s| s.path_mut().clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(order(&mut report)[0].is_absolute());
+        let mut diags = [report];
+        show_paths(&mut diags);
+        assert_eq!(
+            order(&mut diags[0]),
+            [PathBuf::from("a.py"), PathBuf::from("z.py")]
+        );
     }
 
     #[test]

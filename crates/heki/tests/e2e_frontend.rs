@@ -1963,12 +1963,12 @@ fn rule_and_explain_commands() {
     let (code, all, _) = heki(&["rule", "--all"]);
     assert_eq!(code, 0);
     let lines: Vec<&str> = all.lines().collect();
-    assert_eq!(lines.len(), 55, "{all}");
+    assert_eq!(lines.len(), 56, "{all}");
     assert!(lines[0].starts_with("MUT101   cached-property-stale-mutation "));
     // Each rule's certainty and when it runs with no configuration.
     for (code, state) in [
         ("OPT101", "[exact     on       fix=true ]"),
-        ("EFF105", "[heuristic opt-in   fix=false]"),
+        ("EFF105", "[exact     opt-in   fix=false]"),
         ("MUT114", "[exact     on       fix=false]"),
         ("MUT110", "[exact     on       fix=false]"),
         ("MUT201", "[heuristic contract fix=false]"),
@@ -2006,7 +2006,7 @@ fn rule_and_explain_commands() {
     let (code, stdout, _) = heki(&["rule", "--all", "--output-format", "json"]);
     assert_eq!(code, 0);
     let rules: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(rules.len(), 55);
+    assert_eq!(rules.len(), 56);
     for r in &rules {
         let doc = r["doc"].as_str().unwrap();
         // Every page has Ruff's sections, in order.

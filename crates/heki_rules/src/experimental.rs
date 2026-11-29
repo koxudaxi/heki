@@ -95,6 +95,16 @@ pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         tracking: None,
     },
     ExperimentalFeature {
+        id: "command.init",
+        kind: ExperimentalKind::Command,
+        target: "heki init",
+        since: "0.12.0",
+        reason: "Its questions, their defaults, and the files it writes can still change as \
+            projects try it; the keys it adds follow `heki recommend`, and the skill and the \
+            agents' instructions follow `heki skill`.",
+        tracking: None,
+    },
+    ExperimentalFeature {
         id: "command.recommend",
         kind: ExperimentalKind::Command,
         target: "heki recommend",
@@ -222,6 +232,16 @@ pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         reason: "It is new: its reports are heuristic until a review of its reports on real code \
             bases certifies its claim.",
         tracking: None,
+    },
+    ExperimentalFeature {
+        id: "rule.EFF202",
+        kind: ExperimentalKind::Rule,
+        target: "EFF202",
+        since: "0.13.0",
+        reason: "It is new, and so is its contract: the keys of `path-boundaries`, the paths heki \
+            places, and the calls it counts as reading, copying, or listing can still change as \
+            projects try it.",
+        tracking: Some("https://github.com/koxudaxi/heki/issues/738"),
     },
     ExperimentalFeature {
         id: "cli-option.generate-prompt",

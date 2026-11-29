@@ -133,9 +133,14 @@ pub trait Contracts: Debug + Send + Sync {
     /// its bases (`classes` as for [`Contracts::target_of`]).
     fn names_class(&self, classes: &[ContractClass]) -> bool;
 
-    /// Whether a `read-owners` contract with `unresolved = "report"` names attribute `attr`: a
-    /// read of it on an object of unknown class is an unresolved access (`MUT206`).
+    /// Whether a `read-owners` contract with `unresolved = "report"`, or an effect boundary with
+    /// it judging reads, names attribute `attr`: a read of it on an object of unknown class is
+    /// an unresolved access (`MUT206`, `EFF201`).
     fn unresolved_read(&self, attr: &str) -> bool;
+
+    /// Whether an effect boundary with `unresolved = "report"` judges reads: the summaries then
+    /// keep the reads under a name heki cannot read (`EffectSummary::computed_reads`).
+    fn computed_reads(&self) -> bool;
 
     /// Whether a `call-owners` contract with `unresolved = "report"` names a function, method,
     /// or class whose last name is `name`: a call of a method so named on an object of unknown
@@ -157,14 +162,28 @@ pub trait Contracts: Debug + Send + Sync {
     /// (`CallSite::is_read`).
     fn reference_reads(&self) -> bool;
 
-    /// The parameters the argument lists of call targets name (`DataType(is_dict=True)`): the
-    /// summaries then keep the constants each call passes for them (`CallSite::arguments`),
-    /// looking up the names of the parameters the call binds.
+    /// The parameters and positions the argument lists of call targets name
+    /// (`DataType(is_dict=True)`, `builtins.str.split("#")`): the summaries then keep the
+    /// constants each call passes for them (`CallSite::arguments`), looking up the parameters
+    /// the call binds.
     fn marked_params(&self) -> &FxHashSet<String>;
+
+    /// The decorators some contract's `exempt-decorators` lists (`pytest.mark.allow_fail`): the
+    /// summaries keep the functions marked with one ([`crate::OptInTables::exempt_marks`]).
+    fn exempt_decorators(&self) -> &FxHashSet<String>;
+
+    /// The bits of [`Self::writer_contexts`] a function carrying `marks` has by them: contract
+    /// `k`'s when its `exempt-decorators` exempts the function.
+    fn decorated_writer_contexts(&self, marks: &[crate::exempt_marks::ExemptMark]) -> u64;
+
+    /// The effect boundaries' lambda scopes, each with its boundary's `self-type`, in
+    /// configuration order: the summaries type the first parameter of the lambdas they select
+    /// ([`crate::lambdas::lambda_param_types`]).
+    fn lambda_scopes(&self) -> &[(heki_env::LambdaScope, Option<String>)];
 
     /// Whether a call target with an argument list names every callee (`*(module="pkg.*")`):
     /// the calls heki binds to no project function or class then keep the constants they pass
-    /// by keyword for the marked parameters (`FileSummary::unbound_calls`).
+    /// for the marked parameters and positions (`FileSummary::unbound_calls`).
     fn any_callee_arguments(&self) -> bool;
 
     /// Whether a call target has a module part (`pkg:Kind`): the call and reference sites then
@@ -174,8 +193,9 @@ pub trait Contracts: Debug + Send + Sync {
 
     /// Whether a contract names calling `symbol`, a function or class outside the project (a
     /// `call-owners` target or a boundary's `call-targets` entry names it, or a boundary forbids
-    /// `reads-environment` with the ecosystem catalog): its calls are kept
-    /// (`FileSummary::external_accesses`).
+    /// `reads-environment` with the ecosystem catalog), or reading it (a call of a name a read
+    /// target names is no read of it, which the unmatched-entries check tells): its calls are
+    /// kept (`FileSummary::external_accesses`).
     fn external_call(&self, symbol: &str) -> bool;
 
     /// Whether some contract names reads of module attributes outside the project: without
@@ -186,9 +206,31 @@ pub trait Contracts: Debug + Send + Sync {
     /// (`sys.platform`): a `read-owners` target or a boundary's `read-targets` entry.
     fn external_read(&self, fqn: &str) -> bool;
 
+    /// Whether a contract names writing `fqn`, an attribute of a module or class outside the
+    /// project (`sys.stdin`, `pathlib.Path.home`) or a value there whose entries it writes
+    /// (`sys.modules`): a `write-owners` target names it.
+    fn external_write(&self, fqn: &str) -> bool;
+
+    /// Whether some `write-owners` target names a name outside the project: without one, no
+    /// write is looked at for it.
+    fn writes_external(&self) -> bool;
+
+    /// Whether a `read-owners` or `write-owners` target has a module part naming a name of a
+    /// module's namespace (`pkg.api:LIMIT`, `pkg.api:*`): without one, no import is looked at
+    /// for its names.
+    fn names_namespaces(&self) -> bool;
+
+    /// Whether such a target names `name` of the project module `module`: its reads and writes
+    /// are kept (`AccessKind::NamespaceRead`, `AccessKind::NamespaceWrite`).
+    fn names_namespace(&self, module: &str, name: &str) -> bool;
+
     /// Whether an effect boundary reports the imports that probe whether a module is installed
     /// (`import-probes = "report"`).
     fn import_probes(&self) -> bool;
+
+    /// Whether an `import-boundaries` contract counts the modules an importer reaches by value
+    /// (`module-reads = "report"`): they are kept (`AccessKind::ModuleRead`).
+    fn reads_modules(&self) -> bool;
 
     /// Whether a `call-owners` contract allows the calls through the receiver of the method
     /// making them (`own-receiver = "allow"`): the call sites then keep the parameters their

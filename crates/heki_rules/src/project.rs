@@ -3,6 +3,7 @@
 //! parallel parse → semantic model → IR, inline-suppression filtering, and the index the
 //! commands that report from `heki check`'s analysis build.
 
+use crate::allowance_uses::AllowanceUses;
 use crate::{
     CheckExtras, ModuleUnit, ProjectLayout, RuleConfigError, RuleSelection, SummarySnapshot,
     check_project, find_rule,
@@ -18,8 +19,8 @@ use heki_effect::{
     analyze_project_for,
 };
 use heki_env::{
-    ConfigError, Docs, Explain, HekiConfig, LintConfig, Problem, PythonVersion, RuntimeProfile,
-    Setting, Severity,
+    ConfigError, ConfigLayout, Docs, Explain, HekiConfig, LintConfig, Problem, PythonVersion,
+    RuntimeProfile, Setting, Severity,
 };
 use heki_ir::ModuleIr;
 use heki_kb::{EcosystemPatch, EffectiveEcosystemKb, EffectiveSoundnessKb, KbError};
@@ -710,6 +711,9 @@ pub struct ProjectOptions<'a> {
     /// directory (`.`), and the language server names its workspace folder.
     pub paths: &'a [PathBuf],
     pub config: Option<&'a Path>,
+    /// The text of the file `config` names, read in place of the disk's: `heki init` analyzes
+    /// the project under the configuration it is about to write.
+    pub config_text: Option<&'a str>,
     /// The directory the run works from, where a project without a configuration file is
     /// rooted ([`find_root`]): the workspace folder of the language server. `None`: the current
     /// directory.
@@ -769,9 +773,10 @@ impl ProjectEnv {
     pub fn load(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
         let root = opts.root();
         let config_file = opts.config_file_at(&root);
-        let cfg = match &config_file {
-            Some(path) => HekiConfig::load_from_file(path, &root)?,
-            None => HekiConfig::default(),
+        let cfg = match (&config_file, opts.config_text) {
+            (Some(path), Some(text)) => ConfigLayout::of(path).parse(path, text, &root)?,
+            (Some(path), None) => HekiConfig::load_from_file(path, &root)?,
+            (None, _) => HekiConfig::default(),
         };
         let runtime = match opts.target_version.or(cfg.target_version.as_deref()) {
             Some(t) => PythonVersion::parse_tag(t)
@@ -779,7 +784,7 @@ impl ProjectEnv {
                 .ok_or_else(|| ProjectError::TargetVersion(t.to_owned()))?,
             None => cfg.runtime_profile(),
         };
-        let kb = Self::catalog(&cfg)?;
+        let kb = Self::catalog(&root, &cfg)?;
         let soundness_kb = EffectiveSoundnessKb::load_builtin(runtime.python_version)?;
         let removed = opts.removed;
         let layout = ModuleLayout::detect_without(&root, &cfg, &|p| {
@@ -796,15 +801,27 @@ impl ProjectEnv {
         })
     }
 
-    /// The ecosystem catalog of `cfg`: heki's own, with the configuration's
-    /// `[[ecosystem]]` entries over it.
-    pub fn catalog(cfg: &HekiConfig) -> Result<EffectiveEcosystemKb, ProjectError> {
+    /// How pytest runs the tests of the project at `root` ([`heki_kb::PytestSetup`]).
+    fn pytest_setup(root: &Path, cfg: &HekiConfig) -> heki_kb::PytestSetup {
+        heki_kb::PytestSetup {
+            declared: (cfg.declared.iter())
+                .flat_map(heki_env::Declared::distributions)
+                .cloned()
+                .collect(),
+            discovery_open: heki_env::pytest_discovery_open(root),
+        }
+    }
+
+    /// The ecosystem catalog of `cfg` for the project at `root`: heki's own, with the
+    /// configuration's `[[ecosystem]]` entries over it, under the project's pytest setup.
+    pub fn catalog(root: &Path, cfg: &HekiConfig) -> Result<EffectiveEcosystemKb, ProjectError> {
         let overrides = cfg
             .ecosystem
             .iter()
             .map(EcosystemPatch::try_from)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(EffectiveEcosystemKb::load_builtin(&overrides)?)
+        let kb = EffectiveEcosystemKb::load_builtin(&overrides)?;
+        Ok(kb.with_pytest(&Self::pytest_setup(root, cfg)))
     }
 }
 
@@ -1025,7 +1042,7 @@ impl Project {
             cfg.src == self.env.cfg.src && cfg.target_version == self.env.cfg.target_version,
             "the module names and the parse follow `src` and `target-version`"
         );
-        self.env.kb = ProjectEnv::catalog(&cfg)?;
+        self.env.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
         Ok(std::mem::replace(&mut self.env.cfg, cfg))
     }
 
@@ -1113,6 +1130,9 @@ pub struct Indexed {
     pub selection: RuleSelection,
     pub snapshot: Option<SummarySnapshot>,
     pub index: ProjectIndex,
+    /// Where the rules mark the allowance entries that allow an access, when a contract judges
+    /// its allowances (`unused-allowances`).
+    pub allowance_uses: Option<AllowanceUses>,
 }
 
 impl Indexed {
@@ -1125,11 +1145,13 @@ impl Indexed {
     ) -> Result<Self, RuleConfigError> {
         let env = &project.env;
         let index = project.index(IndexFacts::of(facts, &env.cfg, &env.kb, &selection)?);
+        let allowance_uses = AllowanceUses::of(&env.cfg, &selection);
         Ok(Self {
             project,
             selection,
             snapshot,
             index,
+            allowance_uses,
         })
     }
 
@@ -1193,7 +1215,7 @@ impl Indexed {
         // comments are not among `diags`.
         let mut next = kept
             .iter()
-            .filter(|k| !is_suppression_report(&k.rule_code))
+            .filter(|k| !on_suppression_comment(&k.rule_code))
             .peekable();
         diags.retain(|d| next.next_if(|k| *k == d).is_none());
         let mut suppressed = diags;
@@ -1251,6 +1273,7 @@ impl Indexed {
                 modules: &env.layout,
             },
             runtime: env.runtime,
+            allowance_uses: self.allowance_uses.as_ref(),
         };
         check_project(
             units,
@@ -1299,8 +1322,19 @@ pub const UNUSED_SUPPRESSION: &str = "unused-suppression";
 /// (`lint.require-suppression-codes`).
 pub const SUPPRESSION_WITHOUT_CODE: &str = "suppression-without-code";
 
-/// Whether `code` is the code of a report on a suppression comment, which no rule makes.
+/// The code of a report that a decorator an `exempt-decorators` entry lists states no reason
+/// where the entry asks for one.
+pub const EXEMPTION_WITHOUT_REASON: &str = "exemption-without-reason";
+
+/// Whether `code` is the code of a report on a suppression comment or an exempting decorator,
+/// which no rule makes and no suppression comment hides.
 pub fn is_suppression_report(code: &str) -> bool {
+    on_suppression_comment(code) || code == EXEMPTION_WITHOUT_REASON
+}
+
+/// Whether `code` is the code of a report on a suppression comment, which the suppressions add
+/// after the rules ran ([`retain_unsuppressed`]).
+fn on_suppression_comment(code: &str) -> bool {
     code == UNUSED_SUPPRESSION || code == SUPPRESSION_WITHOUT_CODE
 }
 
@@ -1322,6 +1356,10 @@ impl RulesRun<'_> {
         self.lint.require_suppression_codes.unwrap_or(false)
     }
 
+    fn baseline_exact(&self) -> bool {
+        self.lint.baseline_exact.unwrap_or(false)
+    }
+
     /// Whether the check ran what reports `code` on the file at the project-relative
     /// `rel_path`: the rule ([`crate::runs_on`]), or the setting of a suppression report. A
     /// rule that did not run (a heuristic rule left off, a rule `per-file-ignores` turns off
@@ -1330,16 +1368,26 @@ impl RulesRun<'_> {
         match code {
             UNUSED_SUPPRESSION => self.unused_reported(),
             SUPPRESSION_WITHOUT_CODE => self.codes_required(),
+            // Reported wherever a contract lists the decorator, whatever the rules that run.
+            EXEMPTION_WITHOUT_REASON => true,
             _ => find_rule(code)
                 .is_some_and(|r| crate::runs_on(self.selection, self.snapshot, r.code, rel_path)),
         }
     }
 
+    /// Whether the check judged the baseline entry `key`: its files were checked (`checked`
+    /// holds the project-relative paths) and its rule ran there. `files` are the files of the
+    /// entry ([`Project::entry_files`]): every one must be checked and run the rule.
+    fn judges_entry(&self, key: &BaselineKey, files: &[&str], checked: &FxHashSet<&str>) -> bool {
+        files
+            .iter()
+            .all(|f| checked.contains(f) && self.reports(&key.rule_code, f))
+    }
+
     /// Whether the baseline entry `key`, which `found` reports of this check matched (the
     /// heuristic reports the selection withholds among them), is reported for matching none:
-    /// with `lint.report-unused-suppressions`, when its file was checked (`checked` holds the
-    /// project-relative paths) and its rule ran there. `files` are the files of the entry
-    /// ([`Project::entry_files`]): every one must be checked and run the rule.
+    /// with `lint.report-unused-suppressions` or `lint.baseline-exact`, when the check judged
+    /// it ([`Self::judges_entry`]).
     pub fn unused_entry(
         &self,
         key: &BaselineKey,
@@ -1347,11 +1395,20 @@ impl RulesRun<'_> {
         files: &[&str],
         checked: &FxHashSet<&str>,
     ) -> bool {
-        self.unused_reported()
+        (self.unused_reported() || self.baseline_exact())
             && found == 0
-            && files
-                .iter()
-                .all(|f| checked.contains(f) && self.reports(&key.rule_code, f))
+            && self.judges_entry(key, files, checked)
+    }
+
+    /// Whether the baseline entry `key`, which allows more than the check found, fails the run:
+    /// with `lint.baseline-exact`, when the check judged it ([`Self::judges_entry`]).
+    pub fn shrinking_entry_fails(
+        &self,
+        key: &BaselineKey,
+        files: &[&str],
+        checked: &FxHashSet<&str>,
+    ) -> bool {
+        self.baseline_exact() && self.judges_entry(key, files, checked)
     }
 }
 
@@ -1405,7 +1462,10 @@ fn retain_unsuppressed_recording<'f>(
     diags.retain(|d| {
         let mut kept = true;
         // A diagnostic on a path without a checked source has no suppressions: no iteration.
-        for (_, ign, suppressed) in ignores.get_mut(d.path.as_path()).into_iter() {
+        // A report on an exemption is no rule's to suppress.
+        let ignoring = ignores.get_mut(d.path.as_path());
+        let ignoring = ignoring.filter(|_| !is_suppression_report(&d.rule_code));
+        for (_, ign, suppressed) in ignoring.into_iter() {
             for i in ign.suppressing(d.line, &d.rule_code, &d.rule_slug) {
                 if judged {
                     suppressed[i].insert(d.rule_code.clone());
@@ -1501,42 +1561,120 @@ fn suppression_report(
             Some(vec![s.without(&file.source, &unused)]),
         )
     };
-    let (line, column) = lines.line_col(s.span.start);
-    Some(Diagnostic {
-        path: file.path.clone(),
-        line,
-        column,
-        span: s.span,
-        qualname: enclosing_function(file, lines, line).to_owned(),
-        rule_code: code.to_owned(),
-        rule_slug: setting.to_owned(),
+    let line = lines.line_col(s.span.start).0;
+    let qualname = enclosing_function(&file.ir, lines, line);
+    let report = SuppressionReport {
+        code,
+        setting,
         target,
-        severity: Severity::Error,
-        certainty: Certainty::Exact,
         message,
-        help: Some(help),
-        evidence: None,
-        blocker: None,
-        related: Vec::new(),
-        contract_locations: Vec::new(),
+        help,
         fix,
-        sites: 1,
-        fold_key: None,
-        open_records: Vec::new(),
-        contracts: Vec::new(),
-        contract_entries: Vec::new(),
-        allowed_examples: Vec::new(),
-        group: false,
-        key_target: None,
-        key_module: None,
-        fails_run_by_config: false,
-    })
+    };
+    Some(report.at(&file.path, lines, s.span, qualname))
 }
 
-/// The qualified name of the innermost function of `file` whose lines hold `line`.
-fn enclosing_function<'f>(file: &'f ParsedFile, lines: &LineIndex, line: u32) -> &'f str {
-    file.ir
-        .functions
+/// A report on a suppression comment or an exempting decorator, which no rule makes.
+struct SuppressionReport {
+    code: &'static str,
+    /// The setting or the key that asks for it (`require-suppression-codes`).
+    setting: &'static str,
+    target: String,
+    message: String,
+    help: String,
+    fix: Option<Vec<heki_diagnostics::TextEdit>>,
+}
+
+impl SuppressionReport {
+    /// The report at `span` of the file at `path` (whose lines are `lines`), in the function
+    /// `qualname`.
+    fn at(self, path: &Path, lines: &LineIndex, span: Span, qualname: &str) -> Diagnostic {
+        let (line, column) = lines.line_col(span.start);
+        let Self {
+            code,
+            setting,
+            target,
+            message,
+            help,
+            fix,
+        } = self;
+        Diagnostic {
+            path: path.to_path_buf(),
+            line,
+            column,
+            span,
+            qualname: qualname.to_owned(),
+            rule_code: code.to_owned(),
+            rule_slug: setting.to_owned(),
+            target,
+            severity: Severity::Error,
+            certainty: Certainty::Exact,
+            message,
+            help: Some(help),
+            evidence: None,
+            blocker: None,
+            related: Vec::new(),
+            contract_locations: Vec::new(),
+            fix,
+            sites: 1,
+            unresolved_sites: Vec::new(),
+            fold_key: None,
+            open_records: Vec::new(),
+            contracts: Vec::new(),
+            contract_entries: Vec::new(),
+            allowed_examples: Vec::new(),
+            group: false,
+            key_target: None,
+            key_module: None,
+            fails_run_by_config: false,
+        }
+    }
+}
+
+/// The reports on the decorators of `unit` that an `exempt-decorators` entry asking for a reason
+/// lists and that state none (`exemption-without-reason`): they exempt nothing from that entry.
+/// One per decorator written, however many functions carry it (a class's, a `pytestmark`).
+pub(crate) fn exemption_without_reason(
+    cx: &crate::CheckContext<'_>,
+    unit: &ModuleUnit<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let file = cx.index.files.get(&unit.input.path);
+    let mut reasonless: std::collections::BTreeMap<(u32, u32), &str> = Default::default();
+    for (_, marks) in file.into_iter().flat_map(|f| f.exempt_marks()) {
+        for m in marks.iter().filter(|m| !m.states_reason) {
+            reasonless.insert((m.span.start, m.span.end), &m.decorator);
+        }
+    }
+    if reasonless.is_empty() {
+        return;
+    }
+    let asking: FxHashSet<&str> = heki_env::exempt_decorators(cx.config)
+        .filter(|(_, _, e)| e.requires_reason())
+        .map(|(_, _, e)| e.name.as_str())
+        .collect();
+    for ((start, end), decorator) in reasonless {
+        if !asking.contains(decorator) {
+            continue;
+        }
+        let span = Span { start, end };
+        let line = unit.lines.line_col(start).0;
+        let report = SuppressionReport {
+            code: EXEMPTION_WITHOUT_REASON,
+            setting: "exempt-decorators",
+            target: decorator.to_owned(),
+            message: format!("`{decorator}` states no reason, so it exempts nothing"),
+            help: format!("pass the reason as its one argument: `@{decorator}(\"...\")`"),
+            fix: None,
+        };
+        let qualname = enclosing_function(unit.input.ir, &unit.lines, line);
+        out.push(report.at(&unit.input.path, &unit.lines, span, qualname));
+    }
+}
+
+/// The qualified name of the innermost function of `ir` whose lines hold `line`.
+fn enclosing_function<'f>(ir: &'f ModuleIr, lines: &LineIndex, line: u32) -> &'f str {
+    ir.functions
         .iter()
         .filter(|f| (lines.line(f.span.start)..=lines.line(f.span.end)).contains(&line))
         .min_by_key(|f| f.span.end - f.span.start)

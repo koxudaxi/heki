@@ -4,21 +4,33 @@
 //! unpacked have a class too. Types are hints for finding call targets and the classes of
 //! accessed attributes; they never reach the Soundness lane (ADR-004).
 
+use std::sync::Arc;
+
 use heki_ir::walk::Join;
 use heki_ir::{BinOpKind, BuiltinKind, InstKind, VarId};
+use heki_kb::ArgFact;
 use serde::{Deserialize, Serialize};
 
 /// Deepest nesting of tracked type arguments (`dict[str, list[Model]]` nests 2 deep); deeper
 /// arguments are dropped, so loops that build nested containers stay finite.
 pub(crate) const MAX_DEPTH: usize = 4;
 
-/// Most classes a union keeps (`Model | Field | Node`); a value of more classes has no tracked
-/// type.
+/// Most classes a union joined from stores or paths keeps (`Model | Field | Node`): a join
+/// needing more classes than this and than either of its inputs has no tracked type, so a loop
+/// storing another class each round stays finite.
 pub(crate) const MAX_UNION: usize = 3;
 
-/// Most named objects a [`Ty::OneOf`] keeps: the targets a call of the value may run, as many as
-/// a call through a class hierarchy follows (`resolver::CHA_CANDIDATE_LIMIT`).
-pub(crate) const MAX_NAMED: usize = 8;
+/// Most classes a union an annotation declares keeps (`A | B | C | D`, also through a type
+/// alias): the annotation's text bounds it, and a call on it follows as many targets as a call
+/// through a class hierarchy (`resolver::CHA_CANDIDATE_LIMIT`). A declaration of more classes
+/// has no tracked type.
+pub(crate) const MAX_DECLARED_UNION: usize = crate::resolver::CHA_CANDIDATE_LIMIT;
+
+/// Most named objects a [`Ty::OneOf`] keeps: as many as a table of functions holds
+/// (`ModuleDecls::tables`), an item of which is one of its values. A value of more has no
+/// tracked type, so a chain of merges each adding an object stops growing its values there
+/// instead of keeping every object before it at every link.
+pub(crate) const MAX_NAMED: usize = 256;
 
 /// What the Advisory lane knows about a value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -35,15 +47,16 @@ pub enum Ty {
     /// `typing.Self` in a declaration: the type of the receiver.
     SelfType,
     /// A `functools.partial(f, ...)` object: calling it calls `f`, after the arguments it holds.
-    Partial(Box<Ty>, Held),
+    Partial(Box<Ty>, Held, HeldKeywords),
     /// The coroutine a call of an `async def` returns: awaiting it gives the inner type, what
     /// the function's declaration says it returns.
     Coroutine(Box<Ty>),
-    /// An instance of one of two or three classes (sorted by class, one entry per class).
+    /// An instance of one of two to [`MAX_DECLARED_UNION`] classes (sorted by class, one entry
+    /// per class): more than [`MAX_UNION`] only as an annotation declares them.
     Union(Vec<Obj>),
     /// One of two to [`MAX_NAMED`] named objects, by fqn (sorted): what several paths bind, or
     /// an item of a table of functions (`HANDLERS[kind]`). Calling it calls one of them.
-    OneOf(Vec<String>),
+    OneOf(Arc<[String]>),
 }
 
 /// What a `functools.partial` object passes its callable besides the call's own arguments
@@ -70,6 +83,121 @@ impl Held {
         } else {
             Held::Keywords
         }
+    }
+}
+
+/// The keywords a `functools.partial` object passes its callable ([`Ty::Partial`]), with what a
+/// call passing each value there knows of it ([`crate::partial::held_fact`]): a call through the
+/// object binds them as keywords it passes, unless it writes one itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct HeldKeywords {
+    /// Each keyword passed on every call, by name (sorted, one entry per name).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<(Box<str>, ArgFact)>,
+    /// Other keywords may be passed too: the object unpacks a mapping with `**`, or it is one of
+    /// several objects holding different keywords.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+
+impl HeldKeywords {
+    /// No keyword held.
+    pub(crate) const NONE: &'static HeldKeywords = &HeldKeywords {
+        named: Vec::new(),
+        open: false,
+    };
+
+    /// The keywords of a call writing `kwargs` (a `**` mapping is a `None` keyword), each
+    /// value described by `fact`.
+    pub(crate) fn of(
+        kwargs: &[(Option<String>, VarId)],
+        mut fact: impl FnMut(VarId) -> ArgFact,
+    ) -> Self {
+        let mut named: Vec<(Box<str>, ArgFact)> = Vec::new();
+        let mut open = false;
+        for (name, v) in kwargs {
+            match name {
+                Some(name) => named.push((name.as_str().into(), fact(*v))),
+                None => open = true,
+            }
+        }
+        named.sort();
+        named.dedup_by(|a, b| a.0 == b.0);
+        Self { named, open }
+    }
+
+    /// Whether the object passes no keyword.
+    pub fn is_empty(&self) -> bool {
+        self.named.is_empty() && !self.open
+    }
+
+    /// The fact of the value held for `keyword`, when every call passes one.
+    pub(crate) fn get(&self, keyword: &str) -> Option<&ArgFact> {
+        let i = self
+            .named
+            .binary_search_by(|(k, _)| (**k).cmp(keyword))
+            .ok()?;
+        Some(&self.named[i].1)
+    }
+
+    /// What a call of one of two objects passes: the keywords both pass, with the value both
+    /// hold or an unknown one, and any other where either may pass another.
+    pub(crate) fn join(&self, other: &Self) -> Self {
+        if self == other {
+            return self.clone();
+        }
+        let same_names = self.named.len() == other.named.len()
+            && (self.named.iter().zip(&other.named)).all(|(a, b)| a.0 == b.0);
+        let named = self.named.iter().filter_map(|(k, fact)| {
+            let theirs = other.get(k)?;
+            let fact = if fact == theirs {
+                fact.clone()
+            } else {
+                ArgFact::default()
+            };
+            Some((k.clone(), fact))
+        });
+        Self {
+            named: named.collect(),
+            open: self.open || other.open || !same_names,
+        }
+    }
+
+    /// What a partial object holding these keywords passes when its callable is another object
+    /// passing `inner`: a keyword of this one replaces the inner one's, and a mapping it unpacks
+    /// may replace any of them.
+    pub(crate) fn over(&self, inner: &Self) -> Self {
+        if inner.is_empty() {
+            return self.clone();
+        }
+        if self.open {
+            return Self {
+                named: self.named.clone(),
+                open: true,
+            };
+        }
+        let mut named: Vec<(Box<str>, ArgFact)> = (inner.named.iter())
+            .filter(|(k, _)| self.get(k).is_none())
+            .chain(self.named.iter())
+            .cloned()
+            .collect();
+        named.sort();
+        Self {
+            named,
+            open: inner.open,
+        }
+    }
+
+    /// Whether every value held is a constant a call could pass: a literal or a value of an
+    /// exact class, or flags the catalog decides (`decides_flag`). Such a value is never a
+    /// callable a library call runs.
+    pub(crate) fn all_constant(&self, decides_flag: impl Fn(&str) -> bool) -> bool {
+        !self.open
+            && self.named.iter().all(|(_, f)| {
+                f.literal.is_some()
+                    || f.exact
+                    || (!f.flags.is_empty() && f.flags.iter().all(|x| decides_flag(x)))
+            })
     }
 }
 
@@ -199,9 +327,51 @@ const GENERICS: &[(&str, Generic)] = &[
     ("collections.abc.Callable", Generic::Returns),
 ];
 
-/// The generic container or holder `class` is, if any.
+/// The generic container or holder `class` is, if any: a future (`heki_kb::FUTURE_CLASSES`)
+/// holds the result its argument names (`Future[Model]`).
 pub(crate) fn generic(class: &str) -> Option<Generic> {
-    GENERICS.iter().find(|(c, _)| *c == class).map(|(_, g)| *g)
+    GENERICS
+        .iter()
+        .find(|(c, _)| *c == class)
+        .map(|(_, g)| *g)
+        .or_else(|| {
+            heki_kb::FUTURE_CLASSES
+                .contains(&class)
+                .then_some(Generic::Held)
+        })
+}
+
+/// The tracked arguments of an instance of a generic class of kind `kind` written with the type
+/// arguments `args` (an annotation's, or a stub row's): `elem` types one argument, `returns`
+/// gives the arguments of a `Callable` from its result argument.
+pub(crate) fn generic_args(
+    kind: Generic,
+    args: &[&str],
+    elem: impl Fn(&str) -> Elem,
+    returns: impl Fn(&str) -> Args,
+) -> Args {
+    let at = |i: usize| args.get(i).map_or(Elem::Unknown, |a| elem(a));
+    match kind {
+        Generic::Items => Args::items(at(0)),
+        Generic::Map => Args::map(at(0), at(1)),
+        Generic::Pairs => Args::items(Elem::Of(Ty::container(
+            "builtins.tuple",
+            Args::Tuple(vec![at(0), at(1)]),
+        ))),
+        Generic::Counter => Args::map(at(0), Elem::Of(Ty::inst("builtins.int"))),
+        // `tuple[()]` is the empty tuple, `tuple[T, ...]` a tuple of any length.
+        Generic::Tuple => match args {
+            ["()"] => Args::Tuple(Vec::new()),
+            [_, "..."] => Args::items(at(0)),
+            _ => Args::Tuple((0..args.len()).map(at).collect()),
+        },
+        Generic::Held => Args::result(at(0)),
+        // `Callable[[A, B], T]`, `Callable[..., T]`.
+        Generic::Returns => match args {
+            [_, result] => returns(result),
+            _ => Args::None,
+        },
+    }
 }
 
 /// Whether `class` is a generic container class of the runtime, the builtin and `collections`
@@ -303,7 +473,7 @@ impl Ty {
         }
     }
 
-    /// The instances a value may be: one for an instance, two or three for a union.
+    /// The instances a value may be: one for an instance, those of a union.
     pub(crate) fn members(&self) -> &[Obj] {
         match self {
             Ty::Inst(o) => std::slice::from_ref(o),
@@ -318,9 +488,28 @@ impl Ty {
         }
     }
 
-    /// The type of a value that is one of `objs` (joined by class): an instance, a union of at
-    /// most [`MAX_UNION`] classes, or `None` for none or more.
+    /// The type of a value that is one of `objs` (joined by class) as stores or paths collect
+    /// them: an instance, a union of at most [`MAX_UNION`] classes, or `None` for none or more.
     pub(crate) fn of_members(objs: impl IntoIterator<Item = Obj>) -> Option<Ty> {
+        Ty::of_members_up_to(objs, MAX_UNION)
+    }
+
+    /// The type of a value that is one of `objs` as an annotation declares them: a union of at
+    /// most [`MAX_DECLARED_UNION`] classes.
+    pub(crate) fn of_declared(objs: impl IntoIterator<Item = Obj>) -> Option<Ty> {
+        Ty::of_members_up_to(objs, MAX_DECLARED_UNION)
+    }
+
+    /// The type of a value that is one of `objs`, some of the members `whole` of one union (what
+    /// an `isinstance` test keeps of it, or its members mapped): a part of a declared union is
+    /// bounded by it, as large as it may be.
+    pub(crate) fn of_part(objs: impl IntoIterator<Item = Obj>, whole: &[Obj]) -> Option<Ty> {
+        Ty::of_members_up_to(objs, MAX_UNION.max(whole.len()))
+    }
+
+    /// The type of a value that is one of `objs` (joined by class): an instance, a union of at
+    /// most `most` classes, or `None` for none or more.
+    fn of_members_up_to(objs: impl IntoIterator<Item = Obj>, most: usize) -> Option<Ty> {
         let mut out: Vec<Obj> = Vec::new();
         for o in objs {
             match out.binary_search_by(|x| x.class.cmp(&o.class)) {
@@ -330,7 +519,7 @@ impl Ty {
         }
         match out.len() {
             1 => out.pop().map(Ty::Inst),
-            n if (2..=MAX_UNION).contains(&n) => Some(Ty::Union(out)),
+            n if (2..=most).contains(&n) => Some(Ty::Union(out)),
             _ => None,
         }
     }
@@ -339,7 +528,7 @@ impl Ty {
     pub(crate) fn map_members(&self, f: impl Fn(&Obj) -> Option<Obj>) -> Option<Ty> {
         match self {
             Ty::Inst(o) => f(o).map(Ty::Inst),
-            Ty::Union(os) => Ty::of_members(os.iter().map(f).collect::<Option<Vec<_>>>()?),
+            Ty::Union(os) => Ty::of_part(os.iter().map(f).collect::<Option<Vec<_>>>()?, os),
             Ty::Ref(_)
             | Ty::Class(_)
             | Ty::Super(_)
@@ -449,20 +638,24 @@ impl Ty {
             }
             // A call of either calls one of their callables; a named object is a partial object
             // holding nothing (`{"a": f, "b": partial(g)}`).
-            (Ty::Partial(a, held_a), Ty::Partial(b, held_b)) => {
-                Ty::partial_of_either(a, b, (*held_a).max(*held_b))
+            (Ty::Partial(a, held_a, keywords_a), Ty::Partial(b, held_b, keywords_b)) => {
+                Ty::partial_of_either(a, b, (*held_a).max(*held_b), keywords_a.join(keywords_b))
             }
-            (Ty::Partial(a, held), named @ (Ty::Ref(_) | Ty::OneOf(_)))
-            | (named @ (Ty::Ref(_) | Ty::OneOf(_)), Ty::Partial(a, held)) => {
-                Ty::partial_of_either(a, named, *held)
+            (Ty::Partial(a, held, keywords), named @ (Ty::Ref(_) | Ty::OneOf(_)))
+            | (named @ (Ty::Ref(_) | Ty::OneOf(_)), Ty::Partial(a, held, keywords)) => {
+                let keywords = keywords.join(&HeldKeywords::default());
+                Ty::partial_of_either(a, named, *held, keywords)
             }
             // Either coroutine may be awaited: the result is either declared result.
             (Ty::Coroutine(a), Ty::Coroutine(b)) => a.join(b).map(|t| Ty::Coroutine(Box::new(t))),
             // Catalog awaitables carry their awaited result: join by it (EFF107 only misses).
             (Ty::Coroutine(a), b) | (b, Ty::Coroutine(a)) => a.join(b),
+            // Instances of more than `MAX_UNION` classes only where one side has them all: a
+            // declared union joined with a value of one of its classes is that union.
             _ => match (self.members(), other.members()) {
                 (a, b) if !a.is_empty() && !b.is_empty() => {
-                    Ty::of_members(a.iter().chain(b).cloned())
+                    let most = MAX_UNION.max(a.len()).max(b.len());
+                    Ty::of_members_up_to(a.iter().chain(b).cloned(), most)
                 }
                 _ => None,
             },
@@ -473,7 +666,7 @@ impl Ty {
         match self {
             Ty::Inst(o) => 1 + o.args.depth(),
             Ty::Union(os) => 1 + os.iter().map(|o| o.args.depth()).max().unwrap_or(0),
-            Ty::Partial(t, _) | Ty::Coroutine(t) => 1 + t.depth(),
+            Ty::Partial(t, ..) | Ty::Coroutine(t) => 1 + t.depth(),
             Ty::Ref(_) | Ty::Class(_) | Ty::Super(_) | Ty::SelfType | Ty::OneOf(_) => 1,
         }
     }
@@ -487,25 +680,26 @@ impl Ty {
         }
     }
 
-    /// A partial object holding `held` of one of the named objects `a` and `b` name, when both
-    /// name some.
-    fn partial_of_either(a: &Ty, b: &Ty, held: Held) -> Option<Ty> {
+    /// A partial object holding `held` and `keywords` of one of the named objects `a` and `b`
+    /// name, when both name some.
+    fn partial_of_either(a: &Ty, b: &Ty, held: Held, keywords: HeldKeywords) -> Option<Ty> {
         if a.named().is_empty() || b.named().is_empty() {
             return None;
         }
         let callable = Ty::one_of(a.named().iter().chain(b.named()).cloned())?;
-        Some(Ty::Partial(Box::new(callable), held))
+        Some(Ty::Partial(Box::new(callable), held, keywords))
     }
 
     /// The value that is one of the named objects `fqns`: one of them, a [`Ty::OneOf`] of at
-    /// most [`MAX_NAMED`], or `None` for none or more.
+    /// most [`MAX_NAMED`], or `None` for none or more. How many of them a call follows is the
+    /// call's to decide (`resolver::CHA_CANDIDATE_LIMIT`).
     pub(crate) fn one_of(fqns: impl IntoIterator<Item = String>) -> Option<Ty> {
         let mut out: Vec<String> = fqns.into_iter().collect();
         out.sort();
         out.dedup();
         match out.len() {
             1 => out.pop().map(Ty::Ref),
-            n if (2..=MAX_NAMED).contains(&n) => Some(Ty::OneOf(out)),
+            n if (2..=MAX_NAMED).contains(&n) => Some(Ty::OneOf(out.into())),
             _ => None,
         }
     }
@@ -1066,11 +1260,16 @@ mod tests {
         assert_eq!(both.map_members(|_| None), None);
         assert_eq!(both.depth(), 1);
         assert_eq!(f.depth(), 1);
-        assert_eq!(Ty::Partial(Box::new(f.clone()), Held::Nothing).depth(), 2);
+        assert_eq!(
+            Ty::Partial(Box::new(f.clone()), Held::Nothing, HeldKeywords::default()).depth(),
+            2
+        );
         // A partial object joins a named object or another partial object of a named object
         // into one of their callables, holding the most either holds; one of a partial object,
         // nothing.
-        let partial = |callable: &Ty, held| Ty::Partial(Box::new(callable.clone()), held);
+        let partial = |callable: &Ty, held| {
+            Ty::Partial(Box::new(callable.clone()), held, HeldKeywords::default())
+        };
         let g = Ty::Ref("m.g".to_owned());
         let either = Ty::one_of(["m.f".to_owned(), "m.g".to_owned()]).unwrap();
         assert_eq!(
@@ -1089,7 +1288,8 @@ mod tests {
         assert_eq!(nested.join(&partial(&g, Held::Nothing)), None);
         assert_eq!(list(Elem::Of(f.clone())).depth(), 2);
         // A value is one of the named objects it names: one, those of a choice, none for an
-        // instance. One name is that object; two to eight are a choice; none or more, nothing.
+        // instance. One name is that object; more are a choice, up to a table's entries; none
+        // or more, nothing.
         let names = |n: usize| (0..n).map(|i| format!("m.f{i}"));
         let choice = Ty::one_of(names(2).rev()).unwrap();
         assert_eq!(choice, Ty::OneOf(names(2).collect()));
@@ -1098,6 +1298,7 @@ mod tests {
         assert!(Ty::inst("m.A").named().is_empty());
         assert_eq!(Ty::one_of(["m.f".to_owned(), "m.f".to_owned()]), Some(f));
         assert_eq!(Ty::one_of(names(0)), None);
+        assert_eq!(Ty::one_of(names(100)).unwrap().named().len(), 100);
         assert_eq!(Ty::one_of(names(MAX_NAMED + 1)), None);
     }
 

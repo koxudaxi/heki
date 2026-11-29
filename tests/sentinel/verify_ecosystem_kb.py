@@ -8,14 +8,21 @@ yanked). Each is installed in a throwaway virtual environment of its own, with i
 as they were a day after its upload (`uv pip install --exclude-newer`), and checked in a child
 interpreter there (docs/ANALYSIS_AND_KB_SPEC.md section 4.2):
   1. Every `[[attributes]]` row under the distribution's packages: reading the attribute on an
-     instance of the row's class gives an instance of exactly the row's `type`. The instances
+     instance of the row's class gives an instance of exactly the row's `type` (`Self`: the class of the instance read). The instances
      come from the constructors below (`CONSTRUCTORS`, which do no I/O) and from the rows
      themselves, followed from them; a row no instance reaches fails.
   2. Every `[[entries]]` row resolves. A method listed `async_safe` is a coroutine function,
      unless it is a builder (3); one with a blocking effect is not, nor an async generator
      function.
   3. A method with `return_type = "Self"` returns an instance of the receiver's class, also on
-     an instance of a subclass.
+     an instance of a subclass. A receiver the constructors cannot build comes from a chain of
+     calls on a constructed root (`CHAINS`), and a subclass instance is that receiver re-classed.
+  4. Every `[[held_classes]]` row under the distribution's packages: the attribute is the row's
+     class itself.
+  5. Every `[[fixtures]]` row of the distribution: pytest, run on a generated test requesting the
+     fixture, passes it an instance of the row's `type`.
+  6. Every `[[getattr_objects]]` row under the packages: the object is an instance of exactly
+     the row's `class`, which defines `__getattr__` (itself or a base other than `object`).
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
 
@@ -66,6 +73,46 @@ CONSTRUCTORS: dict[str, dict[str, str]] = {
     "anthropic.Anthropic": {"api_key": "sentinel"},
     "anthropic.AsyncAnthropic": {"api_key": "sentinel"},
     "google.genai.Client": {"api_key": "sentinel"},
+    "postgrest.SyncPostgrestClient": {"base_url": "https://sentinel.invalid"},
+}
+
+# A builder class that keyword arguments cannot build comes from a short chain of calls on a
+# constructed root: `[root, steps]`, where a step is `[method, arguments]` called on the object so
+# far, or `["wrap", class]`, which builds `class(obj.request)`. The calls only assemble a request.
+CHAINS: dict[str, list] = {
+    "postgrest._sync.request_builder.SyncSelectRequestBuilder": [
+        "postgrest.SyncPostgrestClient",
+        [["from_", ["sentinel"]], ["select", ["*"]]],
+    ],
+    "postgrest._sync.request_builder.SyncFilterRequestBuilder": [
+        "postgrest.SyncPostgrestClient",
+        [
+            ["from_", ["sentinel"]],
+            ["select", ["*"]],
+            ["wrap", "postgrest._sync.request_builder.SyncFilterRequestBuilder"],
+        ],
+    ],
+    "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder": [
+        "postgrest.SyncPostgrestClient",
+        [["rpc", ["sentinel", {}]]],
+    ],
+}
+
+# The arguments of a builder method, by parameter name: every parameter without a default takes
+# the value here.
+ARGUMENTS: dict[str, object] = {
+    "column": "c",
+    "operator": "eq",
+    "criteria": "1",
+    "value": "1",
+    "values": ["1"],
+    "pattern": "p",
+    "filters": "c.eq.1",
+    "query": {"c": "1"},
+    "range": ["1", "2"],
+    "size": 1,
+    "start": 1,
+    "end": 2,
 }
 
 # Runs inside the environment of one release: reads the rows as JSON on stdin, prints a JSON list
@@ -108,6 +155,29 @@ for cls, kwargs in rows["constructors"].items():
     except Exception as e:
         failures.append(f"{cls}: cannot construct: {e!r}")
 
+def build(owner, cls):
+    # An instance of `cls`, a class of `owner`, built by its constructor or by its chain.
+    if owner in rows["constructors"]:
+        return cls(**rows["constructors"][owner])
+    root, steps = rows["chains"][owner]
+    obj = resolve(root)(**rows["constructors"][root])
+    for step in steps:
+        if step[0] == "wrap":
+            obj = resolve(step[1])(obj.request)
+        else:
+            obj = getattr(obj, step[0])(*step[1])
+    if type(obj) is not resolve(owner):
+        raise TypeError(f"the chain of {owner} gives {type(obj).__qualname__}")
+    obj.__class__ = cls
+    return obj
+
+
+for owner in rows["chains"]:
+    try:
+        instances[owner] = build(owner, resolve(owner))
+    except Exception as e:
+        failures.append(f"{owner}: cannot build from its chain: {e!r}")
+
 pending = dict(rows["attributes"])
 while True:
     progressed = False
@@ -119,18 +189,29 @@ while True:
         progressed = True
         try:
             value = getattr(instances[owner], attr)
-            expected = resolve(type_path)
+            # `Self`: the owner's own class (`not_` of a filter builder gives the builder).
+            expected = type(instances[owner]) if type_path == "Self" else resolve(type_path)
         except Exception as e:
             failures.append(f"{symbol}: {e!r}")
             continue
         if type(value) is not expected:
             failures.append(f"{symbol}: {type(value).__module__}.{type(value).__qualname__}, not {type_path}")
             continue
-        instances.setdefault(type_path, value)
+        if type_path != "Self":
+            instances.setdefault(type_path, value)
     if not progressed:
         break
 for symbol in pending:
     failures.append(f"{symbol}: no instance of its class is reached")
+
+for symbol, class_path in rows["held_classes"].items():
+    try:
+        held, cls = resolve(symbol), resolve(class_path)
+    except Exception as e:
+        failures.append(f"{symbol}: {e!r}")
+        continue
+    if held is not cls:
+        failures.append(f"{symbol}: {held!r}, not {class_path}")
 
 for symbol, entry in rows["entries"].items():
     try:
@@ -150,31 +231,124 @@ for symbol, entry in rows["entries"].items():
         failures.append(f"{symbol}: blocking, but a coroutine or async generator function")
     if builder:
         owner, _, method = symbol.rpartition(".")
-        if owner not in rows["constructors"]:
-            failures.append(f"{symbol}: no constructor for {owner}")
+        if owner not in rows["constructors"] and owner not in rows["chains"]:
+            failures.append(f"{symbol}: no constructor or chain for {owner}")
             continue
         base = resolve(owner)
         sub = type("SentinelSubclass", (base,), {})
         for cls in (base, sub):
-            receiver = cls(**rows["constructors"][owner])
-            result = getattr(receiver, method)()
+            try:
+                receiver = build(owner, cls)
+                if isinstance(inspect.getattr_static(base, method), property):
+                    result = getattr(receiver, method)
+                else:
+                    function = getattr(receiver, method)
+                    args = []
+                    for name, parameter in inspect.signature(function).parameters.items():
+                        if parameter.default is not parameter.empty or parameter.kind in (
+                            parameter.VAR_POSITIONAL,
+                            parameter.VAR_KEYWORD,
+                        ):
+                            continue
+                        args.append(rows["arguments"][name])
+                    result = function(*args)
+            except Exception as e:
+                failures.append(f"{symbol}: on {cls.__qualname__}: {e!r}")
+                continue
             if type(result) is not cls:
                 failures.append(f"{symbol}: on {cls.__qualname__} returns {type(result).__qualname__}")
+
+FIXTURE_TEST = '''
+import importlib
+
+
+def resolve(path):
+    parts = path.split(".")
+    for i in range(len(parts), 0, -1):
+        try:
+            obj = importlib.import_module(".".join(parts[:i]))
+        except ImportError:
+            continue
+        for part in parts[i:]:
+            obj = getattr(obj, part)
+        return obj
+    raise ImportError(path)
+'''
+
+if rows["fixtures"]:
+    import contextlib
+    import io
+    import os
+    import tempfile
+
+    import pytest
+
+    class Collect:
+        def __init__(self):
+            self.passed = set()
+
+        def pytest_runtest_logreport(self, report):
+            if report.when == "call" and report.passed:
+                self.passed.add(report.nodeid.rpartition("::")[2])
+            elif report.failed:
+                text = report.longreprtext.strip().splitlines()
+                failures.append(f"fixture {report.nodeid}: {text[-1] if text else report.when}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        source = [FIXTURE_TEST]
+        for name, type_path in rows["fixtures"].items():
+            source.append(
+                f"\n\ndef test_{name}({name}):\n"
+                f"    assert isinstance({name}, resolve({type_path!r})), type({name})\n"
+            )
+        with open(os.path.join(tmp, "test_fixtures.py"), "w") as f:
+            f.write("".join(source))
+        ini = os.path.join(tmp, "pytest.ini")
+        with open(ini, "w") as f:
+            f.write("[pytest]\n")
+        collect = Collect()
+        with contextlib.redirect_stdout(io.StringIO()):
+            pytest.main(
+                [tmp, "-q", "-c", ini, "--rootdir", tmp, "-o", f"cache_dir={tmp}/.cache"],
+                plugins=[collect],
+            )
+        for name in rows["fixtures"]:
+            if f"test_{name}" not in collect.passed:
+                failures.append(f"fixture {name}: no passing test")
+
+for symbol, class_path in rows["getattr_objects"].items():
+    try:
+        cls = type(resolve(symbol))
+    except Exception as e:
+        failures.append(f"{symbol}: does not resolve: {e!r}")
+        continue
+    if f"{cls.__module__}.{cls.__qualname__}" != class_path:
+        failures.append(f"{symbol}: {cls.__module__}.{cls.__qualname__}, not {class_path}")
+    elif not any("__getattr__" in vars(c) for c in cls.__mro__ if c is not object):
+        failures.append(f"{symbol}: {class_path} defines no __getattr__")
 
 print(json.dumps(failures))
 """
 
 
-def load_catalog() -> tuple[list[dict], dict[str, dict], dict[str, str]]:
+def load_catalog() -> tuple[
+    list[dict], dict[str, dict], dict[str, str], dict[str, str], list[dict], dict[str, str]
+]:
     distributions: list[dict] = []
     entries: dict[str, dict] = {}
     attributes: dict[str, str] = {}
+    held_classes: dict[str, str] = {}
+    fixtures: list[dict] = []
+    getattr_objects: dict[str, str] = {}
     for path in sorted(KB_DIR.glob("*.toml")):
         data = tomllib.loads(path.read_text())
         distributions += data.get("distributions", [])
         entries.update({e["symbol"]: e for e in data.get("entries", [])})
         attributes.update({a["symbol"]: a["type"] for a in data.get("attributes", [])})
-    return distributions, entries, attributes
+        held_classes.update({h["symbol"]: h["class"] for h in data.get("held_classes", [])})
+        fixtures += data.get("fixtures", [])
+        getattr_objects.update({o["symbol"]: o["class"] for o in data.get("getattr_objects", [])})
+    return distributions, entries, attributes, held_classes, fixtures, getattr_objects
 
 
 def under(symbol: str, packages: list[str]) -> bool:
@@ -260,7 +434,7 @@ def main() -> int:
     for spec in args.version:
         dist, _, version = spec.partition("==")
         pinned.setdefault(dist, []).append(version)
-    distributions, entries, attributes = load_catalog()
+    distributions, entries, attributes, held_classes, fixtures, getattr_objects = load_catalog()
     failed = 0
     for dist in distributions:
         name = dist["name"]
@@ -269,8 +443,13 @@ def main() -> int:
         packages = dist["packages"]
         rows = {
             "constructors": {c: k for c, k in CONSTRUCTORS.items() if under(c, packages)},
+            "chains": {c: k for c, k in CHAINS.items() if under(c, packages)},
+            "arguments": ARGUMENTS,
             "attributes": {s: t for s, t in attributes.items() if under(s, packages)},
             "entries": {s: e for s, e in entries.items() if under(s, packages)},
+            "held_classes": {s: c for s, c in held_classes.items() if under(s, packages)},
+            "fixtures": {f["name"]: f["type"] for f in fixtures if f["distribution"] == name},
+            "getattr_objects": {s: c for s, c in getattr_objects.items() if under(s, packages)},
             "blocking": sorted(BLOCKING),
         }
         if name in pinned:
@@ -289,6 +468,8 @@ def main() -> int:
             status = "ok" if not failures else f"{len(failures)} failure(s)"
             print(
                 f"{name} {version}: {len(rows['attributes'])} attribute rows, "
+                f"{len(rows['held_classes'])} held classes, "
+                f"{len(rows['fixtures'])} fixtures, "
                 f"{len(rows['entries'])} entries: {status}"
             )
             for f in failures:

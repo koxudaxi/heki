@@ -1395,7 +1395,7 @@ def _blocking(self, url):
     return requests.get(url)
 
 
-def _blocking_url(url):
+def _blocking_url(client, url):
     return requests.get(url)
 
 
@@ -1690,6 +1690,145 @@ fn class_aliases_of_more_than_eight_functions_are_too_many() {
         p.write("pkg/sources.py", &aliased_functions(n));
         let found = reported_codes(&p, &["EFF101", "EFF101 [heuristic]"]);
         assert_eq!(found.len(), reports, "{n}: {found:?}");
+    }
+}
+
+const RUNNER_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "runner-glue"
+scopes = ["pkg.runner:*"]
+write-universe = ["Field.required"]
+allowed-callees = ["pkg.steps:*"]
+unresolved = "report"
+"#;
+
+/// `n` step functions and `n` subclasses of `Step` overriding `run` in `pkg.steps`, a class
+/// `Wrap` with a `run` of its own, each setting `Field.required`, and a class `Zero` without.
+fn steps(n: usize) -> String {
+    let mut out = vec!["from pkg.model import Field\n".to_owned()];
+    for class in ["Step", "Wrap"] {
+        out.push(format!(
+            "\nclass {class}:\n    def run(self, field: Field) -> None:\n        field.required = True\n"
+        ));
+    }
+    out.push("\nclass Zero:\n    pass\n".to_owned());
+    for k in 0..n {
+        out.push(format!(
+            "\ndef f{k}(field: Field) -> None:\n    field.required = True\n\n\nclass Step{k}(Step):\n    def run(self, field: Field) -> None:\n        field.required = True\n"
+        ));
+    }
+    out.join("\n")
+}
+
+/// A runner calling the step functions of `pkg.steps` through a dataclass field and a dict
+/// value, and the method of a `Step`, plus a table with a value it is handed (open). `outside`
+/// adds a step of another module to each table and a subclass of `Step` there.
+fn runner(n: usize, outside: bool) -> String {
+    let mark = if outside { "  # EFF201" } else { "" };
+    let mut names: Vec<String> = (0..n).map(|k| format!("steps.f{k}")).collect();
+    if outside {
+        names.push("other.extra".to_owned());
+    }
+    let entries: Vec<String> = names.iter().map(|f| format!("Entry({f})")).collect();
+    let handlers: Vec<String> = names.iter().map(|f| format!("\"{f}\": {f}")).collect();
+    let mixed: Vec<String> = (handlers.iter().cloned())
+        .chain(["\"p\": textwrap.dedent".to_owned()])
+        .collect();
+    format!(
+        r#"import textwrap
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from pkg import other, steps
+from pkg.model import Field
+from pkg.steps import Step, Wrap, Zero
+
+
+@dataclass(frozen=True)
+class Entry:
+    run: Callable[[Field], None]
+
+
+ENTRIES = [{entries}]
+HANDLERS = {{{handlers}}}
+MIXED = {{{mixed}}}
+
+
+def run_entries(field: Field) -> None:
+    for entry in ENTRIES:
+        entry.run(field){mark}
+
+
+def run_handler(field: Field, kind: str) -> None:
+    HANDLERS[kind](field){mark}
+
+
+def run_step(field: Field, step: Step) -> None:
+    step.run(field){mark}
+
+
+def run_either(field: Field, step: Step | Wrap | Zero) -> None:
+    step.run(field){mark}
+
+
+def run_mixed(field: Field, kind: str) -> None:
+    MIXED[kind](field)  # EFF201
+
+
+def run_handed(field: Field, more: Callable[[Field], None]) -> None:
+    for entry in [*ENTRIES, Entry(more)]:
+        entry.run(field)  # EFF201
+"#,
+        entries = entries.join(", "),
+        handlers = handlers.join(", "),
+        mixed = mixed.join(", "),
+    )
+}
+
+/// An effect boundary reporting what it cannot judge judges a call that may run more functions
+/// than heki follows (`resolver::CHA_CANDIDATE_LIMIT`) when `allowed-callees` names every one of
+/// them, whatever their number: through the field of a table of dataclass instances, a dict of
+/// functions, and the overrides of a method, also on a union. A value outside `allowed-callees`,
+/// or a value set heki cannot list (a value the runner is handed, a library function among the
+/// values), keeps the call unresolved.
+#[test]
+fn a_call_whose_every_value_is_an_allowed_callee_is_judged_whatever_the_count() {
+    const OTHER: &str = r#"from pkg.model import Field
+from pkg.steps import Step
+
+
+def extra(field: Field) -> None:
+    field.required = True
+
+
+class Extra(Step):
+    def run(self, field: Field) -> None:
+        field.required = True
+"#;
+    for (n, outside) in [(3, false), (12, false), (12, true)] {
+        let runner = runner(n, outside);
+        let p = Project::new(&format!("dispatch_allowed_values_{n}_{outside}"));
+        p.write("pyproject.toml", RUNNER_CONFIG);
+        p.write("pkg/__init__.py", "");
+        p.write("pkg/model.py", MODEL);
+        p.write("pkg/steps.py", &steps(n));
+        let other = if outside {
+            OTHER.to_owned()
+        } else {
+            "from pkg.model import Field\n".to_owned()
+        };
+        p.write("pkg/other.py", &other);
+        p.write("pkg/runner.py", &runner);
+        assert_eq!(
+            reported(&p),
+            marked(&[("pkg/runner.py", &runner)]),
+            "{n} {outside}"
+        );
     }
 }
 
@@ -2102,11 +2241,18 @@ fn a_field_the_request_builds_through_a_table_value_is_new() {
 const LIBRARY_PARTIAL_TABLES: &str = r#"import socket
 from functools import partial
 
+
+def flags_of() -> int:
+    return socket.AI_CANONNAME
+
+
 KEYWORD = {"lookup": partial(socket.getaddrinfo, flags=socket.AI_NUMERICHOST)}
 BARE = {"lookup": partial(socket.getaddrinfo)}
+ZERO = {"lookup": partial(socket.getaddrinfo, flags=0)}
+COMPUTED = {"lookup": partial(socket.getaddrinfo, flags=flags_of())}
 "#;
 
-const LIBRARY_PARTIAL_CALLS: &str = r#"from pkg.tables import BARE, KEYWORD
+const LIBRARY_PARTIAL_CALLS: &str = r#"from pkg.tables import BARE, COMPUTED, KEYWORD, ZERO
 
 
 async def keyword_decides_the_case() -> None:
@@ -2115,6 +2261,14 @@ async def keyword_decides_the_case() -> None:
 
 async def nothing_held() -> None:
     BARE["lookup"]("example.com", 80)
+
+
+async def a_constant_selecting_no_case() -> None:
+    ZERO["lookup"]("example.com", 80)
+
+
+async def a_value_heki_does_not_know() -> None:
+    COMPUTED["lookup"]("example.com", 80)
 "#;
 
 /// `(line, rule)` of every `EFF101` report of `pkg/calls.py`.
@@ -2131,14 +2285,65 @@ fn blocking_lines(p: &Project) -> Vec<u64> {
     lines
 }
 
+/// A library call through a partial object passes the constant keywords it holds, as the call
+/// written out does: `AI_NUMERICHOST` selects the case that waits for nothing, and `flags=0`
+/// selects none. A value heki does not know may select a case, or be a callable the library
+/// calls: that call stays unresolved.
 #[test]
-fn a_library_partial_holding_keywords_is_not_resolved_by_the_visible_arguments() {
+fn a_library_partial_passes_the_constant_keywords_it_holds() {
     let p = Project::new("dispatch_library_partial_tables");
     p.write("pyproject.toml", "[project]\nname = \"t\"\n");
     p.write("pkg/__init__.py", "");
     p.write("pkg/tables.py", LIBRARY_PARTIAL_TABLES);
     p.write("pkg/calls.py", LIBRARY_PARTIAL_CALLS);
-    // Only the object holding nothing is the library call it wraps: `AI_NUMERICHOST` held by
-    // the other decides the case, and the call shows no flag.
-    assert_eq!(blocking_lines(&p), vec![9]);
+    assert_eq!(blocking_lines(&p), vec![9, 13]);
+}
+
+const CONSTRUCTOR_TABLES: &str = r#"from dataclasses import dataclass
+from functools import partial
+
+
+@dataclass
+class Field:
+    name: str
+    data_type: object = None
+    flag: bool = False
+
+
+def default_type() -> object:
+    return object()
+
+
+BUILDERS = {"plain": partial(Field, data_type=None)}
+COMPUTED = {"plain": partial(Field, data_type=default_type())}
+"#;
+
+const CONSTRUCTOR_PASSES: &str = r#"from pkg.tables import BUILDERS, COMPUTED, Field
+
+
+def a_constant_keyword(kind: str, name: str) -> None:
+    built: Field = BUILDERS[kind](name)
+    built.flag = True
+
+
+def a_keyword_heki_does_not_know(kind: str, name: str) -> None:
+    built: Field = COMPUTED[kind](name)
+    built.flag = True
+"#;
+
+/// A partial object of a project class without an `__init__` of its own constructs the class
+/// whatever keywords it holds: the object a call of it returns is new.
+#[test]
+fn a_partial_of_a_project_class_holding_keywords_constructs_it() {
+    let files = [
+        ("pkg/tables.py", CONSTRUCTOR_TABLES),
+        ("pkg/passes.py", CONSTRUCTOR_PASSES),
+    ];
+    let p = Project::new("dispatch_constructor_tables");
+    p.write("pyproject.toml", FRESH_TABLE_CONFIG);
+    p.write("pkg/__init__.py", "");
+    for (path, text) in files {
+        p.write(path, text);
+    }
+    assert_eq!(reported(&p), marked(&files));
 }

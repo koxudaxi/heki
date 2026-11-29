@@ -67,6 +67,7 @@ JSON_SCHEMAS = (
     "baseline-1",
     "baseline-2",
     "baseline-3",
+    "baseline-4",
     "inspect-1",
     "inspect-imports-1",
     "rule-1",
@@ -149,6 +150,7 @@ CLI_COMMANDS = [
     (["assumptions"], "heki assumptions"),
     (["inspect"], "heki inspect"),
     (["recommend"], "heki recommend"),
+    (["init"], "heki init"),
     (["skill", "install"], "heki skill install"),
     (["version"], "heki version"),
 ]

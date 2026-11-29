@@ -172,7 +172,48 @@ heki looks for the callee in this order:
 4. the class hierarchy, up to eight overriding methods.
 
 It also follows container item types (`list[Model]`), return annotations along the MRO,
-`isinstance` narrowing, unions of up to three classes, and project `Protocol`s.
+`isinstance` narrowing, unions (up to eight classes an annotation declares, also through a type
+alias, and up to three that different assignments join), and project `Protocol`s.
+
+A call on what a builtin or standard-library call returns resolves too, so `text.strip().lower()`,
+`shlex.split(line)[0].upper()`, and `datetime.now().date().isoformat()` are followed to the end.
+The result types come from typeshed's stubs, read when heki is built, so a run needs no stubs.
+heki infers:
+
+- the result of a method or function (`str.strip` returns `str`, `shlex.split` a `list[str]`),
+  with `Self` as the receiver's class and a type argument of a container (`deque[str].popleft`
+  returns `str`);
+- a standard-library attribute, property, or named-tuple field (`datetime.year`,
+  `shutil.disk_usage(path).free`), and a method a base class declares (`bool.bit_length`, from
+  `int`; `asyncio.Task.done`, from `asyncio.Future`);
+- `bytes[0]` as an `int`, a member of a project enumeration as an instance of it, and its `value`
+  as the data type the enumeration mixes in (`class Version(str, Enum)`), or, without one, as the
+  classes of the constants and displays its body binds the members to (`A = "3.12"`, `B = 1`),
+  unless a class along its MRO binds `__new__`, `_missing_`, `value` or `_value_`;
+- the subject of a `match` class pattern as that class inside the case;
+- the items of a project class deriving from a container class with arguments (`class
+  Imports(defaultdict[str, set[str]])`): a subscript, iteration, `get`, `items`, `values`,
+  `keys`, `pop` and `setdefault` give the base's arguments, also on its project subclasses,
+  unless a class of the family binds `__getitem__`, `__missing__` or `__iter__`, or the method
+  called, in its body (a `def`, an assignment, an alias, a decorator's result) or after it, or a
+  class decorator or `__init_subclass__` binds one on the class it is handed; a default that `*`
+  unpacking may pass (`d.get(*arguments)`) leaves the result unknown. A method a standard-library class takes from a builtin type (`defaultdict.get` is
+  `dict.get`) resolves on such a class as on the builtin type.
+
+Its limits: a method with several overloads gets the join of their results, and no result when
+one is `Any`, `object`, or a type variable of the function itself, so `d.get(key).upper()` on a
+`dict` stays unresolved, as does `json.loads(text).get(...)`. Module-level variables of the
+standard library are not typed yet, and neither is anything from a package outside the standard
+library. An instance of a project class keeps the project's own facts; only library classes read
+the stubs, and the container base of a project class. A method a standard-library class declares
+itself (`OrderedDict.popitem`) stays unresolved on a project subclass, as does one the stubs give
+the builtin type no result for (`dict.setdefault` on a `defaultdict` subclass).
+
+Of the methods a call may run through the class hierarchy, a union, or a `Protocol`, heki
+follows only those whose parameters can bind the call's arguments: Python raises `TypeError`
+instead of running the others. A call that unpacks with `*`, or with `**` a mapping heki does
+not build, keeps every method its arguments might bind, and a call none of them can take keeps
+them all.
 
 ## When heki cannot tell
 
@@ -254,8 +295,8 @@ Missed findings close as heki learns more:
 
 ### Dynamic names
 
-`setattr(obj, "fields", v)`, `getattr(obj, "fields")`, `getattr(obj, "method")(...)`, and
-`obj.__dict__["fields"]`:
+`setattr(obj, "fields", v)`, `delattr(obj, "fields")`, `getattr(obj, "fields")`,
+`getattr(obj, "method")(...)`, and `obj.__dict__["fields"]`:
 
 - **Followed** when the name is a constant: a literal, a module-level `Final` string
   (`KEY: Final = "_key"`), also when imported, re-exported, or bound to another `Final` name, a
@@ -280,6 +321,11 @@ Missed findings close as heki learns more:
   code of the instance's classes, the namespace is a builtin `dict`, so its methods resolve
   (`obj.__dict__.get(KEY)` is no call heki cannot resolve); a class object's namespace is a
   read-only proxy and has no class.
+- A name a loop takes from the keys of a `TypedDict` (`for name, value in td.items():
+  setattr(obj, name, value)`, `for name in td`, `vars(obj).update(td)`) is one of the keys the
+  class and its bases declare. A `TypedDict` passing a class keyword (`total=False`, `closed=`,
+  `extra_items=`) or binding a method in its body, and a plain `dict`, may hold any key: the
+  name is computed.
 - A write-owners contract sees a container change through what a method or a property returns
   when it returns the attribute itself on every `return` (`node.members().append(x)` with
   `return self.items`) and every class the object may be runs it. A `cached_property` hands out
@@ -309,7 +355,12 @@ Missed findings close as heki learns more:
   return type (`importlib.util.module_from_spec(spec)` and `importlib.import_module(name)` are a
   `types.ModuleType`, though a custom loader's `create_module` may return another object and a
   module may put another object in `sys.modules`), or by the kind of path or URL it is passed
-  (`os.path.abspath(path)`, `urllib.parse.urlparse(url)`), an annotation of a local that names an
+  (`os.path.abspath(path)`, `urllib.parse.urlparse(url)`), a module reached by a constant name
+  (`importlib.import_module("m")`, also relative to a constant package or the module's own
+  `__package__`; `__import__("a.b")`, the package `a`, or `a.b` with a non-empty `fromlist`;
+  `sys.modules["m"]`; `getattr(m, "name")` on a module, what `m.name` gives), taken to be the
+  module of that name for the same reason (a custom loader, or a module putting another object
+  in `sys.modules`, is not modelled), an annotation of a local that names an
   import of its own function (not a name the function binds more than once or otherwise), a
   call of a value declared `type[C]` wherever the value is held (a parameter, a local, or an
   attribute annotated in `__init__` or the class body, read in a subclass too), and, in a
@@ -327,14 +378,70 @@ Missed findings close as heki learns more:
   of known items, `d[k] = v` with `v` of a known class), and leaves its items untyped otherwise.
   A change of an item it holds (`d[k].append(x)`) is not seen.
 - A function a value holds is known where the code that makes the value shows it: a field of a
-  `NamedTuple` or a frozen dataclass whose generated constructor the code calls (also through a
-  table of such instances bound once), the function a factory returns when every `return` gives
-  one, and a class attribute bound to `functools.partial` of a function, read through the class
-  or wrapped in `staticmethod`. A call through a field of a dataclass that is not frozen, one with
-  a `__post_init__`, or a class a `dataclass_transform` decorator builds, through a value handed
-  in as a parameter (a view or a callback a caller passes), through a plain `partial` attribute
-  read on an instance (Python 3.14 binds the instance to it, older versions do not), and through
-  a `partial` holding a positional argument is a call heki cannot resolve.
+  `NamedTuple`, a dataclass, or a class a `dataclass_transform` of the project builds through a
+  decorator function, a base class, or a metaclass (R8) whose generated constructor the code calls (also
+  through a table of such instances bound once), the function a factory returns when every
+  `return` gives one, and the tuple of functions when every `return` gives the same tuple
+  (unpacked or indexed by a constant), a class attribute bound to `functools.partial` of a
+  function, read through the class or wrapped in `staticmethod`, and a module global bound to
+  one, read by name, through an import, or on its module. A field of a named tuple or a frozen
+  stdlib dataclass holds that value while the instance lives; a field of any other such class (a
+  transform's frozen class among them, which nothing is known to guard) holds it while no code of
+  the project stores the field through a receiver of the class or of unknown class. Where the
+  construction is not in view (a parameter, `self`), an instance of a private class (R5: its
+  name, or a module along its dotted name, starts with an underscore, and so does every
+  subclass's, and no public name of a public module binds it by an import, a star import, or an
+  assignment; and the project's code uses the class object, or a class object that may be one of
+  the family (`cls` of a class method, the class `__init_subclass__` is called for, `type(obj)`),
+  only to call it, read its attributes, compare or test it (`isinstance`, `issubclass`, `super`,
+  the type of `typing.cast`), subclass it, annotate with it, or decorate it with a decorator that
+  builds it (`dataclass`, `total_ordering`, a `dataclass_transform` of the project): a class
+  object passed to a function, stored, returned, held in a display or a parameter default, or
+  given to another decorator may be constructed where heki does not see it) holds in such a
+  field, or in an attribute its `__init__` stores a parameter in on every path, what every
+  construction of the project passes there joined with what every other store of the attribute
+  binds through a receiver of the class or of a base (`self` in a method or a closure, a
+  parameter typed with the class in any module, a global, `setattr` or
+  `object.__setattr__` with a constant name; `None`, also as one input of a choice, adds
+  nothing), up to the candidate limit. A
+  value that is a parameter of the storing or constructing function (`def use(self, fn):
+  self.run = fn`) holds what every call of that function passes there, also through private
+  functions handing their own parameter on, by name (also through a module alias, or a name
+  bound to different functions on different paths), on a module, on a class object (its own
+  method), or on a receiver of a known class (every project implementation; through `super()`,
+  what the MRO of the class and of each subclass finds after the class it is written in, unknown
+  for a subclass whose MRO heki reads without that class), where heki sees every call (R5: a
+  private function or a method of a private class with no public subclass, no dunder method, no
+  decorator replacing it, no static or class method, every definition of the name taking the
+  same parameters, and no public name of a public module bound to it or to a class whose MRO
+  holds it, by an import, a star import, or an assignment). A call passing a value of no named object, `*` or `**` unpacking, a default other
+  than `None` left, the function named other than as a call's callee (`keep = store.use`, a list
+  of handlers), a call or a load of a method of the name (a private method by its mangled name)
+  through a receiver of unknown class, `getattr` with a computed name or an unpacked object or
+  name, or a public function passing its own parameter leaves the attribute unknown. A
+  construction passing a value of no named object, `**` unpacking, a copy replacing the field
+  with such a value, `__init__` called again on an instance, a class along the MRO with a
+  `__new__`, a metaclass, or a `__setattr__`, a subclass with its own `__init__` that does not
+  store the parameter, a subclass binding the name to a method or a property, a base's
+  `__init__` storing its own parameter there through `super().__init__(...)`, or a store heki
+  does not read leaves it unknown: one binding a value of no named object, through a receiver
+  of unknown class or of a `Protocol`, under a name heki cannot read, through the instance's namespace
+  (`vars(obj)`, `obj.__dict__`). A deletion in any module (`del obj.attr`, `delattr` or
+  `object.__delattr__`, also under a computed name or through a receiver of unknown class)
+  leaves a read to find the class-level binding of the name along the MRO, or raise: it joins
+  that binding (a class, or a `staticmethod` of a function), adds nothing where no class binds
+  the name, and leaves the attribute unknown for any other binding (a function, which an
+  instance reads as a bound method), past a base outside the project, and where a key of the
+  namespace is removed. A call through a field of a
+  dataclass with a `__post_init__`, of a class a metaclass builds, of a transform's class with a
+  field bound to a call (a field specifier heki does not read), through a value of a public class
+  handed in as a parameter (a view or a callback a caller passes), through a plain `partial`
+  attribute read on an instance (Python 3.14 binds the instance to it, older versions do not),
+  through a `partial` holding a positional argument, through a `partial` of a library function
+  holding a keyword value that is no constant (the value may choose a catalog case, or be a
+  callable the library calls), and through a global another module or a `global` statement binds
+  to a value heki does not know is a call heki cannot resolve. A `partial` passes the keywords it
+  holds, as the call written out does.
 - The type of a module global or an instance attribute joins every store of it through a
   receiver whose type heki knows: `self`, an instance of the class (a parameter `obj: Helper`,
   `cls()` in a class method, one the storing module keeps in its own attribute or global, as

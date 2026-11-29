@@ -9,9 +9,10 @@
 //! joined where the type is read ([`ModuleDecls::stores_elsewhere`], [`Elsewhere`]).
 
 use super::{
-    AttrStore, ClassDecl, ModuleDecls, ProjectDecls, StoreDependency, StoreFallbacks, StoreTarget,
-    StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, aliases_of, is_any_callable,
-    is_summarized_function, kept_in_declarations, note, of_any_class, self_aliases,
+    AttrStore, ClassBinding, ClassDecl, ModuleDecls, ProjectDecls, StoreDependency, StoreFallbacks,
+    StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, aliases_of,
+    is_any_callable, is_summarized_function, kept_in_declarations, note, of_any_class,
+    self_aliases,
 };
 use crate::ModuleInput;
 use crate::infer::Inferred;
@@ -159,6 +160,22 @@ fn untyped_key(attr: &str) -> String {
 /// The same key for the stores under a name heki cannot read through such a receiver
 /// ([`StoresElsewhere::untyped_unnamed`]): no attribute is named `.` after the dot.
 const UNTYPED_UNNAMED_KEY: &str = "..";
+
+/// The key an answer of [`ProjectDecls::attr_stored_past_guard`] notes: the attribute after a
+/// tilde, which no fqn starts with.
+fn past_guard_key(attr: &str) -> String {
+    format!("~{attr}")
+}
+
+/// The same key for the stores under a name heki cannot read past the guard
+/// ([`StoresElsewhere::untyped_unnamed_past_guard`]).
+const PAST_GUARD_UNNAMED_KEY: &str = "~~";
+
+/// The key an answer of [`ProjectDecls::attr_deleted_untyped`] notes: the attribute after a
+/// dash, which no fqn starts with.
+fn untyped_deleted_key(attr: &str) -> String {
+    format!("-{attr}")
+}
 
 /// The key an answer of [`ProjectDecls::bound_on_classes`] notes for a store under the constant
 /// name `name` through a receiver that may be a class object: the name after a colon, which no
@@ -456,6 +473,7 @@ impl Joins {
                 }
                 StoreTarget::Attr(class, attr) => {
                     if declares_items(decls, class, attr) {
+                        (out.annotated.entry(class.clone()).or_default()).insert(attr.clone());
                         continue;
                     }
                     let store = match (established, joined) {
@@ -486,6 +504,7 @@ struct Decided {
     restoring: BTreeSet<String>,
     in_place: BTreeMap<String, BTreeSet<String>>,
     unowned: BTreeMap<String, BTreeSet<String>>,
+    annotated: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Whether the module's stores into `attr` of `class` decide nothing of the attribute's type:
@@ -535,6 +554,13 @@ impl Decided {
         for (qualname, attrs) in self.unowned {
             if let Some(class) = decls.classes.get_mut(&qualname) {
                 class.unowned_attrs = attrs.into_iter().map(Box::from).collect();
+            }
+        }
+        for (qualname, attrs) in self.annotated {
+            if let Some(class) = decls.classes.get_mut(&qualname)
+                && class.init_fields.is_some()
+            {
+                class.annotated_stores = attrs.into_iter().map(Box::from).collect();
             }
         }
     }
@@ -682,7 +708,10 @@ struct Foreign {
     attrs: BTreeMap<String, BTreeMap<String, ForeignStore>>,
     unnamed: BTreeSet<String>,
     untyped: BTreeSet<String>,
+    untyped_past_guard: BTreeSet<String>,
     untyped_unnamed: bool,
+    untyped_unnamed_past_guard: bool,
+    untyped_deleted: BTreeSet<String>,
     on_classes: BTreeSet<StoredName>,
 }
 
@@ -698,6 +727,10 @@ struct ForeignStore {
     changed: Option<Added>,
     /// A store binds a value that may be `None`.
     none: bool,
+    /// The function deletes the name ([`Classifier::deleted`]).
+    deleted: bool,
+    /// A store gets past the instance's `__setattr__` ([`StoredElsewhere::past_guard`]).
+    past_guard: bool,
 }
 
 impl ForeignStore {
@@ -720,12 +753,14 @@ impl Foreign {
     fn into_decl(self) -> Option<StoresElsewhere> {
         let stored = |s: ForeignStore| {
             let ty = s.stored.elsewhere();
-            (ty.is_some() || s.in_place || s.changed.is_some() || s.none).then_some(
+            (ty.is_some() || s.in_place || s.changed.is_some() || s.none || s.deleted).then_some(
                 StoredElsewhere {
                     ty,
                     in_place: s.in_place,
                     changed: s.changed,
                     none: s.none,
+                    deleted: s.deleted,
+                    past_guard: s.past_guard,
                 },
             )
         };
@@ -748,7 +783,10 @@ impl Foreign {
                 .collect(),
             unnamed: self.unnamed,
             untyped_attrs: self.untyped,
+            untyped_past_guard: self.untyped_past_guard,
             untyped_unnamed: self.untyped_unnamed,
+            untyped_unnamed_past_guard: self.untyped_unnamed_past_guard,
+            untyped_deleted: self.untyped_deleted,
             on_classes: self.on_classes,
         };
         let any = !(out.globals.is_empty()
@@ -756,6 +794,7 @@ impl Foreign {
             && out.unnamed.is_empty()
             && out.untyped_attrs.is_empty()
             && !out.untyped_unnamed
+            && out.untyped_deleted.is_empty()
             && out.on_classes.is_empty());
         any.then_some(out)
     }
@@ -819,7 +858,7 @@ pub(super) fn record(
         return;
     }
     let unfixed = Unfixed::of(input, project, &fns);
-    let (decided, fallbacks, foreign, tables) = {
+    let (mut decided, fallbacks, foreign, tables) = {
         let decls: &ModuleDecls = decls;
         let first_reads = FirstReads::default();
         let cx0 = TypeCtx::new(input, project, kb).reading_stores(&first_reads);
@@ -843,7 +882,7 @@ pub(super) fn record(
             };
             let mut own = Joins::default();
             let classifier = Classifier::new(&cx0, decls, s, &types, &declared, &unfixed);
-            classifier.classify(&mut own, Some(&mut foreign));
+            classifier.classify(&mut own, &mut foreign);
             changed.extend(classifier.changed_globals());
             let named = first_reads.consulted.take().into_iter().collect();
             let trace = first_reads.recorder.take();
@@ -876,14 +915,23 @@ pub(super) fn record(
             .collect();
         (decided, fallbacks, foreign.into_decl(), (tables, declaring))
     };
+    // A global the configuration declares is what the catalog says of it, not the partial object
+    // its module binds (`get = functools.partial(urlopen, timeout=5)` declared blocking).
+    decided.globals.retain(|name, t| {
+        !matches!(t, Ty::Partial(..))
+            || kb
+                .declared(&format!("{}.{name}", decls.module_name))
+                .is_none()
+    });
     decided.write(decls);
     (decls.tables, decls.declared_items) = tables;
     decls.store_fallbacks = fallbacks.map(Box::new);
     decls.stores_elsewhere = foreign.map(Box::new);
 }
 
-/// Most entries a table keeps ([`ModuleDecls::tables`]).
-const TABLE_ENTRIES: usize = 256;
+/// Most entries a table keeps ([`ModuleDecls::tables`]): an item is one of its values, as many
+/// as a value may be one of.
+const TABLE_ENTRIES: usize = crate::types::MAX_NAMED;
 
 /// [`ModuleDecls::tables`]: the module body's stores of a global it binds once (`body`, typed
 /// by `types`), outside a loop, to a dict display with string-literal keys and no `**`
@@ -1139,7 +1187,7 @@ fn infer_stores(
     cx.forget_inferred();
     let types = cx.infer_types(s.f);
     let mut own = Joins::default();
-    Classifier::new(cx, decls, s, &types, declared, unfixed).classify(&mut own, Some(foreign));
+    Classifier::new(cx, decls, s, &types, declared, unfixed).classify(&mut own, foreign);
     own
 }
 
@@ -1497,6 +1545,29 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
     out
 }
 
+/// Whether `f` may store or delete an attribute otherwise than by `obj.attr = v` or
+/// `del obj.attr`, or load a namespace: a call that may be one of [`STORE_BUILTINS`],
+/// `__setattr__`, `__delattr__`, or a `__dict__` load (what [`Classifier::classify`] reads
+/// besides the plain stores).
+pub(super) fn may_store_otherwise(cx: &TypeCtx<'_>, f: &IrFunction) -> bool {
+    let names_builtin =
+        |name: &str| matches!(cx.global(name), Ty::Ref(s) if STORE_BUILTINS.contains(&s.as_str()));
+    let shape = FnShape::new(f);
+    let budget = Budget::of_function("store targets", f);
+    let calls = Calls {
+        cx,
+        shape: &shape,
+        budget: &budget,
+        names_builtin: &names_builtin,
+    };
+    insts(f).any(|inst| {
+        !matches!(
+            inst.kind,
+            InstKind::StoreGlobal { .. } | InstKind::AttrStore { .. } | InstKind::AttrDelete { .. }
+        ) && calls.may_store(&inst.kind)
+    })
+}
+
 /// What [`storing_functions`] reads of the calls of a function.
 struct Calls<'c, 'f> {
     cx: &'c TypeCtx<'c>,
@@ -1507,11 +1578,13 @@ struct Calls<'c, 'f> {
 }
 
 impl<'f> Calls<'_, 'f> {
-    /// Whether `kind` may store into a global or an attribute (what [`Classifier::classify`]
-    /// reads, before the types are inferred).
+    /// Whether `kind` may store into a global or an attribute, or delete an attribute (what
+    /// [`Classifier::classify`] reads, before the types are inferred).
     fn may_store(&self, kind: &InstKind) -> bool {
         match kind {
-            InstKind::StoreGlobal { .. } | InstKind::AttrStore { .. } => true,
+            InstKind::StoreGlobal { .. }
+            | InstKind::AttrStore { .. }
+            | InstKind::AttrDelete { .. } => true,
             InstKind::AttrLoad { attr, .. } => attr == "__dict__",
             // `builtins.setattr(obj, name, v)` calls the builtin through its module.
             InstKind::MethodCall { method, .. } => is_store_builtin_member(method),
@@ -1566,10 +1639,12 @@ impl<'f> Calls<'_, 'f> {
     }
 }
 
-/// The builtins a call of which may store an attribute or load a namespace.
+/// The builtins a call of which may store or delete an attribute or load a namespace.
 const STORE_BUILTINS: &[&str] = &[
     "builtins.setattr",
     "builtins.object.__setattr__",
+    "builtins.delattr",
+    "builtins.object.__delattr__",
     "builtins.vars",
 ];
 
@@ -1584,7 +1659,10 @@ fn is_store_builtin_member(name: &str) -> bool {
 /// The class whose instance `f` stores into as `self`, and the variables holding it: a method's
 /// first parameter, or in a scope nested in methods the closure cell of the first parameter of
 /// the innermost one whose `self` it reads ([`TypeCtx::captured_param`]), each with their copies.
-fn self_of<'f>(cx: &TypeCtx<'f>, f: &'f IrFunction) -> Option<(&'f str, FxHashSet<VarId>)> {
+pub(super) fn self_of<'f>(
+    cx: &TypeCtx<'f>,
+    f: &'f IrFunction,
+) -> Option<(&'f str, FxHashSet<VarId>)> {
     if f.owner_class_qualname.is_some() {
         return Some((self_class(f)?, self_aliases(f, f.params.first()?.var)));
     }
@@ -1657,8 +1735,11 @@ enum Items {
     /// The keys of a mapping from attributes of instances of these project classes
     /// ([`AttrName::KeyOf`]): the namespace of an instance, or the fields the class declares.
     Keys(Vec<String>),
+    /// The keys of a mapping that holds no keys but these (a `TypedDict`,
+    /// `ProjectDecls::typed_dict_keys`): each names itself ([`AttrName::OneOf`]).
+    Named(Vec<String>),
     /// `(key, value)` pairs whose keys are the boxed items: the pairs of such a mapping
-    /// (`Keys`), or pairs a generator makes of string constants
+    /// (`Keys`, `Named`), or pairs a generator makes of string constants
     /// (`Constants`: `((key, src.__dict__[key]) for key in RECORDS)`).
     Pairs(Box<Items>),
     /// Objects whose `name` is a field one of these project classes declares
@@ -1733,11 +1814,12 @@ impl<'i> Iterated<'_, 'i> {
     /// What a loop over `iterable` takes: the items of a display of string constants or of a
     /// module's tuple constant ([`TypeCtx::global_read_str_tuple`]), the keys or the pairs of a
     /// namespace (`vars(src)`, `src.__dict__`), the fields a class declares
-    /// ([`Self::declared_fields`]), a copy of a mapping (`.copy()`, `dict(...)`), its `keys()`
+    /// ([`Self::declared_fields`]), the keys or the pairs of a `TypedDict`
+    /// ([`Self::declared_keys`]), a copy of a mapping (`.copy()`, `dict(...)`), its `keys()`
     /// or `items()`, a `list`, `tuple`, or `sorted` of one of these, or a generator expression
     /// over one ([`Self::yielded`]). Each wrapper holds one value, so the walk follows one chain
-    /// to the display, the namespace, or the fields, then applies the wrappers from the inside
-    /// out.
+    /// to the display, the namespace, the fields, or the `TypedDict`, then applies the wrappers
+    /// from the inside out.
     fn items(&self, iterable: VarId) -> Option<Items> {
         const WRAPPERS: &[&str] = &[
             "builtins.list",
@@ -1751,6 +1833,10 @@ impl<'i> Iterated<'_, 'i> {
         let mut wrappers: Vec<Wrapper> = Vec::new();
         let mut cur = iterable;
         for _ in 0..=Self::MAX_WRAPPERS {
+            // A parameter has no defining instruction; its annotation types it.
+            if let Some(keys) = self.declared_keys(cur) {
+                return wrapped(&wrappers, Items::Named(keys));
+            }
             let inst = self.def(cur)?;
             let namespace = super::namespace_load(&inst.kind, |v| self.types.get(&v));
             let inner = match namespace {
@@ -1914,6 +2000,18 @@ impl<'i> Iterated<'_, 'i> {
         })
     }
 
+    /// The keys of the `TypedDict` `var` holds, sorted, when heki can list them all: those of
+    /// its class, or of each class of a union ([`ProjectDecls::typed_dict_keys`]).
+    fn declared_keys(&self, var: VarId) -> Option<Vec<String>> {
+        let project = self.cx.project;
+        let classes = Some(self.types.get(&var)?.instance_classes()).filter(|c| !c.is_empty())?;
+        let mut keys = BTreeSet::new();
+        for class in classes {
+            keys.extend(project.typed_dict_keys(&project.canonical(class))?);
+        }
+        Some(keys.into_iter().collect())
+    }
+
     /// The project classes (canonical) of the instance `var` holds: one, or each of a union.
     fn instances(&self, var: VarId) -> Option<Vec<String>> {
         use crate::resolver::Val;
@@ -1962,7 +2060,8 @@ enum Yielded {
 /// What a call around an iterable gives a loop over its result ([`Iterated::items`]).
 #[derive(Debug, Clone, Copy)]
 enum Wrapper {
-    /// `ns.keys()`, `ns.copy()`: the keys of a namespace or of a mapping of fields.
+    /// `ns.keys()`, `ns.copy()`: the keys of a namespace, of a mapping of fields, or of a
+    /// `TypedDict`.
     Keys,
     /// `ns.items()`: its pairs.
     Pairs,
@@ -1978,13 +2077,13 @@ enum Wrapper {
 impl Wrapper {
     fn apply(self, inner: Items) -> Option<Items> {
         match (self, inner) {
-            (Self::Keys | Self::Dict, Items::Keys(classes)) => Some(Items::Keys(classes)),
-            (Self::Pairs, Items::Keys(classes)) => {
-                Some(Items::Pairs(Box::new(Items::Keys(classes))))
+            (Self::Keys | Self::Dict, keys @ (Items::Keys(_) | Items::Named(_))) => Some(keys),
+            (Self::Pairs, keys @ (Items::Keys(_) | Items::Named(_))) => {
+                Some(Items::Pairs(Box::new(keys)))
             }
             (Self::Dict, Items::Pairs(keys)) => Some(*keys),
             (Self::Same, items) => Some(items),
-            (Self::Keyed, keys @ (Items::Constants(_) | Items::Keys(_))) => {
+            (Self::Keyed, keys @ (Items::Constants(_) | Items::Keys(_) | Items::Named(_))) => {
                 Some(Items::Pairs(Box::new(keys)))
             }
             _ => None,
@@ -2003,8 +2102,10 @@ impl Wrapper {
 /// `src.__dict__.items()`, also through a copy, `list`, `tuple`, or `sorted`) names an attribute
 /// that object has, and one it takes from the fields a class declares (`type(src).model_fields`
 /// and its keys or pairs as for a namespace, the `name` of each of `dataclasses.fields(src)`)
-/// names an attribute the class declares. A key built at run time names one with the constant
-/// text at its ends ([`built_name`]). Any other key may be any name.
+/// names an attribute the class declares. One it takes from a `TypedDict` heki lists the keys of
+/// (`for key, value in td.items()`, `for key in td`) names one of its keys. A key built at run
+/// time names one with the constant text at its ends ([`built_name`]). Any other key may be any
+/// name.
 pub(crate) fn key_name<'i>(
     cx: &TypeCtx<'_>,
     f: &IrFunction,
@@ -2046,7 +2147,7 @@ pub(crate) fn key_name<'i>(
         _ => None,
     };
     match items {
-        Some(Items::Constants(names)) => AttrName::OneOf(names),
+        Some(Items::Constants(names) | Items::Named(names)) => AttrName::OneOf(names),
         Some(Items::Keys(classes)) => AttrName::KeyOf(classes),
         Some(Items::Pairs(_) | Items::Fields(_)) | None => built_name(f, key, def, &constant),
     }
@@ -2225,8 +2326,9 @@ fn skip_nested(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, open: char,
 /// What the keys of `other` name, stored by `ns.update(other)` (as for [`key_name`]): those of
 /// the namespace of an object, of its copy, or of its `items()`, name attributes that object
 /// has, and those of the fields a class declares attributes the class declares
-/// ([`AttrName::KeyOf`]); those of the pairs a generator makes of string constants name these
-/// ([`AttrName::OneOf`]); any others may be any names.
+/// ([`AttrName::KeyOf`]); those of the pairs a generator makes of string constants, and those of
+/// a `TypedDict` heki lists the keys of, name these ([`AttrName::OneOf`]); any others may be any
+/// names.
 pub(crate) fn update_keys<'i>(
     cx: &TypeCtx<'_>,
     f: &IrFunction,
@@ -2246,12 +2348,12 @@ pub(crate) fn update_keys<'i>(
     // (`ns.update(["ab"])` stores `a`).
     let keys = match loops.items(other) {
         Some(Items::Pairs(keys)) => Some(*keys),
-        Some(keys @ Items::Keys(_)) => Some(keys),
+        Some(keys @ (Items::Keys(_) | Items::Named(_))) => Some(keys),
         _ => None,
     };
     match keys {
         Some(Items::Keys(classes)) => AttrName::KeyOf(classes),
-        Some(Items::Constants(names)) => AttrName::OneOf(names),
+        Some(Items::Constants(names) | Items::Named(names)) => AttrName::OneOf(names),
         _ => AttrName::Unknown,
     }
 }
@@ -2280,6 +2382,10 @@ pub(crate) enum AttrOp<'f> {
         obj: VarId,
         name: AttrName<'f>,
         value: VarId,
+        /// The store runs the `__setattr__` of the instance's class (a plain store, `setattr`,
+        /// `obj.__setattr__(name, v)`), which a frozen dataclass or a named tuple makes raise;
+        /// `object.__setattr__(obj, name, v)` and `Cls.__setattr__(obj, name, v)` get past it.
+        guarded: Guard,
     },
     /// A deletion: `del obj.attr`, `delattr(obj, name)`, `object.__delattr__(obj, name)`,
     /// `obj.__delattr__(name)`.
@@ -2307,11 +2413,21 @@ pub(crate) fn attr_op<'f, 'v>(
         "builtins.object.__delattr__",
     ];
     match super::plain_call(kind, ATTR_BUILTINS, &val) {
-        Some(("builtins.setattr" | "builtins.object.__setattr__", _, [obj, n, value])) => {
+        Some((
+            symbol @ ("builtins.setattr" | "builtins.object.__setattr__"),
+            _,
+            [obj, n, value],
+        )) => {
+            let guarded = if symbol == "builtins.setattr" {
+                Guard::Runs
+            } else {
+                Guard::Skipped
+            };
             return Some(AttrOp::Store {
                 obj: *obj,
                 name: stored(*n),
                 value: *value,
+                guarded,
             });
         }
         Some(("builtins.delattr" | "builtins.object.__delattr__", _, [obj, n])) => {
@@ -2327,6 +2443,7 @@ pub(crate) fn attr_op<'f, 'v>(
             obj: *obj,
             name: replacing_all(AttrName::Named(Cow::Borrowed(attr.as_str()))),
             value: *value,
+            guarded: Guard::Runs,
         }),
         InstKind::AttrDelete { obj, attr } => Some(AttrOp::Delete {
             obj: *obj,
@@ -2344,11 +2461,13 @@ pub(crate) fn attr_op<'f, 'v>(
                 obj: *recv,
                 name: stored(*n),
                 value: *value,
+                guarded: Guard::Runs,
             }),
             ("__setattr__", [obj, n, value]) => Some(AttrOp::Store {
                 obj: *obj,
                 name: stored(*n),
                 value: *value,
+                guarded: Guard::Skipped,
             }),
             ("__delattr__", [n]) => Some(AttrOp::Delete {
                 obj: *recv,
@@ -2363,6 +2482,24 @@ pub(crate) fn attr_op<'f, 'v>(
         _ => namespace_op_load(kind, &val),
     }
 }
+
+/// Whether a store runs the `__setattr__` of the instance's class ([`AttrOp::Store`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Guard {
+    Runs,
+    Skipped,
+}
+
+/// What [`Classifier::unnamed`] records: a store, and whether it gets past the instance's
+/// `__setattr__`, or a deletion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unnamed {
+    Store(Guard),
+    Delete,
+}
+
+/// A write through a namespace (`vars(obj)[key] = v`) runs no `__setattr__`.
+const NAMESPACE: Unnamed = Unnamed::Store(Guard::Skipped);
 
 /// The name a store binds: one replacing the namespace or the class (`__dict__`, `__class__`)
 /// stores every attribute, whichever spelling stores it.
@@ -2393,7 +2530,7 @@ pub(crate) enum NamespaceOp<'f> {
     /// Stores the keywords of `ns.update(a=v)` (`None`: a `**` unpacking).
     Updates(&'f [(Option<String>, VarId)]),
     /// Removes the attribute under a key: `del ns[key]`, `ns.pop(key)`.
-    Removes(AttrName<'f>),
+    Removes(AttrName<'static>),
     /// Removes every attribute: `ns.clear()`, `ns.popitem()`.
     RemovesAll,
     /// Stores attributes heki cannot name, the items of `value` when one is known
@@ -2508,9 +2645,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
-    /// Join the function's stores into the module's (`own`) and, when given, into what the
-    /// module stores into other modules (`foreign`).
-    fn classify(&self, own: &mut Joins, foreign: Option<&mut Foreign>) {
+    /// Join the function's stores into the module's (`own`) and into what the module stores
+    /// into other modules (`foreign`).
+    fn classify(&self, own: &mut Joins, foreign: &mut Foreign) {
         let f = self.s.f;
         let mut out = Sink { own, foreign };
         let mut namespaces: Vec<(VarId, VarId)> = Vec::new();
@@ -2538,33 +2675,35 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     obj,
                     name: AttrName::Named(attr),
                     value,
+                    guarded,
                 }) => {
                     let shape = &self.s.shape;
                     let loads_it = |k: &InstKind| matches!(k, InstKind::AttrLoad { obj: o, attr: a, .. } if *a == attr && shape.copy_root(*o) == shape.copy_root(obj));
                     if self.in_place(value, loads_it) {
-                        self.named_in_place(&mut out, obj, &attr);
+                        self.named_in_place(&mut out, obj, &attr, guarded);
                     } else {
-                        self.named(&mut out, obj, &attr, value);
+                        self.named(&mut out, obj, &attr, value, guarded);
                     }
                 }
                 Some(AttrOp::Store {
                     obj,
                     name: AttrName::OneOf(names),
                     value,
+                    guarded,
                 }) => {
                     for attr in &names {
-                        self.named(&mut out, obj, attr, value);
+                        self.named(&mut out, obj, attr, value, guarded);
                     }
                 }
                 Some(AttrOp::Store {
                     obj,
                     name: name @ (AttrName::KeyOf(_) | AttrName::Built { .. } | AttrName::Unknown),
                     value,
-                }) => self.unnamed(&mut out, obj, Some(value), &name),
+                    guarded,
+                }) => self.unnamed(&mut out, obj, Some(value), &name, Unnamed::Store(guarded)),
                 Some(AttrOp::Namespace { dst, obj }) => namespaces.push((dst, obj)),
-                // A deletion binds no value: a read after it raises, or finds what the class
-                // holds.
-                Some(AttrOp::Delete { .. }) | None => {}
+                Some(AttrOp::Delete { obj, name }) => self.deleted(&mut out, obj, &name),
+                None => {}
             }
         }
         for (ns, obj) in namespaces {
@@ -2629,10 +2768,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
         match load.of {
             LoadOf::Name(name) => {
                 if let Some(fqn) = self.decls.fixed_import(name) {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        let fqn = self.cx.project.canonical(fqn);
-                        foreign.globals.entry(fqn).or_default().changed_by(added);
-                    }
+                    let fqn = self.cx.project.canonical(fqn);
+                    out.foreign
+                        .globals
+                        .entry(fqn)
+                        .or_default()
+                        .changed_by(added);
                 } else if self.decls.unknown_globals.contains(name) {
                     // An annotation types the items any change adds, as it types every store.
                     let declared = self.declared_store(name, changed_object);
@@ -2663,16 +2804,16 @@ impl<'c, 'f> Classifier<'c, 'f> {
                             }
                         }
                         Holder::Module(m) => {
-                            if let Some(foreign) = out.foreign.as_deref_mut() {
-                                let fqn = format!("{m}.{attr}");
-                                foreign.globals.entry(fqn).or_default().changed_by(added);
-                            }
+                            let fqn = format!("{m}.{attr}");
+                            out.foreign
+                                .globals
+                                .entry(fqn)
+                                .or_default()
+                                .changed_by(added);
                         }
                         Holder::Class(class) => {
-                            if let Some(foreign) = out.foreign.as_deref_mut() {
-                                let attrs = foreign.attrs.entry(class).or_default();
-                                attrs.entry(attr.to_owned()).or_default().changed_by(added);
-                            }
+                            let attrs = out.foreign.attrs.entry(class).or_default();
+                            attrs.entry(attr.to_owned()).or_default().changed_by(added);
                         }
                     }
                 }
@@ -2717,9 +2858,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
 
     /// A store rebinding the attribute `attr` of what `obj` holds to what an in-place operator
     /// gives on its own value.
-    fn named_in_place(&self, out: &mut Sink<'_>, obj: VarId, attr: &str) {
+    fn named_in_place(&self, out: &mut Sink<'_>, obj: VarId, attr: &str, guarded: Guard) {
         let module = self.cx.module_name();
-        for holder in self.holders(obj) {
+        let holders = self.holders(obj);
+        if holders.is_empty() && guarded == Guard::Skipped {
+            out.foreign.untyped_past_guard.insert(attr.to_owned());
+        }
+        for holder in holders {
             match holder {
                 Holder::Own { class, .. } => {
                     let target = StoreTarget::Attr(class.to_owned(), attr.to_owned());
@@ -2731,19 +2876,15 @@ impl<'c, 'f> Classifier<'c, 'f> {
                         .insert(StoreTarget::Global(attr.to_owned()));
                 }
                 Holder::Module(m) => {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        foreign
-                            .globals
-                            .entry(format!("{m}.{attr}"))
-                            .or_default()
-                            .in_place = true;
-                    }
+                    out.foreign
+                        .globals
+                        .entry(format!("{m}.{attr}"))
+                        .or_default()
+                        .in_place = true;
                 }
                 Holder::Class(class) => {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        let attrs = foreign.attrs.entry(class).or_default();
-                        attrs.entry(attr.to_owned()).or_default().in_place = true;
-                    }
+                    let attrs = out.foreign.attrs.entry(class).or_default();
+                    attrs.entry(attr.to_owned()).or_default().in_place = true;
                 }
             }
         }
@@ -2801,22 +2942,19 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// namespace or a mapping, a value read from data) is not noted, as R1 takes a special
     /// method to be bound under its own name.
     fn on_class(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
-        let Some(foreign) = out
-            .foreign
-            .as_deref_mut()
-            .filter(|_| self.may_be_class(obj))
-        else {
+        if !self.may_be_class(obj) {
             return;
-        };
+        }
+        let on_classes = &mut out.foreign.on_classes;
         match name {
             AttrName::Named(n) => {
-                foreign.on_classes.insert(StoredName::Named(n.to_string()));
+                on_classes.insert(StoredName::Named(n.to_string()));
             }
             AttrName::OneOf(names) => {
-                (foreign.on_classes).extend(names.iter().cloned().map(StoredName::Named));
+                on_classes.extend(names.iter().cloned().map(StoredName::Named));
             }
             AttrName::Built { head, tail } => {
-                foreign.on_classes.insert(StoredName::Built {
+                on_classes.insert(StoredName::Built {
                     head: head.clone(),
                     tail: tail.clone(),
                 });
@@ -2906,13 +3044,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
     }
 
     /// A store of `value` in the attribute `attr` of what `obj` holds.
-    fn named(&self, out: &mut Sink<'_>, obj: VarId, attr: &str, value: VarId) {
+    fn named(&self, out: &mut Sink<'_>, obj: VarId, attr: &str, value: VarId, guarded: Guard) {
         let global = self.global_value(attr, value, self.unfixed.dynamic);
         let stored = StoredValue {
             ty: self.types.stored(value),
             may_be_none: self.may_be_none(value),
         };
-        self.store_through(out, obj, attr, stored, global);
+        self.store_through(out, obj, attr, stored, global, guarded);
     }
 
     /// Whether `value` may be `None`, which its type leaves out: the `None` constant reaches it
@@ -2946,7 +3084,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
 
     /// A store of a value `value` in the attribute `attr` of what `obj` holds; `global` is
     /// what it binds when `obj` is the module itself. A receiver of no class heki knows may be
-    /// an instance of any class ([`StoresElsewhere::untyped_attrs`]).
+    /// an instance of any class ([`StoresElsewhere::untyped_attrs`]), also of one whose
+    /// `__setattr__` rejects stores when the store gets past it
+    /// ([`StoresElsewhere::untyped_past_guard`]).
     fn store_through(
         &self,
         out: &mut Sink<'_>,
@@ -2954,13 +3094,15 @@ impl<'c, 'f> Classifier<'c, 'f> {
         attr: &str,
         value: StoredValue<'_>,
         global: Option<Option<Ty>>,
+        guarded: Guard,
     ) {
         let module = self.cx.module_name();
         let holders = self.holders(obj);
-        if holders.is_empty()
-            && let Some(foreign) = out.foreign.as_deref_mut()
-        {
-            foreign.untyped.insert(attr.to_owned());
+        if holders.is_empty() {
+            out.foreign.untyped.insert(attr.to_owned());
+            if guarded == Guard::Skipped {
+                out.foreign.untyped_past_guard.insert(attr.to_owned());
+            }
         }
         let StoredValue {
             ty: value,
@@ -2986,43 +3128,157 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     );
                 }
                 Holder::Module(m) => {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        let stored = foreign.globals.entry(format!("{m}.{attr}")).or_default();
-                        stored.stored.add(value);
-                    }
+                    let stored = out
+                        .foreign
+                        .globals
+                        .entry(format!("{m}.{attr}"))
+                        .or_default();
+                    stored.stored.add(value);
                 }
                 Holder::Class(class) => {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        let stored = foreign
-                            .attrs
-                            .entry(class)
-                            .or_default()
-                            .entry(attr.to_owned())
-                            .or_default();
-                        stored.stored.add(value);
-                        stored.none |= may_be_none;
-                    }
+                    let stored = out
+                        .foreign
+                        .attrs
+                        .entry(class)
+                        .or_default()
+                        .entry(attr.to_owned())
+                        .or_default();
+                    stored.stored.add(value);
+                    stored.none |= may_be_none;
+                    stored.past_guard |= guarded == Guard::Skipped;
                 }
             }
         }
     }
 
+    /// A deletion of the attribute `name` of what `obj` holds. It binds no value: a read after
+    /// it finds the class-level binding of the name along the MRO of the instance's class, or
+    /// raises ([`ProjectDecls::class_binding`]). So it binds nothing where no class an instance
+    /// of the receiver's class may be of binds the name at class level; one that does leaves
+    /// the attribute holding more than the stores bind: unowned for a class of the module (also
+    /// through `self`, [`ClassDecl::unowned_attrs`]), and noted for one of another module
+    /// ([`StoredElsewhere::deleted`]). A deletion through a receiver of no class heki knows is
+    /// noted by name, for each class to decide when its attribute is read
+    /// ([`StoresElsewhere::untyped_deleted`]). One under a name heki cannot read deletes each
+    /// name the classes may bind ([`ProjectDecls::deletable_names`]), and may delete any
+    /// attribute ([`Self::unnamed`]) past a class heki does not know or the budget, or through
+    /// a receiver of no class heki knows. A read of a global after its deletion raises, so
+    /// that binds nothing.
+    fn deleted(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
+        let named: Option<Vec<&str>> = match name {
+            AttrName::Named(attr) => Some(vec![attr]),
+            AttrName::OneOf(attrs) => Some(attrs.iter().map(String::as_str).collect()),
+            AttrName::KeyOf(_) | AttrName::Built { .. } | AttrName::Unknown => None,
+        };
+        let holders = self.holders(obj);
+        if holders.is_empty() {
+            let Some(attrs) = &named else {
+                return self.unnamed(out, obj, None, name, Unnamed::Delete);
+            };
+            out.foreign
+                .untyped_deleted
+                .extend(attrs.iter().map(|attr| (*attr).to_owned()));
+            return;
+        }
+        let mut unowned: Vec<StoreTarget> = Vec::new();
+        let mut foreign: Vec<(String, &str)> = Vec::new();
+        for holder in holders {
+            let (own, class) = match holder {
+                Holder::Own { class, .. } => {
+                    let fqn = format!("{}.{class}", self.cx.module_name());
+                    (Some(class), self.cx.project.canonical(&fqn))
+                }
+                Holder::Class(class) => (None, class),
+                Holder::Module(_) => continue,
+            };
+            let instances = self.instance_classes(&class);
+            let attrs = match &named {
+                Some(attrs) => attrs.clone(),
+                None => match self.deletable_names(&instances) {
+                    Some(names) => names,
+                    None => return self.unnamed(out, obj, None, name, Unnamed::Delete),
+                },
+            };
+            for attr in attrs {
+                let binds = match self.class_may_bind(&instances, attr) {
+                    Some(binds) => binds,
+                    None if named.is_some() => true,
+                    None => return self.unnamed(out, obj, None, name, Unnamed::Delete),
+                };
+                match own {
+                    Some(own) if binds => {
+                        unowned.push(StoreTarget::Attr(own.to_owned(), attr.to_owned()));
+                    }
+                    None if binds => foreign.push((class.clone(), attr)),
+                    _ => {}
+                }
+            }
+        }
+        out.own.unowned.extend(unowned);
+        for (class, attr) in foreign {
+            let deleted = out.foreign.attrs.entry(class).or_default();
+            deleted.entry(attr.to_owned()).or_default().deleted = true;
+        }
+    }
+
+    /// The classes an instance a receiver of the canonical project class `class` holds may be
+    /// of: it and its project subclasses.
+    fn instance_classes(&self, class: &str) -> Vec<String> {
+        let mut out = self.cx.project.subclasses_of(class);
+        out.push(class.to_owned());
+        out
+    }
+
+    /// The names [`ProjectDecls::deletable_names`] gives the classes `instances`, `None` for a
+    /// class heki does not know and past the budget, which each name takes a step of.
+    fn deletable_names(&self, instances: &[String]) -> Option<Vec<&'c str>> {
+        let names = self.cx.project.deletable_names(instances)?;
+        self.budget
+            .take(names.len())
+            .then(|| names.into_iter().collect())
+    }
+
+    /// Whether a class-level binding of `attr` may give an instance of one of the classes
+    /// `instances` a value once its own attribute is deleted ([`ProjectDecls::class_binding`]);
+    /// `None` past the budget.
+    fn class_may_bind(&self, instances: &[String], attr: &str) -> Option<bool> {
+        let project = self.cx.project;
+        for class in instances {
+            if !self.budget.take(1) {
+                return None;
+            }
+            if project.class_binding(class, attr) != ClassBinding::None {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
     /// A store of an attribute heki cannot name or pair with its value (`name`:
     /// [`AttrName::KeyOf`], or any other: the keys of the pairs `ns.update(pairs)` stores, whose
     /// values heki does not follow) of what `obj` holds, binding `value` when one value is known
-    /// (`__setstate__` restores from its state). One under a key of the namespace of an
-    /// instance of the class or a subclass (a copy) adds no attribute the class's instances do
-    /// not have ([`ProjectDecls::keys_exist_in`]).
-    fn unnamed(&self, out: &mut Sink<'_>, obj: VarId, value: Option<VarId>, name: &AttrName<'_>) {
+    /// (`__setstate__` restores from its state), or a deletion of one (`deletes`). One under a
+    /// key of the namespace of an instance of the class or a subclass (a copy), and a deletion,
+    /// add no attribute the class's instances do not have ([`ProjectDecls::keys_exist_in`]).
+    fn unnamed(
+        &self,
+        out: &mut Sink<'_>,
+        obj: VarId,
+        value: Option<VarId>,
+        name: &AttrName<'_>,
+        how: Unnamed,
+    ) {
+        let deletes = how == Unnamed::Delete;
         let sources = match name {
             AttrName::KeyOf(sources) => Some(sources),
             _ => None,
         };
         let holders = self.holders(obj);
-        if holders.is_empty()
-            && let Some(foreign) = out.foreign.as_deref_mut()
-        {
-            foreign.untyped_unnamed = true;
+        if holders.is_empty() {
+            out.foreign.untyped_unnamed = true;
+            if how == Unnamed::Store(Guard::Skipped) {
+                out.foreign.untyped_unnamed_past_guard = true;
+            }
         }
         for holder in holders {
             match holder {
@@ -3037,15 +3293,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     let copies = sources.is_some_and(|sources| {
                         (sources.iter()).all(|source| self.cx.project.keys_exist_in(source, &fqn))
                     });
-                    if !copies {
+                    if !copies && !deletes {
                         out.own.adding.insert(class.to_owned());
                     }
                 }
                 Holder::Module(m) if m == self.cx.module_name() => out.own.any_global = true,
                 Holder::Module(fqn) | Holder::Class(fqn) => {
-                    if let Some(foreign) = out.foreign.as_deref_mut() {
-                        foreign.unnamed.insert(fqn);
-                    }
+                    out.foreign.unnamed.insert(fqn);
                 }
             }
         }
@@ -3055,7 +3309,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// and their copies) of the attributes a string constant names (`ns["attr"] = v`,
     /// `ns.setdefault("attr", v)`, `ns.update(attr=v)`); one under another key,
     /// `ns.update(other)`, and a namespace written otherwise or handed on (passed, returned,
-    /// merged) store any attribute. Reads, deletions, formatting, and comparisons store nothing.
+    /// merged) store any attribute. A removal (`del ns["attr"]`, `ns.pop(key)`, `ns.clear()`)
+    /// deletes the attributes it names ([`Self::deleted`]). Reads, formatting, and comparisons
+    /// store nothing.
     fn namespace(&self, out: &mut Sink<'_>, ns: VarId, obj: VarId) {
         let shape = &self.s.shape;
         let f = self.s.f;
@@ -3079,82 +3335,85 @@ impl<'c, 'f> Classifier<'c, 'f> {
             Visit::<()>::Expand
         });
         if complete.is_open() {
-            return self.unnamed(out, obj, None, &AttrName::Unknown);
+            return self.unnamed(out, obj, None, &AttrName::Unknown, NAMESPACE);
         }
-        let mut named: Vec<(String, VarId)> = Vec::new();
-        let mut unnamed: Vec<(Option<VarId>, AttrName<'static>)> = Vec::new();
+        let mut ops = NamespaceUses::default();
         let mut sorted: Vec<VarId> = held.iter().copied().collect();
         sorted.sort_unstable();
         for v in &sorted {
             for u in shape.readers(*v) {
                 if !self.budget.take(1) {
-                    return self.unnamed(out, obj, None, &AttrName::Unknown);
+                    return self.unnamed(out, obj, None, &AttrName::Unknown, NAMESPACE);
                 }
                 match *u {
                     Use::Phi(b, i) => {
                         let phi = &f.blocks[b.0 as usize].phis[i as usize];
                         if !phi.incoming.iter().all(|(_, x)| held.contains(x)) {
-                            unnamed.push((None, AttrName::Unknown));
+                            ops.unnamed.push((None, AttrName::Unknown));
                         }
                     }
                     Use::Terminator(b) => {
                         let branch =
                             matches!(f.blocks[b.0 as usize].terminator, Terminator::Branch { .. });
                         if !branch {
-                            unnamed.push((None, AttrName::Unknown));
+                            ops.unnamed.push((None, AttrName::Unknown));
                         }
                     }
                     Use::Inst(b, i) => {
                         let kind = &f.blocks[b.0 as usize].insts[i as usize].kind;
-                        self.namespace_use(kind, &held, &mut named, &mut unnamed);
+                        self.namespace_use(kind, &held, &mut ops);
                     }
                 }
             }
         }
-        for (attr, value) in named {
-            self.named(out, obj, &attr, value);
+        for (attr, value) in ops.named {
+            self.named(out, obj, &attr, value, Guard::Skipped);
         }
-        for (value, name) in unnamed {
-            self.unnamed(out, obj, value, &name);
+        for (value, name) in ops.unnamed {
+            self.unnamed(out, obj, value, &name, NAMESPACE);
+        }
+        for name in ops.removed {
+            self.deleted(out, obj, &name);
         }
     }
 
-    /// What `kind`, which reads a namespace (`held`), stores through it ([`namespace_op`]).
-    fn namespace_use(
-        &self,
-        kind: &InstKind,
-        held: &FxHashSet<VarId>,
-        named: &mut Vec<(String, VarId)>,
-        unnamed: &mut Vec<(Option<VarId>, AttrName<'static>)>,
-    ) {
+    /// What `kind`, which reads a namespace (`held`), stores or removes through it
+    /// ([`namespace_op`]).
+    fn namespace_use(&self, kind: &InstKind, held: &FxHashSet<VarId>, ops: &mut NamespaceUses) {
         match namespace_op(kind, held, |v| self.key_name(v)) {
-            NamespaceOp::Reads | NamespaceOp::Removes(_) | NamespaceOp::RemovesAll => {}
+            NamespaceOp::Reads => {}
+            NamespaceOp::Removes(name) => ops.removed.push(name),
+            NamespaceOp::RemovesAll => ops.removed.push(AttrName::Unknown),
             NamespaceOp::Stores {
                 name: AttrName::Named(attr),
                 value,
-            } => named.push((attr.into_owned(), value)),
+            } => ops.named.push((attr.into_owned(), value)),
             NamespaceOp::Stores {
                 name: AttrName::OneOf(attrs),
                 value,
-            } => named.extend(attrs.into_iter().map(|attr| (attr, value))),
+            } => ops
+                .named
+                .extend(attrs.into_iter().map(|attr| (attr, value))),
             NamespaceOp::Stores {
                 name: AttrName::KeyOf(sources),
                 value,
-            } => unnamed.push((Some(value), AttrName::KeyOf(sources))),
-            NamespaceOp::Stores { value, .. } => unnamed.push((Some(value), AttrName::Unknown)),
+            } => ops.unnamed.push((Some(value), AttrName::KeyOf(sources))),
+            NamespaceOp::Stores { value, .. } => {
+                ops.unnamed.push((Some(value), AttrName::Unknown));
+            }
             NamespaceOp::Updates(keywords) => {
                 for (keyword, value) in keywords {
                     match keyword {
-                        Some(attr) => named.push((attr.clone(), *value)),
-                        None => unnamed.push((Some(*value), self.update_keys(*value))),
+                        Some(attr) => ops.named.push((attr.clone(), *value)),
+                        None => ops.unnamed.push((Some(*value), self.update_keys(*value))),
                     }
                 }
             }
             NamespaceOp::StoresAny { value } => {
                 let name = value.map_or(AttrName::Unknown, |other| self.update_keys(other));
-                unnamed.push((value, name));
+                ops.unnamed.push((value, name));
             }
-            NamespaceOp::HandsOn => unnamed.push((None, AttrName::Unknown)),
+            NamespaceOp::HandsOn => ops.unnamed.push((None, AttrName::Unknown)),
         }
     }
 
@@ -3216,10 +3475,21 @@ fn state_operand(kind: &InstKind) -> Option<VarId> {
     }
 }
 
+/// What the uses of a namespace do to the attributes it holds ([`Classifier::namespace`]).
+#[derive(Default)]
+struct NamespaceUses {
+    /// The attributes stored under a name, with the value.
+    named: Vec<(String, VarId)>,
+    /// The stores under a name heki cannot read, with the value when one is known.
+    unnamed: Vec<(Option<VarId>, AttrName<'static>)>,
+    /// The names removed.
+    removed: Vec<AttrName<'static>>,
+}
+
 /// Where the stores of a function go.
 struct Sink<'s> {
     own: &'s mut Joins,
-    foreign: Option<&'s mut Foreign>,
+    foreign: &'s mut Foreign,
 }
 
 /// What a store binds ([`Classifier::store_through`]).
@@ -3439,9 +3709,17 @@ pub(super) struct Elsewhere {
     /// The attributes some module stores through a receiver of no class heki knows
     /// ([`StoresElsewhere::untyped_attrs`]).
     untyped_attrs: FxHashSet<String>,
+    /// Those of them some module stores past the guard of a frozen class
+    /// ([`StoresElsewhere::untyped_past_guard`]).
+    untyped_past_guard: FxHashSet<String>,
     /// Some module stores under a name heki cannot read through such a receiver
     /// ([`StoresElsewhere::untyped_unnamed`]).
     untyped_unnamed: bool,
+    /// One such store gets past the guard ([`StoresElsewhere::untyped_unnamed_past_guard`]).
+    untyped_unnamed_past_guard: bool,
+    /// The attributes some module deletes through such a receiver
+    /// ([`StoresElsewhere::untyped_deleted`]).
+    untyped_deleted: FxHashSet<String>,
     /// The constant names some module stores under through a receiver that may be a class
     /// object ([`StoresElsewhere::on_classes`]).
     on_classes: FxHashSet<String>,
@@ -3520,6 +3798,13 @@ impl Elsewhere {
         if self.untyped_unnamed != after.untyped_unnamed {
             out.insert(UNTYPED_UNNAMED_KEY.to_owned());
         }
+        let past_guard = (self.untyped_past_guard).symmetric_difference(&after.untyped_past_guard);
+        out.extend(past_guard.map(|attr| past_guard_key(attr)));
+        if self.untyped_unnamed_past_guard != after.untyped_unnamed_past_guard {
+            out.insert(PAST_GUARD_UNNAMED_KEY.to_owned());
+        }
+        let deleted = (self.untyped_deleted).symmetric_difference(&after.untyped_deleted);
+        out.extend(deleted.map(|attr| untyped_deleted_key(attr)));
         let on_classes = (self.on_classes).symmetric_difference(&after.on_classes);
         out.extend(on_classes.map(|name| on_classes_key(name)));
         if self.on_classes_built != after.on_classes_built {
@@ -3535,15 +3820,17 @@ impl Elsewhere {
 }
 
 impl StoredElsewhere {
-    /// Whether every store binds `None`, which adds nothing to the name's type.
-    fn binds_none_alone(&self) -> bool {
-        self.none && self.ty.is_none() && !self.in_place && self.changed.is_none()
+    /// Whether every store binds `None` or deletes the name, which adds nothing to its type.
+    fn binds_no_value(&self) -> bool {
+        (self.none || self.deleted) && self.ty.is_none() && !self.in_place && self.changed.is_none()
     }
 
     /// Join what another module's stores bind.
     fn join(&mut self, other: &StoredElsewhere) {
         self.in_place |= other.in_place;
         self.none |= other.none;
+        self.deleted |= other.deleted;
+        self.past_guard |= other.past_guard;
         if let Some(added) = &other.changed {
             join_added(&mut self.changed, added);
         }
@@ -3587,6 +3874,11 @@ impl ProjectDecls {
             out.untyped_attrs
                 .extend(stores.untyped_attrs.iter().cloned());
             out.untyped_unnamed |= stores.untyped_unnamed;
+            out.untyped_past_guard
+                .extend(stores.untyped_past_guard.iter().cloned());
+            out.untyped_unnamed_past_guard |= stores.untyped_unnamed_past_guard;
+            out.untyped_deleted
+                .extend(stores.untyped_deleted.iter().cloned());
             for name in &stores.on_classes {
                 match name {
                     StoredName::Named(n) => out.on_classes.insert(n.clone()),
@@ -3608,8 +3900,9 @@ impl ProjectDecls {
                 let class = self.canonical(class);
                 for (module, _) in owner(&class, m).into_iter() {
                     let into = touched.entry(module).or_default();
-                    // A store of `None` alone binds nothing a read of the name gives.
-                    let binding = attrs.iter().filter(|(_, t)| !t.binds_none_alone());
+                    // A store of `None` alone, or a deletion, binds nothing a read of the name
+                    // gives.
+                    let binding = attrs.iter().filter(|(_, t)| !t.binds_no_value());
                     into.attrs.extend(binding.map(|(attr, _)| attr.clone()));
                     let joins = out.attrs.entry(class.clone()).or_default();
                     for (attr, t) in attrs {
@@ -3729,6 +4022,39 @@ impl ProjectDecls {
         self.read(|k| note(&mut k.grown_globals, &untyped_key(attr)));
         self.read(|k| note(&mut k.grown_globals, UNTYPED_UNNAMED_KEY));
         self.elsewhere.untyped_attrs.contains(attr) || self.elsewhere.untyped_unnamed
+    }
+
+    /// Whether another module stores into `attr` of the instances of the canonical class `class`
+    /// through a receiver of the class, by name, past the `__setattr__` of the instance's class
+    /// ([`StoredElsewhere::past_guard`]).
+    pub(super) fn attr_stored_elsewhere_past_guard(&self, class: &str, attr: &str) -> bool {
+        self.read(|k| note(&mut k.grown_globals, class));
+        let stored = self
+            .elsewhere
+            .attrs
+            .get(class)
+            .and_then(|attrs| attrs.get(attr));
+        stored.is_some_and(|s| s.past_guard)
+    }
+
+    /// Whether some module stores `attr`, by name or under a name heki cannot read, through a
+    /// receiver of no class heki knows and past the `__setattr__` of the instance's class
+    /// (`object.__setattr__(obj, "run", f)`, `vars(obj)["run"] = f`;
+    /// [`StoresElsewhere::untyped_past_guard`]): the one such store a field of a frozen dataclass
+    /// does not reject.
+    pub(super) fn attr_stored_past_guard(&self, attr: &str) -> bool {
+        self.read(|k| note(&mut k.grown_globals, &past_guard_key(attr)));
+        self.read(|k| note(&mut k.grown_globals, PAST_GUARD_UNNAMED_KEY));
+        self.elsewhere.untyped_past_guard.contains(attr)
+            || self.elsewhere.untyped_unnamed_past_guard
+    }
+
+    /// Whether some module deletes `attr` through a receiver of no class heki knows
+    /// ([`StoresElsewhere::untyped_deleted`]): a read of it on an instance of any class may
+    /// then find the class-level binding ([`ProjectDecls::class_binding`]).
+    pub(crate) fn attr_deleted_untyped(&self, attr: &str) -> bool {
+        self.read(|k| note(&mut k.grown_globals, &untyped_deleted_key(attr)));
+        self.elsewhere.untyped_deleted.contains(attr)
     }
 
     /// Whether some module may store `name` through a receiver that may be a class object

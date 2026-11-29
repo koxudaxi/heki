@@ -7,9 +7,9 @@ use super::statements::{Text, Walk};
 use super::{Call, Extractor, Passed, Val, is_dotted_name};
 use crate::environment::absolute_module_name;
 use crate::imports::{ImportForm, ImportHandlers, ImportSite, Named, Spelling, Timing};
-use crate::resolver;
+use heki_ast::Span;
 use heki_ir::walk::Answer;
-use heki_ir::{BlockId, InstKind, LastBindings, VarId};
+use heki_ir::{BlockId, LastBindings, VarId};
 use heki_kb::ArgSlot;
 use std::sync::Arc;
 
@@ -91,6 +91,19 @@ impl Extractor<'_> {
         }
     }
 
+    /// When code of the function at `span` runs, as an import statement there would: never
+    /// under `if TYPE_CHECKING:` (`heki_semantic::SemanticModel::in_type_checking`), else while
+    /// the module loads in its body, and when the function runs elsewhere.
+    pub(super) fn timing_at(&self, span: Span) -> Timing {
+        if self.cx.semantic.in_type_checking(span.start) {
+            Timing::TypeChecking
+        } else if self.key.qualname == "<module>" {
+            Timing::Body
+        } else {
+            Timing::Function
+        }
+    }
+
     /// Record a call in block `bb` as an import site of `form`.
     fn push_import_site(
         &mut self,
@@ -99,7 +112,6 @@ impl Extractor<'_> {
         form: ImportForm,
         (modules, spelling): (Answer<Vec<Named>>, Spelling),
     ) {
-        let in_module_body = self.key.qualname == "<module>";
         // A class body's own paths say nothing of whether its class statement runs.
         let unconditional =
             !self.f.is_class_body && LastBindings::of(self.shape).always_runs(self.shape, bb);
@@ -109,11 +121,7 @@ impl Extractor<'_> {
             form,
             modules,
             spelling,
-            timing: Answer::Known(if in_module_body {
-                Timing::Body
-            } else {
-                Timing::Function
-            }),
+            timing: Answer::Known(self.timing_at(call.span)),
             handled: (self.import_handlers)
                 .get_or_init(|| ImportHandlers::new(self.shape, &self.cx.ir().constants.shadowed))
                 .taken_at(bb),
@@ -140,7 +148,7 @@ impl Extractor<'_> {
         package: Option<Slot<'_>>,
         level: Option<Slot<'_>>,
     ) -> Option<(Vec<Named>, Spelling)> {
-        let at = |slot| resolver::passed_var(passed.args, passed.kwargs, passed.star_from, slot);
+        let at = |slot| passed.var(slot);
         if let Some(level) = level.and_then(at)
             && self.shape.int_const(level) != Some(0)
         {
@@ -151,7 +159,7 @@ impl Extractor<'_> {
         let (packages, anchored_here): (Vec<Option<Arc<str>>>, bool) = if relative {
             let package = package.and_then(at)?;
             let texts = self.package_texts(package)?;
-            let anchored_here = self.own_name(package).is_some();
+            let anchored_here = self.own_name_of(package).is_some();
             (texts.into_iter().map(Text::whole).collect(), anchored_here)
         } else {
             (vec![None], false)
@@ -179,32 +187,18 @@ impl Extractor<'_> {
     }
 
     /// Every text the `package` argument of an import may hold: the texts the code fixes, or the
-    /// module's own name ([`Self::own_name`]).
+    /// module's own name ([`Self::own_name_of`]).
     fn package_texts(&self, package: VarId) -> Option<Vec<Text>> {
-        match self.own_name(package) {
+        match self.own_name_of(package) {
             Some(named) => Some(vec![Text::Whole(Arc::from(named))]),
             None => self.statement_texts(package, &mut Walk::exact()),
         }
     }
 
-    /// The package `value` names when it reads the module's own `__name__` or `__package__`,
-    /// where the module binds no such global. Run as the main module, its `__name__` is
-    /// `"__main__"`, and run from a path, its `__package__` is empty or `None`: a relative name
-    /// raises against either, so an import goes on only with the module's own names.
-    fn own_name(&self, value: VarId) -> Option<&str> {
-        let module = self.cx.module;
-        let global = match self.defs.get(&self.shape.copy_root(value)).map(|i| &i.kind) {
-            Some(InstKind::LoadGlobal { name, .. }) if !module.unknown_globals.contains(name) => {
-                name.as_str()
-            }
-            _ => return None,
-        };
-        let own = self.cx.module_name();
-        match global {
-            "__name__" => Some(own),
-            "__package__" if module.is_package => Some(own),
-            "__package__" => Some(own.rsplit_once('.').map_or("", |(parent, _)| parent)),
-            _ => None,
-        }
+    /// The package `value` names when it reads the module's own `__name__` or `__package__`
+    /// ([`crate::resolver::TypeCtx::own_name`]).
+    fn own_name_of(&self, value: VarId) -> Option<&str> {
+        let def = self.defs.get(&self.shape.copy_root(value)).copied();
+        self.cx.own_name(def)
     }
 }

@@ -6,7 +6,8 @@ The receiver typing reads these rows as the class of what a call or an attribute
 (docs/ANALYSIS_AND_KB_SPEC.md section 4.2). Each is checked on instances this script builds
 (`RECEIVERS`), of a subclass too where the class may have one:
   1. `[[attributes]]`: reading the attribute gives an instance of exactly the row's `type`;
-     `"Self"`, of the class of the receiver; `"C[Self]"`, a `C` whose items are of that class.
+     `"Self"`, of the class of the receiver; `"C[Self]"`, a `C` whose items are of that class;
+     `"C[X]"`, a `C` whose items are exactly `X`s.
   2. `return_type`: calling the method gives an instance of exactly that class; `"Self"`, of the
      class of the receiver (the class it is called on, for a class method); `"C[Self]"`, a `C`
      (any iterator for a class named with `()`) whose items are of that class. `pathlib.Path`
@@ -270,9 +271,11 @@ def check_attribute(symbol: str, expected: str) -> list[str]:
         if expected == "Self":
             if type(value) is not type(r):
                 failures.append(f"{symbol}: on {type(r).__qualname__} gives {type(value).__qualname__}")
-        elif expected.endswith("[Self]"):
-            container = resolve(expected.removesuffix("[Self]").replace("typing.", "collections.abc."))
-            if not isinstance(value, container) or any(type(i) is not type(r) for i in value):
+        elif expected.endswith("]"):
+            container, _, item = expected.removesuffix("]").partition("[")
+            container = resolve(container.replace("typing.", "collections.abc."))
+            item = type(r) if item == "Self" else resolve(item)
+            if not isinstance(value, container) or any(type(i) is not item for i in value):
                 failures.append(f"{symbol}: on {type(r).__qualname__}, not {expected}")
         elif type(value) is not resolve(expected):
             failures.append(

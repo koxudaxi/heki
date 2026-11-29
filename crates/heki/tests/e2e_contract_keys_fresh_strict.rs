@@ -2454,9 +2454,11 @@ write-universe = ['DataModel.meta["kw"]']
             d(o, 31, "EFF201", "entries", "pass:DataModel.meta[\"kw\"]"),
             d(o, 31, "MUT201", "entries", meta),
             d(o, 33, "MUT201", "entries", meta),
-            // A phi of two entries of one container: an entry heki cannot name. A phi with a
-            // new dictionary (line 40) or with an entry of another container (line 42) is no
-            // entry of it, as for the containers themselves.
+            // A phi of two entries of one container: an entry under a key heki cannot tell,
+            // which the pass reports as it names an entry of the container. A phi with a new
+            // dictionary (line 40) or with an entry of another container (line 42) is no entry
+            // of it, as for the containers themselves.
+            d(o, 38, "EFF201", "entries", "pass:DataModel.meta[?]"),
             d(o, 38, "MUT201", "entries", meta),
             // An entry of an entry.
             d(o, 46, "MUT201", "deep", "Tree.levels"),
@@ -3707,8 +3709,9 @@ def shadowed(field: Field) -> None:
 /// `vars(obj)` (the builtin) is `obj.__dict__`, and `|=` updates either in place: an entry
 /// stored, deleted, or set by a container method through it is a write of the attribute it
 /// names, and `update` and `|=` write names heki cannot tell (`MUT205`). A read through it is a
-/// read (`MUT203`); a name shadowing the builtin, another class, a plain dict, and an object the
-/// function constructs (nothing holds it: `vars` only reads it) are not writes of a target.
+/// read (`MUT203`), but a `setdefault` whose entry the function drops is not; a name shadowing
+/// the builtin, another class, a plain dict, and an object the function constructs (nothing
+/// holds it: `vars` only reads it) are not writes of a target.
 #[test]
 fn vars_is_the_namespace_and_in_place_or_writes_through_it() {
     let p = Project::new("namespace_forms");
@@ -3891,6 +3894,178 @@ fn unlisted_dict_keys_reports_the_namespace_keys_no_target_names() {
             "unknown `unlisted-dict-keys` value `all` in write-owners `caches` (expected `ignore` or `report`)"
         ),
         "{stderr}"
+    );
+}
+
+const UNLISTED_ATTRS_MODEL: &str = r#"class Base:
+    def __init__(self) -> None:
+        self.kind = ""
+
+
+class Field(Base):
+    def __init__(self) -> None:
+        super().__init__()
+        self.name = ""
+        self.required = False
+        self.alias = None
+        self.tags: list[str] = []
+
+
+class Sub(Field):
+    pass
+
+
+class Other:
+    def __init__(self) -> None:
+        self.alias = None
+"#;
+
+const UNLISTED_ATTRS_USE: &str = r#"from pkg.model import Base, Field, Other, Sub
+
+
+def rename(field: Field) -> None:
+    field.name = "x"
+
+
+def alias(field: Field) -> None:
+    field.alias = "y"
+
+
+def flag(field: Field) -> None:
+    setattr(field, "required", True)
+
+
+def drop(field: Field) -> None:
+    del field.alias
+
+
+def tag(field: Field) -> None:
+    field.tags.append("x")
+
+
+def on_a_subclass(sub: Sub) -> None:
+    sub.alias = "z"
+
+
+def namespace_key(field: Field) -> None:
+    field.__dict__["_cache"] = 1
+
+
+def on_a_base(base: Base) -> None:
+    base.kind = "k"
+
+
+def on_another_class(other: Other) -> None:
+    other.alias = "o"
+
+
+def make() -> Field:
+    made = Field()
+    made.alias = "m"
+    return made
+
+
+def untyped(obj) -> None:
+    obj.alias = "u"
+"#;
+
+fn unlisted_attrs_project(name: &str, mode: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
+             [[tool.heki.write-owners]]\nname = \"fields\"\n\
+             targets = [\"pkg.model.Field.name\"]\nallowed-writers = [\"pkg.store.*\"]\n{mode}\n\
+             [[tool.heki.write-owners]]\nname = \"flags\"\n\
+             targets = [\"pkg.model.Field.required\"]\nallowed-writers = [\"*\"]\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", UNLISTED_ATTRS_MODEL)
+    .write("pkg/use.py", UNLISTED_ATTRS_USE)
+    .write(
+        "pkg/store.py",
+        "from pkg.model import Field\n\n\ndef save(field: Field) -> None:\n    field.alias = \"s\"\n",
+    );
+    p
+}
+
+/// With `unlisted-attributes = "report"`, a write of an attribute of an object of a target's
+/// class (or a subclass) that no target of any `write-owners` contract names is a `MUT201`
+/// write under the contract's allowance: rebinding, `setattr`, deleting, and changing its
+/// container in place. An attribute another contract names, a `__dict__` key (left to
+/// `unlisted-dict-keys`), a base class the targets do not cover, another class, the class's own
+/// initialization, constructing an object, and the allowed writers are not. With `unresolved =
+/// "report"`, `MUT205` reports the attribute written on an object of unknown class.
+#[test]
+fn unlisted_attributes_reports_the_attributes_no_target_names() {
+    let u = "pkg/use.py";
+    let listed = d(u, 5, "MUT201", "rename", "pkg.model.Field.name");
+    let p = unlisted_attrs_project("unlisted_attrs_off", "");
+    assert_eq!(found(&diagnostics(&p, &[])), vec![listed.clone()]);
+    let unlisted = vec![
+        listed,
+        d(u, 9, "MUT201", "alias", "Field.alias"),
+        d(u, 17, "MUT201", "drop", "Field.alias"),
+        d(u, 21, "MUT201", "tag", "Field.tags"),
+        d(u, 25, "MUT201", "on_a_subclass", "Sub.alias"),
+    ];
+    let p = unlisted_attrs_project("unlisted_attrs_on", "unlisted-attributes = \"report\"\n");
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(found(&diags), unlisted);
+    assert_eq!(
+        message_at(&diags, u, 9),
+        "`alias` writes `pkg.model.Field.alias` (by attribute), an attribute no target names, outside the write owners of `fields`"
+    );
+    let p = unlisted_attrs_project(
+        "unlisted_attrs_strict",
+        "unlisted-attributes = \"report\"\nunresolved = \"report\"\n",
+    );
+    let diags = diagnostics(&p, &[]);
+    let mut strict = unlisted;
+    strict.push(d(u, 47, "MUT205", "untyped", "alias"));
+    assert_eq!(found(&diags), strict);
+    assert_eq!(
+        message_at(&diags, u, 47),
+        "`untyped` writes `alias` (by attribute), an attribute no target names, on an object of unknown class outside the write owners of `fields`: heki cannot tell whether it writes `pkg.model.Field.alias`"
+    );
+    let p = unlisted_attrs_project("unlisted_attrs_bad", "unlisted-attributes = \"all\"\n");
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "unknown `unlisted-attributes` value `all` in write-owners `fields` (expected `ignore` or `report`)"
+        ),
+        "{stderr}"
+    );
+}
+
+/// A target naming an attribute of one class leaves that attribute unlisted on another class:
+/// a helper that never sees the class writing it on an instance of the other class is that
+/// class's unlisted attribute, reported at the caller handing the instance over (`MUT201`), and
+/// `MUT205` leaves the write it can tie to the caller's class to that report.
+#[test]
+fn an_attribute_listed_for_one_class_stays_unlisted_for_another_through_a_helper() {
+    let p = Project::new("unlisted_attrs_other_class");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"fields\"\n\
+         targets = [\"pkg.model.Field.name\", \"pkg.model.Other.alias\"]\n\
+         allowed-writers = [\"pkg.store.*\"]\nunlisted-attributes = \"report\"\nunresolved = \"report\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", UNLISTED_ATTRS_MODEL)
+    .write(
+        "pkg/use.py",
+        "from pkg.model import Field\n\n\ndef helper(obj) -> None:\n    obj.alias = \"h\"\n\n\n\
+         def change(field: Field) -> None:\n    helper(field)\n",
+    );
+    let u = "pkg/use.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![d(u, 9, "MUT201", "change", "Field.alias")]
     );
 }
 
@@ -4265,6 +4440,215 @@ fn a_copy_of_the_declared_fields_is_a_write_named_at_run_time() {
     assert_eq!(
         mut5["message"],
         "`copy_into` writes an attribute named at run time (with `setattr`) on `Field` outside the write owners of `kinds`: heki cannot tell whether it writes `pkg.model.Field.kind`"
+    );
+}
+
+const TYPED_DICT_MODEL: &str = r#"from typing import Generic, TypedDict, TypeVar
+
+import typing_extensions
+
+T = TypeVar("T")
+
+
+class Field:
+    def __init__(self) -> None:
+        self.name = ""
+        self.alias = ""
+        self.kind = ""
+
+
+class Identity(TypedDict, closed=True):
+    name: str
+    alias: str
+
+
+class Named(TypedDict, closed=True):
+    name: str
+
+
+class Kinded(Named):
+    kind: str
+
+
+class Held(TypedDict, Generic[T], closed=True):
+    name: T
+
+
+class Partial(TypedDict, total=False):
+    name: str
+
+
+class Closed(typing_extensions.TypedDict, closed=True):
+    name: str
+    alias: str
+
+
+class ClosedChild(Closed):
+    kind: str
+
+
+class Open(TypedDict):
+    name: str
+    alias: str
+
+
+class OpenChild(Open):
+    kind: str
+
+
+class Extra(typing_extensions.TypedDict, extra_items=str):
+    name: str
+
+
+class Helped(TypedDict, closed=True):
+    name: str
+
+    def helper(self) -> None: ...
+"#;
+
+const TYPED_DICT_PASSES: &str = r#"from typing import Any
+
+from pkg.model import Closed, ClosedChild, Extra, Field, Held, Helped, Identity, Kinded, Named, Open, OpenChild, Partial
+
+
+def over_the_items(field: Field, identity: Identity) -> None:
+    for attribute, value in identity.items():
+        setattr(field, attribute, value)
+
+
+def over_the_keys(field: Field, identity: Identity) -> None:
+    for attribute in identity.keys():
+        setattr(field, attribute, identity[attribute])
+
+
+def into_the_namespace(field: Field, identity: Identity) -> None:
+    for attribute in sorted(identity):
+        field.__dict__[attribute] = identity[attribute]
+
+
+def updated(field: Field, identity: Identity) -> None:
+    vars(field).update(identity)
+
+
+def over_a_union(field: Field, value: Named | Identity) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
+
+
+def over_inherited_keys(field: Field, value: Kinded) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
+
+
+def over_a_generic(field: Field, value: Held[str]) -> None:
+    for attribute, item in ((key, value[key]) for key in value):
+        setattr(field, attribute, item)
+
+
+def not_total(field: Field, value: Partial) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
+
+
+def closed(field: Field, value: Closed) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
+
+
+def closed_child(field: Field, value: ClosedChild) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
+
+
+def open_dict(field: Field, value: Open) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
+
+
+def open_child(field: Field, value: OpenChild) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
+
+
+def with_extra_items(field: Field, value: Extra) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
+
+
+def with_a_method(field: Field, value: Helped) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
+
+
+def over_a_dict(field: Field, value: dict[str, Any]) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
+"#;
+
+/// A loop over a closed `TypedDict`'s keys or items (`closed=True`, or a base that is closed;
+/// also through `sorted`, a generator of its pairs, and `vars(obj).update(td)`) writes exactly
+/// the keys the class and its bases declare: a write of `Field.alias` where the keys name it,
+/// none where they do not, for a generic `TypedDict` and a union of them too. An open
+/// `TypedDict` (a value of a subclass is a value of it), one passing `extra_items=`, one whose
+/// body binds a method (even a closed one), and a plain `dict` may hold any key: their writes stay named at run
+/// time. The `items()` and `keys()` calls themselves are a dict's, which run no code.
+#[test]
+fn a_loop_over_a_typed_dict_writes_its_keys() {
+    let p = Project::new("typed_dict_keys");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\nrequires-python = \">=3.12\"\n\n[tool.heki.lint]\n\
+             select = [\"MUT201\", \"MUT205\", \"EFF201\"]\n\n{}\
+             [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.passes.*\"]\n\
+             forbid = [\"writes-targets\"]\nwrite-targets = [\"Field.alias\"]\n\
+             unresolved = \"report\"\n",
+            write_owner(
+                "aliases",
+                "pkg.model.Field.alias",
+                "pkg.store:*",
+                "unresolved = \"report\"\n",
+            ),
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", TYPED_DICT_MODEL)
+    .write("pkg/passes.py", TYPED_DICT_PASSES);
+    let u = "pkg/passes.py";
+    let diags = diagnostics(&p, &[]);
+    let alias = |line, qualname| {
+        [
+            d(u, line, "EFF201", qualname, "pure:Field.alias"),
+            d(u, line, "MUT201", qualname, "pkg.model.Field.alias"),
+        ]
+    };
+    let any_name = |line, qualname| {
+        [
+            d(u, line, "EFF201", qualname, "pure:unresolved-writes:*"),
+            d(u, line, "MUT205", qualname, "Field"),
+        ]
+    };
+    let mut expected = alias(8, "over_the_items").to_vec();
+    expected.extend(alias(13, "over_the_keys"));
+    expected.extend(alias(18, "into_the_namespace"));
+    expected.extend(alias(22, "updated"));
+    expected.extend(alias(27, "over_a_union"));
+    expected.extend(any_name(42, "not_total"));
+    expected.extend(alias(47, "closed"));
+    expected.extend(alias(52, "closed_child"));
+    expected.extend(any_name(57, "open_dict"));
+    expected.extend(any_name(62, "open_child"));
+    expected.extend(any_name(67, "with_extra_items"));
+    expected.extend(any_name(72, "with_a_method"));
+    expected.extend(any_name(77, "over_a_dict"));
+    assert_eq!(found(&diags), expected);
+    let mut1 = diags
+        .iter()
+        .find(|x| x["rule_code"] == "MUT201" && x["line"] == 8)
+        .unwrap();
+    assert_eq!(
+        mut1["message"],
+        "`over_the_items` writes `pkg.model.Field.alias` (with `setattr`) outside the write owners of `aliases`"
     );
 }
 
