@@ -977,8 +977,9 @@ fn report(
     let mut regressions = 0;
     // The update the run was asked for did not happen: it fails whatever the reports' severity.
     let mut refused_update = false;
-    // A baseline entry matched no report (`lint.report-unused-suppressions`): an error.
-    let mut unused_entries = false;
+    // A baseline entry matched no report (`lint.report-unused-suppressions`), or can shrink
+    // (`lint.baseline-exact`): an error.
+    let mut failing_entries = false;
     // A run over part of the project knows nothing of the other files' reports: it leaves their
     // entries as they are.
     let covered = project.covers_entry();
@@ -1004,33 +1005,42 @@ fn report(
             // A report withheld because `lint.heuristic` is off still matches its entry.
             let judged =
                 (cmp.stale_entries.iter()).filter(|e| covered(&e.key) && shown(&e.key, &e.within));
-            for StaleEntry {
-                key,
-                allowed,
-                found,
-                within,
-            } in judged
-            {
+            for entry in judged {
+                let StaleEntry {
+                    key,
+                    allowed,
+                    found,
+                    within,
+                } = entry;
                 let (files, _) = project.entry_files(key);
-                let matched = (*found + key.found_in(&withheld)).count;
-                if run.unused_entry(key, matched, &files, &checked) {
+                let matched = *found + key.found_in(&withheld);
+                if run.unused_entry(key, matched.count, &files, &checked) {
                     log!(
                         fmt,
                         "error: baseline entry {key} matched no report (`--update-baseline` removes it)"
                     );
-                    unused_entries = true;
+                    failing_entries = true;
                     continue;
                 }
+                // An exact baseline holds every report of the key, the withheld ones among them.
+                let fails = run.shrinking_entry_fails(key, &files, &checked)
+                    && baseline.shrinks(entry, matched);
+                failing_entries |= fails;
+                let (level, found) = if fails {
+                    ("error", matched)
+                } else {
+                    ("note", *found)
+                };
                 if within.is_empty() {
-                    let (allowed, found) = tallies(*allowed, *found, "");
+                    let (allowed, found) = tallies(*allowed, found, "");
                     log!(
                         fmt,
-                        "note: baseline entry {key} can shrink {allowed} -> {found} (`--update-baseline`)"
+                        "{level}: baseline entry {key} can shrink {allowed} -> {found} (`--update-baseline`)"
                     );
                 } else {
                     log!(
                         fmt,
-                        "note: baseline entry {key} can shrink to {} (`--update-baseline`)",
+                        "{level}: baseline entry {key} can shrink to {} (`--update-baseline`)",
                         targets(within)
                     );
                 }
@@ -1163,7 +1173,7 @@ fn report(
         summary(
             &diags,
             errors.len(),
-            refused_update || unused_entries || unmatched_entries,
+            refused_update || failing_entries || unmatched_entries,
             project.files.len(),
             baseline_path.is_some(),
             touched.map(Touched::file_count),
@@ -1191,7 +1201,7 @@ fn report(
         rule_pages(&diags);
     }
     let code =
-        if refused_update || unused_entries || unmatched_entries || any_failing(&diags, fail_on) {
+        if refused_update || failing_entries || unmatched_entries || any_failing(&diags, fail_on) {
             ExitCode::from(1)
         } else {
             ExitCode::SUCCESS

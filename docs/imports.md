@@ -115,6 +115,8 @@ Found 1 diagnostic(s) in 5 file(s).
 
 The run exits with code 1. A table can also list `allowed-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"`, an import whose module heki cannot name is reported as `IMP202`.
 
+An `allowed-imports`, `exempt-importers`, or `ignored-imports` entry can say why it is there: list it in a [group with a `reason`](configuration.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error.
+
 ## 🔬 Inspecting the module load graph
 
 `heki inspect --imports` takes a module name or a glob. For each project module it lists every import with the time it runs and what it loads, and what loading the module loads while it loads:

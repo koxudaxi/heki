@@ -1326,6 +1326,10 @@ impl RulesRun<'_> {
         self.lint.require_suppression_codes.unwrap_or(false)
     }
 
+    fn baseline_exact(&self) -> bool {
+        self.lint.baseline_exact.unwrap_or(false)
+    }
+
     /// Whether the check ran what reports `code` on the file at the project-relative
     /// `rel_path`: the rule ([`crate::runs_on`]), or the setting of a suppression report. A
     /// rule that did not run (a heuristic rule left off, a rule `per-file-ignores` turns off
@@ -1339,11 +1343,19 @@ impl RulesRun<'_> {
         }
     }
 
+    /// Whether the check judged the baseline entry `key`: its files were checked (`checked`
+    /// holds the project-relative paths) and its rule ran there. `files` are the files of the
+    /// entry ([`Project::entry_files`]): every one must be checked and run the rule.
+    fn judges_entry(&self, key: &BaselineKey, files: &[&str], checked: &FxHashSet<&str>) -> bool {
+        files
+            .iter()
+            .all(|f| checked.contains(f) && self.reports(&key.rule_code, f))
+    }
+
     /// Whether the baseline entry `key`, which `found` reports of this check matched (the
     /// heuristic reports the selection withholds among them), is reported for matching none:
-    /// with `lint.report-unused-suppressions`, when its file was checked (`checked` holds the
-    /// project-relative paths) and its rule ran there. `files` are the files of the entry
-    /// ([`Project::entry_files`]): every one must be checked and run the rule.
+    /// with `lint.report-unused-suppressions` or `lint.baseline-exact`, when the check judged
+    /// it ([`Self::judges_entry`]).
     pub fn unused_entry(
         &self,
         key: &BaselineKey,
@@ -1351,11 +1363,20 @@ impl RulesRun<'_> {
         files: &[&str],
         checked: &FxHashSet<&str>,
     ) -> bool {
-        self.unused_reported()
+        (self.unused_reported() || self.baseline_exact())
             && found == 0
-            && files
-                .iter()
-                .all(|f| checked.contains(f) && self.reports(&key.rule_code, f))
+            && self.judges_entry(key, files, checked)
+    }
+
+    /// Whether the baseline entry `key`, which allows more than the check found, fails the run:
+    /// with `lint.baseline-exact`, when the check judged it ([`Self::judges_entry`]).
+    pub fn shrinking_entry_fails(
+        &self,
+        key: &BaselineKey,
+        files: &[&str],
+        checked: &FxHashSet<&str>,
+    ) -> bool {
+        self.baseline_exact() && self.judges_entry(key, files, checked)
     }
 }
 

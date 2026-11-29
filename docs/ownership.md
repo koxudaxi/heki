@@ -22,6 +22,8 @@ The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its str
 
 A contract rule is on as soon as a contract table exists. Its reports are warnings until you set `fail = true` in the table. Record today's findings in a [Ratchet baseline](adoption.md#ratchet-baselines) first, so only new breaks fail.
 
+Each exception an `allowed-*` or `exempt-*` list grants can say why: list it in a [group with a `reason`](configuration.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`baseline-exact = true`](adoption.md#exact-baselines), a baseline entry that can shrink fails the run, so a fixed break cannot come back unnoticed.
+
 ### Only the store changes the order
 
 ```toml
