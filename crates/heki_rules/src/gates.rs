@@ -117,7 +117,8 @@ fn contract_locations(config: &HekiConfig, kind: &str, d: &Diagnostic) -> Vec<Co
         if let Some((key, text, at)) = entry {
             let group = (at.place.group.as_ref())
                 .map_or_else(String::new, |g| format!(" from group `{g}`"));
-            let message = format!("`{key}` entry `{text}`{group}");
+            let reason = at.place.reason_suffix();
+            let message = format!("`{key}` entry `{text}`{group}{reason}");
             out.push(location(at, message));
         }
     }

@@ -983,6 +983,104 @@ fn a_report_of_what_a_boundary_cannot_judge_lists_every_site_in_the_json_output(
     assert_eq!(found.len(), 6, "{found:#?}");
 }
 
+const LISTED_READS: &str = r#"from pkg.model import Config, read
+
+
+def computed(config: Config, key: str) -> object:
+    return getattr(config, key)
+
+
+def popped(config: Config, key: str) -> object:
+    return vars(config).pop(key)
+
+
+def several(config: Config, other, key: str) -> object:
+    found = hasattr(config, key), config.__dict__[key], read(config, key)
+    return found, other.debug, other.debug
+
+
+def whole(config: Config) -> object:
+    return list(config.__dict__.items())
+"#;
+
+/// A read site of `unresolved_sites`.
+fn read_site(
+    path: &str,
+    line: u32,
+    column: u32,
+    function: &str,
+    attribute: Value,
+    kind: &str,
+) -> Value {
+    json!({
+        "path": path,
+        "line": line,
+        "column": column,
+        "function": function,
+        "attribute": attribute,
+        "kind": kind,
+        "access": "read",
+    })
+}
+
+#[test]
+fn a_report_of_the_reads_a_boundary_cannot_judge_lists_every_site_in_the_json_output() {
+    let p = Project::new("unattributed_listed_reads");
+    p.write("pyproject.toml", READS);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/model.py", CONFIG_MODEL);
+    p.write("pkg/reads.py", LISTED_READS);
+    let found = by_report(&p);
+    let report = |function: &str, target: &str| &found[&(function.to_owned(), target.to_owned())];
+    let own = |line, column, function: &str, attribute: Value, kind| {
+        read_site("pkg/reads.py", line, column, function, attribute, kind)
+    };
+    let computed = report("computed", "reads:unresolved-reads:*");
+    assert!(computed.get("sites").is_none(), "{computed:#}");
+    assert_eq!(
+        computed["unresolved_sites"],
+        json!([own(5, 12, "pkg.reads.computed", Value::Null, "get_attr")])
+    );
+    assert_eq!(
+        report("popped", "reads:unresolved-reads:*")["unresolved_sites"],
+        json!([own(9, 12, "pkg.reads.popped", Value::Null, "dict_direct")])
+    );
+    // Ordered by path, line, and column: the read in the helper the scope function reaches,
+    // then the scope function's own; a name the read entries name is a report of its own.
+    let several = report("several", "reads:unresolved-reads:*");
+    assert_eq!(several["sites"], 3);
+    let function = "pkg.reads.several";
+    assert_eq!(
+        several["unresolved_sites"],
+        json!([
+            read_site(
+                "pkg/model.py",
+                17,
+                12,
+                "pkg.model.read",
+                Value::Null,
+                "get_attr"
+            ),
+            own(13, 13, function, Value::Null, "has_attr"),
+            own(13, 35, function, Value::Null, "dict_direct"),
+        ])
+    );
+    let named = report("several", "reads:unresolved-reads:debug");
+    assert_eq!(named["sites"], 2);
+    assert_eq!(
+        named["unresolved_sites"],
+        json!([
+            own(14, 19, function, json!("debug"), "direct_attr"),
+            own(14, 32, function, json!("debug"), "direct_attr"),
+        ])
+    );
+    assert_eq!(
+        report("whole", "reads:unresolved-reads:*")["unresolved_sites"],
+        json!([own(18, 17, "pkg.reads.whole", Value::Null, "dict_direct")])
+    );
+    assert_eq!(found.len(), 5, "{found:#?}");
+}
+
 #[test]
 fn a_body_reached_through_a_delivery_wrapper_is_listed_in_the_function_holding_the_call() {
     let p = Project::new("unattributed_listed_via");

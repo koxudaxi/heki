@@ -913,10 +913,8 @@ the call's arguments first and gives what it returns. Read through the class obj
 in `staticmethod`, a call through it calls the name (constructs a class it names); a plain
 `partial` read on an instance is a method descriptor from Python 3.14 on, which binds the
 instance as its first argument, and older versions bind nothing, so such a call is unresolved.
-The keywords it holds are values the call does not show: its binding of the callable's
-parameters may pass any of them, so no parameter takes its default there
-(`Call::unseen_keywords`), and a library callable, whose catalog cases the arguments a call shows
-select, leaves the call unresolved. A partial holding a positional argument is not followed.
+The keywords it holds (`PartialAttr::keywords`, `types::HeldKeywords`) are passed as a call
+writing them passes them, below. A partial holding a positional argument is not followed.
 
 A module-level function or class that the module body binds again, to named objects only, holds
 in the same way what binds it last (`ModuleDecls::aliases`), or one of the objects the bindings
@@ -988,14 +986,29 @@ partial object of another global's partial object, whose names may lead back to 
 whose callable is one or several named objects and which holds no positions, is a call of those
 objects with the call's arguments as written (`Extractor::typed_partial`): their targets, the
 class it constructs, whether they are every implementation it can run, and what each returns,
-a new object only when every one returns one. The keywords the object holds are values the call
-does not show (`Call::unseen_keywords`); when the callable is a library function and the
-object holds keywords, the call stays unresolved, since the catalog selects its case from the
-arguments the call shows. A named object joins a partial object into a partial
-object of one of them (`{"a": f, "b": partial(g)}`), holding what the partial object holds. A
-partial object holding positions, and a table one value of which heki does not know, or that
-something changes in place or binds again with values heki does not know, leave the call
-unresolved.
+a new object only when every one returns one.
+
+The type also keeps the keywords the object holds (`types::HeldKeywords`), each with what a call
+passing its value there knows of it (`partial::held_fact`: a literal's fact, a module constant,
+the flags named constants set), and whether a `**` mapping may pass others. A call through a
+partial object of a table, a module global, or a class attribute passes them as keywords it
+writes (`Call::held`, `TypeCtx::called_keywords`, `TypeCtx::method_keywords`; a global's own
+partial object under another's, `HeldKeywords::over`): one the call writes, or an entry of a
+mapping it unpacks, replaces a held one, and a mapping heki does not build leaves them bound to
+values it does not know (`Extractor::keyword_ways`). A held keyword binds its parameter with its
+fact, so the parameter does not take its default, the callee's tests of it are decided, and
+`call-owners` argument lists read its constant; a library call's catalog cases read it
+(`Passed::fact`), and any other reader of a library call's arguments sees an argument it does not
+know, as for `**` unpacking (`Passed::bound`). A library callable runs only while every value
+held is a constant (`HeldKeywords::all_constant`: a literal, a value of an exact class, or flags
+the catalog decides): any other value may select a case, or be a callable the library calls, so
+the call stays unresolved; a project class is constructed either way (`TypeCtx::partial_targets`).
+A named object joins a partial object into a partial object of one of them
+(`{"a": f, "b": partial(g)}`), holding what the partial object holds; two joined objects pass
+the keywords both hold, with the value both hold or one heki does not know, and any other keyword
+where their names differ. A partial object holding positions, and a table one value of which heki
+does not know, or that something changes in place or binds again with values heki does not know,
+leave the call unresolved.
 
 A function every `return` of which gives what one import binds, an import in the function (`from
 pkg import ops`, then `return ops`, which breaks an import cycle) or one of its module, with no
@@ -3692,7 +3705,10 @@ container class with arguments is, for the library methods it inherits, an insta
 class with those arguments (`ClassDecl::container_base`, the type the base's text names as an
 annotation; `ProjectDecls::library_view`), unless a project class of its family binds
 `__getitem__`, `__missing__`, `__iter__` or the method called (`ClassDecl::members`, any
-class-body binding, or a store after the class). A standard-library class defines the members its
+class-body binding, or a store after the class), or a store through a receiver that may be any
+class object binds one (a class decorator's `cls.__missing__ = f`,
+`ProjectDecls::bound_after_body`). A default that `*` unpacking may pass to `get`, `pop` or
+`setdefault` (`d.get(*arguments)`) leaves the result unknown. A standard-library class defines the members its
 stubs find at a builtin type along its MRO (`external_defines`: `collections.defaultdict.get`),
 as a builtin type defines its public members.
 

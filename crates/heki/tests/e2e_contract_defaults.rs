@@ -711,6 +711,156 @@ allowed-writers = ["@more-writers"]
     );
 }
 
+/// Groups as tables: the innermost group with a reason gives it to the entries it holds or the
+/// groups it names hold, and every report of an entry names it.
+const REASONED: &str = r#"[tool.heki.groups]
+legacy = { reason = "Writers from before the store.", entries = ["pkg.m:ok_write", "@gone", "@own"] }
+gone = { entries = ["pkg.m:gone_writer"] }
+fields = { reason = "The model's own fields.", entries = ["pkg.m:Model.fields"] }
+plain = ["pkg.m:Model.missing"]
+
+[tool.heki.groups.own]
+reason = "Kept for the \"old\" loader.\nRemove with it."
+entries = ["pkg.m:also_gone"]
+
+[[tool.heki.write-owners]]
+name = "w"
+targets = ["@fields", "@plain"]
+allowed-writers = ["@legacy"]
+"#;
+
+#[test]
+fn a_reason_of_a_group_is_shown_with_its_entries_and_changes_no_report() {
+    let p = project("fold_reasons", REASONED);
+    let (_, stdout, stderr) = p.check(&[]);
+    let warned: Vec<&str> = (stderr.lines())
+        .filter_map(|l| l.strip_prefix("warning: "))
+        .collect();
+    for expected in [
+        "`targets` entry `pkg.m:Model.missing` of write-owners `w` (from group `plain` at pyproject.toml:8; contract at pyproject.toml:14) names no attribute",
+        "`allowed-writers` entry `pkg.m:gone_writer` of write-owners `w` (from group `gone` at pyproject.toml:6, reason \"Writers from before the store.\"; contract at pyproject.toml:14) names no function or method",
+        r#"`allowed-writers` entry `pkg.m:also_gone` of write-owners `w` (from group `own` at pyproject.toml:12, reason "Kept for the \"old\" loader.\nRemove with it."; contract at pyproject.toml:14) names no function or method"#,
+    ] {
+        assert!(
+            warned.iter().any(|w| w.starts_with(expected)),
+            "{expected}\n{stdout}{stderr}"
+        );
+    }
+    let (code, json, err) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{json}{err}");
+    let report: Value = serde_json::from_str(&json).unwrap();
+    let gone = (report["unmatched_entries"].as_array().unwrap().iter())
+        .find(|e| e["entry"] == "pkg.m:gone_writer")
+        .unwrap_or_else(|| panic!("{json}"));
+    let place = serde_json::json!([{"file": "pyproject.toml", "line": 6, "group": "gone", "reason": "Writers from before the store."}]);
+    assert_eq!(gone["written_at"], place);
+    assert_eq!(gone["entry_at"], place);
+    // A reason is metadata: the same groups as lists report the same.
+    let lists = "[tool.heki.groups]\nlegacy = [\"pkg.m:ok_write\", \"@gone\", \"@own\"]\ngone = [\"pkg.m:gone_writer\"]\nfields = [\"pkg.m:Model.fields\"]\nplain = [\"pkg.m:Model.missing\"]\nown = [\"pkg.m:also_gone\"]\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"@fields\", \"@plain\"]\nallowed-writers = [\"@legacy\"]\n";
+    let found = reports(&p);
+    assert!(
+        found.iter().any(|d| d["rule_code"] == "MUT201"),
+        "{found:?}"
+    );
+    assert_eq!(found, reports(&project("fold_reasons_as_lists", lists)));
+}
+
+#[test]
+fn required_reasons_take_every_allowing_entry_from_a_group_with_one() {
+    // The reason of `readers` covers the entries of `plain`; `targets` and `forbidden-*` allow
+    // nothing, so they are written as before; `"optional"` asks for no reason.
+    let reasoned = r#"[tool.heki.groups]
+writers = { reason = "The store writes the model.", entries = ["pkg.m:ok_write"] }
+plain = ["pkg.m:ok_read"]
+readers = { reason = "Readers of the store.", entries = ["@plain"] }
+
+[tool.heki.write-owners-defaults]
+allowance-reasons = "required"
+
+[[tool.heki.write-owners]]
+name = "w"
+targets = ["pkg.m:Model.fields"]
+forbidden-writers = ["pkg.m:*"]
+allowed-writers = ["@writers"]
+
+[[tool.heki.read-owners]]
+name = "r"
+targets = ["pkg.m:Model.secret"]
+allowed-readers = ["@readers"]
+allowance-reasons = "required"
+
+[[tool.heki.call-owners]]
+name = "c"
+targets = ["pkg.m:helper"]
+allowed-callers = ["pkg.m:ok_call"]
+allowance-reasons = "optional"
+"#;
+    let p = project("fold_reasons_required", reasoned);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    assert!(stdout.contains("MUT201"), "{stdout}{stderr}");
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "[[tool.heki.call-owners]]\ntargets = [\"pkg.m:helper\"]\nallowed-callers = [\"pkg.m:ok_call\"]\nallowance-reasons = \"required\"\n",
+            "pyproject.toml:6:20: `allowed-callers` entry `pkg.m:ok_call` of the `call-owners` contract at position 1 comes from no group with a reason",
+            "configuration/#reasons-for-allowances",
+        ),
+        // At the group that writes it, which has no reason, nor has a group naming it.
+        (
+            "[tool.heki.groups]\ncallers = [\"pkg.m:ok_call\"]\n\n[tool.heki.call-owners-defaults]\nallowance-reasons = \"required\"\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"pkg.m:helper\"]\nallowed-callers = [\"@callers\"]\n",
+            "pyproject.toml:5:12: `allowed-callers` entry `pkg.m:ok_call` of call-owners `c` comes from no group with a reason",
+            "configuration/#reasons-for-allowances",
+        ),
+        // At the defaults table that writes it.
+        (
+            "[tool.heki.effect-boundaries-defaults]\nallowed-callees = [\"pkg.m:helper\"]\nallowance-reasons = \"required\"\n\n[[tool.heki.effect-boundaries]]\nname = \"e\"\nscopes = [\"pkg.m:napper\"]\nforbid = [\"sleep\"]\n",
+            "pyproject.toml:5:20: `allowed-callees` entry `pkg.m:helper` of effect-boundaries `e` comes from no group with a reason",
+            "configuration/#reasons-for-allowances",
+        ),
+        (
+            "[tool.heki.effect-boundaries-defaults]\nallow-reads = [\"pkg.m:Model.secret\"]\nallowance-reasons = \"required\"\n\n[[tool.heki.effect-boundaries]]\nname = \"e\"\nscopes = [\"pkg.m:napper\"]\nread-universe = [\"pkg.m:Model.secret\"]\n",
+            "pyproject.toml:5:16: `allow-reads` entry `pkg.m:Model.secret` of effect-boundaries `e` comes from no group with a reason",
+            "configuration/#reasons-for-allowances",
+        ),
+        (
+            "[tool.heki.groups]\na = { reason = \" \", entries = [\"x\"] }\n",
+            "pyproject.toml:5:16: the group `a` has an empty reason",
+            "configuration/#reasons-for-allowances",
+        ),
+        (
+            "[tool.heki.groups]\na = { reason = \"r\" }\n",
+            "pyproject.toml:5:1: the group `a` is empty",
+            "configuration/#named-groups",
+        ),
+        (
+            "[tool.heki.groups]\na = { reason = \"r\", entries = [\"x\"], why = \"y\" }\n",
+            "pyproject.toml:5:38: unknown key `why` in [tool.heki.groups.a]",
+            "configuration/#named-groups",
+        ),
+        (
+            "[tool.heki.groups]\na = \"x\"\n",
+            "pyproject.toml:5:5: invalid `a` in [tool.heki.groups]: invalid type: string \"x\", expected a list of entries, or a table of `entries` and `reason`",
+            "configuration/#named-groups",
+        ),
+        (
+            "[[tool.heki.write-owners]]\ntargets = [\"pkg.m:Model.fields\"]\nallowance-reasons = \"always\"\n",
+            "pyproject.toml:6:21: invalid `allowance-reasons` in [[tool.heki.write-owners]]: unknown variant `always`, expected `optional` or `required`",
+            "configuration/#write-owners",
+        ),
+        (
+            "[[tool.heki.readonly-returns]]\nproducers = [\"pkg.m:shared\"]\nallowance-reasons = \"required\"\n",
+            "pyproject.toml:6:1: unknown key `allowance-reasons` in [[tool.heki.readonly-returns]]",
+            "configuration/#write-owners",
+        ),
+    ];
+    for (config, error, docs) in cases {
+        let (code, out) = checked(config);
+        assert_eq!(code, 2, "{config}\n{out}");
+        assert!(out.contains(&format!("error: {error}")), "{error}\n{out}");
+        assert!(out.contains(docs), "{docs}\n{out}");
+    }
+}
+
 #[test]
 fn files_and_groups_that_do_not_fold_are_configuration_errors_at_their_line() {
     let cases: &[(&str, &str, &str, &str)] = &[

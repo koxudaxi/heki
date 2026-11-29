@@ -822,6 +822,17 @@ fn an_exact_report_that_turns_heuristic_passes_and_its_entry_can_shrink() {
         stderr.contains("note: baseline entry a.py::handler EFF101 `subprocess.check_call` can shrink 1 (1 exact) -> 1 (0 exact) (`--update-baseline`)"),
         "{stderr}"
     );
+    // An exact baseline fails on it.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nbaseline-exact = true\n",
+    );
+    let (code, _, stderr) = p.heki(&["--baseline", "b.toml"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("error: baseline entry a.py::handler EFF101 `subprocess.check_call` can shrink 1 (1 exact) -> 1 (0 exact) (`--update-baseline`)"),
+        "{stderr}"
+    );
     // The entry shrinks to the heuristic report: the exact one is a regression again.
     assert_eq!(p.heki(&update).0, 0);
     let shrunk = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();

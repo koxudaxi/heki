@@ -2470,12 +2470,12 @@ ITEMS = (_Made(noop), _Store(noop))
 const ALIASED_CALLEE_CALLS: &str = r#"from __future__ import annotations
 
 from pkg.defs import _Made
-from pkg.defs import _make as create
+from pkg.defs import _make as _create
 from pkg.model import Field, require
 
 
 def wire_by_alias() -> None:
-    create(require)
+    _create(require)
 
 
 def made(item: _Made, field: Field) -> None:
@@ -2504,8 +2504,8 @@ def stored(item: _Store, field: Field) -> None:
 "#;
 
 /// The calls are found by the function the callee resolves to: a private factory imported
-/// under another name passes its argument on, and `getattr` with a computed name through the
-/// `builtins` module may call any method with any value.
+/// under another private name passes its argument on, and `getattr` with a computed name
+/// through the `builtins` module may call any method with any value.
 #[test]
 fn a_private_class_attribute_joins_the_calls_its_callee_resolves_to() {
     check_marks(
@@ -2671,6 +2671,781 @@ fn a_private_class_attribute_joins_what_each_call_of_a_storing_method_binds() {
         "function_values_param_arguments",
         PASSED_ARGUMENT_DEFS,
         PASSED_ARGUMENT_CALLS,
+    );
+}
+
+const DEFINITIONS_DEFS: &str = r#"from __future__ import annotations
+
+import os
+from collections.abc import Callable
+
+from pkg.model import Field, noop
+
+
+class _Made:
+    def __init__(self, made: Callable[[Field], bool]) -> None:
+        self.made = made
+
+
+class _Built:
+    def __init__(self, built: Callable[[Field], bool]) -> None:
+        self.built = built
+
+
+if os.environ.get("FN"):
+
+    def _make(fn: Callable[[Field], bool]) -> _Made:
+        return _Made(fn)
+
+    def _build(fn: Callable[[Field], bool]) -> _Built:
+        return _Built(fn)
+
+else:
+
+    def _make(run: Callable[[Field], bool]) -> _Made:
+        return _Made(run)
+
+    def _build(fn: Callable[[Field], bool]) -> _Built:
+        return _Built(fn)
+
+
+ITEMS = (_Made(noop), _Built(noop))
+"#;
+
+const DEFINITIONS_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _build, _Built, _make, _Made
+from pkg.model import Field, require
+
+
+def wire() -> None:
+    _make(fn=require)
+    _build(fn=require)
+
+
+def bound_by_another_signature(item: _Made, field: Field) -> None:
+    item.made(field)  # unresolved
+
+
+def alike_definitions(item: _Built, field: Field) -> None:
+    item.built(field)  # writes
+"#;
+
+/// Definitions of one name on different paths that take other parameters bind a call's
+/// arguments each by its own: `_make(fn=require)` binds `fn` of one and raises with the other,
+/// so what the calls pass is not known. Definitions taking the same parameters bind alike.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_definitions_bind_arguments_differently() {
+    check_marks(
+        "function_values_param_definitions",
+        DEFINITIONS_DEFS,
+        DEFINITIONS_CALLS,
+    );
+}
+
+const ALIAS_DEFS: &str = r#"from __future__ import annotations
+
+import os
+from collections.abc import Callable
+
+from pkg.model import Field, noop
+
+
+class _Made:
+    def __init__(self, made: Callable[[Field], bool]) -> None:
+        self.made = made
+
+
+class _Spare:
+    def __init__(self, spare: Callable[[Field], bool]) -> None:
+        self.spare = spare
+
+
+class _Picked:
+    def __init__(self, picked: Callable[[Field], bool]) -> None:
+        self.picked = picked
+
+
+class _Kept:
+    def __init__(self, kept: Callable[[Field], bool]) -> None:
+        self.kept = kept
+
+
+class _Qualified:
+    def __init__(self, qualified: Callable[[Field], bool]) -> None:
+        self.qualified = qualified
+
+
+def _qualify(fn: Callable[[Field], bool]) -> _Qualified:
+    return _Qualified(fn)
+
+
+class _Handed:
+    def __init__(self, handed: Callable[[Field], bool]) -> None:
+        self.handed = handed
+
+
+def _hand(fn: Callable[[Field], bool]) -> _Handed:
+    return _Handed(fn)
+
+
+def _make(fn: Callable[[Field], bool]) -> _Made:
+    return _Made(fn)
+
+
+def _spare(fn: Callable[[Field], bool]) -> _Spare:
+    return _Spare(fn)
+
+
+def _pick(fn: Callable[[Field], bool]) -> _Picked:
+    return _Picked(noop)
+
+
+def _picked(fn: Callable[[Field], bool]) -> _Picked:
+    return _Picked(fn)
+
+
+def _keep(fn: Callable[[Field], bool]) -> _Kept:
+    return _Kept(noop)
+
+
+def _kept(fn: Callable[[Field], bool]) -> _Kept:
+    return _Kept(fn)
+
+
+_create = _make
+_spared = _spare
+_qualified = _qualify
+if os.environ.get("PICK"):
+    _pick = _picked
+    _keep = _kept
+
+ITEMS = (_Made(noop), _Spare(noop), _Picked(noop), _Kept(noop), _Qualified(noop), _Handed(noop))
+"#;
+
+const ALIAS_CALLS: &str = r#"from __future__ import annotations
+
+from typing import Any
+
+from pkg import defs
+from pkg.defs import _create, _Handed, _Kept, _keep, _Made, _Picked, _pick, _Qualified, _Spare, _spared
+from pkg.model import Field, noop, require
+
+HANDLERS: list[Any] = []
+
+
+def wire() -> None:
+    _create(require)
+    _spared(noop)
+    _pick(require)
+    HANDLERS.append(_keep)
+    defs._qualified(require)
+    HANDLERS.append(defs._hand)
+
+
+def through_an_alias(item: _Made, field: Field) -> None:
+    item.made(field)  # writes
+
+
+def through_an_alias_passing_another_function(item: _Spare, field: Field) -> None:
+    item.spare(field)
+
+
+def one_of_the_functions_a_name_holds(item: _Picked, field: Field) -> None:
+    item.picked(field)  # writes
+
+
+def handed_on_through_such_a_name(item: _Kept, field: Field) -> None:
+    item.kept(field)  # unresolved
+
+
+def through_an_alias_read_on_its_module(item: _Qualified, field: Field) -> None:
+    item.qualified(field)  # writes
+
+
+def handed_on_from_its_module(item: _Handed, field: Field) -> None:
+    item.handed(field)  # unresolved
+"#;
+
+/// A module alias of a private function (`_create = _make`), called from another module (also
+/// on the module, `defs._qualified(fn)`), passes its arguments to the function, and a name the module binds to different functions
+/// on different paths passes them to each; handed on as a value, any function it holds may be
+/// called with anything.
+#[test]
+fn a_private_class_attribute_joins_the_calls_through_a_module_alias() {
+    check_marks(
+        "function_values_param_module_alias",
+        ALIAS_DEFS,
+        ALIAS_CALLS,
+    );
+}
+
+const SUPER_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop, require
+
+
+class _Right:
+    def __init__(self, step: Callable[[Field], bool]) -> None:
+        self.step = step
+
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.step = fn
+
+
+class _Left:
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        super().put(fn)
+
+
+class _Diamond(_Left, _Right):
+    pass
+
+
+class _Root:
+    def __init__(self, a: Callable[[Field], bool], b: Callable[[Field], bool]) -> None:
+        self.a = a
+        self.b = b
+
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.a = fn
+
+
+class _Mid(_Root):
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        super().put(fn)
+
+
+class _Leaf(_Mid):
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.b = fn
+
+
+class _Base:
+    def __init__(self, step: Callable[[Field], bool], extra: Callable[[Field], bool]) -> None:
+        self.step = step
+        self.extra = extra
+
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.step = fn
+
+
+class _Child(_Base):
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.extra = fn
+
+
+class _Kind:
+    def __init__(self, step: Callable[[Field], bool], extra: Callable[[Field], bool]) -> None:
+        self.step = step
+        self.extra = extra
+
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.step = fn
+
+    @classmethod
+    def wire(cls, kind: _Kind) -> None:
+        cls.put(kind, require)
+
+
+class _SubKind(_Kind):
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.extra = fn
+
+
+def wire(diamond: _Diamond, leaf: _Leaf, base: _Base) -> None:
+    diamond.put(require)
+    _Mid.put(leaf, require)
+    _Base.put(base, require)
+
+
+ITEMS = (_Diamond(noop), _Leaf(noop, noop), _Child(noop, noop), _SubKind(noop, noop))
+"#;
+
+const SUPER_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Child, _Diamond, _Leaf, _SubKind
+from pkg.model import Field
+
+
+def the_next_class_of_a_diamond(item: _Diamond, field: Field) -> None:
+    item.step(field)  # writes
+
+
+def run_by_super(item: _Leaf, field: Field) -> None:
+    item.a(field)  # writes
+
+
+def an_override_neither_runs(item: _Leaf, field: Field) -> None:
+    item.b(field)
+
+
+def the_method_of_the_class_called(item: _Child, field: Field) -> None:
+    item.step(field)  # writes
+
+
+def an_override_the_class_call_does_not_run(item: _Child, field: Field) -> None:
+    item.extra(field)
+
+
+def the_method_of_a_class_object_that_may_be_a_subclass(item: _SubKind, field: Field) -> None:
+    item.step(field)  # writes
+
+
+def an_override_such_a_class_object_may_run(item: _SubKind, field: Field) -> None:
+    item.extra(field)  # writes
+"#;
+
+/// `super().put(fn)` runs the method the MRO of the instance's class finds after the class it
+/// is written in: in `_Diamond(_Left, _Right)`, `_Right.put` for `_Left`'s; a subclass's
+/// override comes before that class and never runs. A method called on the class object
+/// itself (`_Base.put(base, fn)`) runs that class's method, not a subclass's override, though
+/// the instance may be of the subclass; called on a class object that may be a subclass
+/// (`cls.put(kind, fn)`), also every override.
+#[test]
+fn a_private_class_attribute_joins_the_methods_super_and_a_class_call_run() {
+    check_marks("function_values_param_super", SUPER_DEFS, SUPER_CALLS);
+}
+
+const MANGLED_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop, require
+
+
+class _Store:
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+    def __wire(self, fn: Callable[[Field], bool]) -> None:
+        self.run = fn
+
+    def wire(self) -> None:
+        self.__wire(noop)
+
+
+class _Quiet:
+    def __init__(self, quiet: Callable[[Field], bool]) -> None:
+        self.quiet = quiet
+
+    def __wire(self, fn: Callable[[Field], bool]) -> None:
+        self.quiet = fn
+
+    def wire(self) -> None:
+        self.__wire(require)
+
+
+ITEMS = (_Store(noop), _Quiet(noop))
+"#;
+
+const MANGLED_CALLS: &str = r#"from __future__ import annotations
+
+from typing import Any
+
+from pkg.defs import _Quiet, _Store
+from pkg.model import Field, require
+
+
+def wire(obj: Any) -> None:
+    obj._Store__wire(require)  # unresolved
+
+
+def called_through_a_receiver_of_unknown_class(item: _Store, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def called_through_self(item: _Quiet, field: Field) -> None:
+    item.quiet(field)  # writes
+"#;
+
+/// A private method (`def __wire`) is a member under its mangled name (`_Store__wire`): a call
+/// of that name through a receiver of unknown class may pass anything.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_a_mangled_method_may_be_called_unseen() {
+    check_marks("function_values_param_mangled", MANGLED_DEFS, MANGLED_CALLS);
+}
+
+const EXPORTED_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop
+
+
+class _Made:
+    def __init__(self, made: Callable[[Field], bool]) -> None:
+        self.made = made
+
+
+class _Kept:
+    def __init__(self, kept: Callable[[Field], bool]) -> None:
+        self.kept = kept
+
+
+class _Held:
+    def __init__(self, held: Callable[[Field], bool]) -> None:
+        self.held = held
+
+
+class _Renamed:
+    def __init__(self, renamed: Callable[[Field], bool]) -> None:
+        self.renamed = renamed
+
+
+def _make(fn: Callable[[Field], bool]) -> _Made:
+    return _Made(fn)
+
+
+def _keep(fn: Callable[[Field], bool]) -> _Kept:
+    return _Kept(fn)
+
+
+def _hold(fn: Callable[[Field], bool]) -> _Held:
+    return _Held(fn)
+
+
+def _rename(fn: Callable[[Field], bool]) -> _Renamed:
+    return _Renamed(fn)
+
+
+ITEMS = (_Made(noop), _Kept(noop), _Held(noop), _Renamed(noop))
+"#;
+
+const EXPORTED_API: &str = r#"from pkg.defs import _keep
+from pkg.defs import _make as make
+
+keep = _keep
+
+__all__ = ["keep", "make"]
+"#;
+
+const EXPORTED_IMPL: &str = r#"from pkg.defs import _hold as hold
+"#;
+
+const EXPORTED_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _hold, _Held, _keep, _Kept, _make, _Made, _Renamed
+from pkg.defs import _rename as _renamed
+from pkg.model import Field, noop
+
+
+def wire() -> None:
+    _make(noop)
+    _keep(noop)
+    _hold(noop)
+    _renamed(noop)
+
+
+def imported_under_a_public_name(item: _Made, field: Field) -> None:
+    item.made(field)  # unresolved
+
+
+def bound_to_a_public_name(item: _Kept, field: Field) -> None:
+    item.kept(field)  # unresolved
+
+
+def public_name_of_a_private_module(item: _Held, field: Field) -> None:
+    item.held(field)
+
+
+def imported_under_a_private_name(item: _Renamed, field: Field) -> None:
+    item.renamed(field)
+"#;
+
+/// A public name of a public module bound to a private function, by an import
+/// (`from pkg.defs import _make as make`) or an assignment (`keep = _keep`), lets code outside
+/// the project call the function with anything. A public name of a private module and a
+/// private name keep the function's calls in view.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_a_public_name_binds_its_storing_function() {
+    let p = Project::new("function_values_param_exported");
+    p.write("pyproject.toml", CONFIG);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/model.py", MODEL);
+    p.write("pkg/defs.py", EXPORTED_DEFS);
+    p.write("pkg/api.py", EXPORTED_API);
+    p.write("pkg/_impl.py", EXPORTED_IMPL);
+    p.write("pkg/passes.py", EXPORTED_CALLS);
+    assert_eq!(reported(&p), marked(EXPORTED_CALLS));
+}
+
+const STARRED_GETATTR_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop, require
+
+
+class _Store:
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+    def use(self, fn: Callable[[Field], bool]) -> None:
+        self.run = fn
+
+
+def wire(store: _Store) -> None:
+    store.use(noop)
+    pair = (store, "use")
+    getattr(*pair)(require)
+
+
+ITEMS = (_Store(noop),)
+"#;
+
+const CHOSEN_GETATTR_DEFS: &str = r#"from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from typing import Any
+
+from pkg.model import Field, noop, require
+
+
+class _Store:
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+    def use(self, fn: Callable[[Field], bool]) -> None:
+        self.run = fn
+
+
+def _lookup(obj: Any, name: str) -> Any:
+    return None
+
+
+def wire(store: _Store) -> None:
+    store.use(noop)
+    get = getattr if os.environ.get("PLAIN") else _lookup
+    get(store, "use")(require)
+
+
+ITEMS = (_Store(noop),)
+"#;
+
+const STARRED_DEFAULT_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from pkg.model import Field, noop, require
+
+
+class _Store:
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+    def use(self, fn: Callable[[Field], bool]) -> None:
+        self.run = fn
+
+
+class _Other:
+    def __init__(self, other: Callable[[Field], bool]) -> None:
+        self.other = other
+
+    def keep(self, fn: Callable[[Field], bool]) -> None:
+        self.other = fn
+
+
+def wire(store: _Store, other: _Other, rest: list[Any]) -> None:
+    store.use(noop)
+    other.keep(require)
+    getattr(store, "use", *rest)
+
+
+ITEMS = (_Store(noop), _Other(noop))
+"#;
+
+const STARRED_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Store
+from pkg.model import Field
+
+
+def by_a_method(item: _Store, field: Field) -> None:
+    item.run(field)  # unresolved
+"#;
+
+const STARRED_DEFAULT_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Other, _Store
+from pkg.model import Field
+
+
+def got_by_its_constant_name(item: _Store, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def another_method(item: _Other, field: Field) -> None:
+    item.other(field)  # writes
+"#;
+
+/// `getattr` whose object and name a `*` unpacking gives (`getattr(*pair)`) may call any
+/// method with any value. Unpacking only the default (`getattr(obj, "use", *rest)`) loads the
+/// method of that name.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_a_starred_getattr_may_call_its_method() {
+    check_marks(
+        "function_values_param_starred_getattr",
+        STARRED_GETATTR_DEFS,
+        STARRED_CALLS,
+    );
+    check_marks(
+        "function_values_param_starred_default",
+        STARRED_DEFAULT_DEFS,
+        STARRED_DEFAULT_CALLS,
+    );
+}
+
+/// A callee that may be `getattr` (`get = getattr if flag else _lookup`) loads the method its
+/// constant name gives, as `getattr` itself does.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_a_callee_may_be_getattr() {
+    check_marks(
+        "function_values_param_chosen_getattr",
+        CHOSEN_GETATTR_DEFS,
+        STARRED_CALLS,
+    );
+}
+
+const HINTED_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.hint import Base
+from pkg.model import Field, noop
+
+
+class _Made:
+    def __init__(self, made: Callable[[Field], bool]) -> None:
+        self.made = made
+
+
+class _Back:
+    def hand(self, fn: Callable[[Field], bool]) -> _Made:
+        return _Made(fn)
+
+
+class _Hinted(_Back, Base):
+    pass
+
+
+ITEMS = (_Made(noop),)
+"#;
+
+const HINTED_HINT: &str = r#"from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from pkg.front import _Front as Base
+
+
+def __getattr__(name: str) -> Any:
+    return getattr(importlib.import_module("pkg.front"), "_Front")
+"#;
+
+const HINTED_FRONT: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, require
+
+
+class _Front:
+    def hand(self, fn: Callable[[Field], bool]) -> None:
+        super().hand(fn)  # type: ignore[misc]
+
+
+def wire(front: _Front) -> None:
+    front.hand(require)
+"#;
+
+const HINTED_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Made
+from pkg.model import Field
+
+
+def made_after_a_base_only_a_type_checker_reads(item: _Made, field: Field) -> None:
+    item.made(field)  # unresolved
+"#;
+
+/// `super().hand(fn)` in `_Front`, for a subclass whose base is `_Front` only as a type checker
+/// reads it (`if TYPE_CHECKING:`, served at run time by a module `__getattr__` heki does not
+/// follow), may run anything: what that subclass's MRO holds at run time is unknown, and a
+/// method along the one heki reads, which lacks `_Front`, is no candidate.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_super_runs_on_a_class_of_unknown_bases() {
+    let p = Project::new("function_values_param_super_hinted");
+    p.write("pyproject.toml", CONFIG);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/model.py", MODEL);
+    p.write("pkg/defs.py", HINTED_DEFS);
+    p.write("pkg/hint.py", HINTED_HINT);
+    p.write("pkg/front.py", HINTED_FRONT);
+    p.write("pkg/passes.py", HINTED_CALLS);
+    assert_eq!(reported(&p), marked(HINTED_CALLS));
+}
+
+const NONE_CHOICE_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from pkg.model import Field, noop, require
+
+
+def pick(key: str) -> Any:
+    return {"a": require}[key]
+
+
+class _Store:
+    def __init__(self, run: Callable[[Field], bool] | None) -> None:
+        self.run = run
+
+    def toggle(self, enabled: bool) -> None:
+        self.run = require if enabled else None
+
+
+class _Other:
+    def __init__(self, other: Callable[[Field], bool]) -> None:
+        self.other = other
+
+    def toggle(self, enabled: bool) -> None:
+        self.other = require if enabled else pick("a")
+
+
+ITEMS = (_Store(noop), _Store(None), _Other(noop))
+"#;
+
+const NONE_CHOICE_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Other, _Store
+from pkg.model import Field
+
+
+def a_function_or_none(item: _Store, field: Field) -> None:
+    if item.run is not None:
+        item.run(field)  # writes
+
+
+def a_function_or_a_value_of_no_named_object(item: _Other, field: Field) -> None:
+    item.other(field)  # unresolved
+"#;
+
+/// A store or a construction of `None`, also as one input of a choice
+/// (`require if enabled else None`), adds nothing: a call of it raises.
+#[test]
+fn a_private_class_attribute_joins_nothing_for_a_none_input_of_a_choice() {
+    check_marks(
+        "function_values_param_none_choice",
+        NONE_CHOICE_DEFS,
+        NONE_CHOICE_CALLS,
     );
 }
 
@@ -3271,10 +4046,10 @@ fn a_class_body_reads_a_name_it_binds_later_from_the_module() {
     );
 }
 
-/// A keyword a partial class attribute holds binds its parameter with a value the call does not
-/// show: the parameter's default is not what the callable gets, so the wait its default selects
-/// is no exact report. A partial holding nothing passes the default, as the call written out
-/// does.
+/// A keyword a partial class attribute holds binds its parameter with the value it holds, as the
+/// call written out (`nap(seconds=0)`) does: the parameter's default is not what the callable
+/// gets, and `time.sleep(0)` waits for nothing. A partial holding nothing passes the default, as
+/// the call written out does.
 #[test]
 fn a_keyword_a_partial_holds_is_no_default() {
     let p = Project::new("function_values_partial_keywords");
@@ -3311,7 +4086,7 @@ class Napper:
             .map(common::tiered_code)
             .collect()
     };
-    assert_eq!(at(14), ["EFF101 [heuristic]"], "{stdout}");
+    assert_eq!(at(14), Vec::<&str>::new(), "{stdout}");
     assert_eq!(at(17), ["EFF101"], "{stdout}");
 }
 
@@ -3787,7 +4562,7 @@ from pkg.model import Field
 
 
 def library_keywords(field: Field) -> Field:
-    return Copier().with_keywords(field)  # unknown class, unresolved
+    return Copier().with_keywords(field)  # unknown class
 
 
 def subclasses_binding_other_callables(copier: Copier, field: Field) -> Field:
@@ -3806,10 +4581,11 @@ def read_through_a_parameter(copier: Copier, field: Field) -> Field:
     return a_read_on_a_parameter(copier, field)  # unresolved, writes
 "#;
 
-/// A partial class attribute holding keywords for a library function leaves the call
-/// unresolved (the catalog reads the arguments the call shows), and so does one a subclass
-/// binds to another callable, also when the attribute is read first and its value called; on an
-/// instance of exactly the class (`Copier()._copy`) only the class's own binding counts.
+/// A partial class attribute holding constant keywords for a library function calls it as the
+/// call written out does (`dataclasses.replace(field, name="x")`). One a subclass binds to
+/// another callable leaves the call unresolved, also when the attribute is read first and its
+/// value called; on an instance of exactly the class (`Copier()._copy`) only the class's own
+/// binding counts.
 #[test]
 fn a_partial_class_attribute_is_followed_through_reads_and_subclasses() {
     check_marks(

@@ -117,13 +117,25 @@ def marks(field: Field):
 
 async def mark_async(field: Field) -> None:
     field.required = True
+
+
+def keyword_only(fields: list[Field], *, visit) -> None:
+    each(fields, visit)
+
+
+def past_positions(fields: list[Field], fn) -> None:
+    keyword_only(fields, fn)
+
+
+def twice(fields: list[Field], fn) -> None:
+    each(fields, fn, visit=fn)
 "#;
 
 const PASSES: &str = r#"from functools import partial
 
 from pkg.helpers import (
     chosen, deep, drain, each, each_async, generated, keep, mapped, mark, mark_async, marks,
-    nested, rebinds, run_all, start, stores,
+    nested, past_positions, rebinds, run_all, start, stores, twice,
 )
 from pkg.model import Field, Marker
 
@@ -194,6 +206,14 @@ def run_drained(fields: list[Field]) -> None:
 
 async def run_started(fields: list[Field]) -> None:
     await start(partial(mark_async, fields[0]))
+
+
+def run_past_positions(fields: list[Field]) -> None:
+    past_positions(fields, mark)
+
+
+def run_twice(fields: list[Field]) -> None:
+    twice(fields, mark)
 "#;
 
 const BLOCKING: &str = r#"import asyncio
@@ -361,9 +381,16 @@ fn a_function_handed_to_a_helper_that_calls_it_runs_there() {
         // The scope's own parameter: its callers are outside the reach.
         unresolved("run_own", "visit"),
         r("EFF201", "run_partial", "write"),
+        // The helper hands its parameter on by a position, which binds no keyword-only
+        // parameter: the call raises `TypeError`, so `mark` is handed to nothing, and the
+        // parameter the helper's callee calls is bound by no call heki follows.
+        unresolved("run_past_positions", "visit"),
         // The parameter is rebound before the call: what the call passes is not called.
         unresolved("run_rebound", "visit"),
         unresolved("run_started", "fn"),
+        // The helper hands its parameter on by a position and by a keyword binding one
+        // parameter: the call raises `TypeError`, as for `run_past_positions`.
+        unresolved("run_twice", "visit"),
         // `*` unpacking hides which value binds the parameter.
         unresolved("run_unpacked", "visit"),
         // Nothing for `run_stored` (the helper keeps the function), `run_generator` (a
@@ -670,10 +697,12 @@ fn a_module_handed_to_a_helper_runs_the_functions_the_helper_calls_of_it() {
         r("EFF201", "run_hand_on", "write"),
         r("EFF201", "run_import_attribute", "write"),
         // Every return of the function gives the module.
+        // The library method calls the function it is handed once per item, through a
+        // parameter heki binds to nothing: a call the boundary cannot judge.
+        unresolved("run_library_method", "fn"),
         r("EFF201", "run_loaded", "write"),
         r("EFF201", "run_method", "write"),
         r("EFF201", "run_module", "write"),
-        // Nothing for `run_library_method`: the method handed the function is a library one.
         // The scope's own parameter: its callers are outside the reach.
         unresolved("run_own", "name"),
         // The parameter is rebound before the call: what the call passes is not called.
