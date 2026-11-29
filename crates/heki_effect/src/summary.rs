@@ -8501,17 +8501,16 @@ impl<'a> Extractor<'a> {
             return false;
         }
         let uses = |v: VarId| self.uses.get(&v).into_iter().flatten();
+        let copy_of = |u: &&InstKind| match u {
+            InstKind::Copy { dst, .. } => Some(*dst),
+            _ => None,
+        };
         let read = heki_ir::walk::reach(
             &self.walk_budget,
             call.dst,
-            |v, next| {
-                next.extend(uses(v).filter_map(|u| match u {
-                    InstKind::Copy { dst, .. } => Some(*dst),
-                    _ => None,
-                }));
-            },
+            |v, next| next.extend(uses(v).filter_map(copy_of)),
             |v| {
-                let used = uses(v).any(|u| !matches!(u, InstKind::Copy { .. }));
+                let used = uses(v).any(|u| copy_of(u).is_none());
                 if used || self.flow_uses().contains(&v) && !self.only_returned(v) {
                     heki_ir::walk::Visit::Stop(())
                 } else {

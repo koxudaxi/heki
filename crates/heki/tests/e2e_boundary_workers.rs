@@ -469,7 +469,8 @@ def returns_a_copy(m: Model):
 
 /// A callable a worker runs that heki resolves to no function is a call heki is blind to, named
 /// by the variable or the method; run on a worker, it holds up no event loop. One a builtin
-/// calls once per item runs on the caller's thread.
+/// calls once per item runs on the caller's thread. A library function a worker runs is no blind
+/// call (the library call itself is not made here).
 #[test]
 fn a_worker_function_heki_cannot_resolve_is_a_blind_call_off_the_event_loop() {
     let p = Project::new("boundary_workers_blind_calls");
@@ -478,11 +479,14 @@ fn a_worker_function_heki_cannot_resolve_is_a_blind_call_off_the_event_loop() {
             "app.py",
             r#"import asyncio
 
+import thirdparty
+
 
 async def offload(job, runner) -> None:
     await asyncio.to_thread(job)
     asyncio.get_running_loop().run_in_executor(None, runner.run)
     list(map(job, [1]))
+    await asyncio.to_thread(thirdparty.run, 1)
 "#,
         );
     let (code, out, err) = p.heki(&["dump-recommend-facts"]);
@@ -516,16 +520,18 @@ async def offload(job, runner) -> None:
             (
                 "job".to_owned(),
                 vec!["job".to_owned()],
-                vec![5, 7],
+                vec![7, 9],
                 (2, 1, 1, 0)
             ),
             (
                 "runner".to_owned(),
                 vec!["run".to_owned()],
-                vec![6],
+                vec![8],
                 (1, 0, 0, 0)
             ),
         ],
         "{facts:#}"
     );
+    let uncatalogued = facts["blind_spots"]["uncatalogued"].as_array();
+    assert!(uncatalogued.is_none_or(Vec::is_empty), "{facts:#}");
 }
