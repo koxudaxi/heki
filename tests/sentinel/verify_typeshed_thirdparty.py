@@ -9,7 +9,7 @@ The table's layout, which heki's lazy decoding relies on:
   2. Each row is a type or a signature (`A`, `C`, `F`, `R`, `V`, `P`): no row states an effect,
      which comes from the catalog alone (ADR-005).
   3. Every row is named under one namespace of a `D` row, and each namespace's rows are one run,
-     in the order of the `D` rows.
+     in the order of the `D` rows; the header's digest is the rows' (heki keys caches by it).
 Against a release the range admits, installed in a throwaway virtual environment
 (`uv pip install`), and imported in a child interpreter there:
   4. Every class (`C`), module function (`F` of kind `f`) and module variable (`V`) the rows name
@@ -26,6 +26,7 @@ Usage: python3 tests/sentinel/verify_typeshed_thirdparty.py [--layout-only] [--o
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -109,6 +110,11 @@ def check_layout(sources: list[list[str]], rows: list[list[str]]) -> list[str]:
         if len(source) != 5 or source[4] != commit:
             failures.append(f"D row {source} is not `D <namespace> <distribution> <range> {commit}`")
     order = [s[1] for s in sources]
+    lines = TABLE.read_text(encoding="utf-8").splitlines()
+    declared = [l.split()[3].rstrip(":") for l in lines if l.startswith("# Rows sha256 ")]
+    digest = hashlib.sha256("\n".join(l for l in lines if not l.startswith("#")).encode()).hexdigest()
+    if declared != [digest]:
+        failures.append(f"the header's digest {declared} is not the rows' {digest}")
     seen: list[str] = []
     for fields in rows:
         if fields[0] not in ROW_TAGS or len(fields) < 2:

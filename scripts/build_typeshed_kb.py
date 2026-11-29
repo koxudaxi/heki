@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import io
 import sys
 import tarfile
@@ -903,6 +904,8 @@ def render_third_party(typeshed: Path) -> str:
         for namespace in grouped
     ]
     rows = [row for namespace_rows in grouped.values() for row in namespace_rows]
+    digest = hashlib.sha256("\n".join(sources + rows).encode()).hexdigest()
+    header.append(f"# Rows sha256 {digest}: heki keys its caches by this header, not the rows.")
     return "\n".join(header + sources + rows) + "\n"
 
 

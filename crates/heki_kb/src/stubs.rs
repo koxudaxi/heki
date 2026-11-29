@@ -46,37 +46,35 @@ struct ThirdParty {
 impl ThirdParty {
     /// The `D` rows opening `text`; the rows past them are decoded later.
     fn parse(text: &'static str) -> ThirdParty {
-        let mut sources = Vec::new();
-        let mut offset = 0;
-        for line in text.split_inclusive('\n') {
-            let row = line.trim_end_matches('\n');
-            if !row.starts_with('#') {
-                let mut fields = row.split('\t');
-                let (Some("D"), Some(namespace), Some(distribution), Some(range), Some(revision)) = (
-                    fields.next(),
-                    fields.next(),
-                    fields.next(),
-                    fields.next(),
-                    fields.next(),
-                ) else {
-                    break;
-                };
-                sources.push(StubSource {
-                    namespace,
-                    distribution,
-                    range,
-                    revision,
-                });
-            }
-            offset += line.len();
-        }
+        let (header, body) = text.split_at(Self::header_len(text));
+        let sources: Vec<StubSource> = (header.lines())
+            .filter(|row| !row.starts_with('#'))
+            .filter_map(|row| {
+                let mut fields = row.split('\t').skip(1);
+                Some(StubSource {
+                    namespace: fields.next()?,
+                    distribution: fields.next()?,
+                    range: fields.next()?,
+                    revision: fields.next()?,
+                })
+            })
+            .collect();
         let rows = sources.iter().map(|_| OnceLock::new()).collect();
         ThirdParty {
             sources,
-            body: &text[offset..],
+            body,
             sections: OnceLock::new(),
             rows,
         }
+    }
+
+    /// The length of the comments and `D` rows opening `text`. The builder writes a digest of
+    /// the rows there, so the header alone keys caches and no run reads the rows to start.
+    fn header_len(text: &str) -> usize {
+        (text.split_inclusive('\n'))
+            .take_while(|line| line.starts_with('#') || line.starts_with("D\t"))
+            .map(str::len)
+            .sum()
     }
 
     /// Which namespace's rows answer for `name`.
@@ -227,9 +225,10 @@ impl StubTable {
         PARSED.get_or_init(|| StubTable::parse(TABLE, THIRD_PARTY))
     }
 
-    /// The digest inputs of the embedded tables.
+    /// The digest inputs of the embedded tables: the bundled libraries' header carries the
+    /// digest of their rows.
     pub(crate) fn texts() -> [&'static str; 2] {
-        [TABLE, THIRD_PARTY]
+        [TABLE, &THIRD_PARTY[..ThirdParty::header_len(THIRD_PARTY)]]
     }
 
     fn parse(stdlib: &'static str, third_party: &'static str) -> StubTable {

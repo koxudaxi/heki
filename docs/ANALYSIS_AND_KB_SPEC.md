@@ -3790,7 +3790,8 @@ namespace opens the table: the stubs describe the releases in `range` (their `ME
 at typeshed revision `revision`, which is the provenance of every type the namespace's rows give
 (assumption R10, ARCHITECTURE section 3.4; `StubTable::source`). Each namespace's rows follow as
 one run, and `StubTable` decodes them on the first lookup of a name under the namespace: a
-project that imports none of these libraries pays nothing for their rows. The rows are types and
+project that imports none of these libraries pays nothing for their rows (the header carries a
+digest of the rows, which keys heki's caches in their place). The rows are types and
 signatures only; a library's effects come from the catalog alone (ADR-005), and a catalog row
 answers before them as before the standard library's. A name under a project module is the
 project's, whatever the stubs declare. `tests/sentinel/verify_typeshed_thirdparty.py` checks the
