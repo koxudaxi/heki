@@ -371,7 +371,8 @@ Contracts declare what no type can say. Each kind is an array of tables with its
 A configuration with many tables of one kind repeats the same values in each. A defaults table
 per kind, named `<kind>-defaults` (`[tool.heki.call-owners-defaults]`,
 `[tool.heki.effect-boundaries-defaults]`, and one for each of `write-owners`, `read-owners`,
-`call-owners`, `effect-boundaries`, `readonly-returns`, `invalidation`, and `import-boundaries`),
+`call-owners`, `effect-boundaries`, `readonly-returns`, `invalidation`, `import-boundaries`, and
+`path-boundaries`),
 sets the keys that every table of its kind takes when it does not set them:
 
 ```toml

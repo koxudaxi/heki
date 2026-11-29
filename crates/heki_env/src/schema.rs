@@ -76,6 +76,7 @@ fn tables() -> &'static [Table] {
                 "import-boundaries-defaults",
                 keys_of::<ImportBoundaryRule>(),
             ),
+            defaults("path-boundaries-defaults", keys_of::<PathBoundaryRule>()),
             table("groups", None),
             table(GROUP_TABLE, keys_of::<GroupTable>()),
             table("imports", keys_of::<ImportsConfig>()),

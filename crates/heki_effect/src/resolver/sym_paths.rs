@@ -2,7 +2,9 @@
 //! from the steps [`path_step`] decomposes a value into, with an unknown part kept as unknown.
 
 use super::{PathStep, path_step};
+use heki_ir::walk::{Answer, Budget, Memo};
 use heki_ir::{BuiltinKind, ConstLiteral, Inst, InstKind, VarId};
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 
 /// Where a path starts.
@@ -43,9 +45,6 @@ pub struct SymPath {
 
 /// The segments a path keeps: past them its value is unknown.
 pub const MAX_PATH_SEGMENTS: usize = 16;
-
-/// The values [`sym_path`] reads for one path, at most: past them the path is unknown.
-const MAX_PATH_STEPS: usize = 64;
 
 impl SymPath {
     pub const UNKNOWN: Self = Self {
@@ -140,7 +139,7 @@ impl SymPath {
     }
 }
 
-/// What [`sym_path`] reads besides the instructions.
+/// What [`SymPaths`] reads besides the instructions.
 pub struct PathReads<'r> {
     /// The module whose `__file__` the code reads.
     pub module: &'r str,
@@ -152,33 +151,29 @@ pub struct PathReads<'r> {
     pub phi_inputs: &'r dyn Fn(VarId, &mut Vec<VarId>) -> bool,
 }
 
-/// The symbolic path of `var`: the chain of steps [`path_step`] builds it by, from its base (a
-/// text, `__file__`, a module constant, a call's result, a phi, a loop over a display, the
+/// How far a value's path is read: a chain of steps [`path_step`] builds it by, from its base
+/// (a text, `__file__`, a module constant, a call's result, a phi, a loop over a display, the
 /// unpacking of one). The operands a chain takes (the right side of `/`, the inputs of a phi,
 /// the items of a display) are chains of their own whose operands are read as values only, so
-/// the walk nests two chains deep: a loop's back edge ends there, unknown. Past
-/// [`MAX_PATH_STEPS`] values the path is unknown.
-pub fn sym_path<'i>(
-    def: &impl Fn(VarId) -> Option<&'i Inst>,
-    name_of: &impl Fn(VarId) -> Option<String>,
-    reads: &PathReads<'_>,
-    var: VarId,
-) -> SymPath {
-    let walk = Walk {
-        def,
-        name_of,
-        reads,
-        steps: std::cell::Cell::new(0),
-    };
-    let value = |v: VarId| walk.chain(v, &|w| walk.value(w));
-    walk.chain(var, &value)
+/// the walk nests two chains deep: a loop's back edge ends there, unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Depth {
+    /// A chain whose operands are [`Self::Operand`].
+    Path,
+    /// A chain whose operands are [`Self::Value`].
+    Operand,
+    /// A text, `__file__`, or a module constant; any other value is unknown.
+    Value,
 }
 
-struct Walk<'w, 'r, D, N> {
+/// The symbolic paths of the values of one function (or module body), each decided once per
+/// [`Depth`] and kept, the steps of every walk taken from the owner's `budget`.
+pub struct SymPaths<'w, 'r, D, N> {
     def: &'w D,
     name_of: &'w N,
     reads: &'w PathReads<'r>,
-    steps: std::cell::Cell<usize>,
+    budget: &'w Budget,
+    paths: Memo<(VarId, Depth), SymPath>,
 }
 
 /// One step of a chain after its base, applied innermost first.
@@ -225,25 +220,65 @@ impl SymPath {
     }
 }
 
-impl<'i, D, N> Walk<'_, '_, D, N>
+impl<'w, 'r, 'i, D, N> SymPaths<'w, 'r, D, N>
 where
     D: Fn(VarId) -> Option<&'i Inst>,
     N: Fn(VarId) -> Option<String>,
 {
-    /// Whether the walk may read one more value.
-    fn step(&self) -> bool {
-        self.steps.set(self.steps.get() + 1);
-        self.steps.get() <= MAX_PATH_STEPS
+    pub fn new(def: &'w D, name_of: &'w N, reads: &'w PathReads<'r>, budget: &'w Budget) -> Self {
+        Self {
+            def,
+            name_of,
+            reads,
+            budget,
+            paths: Memo::new(),
+        }
     }
 
-    /// The path of `var` from the base of its chain, its operands read by `operand`.
-    fn chain(&self, var: VarId, operand: &dyn Fn(VarId) -> SymPath) -> SymPath {
+    /// The symbolic path of `var`; open once the owner's budget is spent.
+    pub fn of(&self, var: VarId) -> Answer<SymPath> {
+        let value = |v| self.kept((v, Depth::Value), || self.value(v));
+        let operand = |v| {
+            self.kept((v, Depth::Operand), || {
+                self.chain(v, Depth::Operand, &value)
+            })
+        };
+        (self.paths).ask(self.budget, (var, Depth::Path), || {
+            self.chain(var, Depth::Path, &operand)
+        })
+    }
+
+    /// The path kept for `key`, decided by `decide` the first time.
+    fn kept(&self, key: (VarId, Depth), decide: impl FnOnce() -> SymPath) -> SymPath {
+        // Open: a value being decided, which a loop joins again, or a walk past the budget, whose
+        // owner reports nothing. heki cannot place either.
+        (self.paths.ask(self.budget, key, decide)).open_means(SymPath::UNKNOWN)
+    }
+
+    /// The path of `var` from the base of its chain at `depth`, its operands read by `operand`.
+    /// The walk goes down the chain to its base or to the first value kept before, then keeps
+    /// the path of each value it passed, from the bottom up: every value of a chain is decided
+    /// once, and the asks never nest along it.
+    fn chain(&self, var: VarId, depth: Depth, operand: &dyn Fn(VarId) -> SymPath) -> SymPath {
         let mut ops: Vec<Op> = Vec::new();
+        // Each value passed, with the number of steps of the values above it: its path is the
+        // base with the steps from there on applied.
+        let mut passed: Vec<(VarId, usize)> = Vec::new();
+        let mut seen: FxHashSet<VarId> = FxHashSet::default();
         let mut cur = var;
         let base = loop {
-            if !self.step() {
-                return SymPath::UNKNOWN;
+            // Copies around a loop after a `return` can close a cycle; past the budget the memo
+            // answers open, whatever the walk ends on.
+            let ended = (!seen.insert(cur) || !self.budget.take(1)).then_some(SymPath::UNKNOWN);
+            let kept = || {
+                (cur != var)
+                    .then(|| self.paths.known(&(cur, depth)))
+                    .flatten()
+            };
+            if let Some(base) = ended.or_else(kept) {
+                break base;
             }
+            passed.push((cur, ops.len()));
             let mut inputs = Vec::new();
             if (self.reads.phi_inputs)(cur, &mut inputs) {
                 break SymPath::join_all(inputs.into_iter().map(operand));
@@ -299,15 +334,40 @@ where
                 }
             }
         };
-        ops.into_iter().rev().fold(base, SymPath::then)
+        self.kept_up(base, ops, passed, var, depth)
+    }
+
+    /// The path of the value at the top of a chain: `base` with `ops` applied from the last,
+    /// keeping on the way the path of each value `passed` below the top.
+    fn kept_up(
+        &self,
+        base: SymPath,
+        ops: Vec<Op>,
+        passed: Vec<(VarId, usize)>,
+        top: VarId,
+        depth: Depth,
+    ) -> SymPath {
+        let mut path = base;
+        let mut passed = passed.into_iter().rev().peekable();
+        let mut keep = |path: &SymPath, applied: usize| {
+            while let Some((v, _)) = passed.next_if(|(_, above)| *above == applied) {
+                if v != top {
+                    // Kept before or not, the answer is this one: no step is wasted on it.
+                    let _ = (self.paths).ask(self.budget, (v, depth), || path.clone());
+                }
+            }
+        };
+        keep(&path, ops.len());
+        for (i, op) in ops.into_iter().enumerate().rev() {
+            path = path.then(op);
+            keep(&path, i);
+        }
+        path
     }
 
     /// The path of `var` read as a value: a text, `__file__`, a module constant; any other is
     /// unknown.
     fn value(&self, var: VarId) -> SymPath {
-        if !self.step() {
-            return SymPath::UNKNOWN;
-        }
         match path_step(self.def, self.name_of, var) {
             PathStep::Text(text) => SymPath::of_text(text),
             PathStep::ModuleFile => SymPath::based(PathBase::ModuleFile(self.reads.module.into())),
@@ -315,7 +375,6 @@ where
             _ => SymPath::UNKNOWN,
         }
     }
-
     /// The text of a literal or of a module string constant.
     fn text(&self, var: VarId) -> Option<String> {
         let inst = (self.def)(var)?;

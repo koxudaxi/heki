@@ -109,6 +109,50 @@ def test_b(tmp_path):
 }
 
 #[test]
+fn imported_bases_text_and_name_changes() {
+    let test = r#"import os
+from pathlib import Path
+
+from tests import conftest
+from tests.conftest import DATA, EXPECTED
+
+MINE = DATA / "expected" / "m.txt"
+THEIRS = conftest.DATA / "expected" / "t.txt"
+HERE = os.path.dirname(__file__)
+LEAF = "tests/data/expected/z.txt"
+SUFFIX = "/s.txt"
+
+
+def test_d():
+    open(MINE)
+    open(THEIRS)
+    open(os.path.join(HERE, "data", "expected", "j.txt"))
+    open(str(EXPECTED) + "/c.txt")
+    open(str(EXPECTED) + ".bak")
+    (EXPECTED / "a").with_name("b.txt").read_text()
+    (EXPECTED / "a").with_suffix(".txt").read_text()
+    (EXPECTED / "/etc/passwd").read_text()
+    parts = ("a.txt", "b.txt")
+    (EXPECTED / parts[-1]).read_text()
+    open(str(EXPECTED) + SUFFIX)
+    open(LEAF)
+    open(Path())
+    EXPECTED.parent.with_suffix(".x").read_text()
+"#;
+    let found = reports("path_imported_bases", "", test);
+    assert_eq!(lines(&found), [15, 16, 17, 18, 20, 21, 24, 25], "{found:?}");
+    assert!(
+        found[0]
+            .1
+            .contains("the file of `tests.conftest` / `../data/expected/m.txt`")
+            && found[1]
+                .1
+                .contains("the file of `tests.conftest` / `../data/expected/t.txt`"),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn loops_unpacking_and_unknown_names() {
     let test = r#"from tests.conftest import DATA, EXPECTED
 

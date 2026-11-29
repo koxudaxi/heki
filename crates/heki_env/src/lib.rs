@@ -787,6 +787,7 @@ pub struct HekiConfig {
     pub invalidation_defaults: Option<InvalidationRule>,
     pub effect_boundaries_defaults: Option<EffectBoundaryRule>,
     pub import_boundaries_defaults: Option<ImportBoundaryRule>,
+    pub path_boundaries_defaults: Option<PathBoundaryRule>,
     pub imports: ImportsConfig,
     pub ecosystem: Vec<EcosystemOverride>,
     /// Further files of contract tables, their defaults tables, and groups, relative to this
@@ -1398,6 +1399,7 @@ impl HekiConfig {
         "invalidation-defaults",
         "effect-boundaries-defaults",
         "import-boundaries-defaults",
+        "path-boundaries-defaults",
         "imports",
         "ecosystem",
         "include",
@@ -1900,6 +1902,7 @@ writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
             invalidation_defaults: Some(InvalidationRule::default()),
             effect_boundaries_defaults: Some(EffectBoundaryRule::default()),
             import_boundaries_defaults: Some(ImportBoundaryRule::default()),
+            path_boundaries_defaults: Some(PathBoundaryRule::default()),
             imports: ImportsConfig::default(),
             ecosystem: Vec::new(),
             include: Vec::new(),

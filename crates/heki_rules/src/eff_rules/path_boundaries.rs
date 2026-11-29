@@ -4,7 +4,7 @@
 //!
 //! The calls are the catalogued ones with a `path_access` (the operation and the argument naming
 //! the path); `open` and `Path.open` read only in a mode that reads. The path is the argument's
-//! symbolic path ([`heki_effect::resolver::sym_path`]), placed relative to the project root: a
+//! symbolic path ([`heki_effect::resolver::SymPaths`]), placed relative to the project root: a
 //! module's `__file__` is its file, a module constant has the path its module built
 //! (`ModuleDecls::path_constants`, through imports). A path at or below a root is reported, the
 //! result of a `sanitizers` function only when it is listed, and a path heki cannot place (a
@@ -16,10 +16,10 @@ use super::names_function;
 use crate::mut_rules::{CallInst, Overrides, contract_places, reports_unresolved};
 use crate::{CheckContext, ModuleUnit, RuleConfigError, eff_rules::scope_entries};
 use heki_diagnostics::Diagnostic;
-use heki_effect::resolver::{PathBase, PathReads, PathSegment, SymPath, sym_path};
+use heki_effect::resolver::{PathBase, PathReads, PathSegment, SymPath, SymPaths};
 use heki_effect::{Callee, FuncKey, TypeCtx, Val};
 use heki_env::PathBoundaryRule;
-use heki_ir::walk::FnShape;
+use heki_ir::walk::{Budget, FnShape};
 use heki_ir::{ConstLiteral, InstKind, IrFunction, VarId};
 use heki_kb::{ArgSlot, PathOp};
 use rustc_hash::FxHashMap;
@@ -195,6 +195,9 @@ fn check_function(
         text: &text,
         phi_inputs: &phi_inputs,
     };
+    let budget = Budget::of_function("EFF202 path boundaries", f);
+    let paths = SymPaths::new(&def, &name_of, &reads, &budget);
+    let mut found = Vec::new();
     for inst in f.blocks.iter().flat_map(|b| &b.insts) {
         let Some(call) = CallInst::of(&inst.kind) else {
             continue;
@@ -222,7 +225,8 @@ fn check_function(
         if reads_file == Some(false) {
             continue;
         }
-        let path = sym_path(&def, &name_of, &reads, path_var);
+        // Open only past the budget, whose function gets no finding (below).
+        let path = paths.of(path_var).open_means(SymPath::UNKNOWN);
         for b in boundaries.iter().filter(|b| b.forbid.contains(&access.op)) {
             // An `open` below a root in a mode heki cannot read may read it.
             let place = match (reads_file, place(cx, b, &path)) {
@@ -238,9 +242,12 @@ fn check_function(
                 b,
                 &path,
                 &place,
-                out,
+                &mut found,
             );
         }
+    }
+    if !budget.spent() {
+        out.append(&mut found);
     }
 }
 

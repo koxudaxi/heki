@@ -66,7 +66,7 @@ pub use forwarded::{ForwardedReturn, ForwardingCall};
 pub use handed::{CalledMember, HandingCall};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
-pub use sym_paths::{MAX_PATH_SEGMENTS, PathBase, PathReads, PathSegment, SymPath, sym_path};
+pub use sym_paths::{MAX_PATH_SEGMENTS, PathBase, PathReads, PathSegment, SymPath, SymPaths};
 pub(crate) use type_names::type_expression_text;
 
 /// The derived indexes of a [`ProjectDecls`] version (`ProjectDecls::index_changes`).
@@ -1708,7 +1708,7 @@ pub struct ModuleDecls {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub file_constants: BTreeSet<String>,
     /// Module-level names bound once, outside a loop, under the conditions of
-    /// [`Self::file_constants`], to a value built as a path ([`sym_path`]) from `__file__`, from
+    /// [`Self::file_constants`], to a value built as a path ([`SymPaths`]) from `__file__`, from
     /// the file system's root, or from the working directory
     /// (`EXPECTED = Path(__file__).parent / "data"`), with that path
     /// ([`ProjectDecls::path_constant`]).
@@ -10057,6 +10057,24 @@ fn path_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeMap<Stri
     let def = |v| shape.inst(v);
     let no_phis = |_: VarId, _: &mut Vec<VarId>| false;
     let texts = |_: &Inst| None;
+    // The module body reads its own constants as the values it bound, and an imported name or
+    // another module's attribute (`conftest.DATA`) as the import's value: a path starting where
+    // that module's constant does.
+    let constant = |inst: &Inst| match &inst.kind {
+        InstKind::Import { dst, .. } | InstKind::AttrLoad { dst, .. } => Some(SymPath {
+            base: PathBase::Constant(name_of(*dst)?),
+            segments: Vec::new(),
+        }),
+        _ => None,
+    };
+    let reads = PathReads {
+        module: &input.module_name,
+        constant: &constant,
+        text: &texts,
+        phi_inputs: &no_phis,
+    };
+    let budget = Budget::of_function("heki_effect::resolver::path_constants", body);
+    let paths = SymPaths::new(&def, &name_of, &reads, &budget);
     for bb in body.blocks.iter().filter(|b| shape.loop_depth(b.id) == 0) {
         for inst in &bb.insts {
             let InstKind::StoreGlobal { name, value } = &inst.kind else {
@@ -10066,32 +10084,16 @@ fn path_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeMap<Stri
             {
                 continue;
             }
-            let constant = |inst: &Inst| match &inst.kind {
-                InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
-                    out.get(name).cloned().or_else(|| {
-                        let fqn = decls.fixed_import(name)?;
-                        Some(SymPath {
-                            base: PathBase::Constant(fqn.clone()),
-                            segments: Vec::new(),
-                        })
-                    })
-                }
-                _ => None,
+            // Past the module's budget a value is no path constant: its reads are unplaced.
+            let path = paths.of(*value).open_means(SymPath::UNKNOWN);
+            // An import alone binds no path of this module: the other module's constant is read
+            // through the import.
+            let placed = match path.base {
+                PathBase::ModuleFile(_) | PathBase::Absolute | PathBase::WorkingDirectory => true,
+                PathBase::Constant(_) => !path.segments.is_empty(),
+                PathBase::Result(_) | PathBase::Unknown => false,
             };
-            let reads = PathReads {
-                module: &input.module_name,
-                constant: &constant,
-                text: &texts,
-                phi_inputs: &no_phis,
-            };
-            let path = sym_path(&def, &name_of, &reads, *value);
-            if matches!(
-                path.base,
-                PathBase::ModuleFile(_)
-                    | PathBase::Absolute
-                    | PathBase::WorkingDirectory
-                    | PathBase::Constant(_)
-            ) {
+            if placed {
                 out.insert(name.clone(), path);
             }
         }
@@ -11629,7 +11631,7 @@ const PATH_METHODS: &[&str] = &[
     "absolute",
 ];
 
-/// How a value is built, as far as the path walks ([`names_a_file`], [`sym_path`]) read it.
+/// How a value is built, as far as the path walks ([`names_a_file`], [`SymPaths`]) read it.
 pub(crate) enum PathStep<'i> {
     /// A string literal.
     Text(&'i str),

@@ -18,7 +18,7 @@
 ## Features
 
 - [State Ownership and Mutation](https://heki.koxudaxi.dev/ownership/): heki finds in-place changes of read-only parameters, cached results, and frozen fields, and enforces your own rules about who may change, read, or call what
-- [Async and Execution Effects](https://heki.koxudaxi.dev/effects/): heki finds blocking calls in async code, database queries and clients in loops, and lock and task hazards, keeps scopes free of an effect with effect-boundaries, and reports functions that gained an effect with heki snapshot
+- [Async and Execution Effects](https://heki.koxudaxi.dev/effects/): heki finds blocking calls in async code, database queries and clients in loops, and lock and task hazards, keeps scopes free of an effect with effect-boundaries and away from the files below a directory with path-boundaries (experimental), and reports functions that gained an effect with heki snapshot
 - [Imports and Module Boundaries](https://heki.koxudaxi.dev/imports/): heki finds import cycles, import-order crashes, and test or development code loaded by a package, enforces import-boundaries contracts, and shows what a module loads with heki inspect --imports (all experimental)
 - [Proven Rewrites (Performance)](https://heki.koxudaxi.dev/fixes/): heki check --fix rewrites an OPT finding only when heki proves that the rewrite keeps what the program does
 - [Configuration Advice](https://heki.koxudaxi.dev/recommend/): heki recommend analyzes a project as heki check does and prints advice on its configuration, with counts from the project and the keys to add to [tool.heki]
