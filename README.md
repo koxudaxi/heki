@@ -209,8 +209,8 @@ can miss a rule written in its instructions, but not a contract that `heki check
   cannot come back unnoticed ([Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines)).
 - With `baseline-reasons = "required"`, every baseline entry is in a group that says why it is
   still there ([Reasons for entries](https://heki.koxudaxi.dev/adoption/#reasons-for-entries)).
-- With `unused-allowances = "error"`, an exception in an owner, `import-boundaries`, or
-  `invalidation` contract that no longer allows any access fails the run, so it cannot hide a later break ([Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances)).
+- With `unused-allowances = "error"`, an exception in an owner, `import-boundaries`,
+  `invalidation`, or `effect-boundaries` contract that no longer allows any access fails the run, so it cannot hide a later break ([Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances)).
 - Run `heki check --report-suppressed <PATH>` in CI: it lists every inline `# heki: ignore` and `# noqa`
   that silences a report, and every report a contract's `exempt-decorators` hid, so a change that goes around a wall shows in review ([details](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)).
 - A contract's `message` starts the help line of its reports, so the agent reads it as the fix.
