@@ -162,6 +162,9 @@ pub struct LintConfig {
     /// exact sites, a group of fewer modules) fails `heki check`, as one that matched no report
     /// does. Defaults to `false`: such an entry gets a note.
     pub baseline_exact: Option<bool>,
+    /// `"required"`: a baseline entry in no group (of a version 4 baseline, whose groups give
+    /// reasons) fails `heki check`. Defaults to `"optional"`.
+    pub baseline_reasons: Option<Reasons>,
 }
 
 impl LintConfig {

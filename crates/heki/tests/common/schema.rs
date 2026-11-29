@@ -75,6 +75,16 @@ fn check(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut Vec
                     errors.push(format!("{here}: {value} is above {rule}"));
                 }
             }
+            // The one pattern the schemas use: a string that is not blank.
+            "pattern" => {
+                assert_eq!(
+                    rule, r"\S",
+                    "the schema uses a pattern the test does not check"
+                );
+                if value.as_str().is_some_and(|v| v.trim().is_empty()) {
+                    errors.push(format!("{here}: {value} is blank"));
+                }
+            }
             "minItems" | "maxItems" => {
                 let bound = rule.as_u64().unwrap();
                 let len = value.as_array().map(|a| a.len() as u64);

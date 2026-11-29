@@ -143,6 +143,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.unmatched-paths", r#""error""#),
     ("lint.unmatched-contract-entries", r#""error""#),
     ("lint.baseline-exact", "true"),
+    ("lint.baseline-reasons", r#""required""#),
     ("name", r#""generation-store""#),
     ("targets", r#"["pkg.model.DataModel.fields"]"#),
     ("message", r#""use GenerationStore.set_fields() instead""#),

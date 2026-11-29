@@ -205,6 +205,8 @@ in its instructions, but not a contract that `heki check` enforces:
   group that says why ([Reasons for allowances](configuration.md#reasons-for-allowances)).
 - With `baseline-exact = true`, a baseline entry that can shrink fails the run, so a fixed finding
   cannot come back unnoticed ([Exact baselines](adoption.md#exact-baselines)).
+- With `baseline-reasons = "required"`, every baseline entry is in a group that says why it is
+  still there ([Reasons for entries](adoption.md#reasons-for-entries)).
 - With `unused-allowances = "error"`, an exception in an owner contract that no longer allows
   any access fails the run, so it cannot hide a later break ([Unused allowances](configuration.md#unused-allowances)).
 - Run `heki check --report-suppressed <PATH>` in CI: it lists every inline `# heki: ignore` and `# noqa`

@@ -214,6 +214,8 @@ in its instructions, but not a contract that `heki check` enforces:
   group that says why ([Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances)).
 - With `baseline-exact = true`, a baseline entry that can shrink fails the run, so a fixed finding
   cannot come back unnoticed ([Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines)).
+- With `baseline-reasons = "required"`, every baseline entry is in a group that says why it is
+  still there ([Reasons for entries](https://heki.koxudaxi.dev/adoption/#reasons-for-entries)).
 - With `unused-allowances = "error"`, an exception in an owner contract that no longer allows
   any access fails the run, so it cannot hide a later break ([Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances)).
 - Run `heki check --report-suppressed <PATH>` in CI: it lists every inline `# heki: ignore` and `# noqa`
@@ -3061,6 +3063,7 @@ the installed release changed, and the changelog on GitHub lists every release.
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing). |
 | `baseline-exact` | `false` | `true`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) entry that can shrink fails `heki check` with exit code 1, as one that matched no report does with `report-unused-suppressions`: a smaller count, fewer exact sites, a group of fewer modules. See [Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines). |
+| `baseline-reasons` | `"optional"` | `"required"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) entry in no group fails `heki check` with exit code 1. Groups of version 4 baselines give entries a reason. See [Reasons for entries](https://heki.koxudaxi.dev/adoption/#reasons-for-entries). |
 
 - A rule is named by its code (`EFF101`), its name (`async-blocking-call`), a code prefix
   (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error.
@@ -5210,6 +5213,53 @@ error: baseline entry app/x.py::f MUT204 `app.db:Session.commit` can shrink 2 ->
 - A heuristic report that the run withholds (an exact rule's report without `--heuristic`)
   counts for its entry, so an entry it fills is no error.
 
+### Reasons for entries
+
+A baseline that shrinks over time can say why each part of it is still there. Give it
+`version = 4`, declare `[[groups]]` with a `name` and a `reason`, and put an entry in one with
+`group`:
+
+```toml
+version = 4
+
+[[groups]]
+name = "legacy-sleeps"
+reason = "Predates the async rule; shrink only."
+
+[[entries]]
+path = "app/jobs.py"
+qualname = "refresh"
+rule_code = "EFF101"
+target = "time.sleep"
+count = 2
+heuristic = 1
+group = "legacy-sleeps"
+```
+
+- Groups are no part of a key or a count: an entry in a group allows what it allows without one.
+- `--update-baseline` keeps the group of every entry it keeps, also of an entry that shrinks,
+  and of the [import cycle groups](https://heki.koxudaxi.dev/adoption/#import-cycle-groups) an entry shrinks or splits to (when all
+  the entries holding one name the same group). It never puts a new entry in a group, and drops
+  a group left without entries. It writes `version = 4` only while the file has a group, and
+  `version = 3` otherwise.
+- With `baseline-reasons = "required"`, every entry in no group is an error (exit code 1):
+
+  ```toml
+  [tool.heki.lint]
+  baseline-reasons = "required"
+  ```
+
+  ```console
+  $ heki check
+  error: baseline entry app/api.py::get_user EFF101 `requests.get` is in no group (`lint.baseline-reasons = "required"`)
+  ```
+
+  Every run that compares with the baseline judges every entry, whatever its paths:
+  `--update-baseline` writes the entries it records in no group, for you to give them one.
+- A reason may not be blank, a group name is declared once, an entry names a declared group,
+  and a file of an earlier version has no groups: each is an error (exit code 2). heki 0.12.0
+  and earlier cannot read version 4.
+
 ### What an entry allows
 
 Each entry counts violation sites, not reports (`sites` in JSON output):
@@ -5242,6 +5292,8 @@ heki 0.5.0 and earlier cannot read:
   is no regression.
 - `--update-baseline` compares in the file's own terms first, so nothing that grew is taken in,
   then rewrites the file.
+
+A version 4 file is a version 3 file with [groups](https://heki.koxudaxi.dev/adoption/#reasons-for-entries).
 
 A version this heki does not know is an error, and so is a file listing one entry twice (a hand
 merge of two baselines).
@@ -5853,6 +5905,7 @@ Options:
           - baseline-1:          A Ratchet baseline file, version 1 (counts diagnostics)
           - baseline-2:          A Ratchet baseline file, version 2 (counts violation sites)
           - baseline-3:          A Ratchet baseline file, version 3 (counts sites and the heuristic ones)
+          - baseline-4:          A Ratchet baseline file, version 4 (version 3 with groups that give entries a reason)
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
           - rule-1:              The output of `heki rule --output-format json`
@@ -6440,7 +6493,8 @@ and coding agents can check what they read. The schemas are in
 | Effect summary snapshot | `heki snapshot --write`, or `heki snapshot` on stdout | [summary-snapshot-1](https://heki.koxudaxi.dev/schemas/summary-snapshot-1.json) |
 | Ratchet baseline, version 1 | files written before baselines counted sites | [baseline-1](https://heki.koxudaxi.dev/schemas/baseline-1.json) |
 | Ratchet baseline, version 2 | files that count sites | [baseline-2](https://heki.koxudaxi.dev/schemas/baseline-2.json) |
-| Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline` | [baseline-3](https://heki.koxudaxi.dev/schemas/baseline-3.json) |
+| Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline`, for a file without groups | [baseline-3](https://heki.koxudaxi.dev/schemas/baseline-3.json) |
+| Ratchet baseline, version 4 | `heki check --baseline FILE --update-baseline`, for a file with [groups](https://heki.koxudaxi.dev/adoption/#reasons-for-entries) | [baseline-4](https://heki.koxudaxi.dev/schemas/baseline-4.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](https://heki.koxudaxi.dev/schemas/inspect-1.json) |
 | Import facts | `heki inspect --imports MODULE --output-format json` | [inspect-imports-1](https://heki.koxudaxi.dev/schemas/inspect-imports-1.json) |
 | Rule metadata | `heki rule [CODE] --output-format json` | [rule-1](https://heki.koxudaxi.dev/schemas/rule-1.json) |
