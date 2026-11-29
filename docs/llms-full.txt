@@ -4441,24 +4441,28 @@ A name heki cannot tell (a parameter, `"pkg" + name`, a namespace package withou
 `__init__.py`) stays a read of the environment, and so does an import of a module the project
 does not have. A `call-targets` entry naming `importlib.import_module` matches every call of it.
 
-`writes-environment` needs no targets either. A variable the process sets for itself is read
-by every later `os.getenv` and inherited by every child process, so a library function that
-sets one changes what code far from it does, depending on the order the calls ran in. The
+`writes-environment` needs no targets either. A variable the process sets for itself is
+inherited by every child process it starts later, and a change through `os.environ` is also
+what every later `os.getenv` reads (`os.putenv` changes the process environment only, not
+`os.environ`), so a library function that sets one changes what code far from it does,
+depending on the order the calls ran in. Binding another mapping to the name
+(`os.environ = {}`) changes no variable and is not reported. The
 ecosystem catalog tags the calls `os.putenv` and `os.unsetenv`, and the mappings `os.environ`
 and `os.environb`, whose entries a function changes by an item store or `del`, by an in-place
 method (`update`, `pop`, `setdefault`, `clear`, `popitem`, `|=`), or by a patch call of a test
 (`monkeypatch.setenv`, `monkeypatch.delenv`, `monkeypatch.setitem(os.environ, ...)`,
 `mock.patch.dict(os.environ, ...)`). A copy (`os.environ.copy()`, `{**os.environ, "K": v}`)
 passed to a child process as `env=` writes nothing. `allowed-callees` names the callees that
-may set the environment (a project function, or `os.putenv` itself). One report per scope
-function names the first write it reaches and counts every one.
+may set the environment (a project function outside the scopes, or `os.putenv` itself); a
+function the scopes select is checked itself, whatever `allowed-callees` says. One report per
+scope function names the first write it reaches and counts every one.
 
 ```toml
 [[tool.heki.effect-boundaries]]
 name = "library-sets-no-env"
 scopes = ["app.core.*"]
 forbid = ["writes-environment"]
-allowed-callees = ["app.core.proc:run_child"]
+allowed-callees = ["app.proc:run_child"]
 ```
 
 - Each scope function is checked through any number of calls.
@@ -11566,9 +11570,11 @@ count for a read.
     `clear`, `popitem`, `|=`), and the patch calls of tests (`monkeypatch.setenv`,
     `monkeypatch.delenv`, `monkeypatch.setitem(os.environ, ...)`, `mock.patch.dict(os.environ,
     ...)`). A copy (`os.environ.copy()`, `{**os.environ, "K": v}`) is a new mapping: changing
-    it writes nothing. Code that sets a variable for the whole process makes every later read
-    of it, and every child process, depend on the order the code ran in; a function that
-    builds an environment for a child process passes a copy (`env=`) instead;
+    it writes nothing, and neither does binding another mapping to the name (`os.environ =
+    {}`). Code that sets a variable for the whole process makes every child process started
+    later, and, through `os.environ`, every later `os.getenv` (`os.putenv` leaves
+    `os.environ` as it was), depend on the order the code ran in; a function that builds an
+    environment for a child process passes a copy (`env=`) instead;
   - `mutates-params`: mutating a parameter, its attributes, or its contents, also an object it
     holds as an item or an element (`p["k"].append(x)`, `for row in p: row.clear()`), directly
     or through a shallow copy of it (`dict(p)["k"].append(x)`), unless the function gave that

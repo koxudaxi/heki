@@ -1623,7 +1623,8 @@ impl<'r> Boundary<'r> {
 
     /// How `writes-environment` forbids `access`, if it does: a call of a function the
     /// ecosystem catalog tags as one changing the environment variables (`os.putenv`), or a
-    /// change of an entry of a mapping it tags (`os.environ`).
+    /// change of an entry of a mapping it tags (`os.environ`). Binding another mapping to the
+    /// name (`os.environ = {}`, `mock.patch("os.environ", {})`) changes no variable.
     fn forbids_environment_write(
         &self,
         cx: &CheckContext<'_>,
@@ -1638,9 +1639,8 @@ impl<'r> Boundary<'r> {
         };
         match access.kind {
             AccessKind::Call => tagged(EnvironmentWrite::Call).then_some(EnvironmentUse::Call),
-            AccessKind::Write(_) => {
-                tagged(EnvironmentWrite::Items).then_some(EnvironmentUse::Write)
-            }
+            AccessKind::Write(kind) => (!kind.rebinds() && tagged(EnvironmentWrite::Items))
+                .then_some(EnvironmentUse::Write),
             AccessKind::Read
             | AccessKind::ImportProbe
             | AccessKind::NamespaceRead(_)

@@ -6119,6 +6119,17 @@ impl<'a> Extractor<'a> {
                 // `self.items |= other` changes the container before storing it back.
                 self.container_change(*lhs, ContainerChange::Resizes, span);
             }
+            // `os.environ |= d`: the in-place operator of a container outside the project
+            // changes its entries; the store back binds the name again.
+            InstKind::BinOp {
+                op,
+                lhs,
+                in_place: true,
+                ..
+            } if self.outside_holder(*lhs).is_some() => {
+                let key = (None, EntryKey::Written);
+                self.container_mut(*lhs, op.in_place_method(), false, None, key, span);
+            }
             // A value stored in a module global or a closure variable outlives the call.
             InstKind::StoreGlobal { name, value } => {
                 self.note_escape(*value);

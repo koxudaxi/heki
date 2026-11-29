@@ -88,6 +88,10 @@ def changes_a_copy() -> dict[str, str]:
 
 def builds_a_child_environment() -> dict[str, str]:
     return {**os.environ, "A": "1"}
+
+
+def rebinds_the_mapping() -> None:
+    os.environ = {}
 "#;
 
 /// Line, target, and message of each report of `tree` (`(path, text)` pairs written next to
@@ -358,6 +362,7 @@ fn write_owners_on_os_environ_count_in_place_methods_and_test_patches() {
             ("pkg/generate.py", 42, "by_in_place_or"),
             ("pkg/generate.py", 59, "by_alias"),
             ("pkg/generate.py", 63, "by_imported_name"),
+            ("pkg/generate.py", 82, "rebinds_the_mapping"),
             ("tests/test_env.py", 6, "test_setenv"),
             ("tests/test_env.py", 10, "test_delenv"),
             ("tests/test_env.py", 14, "test_setenv_other"),
@@ -370,7 +375,7 @@ fn write_owners_on_os_environ_count_in_place_methods_and_test_patches() {
     let allowing = owners.replace("[\"pkg.cli:main\"]", "[\"pkg.cli:main\", \"tests.*\"]");
     let found = reports("env_write_owners_tests", "\"MUT201\"", &allowing, &tree);
     assert!(found.iter().all(|(path, ..)| path == "pkg/generate.py"));
-    assert_eq!(found.len(), 12);
+    assert_eq!(found.len(), 13);
 }
 
 #[test]
