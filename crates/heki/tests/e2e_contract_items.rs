@@ -558,3 +558,81 @@ fn an_entry_changed_in_place_has_the_key_it_was_read_under() {
         ]
     );
 }
+
+const TYPED: &str = r#"from pkg.containers import Imports
+
+
+def add_typing(imports: Imports, name: str) -> None:
+    imports["typing"].add(name)
+
+
+def every_item(imports: Imports) -> None:
+    for names in imports.values():
+        names.discard("x")
+
+
+def entry_returned(imports: Imports) -> None:
+    imports.get("typing", set()).add("x")
+"#;
+
+/// With the items of the class typed by its base's arguments (`set[str]`), the change of an
+/// entry through a method of the item's class resolves, and stays a write of the entry it was
+/// read under: an effect boundary reporting unresolved calls names it, and reports no call. An
+/// entry `get` returns is the one of its key; one `values` hands out has a key heki cannot
+/// tell.
+#[test]
+fn a_typed_item_changed_in_place_is_a_write_of_its_entry() {
+    let contracts = "[[tool.heki.write-owners]]\nname = \"typing\"\n\
+         targets = ['pkg.containers.Imports[\"typing\"]']\n\
+         allowed-writers = [\"pkg.containers.*\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"typing-fixed\"\n\
+         scopes = [\"pkg.typed.*\"]\nforbid = [\"writes-targets\"]\n\
+         write-targets = ['Imports[\"typing\"]']\nunresolved = \"report\"\n";
+    let p = items_project("items_typed", contracts);
+    p.write("pkg/typed.py", TYPED);
+    let diags = diagnostics(&p);
+    let t = "pkg/typed.py";
+    let mut in_typed: Vec<_> = (found(&diags).into_iter())
+        .filter(|(path, ..)| path == t)
+        .collect();
+    in_typed.sort();
+    let unknown = "typing-fixed:Imports[?]";
+    assert_eq!(
+        in_typed,
+        vec![
+            d(
+                t,
+                5,
+                "EFF201",
+                "add_typing",
+                "typing-fixed:Imports[\"typing\"]"
+            ),
+            d(
+                t,
+                5,
+                "MUT201",
+                "add_typing",
+                "pkg.containers.Imports[\"typing\"]"
+            ),
+            d(t, 10, "EFF201", "every_item", unknown),
+            d(
+                t,
+                14,
+                "EFF201",
+                "entry_returned",
+                "typing-fixed:Imports[\"typing\"]"
+            ),
+            d(
+                t,
+                14,
+                "MUT201",
+                "entry_returned",
+                "pkg.containers.Imports[\"typing\"]"
+            ),
+        ]
+    );
+    assert_eq!(
+        message_at(&diags, t, 5),
+        "`add_typing` writes `Imports[\"typing\"]` (in place inside an item), which effect boundary `typing-fixed` forbids"
+    );
+}

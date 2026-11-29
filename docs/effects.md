@@ -41,6 +41,29 @@ makes per item, and `EFF103` a query `f` sends per item. Through a pool both rep
 changes in them does not reach the caller, and rules that follow changes to the caller's objects
 do not follow it there.
 
+A function handed to a project helper runs where the helper calls it. heki follows a helper that
+calls its parameter (`each(items, visit)` calling `visit(item)`), directly, in a nested function,
+or by handing the parameter on to another project function: by name, as an attribute of an import
+(`helpers.each(items, visit)`), or as a method of its own receiver (`self.each(items, visit)`,
+where every project implementation of the method may run). A module handed as an argument is
+followed too: a helper that calls a member of a parameter with no annotation or one annotated
+`types.ModuleType` (`c.save(item)`) runs the module's function of that name when the caller
+passes a project module, also one that a function returns on every path. Whether and on which
+paths the helper calls what it is handed is the helper's, so `EFF101` reports a blocking call
+reached this way as heuristic (with `--heuristic`). Nothing runs on the caller's thread through
+a generator function, an `async def` the call does not await, or a function an offloading
+decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
+helper, a function the helper hands the value on to, or the function handed over.
+
+In an [effect boundary](#contracts-for-execution-effects) (`EFF201`, heuristic, contract), a
+call of such a parameter is judged by what every followed call binds it to: the functions, or
+the modules' functions of the member's name, and their effects. With `unresolved = "report"`,
+the call stays a call heki cannot resolve when the parameter is the scope function's own, an
+argument is unpacked with `*`, the parameter is rebound before the call, a nested function runs
+away from the function that defines it, or the member is a class (constructing it is not
+followed). Only modules are followed for members: an instance passed in place of the module, a
+method's receiver (`self`), and a parameter annotated with a class are not.
+
 The first page of the docs shows [`EFF101` two helpers below an `async def` and `EFF103` one helper below a loop](index.md), with their output.
 
 The chain a blocking-call report shows (`EFF101`, both tiers, and `EFF105`) is one real path to the call, chosen in this order: a path the call's arguments allow (a helper that dispatches on `isinstance(item, Response)` shows the branch an argument of known class takes), then a path on the normal flow before one through cleanup code (an `except` handler or a `finally` body), then the shortest. Which path is shown never decides whether the report exists or its tier. Output folds many reports into one (`(+N more)`) only when they reach the same blocking call through the same helper: sites that call one API directly still fold together, and sites that reach different blocking calls through different helpers stay separate groups.
@@ -251,6 +274,10 @@ The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-n
 A value that an annotation declares as a union of up to eight classes is each of them, so a call on it reaches the method of each class; a union that different assignments join keeps three. A loop over a `TypedDict`'s keys or items that calls `setattr(obj, name, value)` writes the keys the class declares only for a closed `TypedDict` (`closed=True`, or a base that is closed). For an open one the write stays an attribute named at run time (`unresolved-writes`), because a subclass value may carry more keys.
 
 A `scopes` or `allowed-callees` entry naming a method (`Class.method`) names that method only. With `include-overrides = true` in the boundary (or in its [defaults table](configuration.md#defaults-for-the-tables-of-a-kind)) it also names the overrides in the project subclasses of `Class`, nested scopes included, so a subclass written later is in scope or allowed with no change of the configuration. The key is off by default for that reason.
+
+`read-universe` and `allow-reads` keep a scope's reads to a list, the way `write-universe` and `allow-writes` do for writes (opt-in, contract). A reached read of a `Class.attr` entry of `read-universe` that no `allow-reads` entry names is reported under `EFF201`, in every form `reads-targets` follows. With `unresolved = "report"` the boundary also reports a read it cannot tell: an attribute of an object of unknown class, or one under a name computed at run time (`getattr(x, name)`, `obj.__dict__[key]`, `vars(obj).pop(key)`, `obj.__dict__.popitem()`).
+
+A call that heki resolves to many functions, such as one through a table of more than eight entries, is judged by `allowed-callees` when the list names every function it may reach. The call no longer stays unresolved past the candidate limit.
 
 ## 📸 Public API effect changes across pull requests
 

@@ -750,7 +750,8 @@ on, holds in each field what the call constructing it bound there, for as long a
 store raises (`AttributeError` on a named tuple, `FrozenInstanceError` on a frozen dataclass).
 The class's generated constructor takes its fields in order (`ClassDecl::init_fields`,
 `ProjectDecls::constructor_fields`: a dataclass's dataclass bases first, a field it declares again
-keeping the base's place, the keyword-only ones after the others), unless the class defines
+keeping the base's place, the keyword-only ones after the others, each class's own fields
+keyword-only by its own `kw_only=`, `KW_ONLY` or field setting), unless the class defines
 `__init__`, `__new__`, `__post_init__`, `__setattr__`, `__getattr__`, or `__getattribute__`, an
 `InitVar`, or a field specifier heki does not read, has a metaclass heki does not know, or a base
 that is no such class or plain base. Calling exactly such a class (a name, not `cls`, which may be
@@ -961,8 +962,12 @@ calling it constructs the class or a subclass, whatever the class's name holds
 (`factory or Base`) is taken for the class object.
 
 A value bound to one of several named objects (a branch `f = a if c else b`, the values of a
-table) is one of them (`Ty::OneOf`, at most `MAX_NAMED`, eight): a call runs every one, which must
-bind a receiver alike. A module global bound once, by the module body outside a loop, to a dict
+table) is one of them (`Ty::OneOf`, at most `MAX_NAMED`, as many as a table's entries, 256;
+a value of more has no type, so a chain of merges stops growing there): a call runs every one,
+which must bind a receiver alike. A call that may run more project functions than `CHA_CANDIDATE_LIMIT`
+(eight), through such a value, the implementations of a method, or the getters of a property,
+is not followed (`Callee::TooMany`), and keeps the functions when heki lists them all, which an
+effect boundary judges by its `allowed-callees`. A module global bound once, by the module body outside a loop, to a dict
 display with string-literal keys and no `**` entry, some value of which is a function, a class,
 a partial object, or an instance whose fields hold such objects (`types::Args::Fields`), and
 that no code changes in place (through its name or a module object,
@@ -1044,7 +1049,10 @@ project stores there, which pass 2 decides (`ProjectDecls::held_attr`): the attr
 3 type when it is an instance of one class and every class whose code may store into the
 instance stores it only through `self` in its own methods. A store through another receiver of
 the class, from another module, or through a receiver of no class heki knows anywhere in the
-project (`app.db = v`, `StoresElsewhere::untyped_attrs`, which may be such an instance), a store
+project (`app.db = v`, `StoresElsewhere::untyped_attrs`, which may be such an instance), a
+deletion where a class an instance may be of binds the name at class level, which a read after
+it finds (`del app.db`, any receiver: `ProjectDecls::class_binding`,
+`StoresElsewhere::untyped_deleted`), a store
 of a value the `None` constant reaches (`Database(url) if url else None`), and an annotation of
 the attribute allowing `None` leave it open (`ClassDecl::unowned_attrs`); a value an annotation
 allowing `None` types elsewhere (a parameter `db: Database | None`) is the class it names, as
@@ -1714,8 +1722,9 @@ run it: a private coroutine that is only scheduled (`asyncio.create_task`) repor
 A function decorated with a catalog entry offloading argument 0, applied directly or as a factory
 (`@sync_to_async`, `@sync_to_async(thread_sensitive=False)`), is `d(f)`: calling it is a call of
 `d` with the function as its offloaded argument (`FunctionDecl::offloaded_by`, resolved through
-imports and re-exports when the declarations are completed; every definition of the name must be
-decorated so), and its body runs at the call on a worker thread: a site of its own, whose
+imports and re-exports when the declarations are completed from the objects pass 1 binds the
+decorators' heads to, `FunctionDecl::decorator_objects`, which another module's completion reads
+the same way; every definition of the name must be decorated so), and its body runs at the call on a worker thread: a site of its own, whose
 `CallSite::runner` is `Runner::Worker`. The callable an offloading API is given runs so too, as a call of the
 project function with the positional arguments after it (`asyncio.to_thread(f, a)` calls `f(a)`,
 `loop.run_in_executor(None, f, a)` and a `concurrent.futures` executor's `ex.submit(f, a)` too;
@@ -1763,12 +1772,17 @@ callable per item and a sync-facade API resolve a `functools.partial` object to 
 calls, the arguments it holds binding the leading parameters (`partial(f, a)` handed to `map`
 calls `f(a, item)`); an offloading API's partial is not followed, since `MUT202` matches a
 worker's site to the arguments after the callable again (`site_call`). A callable a project
-callee calls through the parameter the call binds (`FunctionDecl::calls_params`) gets a site with
-`Runner::Helper` at the call: it runs on the caller's thread, but whether and on which paths the
+callee calls through the parameter the call binds (`FunctionDecl::calls_params`), or the function
+of a project module the call binds whose member of that name the callee calls
+(`FunctionDecl::calls_members`, `c.name(f)`), gets a site with `Runner::Helper` at the call: it runs on the caller's thread, but whether and on which paths the
 callee calls it are the callee's, so no fact of the site holds on every path (`EFF101` reports it
 as reached); a callee an API runs on a worker runs it there, so its site takes the worker's
-runner and `offloads_to`; and a generator function, or an `async def` the callee does not await,
-gets no site, since calling it runs no body.
+runner and `offloads_to`; a function an offloading decorator runs on a worker gets the worker's
+site, as any call of it does; and a generator function, or an `async def` the callee does not
+await, gets no site, since calling it runs no body. A callee whose body does not run at the call
+on the caller's thread (`FunctionDecl::runs_body_at_call`: a generator function, an `async def`
+the call does not await, or one an offloading decorator runs on a worker) neither runs what it
+is handed there nor hands a parameter on to what it calls (`handed::complete`).
 
 Early Cutoff compares summaries without their source positions, so an edit that only moves code
 changes no caller's facts. The positions callers copy (call chains, write sites) are still
@@ -3653,7 +3667,18 @@ calls no `vars()` or `exec`), when no class along the MRO may be a data type (a 
 enumerations, a dataclass) and no project class along it names a metaclass. Neither holds when a
 project class along the MRO binds `__new__`, `_missing_` (a member it makes may hold any value),
 `value` or `_value_` (also through `self`, as `__init__` may); and a `match` class pattern
-narrows its subject as `isinstance` does (`IrFunction::class_patterns`).
+narrows its subject as `isinstance` does (`IrFunction::class_patterns`);
+and an instance of a project class deriving from a generic
+container class with arguments is, for the library methods it inherits, an instance of that
+class with those arguments (`ClassDecl::container_base`, the type the base's text names as an
+annotation; `ProjectDecls::library_view`), unless a project class of its family binds
+`__getitem__`, `__missing__`, `__iter__` or the method called (`ClassDecl::members`, any
+class-body binding, or a store after the class), or a store through a receiver that may be any
+class object binds one (a class decorator's `cls.__missing__ = f`,
+`ProjectDecls::bound_after_body`). A default that `*` unpacking may pass to `get`, `pop` or
+`setdefault` (`d.get(*arguments)`) leaves the result unknown. A standard-library class defines the members its
+stubs find at a builtin type along its MRO (`external_defines`: `collections.defaultdict.get`),
+as a builtin type defines its public members.
 
 ### 4.3 Line-number-independent Ratchet baseline (`heki_diagnostics`)
 - **Key**: `BaselineKey = (relative_posix_path, qualname, rule_id, normalized_target)` → `count`

@@ -10,8 +10,8 @@
 //! a function returning one gets no fact.
 
 use super::{
-    Callee, FunctionDecl, ModuleDecls, ProjectDecls, Ty, TypeCtx, Val, complete_decls,
-    is_generator_function, is_summarized_function, keeps_body_result, note,
+    Callee, ClassBinding, FunctionDecl, ModuleDecls, ProjectDecls, Ty, TypeCtx, Val,
+    complete_decls, is_generator_function, is_summarized_function, keeps_body_result, note,
 };
 use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
 use crate::partial::Partial;
@@ -152,7 +152,7 @@ impl TypeCtx<'_> {
             let symbol = match callee {
                 Callee::External(symbol) => symbol,
                 Callee::Project(keys, _) => return project_items(&keys, returned),
-                Callee::TooMany | Callee::Unresolved => return Err(NoItems::NotFollowed),
+                Callee::TooMany(_) | Callee::Unresolved => return Err(NoItems::NotFollowed),
             };
             let entry = self.catalog(&symbol).ok_or(NoItems::Unsized)?;
             let Some(of) = entry.result_of else {
@@ -380,8 +380,9 @@ impl ProjectDecls {
     /// never a value that may be `None` ([`super::ClassDecl::unowned_attrs`]). A store from
     /// another module, a store anywhere through a receiver of no class heki knows, which may be
     /// such an instance ([`super::StoresElsewhere::untyped_attrs`]), a store under a name heki
-    /// cannot read through such a receiver ([`super::StoresElsewhere::untyped_unnamed`]), and a
-    /// getter of the name leave it open. The answer is kept per class and attribute for the life of the indexes, so
+    /// cannot read through such a receiver ([`super::StoresElsewhere::untyped_unnamed`]), a
+    /// deletion through one where a class of the family binds the name at class level
+    /// ([`super::StoresElsewhere::untyped_deleted`]), and a getter of the name leave it open. The answer is kept per class and attribute for the life of the indexes, so
     /// the calls of a getter walk the family once.
     pub(crate) fn held_attr(&self, class: &str, attr: &str) -> Option<Ty> {
         self.read(|k| note(&mut k.property_names, attr));
@@ -391,12 +392,20 @@ impl ProjectDecls {
         let class = self.canonical(class);
         let key = (class.clone(), attr.to_owned());
         self.kept(&self.held_attrs, key, || {
-            for c in self.instance_family(&class) {
-                let decl = self.class(&c)?;
+            let family = self.instance_family(&class);
+            for c in &family {
+                let decl = self.class(c)?;
                 let unowned = (decl.unowned_attrs.binary_search_by(|a| (**a).cmp(attr))).is_ok();
-                if unowned || self.attr_stored_elsewhere(&c, attr) {
+                if unowned || self.attr_stored_elsewhere(c, attr) {
                     return None;
                 }
+            }
+            // A deletion through a receiver of unknown class leaves a read to find what the
+            // class binds at class level.
+            if self.attr_deleted_untyped(attr)
+                && (family.iter()).any(|c| self.class_binding(c, attr) != ClassBinding::None)
+            {
+                return None;
             }
             let t = self.declared_ty(&self.member_type(&class, attr, false)?)?;
             matches!(t, Ty::Inst(_)).then_some(t)

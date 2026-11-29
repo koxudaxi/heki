@@ -3,7 +3,8 @@
 //! the contracts counting constructions (`call-owners` class targets, an effect boundary's
 //! `call-targets`) see `raise Error` as they see `raise Error()`: by name, through a module, an
 //! alias, a class object value, and for a builtin class. An instance is raised as it is, a value
-//! heki ties to no class is not judged, and the message of an `assert` is not raised.
+//! heki ties to no class is not judged, the message of an `assert` is not raised, and a `raise`
+//! no path reaches constructs nothing.
 
 mod common;
 
@@ -92,6 +93,24 @@ def reraised() -> None:
         int("1")
     except ParseError:
         raise
+
+
+def unreachable() -> int:
+    return 1
+    raise ParseError
+
+
+def cause_in_loop(items: list[int], kind: type[Plain]) -> None:
+    for item in items:
+        if item:
+            raise ValueError("x") from kind
+
+
+from concurrent.futures import ThreadPoolExecutor
+
+
+def library_class_object(pool: ThreadPoolExecutor) -> None:
+    raise pool.BROKEN
 "#;
 
 /// `(line, column, message)` of every report of the checked project, sorted.
@@ -129,7 +148,7 @@ fn project(name: &str, contracts: &str) -> Project {
 fn raising_a_class_constructs_it_for_call_owners() {
     let p = project(
         "raised_classes_call_owners",
-        "[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"errors\"\ntargets = [\"pkg.errors.ParseError\", \"pkg.errors.Plain\", \"builtins.AssertionError\"]\nallowed-callers = [\"pkg.errors.*\"]\n",
+        "[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"errors\"\ntargets = [\"pkg.errors.ParseError\", \"pkg.errors.Plain\", \"builtins.AssertionError\", \"concurrent.futures.thread.BrokenThreadPool\"]\nallowed-callers = [\"pkg.errors.*\"]\n",
     );
     let constructs = |line: u64, column: u64, func: &str, class: &str| {
         (
@@ -159,6 +178,17 @@ fn raising_a_class_constructs_it_for_call_owners() {
         calls(45, 11, "builtin_alias"),
         // The instance is constructed where it is made, not where it is raised.
         constructs(49, 13, "instance", "Plain"),
+        // None in `unreachable`: a `raise` no path reaches constructs nothing.
+        // A cause a loop carries to the statement: at the statement, as for a parameter.
+        constructs(84, 13, "cause_in_loop", "Plain"),
+        // The class object a library attribute holds (`type[BrokenThreadPool]`).
+        (
+            91,
+            11,
+            "`library_class_object` calls `concurrent.futures.thread.BrokenThreadPool` outside \
+             the call owners of `errors`"
+                .to_owned(),
+        ),
     ];
     expected.sort();
     assert_eq!(reports(&p), expected);

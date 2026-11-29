@@ -187,10 +187,11 @@ jobs:
         with:
           # install-action checks the download against the checksum it pins for this version.
           tool: cargo-nextest@0.9.152
-      # A pull request builds the workspace crates on Windows at `opt-level` 0: the dependencies
-      # stay at 3 (`[profile.ci.package."*"]`) and come from the cache of main's build, only the
-      # crates of the workspace are compiled, in about half the time. `test-windows` leaves out
-      # the tests that need the optimized binary (`lsp_oracle`). The variable is set on this
+      # A pull request builds the workspace crates on Windows and macOS at `opt-level` 0: the
+      # dependencies stay at 3 (`[profile.ci.package."*"]`) and come from the cache of main's
+      # build, only the crates of the workspace are compiled, in about half the time. `test-macos`
+      # and `test-windows` leave out the tests that need the optimized binary (`lsp_oracle`;
+      # Linux builds at 1 and runs it). The variable is set on this
       # step alone because `rust-cache` puts the `CARGO_*` variables into its key; `1` is what
       # `Cargo.toml` says.
       - name: Build and archive the tests
@@ -198,7 +199,7 @@ jobs:
         env:
           TREE: ${{ runner.os == 'Linux' && 'sdist-tree' || '.' }}
           CARGO_NET_GIT_FETCH_WITH_CLI: ${{ runner.os == 'Windows' && 'true' || 'false' }}
-          CARGO_PROFILE_CI_OPT_LEVEL: ${{ runner.os == 'Windows' && github.event_name == 'pull_request' && '0' || '1' }}
+          CARGO_PROFILE_CI_OPT_LEVEL: ${{ runner.os != 'Linux' && github.event_name == 'pull_request' && '0' || '1' }}
         run: >-
           cargo nextest archive --workspace --locked --cargo-profile ci
           --manifest-path "$TREE/Cargo.toml" --archive-file tests.tar.zst
@@ -312,6 +313,14 @@ jobs:
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-macos]
     if: *full-run
+    # A pull request runs the binaries `test-build-macos` built at `opt-level` 0 and leaves out
+    # `lsp_oracle`, 80 % of the suite's time, which would take several times as long there: it
+    # compares the language server with `heki check` on one machine, over files in a temporary
+    # directory, and no part of it depends on the platform. Linux (pull requests too) and the
+    # coverage shards run it, and every push to main, release, and manual run builds the
+    # optimized binaries and runs all of it on every platform. `test-windows` shares the list.
+    env: &skipped-on-pull-request
+      SKIPPED_ON_PULL_REQUEST: ${{ github.event_name == 'pull_request' && 'binary_id(=heki::lsp_oracle)' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -323,16 +332,12 @@ jobs:
 
   test-windows:
     # A pull request runs the binaries `test-build-windows` built at `opt-level` 0 and leaves out
-    # `lsp_oracle`, 80 % of the suite's time, which would take four times as long there: it
-    # compares the language server with `heki check` on one machine, over files in a temporary
-    # directory, and no part of it depends on the platform. Every other test runs on Windows,
-    # `lsp_server` among them, and every push to main, release, and manual run builds the
-    # optimized binaries and runs all of them.
+    # `lsp_oracle` as `test-macos` does (it would take four times as long here). Every other test
+    # runs on Windows, `lsp_server` among them.
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-windows]
     if: *full-run
-    env:
-      SKIPPED_ON_PULL_REQUEST: ${{ github.event_name == 'pull_request' && 'binary_id(=heki::lsp_oracle)' || '' }}
+    env: *skipped-on-pull-request
     strategy:
       fail-fast: false
       matrix:

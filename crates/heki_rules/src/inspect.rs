@@ -13,8 +13,8 @@ use crate::{ContractRoles, DottedPattern, ModuleUnit, has_glob_syntax};
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::Diagnostic;
 use heki_effect::{
-    AttrKeyPath, CallHop, CallsByCaller, CellChange, EffectSummary, EntryKey, FuncKey, GuardTest,
-    Need, ParamChange, ProjectDecls, ProjectIndex, SharedState, SiteRole, Slot,
+    AttrKeyPath, CallHop, CallSite, CallsByCaller, CellChange, EffectSummary, EntryKey, FuncKey,
+    GuardTest, Need, ParamChange, ProjectDecls, ProjectIndex, SharedState, SiteRole, Slot,
     TypedFieldWriteSite, func_qualname, is_stub,
 };
 use heki_ir::IrFunction;
@@ -367,6 +367,8 @@ pub struct InspectReport {
     pub only_reads: OnlyReads,
     /// What the function returns.
     pub returns: Returns,
+    /// The project functions it calls directly, in the order of the calls.
+    pub callees: Vec<CalleeEntry>,
     /// The functions that call it.
     pub callers: CallersInfo,
     /// The reports of `heki check` in the function, and with `--callers` those above it.
@@ -736,6 +738,22 @@ pub struct SharedWith {
     pub chain: Vec<Hop>,
 }
 
+/// A project function a call of the function runs: one entry per function a call may run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct CalleeEntry {
+    /// The function the call runs, or one of those it may run.
+    pub fqn: String,
+    /// The file of the call, relative to the project root.
+    pub path: String,
+    /// The line of the call.
+    pub line: u32,
+    /// The byte column of the call.
+    pub column: u32,
+    /// How many functions the call may run: 1 when heki resolved it to this function alone.
+    pub candidates: usize,
+}
+
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct CallersInfo {
@@ -1064,6 +1082,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
                 .collect(),
         };
         let returns = returns(b, summary, &params);
+        let callees = callees(b, key, path);
         let callers = callers(b, key, query);
         let reports = reports(b, key, path, query, &callers);
         let shown: Vec<&Diagnostic> = reports.iter().map(|r| &r.diagnostic).collect();
@@ -1085,6 +1104,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
             retains,
             only_reads,
             returns,
+            callees,
             callers: callers.info,
             reports,
             contracts,
@@ -1663,6 +1683,30 @@ fn returns(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Returns
             .map(effect_name)
             .collect(),
     }
+}
+
+/// The project functions the calls in `key`'s own body (in `path`) run. The sites of the object
+/// a call returns (`CallSite::made_by`) are the call's, listed once at the call.
+fn callees(b: &Builder<'_, '_>, key: &FuncKey, path: &Path) -> Vec<CalleeEntry> {
+    let sites: Vec<&CallSite> = b.calls.borrow_mut().of(key).to_vec();
+    let mut out: Vec<(u32, CalleeEntry)> = Vec::new();
+    for site in sites.into_iter().filter(|s| s.made_by.is_none()) {
+        let callees = site.project_callees();
+        let at = b.location(path, site.span);
+        out.extend(callees.iter().map(|c| {
+            let entry = CalleeEntry {
+                fqn: c.callee.fqn(),
+                path: at.path.clone(),
+                line: at.line,
+                column: at.column,
+                candidates: callees.len(),
+            };
+            (site.span.start, entry)
+        }));
+    }
+    out.sort_by(|(a, x), (b, y)| (a, &x.fqn).cmp(&(b, &y.fqn)));
+    out.dedup();
+    out.into_iter().map(|(_, e)| e).collect()
 }
 
 /// The callers listed and the functions they are, for the reports above the function.

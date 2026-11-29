@@ -33,7 +33,8 @@ use crate::ownership::CASTS;
 use crate::partial::Partial;
 use crate::resolver::stores::Read;
 use crate::resolver::{
-    self, BoundArg, CalledThrough, Callee, CopyMade, LocalNames, ProjectDecls, TypeCtx, Val,
+    self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, LocalNames, ProjectDecls, TypeCtx,
+    Val,
 };
 use crate::stub_types::{self, Index};
 use crate::types::{Added, Args, Change, Container, Elem, Held, Obj, Operands, Ty};
@@ -43,7 +44,7 @@ use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, ConstLiteral, DictEntry, FunctionId, FunctionKind, Inst,
     InstKind, IrFunction, ModuleIr, PhiNode, Terminator, UnaryOpKind, VarId,
 };
-use heki_kb::{ArgFact, CopyDepth, ResultOf};
+use heki_kb::{ArgFact, ResultOf};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2291,7 +2292,8 @@ impl<'e, 'a> Engine<'e, 'a> {
                 return None;
             };
             let recv = Ty::Inst(o.clone());
-            stub_types::method_result(cx.kb.stubs(), symbol, &recv, true, index)
+            let view = cx.project.library_view(&o.class, name);
+            stub_types::method_result(cx.kb.stubs(), symbol, &recv, view.as_ref(), true, index)
         })
     }
 
@@ -2893,7 +2895,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             return None;
         }
         let mut out: Vec<(Box<str>, Elem)> = Vec::new();
-        for field in fields {
+        for field in &fields {
             let at = positional.iter().position(|p| *p == &*field.name);
             let by_position = at.and_then(|i| call.args.get(i));
             let by_keyword = call
@@ -3063,8 +3065,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
             // `next(it, default)`: a `None` default adds nothing.
             "builtins.next" if !args.is_empty() => {
-                let default = bound_elem(call.bound(1, None), |d| self.fact(d).elem());
-                return item_ty(items(0).join(&default));
+                return item_ty(items(0).join(&self.passed_default(call, 1)));
             }
             "functools.partial" if !args.is_empty() => {
                 let held = crate::partial::parts(args, call.kwargs, call.star_from)
@@ -3119,10 +3120,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// hook ([`ProjectDecls::copy_of`]; a deep copy of a function or a class is itself). A hook
     /// (`__copy__`) may return an instance holding anything.
     fn copy_keeps_fields(&self, fqn: &str, original: &Ty) -> bool {
-        let depth = match fqn {
-            "copy.copy" => CopyDepth::Shallow,
-            "copy.deepcopy" => CopyDepth::Deep,
-            _ => return true,
+        let Some(depth) = resolver::copy_protocol_depth(fqn) else {
+            return true;
         };
         let cx = self.cx;
         original.members().iter().all(|o| {
@@ -3144,7 +3143,6 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     fn method_call(&self, recv: VarId, method: &str, call: Passed<'_>) -> Step {
-        let args = call.args;
         let cx = self.cx;
         let r = self.need(recv)?;
         if let Some(member) = self.module_member(r, method) {
@@ -3161,7 +3159,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
         if let Some(o) = r.and_then(Ty::obj)
             && let Some(item) = self
-                .container_method(o, method, args)
+                .container_method(o, method, call)
                 .or_else(|| self.held_value(o, method, call))
         {
             return item_ty(item);
@@ -3180,17 +3178,16 @@ impl<'e, 'a> Engine<'e, 'a> {
         // The held classes are library classes, so the method is the catalog's `Class.method`.
         let symbol = format!("{}.{method}", cx.project.canonical(&o.class));
         let returns = cx.catalog(&symbol)?.returns_held?;
-        let Some(at) = returns.default.map(usize::from) else {
-            return Some((**held).clone());
-        };
-        // A `*` argument may pass the default.
-        if call.star_from.is_some_and(|s| usize::from(s) <= at) {
-            return Some(Elem::Unknown);
-        }
-        Some(match call.args.get(at) {
-            Some(default) => held.join(&self.fact(*default).elem()),
+        Some(match returns.default {
+            Some(at) => held.join(&self.passed_default(call, at)),
             None => (**held).clone(),
         })
+    }
+
+    /// The item the default a call passes by position `at` adds to what the method returns:
+    /// none when the call passes none, unknown when `*` unpacking may pass it.
+    fn passed_default(&self, call: Passed<'_>, at: u8) -> Elem {
+        bound_elem(call.bound(at, None), |d| self.fact(d).elem())
     }
 
     /// The class the static type of a member of `recv` comes from, whether the lookup starts
@@ -3256,8 +3253,11 @@ impl<'e, 'a> Engine<'e, 'a> {
             return (!bound.is_empty()).then(|| join_all(bound)).ok_or(Pending);
         }
         let cx = self.cx;
-        if let Some(held) = self.cx.field_held(recv, attr) {
-            return item_ty(held.clone());
+        match self.cx.field_held(recv, attr) {
+            Some(FieldHeld::Built(held)) => return item_ty(held.clone()),
+            Some(FieldHeld::Joined(t)) => return Ok(Some(t)),
+            Some(FieldHeld::TooMany) => return Ok(None),
+            None => {}
         }
         let Some((class, skip_self, self_ty)) = self.static_receiver(recv) else {
             return Ok(None);
@@ -3317,7 +3317,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let targets = cx
             .project
             .method_targets(&o.class, op.in_place_method(), false, cx.kb);
-        matches!(targets, Callee::Project(..) | Callee::TooMany)
+        matches!(targets, Callee::Project(..) | Callee::TooMany(_))
     }
 
     /// What the operator `op` gives on the operands `lhs` and `rhs`, when the catalog types the
@@ -3377,11 +3377,13 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
         let cx = self.cx;
         // A field holding a named object: the call calls it, binding no receiver.
-        if let Some(held) = self.cx.field_held(recv, method) {
-            return match held {
-                Elem::Of(t) => self.called(t, call),
-                Elem::Empty | Elem::Unknown => None,
-            };
+        match self.cx.field_held(recv, method) {
+            Some(FieldHeld::Built(Elem::Of(t))) => return self.called(t, call),
+            Some(FieldHeld::Joined(t)) => return self.called(&t, call),
+            Some(FieldHeld::Built(Elem::Empty | Elem::Unknown) | FieldHeld::TooMany) => {
+                return None;
+            }
+            None => {}
         }
         let (class, skip_self, self_ty) = self.static_receiver(recv)?;
         // A name of a class, or of its member, that may hold another object: the call may run
@@ -3476,7 +3478,28 @@ impl<'e, 'a> Engine<'e, 'a> {
                         return None;
                     };
                     let on_instance = matches!(recv, Ty::Inst(_) | Ty::Super(_));
-                    stub_types::method_result(cx.kb.stubs(), symbol, &self_ty, on_instance, None)
+                    // An instance of a project class deriving from a library container: the
+                    // library method gives what it gives on the instance the class is.
+                    let view = (on_instance)
+                        .then(|| cx.project.library_view(class, method))
+                        .flatten();
+                    if let Some(item) = view
+                        .as_ref()
+                        .and_then(|v| self.container_method(v, method, call))
+                    {
+                        return match item {
+                            Elem::Of(t) => Some(t),
+                            Elem::Empty | Elem::Unknown => None,
+                        };
+                    }
+                    stub_types::method_result(
+                        cx.kb.stubs(),
+                        symbol,
+                        &self_ty,
+                        view.as_ref(),
+                        on_instance,
+                        None,
+                    )
                 }),
         }
     }
@@ -3542,13 +3565,10 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// What a method of a container with known arguments returns: the views and values of a
     /// mapping, and the item `pop` removes.
-    fn container_method(&self, o: &Obj, method: &str, args: &[VarId]) -> Option<Elem> {
+    fn container_method(&self, o: &Obj, method: &str, call: Passed<'_>) -> Option<Elem> {
         let view = |class: &str, item: Elem| Elem::Of(Ty::container(class, Args::items(item)));
         // A `None` default adds nothing.
-        let or_default = |v: &Elem| match args.get(1) {
-            Some(d) => v.join(&self.fact(*d).elem()),
-            None => v.clone(),
-        };
+        let or_default = |v: &Elem| v.join(&self.passed_default(call, 1));
         Some(match (&o.args, method) {
             (Args::Map(k, v), "items") => {
                 view("typing.ItemsView", pair((**k).clone(), (**v).clone()))

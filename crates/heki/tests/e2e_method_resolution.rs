@@ -4404,6 +4404,124 @@ fn every_spelling_of_a_store_and_every_read_of_one() {
     );
 }
 
+const CLASS_LEVEL_DEFS: &str = r#"import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import httpx
+
+
+class Loud:
+    def __init__(self) -> None:
+        time.sleep(1)
+
+
+class Quiet:
+    def __init__(self) -> None:
+        pass
+
+
+@dataclass
+class _Task:
+    run: Callable[[], object] = Loud
+
+
+@dataclass
+class _Kept:
+    run: Callable[[], object] = Loud
+
+
+class Pool:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def get(self):
+        return self.client
+
+
+class Defaulted:
+    client = None
+
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def get(self):
+        return self.client
+
+
+class Linked:
+    conn = None
+
+    def __init__(self) -> None:
+        self.conn = httpx.Client()
+
+    def get(self):
+        return self.conn
+
+
+class Unlinked:
+    def __init__(self) -> None:
+        self.conn = httpx.Client()
+
+    def get(self):
+        return self.conn
+
+
+ITEMS = (_Task(Quiet), _Kept(Quiet))
+"#;
+
+const CLASS_LEVEL_DELETES: &str = r#"from pkg.defs import Defaulted, Pool, _Task
+
+
+def drop(task: _Task, pool: Pool, other: Defaulted) -> None:
+    del task.run
+    del pool.client
+    del other.client
+
+
+def drop_any(link) -> None:
+    del link.conn
+"#;
+
+const CLASS_LEVEL_USES: &str = r#"from pkg.defs import Defaulted, Linked, Pool, Unlinked, _Kept, _Task
+
+
+async def run_task(task: _Task) -> None:
+    task.run()  # EFF101 [heuristic]
+
+
+async def run_kept(task: _Kept) -> None:
+    task.run()
+
+
+async def fetch(pool: Pool, other: Defaulted) -> None:
+    pool.get().get("https://example.com")  # EFF101
+    other.get().get("https://example.com")
+
+
+async def connect(linked: Linked, unlinked: Unlinked) -> None:
+    linked.get().get("https://example.com")
+    unlinked.get().get("https://example.com")  # EFF101
+"#;
+
+/// A read after a deletion of an instance's own attribute finds the class-level binding of the
+/// name, or raises: a private dataclass's field deleted in another module joins its default (a
+/// class that waits) with what the constructions pass, and a getter's attribute stays the
+/// class its `__init__` stores where no class binds the name, but not past a class-level
+/// `None`, also where the deletion goes through a receiver of unknown class.
+#[test]
+fn a_deletion_joins_what_the_class_binds_at_class_level() {
+    check_marks(
+        "class_level_deletions",
+        &[
+            ("pkg/defs.py", CLASS_LEVEL_DEFS),
+            ("pkg/deletes.py", CLASS_LEVEL_DELETES),
+            ("pkg/uses.py", CLASS_LEVEL_USES),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// A global changed in place through the module's own object is typed by its name alone: what
 /// the changes add joins its type once its stores establish it, also from a method whose
 /// stores heki decides with the attributes it reads (`self.client`). An annotated global keeps

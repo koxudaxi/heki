@@ -198,6 +198,7 @@ Contract reports are heuristic, so they are warnings until the table sets `fail 
 | No caller changes the settings `load_settings` returns to everyone | `readonly-returns` | `producers = ["app.config.load_settings"]`, `deep = true` |
 | Every change of `Order.items` is followed by `order_changed()` | `invalidation` | `targets = ["Order.items"]`, `invalidators = ["app.cache.order_changed"]` |
 | Code in `app.render` makes no blocking call | `effect-boundaries` | `scopes = ["app.render.*"]`, `forbid = ["blocking"]` |
+| Code in `app.render` reads no `Config` attribute except the ones listed | `effect-boundaries` | `scopes = ["app.render.*"]`, `read-universe = ["Config.*"]`, `allow-reads = ["Config.debug"]` |
 | `app.domain` imports nothing from `app.web`, even lazily or inside a function | `import-boundaries` (experimental) | `importers = ["app.domain.*"]`, `forbidden-imports = ["app.web", "app.web.*"]` |
 
 See [Contracts](https://heki.koxudaxi.dev/configuration/#contracts) for every key. A coding agent can miss a rule written
@@ -246,7 +247,7 @@ in its instructions, but not a contract that `heki check` enforces:
 
 3. Keep it running with the [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) and a CI step, and record
    today's findings in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) so only new ones fail:
-   `uvx heki==0.11.0 check --baseline heki-baseline.toml --update-baseline`. The
+   `uvx heki==0.12.0 check --baseline heki-baseline.toml --update-baseline`. The
    [starter recipes](https://heki.koxudaxi.dev/adoption/#starter-recipes) have these setups ready to copy.
 
 !!! warning "Pre-release"
@@ -528,18 +529,20 @@ Cart.add  (app.store)
   impure: effects, changes_self, changes_globals
 effects
   blocking_net (called), 2 calls down, whenever it runs
-    store.py:13         Cart.notify
-    store.py:16         requests.post
+    app/store.py:13     Cart.notify
+    app/store.py:16     requests.post
 changes
   self.items     directly
-  global _CACHE  directly: store.py:12
+  global _CACHE  directly: app/store.py:12
+callees   1
+  Cart.notify  app/store.py:13
 callers   1
-  web.handle  web.py:7  (in a loop)
+  web.handle  app/web.py:7  (in a loop)
 reports   none
 ```
 
 The sections are what it reaches (`effects`, with the chain of calls to each), what it changes,
-who calls it, and what `heki check` reports in it. `--callers --depth 3` follows the callers up,
+the project functions it calls, who calls it, and what `heki check` reports in it. `--callers --depth 3` follows the callers up,
 and `--output-format json` gives every field. [Coding agents](https://heki.koxudaxi.dev/coding-agents/#what-a-function-does-heki-inspect-experimental)
 lists them all.
 
@@ -1022,6 +1025,29 @@ makes per item, and `EFF103` a query `f` sends per item. Through a pool both rep
 changes in them does not reach the caller, and rules that follow changes to the caller's objects
 do not follow it there.
 
+A function handed to a project helper runs where the helper calls it. heki follows a helper that
+calls its parameter (`each(items, visit)` calling `visit(item)`), directly, in a nested function,
+or by handing the parameter on to another project function: by name, as an attribute of an import
+(`helpers.each(items, visit)`), or as a method of its own receiver (`self.each(items, visit)`,
+where every project implementation of the method may run). A module handed as an argument is
+followed too: a helper that calls a member of a parameter with no annotation or one annotated
+`types.ModuleType` (`c.save(item)`) runs the module's function of that name when the caller
+passes a project module, also one that a function returns on every path. Whether and on which
+paths the helper calls what it is handed is the helper's, so `EFF101` reports a blocking call
+reached this way as heuristic (with `--heuristic`). Nothing runs on the caller's thread through
+a generator function, an `async def` the call does not await, or a function an offloading
+decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
+helper, a function the helper hands the value on to, or the function handed over.
+
+In an [effect boundary](https://heki.koxudaxi.dev/effects/#contracts-for-execution-effects) (`EFF201`, heuristic, contract), a
+call of such a parameter is judged by what every followed call binds it to: the functions, or
+the modules' functions of the member's name, and their effects. With `unresolved = "report"`,
+the call stays a call heki cannot resolve when the parameter is the scope function's own, an
+argument is unpacked with `*`, the parameter is rebound before the call, a nested function runs
+away from the function that defines it, or the member is a class (constructing it is not
+followed). Only modules are followed for members: an instance passed in place of the module, a
+method's receiver (`self`), and a parameter annotated with a class are not.
+
 The first page of the docs shows [`EFF101` two helpers below an `async def` and `EFF103` one helper below a loop](https://heki.koxudaxi.dev/), with their output.
 
 The chain a blocking-call report shows (`EFF101`, both tiers, and `EFF105`) is one real path to the call, chosen in this order: a path the call's arguments allow (a helper that dispatches on `isinstance(item, Response)` shows the branch an argument of known class takes), then a path on the normal flow before one through cleanup code (an `except` handler or a `finally` body), then the shortest. Which path is shown never decides whether the report exists or its tier. Output folds many reports into one (`(+N more)`) only when they reach the same blocking call through the same helper: sites that call one API directly still fold together, and sites that reach different blocking calls through different helpers stay separate groups.
@@ -1232,6 +1258,10 @@ The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-n
 A value that an annotation declares as a union of up to eight classes is each of them, so a call on it reaches the method of each class; a union that different assignments join keeps three. A loop over a `TypedDict`'s keys or items that calls `setattr(obj, name, value)` writes the keys the class declares only for a closed `TypedDict` (`closed=True`, or a base that is closed). For an open one the write stays an attribute named at run time (`unresolved-writes`), because a subclass value may carry more keys.
 
 A `scopes` or `allowed-callees` entry naming a method (`Class.method`) names that method only. With `include-overrides = true` in the boundary (or in its [defaults table](https://heki.koxudaxi.dev/configuration/#defaults-for-the-tables-of-a-kind)) it also names the overrides in the project subclasses of `Class`, nested scopes included, so a subclass written later is in scope or allowed with no change of the configuration. The key is off by default for that reason.
+
+`read-universe` and `allow-reads` keep a scope's reads to a list, the way `write-universe` and `allow-writes` do for writes (opt-in, contract). A reached read of a `Class.attr` entry of `read-universe` that no `allow-reads` entry names is reported under `EFF201`, in every form `reads-targets` follows. With `unresolved = "report"` the boundary also reports a read it cannot tell: an attribute of an object of unknown class, or one under a name computed at run time (`getattr(x, name)`, `obj.__dict__[key]`, `vars(obj).pop(key)`, `obj.__dict__.popitem()`).
+
+A call that heki resolves to many functions, such as one through a table of more than eight entries, is judged by `allowed-callees` when the list names every function it may reach. The call no longer stays unresolved past the candidate limit.
 
 ## 📸 Public API effect changes across pull requests
 
@@ -2271,7 +2301,7 @@ Each diagnostic has:
 | `blocker` | the obligation that blocks an automatic fix, if any |
 | `fix` | byte-span edits for proven-safe rewrites |
 | `sites` | the violation sites a contract report stands for, when more than one |
-| `unresolved_sites` | for an effect boundary's `unresolved-calls` or `unresolved-writes` report, every site it stands for, with why heki cannot judge it ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)) |
+| `unresolved_sites` | for an effect boundary's `unresolved-calls`, `unresolved-writes`, or `unresolved-reads` report, every site it stands for, with why heki cannot judge it ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)) |
 | `allowed_examples` | for a contract report, up to three public functions (`fqn`, `path`) that do the same from a place the contract allows, which `help` names |
 
 A text run ends with one line per reported rule: `heki rule <CODE>` and the rule's page.
@@ -2502,7 +2532,7 @@ against them. Replace `app` with your package.
               fetch-depth: 0   # the base branch is compared below
           - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
           - name: Walls
-            run: uvx heki==0.11.0 check
+            run: uvx heki==0.12.0 check
           - name: Compare with the base branch
             shell: bash
             env:
@@ -2511,12 +2541,12 @@ against them. Replace `app` with your package.
             run: |
               git worktree add ../base "origin/$BASE"
               keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
-              uvx heki==0.11.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
-              (cd ../base && uvx heki==0.11.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
+              uvx heki==0.12.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
+              (cd ../base && uvx heki==0.12.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
               new=$(diff <(keys "$RUNNER_TEMP/base.json") <(keys "$RUNNER_TEMP/head.json") | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
-              (cd ../base && uvx heki==0.11.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
-              uvx heki==0.11.0 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
+              (cd ../base && uvx heki==0.12.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
+              uvx heki==0.12.0 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
                 --report-suppressed "$RUNNER_TEMP/mut103.json"
               hidden=$(keys "$RUNNER_TEMP/mut103.json")
               test -z "$hidden" || { echo "Effect changes hidden by inline suppressions:"; echo "$hidden"; exit 1; }
@@ -2580,6 +2610,7 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
 | `returns` | whether its result is a new object, a parameter, or state that outlives the call |
 | `registered` | each registration that may reach it through a table of callbacks and a lookup by name (`getattr(self, <name>)`), with the parameter bound to the registering object and its class, the condition (`selector` equals the function's name; `others_open` when the name is not a constant), the sites on the way, and what it changes of that parameter under the context. Advisory: no other fact or report assumes it |
 | `purity` | `pure`, `impure` with the reasons, or `unknown` with the reasons; whatever the verdict, the functions below it whose calls heki cannot resolve, nearest first, each with the call chain to it; and what the verdict assumes |
+| `callees` | the project functions its calls run, in the order of the calls, each with the place of the call and `candidates`, how many functions the call may run (1: heki resolved it to that function alone; a call of a method subclasses override lists each of them). Calls heki cannot resolve and library calls are not in it (`purity.unknown_reach`, `effects`) |
 | `callers` | who calls it, whether in a loop; with `--callers`, transitively |
 | `reports` | what `heki check` reports in it; with `--callers`, also above it |
 | `contracts` | the contracts that name it, with its roles in them, and the contracts the reports above are of (role `reported`) |
@@ -3871,12 +3902,14 @@ import-probes = "report"
 | `call-targets` | `[]` | Functions, methods, or classes of `calls`, required with it, matched as the `targets` of `call-owners` (also with an argument list). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
 | `write-universe` | `[]` | `Class.attr` entries (and `Class[*]` items): a reached write of one that `allow-writes` does not name is reported, once per written `Class.attr`. An attribute pattern (`Class.*`) does not name the items. |
 | `allow-writes` | `[]` | `Class.attr` writes (and `Class[*]` items) the boundary allows, exempt from `write-targets` too. Needs `write-universe`. |
+| `read-universe` | `[]` | `Class.attr` entries: a reached read of one that `allow-reads` does not name is reported, once per read `Class.attr`, in every form `reads-targets` follows. |
+| `allow-reads` | `[]` | `Class.attr` reads the boundary allows, exempt from `read-targets` too. Needs `read-universe`. |
 | `allowed-callees` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `calls` violation. |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary. |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`, as for `call-owners`: whether a reference handing a `call-targets` entry on (and a class statement naming one among its bases, and any other use of its value) counts for `calls`. |
 | `import-probes` | `"allow"` | `"allow"` or `"report"`: whether `reads-environment` also forbids an import probe, an `import` inside a `try` with an `except` clause naming `ImportError` or `ModuleNotFoundError`. `"report"` without `reads-environment` is a configuration error. |
 | `include-overrides` | `false` | `true`: a `scopes` or `allowed-callees` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`, with the scopes nested in them. See [Allowed and forbidden functions](https://heki.koxudaxi.dev/configuration/#allowed-and-forbidden-functions). |
-| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function, a function it does not model (`eval`, a body too large) or whose body only a stub declares, and a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time. Each kind is one report per scope function, at the first one with its chain; the JSON output lists every site of the report ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). |
+| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function, a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain; the JSON output lists every site of a call or write report ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
 
@@ -4589,7 +4622,7 @@ Record today's findings, so that only new ones fail, and commit `heki-baseline.t
 configuration, the hook, and the CI step:
 
 ```console
-$ uvx heki==0.11.0 check --baseline heki-baseline.toml --update-baseline
+$ uvx heki==0.12.0 check --baseline heki-baseline.toml --update-baseline
 ```
 
 ```toml
@@ -4602,14 +4635,14 @@ baseline = "heki-baseline.toml"
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.11.0
+    rev: v0.12.0
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
 
 ```yaml
 # A step of the CI job, with uv installed
-- run: uvx heki==0.11.0 check
+- run: uvx heki==0.12.0 check
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
@@ -4739,7 +4772,7 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.11.0 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.12.0 check --update-baseline`), so that only new ones fail.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]` or `# noqa` from hiding a report. In
   review and in CI, write `heki check --report-suppressed head.json` for the pull request and for
@@ -4924,7 +4957,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.11.0
+    rev: v0.12.0
     hooks:
       - id: heki
 ```
@@ -4945,7 +4978,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.11.0 check --touched
+            entry: uvx heki==0.12.0 check --touched
             language: system   # needs uv on PATH
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
@@ -4965,7 +4998,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.11.0]
+            additional_dependencies: [heki==0.12.0]
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
             pass_filenames: true
@@ -5010,14 +5043,14 @@ the run now.
 === "GitHub Actions annotations"
 
     ```yaml
-    - run: uvx heki==0.11.0 check --output-format github
+    - run: uvx heki==0.12.0 check --output-format github
     ```
 
 === "Code scanning (SARIF)"
 
     ```yaml
     # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.11.0 check --output-format sarif > heki.sarif || test "$?" -eq 1
+    - run: uvx heki==0.12.0 check --output-format sarif > heki.sarif || test "$?" -eq 1
     - uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: heki.sarif
@@ -5050,7 +5083,7 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.11.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.12.0 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
@@ -5067,7 +5100,7 @@ nothing.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
-request that deletes one should run the whole project (`uvx heki==0.11.0 check`). With
+request that deletes one should run the whole project (`uvx heki==0.12.0 check`). With
 `--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
 variable before it is tested, so the test holds under `set -o pipefail` too:
 
@@ -5075,9 +5108,9 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 - run: |
     deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml')
     if [ -n "$deleted" ]; then
-      uvx heki==0.11.0 check
+      uvx heki==0.12.0 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.11.0 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.12.0 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -5299,7 +5332,7 @@ Commands:
   rule         Explain a rule, its Proof Obligations, and counterexamples (`ruff rule` style) [alias: explain]
   snapshot     Manage interprocedural effect summary snapshots (`MUT103`)
   assumptions  List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project
-  inspect      Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, its callers, reports, and contracts)
+  inspect      Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
   recommend    Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it writes no file)
   init         Experimental: set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
   skill        Experimental: install heki's Agent Skill where a coding agent reads skills
@@ -5683,7 +5716,7 @@ Output for programs:
 ## `heki inspect`
 
 ```text
-Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, its callers, reports, and contracts)
+Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
 
 Usage: heki inspect [OPTIONS] <SYMBOL> [PATHS]...
 
@@ -6058,7 +6091,8 @@ A report of a contract rule gives, in `contract_locations` of the JSON diagnosti
 configuration defines each contract it is of, then the entry of the contract the report is
 about, when there is one. For `effect-boundaries` (`EFF201`), `invalidation` (`MUT208`), and
 `import-boundaries` (`IMP201`), that is the entry the access matched, glob or module part
-included: the `call-targets`, `read-targets`, `write-targets`, or `write-universe` entry, or the
+included: the `call-targets`, `read-targets`, `write-targets`, `write-universe`, or
+`read-universe` entry, or the
 `forbid` token, of a boundary; the `targets` entry of an invalidation contract; the
 `forbidden-imports` pattern of a forbidden import, or the `relative-imports` one of a module
 imported by its full name. A report of an access several entries match points at the first,
@@ -6075,9 +6109,10 @@ places are no part of a baseline key.
 
 ## What an effect boundary cannot judge
 
-An effect boundary with `unresolved = "report"` reports, under `EFF201`, the calls and writes it
-cannot judge in a scope function's reach, one report per kind
-(`<boundary>:unresolved-calls`, `<boundary>:unresolved-writes:<attribute>`) at the first one. In
+An effect boundary with `unresolved = "report"` reports, under `EFF201`, the calls, writes, and
+reads it cannot judge in a scope function's reach, one report per kind
+(`<boundary>:unresolved-calls`, `<boundary>:unresolved-writes:<attribute>`,
+`<boundary>:unresolved-reads:<attribute>`) at the first one. In
 the JSON diagnostics, `unresolved_sites` of such a report lists every site it stands for, ordered by
 `path`, `line`, and `column`, with `function`, the function holding the site by its fully
 qualified name. `sites` is the number of listed sites and is written only above one: a report
@@ -6097,6 +6132,11 @@ without `sites` stands for one site. A call has:
 
 A write has `attribute` (`null` for a name computed at run time, `setattr(obj, name, v)`) and
 `kind`, as `heki inspect` names write kinds (`direct_attr`, `set_attr`, `container_mut`, ...).
+
+A read has `attribute` (`null` for a name heki cannot read, `getattr(obj, name)`,
+`vars(obj).pop(name)`), `kind` (`direct_attr`, `get_attr`, `has_attr`, or `dict_direct` for an
+item of `__dict__` or `vars(obj)`, or either used whole), and `access`, always `read`: the field
+that tells a read from a write, which has no `access`.
 
 ```json
 "unresolved_sites": [
@@ -6556,7 +6596,7 @@ premises it left open, if any.
 An exact report's message states its claim and the witnesses of its premises, nothing else: no
 cost estimate such as "(N+1)", and no advice (that goes into the help).
 
-Exact claims hold in every run consistent with seven assumptions
+Exact claims hold in every run consistent with eight assumptions
 ([ARCHITECTURE.md, section 3.4](https://github.com/koxudaxi/heki/blob/main/ARCHITECTURE.md)):
 
 - **R1**: the functions and classes on a call chain are not replaced at run time. A special
@@ -6592,6 +6632,12 @@ Exact claims hold in every run consistent with seven assumptions
   signal) is raised. Under it, loading a local, a module name bound once, a builtin, or a member
   of an imported module, and building a `list` or `tuple` display, do not raise; other attribute
   loads, subscripts, `set` and `dict` displays, calls, awaits, and operators may.
+- **R8**: the constructor a `dataclass_transform` (PEP 681) of the project generates binds each
+  field to its argument unchanged, as the stdlib dataclass constructor does. A class with a field
+  specifier, a construction hook, a metaclass, or a decorator argument turning `init` off has no
+  such fields, and a field holds its value only while no code of the project stores it (of a
+  private class, what its constructions and the other stores heki reads bind): the transform
+  is not taken to guard it, frozen or not.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an
@@ -6634,7 +6680,7 @@ A rule is certified exact when all four hold:
    by hand by two reviewers. A false claim needs a minimal reproduction, and is fixed as a
    defect of a premise's fact, never by a list of exclusions.
 3. **Holdout**: one run on a frozen holdout corpus of 100 packages, never looked at while the
-   rule was designed or fixed, finds no false claim outside a violation of R1-R7.
+   rule was designed or fixed, finds no false claim outside a violation of R1-R8.
 4. **Run-time oracle**: the claimed events (the call that runs, the statement executed on each
    iteration) happen where the code ran, checked with `sys.monitoring` on the differential test
    suite and on datamodel-code-generator and, for a rule whose sites those do not have, on
@@ -6989,14 +7035,24 @@ heki infers:
   as the data type the enumeration mixes in (`class Version(str, Enum)`), or, without one, as the
   classes of the constants and displays its body binds the members to (`A = "3.12"`, `B = 1`),
   unless a class along its MRO binds `__new__`, `_missing_`, `value` or `_value_`;
-- the subject of a `match` class pattern as that class inside the case.
+- the subject of a `match` class pattern as that class inside the case;
+- the items of a project class deriving from a container class with arguments (`class
+  Imports(defaultdict[str, set[str]])`): a subscript, iteration, `get`, `items`, `values`,
+  `keys`, `pop` and `setdefault` give the base's arguments, also on its project subclasses,
+  unless a class of the family binds `__getitem__`, `__missing__` or `__iter__`, or the method
+  called, in its body (a `def`, an assignment, an alias, a decorator's result) or after it, or a
+  class decorator or `__init_subclass__` binds one on the class it is handed; a default that `*`
+  unpacking may pass (`d.get(*arguments)`) leaves the result unknown. A method a standard-library class takes from a builtin type (`defaultdict.get` is
+  `dict.get`) resolves on such a class as on the builtin type.
 
 Its limits: a method with several overloads gets the join of their results, and no result when
 one is `Any`, `object`, or a type variable of the function itself, so `d.get(key).upper()` on a
 `dict` stays unresolved, as does `json.loads(text).get(...)`. Module-level variables of the
 standard library are not typed yet, and neither is anything from a package outside the standard
 library. An instance of a project class keeps the project's own facts; only library classes read
-the stubs.
+the stubs, and the container base of a project class. A method a standard-library class declares
+itself (`OrderedDict.popitem`) stays unresolved on a project subclass, as does one the stubs give
+the builtin type no result for (`dict.setdefault` on a `defaultdict` subclass).
 
 Of the methods a call may run through the class hierarchy, a union, or a `Protocol`, heki
 follows only those whose parameters can bind the call's arguments: Python raises `TypeError`
@@ -7162,17 +7218,59 @@ Missed findings close as heki learns more:
   of known items, `d[k] = v` with `v` of a known class), and leaves its items untyped otherwise.
   A change of an item it holds (`d[k].append(x)`) is not seen.
 - A function a value holds is known where the code that makes the value shows it: a field of a
-  `NamedTuple` or a frozen dataclass whose generated constructor the code calls (also through a
-  table of such instances bound once), the function a factory returns when every `return` gives
-  one, and the tuple of functions when every `return` gives the same tuple (unpacked or indexed
-  by a constant), a class attribute bound to `functools.partial` of a function, read through the
-  class or wrapped in `staticmethod`, and a module global bound to one, read by name, through an
-  import, or on its module. A call through a field of a dataclass that is not frozen, one with
-  a `__post_init__`, or a class a `dataclass_transform` decorator builds, through a value handed
-  in as a parameter (a view or a callback a caller passes), through a plain `partial` attribute
-  read on an instance (Python 3.14 binds the instance to it, older versions do not), through
-  a `partial` holding a positional argument, and through a global another module or a `global`
-  statement binds to a value heki does not know is a call heki cannot resolve.
+  `NamedTuple`, a dataclass, or a class a `dataclass_transform` of the project builds through a
+  decorator function or a base class (R8) whose generated constructor the code calls (also
+  through a table of such instances bound once), the function a factory returns when every
+  `return` gives one, and the tuple of functions when every `return` gives the same tuple
+  (unpacked or indexed by a constant), a class attribute bound to `functools.partial` of a
+  function, read through the class or wrapped in `staticmethod`, and a module global bound to
+  one, read by name, through an import, or on its module. A field of a named tuple or a frozen
+  stdlib dataclass holds that value while the instance lives; a field of any other such class (a
+  transform's frozen class among them, which nothing is known to guard) holds it while no code of
+  the project stores the field through a receiver of the class or of unknown class. Where the
+  construction is not in view (a parameter, `self`), an instance of a private class (R5: its
+  name, or a module along its dotted name, starts with an underscore, and so does every
+  subclass's) holds in such a field, or in an attribute its `__init__` stores a parameter in on
+  every path, what every construction of the project passes there joined with what every other
+  store of the attribute binds through a receiver of the class or of a base (`self` in a method
+  or a closure, a parameter typed with the class in any module, a global, `setattr` or
+  `object.__setattr__` with a constant name; `None`, also as one input of a choice, adds
+  nothing), up to the candidate limit. A
+  value that is a parameter of the storing or constructing function (`def use(self, fn):
+  self.run = fn`) holds what every call of that function passes there, also through private
+  functions handing their own parameter on, by name (also through a module alias, or a name
+  bound to different functions on different paths), on a module, on a class object (its own
+  method), or on a receiver of a known class (every project implementation; through `super()`,
+  what the MRO of the class and of each subclass finds after the class it is written in, unknown
+  for a subclass whose MRO heki reads without that class), where heki sees every call (R5: a
+  private function or a method of a private class, no dunder method, no decorator replacing it,
+  no static or class method, every definition of the name taking the same parameters, and no
+  public name of a public module bound to it by an import or an
+  assignment). A call passing a value of no named object, `*` or `**` unpacking, a default other
+  than `None` left, the function named other than as a call's callee (`keep = store.use`, a list
+  of handlers), a call or a load of a method of the name (a private method by its mangled name)
+  through a receiver of unknown class, `getattr` with a computed name or an unpacked object or
+  name, or a public function passing its own parameter leaves the attribute unknown. A
+  construction passing a value of no named object, `**` unpacking, a copy replacing the field
+  with such a value, `__init__` called again on an instance, a class along the MRO with a
+  `__new__`, a metaclass, or a `__setattr__`, a subclass with its own `__init__` that does not
+  store the parameter, a subclass binding the name to a method or a property, a base's
+  `__init__` storing its own parameter there through `super().__init__(...)`, or a store heki
+  does not read leaves it unknown: one binding a value of no named object, through a receiver
+  of unknown class or of a `Protocol`, under a name heki cannot read, through the instance's namespace
+  (`vars(obj)`, `obj.__dict__`). A deletion in any module (`del obj.attr`, `delattr` or
+  `object.__delattr__`, also under a computed name or through a receiver of unknown class)
+  leaves a read to find the class-level binding of the name along the MRO, or raise: it joins
+  that binding (a class, or a `staticmethod` of a function), adds nothing where no class binds
+  the name, and leaves the attribute unknown for any other binding (a function, which an
+  instance reads as a bound method), past a base outside the project, and where a key of the
+  namespace is removed. A call through a field of a
+  dataclass with a `__post_init__`, of a class a metaclass builds, of a transform's class with a
+  field bound to a call (a field specifier heki does not read), through a value of a public class
+  handed in as a parameter (a view or a callback a caller passes), through a plain `partial`
+  attribute read on an instance (Python 3.14 binds the instance to it, older versions do not),
+  through a `partial` holding a positional argument, and through a global another module or a
+  `global` statement binds to a value heki does not know is a call heki cannot resolve.
 - The type of a module global or an instance attribute joins every store of it through a
   receiver whose type heki knows: `self`, an instance of the class (a parameter `obj: Helper`,
   `cls()` in a class method, one the storing module keeps in its own attribute or global, as
@@ -7894,11 +7992,12 @@ $ cargo nextest run --workspace --cargo-profile ci
   from the table still runs in exactly one shard; a stale table only unbalances them. After a
   change that adds slow tests, write the table again from the logs of a run (`ci_test_shards.py
   durations`, one comma-separated list of logs per platform or coverage).
-- A pull request builds the workspace crates on Windows at `opt-level` 0 (the dependencies stay
-  optimized and cached) and leaves `lsp_oracle` out of the Windows shards: it compares the
-  language server with `heki check` on one machine, does not depend on the platform, and would take
-  four times as long at that level. Pushes to main, releases, and manual runs build the optimized
-  tests and run everything on Windows too.
+- A pull request builds the workspace crates on Windows and macOS at `opt-level` 0 (the
+  dependencies stay optimized and cached) and leaves `lsp_oracle` out of the Windows and macOS
+  shards: it compares the language server with `heki check` on one machine, does not depend on the
+  platform, and would take several times as long at that level. Linux and the coverage shards run
+  it on pull requests. Pushes to main, releases, and manual runs build the optimized tests and run
+  everything on every platform.
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
 - Coverage runs the same way, in the `ci-coverage` profile (the workspace crates as in `dev`: optimizing them changes
@@ -8013,7 +8112,7 @@ its open ones, since the causes come from the decision that made the report heur
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
 
-A refutation is a heki bug unless the program breaks one of the assumptions R1 to R7; the oracle
+A refutation is a heki bug unless the program breaks one of the assumptions R1 to R8; the oracle
 reports such a case as a violation instead (for example a library call whose deciding argument is
 computed, R6), and the generator keeps its programs inside them. The output directory holds
 `summary.json` and one folder per refutation with the project, `finding.json`, and with
@@ -9169,7 +9268,7 @@ Its premises:
   value that may be a class of the project, and no class statement or import of a project module
   runs there. Established.
 
-Besides R1-R7, the claim assumes that no finalizer (`__del__`, which reference counting or the
+Besides R1-R8, the claim assumes that no finalizer (`__del__`, which reference counting or the
 garbage collector runs when it frees an object) and no other thread runs code between the write
 and the method's return: either may remove the value at any instruction, and no premise rules
 them out.
@@ -9291,8 +9390,10 @@ stale only in setup or on objects nothing reads again.
 
 A read is one in the function's own body, on any object of the class: `self.prop`, `obj.prop`
 on a parameter, attribute, or value whose class heki knows (as for `MUT203`),
-`getattr(obj, "prop")`, and `obj.__dict__["prop"]` / `obj.__dict__.get("prop")` (also on
-`vars(obj)`). The object may be an instance of the read's class or of any project subclass of
+`getattr(obj, "prop")`, and `obj.__dict__["prop"]` / `obj.__dict__.get("prop")` and the
+namespace methods that return the entry (`pop`, `setdefault`, `__getitem__`) when the function
+uses it, also on `vars(obj)`: `obj.__dict__.pop("prop", None)` alone invalidates and reads
+nothing. The object may be an instance of the read's class or of any project subclass of
 it. The read is reported when
 an instance of one of those classes runs both the cached property and the method that leaves it
 stale: the first definition of each along its MRO, or one that the definitions before it call
@@ -9338,7 +9439,7 @@ Its premises:
   definition of the writing method along its MRO, or one that the definitions before it reach
   through `super()` without invalidating the property. Established.
 
-Besides R1-R7, the claim assumes what that `MUT101` report assumes: no finalizer (`__del__`,
+Besides R1-R8, the claim assumes what that `MUT101` report assumes: no finalizer (`__del__`,
 which reference counting or the garbage collector runs when it frees an object) and no other
 thread runs code between the write and the writer's return.
 
@@ -10665,6 +10766,10 @@ count for a read.
   write of a `write-universe` entry that no `allow-writes` entry names is reported, in every form
   `writes-targets` follows. `allow-writes` also exempts writes from `write-targets` in the same
   boundary. Without `allow-writes`, the boundary allows no write of the universe.
+- `read-universe` with `allow-reads` does the same for reads: a reached read of a `read-universe`
+  entry that no `allow-reads` entry names is reported, in every form `reads-targets` follows,
+  and `allow-reads` also exempts reads from `read-targets`. A read of an object of another class
+  is no read of the universe.
 - An items entry (`Class[*]`, `Class["key"]`) is one in `write-targets`, `write-universe`, and
   `allow-writes` too; an attribute pattern (`Class.*`) never names the items. A write under a key
   heki cannot tell, where the boundary names an entry of the items, is reported as one of
@@ -10720,15 +10825,26 @@ heki resolves to no function (`HANDLERS[kind](https://heki.koxudaxi.dev/rules/..
 called), a function it does not model (`eval`, a body too large) or whose body only a stub
 declares, and a write of an attribute `write-targets` or `write-universe` names on an object of
 unknown class or under a name computed at run time (`thing.required = True` of an unannotated
-`thing`, `setattr(thing, name, v)`); a class's own initialization is none, so constructing an
-object whose initializer runs `setattr(self, name, v)`, itself or in a helper it hands `self` to,
-is not reported. Each kind is reported once per scope function, at the call
+`thing`, `setattr(thing, name, v)`), and a read of an attribute `read-targets` (with
+`reads-targets`) or `read-universe` names on an object of unknown class (`other.debug` of an
+unannotated `other`; a glob matches there the names its classes have from project code, as for
+`MUT206`), or under a name heki cannot read on an object that may be of one of their classes or
+of unknown class (`getattr(config, name)`, `hasattr(config, name)`, `config.__dict__[name]`, and
+the `__dict__` or `vars(config)` used whole: anything but a read or write of one key, an `in`
+test, or iterating its keys); a class's own initialization is none, so constructing an
+object whose initializer runs `setattr(self, name, v)` or `getattr(self, name)`, itself or in a
+helper it hands `self` to, is not reported. A call that may run more functions than heki follows
+(eight: the implementations of a method, the getters of a property, or the values of a table or
+a name, `for step in STEPS: step.run(state)` over a table of many steps) is judged when
+`allowed-callees` names every one of them, since the search would not enter them; one value
+outside `allowed-callees`, or a value heki cannot list, keeps the call unresolved. Each kind is reported once per scope function, at the call
 in the scope function starting the shortest chain to the first one, with the chain; calls and
 writes inside `allowed-callees` are not followed. The JSON output lists every site of such a
 report in `unresolved_sites`, ordered by path, line, and column: for a call, the function holding
 it, the name called, and why heki does not follow it (the reasons of `heki recommend`, such as
 `unannotated-parameter` with its `parameter`, `callable-value`, or `call-result`, and
-`unmodeled-body` or `stub-body` for a body); for a write, the attribute and the kind of write. The
+`unmodeled-body` or `stub-body` for a body); for a write or a read, the attribute and the kind
+of write or read, a read with `access` `read`. The
 list holds the sites the scope function reaches, not the code behind them, which heki does not
 follow, and a site several scope functions reach is in each of their reports
 ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). Without it, the boundary is silent where heki
@@ -10830,11 +10946,16 @@ No automatic fix.
     `allow-writes` names them; the diagnostic target is the entry, with a glob attribute replaced
     by the written one (`pass:DataModel.fields` for `DataModel.*`).
   - `allow-writes`: `Class.attr` writes the boundary allows (needs `write-universe`).
+  - `read-universe`: `Class.attr` entries whose reached reads are reported unless `allow-reads`
+    names them; the diagnostic target is the entry, with a glob attribute replaced by the read
+    one (`pass:reads:Config.debug` for `Config.*`).
+  - `allow-reads`: `Class.attr` reads the boundary allows (needs `read-universe`).
   - `fresh-objects`: `"allow"` (default) or `"report"`: whether writes that construct the object
     they write count, as for `[[tool.heki.write-owners]]`.
   - `unresolved`: `"ignore"` (default) or `"report"`: whether what the boundary cannot judge in
     the reach is reported (diagnostic targets `checks:unresolved-calls`,
-    `checks:unresolved-writes:required`).
+    `checks:unresolved-writes:required`, `checks:unresolved-reads:debug`, and
+    `checks:unresolved-reads:*` for a name heki cannot read).
   - `references`: `"ignore"` (default), `"calls"`, `"calls-and-bases"`, or `"reads"`: whether a
     reference handing a `call-targets` entry on, with `"calls-and-bases"` a class statement
     naming one among its bases, and with `"reads"` any other use of its value, counts for
@@ -13512,8 +13633,9 @@ the allowed readers:
 - through `getattr(ref, "children"[, default])`, `object.__getattribute__(ref, "children")`, or
   `hasattr(ref, "children")` (which evaluates the attribute) with a constant name: a string
   literal or a string constant, as for `MUT201`;
-- through `ref.__dict__["children"]` or `ref.__dict__.get("children")` (also on `vars(ref)`),
-  also with a string constant for the key.
+- through `ref.__dict__["children"]`, `ref.__dict__.get("children")`, or a namespace method that
+  returns the entry the function uses (`pop("children")`, `setdefault("children", v)`,
+  `__getitem__("children")`), also on `vars(ref)` and with a string constant for the key.
 
 A target can also name an attribute of a module outside the project by its full dotted name
 (`sys._getframe`), or every private member outside the project (`<external>._*`, which leaves

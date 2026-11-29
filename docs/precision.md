@@ -170,7 +170,7 @@ premises it left open, if any.
 An exact report's message states its claim and the witnesses of its premises, nothing else: no
 cost estimate such as "(N+1)", and no advice (that goes into the help).
 
-Exact claims hold in every run consistent with seven assumptions
+Exact claims hold in every run consistent with eight assumptions
 ([ARCHITECTURE.md, section 3.4](https://github.com/koxudaxi/heki/blob/main/ARCHITECTURE.md)):
 
 - **R1**: the functions and classes on a call chain are not replaced at run time. A special
@@ -206,6 +206,12 @@ Exact claims hold in every run consistent with seven assumptions
   signal) is raised. Under it, loading a local, a module name bound once, a builtin, or a member
   of an imported module, and building a `list` or `tuple` display, do not raise; other attribute
   loads, subscripts, `set` and `dict` displays, calls, awaits, and operators may.
+- **R8**: the constructor a `dataclass_transform` (PEP 681) of the project generates binds each
+  field to its argument unchanged, as the stdlib dataclass constructor does. A class with a field
+  specifier, a construction hook, a metaclass, or a decorator argument turning `init` off has no
+  such fields, and a field holds its value only while no code of the project stores it (of a
+  private class, what its constructions and the other stores heki reads bind): the transform
+  is not taken to guard it, frozen or not.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an
@@ -248,7 +254,7 @@ A rule is certified exact when all four hold:
    by hand by two reviewers. A false claim needs a minimal reproduction, and is fixed as a
    defect of a premise's fact, never by a list of exclusions.
 3. **Holdout**: one run on a frozen holdout corpus of 100 packages, never looked at while the
-   rule was designed or fixed, finds no false claim outside a violation of R1-R7.
+   rule was designed or fixed, finds no false claim outside a violation of R1-R8.
 4. **Run-time oracle**: the claimed events (the call that runs, the statement executed on each
    iteration) happen where the code ran, checked with `sys.monitoring` on the differential test
    suite and on datamodel-code-generator and, for a rule whose sites those do not have, on
