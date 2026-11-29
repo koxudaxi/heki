@@ -57,6 +57,9 @@ next one: `builtins.str.split("#")` is the parameter `str.split` has at position
 matches `text.split("#")`, `text.split(sep="#")`, and `str.split(text, "#")`; a project function's
 positions are its declaration's, and a library function's those its typeshed stubs declare. Where
 heki knows no signature (`*(0="#")` on a call of a parameter), a position is the one written.
+An entry can also compare (`*(stacklevel>2)`, `>=`, `<`, `<=`), exclude (`*(stacklevel!=1,2)`),
+or name a value heki cannot bound (`*(stacklevel=<dynamic>)`: `stacklevel=depth + 2`,
+`stacklevel=max(depth, 3)`); a comparison and an exclusion judge constants only.
 A call passes a constant when heki establishes it: the argument is a literal, a string constant
 bound once (a module's `Final` name), or a module's number or boolean bound once (`LIMIT = 0`),
 read by name, through an import (also a function's own), or as an attribute of the module
@@ -247,9 +250,10 @@ Its premises:
   annotation. Open: a value merged from several paths is enough. What the use does with the
   target (whether a test of a display holding it looks at it) is not part of the claim.
 - **Arguments** (a target with an argument list): the call binds each parameter the list names to
-  its constant, as Python binds the call. Established: an argument heki cannot tell is no match,
-  a mapping built on several paths passes a key only where every path passes the same constant
-  (as every function the call may run must agree), and a call that raises `TypeError` instead of
+  its constant, as Python binds the call. Established: an argument heki cannot tell matches only
+  `<dynamic>`, a mapping built on several paths passes a key's constant only where every path
+  passes the same one, and otherwise a value heki cannot bound (as every function the call may
+  run must agree), and a call that raises `TypeError` instead of
   running the function binds nothing. Not followed: a mapping or a `functools.partial` object
   the function does not build itself through copies (a parameter, an attribute, a call's result,
   one chosen on several paths), a mapping something changes in place, a key computed at run time,
@@ -308,7 +312,8 @@ No automatic fix.
     (`DataType(is_dict=True)`, `builtins.str.split(0="#")`), or bare values before them, which
     name the next positions (`builtins.str.split("#")`), each value `True`, `False`, `None`, an
     integer, or a quoted string (a glob when it holds `*`, `?`, `[`, or `{`:
-    `module="pkg.backend.*"`). `*` with an argument list names every call passing its constants,
+    `module="pkg.backend.*"`); a keyed entry may also be `key=<dynamic>`, a comparison with an
+    integer (`stacklevel>2`, `>=`, `<`, `<=`), or an exclusion (`stacklevel!=1,2`). `*` with an argument list names every call passing its constants,
     whatever it calls (`*(module="pkg.backend.*")`, `*(0="#")`). A target with a module part
     (`pkg:Kind`, `pkg:*`) also names the names the module imports, read or called through the
     module object (`pkg.Kind.A`), judged at the access. A target can also name

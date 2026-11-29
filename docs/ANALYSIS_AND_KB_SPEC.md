@@ -1461,9 +1461,11 @@ module's). Like `call_sites`, they are local facts: the language server compares
 its call sites (`Workspace::caller_view`) and shows them in call chains.
 
 `CallSite.arguments` holds, only when a call target has an argument list
-(`Contracts::marked_params`), the constants the call passes for the parameters those lists name,
-those every callee the call may run, on every way the mappings it unpacks may be built, agrees
-on (`summary::keywords::agreed_marks`): by keyword, by position, or as a default decided by its
+(`Contracts::marked_params`), what the call passes for the parameters those lists name
+(`ArgValue`: a constant, an integer expression `FnIndex::fixed_int` fixes, or `Dynamic` for a
+value heki cannot bound), for those every callee the call may run, on every way the mappings it
+unpacks may be built, passes, `Dynamic` where they differ (`summary::keywords::agreed_marks`):
+by keyword, by position, or as a default decided by its
 class and truthiness, as the parameter binding of the extraction binds them, a keyword only for a
 class without a project `__init__` and for a library method building its receiver's class
 (Layer 2 `builds_receiver`: the keywords of `model_construct`, the entries of the mapping

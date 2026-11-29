@@ -7569,30 +7569,42 @@ impl<'a> Extractor<'a> {
         false
     }
 
-    /// The constant `var` holds ([`ArgValue`]): a literal through copies, a string constant
-    /// bound to a name ([`TypeCtx::str_constant_with`]), or a module's number or boolean
-    /// constant ([`TypeCtx::global_literal`]).
+    /// What `var` passes as an argument ([`ArgValue`]): a literal through copies, a string
+    /// constant bound to a name ([`TypeCtx::str_constant_with`]), a module's number or boolean
+    /// constant ([`TypeCtx::global_literal`]), an integer expression the code fixes from them
+    /// ([`heki_ir::FnIndex::fixed_int_with`]), or else [`ArgValue::Dynamic`]. `None` for a constant
+    /// of a kind no argument list names (a float, bytes), which matches no entry.
     fn arg_value(&self, var: VarId) -> Option<ArgValue> {
         let def = |v: VarId| self.defs.get(&v).copied();
-        resolver::const_literal(def, var)
-            .and_then(ArgValue::of_literal)
-            .or_else(|| {
-                let text = self.cx.str_constant_with(var, &def, &self.types)?;
-                Some(ArgValue::Str(text))
-            })
-            .or_else(|| {
-                let module_of = |v: VarId| match self.types.get(&v)? {
-                    Val::Ref(fqn) => Some(fqn.clone()),
+        if let Some(literal) = resolver::const_literal(def, var) {
+            return ArgValue::of_literal(literal);
+        }
+        if let Some(text) = self.cx.str_constant_with(var, &def, &self.types) {
+            return Some(ArgValue::Str(text));
+        }
+        let module_of = |v: VarId| match self.types.get(&v)? {
+            Val::Ref(fqn) => Some(fqn.clone()),
+            _ => None,
+        };
+        let globals = |inst: &Inst| self.cx.module_constant(inst, &module_of);
+        match resolver::literal(def, &globals, var) {
+            Some(LiteralValue::Bool(b)) => Some(ArgValue::Bool(b)),
+            Some(LiteralValue::Int(n)) => Some(ArgValue::Int(n)),
+            // A string is read above, and a float is no value an argument list names.
+            Some(_) => None,
+            None => {
+                let ints = (self.ints)
+                    .get_or_init(|| heki_ir::FnIndex::new(self.f, &self.cx.ir().constants));
+                // A global operand is read as `globals` reads one, so a constant another module
+                // rebinds is no operand.
+                let global_int = |inst: &Inst| match globals(inst)? {
+                    LiteralValue::Int(n) => Some(n),
                     _ => None,
                 };
-                let globals = |inst: &Inst| self.cx.module_constant(inst, &module_of);
-                match resolver::literal(def, &globals, var)? {
-                    LiteralValue::Bool(b) => Some(ArgValue::Bool(b)),
-                    LiteralValue::Int(n) => Some(ArgValue::Int(n)),
-                    // A string is read above, and a float is no value an argument list names.
-                    _ => None,
-                }
-            })
+                let fixed = ints.fixed_int_with(var, &global_int);
+                Some(fixed.map_or(ArgValue::Dynamic, ArgValue::Int))
+            }
+        }
     }
 
     /// The positional arguments of `call` with the parameter slot each one binds, counted from

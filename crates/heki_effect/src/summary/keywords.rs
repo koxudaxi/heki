@@ -1,4 +1,4 @@
-//! The keywords a call passes by name, and the constants it passes for the parameters an
+//! The keywords a call passes by name, and the values it passes for the parameters an
 //! argument list names (`CallSite::arguments`): written, or the entries of a mapping the function
 //! builds and unpacks with `**` (a dict display, a merge of displays, `dict(...)`, `a | b`, or
 //! one of several on different paths), the field values a library API builds its receiver's
@@ -173,7 +173,8 @@ impl Node {
 }
 
 /// [`CallSite::arguments`] from what each way a call may run passes for the marked parameters
-/// (`None`: one where the call cannot run): the constants every way agrees on.
+/// (`None`: one where the call cannot run): the parameters every way passes, with the value
+/// they agree on, or [`ArgValue::Dynamic`] where they differ.
 pub(super) fn agreed_marks(
     each: impl IntoIterator<Item = Option<Vec<(String, ArgValue)>>>,
 ) -> Option<Box<ArgumentValues>> {
@@ -185,10 +186,14 @@ pub(super) fn agreed_marks(
     let mut values = each.next()??;
     for other in each {
         let other = other?;
-        values.retain(|(name, value)| {
-            other
-                .binary_search_by(|(n, _)| n.as_str().cmp(name))
-                .is_ok_and(|i| &other[i].1 == value)
+        values.retain_mut(|(name, value)| {
+            let Ok(i) = other.binary_search_by(|(n, _)| n.as_str().cmp(name)) else {
+                return false;
+            };
+            if other[i].1 != *value {
+                *value = ArgValue::Dynamic;
+            }
+            true
         });
     }
     (!values.is_empty()).then(|| Box::new(ArgumentValues(values)))
@@ -290,12 +295,18 @@ impl<'a> Extractor<'a> {
         }))
     }
 
-    /// The constant a call passes for a keyword ([`Self::arg_value`]; a held one's fact,
-    /// [`ArgValue::of_fact`]).
+    /// What a call passes for a keyword ([`Self::arg_value`]; a held one's fact,
+    /// [`ArgValue::of_fact`], else [`ArgValue::Dynamic`] as for a written value). A held one a
+    /// mapping heki does not build may replace is passed too, by a value heki cannot bound.
     pub(super) fn kw_value(&self, arg: KwArg<'_>) -> Option<ArgValue> {
         match arg {
             KwArg::Var(v) => self.arg_value(v),
-            KwArg::Held(fact) => ArgValue::of_fact(fact?),
+            KwArg::Held(Some(fact)) => ArgValue::of_fact(fact).or_else(|| {
+                // A float is no value an argument list names.
+                let float = matches!(fact.literal, Some(heki_kb::LiteralValue::Float(_)));
+                (!float).then_some(ArgValue::Dynamic)
+            }),
+            KwArg::Held(None) => Some(ArgValue::Dynamic),
         }
     }
 
@@ -389,7 +400,7 @@ impl<'a> Extractor<'a> {
         call.passed().var((fields.arg, fields.param.as_deref()))
     }
 
-    /// The constants `call` passes to `decl` (whose first positional argument binds parameter
+    /// What `call` passes to `decl` (whose first positional argument binds parameter
     /// `offset`) for its parameters an argument list names (`marked`), as `bindings` binds them,
     /// with the name of a keyword landing in `**kwargs` as a parameter of its own. `None` when
     /// the call raises `TypeError` instead of running `decl` ([`Bindings::raises`]).
@@ -450,7 +461,7 @@ impl<'a> Extractor<'a> {
         Some(out)
     }
 
-    /// Add to `out` the constant `v` holds under each of `keys`, when it is one.
+    /// Add to `out` what `v` passes under each of `keys` ([`Self::kw_value`]).
     fn bind_marks(&self, out: &mut Vec<(String, ArgValue)>, keys: Vec<String>, v: KwArg<'_>) {
         if keys.is_empty() {
             return;

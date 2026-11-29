@@ -3793,7 +3793,18 @@ The call side of `write-owners`.
   `**kwargs`, a position (the receiver included) past the parameters of a function without
   `*args`, or a parameter without a default left unbound where no `*` unpacking or `**` unpacking
   of another mapping may bind it. Any other argument (a variable, a call, `*` unpacking, `**`
-  unpacking of another mapping) is not established, and the call is not reported. A reference passes no arguments, so it never matches. A target with an argument list
+  unpacking of another mapping) is not established, and the call is not reported. A reference passes no arguments, so it never matches.
+  An entry can also name values beyond one constant: `key=<dynamic>` matches a value heki
+  cannot bound (a variable, a call such as `max(depth, 3)`, `depth + 2`, or constants that
+  differ between the paths building a `**` mapping or between the functions the call may run),
+  `key>n`, `key>=n`, `key<n`, and `key<=n` an integer constant on that side of `n`, and
+  `key!=a,b` every constant but these (constants or string globs, up to the next keyed entry):
+  `targets = ["*(stacklevel>2)", "*(stacklevel=<dynamic>)"]` reports `warnings.warn("x",
+  stacklevel=3)`, `stacklevel=max(depth, 3)`, and `stacklevel=depth + 2`. An integer expression
+  the code fixes (`LEVEL + 1` of literals and the module's integer constants, with `+`, `-`, `*`)
+  is its value for every entry. A comparison or an exclusion judges constants only, and none of
+  these matches a call passing nothing for the key, a default heki cannot decide, or a constant
+  of another kind (a float). A target with an argument list
   naming a function outside the project binds its arguments as the stubs declare the function's
   positional parameters (a keyword naming a positional-only one binds nothing, and a method
   called through its class takes its receiver first); without such a declaration, by keyword and
@@ -9872,6 +9883,9 @@ next one: `builtins.str.split("#")` is the parameter `str.split` has at position
 matches `text.split("#")`, `text.split(sep="#")`, and `str.split(text, "#")`; a project function's
 positions are its declaration's, and a library function's those its typeshed stubs declare. Where
 heki knows no signature (`*(0="#")` on a call of a parameter), a position is the one written.
+An entry can also compare (`*(stacklevel>2)`, `>=`, `<`, `<=`), exclude (`*(stacklevel!=1,2)`),
+or name a value heki cannot bound (`*(stacklevel=<dynamic>)`: `stacklevel=depth + 2`,
+`stacklevel=max(depth, 3)`); a comparison and an exclusion judge constants only.
 A call passes a constant when heki establishes it: the argument is a literal, a string constant
 bound once (a module's `Final` name), or a module's number or boolean bound once (`LIMIT = 0`),
 read by name, through an import (also a function's own), or as an attribute of the module
@@ -10062,9 +10076,10 @@ Its premises:
   annotation. Open: a value merged from several paths is enough. What the use does with the
   target (whether a test of a display holding it looks at it) is not part of the claim.
 - **Arguments** (a target with an argument list): the call binds each parameter the list names to
-  its constant, as Python binds the call. Established: an argument heki cannot tell is no match,
-  a mapping built on several paths passes a key only where every path passes the same constant
-  (as every function the call may run must agree), and a call that raises `TypeError` instead of
+  its constant, as Python binds the call. Established: an argument heki cannot tell matches only
+  `<dynamic>`, a mapping built on several paths passes a key's constant only where every path
+  passes the same one, and otherwise a value heki cannot bound (as every function the call may
+  run must agree), and a call that raises `TypeError` instead of
   running the function binds nothing. Not followed: a mapping or a `functools.partial` object
   the function does not build itself through copies (a parameter, an attribute, a call's result,
   one chosen on several paths), a mapping something changes in place, a key computed at run time,
@@ -10123,7 +10138,8 @@ No automatic fix.
     (`DataType(is_dict=True)`, `builtins.str.split(0="#")`), or bare values before them, which
     name the next positions (`builtins.str.split("#")`), each value `True`, `False`, `None`, an
     integer, or a quoted string (a glob when it holds `*`, `?`, `[`, or `{`:
-    `module="pkg.backend.*"`). `*` with an argument list names every call passing its constants,
+    `module="pkg.backend.*"`); a keyed entry may also be `key=<dynamic>`, a comparison with an
+    integer (`stacklevel>2`, `>=`, `<`, `<=`), or an exclusion (`stacklevel!=1,2`). `*` with an argument list names every call passing its constants,
     whatever it calls (`*(module="pkg.backend.*")`, `*(0="#")`). A target with a module part
     (`pkg:Kind`, `pkg:*`) also names the names the module imports, read or called through the
     module object (`pkg.Kind.A`), judged at the access. A target can also name
@@ -10939,7 +10955,7 @@ count for a read.
     the protocol, and `allowed-callees` naming the declaration or every method the call may run
     allows it; `reads-targets` reads through such a value as `MUT203` does. An entry with an
     argument list names only the calls passing its
-    constants, as for `MUT204`. An entry also names a function or class outside the project by
+    values (constants, comparisons, exclusions, `<dynamic>`), as for `MUT204`. An entry also names a function or class outside the project by
     its full dotted name (`os.getenv`, `platform.*`), or every private member outside the project
     (`<external>._*`, as for `MUT204`), also with an argument list (`'os.getenv("HOME")'`); a
     dotted suffix, a leading glob, or a module part does not. With `references = "calls"`, a reached function handing a target on to be called

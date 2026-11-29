@@ -28,6 +28,7 @@ use heki_effect::{
 use heki_env::glob::AnyGlob;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
@@ -93,14 +94,14 @@ impl CallTargets {
         out
     }
 
-    /// Whether `site` passes every constant the argument list of target `i` names (a target
-    /// without one: always).
+    /// Whether `site` passes a value each entry of the argument list of target `i` matches (a
+    /// target without one: always).
     fn passed(&self, i: usize, site: &CallSite) -> bool {
         self.passes(i, |name| site.argument(name))
     }
 
-    /// Whether a call passing `argument` for each parameter passes every constant the argument
-    /// list of target `i` names.
+    /// Whether a call passing `argument` for each parameter passes a value each entry of the
+    /// argument list of target `i` matches; a parameter it passes nothing for matches none.
     fn passes<'v>(&self, i: usize, argument: impl Fn(&str) -> Option<&'v ArgValue>) -> bool {
         (self.patterns[i].arguments.iter())
             .all(|(name, value)| argument(name).is_some_and(|passed| value.matches(passed)))
@@ -613,7 +614,7 @@ impl CallTargetPattern {
     }
 }
 
-/// The constants an argument list names, by parameter or by position ([`is_position`]).
+/// The values an argument list names, by parameter or by position ([`is_position`]).
 pub(crate) type Arguments = Vec<(String, ArgPattern)>;
 
 /// Whether `key` of [`Arguments`] is a position (`0` of `*(0="#")`, the receiver not counted),
@@ -622,20 +623,44 @@ pub(crate) fn is_position(key: &str) -> bool {
     !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// A value of an argument list: a constant, or a string glob (`"pkg.backend.*"`), which
-/// matches every string constant it matches whole, dots included.
+/// An entry of an argument list: the values a call may pass for its key.
 #[derive(Debug, Clone)]
 pub(crate) enum ArgPattern {
+    /// `=value`: that constant.
     Value(ArgValue),
+    /// `="pkg.backend.*"`: every string constant the glob matches whole, dots included.
     Glob(AnyGlob),
+    /// `=<dynamic>`: a value heki cannot bound ([`ArgValue::Dynamic`]).
+    Dynamic,
+    /// `>n` (`Greater`), `<n` (`Less`), and with `or_equal` `>=n`, `<=n`: every integer
+    /// constant on that side of `bound`.
+    Compare {
+        side: Ordering,
+        or_equal: bool,
+        bound: i64,
+    },
+    /// `!=a,b`: every constant none of these [`Self::Value`] or [`Self::Glob`] entries match.
+    Except(Vec<ArgPattern>),
 }
 
 impl ArgPattern {
     fn matches(&self, passed: &ArgValue) -> bool {
         match (self, passed) {
+            (Self::Dynamic, passed) => *passed == ArgValue::Dynamic,
+            // A value heki cannot bound is judged by no comparison.
+            (_, ArgValue::Dynamic) => false,
             (Self::Value(value), passed) => value == passed,
             (Self::Glob(glob), ArgValue::Str(text)) => glob.is_match(text),
-            (Self::Glob(_), _) => false,
+            (
+                Self::Compare {
+                    side,
+                    or_equal,
+                    bound,
+                },
+                ArgValue::Int(n),
+            ) => n.cmp(bound) == *side || (*or_equal && n == bound),
+            (Self::Glob(_) | Self::Compare { .. }, _) => false,
+            (Self::Except(excluded), passed) => !excluded.iter().any(|e| e.matches(passed)),
         }
     }
 }
@@ -648,12 +673,14 @@ pub(crate) fn names_every_callee(text: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('('))
 }
 
-/// A call target's text split into the name it matches and the constants its argument list
+/// A call target's text split into the name it matches and the values its argument list
 /// names (`pkg.types.DataType(is_dict=True)`; none for a text without a list). The name never
 /// holds a parenthesis (no dotted name or glob does), so the list starts at the first one. An
 /// entry names a parameter (`sep="#"`), a position (`0="#"`), or, as a bare constant, the
 /// position after the bare constants before it (`str.split("#")`), which come first, as in a
-/// call.
+/// call. A keyed entry may also be `key=<dynamic>`, a comparison with an integer
+/// (`stacklevel>2`, `>=`, `<`, `<=`), or an exclusion (`stacklevel!=1,2`), whose constants
+/// run up to the next keyed entry.
 pub(crate) fn split_arguments<'t>(
     text: &'t str,
     context: &'static str,
@@ -670,31 +697,60 @@ pub(crate) fn split_arguments<'t>(
         .strip_suffix(')')
         .ok_or_else(|| invalid("the list does not end the text"))?
         .trim_start();
+    let constant = |value: ArgValue| match value {
+        ArgValue::Str(text) if has_glob_syntax(&text) => Ok(ArgPattern::Glob(
+            AnyGlob::new(&text).map_err(|_| invalid("a string glob is not valid"))?,
+        )),
+        value => Ok(ArgPattern::Value(value)),
+    };
     let mut arguments: Arguments = Vec::new();
     let mut named = false;
     loop {
-        let keyed = (rest.split_once('='))
-            .map(|(name, after)| (name.trim(), after))
-            .filter(|(name, _)| is_identifier(name) || is_position(name));
-        let (name, after) = match keyed {
-            Some((name, after)) => {
+        let (name, relation, after) = match keyed_entry(rest) {
+            Some((name, relation, after)) => {
                 named = true;
-                (name.to_owned(), after)
+                (name.to_owned(), relation, after.trim_start())
             }
             None if named => return Err(invalid("a bare constant follows a named entry")),
-            None if literal_prefix(rest).is_some() => (arguments.len().to_string(), rest),
+            None if equal_prefix(rest).is_some() => {
+                (arguments.len().to_string(), Relation::Equal, rest)
+            }
             None => return Err(invalid("an entry is not `parameter=value` or a constant")),
         };
         if arguments.iter().any(|(n, _)| *n == name) {
             return Err(invalid("a parameter or position is named twice"));
         }
-        let (value, after) =
-            literal_prefix(after.trim_start()).ok_or_else(|| invalid("a value is no constant"))?;
-        let value = match value {
-            ArgValue::Str(text) if has_glob_syntax(&text) => ArgPattern::Glob(
-                AnyGlob::new(&text).map_err(|_| invalid("a string glob is not valid"))?,
-            ),
-            value => ArgPattern::Value(value),
+        let no_constant = || invalid("a value is no constant");
+        let (value, after) = match relation {
+            Relation::Equal => match equal_prefix(after).ok_or_else(no_constant)? {
+                (Some(value), after) => (constant(value)?, after),
+                (None, after) => (ArgPattern::Dynamic, after),
+            },
+            Relation::Compare(side, or_equal) => match literal_prefix(after) {
+                Some((ArgValue::Int(bound), after)) => (
+                    ArgPattern::Compare {
+                        side,
+                        or_equal,
+                        bound,
+                    },
+                    after,
+                ),
+                _ => return Err(invalid("a comparison is not with an integer")),
+            },
+            Relation::Except => {
+                let (value, mut after) = literal_prefix(after).ok_or_else(no_constant)?;
+                let mut excluded = vec![constant(value)?];
+                // A constant after a comma, not a keyed entry, is excluded too.
+                while let Some(next) = (after.trim_start().strip_prefix(','))
+                    .map(str::trim_start)
+                    .filter(|next| keyed_entry(next).is_none())
+                {
+                    let (value, rest) = literal_prefix(next).ok_or_else(no_constant)?;
+                    excluded.push(constant(value)?);
+                    after = rest;
+                }
+                (ArgPattern::Except(excluded), after)
+            }
         };
         arguments.push((name, value));
         let after = after.trim_start();
@@ -705,6 +761,48 @@ pub(crate) fn split_arguments<'t>(
             .strip_prefix(',')
             .ok_or_else(|| invalid("entries are not separated by commas"))?
             .trim_start();
+    }
+}
+
+/// How a keyed entry of an argument list relates its key to its values.
+#[derive(Debug, Clone, Copy)]
+enum Relation {
+    /// `=`
+    Equal,
+    /// `!=`
+    Except,
+    /// `>`, `<`, and with `true` `>=`, `<=`.
+    Compare(Ordering, bool),
+}
+
+/// The key and relation an entry of an argument list starts with (`stacklevel>=`, `0=`), and
+/// what follows them; `None` for a bare constant.
+fn keyed_entry(text: &str) -> Option<(&str, Relation, &str)> {
+    let end = (text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).unwrap_or(text.len());
+    let (key, after) = text.split_at(end);
+    if !(is_identifier(key) || is_position(key)) {
+        return None;
+    }
+    let after = after.trim_start();
+    let relations = [
+        ("!=", Relation::Except),
+        (">=", Relation::Compare(Ordering::Greater, true)),
+        ("<=", Relation::Compare(Ordering::Less, true)),
+        ("=", Relation::Equal),
+        (">", Relation::Compare(Ordering::Greater, false)),
+        ("<", Relation::Compare(Ordering::Less, false)),
+    ];
+    let (rest, relation) = (relations.into_iter())
+        .find_map(|(token, relation)| Some((after.strip_prefix(token)?, relation)))?;
+    Some((key, relation, rest))
+}
+
+/// The value of an `=` entry at the start of `text` and what follows it: a constant
+/// ([`literal_prefix`]), or `None` for `<dynamic>`.
+fn equal_prefix(text: &str) -> Option<(Option<ArgValue>, &str)> {
+    match text.strip_prefix("<dynamic>") {
+        Some(rest) => Some((None, rest)),
+        None => literal_prefix(text).map(|(value, rest)| (Some(value), rest)),
     }
 }
 
@@ -1310,17 +1408,75 @@ mod tests {
                 list.into_iter()
                     .filter_map(|(n, p)| match p {
                         ArgPattern::Value(v) => Some((n, v)),
-                        ArgPattern::Glob(_) => None,
+                        _ => None,
                     })
                     .collect::<Vec<_>>()
             });
             assert_eq!((split, values), (name, expected), "{target}");
         }
-        for invalid in [r#"f(sep="a", "b")"#, r#"f("a", 0="b")"#, "f(x)"] {
+        for invalid in [
+            r#"f(sep="a", "b")"#,
+            r#"f("a", 0="b")"#,
+            "f(x)",
+            r#"f(n>"a")"#,
+            "f(n<=None)",
+            "f(n!=<dynamic>)",
+            "f(n!=1,x)",
+            "f(n>1, n<5)",
+            "f(n==1)",
+        ] {
             assert!(
                 split_arguments(invalid, "call-owners.targets").is_err(),
                 "{invalid}"
             );
         }
+    }
+
+    #[test]
+    fn an_entry_matches_the_values_it_names() {
+        use ArgValue::{Bool, Dynamic, Int, None as NoneValue, Str};
+        let values = [
+            Int(1),
+            Int(2),
+            Int(3),
+            Bool(true),
+            NoneValue,
+            Str("pkg.a".to_owned()),
+            Dynamic,
+        ];
+        for (entry, matched) in [
+            ("n=2", vec![Int(2)]),
+            (r#"n="pkg.*""#, vec![Str("pkg.a".to_owned())]),
+            ("n=<dynamic>", vec![Dynamic]),
+            ("<dynamic>", vec![Dynamic]),
+            ("n>2", vec![Int(3)]),
+            ("n >= 2", vec![Int(2), Int(3)]),
+            ("n<2", vec![Int(1)]),
+            ("n<=2", vec![Int(1), Int(2)]),
+            ("n>-1", vec![Int(1), Int(2), Int(3)]),
+            (
+                "n!=1,2",
+                vec![Int(3), Bool(true), NoneValue, Str("pkg.a".to_owned())],
+            ),
+            (
+                r#"n!="pkg.*", None"#,
+                vec![Int(1), Int(2), Int(3), Bool(true)],
+            ),
+        ] {
+            let target = format!("f({entry})");
+            let (_, arguments) = split_arguments(&target, "call-owners.targets").unwrap();
+            let arguments = arguments.unwrap();
+            assert_eq!(arguments.len(), 1, "{target}");
+            let pattern = &arguments[0].1;
+            let found: Vec<_> = (values.iter())
+                .filter(|v| pattern.matches(v))
+                .cloned()
+                .collect();
+            assert_eq!(found, matched, "{target}");
+        }
+        // An exclusion ends at the next keyed entry.
+        let (_, arguments) = split_arguments("f(n!=1, 2, m>0)", "call-owners.targets").unwrap();
+        let keys: Vec<_> = arguments.unwrap().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, ["n", "m"]);
     }
 }
