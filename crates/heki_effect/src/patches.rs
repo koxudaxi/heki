@@ -25,6 +25,16 @@ pub(crate) enum Name<A> {
     Unknown,
 }
 
+impl<A> Name<A> {
+    /// The name when the call spells it as a constant of its own (a dotted string's last part).
+    pub(crate) fn named(self) -> Option<String> {
+        match self {
+            Name::Named(name) => Some(name),
+            _ => None,
+        }
+    }
+}
+
 /// One thing a patch call replaces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PatchWrite<A> {
@@ -35,13 +45,19 @@ pub(crate) enum PatchWrite<A> {
         name: Name<A>,
         value: Option<A>,
     },
-    /// The item `key` of `container`.
-    Item { container: A, key: A },
     /// Items of the container `holder.name` holds or `holder` is, changed in place.
-    Items {
-        holder: Holder<A>,
-        name: Option<String>,
-    },
+    Items { holder: Holder<A>, name: Name<A> },
+}
+
+fn argument<A: Copy>(args: &[A], at: Option<usize>) -> Option<A> {
+    at.and_then(|i| args.get(i).copied())
+}
+
+/// The container and the key of the item a call of an item row (`monkeypatch.setitem(d, k, v)`)
+/// replaces or deletes.
+pub(crate) fn patch_item<A: Copy>(patch: &Patch, args: &[A]) -> Option<(A, A)> {
+    (patch.writes == PatchWrites::Item).then_some(())?;
+    argument(args, patch.object).zip(argument(args, patch.name))
 }
 
 /// What the call of `patch`'s callable with `args` and `kwargs` replaces. `string` tells whether
@@ -58,10 +74,8 @@ pub(crate) fn patch_writes<A: Copy>(
         let name = name?;
         (kwargs.iter()).find_map(|(k, v)| (*k == Some(name)).then_some(*v))
     };
-    let value_of = |at: Option<usize>| {
-        at.and_then(|i| args.get(i).copied())
-            .or_else(|| keyword(patch.value_keyword.as_deref()))
-    };
+    let at = |i: Option<usize>| argument(args, i);
+    let value_of = |i: Option<usize>| at(i).or_else(|| keyword(patch.value_keyword.as_deref()));
     let object_spelling_complete = (patch.name.is_some() || patch.value.is_some())
         && patch.name.is_none_or(|i| i < args.len())
         && (patch.value.is_none_or(|i| i < args.len())
@@ -81,7 +95,7 @@ pub(crate) fn patch_writes<A: Copy>(
             Some(text) if patch.writes == PatchWrites::Attributes => {
                 (Holder::Dotted(text), Name::Unknown, value)
             }
-            Some(text) => match text.rsplit_once('.') {
+            text => match text.as_deref().and_then(|text| text.rsplit_once('.')) {
                 Some((holder, name)) => (
                     Holder::Dotted(holder.to_owned()),
                     Name::Named(name.to_owned()),
@@ -89,14 +103,14 @@ pub(crate) fn patch_writes<A: Copy>(
                 ),
                 None => (Holder::Unknown, Name::Unknown, value),
             },
-            None => (Holder::Unknown, Name::Unknown, value),
         }
     } else {
-        let Some(object) = patch.object.and_then(|i| args.get(i).copied()) else {
-            return Vec::new();
-        };
-        let name = (patch.name.and_then(|i| args.get(i).copied())).map_or(Name::Unknown, Name::Arg);
-        (Holder::Arg(object), name, value_of(patch.value))
+        // A target given by keyword (`mock.patch(target="pkg.api.run")`) is not tied either.
+        (
+            at(patch.object).map_or(Holder::Unknown, Holder::Arg),
+            at(patch.name).map_or(Name::Unknown, Name::Arg),
+            value_of(patch.value),
+        )
     };
     match patch.writes {
         PatchWrites::Attribute => vec![PatchWrite::Attr {
@@ -112,17 +126,8 @@ pub(crate) fn patch_writes<A: Copy>(
                 value: Some(*v),
             })
             .collect(),
-        PatchWrites::Item => match (holder, name) {
-            (Holder::Arg(container), Name::Arg(key)) => vec![PatchWrite::Item { container, key }],
-            _ => Vec::new(),
-        },
-        PatchWrites::Items => {
-            let name = match name {
-                Name::Named(name) => Some(name),
-                _ => None,
-            };
-            vec![PatchWrite::Items { holder, name }]
-        }
+        PatchWrites::Item => Vec::new(),
+        PatchWrites::Items => vec![PatchWrite::Items { holder, name }],
     }
 }
 

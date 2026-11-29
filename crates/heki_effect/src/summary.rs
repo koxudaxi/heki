@@ -10038,32 +10038,22 @@ impl<'a> Extractor<'a> {
     fn decorator_patches(&mut self) {
         let module = self.cx.module;
         for text in &self.f.decorators {
-            let Some(patch) = (module.decorator_symbol(text)).and_then(|s| self.cx.kb.patch(&s))
+            let Some(patch) = (module.decorator_symbol(text))
+                .and_then(|s| self.cx.kb.patch(&s))
+                .filter(|patch| patch.patcher)
             else {
                 continue;
             };
-            if !patch.patcher {
-                continue;
-            }
             let (args, kwargs) = resolver::call_text_args(text);
             let constant = |a: &str| resolver::string_literal(a).map(str::to_owned);
-            let string = |a: &str| match constant(a) {
-                Some(text) => Some(Some(text)),
-                None => resolver::spells_string(a).then_some(None),
-            };
+            let string = |a: &str| constant(a).map(Some);
             let writes = patches::patch_writes(patch, &args, &kwargs, string);
             for write in writes {
-                let (holder, name) = match write {
-                    PatchWrite::Attr { holder, name, .. } => {
-                        let name = match name {
-                            Name::Arg(a) => constant(a),
-                            Name::Named(n) => Some(n),
-                            Name::Unknown => None,
-                        };
-                        (holder, name)
-                    }
-                    PatchWrite::Items { holder, name } => (holder, name),
-                    PatchWrite::Item { .. } => continue,
+                let (PatchWrite::Attr { holder, name, .. } | PatchWrite::Items { holder, name }) =
+                    write;
+                let name = match name {
+                    Name::Arg(a) => constant(a),
+                    name => name.named(),
                 };
                 let holder = match holder {
                     Holder::Arg(a) => module
@@ -10124,15 +10114,7 @@ impl<'a> Extractor<'a> {
                 self.write_named(owner, &name, deletes, kind, span);
             }
             PatchWrite::Attr { holder, name, .. } => {
-                let name = match name {
-                    Name::Named(n) => Some(n),
-                    _ => None,
-                };
-                self.named_patch(&holder, name.as_deref(), kind, span);
-            }
-            PatchWrite::Item { container, key } => {
-                let key_const = self.resolved_str(key);
-                self.subscript_write(container, key_const.as_deref(), key, deletes, span);
+                self.named_patch(&holder, name.named().as_deref(), kind, span);
             }
             PatchWrite::Items {
                 holder: Holder::Arg(obj),
@@ -10142,7 +10124,8 @@ impl<'a> Extractor<'a> {
                 self.container_mut(obj, "update", true, None, key, span);
             }
             PatchWrite::Items { holder, name } => {
-                self.named_patch(&holder, name.as_deref(), WriteKind::ContainerMut, span);
+                let kind = WriteKind::ContainerMut;
+                self.named_patch(&holder, name.named().as_deref(), kind, span);
             }
         }
     }
@@ -10209,6 +10192,10 @@ impl<'a> Extractor<'a> {
                 let writes = patches::patch_writes(patch, args, &kwargs, string);
                 for write in writes {
                     self.patch_write(write, patch.deletes, span);
+                }
+                if let Some((container, key)) = patches::patch_item(patch, args) {
+                    let key_const = self.resolved_str(key);
+                    self.subscript_write(container, key_const.as_deref(), key, patch.deletes, span);
                 }
             }
         }

@@ -2806,10 +2806,11 @@ pub(crate) fn call_text_args(text: &str) -> (Vec<&str>, Vec<(Option<&str>, &str)
     let (_, inner) = decorator_parts(text);
     let mut args = Vec::new();
     let mut kwargs = Vec::new();
-    for arg in split_top_level(inner, ',').into_iter().map(str::trim) {
-        if arg.is_empty() {
-            continue;
-        }
+    // A trailing comma leaves an empty last argument.
+    for arg in (split_top_level(inner, ',').into_iter())
+        .map(str::trim)
+        .filter(|arg| !arg.is_empty())
+    {
         if let Some(rest) = arg.strip_prefix("**") {
             kwargs.push((None, rest));
         } else if let Some((k, v)) = arg.split_once('=')
@@ -2822,14 +2823,6 @@ pub(crate) fn call_text_args(text: &str) -> (Vec<&str>, Vec<(Option<&str>, &str)
         }
     }
     (args, kwargs)
-}
-
-/// Whether `text` spells a string literal of any kind (`"a"`, `f"pkg.{name}"`, `r"a"`).
-pub(crate) fn spells_string(text: &str) -> bool {
-    let body = text
-        .trim()
-        .trim_start_matches(|c: char| "rRbBuUfFtT".contains(c));
-    body.starts_with(['"', '\''])
 }
 
 /// The text of the string literal `text` spells, when it is a plain one (no prefix, no escape).
