@@ -190,7 +190,7 @@ fn an_import_boundary_accepts_the_module_reads_of_a_decorated_function() {
     let p = project("exempt_module_reads", MODULE_READS, "", MODULE_READS_SOURCE);
     p.write("pkg/__init__.py", "from . import db\n")
         .write("pkg/db.py", "");
-    let (code, found, stderr) = check(&p, &[]);
+    let (code, found, stderr) = check(&p, &["--fail-on", "warning"]);
     assert_eq!(code, 1, "{stderr}");
     assert_eq!(found, vec![report(12, "IMP201", "test_plain")], "{stderr}");
     assert!(!stderr.contains("allowed no access"), "{stderr}");
