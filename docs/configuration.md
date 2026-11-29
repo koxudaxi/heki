@@ -25,7 +25,9 @@ OPT103 = "warning"
 
 1. The project root is the nearest directory at or above the first path given (the current
    directory when no path is given) that holds `heki.toml`, `.heki.toml`, or `pyproject.toml`.
-   The search stops at the top of the enclosing Git working tree (the directory holding `.git`):
+   The search stops at the top of the enclosing Git working tree (the directory holding the
+   repository: a `.git` directory with `HEAD`, `objects`, and `refs`, or the `.git` file of a
+   worktree or a submodule; Git takes any other `.git` for no repository, and so does heki):
    a configuration above it belongs to another project. Without a configuration file, the root
    is the current directory, as Ruff and ty take it, when it holds the first path; but never a
    directory above the top of the Git working tree (then the root is that top), and outside the
@@ -208,6 +210,12 @@ the installed release changed, and the changelog on GitHub lists every release.
 - Without paths, `heki check` checks every `.py` and `.pyi` file under the current directory.
 - Discovery skips hidden files and directories, the paths `exclude` and `extend-exclude` match,
   and the entries of `.gitignore` (inside a Git repository), `.ignore`, and `.hekiignore` files.
+- Ignore files apply from the top of the Git working tree that holds the project root down, as
+  Git reads them: `.gitignore`, `.git/info/exclude`, and the global excludes file
+  (`core.excludesFile`) only inside a working tree, and a nested working tree with its own.
+  Outside a working tree, `.ignore` and `.hekiignore` files apply from the project root down.
+  Ignore files in the directories above never hide files. When the directory given, or one on the way to it, is itself left out
+  by the ignore files or hidden, they apply from that directory down.
 - Directories given are analyzed as given: heki takes the files it finds there as the whole
   program, so a chosen set such as `src` without `tests` keeps the claims of the tests out.
 - A file given is checked in its project. Whether a report in it holds depends on its callers,
