@@ -1371,18 +1371,55 @@ impl Indexed {
     /// [`Self::diagnose`], and the reports of the selected rules that inline suppressions hid
     /// (not the heuristic reports the selection withholds), each with the suppression that hid
     /// it, from the same analysis.
+    ///
+    /// The reports the contracts' `exempt-decorators` hid are among them, and, with
+    /// `lint.report-unused-suppressions`, the exempting decorators that hid none
+    /// ([`crate::exempted`]): both from a second analysis with every `exempt-decorators`
+    /// emptied, run only when a contract lists one.
     pub fn diagnose_recording_hidden(&self) -> Result<Diagnosed, RuleConfigError> {
         let units = self.project.units();
         let mut diags = self.reports(&units, false)?;
+        let exempted = self.exempted(&units, &diags)?;
         let mut hidden = Vec::new();
         self.retain_unsuppressed_in(&units, &mut diags, Some(&mut hidden));
+        let by_decorators = exempted.hidden.into_iter().map(|(report, at)| Hidden {
+            report,
+            by: HiddenBy::Decorator(at),
+        });
+        hidden.extend(by_decorators);
         hidden.retain(|h| !self.selection.withholds(&h.report));
         let withheld = self.selection.take_heuristic(&mut diags);
         Ok(Diagnosed {
             diags,
             withheld,
             hidden,
+            unused_decorators: exempted.unused,
         })
+    }
+
+    /// What the contracts' `exempt-decorators` hid of `real` (the reports of `units` before
+    /// inline suppressions): the same reports made with them emptied, by an index built so.
+    fn exempted(
+        &self,
+        units: &[ModuleUnit<'_>],
+        real: &[Diagnostic],
+    ) -> Result<crate::exempted::Exempted, RuleConfigError> {
+        let env = &self.project.env;
+        if heki_env::exempt_decorators(&env.cfg).next().is_none() {
+            return Ok(crate::exempted::Exempted::default());
+        }
+        let bare_cfg = heki_env::without_exempt_decorators(&env.cfg);
+        let facts = IndexFacts::of(Facts::Check, &bare_cfg, &env.kb, &self.selection)?;
+        let bare_index = self.project.index(facts);
+        let bare = self.reports_with(&bare_cfg, &bare_index, None, units, false)?;
+        let unused = self.rules_run().unused_reported();
+        Ok(crate::exempted::exempted(
+            &env.cfg,
+            &self.index,
+            real,
+            bare,
+            unused,
+        ))
     }
 
     /// [`Self::diagnose`] in `units` (some or all of the project's files): the rules read the
@@ -1448,7 +1485,22 @@ impl Indexed {
         open_premises: bool,
     ) -> Result<Vec<Diagnostic>, RuleConfigError> {
         let env = &self.project.env;
-        let decls = self.index.project_decls();
+        let uses = self.allowance_uses.as_ref();
+        self.reports_with(&env.cfg, &self.index, uses, units, open_premises)
+    }
+
+    /// [`Self::reports`] with the contracts of `cfg` over `index` (built with them), marking
+    /// the allowances in `allowance_uses`.
+    fn reports_with(
+        &self,
+        cfg: &HekiConfig,
+        index: &ProjectIndex,
+        allowance_uses: Option<&AllowanceUses>,
+        units: &[ModuleUnit<'_>],
+        open_premises: bool,
+    ) -> Result<Vec<Diagnostic>, RuleConfigError> {
+        let env = &self.project.env;
+        let decls = index.project_decls();
         let sources: FxHashMap<&Path, &str> = self
             .project
             .files
@@ -1470,16 +1522,9 @@ impl Indexed {
                 modules: &env.layout,
             },
             runtime: env.runtime,
-            allowance_uses: self.allowance_uses.as_ref(),
+            allowance_uses,
         };
-        check_project(
-            units,
-            &env.cfg,
-            &env.kb,
-            &self.index,
-            &self.selection,
-            &extras,
-        )
+        check_project(units, cfg, &env.kb, index, &self.selection, &extras)
     }
 }
 
@@ -1545,7 +1590,8 @@ pub struct RulesRun<'a> {
 }
 
 impl RulesRun<'_> {
-    fn unused_reported(&self) -> bool {
+    /// Whether `lint.report-unused-suppressions` asks for the unused suppressions.
+    pub fn unused_reported(&self) -> bool {
         self.lint.report_unused_suppressions.unwrap_or(false)
     }
 
@@ -1615,16 +1661,26 @@ pub struct Diagnosed {
     pub diags: Vec<Diagnostic>,
     /// The heuristic reports the selection withholds.
     pub withheld: Vec<Diagnostic>,
-    /// The reports inline suppressions hid, in the order of the reports.
+    /// The reports inline suppressions hid, in the order of the reports, then those the
+    /// contracts' `exempt-decorators` hid.
     pub hidden: Vec<Hidden>,
+    /// The exempting decorators that hid no report, with `lint.report-unused-suppressions`.
+    pub unused_decorators: Vec<crate::exempted::DecoratorAt>,
 }
 
 /// A report that an inline suppression hid.
 pub struct Hidden {
     pub report: Diagnostic,
-    /// The suppression that hid it, in the report's file: the first of them in the source when
+    pub by: HiddenBy,
+}
+
+/// What hid a report.
+pub enum HiddenBy {
+    /// An inline suppression, in the report's file: the first of them in the source when
     /// several do.
-    pub by: Suppression,
+    Comment(Suppression),
+    /// An `exempt-decorators` entry's decorator ([`crate::exempted::Exempted::hidden`]).
+    Decorator(crate::exempted::DecoratorAt),
 }
 
 /// Drop diagnostics suppressed by `# heki: ignore[...]` / `# noqa` comments of their file
@@ -1670,7 +1726,7 @@ fn retain_unsuppressed_recording<'f>(
                 if kept && let Some(hidden) = hidden.as_deref_mut() {
                     hidden.push(Hidden {
                         report: d.clone(),
-                        by: ign.suppressions()[i].clone(),
+                        by: HiddenBy::Comment(ign.suppressions()[i].clone()),
                     });
                 }
                 kept = false;

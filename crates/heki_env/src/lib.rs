@@ -147,7 +147,8 @@ pub struct LintConfig {
     /// whatever their tier and severity, as `fail = true` does for the reports of a contract.
     pub fail: Vec<String>,
     /// Report the codes of suppression comments that suppressed no report of a rule that ran,
-    /// and the baseline entries that matched no report. Defaults to `false`.
+    /// the baseline entries that matched no report, and the decorators `exempt-decorators` lists
+    /// that hid none. Defaults to `false`.
     pub report_unused_suppressions: Option<bool>,
     /// Report `# heki: ignore` comments that name no rule. Defaults to `false`.
     pub require_suppression_codes: Option<bool>,
@@ -256,6 +257,36 @@ pub fn exempt_decorators(
     .chain(of("call-owners", &config.call_owners, |r| {
         &r.exempt_decorators[..]
     }))
+    .chain(of("effect-boundaries", &config.effect_boundaries, |r| {
+        &r.exempt_decorators[..]
+    }))
+    .chain(of("import-boundaries", &config.import_boundaries, |r| {
+        &r.exempt_decorators[..]
+    }))
+    .chain(of("invalidation", &config.invalidation, |r| {
+        &r.exempt_decorators[..]
+    }))
+}
+
+/// `config` with every contract's `exempt-decorators` emptied: what the contracts report with no
+/// decorator exempting anything.
+pub fn without_exempt_decorators(config: &HekiConfig) -> HekiConfig {
+    let mut bare = config.clone();
+    bare.write_owners
+        .iter_mut()
+        .for_each(|r| r.exempt_decorators.clear());
+    bare.read_owners
+        .iter_mut()
+        .for_each(|r| r.exempt_decorators.clear());
+    bare.call_owners
+        .iter_mut()
+        .for_each(|r| r.exempt_decorators.clear());
+    (bare.effect_boundaries.iter_mut()).for_each(|r| r.exempt_decorators.clear());
+    (bare.import_boundaries.iter_mut()).for_each(|r| r.exempt_decorators.clear());
+    bare.invalidation
+        .iter_mut()
+        .for_each(|r| r.exempt_decorators.clear());
+    bare
 }
 
 /// The decorator names `exempt-decorators` lists anywhere in `config`.
@@ -569,6 +600,9 @@ pub struct ImportBoundaryRule {
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
+    /// Decorators that exempt the scope they mark from the contract, each with whether it must
+    /// state a reason ([`ExemptDecorator`]).
+    pub exempt_decorators: Vec<ExemptDecorator>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -697,6 +731,9 @@ pub struct EffectBoundaryRule {
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
+    /// Decorators that exempt the scope they mark from the contract, each with whether it must
+    /// state a reason ([`ExemptDecorator`]).
+    pub exempt_decorators: Vec<ExemptDecorator>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -794,6 +831,9 @@ pub struct InvalidationRule {
     /// `"required"`: each entry of the allowing keys ([`ALLOWING_KEYS`]) comes from a group
     /// with a reason; `"optional"` (default) asks for none. Metadata only.
     pub allowance_reasons: Option<Reasons>,
+    /// Decorators that exempt the scope they mark from the contract, each with whether it must
+    /// state a reason ([`ExemptDecorator`]).
+    pub exempt_decorators: Vec<ExemptDecorator>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -1791,6 +1831,7 @@ import-probes = "report"
                 include_overrides: None,
                 fail: None,
                 allowance_reasons: None,
+                exempt_decorators: Vec::new(),
                 source: None,
                 entry_sources: BTreeMap::new(),
             }
@@ -1808,6 +1849,7 @@ import-probes = "report"
                 fail: None,
                 unused_allowances: None,
                 allowance_reasons: None,
+                exempt_decorators: Vec::new(),
                 source: None,
                 entry_sources: BTreeMap::new(),
             }

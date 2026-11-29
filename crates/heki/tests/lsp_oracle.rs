@@ -3525,6 +3525,54 @@ fn steps_exempt_decorators() -> Vec<Step> {
     ]
 }
 
+const XB_NAP: &str =
+    "import pytest\n\nfrom pkg.xb_ops import post\n\n\ndef nap() -> None:\n    post()\n";
+const XB_USE: &str = "from pkg.xb_nap import nap\n\n\ndef run() -> None:\n    nap()\n";
+
+/// A callee in another file of an effect boundary's scope function gains and loses a decorator
+/// the boundary's `exempt-decorators` lists: while it carries one with a reason, it is an
+/// allowed callee and the scope function's report through it goes.
+fn steps_exempt_decorators_boundaries() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-post\"\nscopes = [\"pkg.xb_use:*\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.xb_ops.post\"]\nexempt-decorators = [{{ name = \"pytest.mark.allow_post\" }}]\n"
+    );
+    let marked = XB_NAP.replace(
+        "def nap",
+        "@pytest.mark.allow_post(\"posts on purpose\")\ndef nap",
+    );
+    vec![
+        Step::new(
+            "a scope function reaches the target through a callee in another file",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/xb_ops.py", XD_OPS.to_owned()),
+                Action::Create("pkg/xb_nap.py", XB_NAP.to_owned()),
+                Action::Create("pkg/xb_use.py", XB_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/xb_use.py", "EFF201")]),
+        Step::new(
+            "the callee gains the decorator with a reason",
+            vec![save("pkg/xb_nap.py", &marked)],
+        )
+        .absent(&[("pkg/xb_use.py", "EFF201")]),
+        Step::new(
+            "the decorator is removed",
+            vec![save("pkg/xb_nap.py", XB_NAP)],
+        )
+        .present(&[("pkg/xb_use.py", "EFF201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/xb_use.py"),
+                Action::Delete("pkg/xb_nap.py"),
+                Action::Delete("pkg/xb_ops.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// A helper over a dispatch keeps every implementation's wait (`MustExec::alternatives`, compared
 /// by Early Cutoff): the report through it names and relates each, and follows an edit of the
 /// wait that is not on the helper's shortest chain.
@@ -10016,6 +10064,7 @@ sessions!(editing, Session::start, {
     exact_instances: steps_exact_instances,
     private_names: steps_private_names,
     exempt_decorators: steps_exempt_decorators,
+    exempt_decorators_boundaries: steps_exempt_decorators_boundaries,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
     contract_extensions: steps_contract_extensions,

@@ -210,7 +210,7 @@ in its instructions, but not a contract that `heki check` enforces:
 - With `unused-allowances = "error"`, an exception in an owner, `import-boundaries`, or
   `invalidation` contract that no longer allows any access fails the run, so it cannot hide a later break ([Unused allowances](configuration.md#unused-allowances)).
 - Run `heki check --report-suppressed <PATH>` in CI: it lists every inline `# heki: ignore` and `# noqa`
-  that silences a report, so a change that goes around a wall shows in review ([details](adoption.md#auditing-inline-suppressions)).
+  that silences a report, and every report a contract's `exempt-decorators` hid, so a change that goes around a wall shows in review ([details](adoption.md#auditing-inline-suppressions)).
 - A contract's `message` starts the help line of its reports, so the agent reads it as the fix.
 - A [Stop hook](coding-agents.md#a-stop-hook-for-claude-code) sends a failing check back before
   the agent ends its turn.
