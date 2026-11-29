@@ -680,9 +680,10 @@ jobs:
       - run: uv run --only-group scripts-tests --isolated --python 3.12 pytest scripts/tests
 
   pre-commit-hook:
-    # `.pre-commit-hooks.yaml` as a project's configuration uses it: pre-commit builds heki from
-    # this checkout and runs the hook on a project with one report, then on its configuration
-    # file alone, and on a file the configuration includes alone.
+    # `.pre-commit-hooks.yaml` as a project's configuration uses it: the project's
+    # `.pre-commit-config.yaml` names this checkout and its commit as `repo` and `rev`, pre-commit
+    # builds heki from it once, and runs the hook on a project with one report, then on its
+    # configuration file alone, and on a file the configuration includes alone.
     name: pre-commit hook
     needs: changes
     if: *full-run
@@ -706,14 +707,21 @@ jobs:
         shell: bash
         env:
           HOOK_REPOSITORY: ${{ github.workspace }}
+          # The store of every run: the later runs reuse the installed hook, as a project's do.
+          # (`pre-commit try-repo` installs into a new temporary store on each call.)
+          PRE_COMMIT_HOME: ${{ runner.temp }}/pre-commit
           # In GitHub Actions heki prints annotations by default; the step reads the text lines.
           HEKI_OUTPUT_FORMAT: full
+        # The output goes outside the project: a file `git add .` stages and the next run
+        # rewrites would fail that run as "files were modified by this hook".
         run: |
           hook() {
-            uv run --project "$GITHUB_WORKSPACE" --only-group hooks --isolated pre-commit try-repo "$HOOK_REPOSITORY" heki "$@" | tee output.txt
+            uv run --project "$GITHUB_WORKSPACE" --only-group hooks --isolated pre-commit run heki "$@" | tee ../output.txt
           }
           mkdir -p project/app
           cd project
+          printf 'repos:\n  - repo: %s\n    rev: %s\n    hooks:\n      - id: heki\n' \
+            "$HOOK_REPOSITORY" "$(git -C "$HOOK_REPOSITORY" rev-parse HEAD)" > .pre-commit-config.yaml
           printf '[project]\nname = "hook-check"\n' > pyproject.toml
           printf 'def concat(items):\n    out = []\n    for x in items:\n        out = out + [x]\n    return out\n' > app/slow.py
           git init --quiet
@@ -721,7 +729,7 @@ jobs:
           # A warning does not fail the hook, and the hook sets `verbose: true`, so a passing run
           # still prints it.
           hook --all-files
-          grep -qF "app/slow.py:4:9: OPT101 (list-quadratic-concat) [warning]" output.txt
+          grep -qF "app/slow.py:4:9: OPT101 (list-quadratic-concat) [warning]" ../output.txt
           # An exact error fails it.
           printf 'import time\n\n\nasync def handler() -> None:\n    time.sleep(1)\n' > app/handler.py
           git add .
@@ -729,14 +737,14 @@ jobs:
             echo "the hook passed on an exact EFF101 error" >&2
             exit 1
           fi
-          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" output.txt
+          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" ../output.txt
           # The hook runs on the configuration file, which can change any report: every report
           # is shown.
           if hook --files pyproject.toml; then
             echo "the hook passed on pyproject.toml with an exact EFF101 error in the project" >&2
             exit 1
           fi
-          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" output.txt
+          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" ../output.txt
           # So does a file the configuration includes, whatever its name.
           printf '\n[tool.heki]\ninclude = ["contracts/handlers.toml"]\n' >> pyproject.toml
           mkdir -p contracts
@@ -746,7 +754,7 @@ jobs:
             echo "the hook passed on an included configuration file with an exact EFF101 error in the project" >&2
             exit 1
           fi
-          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" output.txt
+          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" ../output.txt
 
   workflow-lint:
     name: workflow lint
