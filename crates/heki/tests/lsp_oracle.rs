@@ -3874,6 +3874,57 @@ fn steps_container_items() -> Vec<Step> {
     ]
 }
 
+/// A helper in another module storing an item of the instance it is handed: the constant key it
+/// stores, a fact of its summary, decides whether the caller writes the entry an entry target
+/// names; a key the helper computes names no single entry.
+fn steps_helper_keys() -> Vec<Step> {
+    const KINDS: &str = "from collections import defaultdict\n\n\nclass Imports(defaultdict[str, set[str]]):\n    pass\n";
+    const FILL: &str = "def fill(target):\n    target[\"os\"] = set()\n";
+    const USE: &str = "from pkg.keys_fill import fill\nfrom pkg.keys_kinds import Imports\n\n\ndef hand(imports: Imports) -> None:\n    fill(imports)\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"typing\"\ntargets = ['pkg.keys_kinds.Imports[\"typing\"]']\nallowed-writers = []\n"
+    );
+    let typing = FILL.replace("\"os\"", "\"typing\"");
+    let computed = FILL.replace("\"os\"", "str(len(target))");
+    let written: Reported = &[(6, "MUT201")];
+    vec![
+        Step::new(
+            "a helper in another module stores another key of the instance",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/keys_kinds.py", KINDS.to_owned()),
+                Action::Create("pkg/keys_fill.py", FILL.to_owned()),
+                Action::Create("pkg/keys_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/keys_use.py", &[]),
+        Step::new(
+            "the helper stores the key the target names",
+            vec![save("pkg/keys_fill.py", &typing)],
+        )
+        .reported("pkg/keys_use.py", written),
+        Step::new(
+            "the helper computes the key it stores",
+            vec![save("pkg/keys_fill.py", &computed)],
+        )
+        .reported("pkg/keys_use.py", &[]),
+        Step::new(
+            "the helper stores the key alone again",
+            vec![save("pkg/keys_fill.py", &typing)],
+        )
+        .reported("pkg/keys_use.py", written),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/keys_use.py"),
+                Action::Delete("pkg/keys_fill.py"),
+                Action::Delete("pkg/keys_kinds.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// Step 4: `MUT108` (opt-in, enabled in the project's configuration). The frozen-ness of a class
 /// comes from a decorator in another module, and the in-place change from a helper in a third.
 /// The helper then moves the change of the field to a function of its own and back while its
@@ -9423,6 +9474,7 @@ sessions!(editing, Session::start, {
     module_members: steps_module_members,
     enum_facts: steps_enum_facts,
     container_items: steps_container_items,
+    helper_keys: steps_helper_keys,
     environment: steps_environment,
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,

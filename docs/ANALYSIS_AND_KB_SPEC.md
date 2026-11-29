@@ -1201,6 +1201,11 @@ EffectSummary(f) = {
                                                            // check guards); with ArgOrigin::param_entries,
                                                            // which argument is such an entry; contract-only
                                                            // (IndirectItemMut)
+    param_store_keys:         Map<ParamIdx, Set<Key?>>,    // what the changes of parameter i itself store or
+                                                           // remove: the constant key of each item (p["k"] = v,
+                                                           // p.pop("k")), none for any other change; a helper
+                                                           // handed a typed container writes those entries;
+                                                           // contract-only
     changed_param_attrs:      Map<ParamIdx, Set<AttrName>>,// attributes (and "[]") whose objects change (in place
                                                            // or deeper), not just rebound: what a shallow copy
                                                            // shares (MUT202)
