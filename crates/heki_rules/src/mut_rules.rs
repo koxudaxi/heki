@@ -928,7 +928,8 @@ impl ContractTarget {
     /// Whether a write heki cannot tie to a class may write the target (`MUT205`, an effect
     /// boundary's `unresolved-writes`): an attribute named like it on an object of unknown
     /// class, or an attribute named at run time on an instance of its class family or on any
-    /// object. Writing an attribute never stores an item, so none of these writes the items.
+    /// object; an item changed on an object of unknown class, of an items target. Writing an
+    /// attribute never stores an item, and changing an item writes no attribute.
     pub(crate) fn may_write_unresolved(&self, what: &Unresolved) -> bool {
         match what {
             Unresolved::Receiver(attr) => self.matches_attr(attr),
@@ -936,6 +937,13 @@ impl ContractTarget {
                 !self.names_items() && self.classes.contains(class)
             }
             Unresolved::Anything => !self.names_items(),
+            Unresolved::Items(key) => {
+                self.names_items()
+                    && match (&self.key, key) {
+                        (Some(wanted), Some(written)) => wanted == written,
+                        _ => true,
+                    }
+            }
         }
     }
 
@@ -1180,8 +1188,8 @@ pub fn class_member_names(index: &ProjectIndex) -> BTreeSet<MemberName<&str>> {
                     Unresolved::Name(class) => {
                         out.insert(MemberName::Computed(class.as_str()));
                     }
-                    // A name the instance has already adds none.
-                    Unresolved::Existing(_) | Unresolved::Anything => {}
+                    // A name the instance has already adds none, and an item is no member.
+                    Unresolved::Existing(_) | Unresolved::Anything | Unresolved::Items(_) => {}
                 }
             }
         }

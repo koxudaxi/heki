@@ -2386,14 +2386,6 @@ impl ModuleDecls {
         {
             return NameBinding::Unknown;
         }
-        let typing_alias = |name: &str| match name {
-            "List" => Some("list"),
-            "Dict" | "DefaultDict" | "OrderedDict" => Some("dict"),
-            "Set" => Some("set"),
-            "FrozenSet" => Some("frozenset"),
-            "Tuple" => Some("tuple"),
-            _ => None,
-        };
         let builtin = |b: &str| NameBinding::Object(format!("builtins.{b}"));
         match self.lookup(head, true, locals) {
             NameBinding::Object(r) => match r.strip_prefix("typing.").and_then(typing_alias) {
@@ -2406,6 +2398,18 @@ impl ModuleDecls {
             },
             NameBinding::Unknown => NameBinding::Unknown,
         }
+    }
+}
+
+/// The builtin container a `typing` alias names (`Dict` and `DefaultDict` read as `dict`).
+fn typing_alias(name: &str) -> Option<&'static str> {
+    match name {
+        "List" => Some("list"),
+        "Dict" | "DefaultDict" | "OrderedDict" => Some("dict"),
+        "Set" => Some("set"),
+        "FrozenSet" => Some("frozenset"),
+        "Tuple" => Some("tuple"),
+        _ => None,
     }
 }
 
@@ -5488,13 +5492,33 @@ impl ProjectDecls {
 
     /// Whether `x op= y` changes `x`, an instance of `class`, in place and gives it back
     /// ([`crate::types::changes_in_place`]): an instance of a project `TypedDict` is a plain
-    /// dict, and its class body binds no method.
+    /// dict, and its class body binds no method. An instance of another project class runs the
+    /// in-place method of the first class outside the project along its MRO (`class
+    /// Imports(dict[str, set[str]])` updates itself on `|=`), unless a class it may be (R2)
+    /// binds the method in the project, whose own writes are then the method's, or a base
+    /// outside the project that may define it comes first.
     pub(crate) fn operator_changes_in_place(&self, class: &str, op: BinOpKind) -> bool {
-        let class = match self.is_typed_dict(&self.canonical(class)) {
-            true => TYPED_DICT_INSTANCE,
-            false => class,
+        let canonical = self.canonical(class);
+        if self.is_typed_dict(&canonical) {
+            return crate::types::changes_in_place(TYPED_DICT_INSTANCE, op);
+        }
+        if !self.is_project_class(&canonical) {
+            return crate::types::changes_in_place(class, op);
+        }
+        // A base subscripting a `typing` alias (`Dict[str, int]`) is the builtin at run time.
+        let in_place = |c: &str| match c.strip_prefix("typing.").and_then(typing_alias) {
+            Some(builtin) => crate::types::changes_in_place(&format!("builtins.{builtin}"), op),
+            None => crate::types::changes_in_place(c, op),
         };
-        crate::types::changes_in_place(class, op)
+        let inherited = match self.special_method_owner(&canonical, op.in_place_method()) {
+            MethodOwner::Project => return false,
+            MethodOwner::Library(owner) => in_place(&owner),
+            MethodOwner::Object | MethodOwner::Builtin => true,
+        };
+        let mro = self.declared_mro(&canonical);
+        let mut outside = (mro.iter())
+            .filter(|c| !self.is_project_class(c) && !PLAIN_BASES.contains(&c.as_str()));
+        inherited && outside.next().is_some_and(|c| in_place(c))
     }
 
     /// The keys a value of the project `TypedDict` `class` holds, sorted: the names the class

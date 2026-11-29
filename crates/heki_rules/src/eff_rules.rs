@@ -3057,6 +3057,7 @@ impl<'a> Reach<'a> {
                 Unresolved::Receiver(attr) => (None, Some(attr.clone())),
                 Unresolved::Name(class) | Unresolved::Existing(class) => (Some(class), None),
                 Unresolved::Anything => (None, None),
+                Unresolved::Items(_) => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
             };
             let entries = named.iter().copied();
             if b.allows_unresolved(
@@ -3469,11 +3470,11 @@ impl<'a> Reach<'a> {
                     ("unresolved-calls".to_owned(), message)
                 }
                 Unjudged::Writes(attr) => {
-                    let name = attr
-                        .as_deref()
-                        .map_or("an attribute named at run time".to_owned(), |a| {
-                            format!("`{a}`")
-                        });
+                    let name = match attr.as_deref() {
+                        None => "an attribute named at run time".to_owned(),
+                        Some(heki_effect::ITEMS_ATTR) => "an item".to_owned(),
+                        Some(a) => format!("`{a}`"),
+                    };
                     let message = format!(
                         "`{}` writes {name} on an object of unknown class ({}{}), so {cannot}",
                         key.qualname,

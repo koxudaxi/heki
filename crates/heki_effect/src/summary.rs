@@ -6087,9 +6087,13 @@ impl<'a> Extractor<'a> {
                 in_place: true,
                 ..
             } if self.has_in_place_operator(*lhs, *op) => {
+                let (method, key) = (op.in_place_method(), (None, EntryKey::Written));
                 if self.changes_in_place(*dst, *lhs, *op) {
-                    let key = (None, EntryKey::Written);
-                    self.container_mut(*lhs, op.in_place_method(), false, None, key, span);
+                    self.container_mut(*lhs, method, false, None, key, span);
+                } else {
+                    // `self.imports |= other` stores the instance back to the attribute, whose
+                    // store is the attribute's write, after changing its items.
+                    self.instance_items_change(*lhs, method, false, key, span);
                 }
                 // `self.items |= other` changes the container before storing it back.
                 self.container_change(*lhs, ContainerChange::Resizes, span);
@@ -7719,9 +7723,21 @@ impl<'a> Extractor<'a> {
             };
             self.unresolved(Unresolved::Receiver(attr), obj, kind, span);
         }
-        // The items of an instance, also one an attribute holds: unless a project method along
-        // the class's MRO replaces the implicit item store or deletion, which is that method's
-        // write.
+        self.instance_items_change(var, method, by_name, item_key, span);
+    }
+
+    /// The change of the items of the instance `var` holds, also one an attribute holds, by
+    /// `method` ([`Self::container_mut`]): unless a project method along the class's MRO
+    /// replaces the implicit item store, deletion, or in-place operator, which is that method's
+    /// write.
+    fn instance_items_change(
+        &mut self,
+        var: VarId,
+        method: &str,
+        by_name: bool,
+        item_key: (Option<String>, EntryKey),
+        span: Span,
+    ) {
         if let Some(a) = self.items_of(var) {
             let written = a.written();
             for class in a.classes {
@@ -7774,6 +7790,15 @@ impl<'a> Extractor<'a> {
         {
             let holder = holder.to_owned();
             self.external_write(holder, Some(key), WriteKind::ContainerMut, span);
+        }
+        if self.unknown_class(obj) {
+            let key = self.key_of(key_const, index);
+            self.unresolved(
+                Unresolved::Items(key),
+                Some(obj),
+                WriteKind::ContainerMut,
+                span,
+            );
         }
         self.container_mut(obj, method, false, key_const, item_key, span);
     }

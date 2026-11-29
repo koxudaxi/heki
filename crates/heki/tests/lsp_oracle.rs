@@ -4351,6 +4351,49 @@ fn steps_helper_keys() -> Vec<Step> {
     ]
 }
 
+/// An in-place operator on an instance of a set subclass changes its items as long as no class
+/// the value may be binds the in-place method in the project: a subclass in another module
+/// defining `__ior__` makes the operator that method's, which writes nothing at the caller.
+fn steps_in_place_operators() -> Vec<Step> {
+    const KINDS: &str = "class Tags(set[str]):\n    pass\n";
+    const USE: &str =
+        "from pkg.ops_kinds import Tags\n\n\ndef merge(t: Tags) -> None:\n    t |= {\"x\"}\n";
+    const MORE: &str = "from pkg.ops_kinds import Tags\n\n\nclass Merging(Tags):\n    def __ior__(self, other):\n        return self\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"tags\"\ntargets = [\"pkg.ops_kinds.Tags[*]\"]\nallowed-writers = []\n"
+    );
+    let written: Reported = &[(5, "MUT201")];
+    vec![
+        Step::new(
+            "a function updates an instance of a set subclass with `|=`",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/ops_kinds.py", KINDS.to_owned()),
+                Action::Create("pkg/ops_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/ops_use.py", written),
+        Step::new(
+            "a subclass in another module defines `__ior__`",
+            vec![Action::Create("pkg/ops_more.py", MORE.to_owned())],
+        )
+        .reported("pkg/ops_use.py", &[]),
+        Step::new(
+            "the subclass is deleted",
+            vec![Action::Delete("pkg/ops_more.py")],
+        )
+        .reported("pkg/ops_use.py", written),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/ops_use.py"),
+                Action::Delete("pkg/ops_kinds.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// Step 4: `MUT108` (opt-in, enabled in the project's configuration). The frozen-ness of a class
 /// comes from a decorator in another module, and the in-place change from a helper in a third.
 /// The helper then moves the change of the field to a function of its own and back while its
@@ -9991,6 +10034,7 @@ sessions!(editing, Session::start, {
     enum_facts: steps_enum_facts,
     container_items: steps_container_items,
     helper_keys: steps_helper_keys,
+    in_place_operators: steps_in_place_operators,
     environment: steps_environment,
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
