@@ -1,17 +1,22 @@
-//! Functions that call a value they are handed: `each(xs, visit)` calling `visit(x)`, directly,
-//! in a function nested in it, or by handing it on (`run_all(xs, visit)` calling
-//! `each(xs, visit)`). Pass 1 records each function's own calls of its parameters and the calls
-//! that hand them on ([`record`]); completing a module decides [`FunctionDecl::calls_params`] and
-//! [`FunctionDecl::awaits_params`] through those calls, across any number of modules
-//! ([`complete`]). A call binding such a parameter to a known function runs that function there
-//! (the summaries' sites of handed callables).
+//! Functions that call a value they are handed: `each(xs, visit)` calling `visit(x)`, or
+//! `apply(c, fields)` calling `c.name(f)` of the module `c` holds, directly, in a function nested
+//! in it, or by handing it on (`run_all(xs, visit)` calling `each(xs, visit)`, also through an
+//! import's attribute or a method of the caller's own receiver: `self.each(xs, visit)`). Pass 1
+//! records each function's own calls of its parameters and the calls that hand them on
+//! ([`record`]); completing a module decides [`FunctionDecl::calls_params`],
+//! [`FunctionDecl::awaits_params`], and [`FunctionDecl::calls_members`] through those calls,
+//! across any number of modules ([`complete`]). A call binding such a parameter to a known
+//! function, or to a module defining the member, runs that function there (the summaries' sites
+//! of handed callables).
 
+use super::Callee;
 use super::forwarded::{self, ForwardingCall};
 use super::{CapturedParams, FunctionDecl, ModuleDecls, ProjectDecls};
-use super::{func_qualname, is_summarized_function};
+use super::{func_qualname, is_any_module, is_summarized_function};
 use crate::{FuncKey, ModuleInput};
-use heki_ir::walk::{Answer, Budget, Facts, FnShape, Or, Sparse, Visit, fixpoint, reach};
+use heki_ir::walk::{Answer, Budget, Facts, FnShape, KeySet, Or, Sparse, Visit, fixpoint, reach};
 use heki_ir::{BlockId, InstKind, IrFunction, ModuleIr, VarId};
+use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
@@ -32,10 +37,37 @@ pub struct HandingCall {
     /// The call is awaited: an `async def` callee runs its body there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaited: bool,
+    /// The callee is a method called on the caller's own receiver (`self.each(xs, fn)` in an
+    /// instance method): `call.callee` is the class's fqn and the method's name, the receiver
+    /// its first position, and each implementation of the class or a project subclass may run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_receiver: bool,
 }
 
-/// Record, for each function of the module, the parameters it calls and awaits itself and the
-/// calls that may hand them on.
+impl HandingCall {
+    /// The parameter of the caller the call binds to parameter `k` of `callee`: a static method
+    /// called on the receiver binds no receiver, so its positions start past it.
+    fn binds(&self, callee: &FunctionDecl, k: u8) -> Option<u8> {
+        let skipped = usize::from(self.on_receiver && callee.is_staticmethod);
+        self.call.binds_past(callee, k, skipped)
+    }
+}
+
+/// A call of a member of a parameter (`c.name(f)`), which runs the function `name` of a module
+/// the parameter is bound to ([`FunctionDecl::calls_members`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CalledMember {
+    /// The parameter (a nested scope's captured one at its position).
+    pub param: u8,
+    pub name: Box<str>,
+    /// The call is awaited: an `async def` the module defines runs its body there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaited: bool,
+}
+
+/// Record, for each function of the module, the parameters it calls and awaits itself, the
+/// calls that may hand them on, and the parameters it stores or passes as themselves
+/// ([`FunctionDecl::passes_params`]).
 pub(super) fn record(
     ir: &ModuleIr,
     decls: &mut ModuleDecls,
@@ -45,7 +77,12 @@ pub(super) fn record(
     let mut found: Vec<(&str, Own)> = Vec::new();
     for f in ir.functions.iter().filter(|f| is_summarized_function(f)) {
         let own = Own::of(ir, f, decls, &cells, captured.get(f.qualname.as_str()));
-        if own.calls != 0 || own.awaits != 0 || !own.handing.is_empty() {
+        if own.calls != 0
+            || own.awaits != 0
+            || own.passes != 0
+            || !own.handing.is_empty()
+            || !own.members.is_empty()
+        {
             found.push((&f.qualname, own));
         }
     }
@@ -55,17 +92,48 @@ pub(super) fn record(
             (decls.functions.get_mut(qualname)).expect("pass 1 declares every summarized function");
         decl.calls_params |= own.calls;
         decl.awaits_params |= own.awaits;
+        decl.passes_params |= own.passes;
         let mut handing = decl.handing.take().map(Vec::from).unwrap_or_default();
         handing.extend(own.handing);
         decl.handing = (!handing.is_empty()).then(|| handing.into_boxed_slice());
+        let kept = decl.calls_members.take().map(Vec::from).unwrap_or_default();
+        let members: KeySet<CalledMember> = kept.into_iter().chain(own.members).collect();
+        decl.calls_members = boxed_members(&members);
     }
+}
+
+/// [`FunctionDecl::calls_members`] of a set of members: `None` for none.
+fn boxed_members(members: &KeySet<CalledMember>) -> Option<Box<[CalledMember]>> {
+    (!members.is_empty()).then(|| members.iter().cloned().collect())
+}
+
+/// The parameters of `f` (bit `i`) that may hold a module whose members it calls: those with no
+/// annotation or one naming `types.ModuleType`, past a method's receiver (its class decides what
+/// its members are) and never `*args` / `**kwargs`; and every captured position of a nested scope
+/// (its enclosing function's parameter decides).
+fn module_params(f: &IrFunction, decls: &ModuleDecls, captured: Option<&CapturedParams>) -> u64 {
+    let receiver = f.owner_class_qualname.is_some() && !f.has_decorator(&["staticmethod"]);
+    let may_be_module = |annotation: Option<&str>| {
+        annotation.is_none_or(|a| {
+            (decls.resolve_annotation_ty(a))
+                .is_some_and(|t| t.obj().is_some_and(|o| is_any_module(&o.class)))
+        })
+    };
+    let own = (f.params.iter().enumerate().take(64))
+        .skip(usize::from(receiver))
+        .filter(|(_, p)| !p.is_vararg && !p.is_kwarg && may_be_module(p.annotation.as_deref()))
+        .fold(0u64, |m, (i, _)| m | 1u64 << i);
+    let cells = captured.map_or(0, |c| u64::MAX.checked_shl(u32::from(c.first)).unwrap_or(0));
+    own | cells
 }
 
 /// What one definition does itself with its parameters ([`record`]).
 struct Own {
     calls: u64,
     awaits: u64,
+    passes: u64,
     handing: Vec<HandingCall>,
+    members: Vec<CalledMember>,
 }
 
 impl Own {
@@ -94,9 +162,74 @@ impl Own {
         let mut own = Self {
             calls: 0,
             awaits: 0,
+            passes: 0,
             handing: Vec::new(),
+            members: Vec::new(),
         };
+        // A cell of an enclosing function's parameter is no parameter of this function.
+        let own_params = match f.params.len() {
+            n @ 0..64 => (1u64 << n) - 1,
+            _ => u64::MAX,
+        };
+        let module_params = module_params(f, decls, captured);
+        // An instance method's receiver is its first parameter: a method it calls on it may run
+        // what it is handed.
+        let receiver_class = (f.owner_class_qualname.as_deref())
+            .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"]))
+            .filter(|_| f.params.first().is_some_and(|p| !p.is_vararg && !p.kw_only))
+            .map(|class| format!("{}.{class}", decls.module_name));
         for kind in f.blocks.iter().flat_map(|b| &b.insts).map(|i| &i.kind) {
+            let passed = match kind {
+                InstKind::AttrStore { value, .. } => std::slice::from_ref(value),
+                InstKind::Call { args, .. } | InstKind::MethodCall { args, .. } => args.as_slice(),
+                _ => &[],
+            };
+            let keywords = match kind {
+                InstKind::Call { kwargs, .. } | InstKind::MethodCall { kwargs, .. } => {
+                    kwargs.as_slice()
+                }
+                _ => &[],
+            };
+            for v in passed.iter().chain(keywords.iter().map(|(_, v)| v)) {
+                own.passes |= values.params(*v) & own_params;
+            }
+            let mut param = |v: VarId| one_param(values.params(v));
+            if let InstKind::MethodCall {
+                recv,
+                method,
+                args,
+                kwargs,
+                is_awaited,
+                star_from,
+                ..
+            } = kind
+            {
+                let receiver = values.params(*recv);
+                own.members
+                    .extend(bits(receiver & module_params).map(|param| CalledMember {
+                        param,
+                        name: method.as_str().into(),
+                        awaited: *is_awaited,
+                    }));
+                let handing = match ForwardingCall::of(kind, &defs, decls, &mut param) {
+                    Some(call) => Some((call, false)),
+                    None => (receiver_class.as_deref())
+                        .filter(|_| receiver == 1)
+                        .and_then(|class| {
+                            let callee = format!("{class}.{method}");
+                            receiver_call(&callee, args, kwargs, *star_from, &mut param)
+                        })
+                        .map(|call| (call, true)),
+                };
+                own.handing
+                    .extend(handing.map(|(call, on_receiver)| HandingCall {
+                        call,
+                        nested: false,
+                        awaited: *is_awaited,
+                        on_receiver,
+                    }));
+                continue;
+            }
             let InstKind::Call {
                 callee_var: Some(called),
                 args,
@@ -113,7 +246,6 @@ impl Own {
             if *is_awaited {
                 own.awaits |= params;
             }
-            let mut param = |v: VarId| one_param(values.params(v));
             let handing = match values.nested(*called) {
                 Some(qualname) => Some((
                     nested_call(qualname, args, kwargs, *star_from, &mut param),
@@ -126,6 +258,7 @@ impl Own {
                     call,
                     nested,
                     awaited: *is_awaited,
+                    on_receiver: false,
                 }));
             // A builtin calling a nested function once per item calls it here.
             let builtin = match defs.get(called) {
@@ -144,6 +277,7 @@ impl Own {
                     call: nested_call(qualname, &[], &[], None, &mut param),
                     nested: true,
                     awaited: false,
+                    on_receiver: false,
                 });
             }
         }
@@ -170,9 +304,31 @@ fn nested_call(
     }
 }
 
+/// A call of the method `callee` (the class's fqn and the method's name) on the caller's
+/// receiver, the receiver its first position: one when an argument past it is a parameter.
+fn receiver_call(
+    callee: &str,
+    args: &[VarId],
+    kwargs: &[(Option<String>, VarId)],
+    star_from: Option<u8>,
+    param: &mut dyn FnMut(VarId) -> Option<u8>,
+) -> Option<ForwardingCall> {
+    let mut call = nested_call(callee, args, kwargs, star_from, param);
+    if call.positional.iter().all(Option::is_none) && call.keywords.is_empty() {
+        return None;
+    }
+    call.positional = std::iter::once(Some(0)).chain(call.positional).collect();
+    Some(call)
+}
+
 /// The parameter a mask of [`Values::params`] names, when it names one.
 fn one_param(mask: u64) -> Option<u8> {
     (mask.count_ones() == 1).then(|| u8::try_from(mask.trailing_zeros()).ok())?
+}
+
+/// The bits of `mask`, lowest first.
+fn bits(mask: u64) -> impl Iterator<Item = u8> {
+    (0..64u8).filter(move |k| mask & (1u64 << k) != 0)
 }
 
 /// The values of one function, as [`Own::of`] reads them.
@@ -240,31 +396,61 @@ impl Values<'_> {
     }
 }
 
-/// [`FunctionDecl::calls_params`] and [`FunctionDecl::awaits_params`] of the module's functions
-/// that hand parameters on ([`FunctionDecl::handing`]), against pass 1 `project`: a callee whose
-/// body runs at the call (no generator; an `async def` only where the call is awaited) calls the
-/// caller's parameter the call binds to one it calls. A union fixpoint from the own facts, along
-/// the calls through any number of functions and modules; each evaluation of a function is charged
-/// its calls, and past the module's budget the facts stay what they are.
-pub(super) fn complete(input: &ModuleInput<'_>, decls: &mut ModuleDecls, project: &ProjectDecls) {
-    let decided = decided(input, decls, project);
-    for (qualname, (calls, awaits)) in decided {
+/// [`FunctionDecl::calls_params`], [`FunctionDecl::awaits_params`], and
+/// [`FunctionDecl::calls_members`] of the module's functions that hand parameters on
+/// ([`FunctionDecl::handing`]), against pass 1 `project`: a callee whose body runs at the call on
+/// its thread ([`FunctionDecl::runs_body_at_call`]) calls the caller's parameter the call binds
+/// to one it calls, and its members it calls. A union fixpoint from the own facts,
+/// along the calls through any number of functions and modules; each evaluation of a function is
+/// charged its calls and the members of its callees it reads, and past the module's budget the
+/// facts stay what they are.
+pub(super) fn complete(
+    input: &ModuleInput<'_>,
+    decls: &mut ModuleDecls,
+    project: &ProjectDecls,
+    kb: &EffectiveEcosystemKb,
+) {
+    let decided = decided(input, decls, project, kb);
+    // A member is kept of a parameter that may hold a module ([`module_params`]); the facts of
+    // the other functions of the fixpoint are about what they run, whatever their annotations.
+    let mut may_be_module: FxHashMap<&str, u64> = FxHashMap::default();
+    for f in input
+        .ir
+        .functions
+        .iter()
+        .filter(|f| is_summarized_function(f))
+    {
+        let captured = decls
+            .functions
+            .get(&f.qualname)
+            .and_then(|d| d.captured_params.as_deref());
+        *may_be_module.entry(&f.qualname).or_default() |= module_params(f, decls, captured);
+    }
+    for (qualname, ((Or(calls), Or(awaits)), members)) in decided {
+        let mask = may_be_module.get(qualname.as_str()).copied().unwrap_or(0);
+        let members: KeySet<CalledMember> = (members.iter())
+            .filter(|m| mask & bit(m.param) != 0)
+            .cloned()
+            .collect();
         if let Some(decl) = decls.functions.get_mut(&qualname) {
             decl.calls_params = calls;
             decl.awaits_params = awaits;
+            decl.calls_members = boxed_members(&members);
         }
     }
 }
 
-/// The parameters a function of [`complete`]'s fixpoint calls, and those it awaits.
-type Called = (Or, Or);
+/// The parameters a function of [`complete`]'s fixpoint calls, those it awaits, and the members
+/// of parameters it calls.
+type Called = ((Or, Or), KeySet<CalledMember>);
 
 /// What [`complete`] decides of the module's functions, by qualname: nothing past the budget.
 fn decided(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     project: &ProjectDecls,
-) -> Vec<(String, (u64, u64))> {
+    kb: &EffectiveEcosystemKb,
+) -> Vec<(String, Called)> {
     let mut keys: Vec<(FuncKey, &FunctionDecl)> = (decls.functions.iter())
         .filter(|(_, d)| d.handing.is_some())
         .map(|(qualname, d)| {
@@ -293,18 +479,16 @@ fn decided(
             return;
         }
         for h in handing {
-            let Some((key, callee)) = run_callee(decls, project, &caller, h).filter(|(_, d)| {
-                d.calls_params != 0 || d.awaits_params != 0 || d.handing.is_some()
-            }) else {
-                continue;
-            };
-            let j = *index.entry(key.clone()).or_insert_with(|| {
-                keys.push((key, callee));
-                calls.push(Vec::new());
-                keys.len() - 1
-            });
-            calls[i].push((j, h));
-            out.push(j);
+            let run = run_callees(decls, project, kb, &caller, h).into_iter();
+            for (key, callee) in run.filter(|(_, d)| hands_on(d)) {
+                let j = *index.entry(key.clone()).or_insert_with(|| {
+                    keys.push((key, callee));
+                    calls.push(Vec::new());
+                    keys.len() - 1
+                });
+                calls[i].push((j, h));
+                out.push(j);
+            }
         }
     };
     if reach(&budget, 0..roots, expand, |_| Visit::<()>::Expand).is_open() {
@@ -316,88 +500,149 @@ fn decided(
             readers[j].push(i);
         }
     }
-    // A fact holds one bit per parameter: a node is read again at most once per bit a callee
-    // gains.
+    let owns: Vec<Called> = (keys.iter())
+        .map(|(_, d)| {
+            let members = d.calls_members.iter().flatten().cloned().collect();
+            ((Or(d.calls_params), Or(d.awaits_params)), members)
+        })
+        .collect();
+    // A fact holds one bit per parameter and one member per parameter, name, and await: a node
+    // is read again at most once per bit or member a callee gains.
+    let names: KeySet<&str> = (owns.iter())
+        .flat_map(|(_, m)| m.iter())
+        .map(|m| &*m.name)
+        .collect();
     let most_calls = calls.iter().map(Vec::len).max().unwrap_or(0);
+    let gains = 128 * (1 + names.len());
     let spec = Sparse {
         nodes: keys.len(),
         readers: &|i, out| out.extend_from_slice(&readers[i]),
-        max_visits: u32::try_from(1 + 128 * most_calls).unwrap_or(u32::MAX),
+        max_visits: u32::try_from(1 + gains.saturating_mul(most_calls)).unwrap_or(u32::MAX),
     };
-    let own = |j: usize| (keys[j].1.calls_params, keys[j].1.awaits_params);
     let walked = fixpoint(&budget, spec, |i, facts: &Facts<Called>| {
-        // Each visit inspects every call of the node, so it is charged them all.
-        budget.take(calls[i].len()).then(|| {
-            let (mut called, mut awaited) = own(i);
+        let fact_of = |j: usize| facts.get(j).unwrap_or(&owns[j]);
+        // Each visit inspects every call of the node and the members each callee calls, so it
+        // is charged them all.
+        let read: usize = calls[i].iter().map(|&(j, _)| 1 + fact_of(j).1.len()).sum();
+        budget.take(read).then(|| {
+            let ((mut called, mut awaited), mut members) = owns[i].clone();
+            let caller = (keys[i].0.qualname.as_str(), keys[i].1);
             for &(j, h) in &calls[i] {
-                let (c, a) = facts.get(j).map_or(own(j), |(c, a)| (c.0, a.0));
-                let up = |mask| handed_up(h, (&keys[i].0.qualname, keys[i].1), keys[j].1, mask);
-                called |= up(c);
-                awaited |= up(a);
+                let ((c, a), m) = fact_of(j);
+                let callee = keys[j].1;
+                called.0 |= handed_up(h, caller, callee, c.0);
+                awaited.0 |= handed_up(h, caller, callee, a.0);
+                for member in m.iter() {
+                    if let Some(param) = handed_param(h, caller, callee, member.param) {
+                        members.insert(CalledMember {
+                            param,
+                            ..member.clone()
+                        });
+                    }
+                }
             }
-            (Or(called), Or(awaited))
+            ((called, awaited), members)
         })
     });
     let Answer::Known(facts) = walked else {
         return Vec::new();
     };
     (keys.iter().enumerate().take(roots))
-        .filter_map(|(i, (key, _))| {
-            let (c, a) = facts.get(i)?;
-            Some((key.qualname.clone(), (c.0, a.0)))
-        })
+        .filter_map(|(i, (key, _))| Some((key.qualname.clone(), facts.get(i)?.clone())))
         .collect()
 }
 
-/// The function `h`, a call in `caller`, runs the body of: a nested function of the caller or a
-/// project function by name, neither a generator nor an `async def` the call does not await.
-fn run_callee<'d>(
+/// The callee calls or hands on something of what it is handed.
+fn hands_on(d: &FunctionDecl) -> bool {
+    d.calls_params != 0 || d.awaits_params != 0 || d.handing.is_some() || d.calls_members.is_some()
+}
+
+/// The functions `h`, a call in `caller`, runs the body of: a nested function of the caller, a
+/// project function by name, or each project implementation of a method called on the caller's
+/// receiver that binds it (no class method, no property), each one whose body runs at the call
+/// on its thread ([`FunctionDecl::runs_body_at_call`]).
+fn run_callees<'d>(
     decls: &'d ModuleDecls,
     project: &'d ProjectDecls,
+    kb: &EffectiveEcosystemKb,
     caller: &FuncKey,
     h: &HandingCall,
-) -> Option<(FuncKey, &'d FunctionDecl)> {
-    let (key, decl) = if h.nested {
+) -> Vec<(FuncKey, &'d FunctionDecl)> {
+    let found: Vec<(FuncKey, &FunctionDecl)> = if h.nested {
         let key = FuncKey {
             module: caller.module.clone(),
             qualname: h.call.callee.to_string(),
         };
-        let decl = forwarded::decl_of(decls, project, &key)?;
-        (key, decl)
+        let decl = forwarded::decl_of(decls, project, &key);
+        decl.map(|decl| (key, decl)).into_iter().collect()
+    } else if h.on_receiver {
+        let (class, method) = h.call.callee.rsplit_once('.').unwrap_or_default();
+        let keys = match project.method_targets(class, method, false, kb) {
+            Callee::Project(keys, _) => keys,
+            // A method of a library base, or past the candidate limit: no project body runs.
+            _ => Vec::new(),
+        };
+        (keys.into_iter())
+            .filter_map(|key| {
+                let decl = forwarded::decl_of(decls, project, &key)?;
+                let binds = decl.is_method && !decl.is_classmethod && !decl.reads_as_property();
+                binds.then_some((key, decl))
+            })
+            .collect()
     } else {
-        let (key, decl) = forwarded::callee(project, &h.call)?;
-        let decl = forwarded::decl_of(decls, project, &key).unwrap_or(decl);
-        (key, decl)
+        forwarded::callee(project, &h.call)
+            .map(|(key, decl)| {
+                let decl = forwarded::decl_of(decls, project, &key).unwrap_or(decl);
+                (key, decl)
+            })
+            .into_iter()
+            .collect()
     };
-    (!decl.is_generator && (!decl.is_async || h.awaited)).then_some((key, decl))
+    // Another module's pass 1 declaration leaves `offloaded_by` to its completion: an offloading
+    // decorator is read off its decorators here.
+    (found.into_iter())
+        .filter(|(_, decl)| {
+            decl.runs_body_at_call(h.awaited) && decl.offloading(project, kb).is_none()
+        })
+        .collect()
 }
 
 /// The parameters of `caller` (its qualname and declaration) that the call `h` binds to the
-/// parameters of `callee` in `mask`: an argument that is a parameter of the caller, and a cell
-/// the nested callee reads of a parameter of the caller (or of a function enclosing both, at the
-/// caller's captured position).
+/// parameters of `callee` in `mask` ([`handed_param`]).
 fn handed_up(
     h: &HandingCall,
-    (caller, decl): (&str, &FunctionDecl),
+    caller: (&str, &FunctionDecl),
     callee: &FunctionDecl,
     mask: u64,
 ) -> u64 {
-    let mut out = 0u64;
-    let captured = callee.captured_params.as_deref().filter(|_| h.nested);
-    for k in (0..64u8).filter(|k| mask & (1u64 << k) != 0) {
-        if let Some(p) = h.call.binds(callee, k) {
-            out |= 1u64 << p;
-            continue;
-        }
-        let cell = captured.and_then(|c| c.params.get(usize::from(k.checked_sub(c.first)?)));
-        let own = decl.captured_params.as_deref();
-        out |= cell.map_or(0, |(owner, i)| {
-            if owner == caller {
-                1u64 << i
-            } else {
-                own.map_or(0, |own| own.bit(owner, *i))
-            }
-        });
+    (bits(mask).filter_map(|k| handed_param(h, caller, callee, k))).fold(0, |out, p| out | bit(p))
+}
+
+/// The mask of parameter `p`: none past the 64th.
+fn bit(p: u8) -> u64 {
+    1u64.checked_shl(u32::from(p)).unwrap_or(0)
+}
+
+/// The parameter of `caller` (its qualname and declaration) that the call `h` binds to parameter
+/// `k` of `callee`: an argument that is a parameter of the caller, or a cell the nested callee
+/// reads of a parameter of the caller (or of a function enclosing both, at the caller's captured
+/// position).
+fn handed_param(
+    h: &HandingCall,
+    (caller, decl): (&str, &FunctionDecl),
+    callee: &FunctionDecl,
+    k: u8,
+) -> Option<u8> {
+    if let Some(p) = h.binds(callee, k) {
+        return Some(p);
     }
-    out
+    let captured = callee.captured_params.as_deref().filter(|_| h.nested)?;
+    let (owner, i) = captured
+        .params
+        .get(usize::from(k.checked_sub(captured.first)?))?;
+    if owner == caller {
+        return Some(*i);
+    }
+    let bit = decl.captured_params.as_deref()?.bit(owner, *i);
+    (bit != 0).then(|| u8::try_from(bit.trailing_zeros()).ok())?
 }

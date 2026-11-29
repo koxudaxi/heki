@@ -55,11 +55,12 @@ $ cargo nextest run --workspace --cargo-profile ci
   from the table still runs in exactly one shard; a stale table only unbalances them. After a
   change that adds slow tests, write the table again from the logs of a run (`ci_test_shards.py
   durations`, one comma-separated list of logs per platform or coverage).
-- A pull request builds the workspace crates on Windows at `opt-level` 0 (the dependencies stay
-  optimized and cached) and leaves `lsp_oracle` out of the Windows shards: it compares the
-  language server with `heki check` on one machine, does not depend on the platform, and would take
-  four times as long at that level. Pushes to main, releases, and manual runs build the optimized
-  tests and run everything on Windows too.
+- A pull request builds the workspace crates on Windows and macOS at `opt-level` 0 (the
+  dependencies stay optimized and cached) and leaves `lsp_oracle` out of the Windows and macOS
+  shards: it compares the language server with `heki check` on one machine, does not depend on the
+  platform, and would take several times as long at that level. Linux and the coverage shards run
+  it on pull requests. Pushes to main, releases, and manual runs build the optimized tests and run
+  everything on every platform.
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
 - Coverage runs the same way, in the `ci-coverage` profile (the workspace crates as in `dev`: optimizing them changes
@@ -173,7 +174,7 @@ its open ones, since the causes come from the decision that made the report heur
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
 
-A refutation is a heki bug unless the program breaks one of the assumptions R1 to R7; the oracle
+A refutation is a heki bug unless the program breaks one of the assumptions R1 to R8; the oracle
 reports such a case as a violation instead (for example a library call whose deciding argument is
 computed, R6), and the generator keeps its programs inside them. The output directory holds
 `summary.json` and one folder per refutation with the project, `finding.json`, and with
