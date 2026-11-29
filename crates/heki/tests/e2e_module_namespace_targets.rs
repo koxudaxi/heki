@@ -140,6 +140,55 @@ def test_not_reads(box: Box):
     assert!(!warnings.contains("pkg.api:"), "{warnings}");
 }
 
+/// A function binding and deleting a local of the imported name's spelling reads nothing the
+/// import binds, nor does a class body deleting its own binding; a class body reading the name
+/// before it binds its own falls back to the module's, the import's. A character class glob
+/// names the name as a written-out name does.
+#[test]
+fn only_loads_of_the_imported_binding_read_it() {
+    let p = api_project(
+        "namespace_local_names",
+        r#"[tool.heki.lint]
+select = ["MUT203"]
+
+[[tool.heki.read-owners]]
+name = "limit"
+targets = ["pkg.api:LIMI[A-Z]"]
+forbidden-readers = ["tests.*"]
+"#,
+    );
+    p.write(
+        "tests/test_b.py",
+        r#"from pkg.api import LIMIT
+
+
+def test_local():
+    LIMIT = 0
+    del LIMIT
+
+
+class Own:
+    LIMIT = 0
+    del LIMIT
+
+
+class Falls:
+    x = LIMIT
+    LIMIT = 1
+"#,
+    );
+    let (diags, warnings) = found(&p);
+    let read = |line, func, how| at(line, "MUT203", func, "pkg.api.LIMIT", how);
+    assert_eq!(
+        diags,
+        vec![
+            read(1, "<module>", "through an import"),
+            read(15, "<module>", "through an import"),
+        ]
+    );
+    assert!(!warnings.contains("pkg.api:"), "{warnings}");
+}
+
 /// Every write form of #740 writes `pkg.api:run`, also through `import pkg.api as a`; a store
 /// under `global` in a function of the module writes it, unless the contract allows the
 /// function; the module body rebinding its own name defines it.

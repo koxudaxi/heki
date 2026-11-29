@@ -4396,8 +4396,17 @@ impl<'a> Extractor<'a> {
     fn imported_namespace_read(&mut self, inst: &InstKind, span: Span) {
         let imported = match inst {
             InstKind::Import { .. } => self.cx.import_target(span),
-            InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name, .. }
-                if !self.only_called(*dst) =>
+            InstKind::LoadGlobal { dst, name, .. } if !self.only_called(*dst) => {
+                self.cx.module.fixed_import(name).map(String::as_str)
+            }
+            // Only a class body falls back from its own names to the module's. In a function a
+            // `LoadName` is a local read before its binding or the unbound value a `del` of the
+            // local leaves, in the module body the name before its import or after its `del`.
+            // The value a `del` leaves is read only where a later load uses it.
+            InstKind::LoadName { dst, name }
+                if self.f.is_class_body
+                    && !self.shape.readers(*dst).is_empty()
+                    && !self.only_called(*dst) =>
             {
                 self.cx.module.fixed_import(name).map(String::as_str)
             }
