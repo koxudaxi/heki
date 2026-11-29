@@ -874,7 +874,7 @@ pub enum ArgLiteral {
 /// What the analysis knows of an argument a call passes ([`EcosystemEntry::case_for`]), or of
 /// the value a call binds to a parameter of a project function, which the callee's tests of
 /// the parameter are decided by.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ArgFact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub literal: Option<LiteralValue>,
@@ -931,6 +931,34 @@ pub enum LiteralValue {
 
 // No literal is a NaN, the one float unequal to itself.
 impl Eq for LiteralValue {}
+
+impl PartialOrd for LiteralValue {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// By kind, then by value: floats compare as numbers, which orders every literal since none
+/// is a NaN, and agrees with `==` on `0.0` and `-0.0`.
+impl Ord for LiteralValue {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let kind = |v: &Self| match v {
+            Self::Bool(_) => 0,
+            Self::Int(_) => 1,
+            Self::Float(_) => 2,
+            Self::Str(_) => 3,
+        };
+        match (self, other) {
+            (Self::Bool(a), Self::Bool(b)) => a.cmp(b),
+            (Self::Int(a), Self::Int(b)) => a.cmp(b),
+            (Self::Float(a), Self::Float(b)) => {
+                a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+            }
+            (Self::Str(a), Self::Str(b)) => a.cmp(b),
+            _ => kind(self).cmp(&kind(other)),
+        }
+    }
+}
 
 impl std::hash::Hash for LiteralValue {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {

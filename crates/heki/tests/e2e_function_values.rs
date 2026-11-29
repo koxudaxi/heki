@@ -3271,10 +3271,10 @@ fn a_class_body_reads_a_name_it_binds_later_from_the_module() {
     );
 }
 
-/// A keyword a partial class attribute holds binds its parameter with a value the call does not
-/// show: the parameter's default is not what the callable gets, so the wait its default selects
-/// is no exact report. A partial holding nothing passes the default, as the call written out
-/// does.
+/// A keyword a partial class attribute holds binds its parameter with the value it holds, as the
+/// call written out (`nap(seconds=0)`) does: the parameter's default is not what the callable
+/// gets, and `time.sleep(0)` waits for nothing. A partial holding nothing passes the default, as
+/// the call written out does.
 #[test]
 fn a_keyword_a_partial_holds_is_no_default() {
     let p = Project::new("function_values_partial_keywords");
@@ -3311,7 +3311,7 @@ class Napper:
             .map(common::tiered_code)
             .collect()
     };
-    assert_eq!(at(14), ["EFF101 [heuristic]"], "{stdout}");
+    assert_eq!(at(14), Vec::<&str>::new(), "{stdout}");
     assert_eq!(at(17), ["EFF101"], "{stdout}");
 }
 
@@ -3787,7 +3787,7 @@ from pkg.model import Field
 
 
 def library_keywords(field: Field) -> Field:
-    return Copier().with_keywords(field)  # unknown class, unresolved
+    return Copier().with_keywords(field)  # unknown class
 
 
 def subclasses_binding_other_callables(copier: Copier, field: Field) -> Field:
@@ -3806,10 +3806,11 @@ def read_through_a_parameter(copier: Copier, field: Field) -> Field:
     return a_read_on_a_parameter(copier, field)  # unresolved, writes
 "#;
 
-/// A partial class attribute holding keywords for a library function leaves the call
-/// unresolved (the catalog reads the arguments the call shows), and so does one a subclass
-/// binds to another callable, also when the attribute is read first and its value called; on an
-/// instance of exactly the class (`Copier()._copy`) only the class's own binding counts.
+/// A partial class attribute holding constant keywords for a library function calls it as the
+/// call written out does (`dataclasses.replace(field, name="x")`). One a subclass binds to
+/// another callable leaves the call unresolved, also when the attribute is read first and its
+/// value called; on an instance of exactly the class (`Copier()._copy`) only the class's own
+/// binding counts.
 #[test]
 fn a_partial_class_attribute_is_followed_through_reads_and_subclasses() {
     check_marks(

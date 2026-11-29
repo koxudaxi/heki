@@ -892,7 +892,8 @@ The call side of `write-owners`.
   keywords, which a keyword the call writes replaces: after `make = partial(DataType,
   is_dict=True)`, `make()` constructs `DataType(is_dict=True)`, reported at `make()`, where the
   class is constructed (a call unpacking a mapping with `**` over keywords the object holds is not
-  followed). A pydantic model's `model_construct` passes its keywords to the fields,
+  followed). A `functools.partial` object read from a table, a module global, or a class
+  attribute passes the constants it holds the same way. A pydantic model's `model_construct` passes its keywords to the fields,
   `model_validate` the entries of the dict it is passed, and `model_copy` those of `update`. A
   call that raises `TypeError` instead of running the function passes nothing: two keywords of one
   name (written and in such a display, or in two displays), a keyword binding a parameter a

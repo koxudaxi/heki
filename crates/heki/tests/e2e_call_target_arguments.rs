@@ -1394,9 +1394,10 @@ def positions_unpacked_at_the_call(xs: list):
 /// Calling a `functools.partial` object calls the callable it holds with the positions it holds
 /// first and its keywords, which a keyword the call writes replaces: the call of the object is
 /// the call site, where the callable runs (the `partial(...)` call only keeps the arguments, so
-/// with `references = "calls"` it is no reference there). An object the function does not make
-/// through copies, or a call unpacking a mapping that may replace the keywords it holds, is not
-/// followed; one only returned is a reference, which passes no arguments.
+/// with `references = "calls"` it is no reference there). An object made on two paths passes
+/// the keywords its type keeps, those both objects hold. An object handed in, or a call
+/// unpacking a mapping that may replace the keywords it holds, is not followed; one only
+/// returned is a reference, which passes no arguments.
 #[test]
 fn a_call_of_a_partial_object_passes_what_the_object_holds() {
     let p = Project::new("call_target_arguments_partial");
@@ -1438,6 +1439,7 @@ fn a_call_of_a_partial_object_passes_what_the_object_holds() {
                 "MUT204",
                 "`constructs` constructs `pkg.sig.Record` outside the call owners of `records`",
             ),
+            call(52, 5, "made_on_two_paths", "plain(kind=True)"),
             report(
                 "pkg/use.py",
                 56,
