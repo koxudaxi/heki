@@ -2353,6 +2353,11 @@ impl<'e, 'a> Engine<'e, 'a> {
                     |d| self.shape.inst(d),
                     class,
                     name_of,
+                    &|fqn| {
+                        (self.cx.project)
+                            .followed_module_variable(fqn, None, self.cx.kb)
+                            .map(|o| o.class)
+                    },
                     &|inst| self.cx.module_constant(inst, &name_of),
                     &|inst| self.cx.names_file_constant(inst, &name_of),
                     v,
@@ -3266,7 +3271,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             return None;
         };
         (self.cx.project)
-            .followed_module_variable(fqn, member, self.cx.kb)
+            .followed_module_variable(fqn, Some(member), self.cx.kb)
             .map(Ty::Inst)
     }
 

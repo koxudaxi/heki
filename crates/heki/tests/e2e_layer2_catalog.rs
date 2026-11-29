@@ -5101,3 +5101,434 @@ fn numpy_r_and_c_concatenations_accumulate() {
         ]
     );
 }
+
+const ZIP: &str = r#"import io
+import zipfile
+
+
+async def tp_path():
+    with zipfile.ZipFile("a.zip") as z:
+        return z.read("x")
+
+
+async def tn_buffer(data: bytes):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        z.writestr("y", b"")
+        return z.read("x")
+
+
+async def tp_buffer_extracted(data: bytes):
+    zipfile.ZipFile(io.BytesIO(data)).extractall("out")
+
+
+async def tp_unknown_file(f):
+    return zipfile.ZipFile(f).namelist()
+"#;
+
+/// An archive over a path opens and reads the file; one over an `io.BytesIO` buffer is in
+/// memory until its members are extracted; a file object heki cannot type may be a file.
+#[test]
+fn zip_archives_touch_the_file_system_only_over_a_file() {
+    assert_eq!(
+        check("l2_zip", "app.py", ZIP, "EFF105"),
+        vec![
+            d(6, "EFF105", "tp_path", "zipfile.ZipFile"),
+            d(7, "EFF105", "tp_path", "zipfile.ZipFile.read"),
+            d(
+                17,
+                "EFF105",
+                "tp_buffer_extracted",
+                "zipfile.ZipFile.extractall"
+            ),
+            d(21, "EFF105", "tp_unknown_file", "zipfile.ZipFile"),
+        ]
+    );
+}
+
+const CURL_AND_BROWSER: &str = r#"from curl_cffi import requests
+from curl_cffi.requests import AsyncSession, Session
+from playwright.async_api import Browser as AsyncBrowser
+from playwright.async_api import async_playwright
+from playwright.sync_api import Page, sync_playwright
+
+
+async def tp_curl_get(url):
+    return requests.get(url)
+
+
+async def tp_curl_session(url):
+    with Session() as s:
+        return s.post(url, json={})
+
+
+async def tn_curl_async(url):
+    async with AsyncSession() as s:
+        return await s.get(url)
+
+
+async def tp_driver_started():
+    with sync_playwright() as p:
+        return p
+
+
+async def tp_sync_page(page: Page):
+    page.goto("https://example.com")
+    page.locator("a").click()
+    page.wait_for_timeout(100)
+
+
+async def tn_async_page(browser: AsyncBrowser):
+    page = await browser.new_page()
+    await page.goto("https://example.com")
+    await page.locator("a").click()
+    await page.wait_for_timeout(100)
+
+
+async def tn_async_driver():
+    async with async_playwright() as p:
+        return p
+"#;
+
+/// The synchronous curl_cffi and Playwright APIs wait on the calling thread; their asynchronous
+/// counterparts are coroutines the event loop drives.
+#[test]
+fn curl_cffi_and_playwright_block_only_through_their_sync_apis() {
+    assert_eq!(
+        check("l2_curl_browser", "app.py", CURL_AND_BROWSER, "EFF101"),
+        vec![
+            d(9, "EFF101", "tp_curl_get", "curl_cffi.requests.get"),
+            d(
+                14,
+                "EFF101",
+                "tp_curl_session",
+                "curl_cffi.requests.Session.post"
+            ),
+            d(
+                23,
+                "EFF101 [heuristic]",
+                "tp_driver_started",
+                "playwright.sync_api._context_manager.PlaywrightContextManager.__enter__",
+            ),
+            d(
+                28,
+                "EFF101",
+                "tp_sync_page",
+                "playwright.sync_api.Page.goto"
+            ),
+            d(
+                29,
+                "EFF101",
+                "tp_sync_page",
+                "playwright.sync_api.Locator.click"
+            ),
+            d(
+                30,
+                "EFF101",
+                "tp_sync_page",
+                "playwright.sync_api.Page.wait_for_timeout"
+            ),
+        ]
+    );
+}
+
+const IN_MEMORY: &str = r#"import anyio
+from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
+from pydantic import BaseModel
+
+
+class Node(BaseModel):
+    flag: bool = False
+
+
+async def tn_streams():
+    send: MemoryObjectSendStream[int]
+    receive: MemoryObjectReceiveStream[int]
+    send, receive = anyio.create_memory_object_stream(10)
+    send.send_nowait(1)
+    send.clone().close()
+    await send.send(2)
+    receive.receive_nowait()
+    return await receive.receive()
+
+
+async def tn_process():
+    async with await anyio.open_process(["ls"]) as process:
+        process.terminate()
+        await process.wait()
+
+
+def tn_dump(node: Node) -> dict[str, object]:
+    return node.model_dump(exclude_unset=True)
+
+
+def tn_dump_json(node: Node) -> str:
+    return node.model_dump_json()
+
+
+def tp_rebuild() -> None:
+    Node.model_rebuild()
+"#;
+
+/// anyio's memory object streams pass objects between tasks in memory and a process handle
+/// signals its process without waiting; a pydantic model's dumps read it into new values. An
+/// effect boundary that reports the calls heki cannot resolve finds each of them in the
+/// catalog (`model_rebuild` stays unresolved: it changes the class, which no row describes).
+#[test]
+fn memory_streams_process_handles_and_model_dumps_are_resolved() {
+    let config = r#"[tool.heki.effect-boundaries-defaults]
+unresolved = "report"
+write-universe = ["Node.flag"]
+
+[[tool.heki.effect-boundaries]]
+name = "all"
+scopes = ["app:*"]
+allow-writes = []
+"#;
+    let got = check_configured("l2_in_memory", config, "app.py", IN_MEMORY, "EFF201");
+    assert_eq!(
+        got,
+        vec![d(36, "EFF201", "tp_rebuild", "all:unresolved-calls")],
+        "{got:?}"
+    );
+}
+
+/// The async uses of four libraries that do no I/O, each file with a positive control.
+const CONTROL_LIBRARIES: [(&str, &str); 4] = [
+    (
+        "log.py",
+        r#"import io
+import logging
+import sys
+
+from loguru import logger
+
+
+async def default_log():
+    logger.info("hello")
+
+
+async def configure_stderr():
+    logger.add(sys.stderr)
+
+
+async def configure_file():
+    logger.add("out.log")
+
+
+async def configure_stdout():
+    logger.add(sys.stdout, level="INFO")
+
+
+async def configure_buffer():
+    logger.add(io.StringIO())
+
+
+async def configure_handler():
+    logger.add(logging.StreamHandler())
+
+
+async def configure_unknown(sink):
+    logger.add(sink)
+
+
+async def bound_log():
+    logger.bind(request=1).info("hello")
+    logger.opt(lazy=True).debug("hello")
+
+
+import time
+
+
+async def positive_control():
+    time.sleep(0.1)
+"#,
+    ),
+    (
+        "console.py",
+        r#"from rich.color import Color
+from rich.console import Console
+from rich.table import Table
+
+
+async def default_console():
+    Console().print("hello")
+
+
+async def add_row():
+    Table().add_row("item")
+
+
+async def parse_color():
+    return Color.parse("red")
+
+
+async def save_recording():
+    console = Console(record=True)
+    console.log("hello")
+    console.save_html("out.html")
+
+
+import time
+
+
+async def positive_control():
+    time.sleep(0.1)
+"#,
+    ),
+    (
+        "versions.py",
+        r#"from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import parse
+
+
+async def simple_version():
+    return parse("1.2")
+
+
+async def normalized():
+    return canonicalize_name("Some_Name")
+
+
+async def required():
+    return Requirement("wheel>=0.1")
+
+
+import time
+
+
+async def positive_control():
+    time.sleep(0.1)
+"#,
+    ),
+    (
+        "schemas.py",
+        r#"from jsonschema import Draft202012Validator, validate
+from jsonschema.validators import validator_for
+
+
+async def local_schema():
+    validate(1, {"type": "integer"})
+
+
+async def select_class():
+    return validator_for({"type": "integer"})
+
+
+async def local_valid():
+    return Draft202012Validator({"type": "integer"}).is_valid(1)
+
+
+import time
+
+
+async def positive_control():
+    time.sleep(0.1)
+"#,
+    ),
+];
+
+/// `(path, line, rule, qualname, target)` of every diagnostic `heki check` with `args` gives
+/// on the four files of [`CONTROL_LIBRARIES`].
+fn check_control_libraries(
+    name: &str,
+    args: &[&str],
+) -> Vec<(String, u64, String, String, String)> {
+    let p = Project::new(name);
+    for (rel, source) in CONTROL_LIBRARIES {
+        p.write(rel, source);
+    }
+    let mut all = vec!["check", "--output-format", "json"];
+    all.extend_from_slice(args);
+    let (code, stdout, stderr) = p.heki(&all);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut out: Vec<_> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+                common::tiered_code(d).to_owned(),
+                d["qualname"].as_str().unwrap().to_owned(),
+                d["target"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn control(
+    path: &str,
+    line: u64,
+    rule: &str,
+    qualname: &str,
+    target: &str,
+) -> (String, u64, String, String, String) {
+    (
+        path.into(),
+        line,
+        rule.into(),
+        qualname.into(),
+        target.into(),
+    )
+}
+
+/// Logging and console output are excluded as `logging` is, a loguru sink that names a file
+/// opens it, and a stream, a buffer, or a handler opens nothing: by default only the positive
+/// controls are reported, and with `EFF105` selected the file sink and the saved recording
+/// too, the sink heki cannot type as one that may be a path.
+#[test]
+fn logging_and_console_output_report_only_their_files() {
+    let controls = || {
+        vec![
+            control("console.py", 28, "EFF101", "positive_control", "time.sleep"),
+            control("log.py", 45, "EFF101", "positive_control", "time.sleep"),
+            control("schemas.py", 21, "EFF101", "positive_control", "time.sleep"),
+            control(
+                "versions.py",
+                22,
+                "EFF101",
+                "positive_control",
+                "time.sleep",
+            ),
+        ]
+    };
+    assert_eq!(
+        check_control_libraries("l2_logging_default", &[]),
+        controls()
+    );
+    let mut expected = controls();
+    expected.extend([
+        control(
+            "console.py",
+            21,
+            "EFF105",
+            "save_recording",
+            "rich.console.Console.save_html",
+        ),
+        control(
+            "log.py",
+            17,
+            "EFF105",
+            "configure_file",
+            "loguru.logger.add",
+        ),
+        control(
+            "log.py",
+            33,
+            "EFF105",
+            "configure_unknown",
+            "loguru.logger.add",
+        ),
+    ]);
+    expected.sort();
+    assert_eq!(
+        check_control_libraries(
+            "l2_logging_fs",
+            &["--heuristic", "--select", "EFF101,EFF105"]
+        ),
+        expected
+    );
+}

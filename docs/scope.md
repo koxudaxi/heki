@@ -189,7 +189,8 @@ heki infers:
 - a module variable of the standard library as an instance of the class its stub annotation
   declares, followed once to that class's members (`sys.stdout.write(...)` calls
   `typing.TextIO.write`, `logging.root.getChild(...)` gives a `Logger`, `sys.modules[name]` a
-  module), unless the catalog lists the member under the variable's own name
+  module) and, passed on as it is, to the catalog's tests of an argument's class
+  (`logger.add(sys.stderr)`), unless the catalog lists the member under the variable's own name
   (`os.environ.copy`), which answers first, or a project module stores the variable's name
   through a receiver of no class heki knows (`sys.stdout = Tee()`); a variable of either of two
   classes, or annotated with no class (`Final` alone), stays the object it names;
