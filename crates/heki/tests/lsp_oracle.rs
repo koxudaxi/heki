@@ -913,6 +913,13 @@ const META_MODEL: &str = "from typing import Any, dataclass_transform\n\n\n@data
 const META_MODEL_CALLING: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform()\nclass ModelMeta(type):\n    def __call__(cls, *args: Any, **kwargs: Any) -> Any:\n        return super().__call__(*args, **kwargs)\n";
 const META_DEFS: &str = "import time\nfrom collections.abc import Callable\n\nfrom pkg.meta_model import ModelMeta\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\nclass _Metaed(metaclass=ModelMeta):\n    build: Callable[[], None]\n\n\nWAITING = _Metaed(nap)\n";
 const META_USE: &str = "from pkg.meta_defs import _Metaed\n\n\nasync def through_meta(item: _Metaed) -> None:\n    item.build()\n";
+// A field bound to a field specifier call is a field while the transform lists the specifier
+// and the specifier's signature leaves `init` on.
+const SPEC_MODEL: &str = "from typing import Any, dataclass_transform\n\n\ndef model_field(*, init: bool = True) -> Any:\n    return None\n\n\n@dataclass_transform(field_specifiers=(model_field,))\ndef model(cls: Any) -> Any:\n    return cls\n";
+const SPEC_MODEL_UNLISTED: &str = "from typing import Any, dataclass_transform\n\n\ndef model_field(*, init: bool = True) -> Any:\n    return None\n\n\n@dataclass_transform()\ndef model(cls: Any) -> Any:\n    return cls\n";
+const SPEC_MODEL_HIDDEN: &str = "from typing import Any, dataclass_transform\n\n\ndef model_field(*, init: bool = False) -> Any:\n    return None\n\n\n@dataclass_transform(field_specifiers=(model_field,))\ndef model(cls: Any) -> Any:\n    return cls\n";
+const SPEC_DEFS: &str = "import time\nfrom collections.abc import Callable\n\nfrom pkg.spec_model import model, model_field\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\n@model\nclass _Specified:\n    build: Callable[[], None] = model_field()\n\n\nWAITING = _Specified(nap)\n";
+const SPEC_USE: &str = "from pkg.spec_defs import _Specified\n\n\nasync def through_specifier(item: _Specified) -> None:\n    item.build()\n";
 const HELD_FIELD: &str = "from pkg.held_defs import View, nap\n\n\nasync def through_field() -> None:\n    View(nap).run()\n";
 const HELD_PARTIAL: &str = "from pkg.held_defs import Holder\n\n\nasync def through_partial() -> None:\n    Holder().run()\n";
 const HELD_TABLE: &str = "from pkg.held_defs import TABLE\n\n\nasync def through_table(kind: str) -> None:\n    TABLE[kind]()\n";
@@ -1499,6 +1506,9 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/meta_model.py", META_MODEL),
         ("pkg/meta_defs.py", META_DEFS),
         ("pkg/meta_use.py", META_USE),
+        ("pkg/spec_model.py", SPEC_MODEL),
+        ("pkg/spec_defs.py", SPEC_DEFS),
+        ("pkg/spec_use.py", SPEC_USE),
         ("pkg/joined_sub.py", JOINED_SUB_NONE),
         ("pkg/held_partial.py", HELD_PARTIAL),
         ("pkg/held_table.py", HELD_TABLE),
@@ -2279,7 +2289,8 @@ fn steps_declared_types() -> Vec<Step> {
 /// the same way, until the decorator no longer carries the transform; a position binds nothing
 /// to the built class's field while the transform makes its fields keyword-only. A class a
 /// metaclass in another module carrying the transform builds holds it while the metaclass
-/// defines no `__call__`.
+/// defines no `__call__`, and a field bound to a field specifier call while the transform
+/// lists the specifier and its signature leaves `init` on.
 fn steps_held_functions() -> Vec<Step> {
     const FACTORY: &[(&str, &str)] = &[("pkg/held_factory.py", "EFF101")];
     const FIELD: &[(&str, &str)] = &[("pkg/held_field.py", "EFF101 [heuristic]")];
@@ -2293,6 +2304,7 @@ fn steps_held_functions() -> Vec<Step> {
         ("pkg/generated_modeled_use.py", "EFF101 [heuristic]"),
     ];
     const META: &[(&str, &str)] = &[("pkg/meta_use.py", "EFF101 [heuristic]")];
+    const SPEC: &[(&str, &str)] = &[("pkg/spec_use.py", "EFF101 [heuristic]")];
     const CONSTANT: &[(&str, &str)] = &[("pkg/held_const_use.py", "EFF101")];
     const PAIR: &[(&str, &str)] = &[("pkg/held_pair_use.py", "EFF101")];
     const CONSTANT_AND_PAIR: &[(&str, &str)] = &[
@@ -2542,6 +2554,26 @@ fn steps_held_functions() -> Vec<Step> {
             vec![save("pkg/meta_model.py", META_MODEL)],
         )
         .present(META),
+        Step::new(
+            "the transform lists no field specifier",
+            vec![save("pkg/spec_model.py", SPEC_MODEL_UNLISTED)],
+        )
+        .absent(SPEC),
+        Step::new(
+            "the transform lists the field specifier again",
+            vec![save("pkg/spec_model.py", SPEC_MODEL)],
+        )
+        .present(SPEC),
+        Step::new(
+            "the field specifier's signature turns `init` off",
+            vec![save("pkg/spec_model.py", SPEC_MODEL_HIDDEN)],
+        )
+        .absent(SPEC),
+        Step::new(
+            "the field specifier's signature turns `init` on again",
+            vec![save("pkg/spec_model.py", SPEC_MODEL)],
+        )
+        .present(SPEC),
         Step::new(
             "the partial object in the table holds a position",
             vec![save("pkg/held_defs.py", HELD_DEFS_POSITIONED_TABLE)],

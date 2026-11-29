@@ -12,8 +12,8 @@ use super::sentinels::{init_left_on, named_value};
 use super::stores::{AttrName, AttrOp, attr_op};
 use super::{
     CHA_CANDIDATE_LIMIT, ClassBinding, FunctionDecl, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES,
-    PassedFlag, ProjectDecls, ReadOnlyKind, TypeCtx, dataclass_decorator, decorator_parts, note,
-    qualifiers, unquote,
+    PassedFlag, ProjectDecls, ReadOnlyKind, Symbol, TypeCtx, dataclass_decorator, decorator_parts,
+    note, qualifiers, unquote,
 };
 use crate::ModuleInput;
 use crate::infer::Inferred;
@@ -21,6 +21,7 @@ use crate::readonly::ContainerFamily;
 use crate::types::Ty;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{ConstLiteral, GlobalStores, InstKind, IrFunction, LastBindings, VarId};
+use heki_kb::LiteralValue;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -88,12 +89,23 @@ impl InitField {
 pub struct Specifier {
     /// The callee, by the fqn its module gives it.
     pub callee: Box<str>,
+    /// The `init=` literal it passes (`False` leaves the class without fields: never here).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init: Option<bool>,
     /// The `kw_only=` literal it passes, which wins over the class's setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kw_only: Option<bool>,
     /// The `alias=` string literal it passes: the keyword binding the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<Box<str>>,
+}
+
+/// The literal defaults a field specifier's signature gives `init` and `kw_only`
+/// ([`ProjectDecls::specifier_defaults`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct OmittedFlags {
+    init: Option<bool>,
+    kw_only: Option<bool>,
 }
 
 /// The keywords of a field specifier call heki reads; any other (`converter=`) may change what
@@ -247,7 +259,8 @@ fn class_fields(
         // Which decorator, base or metaclass carries a transform, and so whether the fields are
         // keyword-only, only the project decides.
         (false, None) if may_be_transformed(class, body) => {
-            let init_on = (body.decorators.iter()).all(|d| init_left_on(decorator_parts(d).1));
+            let init_on = (body.decorators.iter()).all(|d| init_left_on(decorator_parts(d).1))
+                && class.init_keyword.or(Some(true)) == Some(true);
             if !init_on {
                 return None;
             }
@@ -394,6 +407,7 @@ fn field_value(
     };
     let specifier = Specifier {
         callee: callee?.into(),
+        init,
         kw_only,
         alias,
     };
@@ -439,7 +453,9 @@ impl ProjectDecls {
     /// `alias=` is the keyword binding it. `None` when another constructor runs: a base that is
     /// no such class or plain base, or a metaclass other than one carrying the transform
     /// ([`Self::metaclass_runs_code`]); when whether a built class's fields are keyword-only is
-    /// not known; for a specifier the transform does not list, or two fields one keyword binds;
+    /// not known; for a specifier the transform does not list, whose signature heki does not read
+    /// or leaves the field out of the constructor ([`Self::specifier_defaults`]), or two fields
+    /// one keyword binds;
     /// and for a protocol, which makes no instances.
     pub(crate) fn constructor_fields(&self, class: &str) -> Option<Vec<Cow<'_, InitField>>> {
         let class = self.canonical(class);
@@ -483,16 +499,20 @@ impl ProjectDecls {
             for f in &fields.fields {
                 let f = match built {
                     Some(built) => {
-                        let specifier = f.specifier.as_deref();
-                        let listed = specifier.is_none_or(|s| {
-                            (built.field_specifiers)
-                                .binary_search(&self.canonical(&s.callee))
-                                .is_ok()
-                        });
-                        if !listed {
+                        let (mut init, mut kw_only) = (None, None);
+                        if let Some(s) = f.specifier.as_deref() {
+                            let callee = self.canonical(&s.callee);
+                            if built.field_specifiers.binary_search(&callee).is_err() {
+                                return None;
+                            }
+                            let omitted = self.specifier_defaults(&callee)?;
+                            init = s.init.or(omitted.init);
+                            kw_only = s.kw_only.or(omitted.kw_only);
+                        }
+                        if init == Some(false) {
                             return None;
                         }
-                        let kw_only = match specifier.and_then(|s| s.kw_only) {
+                        let kw_only = match kw_only {
                             Some(kw_only) => kw_only,
                             None => built.kw_only?,
                         };
@@ -520,6 +540,38 @@ impl ProjectDecls {
         }
         let (positional, keyword): (Vec<_>, Vec<_>) = out.into_iter().partition(|f| !f.kw_only);
         Some(positional.into_iter().chain(keyword).collect())
+    }
+
+    /// What the signature of the field specifier `callee` makes of a call omitting `init=` or
+    /// `kw_only=`: the `True` / `False` literal default of its parameter of that name, as PEP 681
+    /// lets a signature say (else the field is a parameter, keyword-only as the class says).
+    /// `None` where heki does not read the signature: a project function with `typing.overload`
+    /// signatures (the one a call matches decides), definitions that differ, or a decorator that
+    /// may replace it; a class; and a callable outside the project other than
+    /// `dataclasses.field`, whose `kw_only` default is no literal.
+    fn specifier_defaults(&self, callee: &str) -> Option<OmittedFlags> {
+        let decl = match self.symbol(callee) {
+            Symbol::Function(_, decl) => decl,
+            Symbol::External if callee == "dataclasses.field" => {
+                return Some(OmittedFlags::default());
+            }
+            _ => return None,
+        };
+        if decl.overloaded || decl.definitions_differ || !decl.called_as_defined {
+            return None;
+        }
+        let literal = |name: &str| {
+            let at = decl.keyword_param(name)?;
+            let (_, fact) = (decl.defaults.iter()).find(|(i, _)| usize::from(*i) == at)?;
+            match fact.literal {
+                Some(LiteralValue::Bool(flag)) => Some(flag),
+                _ => None,
+            }
+        };
+        Some(OmittedFlags {
+            init: literal("init"),
+            kw_only: literal("kw_only"),
+        })
     }
 
     /// Whether an instance of exactly the class `class` holds in its field `attr` what the call

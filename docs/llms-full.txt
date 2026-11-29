@@ -6775,8 +6775,9 @@ Exact claims hold in every run consistent with eight assumptions
   field to its argument unchanged, as the stdlib dataclass constructor does, also where a
   metaclass carrying the transform builds the class, and reads a call of a field specifier the
   transform lists as PEP 681 describes. A class with a field specifier passed another keyword
-  (`converter`) or not listed, a construction hook, a metaclass defining `__call__` or not
-  carrying the transform, or a decorator argument turning `init` off has no such fields, and a field holds its value only while no code of the project stores it (of a
+  (`converter`), not listed, overloaded, or defaulting `init` to `False`, a construction hook, a
+  metaclass defining `__call__` or not carrying the transform, or a decorator argument or class
+  keyword turning `init` off has no such fields, and a field holds its value only while no code of the project stores it (of a
   private class, what its constructions and the other stores heki reads bind): the transform
   is not taken to guard it, frozen or not.
 
