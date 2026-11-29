@@ -862,6 +862,31 @@ fn an_allowed_callee_is_used_where_it_stops_a_symbol_a_call_or_a_helper_write() 
 }
 
 #[test]
+fn an_allowed_helper_changing_an_object_outside_the_universe_allowed_nothing() {
+    // `retouch` changes an `Other`, which `write-universe` does not name: the boundary would not
+    // report it without the entry.
+    let p = boundary_project(
+        "unused_allowances_helper_outside_universe",
+        "forbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers:retouch\"]\nunused-allowances = \"warning\"\n",
+    );
+    p.write(
+        "pkg/helpers.py",
+        "class Other:\n    def __init__(self) -> None:\n        self.flag = 0\n\n\ndef retouch(o) -> None:\n    o.flag = 1\n",
+    )
+    .write(
+        "pkg/render.py",
+        "from pkg.helpers import Other, retouch\n\n\ndef render(o: Other) -> None:\n    retouch(o)\n",
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        ["warning: `allowed-callees` entry `pkg.helpers:retouch` of effect-boundaries `pure-render` allowed no access"],
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
 fn an_allowed_callee_below_a_helper_is_used() {
     // `render` reaches `slow` through `tidy`, which the boundary follows.
     let p = boundary_project(

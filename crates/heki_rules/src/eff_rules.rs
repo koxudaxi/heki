@@ -1346,8 +1346,11 @@ impl<'r> Boundary<'r> {
         sites: (&SitesByCaller<'_>, &SitesByCaller<'_>),
         refused: &[Refused],
     ) {
+        let Some(bare) = self.bare.as_deref() else {
+            return;
+        };
         for r in refused {
-            if self.finds(cx, sites, r.node.clone(), r.span) {
+            if self.finds(cx, (sites, bare), r.node.clone(), r.span) {
                 r.refusing.iter().for_each(|k| self.mark_callee(k));
             }
         }
@@ -1358,13 +1361,10 @@ impl<'r> Boundary<'r> {
     fn finds<'s>(
         &self,
         cx: &CheckContext<'r>,
-        sites: (&SitesByCaller<'s>, &SitesByCaller<'_>),
+        (sites, bare): ((&SitesByCaller<'s>, &SitesByCaller<'_>), &Self),
         node: (FuncKey, Facts, Place),
         span: Span,
     ) -> bool {
-        let Some(bare) = self.bare.as_deref() else {
-            return false;
-        };
         if let Some(&found) = self.bare_finds.borrow().get(&node) {
             return found;
         }
@@ -2394,14 +2394,11 @@ impl<'a> Reach<'a> {
                     CallTarget::Layer2 {
                         symbol, effects, ..
                     } => {
-                        if !runs_body {
-                            continue;
-                        }
                         let on_full = cx.index.while_full_effects(site).into_iter().flatten();
                         let mut forbidden = (effects.iter().chain(on_full))
                             .filter(|e| b.effects.contains_key(*e) && !reach.place[i].hides(**e));
-                        if b.allows_symbol(symbol) {
-                            if forbidden.next().is_some() {
+                        if !runs_body || b.allows_symbol(symbol) {
+                            if runs_body && forbidden.next().is_some() {
                                 b.mark_named(symbol, symbol);
                             }
                             continue;
