@@ -37,21 +37,20 @@ impl HeldLambda {
     }
 }
 
+/// The global holding a value, and the steps from it to the value.
+type Holder<'m> = Option<(&'m str, Vec<Step>)>;
+
 /// Every lambda of the module, in function order, with what holds it: a lambda in a tuple, list,
 /// set, or dict display (nested ones included) that the module body binds to a global is held by
 /// that global; the first binding holds it.
-pub fn held_lambdas(ir: &ModuleIr) -> Vec<HeldLambda> {
+pub fn held_lambdas<'m>(ir: &'m ModuleIr) -> Vec<HeldLambda> {
     let module = ir.function(ir.module_fn);
     let shape = FnShape::new(module);
     let is_lambda = |id: &FunctionId| ir.function(*id).name == "<lambda>";
-    // The display holding each value and the value's place in it (the first display holding
-    // it), the global each value is bound to, and the value each lambda is made as.
-    let mut held_in: FxHashMap<VarId, (VarId, Step)> = FxHashMap::default();
-    let mut bound_to: FxHashMap<VarId, &str> = FxHashMap::default();
+    // The global each value is bound to (its first binding), and the value each lambda is made
+    // as.
+    let mut bound_to: FxHashMap<VarId, &'m str> = FxHashMap::default();
     let mut made_as: FxHashMap<FunctionId, VarId> = FxHashMap::default();
-    let mut hold = |display: VarId, v: VarId, step| {
-        held_in.entry(shape.copy_root(v)).or_insert((display, step));
-    };
     for inst in module.blocks.iter().flat_map(|b| &b.insts) {
         match &inst.kind {
             InstKind::StoreGlobal { name, value } => {
@@ -64,51 +63,75 @@ pub fn held_lambdas(ir: &ModuleIr) -> Vec<HeldLambda> {
             } if is_lambda(id) => {
                 made_as.entry(*id).or_insert(*dst);
             }
-            InstKind::AllocBuiltin { dst, kind, elems } => {
+            _ => {}
+        }
+    }
+    // The value holding each value and the steps to it: the global it is bound to, else what
+    // holds the first display holding it. A display follows its elements in the module body, so
+    // in reverse it comes first and its own answer is known when its elements take theirs; each
+    // display is visited once.
+    let mut held_by: FxHashMap<VarId, Holder<'m>> = FxHashMap::default();
+    let holder_of = |held_by: &FxHashMap<VarId, Holder<'m>>, v: VarId| -> Holder<'m> {
+        match bound_to.get(&v) {
+            Some(&name) => Some((name, Vec::new())),
+            None => held_by.get(&v).cloned().flatten(),
+        }
+    };
+    let reversed = module
+        .blocks
+        .iter()
+        .rev()
+        .flat_map(|b| b.insts.iter().rev());
+    for inst in reversed {
+        let mut elems: Vec<(VarId, Step)> = Vec::new();
+        let display = match &inst.kind {
+            InstKind::AllocBuiltin {
+                dst,
+                kind,
+                elems: of,
+            } => {
+                // Only tuple, list, and set displays have elements.
+                let tuple = matches!(kind, BuiltinKind::Tuple);
                 let mut starred = false;
-                for (i, &e) in elems.iter().enumerate() {
+                for (i, &e) in of.iter().enumerate() {
                     starred |= shape.f.is_starred(*dst, i);
-                    let step = match kind {
-                        BuiltinKind::Tuple => Step::Position((!starred).then_some(i)),
-                        BuiltinKind::List | BuiltinKind::Set => Step::Item,
-                        _ => break,
+                    let step = if tuple {
+                        Step::Position((!starred).then_some(i))
+                    } else {
+                        Step::Item
                     };
-                    hold(*dst, e, step);
+                    elems.push((e, step));
                 }
+                *dst
             }
             InstKind::DictLiteral { dst, entries } => {
                 for entry in entries {
                     if let DictEntry::KeyValue { key, value } = entry {
-                        hold(*dst, *key, Step::Key);
-                        hold(*dst, *value, Step::Value);
+                        elems.extend([(*key, Step::Key), (*value, Step::Value)]);
                     }
                 }
+                *dst
             }
-            _ => {}
+            _ => continue,
+        };
+        let holder = holder_of(&held_by, display);
+        // In reverse, the first display holding a value is the last to write it.
+        for &(e, step) in elems.iter().rev() {
+            let held = holder.clone().map(|(name, mut path)| {
+                path.push(step);
+                (name, path)
+            });
+            held_by.insert(shape.copy_root(e), held);
         }
     }
-    // From the lambda up through the displays holding it to the global bound to the outermost
-    // one. A display is defined after its elements, so the chain has no cycle; the bound only
-    // guards dead code.
-    let holder = |made: VarId| {
-        let (mut value, mut path) = (made, Vec::new());
-        for _ in 0..=held_in.len() {
-            if let Some(name) = bound_to.get(&value) {
-                path.reverse();
-                return Some(((*name).to_owned(), path));
-            }
-            let &(display, step) = held_in.get(&value)?;
-            path.push(step);
-            value = display;
-        }
-        None
-    };
     (ir.functions.iter())
         .filter(|f| is_lambda(&f.id))
         .map(|f| HeldLambda {
             func: f.id,
             span: f.span,
-            holder: made_as.get(&f.id).and_then(|&made| holder(made)),
+            holder: (made_as.get(&f.id))
+                .and_then(|&made| holder_of(&held_by, made))
+                .map(|(name, path)| (name.to_owned(), path)),
         })
         .collect()
 }

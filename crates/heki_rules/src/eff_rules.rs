@@ -1877,6 +1877,11 @@ struct Reach<'a> {
     root_spans: Option<Vec<Span>>,
 }
 
+/// Whether one of `spans` holds `span`.
+fn within(spans: &[Span], span: Span) -> bool {
+    (spans.iter()).any(|s| s.start <= span.start && span.end <= s.end)
+}
+
 /// What an effect boundary cannot judge in its reach.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Unjudged {
@@ -1921,7 +1926,9 @@ impl<'a> Reach<'a> {
             root_spans,
         };
         let mut index_of = NodeIndex::default();
-        index_of.plain.insert((start.clone(), start_facts), 0);
+        if reach.root_spans.is_none() {
+            index_of.plain.insert((start.clone(), start_facts), 0);
+        }
         // By node: whether it runs its function's body.
         let mut bodies: Vec<bool> = Vec::new();
         let mut i = 0;
@@ -1948,7 +1955,7 @@ impl<'a> Reach<'a> {
                 reach.collect_external(cx, b, i, &func);
             }
             for &(path, site) in own {
-                if reach.outside_root(&func, site.span) {
+                if reach.outside_root(i, site.span) {
                     continue;
                 }
                 let hop = |caller: &FuncKey, callee: String| CallHop {
@@ -2008,7 +2015,7 @@ impl<'a> Reach<'a> {
                     .iter()
                     .filter(|(_, site)| b.references.counts(site) && !b.allows_call(cx, site));
                 for &entry in counted {
-                    if reach.outside_root(&func, entry.1.span) {
+                    if reach.outside_root(i, entry.1.span) {
                         continue;
                     }
                     reach.note_calls(cx, b, (i, &func), entry, true);
@@ -2049,13 +2056,16 @@ impl<'a> Reach<'a> {
         reach
     }
 
-    /// Whether a fact of `func` at `span` belongs to none of the lambdas the search starts from:
-    /// every lambda of a function shares one key, and so one summary, with the others.
-    fn outside_root(&self, func: &FuncKey, span: Span) -> bool {
-        self.root_spans.as_ref().is_some_and(|spans| {
-            *func == self.nodes[0].0
-                && !(spans.iter()).any(|s| s.start <= span.start && span.end <= s.end)
-        })
+    /// Whether a fact of node `i` at `span` belongs to none of the lambdas the search starts
+    /// from: every lambda of a function shares one key, and so one summary, with the others. A
+    /// call reaching that key is a node of its own, which runs every lambda of the key, as a
+    /// call from any other function does.
+    fn outside_root(&self, i: usize, span: Span) -> bool {
+        i == 0
+            && self
+                .root_spans
+                .as_ref()
+                .is_some_and(|spans| !within(spans, span))
     }
 
     /// The parameters of node `i`'s function that hold an initializer's own `self`
@@ -2182,7 +2192,7 @@ impl<'a> Reach<'a> {
             .into_iter()
             .flat_map(|s| &s.typed_field_write_sites);
         for w in writes {
-            if self.outside_root(func, w.span) {
+            if self.outside_root(i, w.span) {
                 continue;
             }
             let route = match self.handed(i, &w.construction) {
@@ -2586,7 +2596,7 @@ impl<'a> Reach<'a> {
             .flat_map(|s| &s.typed_field_read_sites)
             .filter(|r| r.counts_for_contracts());
         for r in reads {
-            if self.outside_root(func, r.span) {
+            if self.outside_root(i, r.span) {
                 continue;
             }
             if b.allow_reads.iter().any(|a| a.matches_read(cx.decls, r)) {
@@ -2638,7 +2648,7 @@ impl<'a> Reach<'a> {
         let summary = cx.index.summary(func);
         let mut unjudged: Vec<UnjudgedRead<'_>> = Vec::new();
         for a in summary.iter().flat_map(|s| &s.unresolved_access_sites) {
-            if self.outside_root(func, a.span) {
+            if self.outside_root(i, a.span) {
                 continue;
             }
             if let Access::Read(kind) = a.access {
@@ -2652,7 +2662,7 @@ impl<'a> Reach<'a> {
             }
         }
         for c in (summary.iter()).flat_map(|s| s.computed_reads.iter().flat_map(|c| c.iter())) {
-            if self.outside_root(func, c.span) {
+            if self.outside_root(i, c.span) {
                 continue;
             }
             let entries = (b.read_entries())
@@ -2786,9 +2796,6 @@ impl<'a> Reach<'a> {
         let blind = cx.index.files[path].blind_calls_of(func);
         let mut unresolved = false;
         for call in blind {
-            if self.outside_root(func, call.span) {
-                continue;
-            }
             let heki_effect::Blind::Unresolved {
                 name,
                 reason,
@@ -2797,8 +2804,12 @@ impl<'a> Reach<'a> {
             else {
                 continue;
             };
-            // Such a call is why the function has `unknown_calls`, judged or not.
+            // Such a call is why the function has `unknown_calls`, judged or not, also in a
+            // lambda sharing the start's key.
             unresolved = true;
+            if self.outside_root(i, call.span) {
+                continue;
+            }
             let judged = |params: u64, bound: u64| params != 0 && params & !bound == 0;
             let allowed_values = values.as_deref().is_some_and(|values| {
                 (values.iter()).all(|v| names_function(&b.allowed_callees, v))
@@ -2882,7 +2893,7 @@ impl<'a> Reach<'a> {
     ) {
         let writes = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
         for w in writes {
-            if self.outside_root(func, w.span) {
+            if self.outside_root(i, w.span) {
                 continue;
             }
             let route = match self.handed(i, &w.construction) {
@@ -2946,7 +2957,7 @@ impl<'a> Reach<'a> {
         func: &FuncKey,
     ) {
         for (path, a) in cx.external_accesses(func) {
-            if self.outside_root(func, a.span) {
+            if self.outside_root(i, a.span) {
                 continue;
             }
             let call = a.kind == AccessKind::Call;
@@ -2996,7 +3007,7 @@ impl<'a> Reach<'a> {
         // constants it passes.
         let unbound = cx.unbound_calls(func).filter(|_| b.calls);
         for (path, u) in unbound {
-            if self.outside_root(func, u.span) {
+            if self.outside_root(i, u.span) {
                 continue;
             }
             for t in b.call_targets.called_unbound(u) {
@@ -3112,6 +3123,14 @@ impl<'a> Reach<'a> {
                 continue;
             };
             for k in (0..64u8).filter(|k| local.mutates_params & (1u64 << k) != 0) {
+                let changes = local.param_change_sites.get(&k).into_iter().flatten();
+                let changes: Vec<Span> = (changes.copied())
+                    .filter(|&span| !self.outside_root(i, span))
+                    .collect();
+                // The lambdas sharing the start's key, and so its summary, change their own.
+                if changes.is_empty() && i == 0 && self.root_spans.is_some() {
+                    continue;
+                }
                 let (full, below) = alias(i, k);
                 let below = below
                     & if local
@@ -3126,8 +3145,7 @@ impl<'a> Reach<'a> {
                 let scope_params = full | below;
                 if scope_params != 0 {
                     out |= scope_params;
-                    let spans = local.param_change_sites.get(&k).into_iter().flatten();
-                    sites.extend(spans.map(|span| (func.fqn(), *span)));
+                    sites.extend(changes.iter().map(|span| (func.fqn(), *span)));
                 }
             }
         }

@@ -166,3 +166,119 @@ fn lambda_scope_configuration_errors() {
         assert!(stderr.contains(error), "{stderr}");
     }
 }
+
+/// A tuple read through `Sequence`, and annotations giving no `Callable` (a head naming
+/// nothing, a dict for a tuple, a list for the lambda) type no parameter.
+#[test]
+fn annotations_giving_no_callable_type_nothing() {
+    let gates = "\
+from typing import Callable, Sequence
+from pkg.model import Parser
+
+SEQUENCE: Sequence[Callable[[Parser], bool]] = (lambda p: bool(p.results),)
+UNNAMED: Unknown[Callable[[Parser], bool]] = (lambda p: bool(p.results),)
+MAPPED: dict[str, Callable[[Parser], bool]] = (lambda p: bool(p.results),)
+LISTED: tuple[list[Parser], ...] = (lambda p: bool(p.results),)
+";
+    let scopes = "[\"pkg.gates:SEQUENCE:<lambda>\", \"pkg.gates:UNNAMED:<lambda>\", \"pkg.gates:MAPPED:<lambda>\", \"pkg.gates:LISTED:<lambda>\"]";
+    let p = project("lambda_scopes_no_callable", gates, &config(scopes, ""));
+    assert_eq!(reports(&p), [read(4, "results", 1)]);
+}
+
+/// A scope naming the module selects the lambdas' function whole: the lambda scope adds
+/// nothing.
+#[test]
+fn a_module_scope_takes_the_lambdas_whole() {
+    let typed = "self-type = \"Parser\"\n";
+    let scopes = "[\"pkg.gates\", \"pkg.gates:GATES:<lambda>\"]";
+    let p = project("lambda_scopes_module", GATES, &config(scopes, typed));
+    assert_eq!(reports(&p), [read(8, "results", 2)]);
+}
+
+const SIBLINGS: &str = "\
+import os
+import time
+from pkg.model import P, helper
+
+GATES = (lambda self, xs: len(xs),)
+OTHER = (
+    lambda self, xs: xs.append(1),
+    lambda self, xs: time.sleep(1),
+    lambda self, xs: helper(),
+    lambda self, xs: xs.append(helper),
+    lambda self, xs: setattr(P, \"results\", []),
+    lambda self, xs: getattr(P, xs),
+    lambda self, xs: xs.results,
+    lambda self, xs: undefined(),
+    lambda self, xs: setattr(xs, \"results\", 1),
+    lambda self, xs: os.environ.get(\"HOME\"),
+    lambda self, xs: xs(module=\"pkg.backend\"),
+)
+";
+
+fn siblings_config(scopes: &str) -> String {
+    config(
+        scopes,
+        "forbid = [\"sleep\", \"mutates-params\", \"calls\", \"writes-targets\", \"reads-environment\"]\ncall-targets = [\"pkg.model.helper\", '*(module=\"pkg.backend\")']\nwrite-targets = [\"Parser.results\"]\nreferences = \"calls\"\nunresolved = \"report\"\n",
+    )
+}
+
+/// The lambdas of the module body share one function, and so one summary: the facts of the
+/// lambdas no scope selects are none of the selected ones'. Selected, the same lambdas report
+/// each of them.
+#[test]
+fn the_lambdas_outside_the_scope_count_for_nothing() {
+    let model = format!("{MODEL}\nP = Parser()\n\n\ndef helper():\n    return 1\n");
+    let p = project(
+        "lambda_scopes_siblings",
+        SIBLINGS,
+        &siblings_config("[\"pkg.gates:GATES:<lambda>\"]"),
+    );
+    p.write("pkg/model.py", &model);
+    assert_eq!(reports(&p), []);
+    p.write(
+        "pyproject.toml",
+        &siblings_config("[\"pkg.gates:OTHER:<lambda>\"]"),
+    );
+    let mut targets: Vec<String> = reports(&p).into_iter().map(|(_, t, _)| t).collect();
+    targets.sort();
+    let each = [
+        "gate:Parser.results",
+        "gate:calls:*(module=\"pkg.backend\")",
+        "gate:calls:pkg.model.helper",
+        "gate:mutates-params",
+        "gate:reads-environment",
+        "gate:sleep",
+        "gate:unresolved-calls",
+        "gate:unresolved-reads:*",
+        "gate:unresolved-reads:results",
+        "gate:unresolved-writes:results",
+    ];
+    assert_eq!(targets, each);
+}
+
+/// A call of a lambda through the global bound to it binds to no function, from a lambda as from
+/// a function: `unresolved = "report"` lists it.
+#[test]
+fn a_call_of_a_global_lambda_is_unresolved() {
+    let gates = "\
+import time
+
+HELPER = lambda: time.sleep(1)
+GATES = (lambda self, _: HELPER(),)
+
+
+def gate():
+    return HELPER()
+";
+    let extra = "forbid = [\"sleep\"]\nunresolved = \"report\"\n";
+    let p = project(
+        "lambda_scopes_helper",
+        gates,
+        &config("[\"pkg.gates:GATES:<lambda>\"]", extra),
+    );
+    let unresolved = [(4, "gate:unresolved-calls".to_owned(), 1)];
+    assert_eq!(reports(&p), unresolved);
+    p.write("pyproject.toml", &config("[\"pkg.gates.gate\"]", extra));
+    assert_eq!(reports(&p), [(8, "gate:unresolved-calls".to_owned(), 1)]);
+}

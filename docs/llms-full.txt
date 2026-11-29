@@ -4132,13 +4132,15 @@ GATES = (
 )
 ```
 
-Without `self-type`, `GATES: tuple[tuple[str, Callable[[Parser, object], bool]], ...]` types
-`self` the same way: a tuple by position (or `tuple[X, ...]` by its item), a list, set, or
-sequence by its item, and a dict or mapping by its key or value, also inside `Final`. Only the
-lambdas a lambda scope selects are typed, and when two boundaries type one lambda, the first in
-the configuration wins. The lambdas of one function are one function to the reports, so a read
-repeated in several of them is one report with more sites. An entry whose module has no lambda,
-or whose value holds none, matches nothing ([Entries that match nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing)).
+Without `self-type`, `GATES: tuple[tuple[str, Callable[[Parser, object], bool]], ...]` types `self`
+the same way: a tuple by position (or `tuple[X, ...]` by its item), a list, set, or sequence by its
+item, and a dict or mapping by its key or value, also inside `Final`. Only the lambdas a lambda
+scope selects are typed, and when two boundaries type one lambda, the first in the configuration
+wins. The lambdas of one function are one function to the reports, so a read repeated in several of
+them is one report with more sites, and what the lambdas no scope selects do (their calls, reads,
+writes, and changes of their parameters) counts for none. An entry whose module has no lambda, or
+whose value holds none, matches nothing ([Entries that match
+nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing)).
 
 ### `readonly-returns`
 
