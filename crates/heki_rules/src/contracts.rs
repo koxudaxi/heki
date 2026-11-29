@@ -1044,34 +1044,38 @@ impl<'c> ContractRoles<'c> {
             .write_owners
             .iter()
             .map(|rule| {
-                let allowance = Allowance::new(
+                Allowance::new(
                     &AllowanceKeys {
                         allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
                         forbidden: (&rule.forbidden_writers, "write-owners.forbidden-writers"),
                         exempt: (&rule.exempt_methods, "write-owners.exempt-methods"),
                     },
                     Overrides::of(rule.include_overrides, cx, &all_classes),
-                )?;
-                let entries = &rule.exempt_decorators;
-                Ok(allowance.with_exempt_decorators(entries, decorated(entries)))
+                )
+                .map(|allowance| {
+                    let entries = &rule.exempt_decorators;
+                    allowance.with_exempt_decorators(entries, decorated(entries))
+                })
             })
             .collect::<Result<_, _>>()?;
         let read_owners = config
             .read_owners
             .iter()
             .map(|rule| {
-                let allowance = Allowance::new(
+                Allowance::new(
                     &AllowanceKeys {
                         allowed: (&rule.allowed_readers, "read-owners.allowed-readers"),
                         forbidden: (&rule.forbidden_readers, "read-owners.forbidden-readers"),
                         exempt: (&rule.exempt_methods, "read-owners.exempt-methods"),
                     },
                     Overrides::of(rule.include_overrides, cx, &all_classes),
-                )?;
-                let entries = &rule.exempt_decorators;
-                Ok(allowance.with_exempt_decorators(entries, decorated(entries)))
+                )
+                .map(|allowance| {
+                    let entries = &rule.exempt_decorators;
+                    allowance.with_exempt_decorators(entries, decorated(entries))
+                })
             })
-            .collect::<Result<_, RuleConfigError>>()?;
+            .collect::<Result<_, _>>()?;
         let call_owners = config
             .call_owners
             .iter()

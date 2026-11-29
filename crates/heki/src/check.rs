@@ -1336,10 +1336,9 @@ fn report_unused_decorators(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
     let files: FxHashMap<&Path, &ParsedFile> = (analyzed.project.files.iter())
         .map(|f| (f.path.as_path(), f))
         .collect();
-    for at in &analyzed.unused_decorators {
-        let Some(file) = files.get(at.path.as_path()) else {
-            continue;
-        };
+    let found = (analyzed.unused_decorators.iter())
+        .filter_map(|at| files.get(at.path.as_path()).map(|file| (at, file)));
+    for (at, file) in found {
         let (line, column) = LineIndex::from_source(&file.source).line_col(at.span.start);
         log!(
             args.output_format,

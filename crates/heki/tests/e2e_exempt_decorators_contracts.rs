@@ -432,3 +432,47 @@ exempt-decorators = [{ name = \"pytest.mark.allow_json\" }]
     assert_eq!(hidden, vec![("decorator", 4)], "{stderr}");
     assert!(!stderr.contains("exempted no report"), "{stderr}");
 }
+
+/// A report in a function nested in a decorated one is put down to its decorator, beside a
+/// report no decorator hides; an entry no function carries (the import contract's) hides
+/// nothing.
+#[test]
+fn a_report_in_a_nested_function_is_put_down_to_the_decorator_of_the_function_around_it() {
+    let source = "\
+import pytest
+
+
+@pytest.mark.allow_fail(\"checks the failure report\")
+def test_nested():
+    def inner():
+        pytest.fail(\"x\")
+
+    inner()
+
+
+def test_plain():
+    pytest.fail(\"x\")
+";
+    let p = project("exempt_decorator_nested", CALL_AND_IMPORT, "", source);
+    let (code, found, stderr) = check(&p, &["--report-suppressed", "hidden.json"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(found, vec![report(13, "MUT204", "test_plain")], "{stderr}");
+    let document: Value = serde_json::from_str(&p.read("hidden.json")).unwrap();
+    let hidden: Vec<(&str, &str, u64)> = (document["suppressed"].as_array())
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let d = &e["directive"];
+            (
+                e["function"].as_str().unwrap(),
+                d["kind"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        hidden,
+        vec![("test_nested.<locals>.inner", "decorator", 4)],
+        "{stderr}"
+    );
+}
