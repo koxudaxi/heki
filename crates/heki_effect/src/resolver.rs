@@ -44,6 +44,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
+mod binding;
 mod chained_methods;
 mod fields;
 mod forwarded;
@@ -3161,6 +3162,12 @@ pub struct ProjectDecls {
     /// The answers of [`Self::constructed_value`] so far, by class and attribute; cleared with
     /// the indexes.
     constructed_values: KeptAnswers<(String, String), Option<fields::ConstructedValue>>,
+    /// The answers of [`Self::overriding_definitions`] so far, by class and name; cleared with
+    /// the indexes.
+    overriding: KeptAnswers<(String, String), Arc<[FuncKey]>>,
+    /// The answers of [`Self::super_definitions`] so far, by owner and name; cleared with the
+    /// indexes.
+    super_runs: KeptAnswers<(String, String), Option<Vec<FuncKey>>>,
     /// The answers of [`Self::copy_of`] so far, by class and depth; cleared with the indexes.
     copies: KeptAnswers<(String, CopyDepth), CopyMade>,
     /// The answers of [`Self::capacity`] so far; cleared with the indexes.
@@ -3595,6 +3602,8 @@ impl ProjectDecls {
         self.attr_joins.clear();
         self.held_attrs.clear();
         self.constructed_values.clear();
+        self.overriding.clear();
+        self.super_runs.clear();
         self.copies.clear();
         self.capacities.clear();
         self.star_bindings.clear();
@@ -7092,24 +7101,39 @@ impl ProjectDecls {
             found.push(k);
         }
         if overrides {
-            let mut stack = vec![class.to_owned()];
-            let mut seen = FxHashSet::default();
-            while let Some(c) = stack.pop() {
-                for sub in self.direct_subclasses(&c) {
-                    if seen.insert(sub.clone()) {
-                        if let Some(k) = self.own_method(sub, name)
-                            && keep(&k)
-                        {
-                            found.push(k);
-                        }
-                        stack.push(sub.clone());
-                    }
-                }
-            }
+            let overriding = self.overriding_definitions(class, name);
+            found.extend(overriding.iter().filter(|k| keep(k)).cloned());
         }
         found.sort();
         found.dedup();
         found
+    }
+
+    /// The definitions of `name` in the project subclasses of the canonical class `class`,
+    /// each once. The answer is kept for the life of the indexes, as
+    /// [`Self::class_str_constant`]'s: the call sites of a method of a class with many
+    /// subclasses walk them once.
+    fn overriding_definitions(&self, class: &str, name: &str) -> Arc<[FuncKey]> {
+        let key = (class.to_owned(), name.to_owned());
+        self.kept(&self.overriding, key, || {
+            let budget = Budget::unmetered(DEFINITIONS_OWNER);
+            let mut found = Vec::new();
+            // Unmetered: the walk ends, visiting every subclass once.
+            let _ = reach(
+                &budget,
+                [class],
+                |c, out| out.extend(self.direct_subclasses(c).iter().map(String::as_str)),
+                |c| {
+                    if c != class
+                        && let Some(k) = self.own_method(c, name)
+                    {
+                        found.push(k);
+                    }
+                    Visit::<()>::Expand
+                },
+            );
+            found.into()
+        })
     }
 
     /// Where a project class with the MRO `mro` takes `name` from, past the class itself with
@@ -7756,26 +7780,30 @@ impl ProjectDecls {
     /// The project functions calling `super().name(...)` in the project class `owner` may run:
     /// for the owner and each project subclass, the first definition along its MRO after the
     /// owner, which in a diamond is a class the owner does not derive from (sorted, each once).
-    /// `None` where a subclass's MRO does not have the owner ([`after_owner`]).
+    /// `None` where a subclass's MRO does not have the owner ([`after_owner`]). The answer is
+    /// kept for the life of the indexes, as [`Self::class_str_constant`]'s.
     pub(crate) fn super_definitions(&self, owner: &str, name: &str) -> Option<Vec<FuncKey>> {
         let owner = self.canonical(owner);
-        // A class with one base finds what that base finds after the owner: only the owner and
-        // the subclasses with more bases are looked up.
-        let mut classes = self.subclasses_of(&owner);
-        classes.retain(|c| {
-            self.read(|k| note(&mut k.class_facts, c));
-            self.class(c).is_none_or(|d| d.bases.len() > 1)
-        });
-        classes.push(owner.clone());
-        let mut found = Vec::new();
-        for c in &classes {
-            let mro = self.mro(c);
-            let after = &mro[after_owner(&mro, &owner)?..];
-            found.extend(after.iter().find_map(|m| self.own_method(m, name)));
-        }
-        found.sort();
-        found.dedup();
-        Some(found)
+        let key = (owner.clone(), name.to_owned());
+        self.kept(&self.super_runs, key, || {
+            // A class with one base finds what that base finds after the owner: only the owner
+            // and the subclasses with more bases are looked up.
+            let mut classes = self.subclasses_of(&owner);
+            classes.retain(|c| {
+                self.read(|k| note(&mut k.class_facts, c));
+                self.class(c).is_none_or(|d| d.bases.len() > 1)
+            });
+            classes.push(owner.clone());
+            let mut found = Vec::new();
+            for c in &classes {
+                let mro = self.mro(c);
+                let after = &mro[after_owner(&mro, &owner)?..];
+                found.extend(after.iter().find_map(|m| self.own_method(m, name)));
+            }
+            found.sort();
+            found.dedup();
+            Some(found)
+        })
     }
 
     /// Whether `find` gives one of `keys` for the project class `class` and for each of its
@@ -9723,6 +9751,10 @@ fn handed_back(f: &IrFunction, decls: &ModuleDecls) -> Option<HandedBack> {
 
 /// The owner of the budget of [`rebinds_after_reads`].
 const AFTER_READS_OWNER: &str = "heki_effect::resolver::rebinds_after_reads";
+
+/// The owner of the budget of the walks to a method's overrides
+/// ([`ProjectDecls::overriding_definitions`]).
+const DEFINITIONS_OWNER: &str = "heki_effect::resolver::ProjectDecls::overriding_definitions";
 
 /// Whether `f` may rebind an attribute ([`may_rebind_attrs`]) on some path from one of `reads`
 /// (a value and the block returning it, in the order of the values) to that return: after the
