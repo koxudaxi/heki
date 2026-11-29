@@ -3415,6 +3415,66 @@ fn steps_class_bodies() -> Vec<Step> {
     ]
 }
 
+const GATE_MODEL: &str = "class Options:\n    flag = True\n\n\nclass Parser:\n    config = Options()\n    results: list[int] = []\n";
+
+fn gates(body: &str) -> String {
+    format!(
+        "GATES = (\n    (\"option\", lambda self, _: self.config.flag),\n    (\"fact\", lambda self, _: {body}),\n)\n"
+    )
+}
+
+/// A boundary over the lambdas of a module-level value, their first parameter typed by
+/// `self-type`: editing a lambda's body to read an attribute the boundary does not allow is
+/// reported in the lambda's file, and editing it back, or renaming the value, takes the report
+/// away.
+fn steps_lambda_scopes() -> Vec<Step> {
+    let lambdas = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.gates:GATES:<lambda>\"]\nself-type = \"pkg.gate_model.Parser\"\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+    );
+    vec![
+        Step::new(
+            "a boundary over the lambdas of a table, which read allowed attributes",
+            vec![
+                Action::Create("pkg/gate_model.py", GATE_MODEL.to_owned()),
+                Action::Create("pkg/gates.py", gates("self.config is None")),
+                Action::Configure(lambdas),
+            ],
+        )
+        .absent(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "a lambda's body reads an attribute the boundary does not allow",
+            vec![save("pkg/gates.py", &gates("bool(self.results)"))],
+        )
+        .present(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "the value holding the lambdas is renamed",
+            vec![save(
+                "pkg/gates.py",
+                &gates("bool(self.results)").replace("GATES", "CHECKS"),
+            )],
+        )
+        .absent(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "the name and the read come back",
+            vec![save("pkg/gates.py", &gates("bool(self.results)"))],
+        )
+        .present(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "the body reads an allowed attribute again",
+            vec![save("pkg/gates.py", &gates("self.config.flag"))],
+        )
+        .absent(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "the boundary and the files are removed",
+            vec![
+                Action::Configure(CONFIG.to_owned()),
+                Action::Delete("pkg/gates.py"),
+                Action::Delete("pkg/gate_model.py"),
+            ],
+        ),
+    ]
+}
+
 /// `references = "calls-and-bases"` and `attribution = "lexical"` on the `ledger` call contract:
 /// a class of another module derives from the guarded dataclass, whose renaming and restoring
 /// in its own module turns the base off and on; then the private helper's construction is
@@ -3572,6 +3632,47 @@ fn steps_callee_globs() -> Vec<Step> {
             ],
         )
         .absent(&[("pkg/glob_use.py", "MUT204")]),
+    ]
+}
+
+/// A call target naming a position: a keyword binds the position of the parameter it names in
+/// the callee's signature, which another module declares, so moving that parameter changes the
+/// match.
+fn steps_positional_targets() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"second-hash\"\ntargets = ['*(1=\"#\")']\nforbidden-callers = [\"pkg.pos_use:*\"]\n"
+    );
+    let library = |params: &str| format!("def cut({params}):\n    return []\n");
+    let using = "from pkg.pos_lib import cut\n\n\ndef split(reference):\n    return cut(reference, sep=\"#\")\n";
+    vec![
+        Step::new(
+            "a keyword binds the second parameter of the callee",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/pos_lib.py", library("text, sep=\"/\"")),
+                Action::Create("pkg/pos_use.py", using.to_owned()),
+            ],
+        )
+        .present(&[("pkg/pos_use.py", "MUT204")]),
+        Step::new(
+            "the other module moves the parameter first",
+            vec![save("pkg/pos_lib.py", &library("sep=\"/\", text=\"\""))],
+        )
+        .absent(&[("pkg/pos_use.py", "MUT204")]),
+        Step::new(
+            "it moves the parameter back",
+            vec![save("pkg/pos_lib.py", &library("text, sep=\"/\""))],
+        )
+        .present(&[("pkg/pos_use.py", "MUT204")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/pos_use.py"),
+                Action::Delete("pkg/pos_lib.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/pos_use.py", "MUT204")]),
     ]
 }
 
@@ -3912,6 +4013,57 @@ fn steps_container_items() -> Vec<Step> {
             vec![
                 Action::Delete("pkg/items_use.py"),
                 Action::Delete("pkg/items_kinds.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
+/// A helper in another module storing an item of the instance it is handed: the constant key it
+/// stores, a fact of its summary, decides whether the caller writes the entry an entry target
+/// names; a key the helper computes names no single entry.
+fn steps_helper_keys() -> Vec<Step> {
+    const KINDS: &str = "from collections import defaultdict\n\n\nclass Imports(defaultdict[str, set[str]]):\n    pass\n";
+    const FILL: &str = "def fill(target):\n    target[\"os\"] = set()\n";
+    const USE: &str = "from pkg.keys_fill import fill\nfrom pkg.keys_kinds import Imports\n\n\ndef hand(imports: Imports) -> None:\n    fill(imports)\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"typing\"\ntargets = ['pkg.keys_kinds.Imports[\"typing\"]']\nallowed-writers = []\n"
+    );
+    let typing = FILL.replace("\"os\"", "\"typing\"");
+    let computed = FILL.replace("\"os\"", "str(len(target))");
+    let written: Reported = &[(6, "MUT201")];
+    vec![
+        Step::new(
+            "a helper in another module stores another key of the instance",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/keys_kinds.py", KINDS.to_owned()),
+                Action::Create("pkg/keys_fill.py", FILL.to_owned()),
+                Action::Create("pkg/keys_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/keys_use.py", &[]),
+        Step::new(
+            "the helper stores the key the target names",
+            vec![save("pkg/keys_fill.py", &typing)],
+        )
+        .reported("pkg/keys_use.py", written),
+        Step::new(
+            "the helper computes the key it stores",
+            vec![save("pkg/keys_fill.py", &computed)],
+        )
+        .reported("pkg/keys_use.py", &[]),
+        Step::new(
+            "the helper stores the key alone again",
+            vec![save("pkg/keys_fill.py", &typing)],
+        )
+        .reported("pkg/keys_use.py", written),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/keys_use.py"),
+                Action::Delete("pkg/keys_fill.py"),
+                Action::Delete("pkg/keys_kinds.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),
@@ -9459,15 +9611,18 @@ sessions!(editing, Session::start, {
     include_overrides: steps_include_overrides,
     references: steps_references,
     class_bodies: steps_class_bodies,
+    lambda_scopes: steps_lambda_scopes,
     bases_and_attribution: steps_bases_and_attribution,
     argument_lists: steps_argument_lists,
     callee_globs: steps_callee_globs,
+    positional_targets: steps_positional_targets,
     unbound_helpers: steps_unbound_helpers,
     unstarted_workers: steps_unstarted_workers,
     module_members: steps_module_members,
     namespace_targets: steps_namespace_targets,
     enum_facts: steps_enum_facts,
     container_items: steps_container_items,
+    helper_keys: steps_helper_keys,
     environment: steps_environment,
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
