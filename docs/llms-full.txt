@@ -529,18 +529,20 @@ Cart.add  (app.store)
   impure: effects, changes_self, changes_globals
 effects
   blocking_net (called), 2 calls down, whenever it runs
-    store.py:13         Cart.notify
-    store.py:16         requests.post
+    app/store.py:13     Cart.notify
+    app/store.py:16     requests.post
 changes
   self.items     directly
-  global _CACHE  directly: store.py:12
+  global _CACHE  directly: app/store.py:12
+callees   1
+  Cart.notify  app/store.py:13
 callers   1
-  web.handle  web.py:7  (in a loop)
+  web.handle  app/web.py:7  (in a loop)
 reports   none
 ```
 
 The sections are what it reaches (`effects`, with the chain of calls to each), what it changes,
-who calls it, and what `heki check` reports in it. `--callers --depth 3` follows the callers up,
+the project functions it calls, who calls it, and what `heki check` reports in it. `--callers --depth 3` follows the callers up,
 and `--output-format json` gives every field. [Coding agents](https://heki.koxudaxi.dev/coding-agents/#what-a-function-does-heki-inspect-experimental)
 lists them all.
 
@@ -2299,7 +2301,7 @@ Each diagnostic has:
 | `blocker` | the obligation that blocks an automatic fix, if any |
 | `fix` | byte-span edits for proven-safe rewrites |
 | `sites` | the violation sites a contract report stands for, when more than one |
-| `unresolved_sites` | for an effect boundary's `unresolved-calls` or `unresolved-writes` report, every site it stands for, with why heki cannot judge it ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)) |
+| `unresolved_sites` | for an effect boundary's `unresolved-calls`, `unresolved-writes`, or `unresolved-reads` report, every site it stands for, with why heki cannot judge it ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)) |
 | `allowed_examples` | for a contract report, up to three public functions (`fqn`, `path`) that do the same from a place the contract allows, which `help` names |
 
 A text run ends with one line per reported rule: `heki rule <CODE>` and the rule's page.
@@ -2608,6 +2610,7 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
 | `returns` | whether its result is a new object, a parameter, or state that outlives the call |
 | `registered` | each registration that may reach it through a table of callbacks and a lookup by name (`getattr(self, <name>)`), with the parameter bound to the registering object and its class, the condition (`selector` equals the function's name; `others_open` when the name is not a constant), the sites on the way, and what it changes of that parameter under the context. Advisory: no other fact or report assumes it |
 | `purity` | `pure`, `impure` with the reasons, or `unknown` with the reasons; whatever the verdict, the functions below it whose calls heki cannot resolve, nearest first, each with the call chain to it; and what the verdict assumes |
+| `callees` | the project functions its calls run, in the order of the calls, each with the place of the call and `candidates`, how many functions the call may run (1: heki resolved it to that function alone; a call of a method subclasses override lists each of them). Calls heki cannot resolve and library calls are not in it (`purity.unknown_reach`, `effects`) |
 | `callers` | who calls it, whether in a loop; with `--callers`, transitively |
 | `reports` | what `heki check` reports in it; with `--callers`, also above it |
 | `contracts` | the contracts that name it, with its roles in them, and the contracts the reports above are of (role `reported`) |
@@ -5318,7 +5321,7 @@ Commands:
   rule         Explain a rule, its Proof Obligations, and counterexamples (`ruff rule` style) [alias: explain]
   snapshot     Manage interprocedural effect summary snapshots (`MUT103`)
   assumptions  List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project
-  inspect      Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, its callers, reports, and contracts)
+  inspect      Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
   recommend    Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it writes no file)
   init         Experimental: set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
   skill        Experimental: install heki's Agent Skill where a coding agent reads skills
@@ -5702,7 +5705,7 @@ Output for programs:
 ## `heki inspect`
 
 ```text
-Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, its callers, reports, and contracts)
+Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
 
 Usage: heki inspect [OPTIONS] <SYMBOL> [PATHS]...
 
@@ -6095,9 +6098,10 @@ places are no part of a baseline key.
 
 ## What an effect boundary cannot judge
 
-An effect boundary with `unresolved = "report"` reports, under `EFF201`, the calls and writes it
-cannot judge in a scope function's reach, one report per kind
-(`<boundary>:unresolved-calls`, `<boundary>:unresolved-writes:<attribute>`) at the first one. In
+An effect boundary with `unresolved = "report"` reports, under `EFF201`, the calls, writes, and
+reads it cannot judge in a scope function's reach, one report per kind
+(`<boundary>:unresolved-calls`, `<boundary>:unresolved-writes:<attribute>`,
+`<boundary>:unresolved-reads:<attribute>`) at the first one. In
 the JSON diagnostics, `unresolved_sites` of such a report lists every site it stands for, ordered by
 `path`, `line`, and `column`, with `function`, the function holding the site by its fully
 qualified name. `sites` is the number of listed sites and is written only above one: a report
@@ -6117,6 +6121,11 @@ without `sites` stands for one site. A call has:
 
 A write has `attribute` (`null` for a name computed at run time, `setattr(obj, name, v)`) and
 `kind`, as `heki inspect` names write kinds (`direct_attr`, `set_attr`, `container_mut`, ...).
+
+A read has `attribute` (`null` for a name heki cannot read, `getattr(obj, name)`,
+`vars(obj).pop(name)`), `kind` (`direct_attr`, `get_attr`, `has_attr`, or `dict_direct` for an
+item of `__dict__` or `vars(obj)`, or either used whole), and `access`, always `read`: the field
+that tells a read from a write, which has no `access`.
 
 ```json
 "unresolved_sites": [
@@ -10815,7 +10824,8 @@ writes inside `allowed-callees` are not followed. The JSON output lists every si
 report in `unresolved_sites`, ordered by path, line, and column: for a call, the function holding
 it, the name called, and why heki does not follow it (the reasons of `heki recommend`, such as
 `unannotated-parameter` with its `parameter`, `callable-value`, or `call-result`, and
-`unmodeled-body` or `stub-body` for a body); for a write, the attribute and the kind of write. The
+`unmodeled-body` or `stub-body` for a body); for a write or a read, the attribute and the kind
+of write or read, a read with `access` `read`. The
 list holds the sites the scope function reaches, not the code behind them, which heki does not
 follow, and a site several scope functions reach is in each of their reports
 ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). Without it, the boundary is silent where heki

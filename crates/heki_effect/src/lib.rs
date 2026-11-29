@@ -1085,6 +1085,16 @@ pub enum ReadKind {
 }
 
 impl ReadKind {
+    /// The stable machine name, as the serialized form gives it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DirectAttr => "direct_attr",
+            Self::GetAttr => "get_attr",
+            Self::HasAttr => "has_attr",
+            Self::DictDirect => "dict_direct",
+        }
+    }
+
     /// The kind in words, for report messages.
     pub fn describe(self) -> &'static str {
         match self {
