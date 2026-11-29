@@ -682,7 +682,7 @@ impl<'a> ProjectNames<'a> {
                     AccessKind::ImportProbe
                     | AccessKind::NamespaceRead(_)
                     | AccessKind::NamespaceWrite(_)
-                    | AccessKind::ModuleRead => false,
+                    | AccessKind::ModuleRead(_) => false,
                 };
             }
         }

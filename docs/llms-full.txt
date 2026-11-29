@@ -1014,6 +1014,8 @@ Two rules run by default only when you pass `--heuristic` (or set `lint.heuristi
 
 The knowledge base names the calls that wait. Besides `requests` and `httpx.Client`, it lists the synchronous clients of Xinference (`xinference_client.RESTfulClient` and the handles of its models) and of Supabase and PostgREST (`supabase.Client`, `postgrest.SyncPostgrestClient`): building a table query, including through `.not_`, sends nothing, and `execute()` waits for the server, so `EFF101` and `EFF103` report it there. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/), [`EFF103`](https://heki.koxudaxi.dev/rules/loop-db-query/)).
 
+A call through a module object resolves as the same call through an import of the module: `importlib.import_module("time")` and `__import__("time")` with a constant name (a relative one anchored at a constant package or at `__package__`), `sys.modules["time"]` with a constant key, and `getattr(m, "sleep")` on such a module. `__import__("a.b")` gives the package `a`, and the module `a.b` when it takes names: a tuple, or a list nothing changes before the call, fixes that. So `importlib.import_module("time").sleep(1)` in an `async def` is reported as `time.sleep(1)` is. A name, a package, or names to take that heki cannot fix leave the call unresolved, and `sys.modules["m"]` is taken to hold the module `m`. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
+
 `DATA101` (exact, default, [`loop-carried-concat`](https://heki.koxudaxi.dev/rules/loop-carried-concat/)) also reports an array grown through `numpy.r_[...]` or `numpy.c_[...]` on every iteration (`arr = np.r_[arr, chunk]`), also when a helper returns that concatenation (`arr = grow(arr, chunk)`), as it does for `numpy.hstack`.
 
 A function handed to a thread or process pool runs once per item for these rules:
@@ -1421,6 +1423,8 @@ Found 1 diagnostic(s) in 5 file(s).
 ```
 
 The run exits with code 1. A table can also list `allowed-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"`, an import whose module heki cannot name is reported as `IMP202`.
+
+With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, experimental, contract ([Modules reached by value](https://heki.koxudaxi.dev/configuration/#modules-reached-by-value)).
 
 ## 🔬 Inspecting the module load graph
 
@@ -4177,8 +4181,10 @@ or without the key; what it gives is not counted again.
 A read names no module by its spelling, so a module of `relative-imports` is allowed. A read
 loads nothing: with `reach`, it is judged in its importer only. The report's target is the
 module, so an import and a read of the same module in one function share one baseline entry,
-which counts both. A load of a name bound to the module (`impl.helper()` after `impl =
-pkg._impl`) is no further read. `sys.modules["m"]` is taken to hold the module `m`: a module
+which counts both. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:`
+it counts only with `type-checking = "report"` (`` reads `pkg._impl` by value under
+`TYPE_CHECKING` ``), and `reach = "import-time"` counts only the reads of the module body. A load
+of a name bound to the module (`impl.helper()` after `impl = pkg._impl`) is no further read. `sys.modules["m"]` is taken to hold the module `m`: a module
 that puts another object there is not modelled.
 - With `reach`, each module reached is reported once per importer, at the import of the importer
   that starts a shortest chain to it, with the other steps as related locations. A step through
@@ -11568,7 +11574,8 @@ With `module-reads = "report"`, a module the importer reaches by value without i
 counts as an import of it, reported as a read: a submodule read through its package
 (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, and
 `sys.modules["pkg._impl"]`. Its target is the module, so an import and a read of the same
-module in one function share one baseline entry.
+module in one function share one baseline entry. A read keeps the timing an import in its place
+has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`.
 
 With `reach = "import-time"`, the contract judges every module that loading the importer loads
 while it loads, through the module bodies of the project's modules and the parent `__init__`

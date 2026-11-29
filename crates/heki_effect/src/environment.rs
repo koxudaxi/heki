@@ -8,6 +8,7 @@
 //! ([`crate::Contracts::external_call`], [`crate::Contracts::external_read`],
 //! [`crate::Contracts::import_probes`]), so a project without such a contract keeps none.
 
+use crate::imports::Timing;
 use crate::resolver::resolve_relative_module;
 use crate::{ReadKind, WriteKind};
 use heki_ast::Span;
@@ -42,9 +43,9 @@ pub enum AccessKind {
     NamespaceWrite(Option<WriteKind>),
     /// Reaches the module [`ExternalAccess::name`] by value, without an import of it: an
     /// attribute (`pkg._impl`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call
-    /// giving the module that imports nothing by name. Kept for
-    /// an `import-boundaries` contract with `module-reads = "report"`.
-    ModuleRead,
+    /// giving the module that imports nothing by name, when it runs as an import there would.
+    /// Kept for an `import-boundaries` contract with `module-reads = "report"`.
+    ModuleRead(Timing),
 }
 
 impl AccessKind {
@@ -58,7 +59,7 @@ impl AccessKind {
             Self::NamespaceRead(Some(kind)) => kind.describe(),
             Self::NamespaceRead(None) => "through an import",
             Self::NamespaceWrite(None) => "under `global`",
-            Self::ModuleRead => "by value",
+            Self::ModuleRead(_) => "by value",
         }
     }
 

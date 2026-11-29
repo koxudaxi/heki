@@ -60,7 +60,8 @@ With `module-reads = "report"`, a module the importer reaches by value without i
 counts as an import of it, reported as a read: a submodule read through its package
 (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, and
 `sys.modules["pkg._impl"]`. Its target is the module, so an import and a read of the same
-module in one function share one baseline entry.
+module in one function share one baseline entry. A read keeps the timing an import in its place
+has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`.
 
 With `reach = "import-time"`, the contract judges every module that loading the importer loads
 while it loads, through the module bodies of the project's modules and the parent `__init__`

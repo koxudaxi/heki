@@ -194,6 +194,85 @@ fn an_import_and_a_read_share_one_baseline_entry() {
     assert_eq!(code, 1, "{err}");
 }
 
+const TIMED: &str = r#"import importlib
+from typing import TYPE_CHECKING
+
+import pkg
+
+if TYPE_CHECKING:
+    alias = pkg._impl
+    importlib.import_module("pkg._impl")
+
+loaded = pkg._impl
+
+
+def f():
+    if TYPE_CHECKING:
+        held = pkg._impl
+    return pkg._impl
+"#;
+
+/// A read, and an import by name, under `if TYPE_CHECKING:` never runs, as an import there: the
+/// contract's `type-checking` decides whether it counts, and `reach = "import-time"` counts only
+/// what runs while the module loads.
+#[test]
+fn reads_keep_the_timing_an_import_there_has() {
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "imp_module_reads_timing_default",
+            "",
+            &[
+                "tests/test_a.py:10 IMP201 <module> pkg._impl",
+                "tests/test_a.py:16 IMP201 f pkg._impl",
+            ],
+        ),
+        (
+            "imp_module_reads_timing_reported",
+            "type-checking = \"report\"\n",
+            &[
+                "tests/test_a.py:7 IMP201 <module> pkg._impl",
+                "tests/test_a.py:8 IMP201 <module> pkg._impl",
+                "tests/test_a.py:10 IMP201 <module> pkg._impl",
+                "tests/test_a.py:15 IMP201 f pkg._impl",
+                "tests/test_a.py:16 IMP201 f pkg._impl",
+            ],
+        ),
+        (
+            "imp_module_reads_timing_import_time",
+            "reach = \"import-time\"\n",
+            &[
+                "tests/test_a.py:4 IMP201 <module> pkg._impl",
+                "tests/test_a.py:10 IMP201 <module> pkg._impl",
+            ],
+        ),
+    ];
+    for (name, key, expected) in cases {
+        let p = project(name, Some("report"), TIMED);
+        p.write(
+            "pyproject.toml",
+            &format!("{}{key}", contract(Some("report"))),
+        );
+        assert_eq!(reports(&p), expected, "{name}");
+    }
+    let p = project("imp_module_reads_timing_message", Some("report"), TIMED);
+    p.write(
+        "pyproject.toml",
+        &format!("{}type-checking = \"report\"\n", contract(Some("report"))),
+    );
+    let (_, out, _) = p.check(&["--output-format", "json"]);
+    let all: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let found: Vec<&str> = (all.iter())
+        .filter(|d| d["rule_code"] == "IMP201" && d["line"] == 15)
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "`f` reads `pkg._impl` by value under `TYPE_CHECKING`, a forbidden import of `no-private`"
+        ]
+    );
+}
+
 /// A bad value of the key is a configuration error.
 #[test]
 fn the_key_takes_ignore_or_report() {

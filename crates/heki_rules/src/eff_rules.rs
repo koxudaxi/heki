@@ -1337,7 +1337,7 @@ impl<'r> Boundary<'r> {
             AccessKind::Write(_)
             | AccessKind::NamespaceRead(_)
             | AccessKind::NamespaceWrite(_)
-            | AccessKind::ModuleRead => None,
+            | AccessKind::ModuleRead(_) => None,
         }
     }
 }
