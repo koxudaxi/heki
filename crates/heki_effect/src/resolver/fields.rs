@@ -847,11 +847,13 @@ pub(super) fn field_values(
     let mut tracked: FxHashMap<String, Tracked> = FxHashMap::default();
     let held_names = held_names_stored_elsewhere(cx, decls, &mut tracked);
     star_reached_outside(cx.project, decls, &mut out);
+    decorated_reached_outside(cx, decls, &mut out);
     for f in &input.ir.functions {
         let makes = may_make_instances(f, cx, &mut tracked);
         let stores = StoreScope::of(f, cx, &held_names, &mut tracked);
         let passes = may_pass_params(f, input.ir, cx);
-        if !makes && stores.is_none() && !passes {
+        let hands_on = may_hand_on_classes(f, input.ir, cx);
+        if !makes && stores.is_none() && !passes && !hands_on {
             continue;
         }
         let types = cx.infer_types(f);
@@ -859,6 +861,7 @@ pub(super) fn field_values(
         let values = Values {
             cx,
             types: &types,
+            ir: input.ir,
             f,
             shape: FnShape::new(f),
             fqn: (cx.project).canonical(&format!("{module}.{}", super::func_qualname(f))),
@@ -868,6 +871,9 @@ pub(super) fn field_values(
         }
         if passes {
             values.passed(&mut out);
+        }
+        if hands_on {
+            values.handed_on_classes(&mut out);
         }
         if !makes {
             continue;
@@ -1125,21 +1131,71 @@ fn may_pass_params(f: &IrFunction, ir: &heki_ir::ModuleIr, cx: &TypeCtx<'_>) -> 
             project.may_bind_params(name)
                 || dotted_text(&defs, *obj).is_some_and(|text| names(&format!("{text}.{name}")))
         }
-        // A public name of a public module bound to a private class lets code outside the
-        // project construct it.
-        InstKind::StoreGlobal { name, value } => {
-            names(name)
-                || read_outside(cx.module_name(), name)
-                    && (resolves(name).into_iter())
-                        .chain(dotted_text(&defs, *value).and_then(|text| resolves(&text)))
-                        .any(|fqn| private_project_class(project, &project.object_named(&fqn)))
-        }
         // An import binds a module global to the function without loading it.
-        InstKind::LoadGlobal { name, .. }
+        InstKind::StoreGlobal { name, .. }
+        | InstKind::LoadGlobal { name, .. }
         | InstKind::LoadName { name, .. }
         | InstKind::LoadDeref { name, .. } => names(name),
         _ => false,
     })
+}
+
+/// Whether `f` may hold a private project class object [`Values::handed_on_classes`] reads: a
+/// load of a name or an attribute chain resolving to one at module scope, a cell, an import, a
+/// class statement of one, a class method or `__init_subclass__` (whose first parameter is a
+/// class object), or a call of `type`.
+fn may_hand_on_classes(f: &IrFunction, ir: &heki_ir::ModuleIr, cx: &TypeCtx<'_>) -> bool {
+    let project = cx.project;
+    let private = |text: &str| {
+        (cx.module.resolve_dotted(text, false)).is_some_and(|fqn| {
+            (objects_named(project, &fqn).iter()).any(|o| private_project_class(project, o))
+        })
+    };
+    let class_method = f.owner_class_qualname.is_some()
+        && (f.name == "__init_subclass__" || f.has_decorator(&["classmethod"]));
+    let defs: FxHashMap<VarId, &InstKind> = (f.blocks.iter().flat_map(|b| &b.insts))
+        .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
+        .collect();
+    class_method
+        || (f.blocks.iter().flat_map(|b| &b.insts)).any(|inst| match &inst.kind {
+            InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => private(name),
+            InstKind::LoadDeref { .. } | InstKind::Import { .. } => true,
+            InstKind::AttrLoad { obj, attr, .. } => {
+                dotted_text(&defs, *obj).is_some_and(|text| private(&format!("{text}.{attr}")))
+            }
+            InstKind::MakeClosure {
+                func_id: Some(id), ..
+            } => {
+                let made = ir.function(*id);
+                made.is_class_body
+                    && private_project_class(
+                        project,
+                        &format!("{}.{}", cx.module_name(), made.qualname),
+                    )
+            }
+            InstKind::Call { callee, .. } => callee == "type",
+            _ => false,
+        })
+}
+
+/// Record that code heki does not see may reach each private project class of the module
+/// `decls` a decorator receives ([`reached_outside`]): one other than a decorator of the table
+/// ([`crate::decorators`]: `dataclass`, `total_ordering`, ...) or a project function carrying a
+/// `dataclass_transform`, which build the class and keep it to themselves.
+fn decorated_reached_outside(cx: &TypeCtx<'_>, decls: &ModuleDecls, out: &mut FieldValues) {
+    let project = cx.project;
+    let builds = |dec: &super::ClassDecorator| {
+        crate::decorators::of_symbol(&dec.head).is_some()
+            || matches!(
+                project.symbol(&project.canonical(&dec.head)),
+                Symbol::Function(_, d) if d.transform.is_some()
+            )
+    };
+    for (qualname, class) in &decls.classes {
+        if !class.decorators.iter().all(builds) {
+            reached_outside(project, &format!("{}.{qualname}", cx.module_name()), out);
+        }
+    }
 }
 
 /// The named objects a value of type `t` may be: the one of `Ty::Ref`, each of `Ty::OneOf`.
@@ -1377,8 +1433,9 @@ fn private_module(module: &str) -> bool {
 enum Reach {
     /// Any read other than as a call's callee.
     HandedOn,
-    /// A store to a module global code outside the project reads ([`read_outside`]).
-    PublicName,
+    /// Of a class object: any read other than as a call's callee or one that only inspects it
+    /// ([`Values::only_inspects_class`]).
+    ClassHandedOn,
 }
 
 /// Whether `fqn` names a project class code outside the project cannot name by its dotted name
@@ -1499,6 +1556,7 @@ struct Replaced<'i> {
 struct Values<'v, 'a> {
     cx: &'v TypeCtx<'a>,
     types: &'v Inferred,
+    ir: &'v heki_ir::ModuleIr,
     f: &'v IrFunction,
     shape: FnShape<'v>,
     /// The function's fqn, which names its parameters ([`Self::held`]).
@@ -1821,8 +1879,7 @@ impl Values<'_, '_> {
     /// receiver's classes and their subclasses may run); and the functions it may call where
     /// heki does not see the call ([`ANY_PARAM`]): one named other than as a call's callee
     /// (bound to a public name of a public module among them), a method called or named through
-    /// a receiver of unknown class, or `getattr`; and the private classes a public name of a
-    /// public module binds ([`reached_outside`]).
+    /// a receiver of unknown class, or `getattr`.
     fn passed(&self, out: &mut FieldValues) {
         let project = self.cx.project;
         for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
@@ -1901,24 +1958,137 @@ impl Values<'_, '_> {
                 continue;
             };
             let objects = self.types.ty(dst).map_or(&[][..], named_objects);
-            let (functions, classes): (Vec<&String>, Vec<&String>) = (objects.iter())
-                .filter(|fqn| {
-                    project.bound_params(fqn).is_some() || private_project_class(project, fqn)
-                })
-                .partition(|fqn| project.bound_params(fqn).is_some());
-            // A function named other than as a call's callee may be called with anything; a
-            // class, only once a public name binds it (code heki checks constructing it, or
-            // calling its methods, is in view).
-            let mut reached = |fqns: Vec<&String>, stop: Reach| {
-                if !fqns.is_empty() && self.reaches(dst, stop) {
-                    for fqn in fqns {
-                        reached_outside(project, fqn, out);
-                    }
+            // A function named other than as a call's callee may be called with anything.
+            let functions: Vec<&String> = (objects.iter())
+                .filter(|fqn| project.bound_params(fqn).is_some())
+                .collect();
+            if !functions.is_empty() && self.reaches(dst, Reach::HandedOn) {
+                for fqn in functions {
+                    reached_outside(project, fqn, out);
                 }
-            };
-            reached(functions, Reach::HandedOn);
-            reached(classes, Reach::PublicName);
+            }
         }
+    }
+
+    /// The private project classes `f` hands to code heki does not follow, which may construct
+    /// them or call their methods with anything ([`reached_outside`]): a value of such a class
+    /// object whose reads [`Reach::ClassHandedOn`] finds. A value is a load of the class (a
+    /// global, a name, a cell, an attribute, an import, its class statement) outside the
+    /// annotations `f` evaluates, or a class object that may be a subclass (`cls` of a class
+    /// method, the class `__init_subclass__` is called for, `type(obj)`), which stands for
+    /// each project subclass too. A class object a declaration types (`factory: type[C]`) was
+    /// handed on where it was made.
+    fn handed_on_classes(&self, out: &mut FieldValues) {
+        let project = self.cx.project;
+        let family = |class: &str| {
+            let mut classes = project.subclasses_of(class);
+            classes.push(project.canonical(class));
+            classes
+        };
+        let mut hand_on = |classes: Vec<String>, v: VarId| {
+            if !classes.is_empty() && self.reaches(v, Reach::ClassHandedOn) {
+                for class in classes {
+                    reached_outside(project, &class, out);
+                }
+            }
+        };
+        let subclassed = (self.f.owner_class_qualname.as_deref())
+            .filter(|_| self.f.name == "__init_subclass__")
+            .map(|q| (project).canonical(&format!("{}.{q}", self.cx.module_name())));
+        for (i, p) in self.f.params.iter().enumerate() {
+            let classes = match (self.types.ty(p.var), &subclassed) {
+                (Some(Ty::Class(class)), _) => family(class),
+                (_, Some(class)) if i == 0 => project.subclasses_of(class),
+                _ => continue,
+            };
+            hand_on(classes, p.var);
+        }
+        for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
+            let Some(dst) = inst.kind.dst() else {
+                continue;
+            };
+            let classes = match (&inst.kind, self.types.ty(dst)) {
+                (InstKind::Call { .. }, Some(Ty::Class(class))) => family(class),
+                (
+                    InstKind::LoadGlobal { .. }
+                    | InstKind::LoadName { .. }
+                    | InstKind::LoadDeref { .. }
+                    | InstKind::AttrLoad { .. }
+                    | InstKind::MakeClosure { .. }
+                    | InstKind::Import { .. },
+                    Some(t),
+                ) if !self.ir.in_annotation(self.f.id, inst.span) => (named_objects(t).iter())
+                    .filter(|fqn| private_project_class(project, fqn))
+                    .cloned()
+                    .collect(),
+                _ => continue,
+            };
+            hand_on(classes, dst);
+        }
+    }
+
+    /// Whether `kind` reads the class object `x` without handing it on: as the receiver of an
+    /// attribute read or a method call not also passing it (a class method's `cls` is a value
+    /// of its own, [`Self::handed_on_classes`]), as an operand of a comparison, as an argument
+    /// of a call that only names or inspects it (`isinstance`, `super`,
+    /// [`crate::summary::names_only_symbol`]) or the type of a `typing.cast`, in a tuple display
+    /// only such calls read (`isinstance(obj, (A, B))`, an `except` clause), as a base of a
+    /// class statement, or as an annotation a `def` evaluates (the function object keeps it in
+    /// `__annotations__`, as a postponed one is kept as text).
+    fn only_inspects_class(&self, kind: &InstKind, x: VarId) -> bool {
+        let passes = |args: &[VarId], kwargs: &[(Option<String>, VarId)]| {
+            args.contains(&x) || kwargs.iter().any(|(_, a)| *a == x)
+        };
+        match kind {
+            InstKind::AttrLoad { .. } | InstKind::Compare { .. } => true,
+            InstKind::MethodCall { args, kwargs, .. } => !passes(args, kwargs),
+            InstKind::Call { .. } => self.names_class(kind, x),
+            InstKind::AllocBuiltin {
+                dst,
+                kind: heki_ir::BuiltinKind::Tuple,
+                ..
+            } => self.shape.readers(*dst).iter().all(|u| match u {
+                heki_ir::walk::Use::Inst(block, i) => {
+                    self.names_class(&self.f.block(*block).insts[*i as usize].kind, *dst)
+                }
+                _ => false,
+            }),
+            InstKind::MakeClosure { dst, captured, .. } => {
+                let bases = (self.ir.class_base_values(&self.shape))
+                    .filter(|b| b.class == *dst && b.value == x)
+                    .count();
+                let annotations = (self.shape.inst(*dst)).map_or(&[][..], |made| {
+                    (self.ir).annotation_values(self.f.id, captured, made.span)
+                });
+                let annotated = annotations.iter().filter(|v| **v == x).count();
+                bases + annotated == captured.iter().filter(|v| **v == x).count()
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the call `kind` passes `x` only to a library function that names or inspects
+    /// it ([`crate::summary::names_only_symbol`]), or as the type of a `typing.cast`
+    /// ([`crate::ownership::handed_back`]); `x` is not its callee.
+    fn names_class(&self, kind: &InstKind, x: VarId) -> bool {
+        let InstKind::Call {
+            callee_var: Some(callee),
+            args,
+            kwargs,
+            star_from,
+            ..
+        } = kind
+        else {
+            return false;
+        };
+        let objects = self.types.ty(*callee).map_or(&[][..], named_objects);
+        *callee != x
+            && !objects.is_empty()
+            && objects.iter().all(|fqn| {
+                crate::summary::names_only_symbol(fqn)
+                    || crate::ownership::handed_back(fqn, args, *star_from)
+                        .is_some_and(|value| value != x && !kwargs.iter().any(|(_, a)| *a == x))
+            })
     }
 
     /// A call of one of `objects` (a name bound to different functions on different paths
@@ -2032,8 +2202,8 @@ impl Values<'_, '_> {
     /// Whether a read of `v`, through copies, is one `stop` names: for [`Reach::HandedOn`],
     /// any read other than as the callee of a call that does not also pass it, a copy, or a
     /// store binding a name whose loads are read in turn (a cell, or a module global no code
-    /// outside the project reads, [`read_outside`]); for [`Reach::PublicName`], only a store
-    /// to a module global code outside the project reads.
+    /// outside the project reads, [`read_outside`]); for [`Reach::ClassHandedOn`], also no
+    /// read that only inspects the class object ([`Self::only_inspects_class`]).
     fn reaches(&self, v: VarId, stop: Reach) -> bool {
         let reader = |u: &heki_ir::walk::Use| match u {
             heki_ir::walk::Use::Inst(block, i) => {
@@ -2057,7 +2227,11 @@ impl Values<'_, '_> {
                 let found = self.shape.readers(x).iter().any(|u| match reader(u) {
                     Some(InstKind::StoreGlobal { name, .. }) => read_outside(module, name),
                     Some(InstKind::Copy { .. } | InstKind::StoreDeref { .. }) => false,
-                    _ if stop == Reach::PublicName => false,
+                    Some(kind)
+                        if stop == Reach::ClassHandedOn && self.only_inspects_class(kind, x) =>
+                    {
+                        false
+                    }
                     Some(InstKind::Call {
                         callee_var: Some(c),
                         args,

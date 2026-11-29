@@ -11062,7 +11062,12 @@ fn names_only(callee: &Callee) -> bool {
     let Callee::External(symbol) = callee else {
         return false;
     };
-    NAMING_CALLS.contains(&symbol.as_str()) || inspecting_builtin(symbol, false)
+    names_only_symbol(symbol)
+}
+
+/// [`names_only`] of the library function `symbol`.
+pub(crate) fn names_only_symbol(symbol: &str) -> bool {
+    NAMING_CALLS.contains(&symbol) || inspecting_builtin(symbol, false)
 }
 
 /// The construction of a write (`rebinds`: it rebinds an attribute) of an object the answer

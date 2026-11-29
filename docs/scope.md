@@ -391,10 +391,17 @@ Missed findings close as heki learns more:
   construction is not in view (a parameter, `self`), an instance of a private class (R5: its
   name, or a module along its dotted name, starts with an underscore, and so does every
   subclass's, and no public name of a public module binds it by an import, a star import, or an
-  assignment) holds in such a field, or in an attribute its `__init__` stores a parameter in on
-  every path, what every construction of the project passes there joined with what every other
-  store of the attribute binds through a receiver of the class or of a base (`self` in a method
-  or a closure, a parameter typed with the class in any module, a global, `setattr` or
+  assignment; and the project's code uses the class object, or a class object that may be one of
+  the family (`cls` of a class method, the class `__init_subclass__` is called for, `type(obj)`),
+  only to call it, read its attributes, compare or test it (`isinstance`, `issubclass`, `super`,
+  the type of `typing.cast`), subclass it, annotate with it, or decorate it with a decorator that
+  builds it (`dataclass`, `total_ordering`, a `dataclass_transform` of the project): a class
+  object passed to a function, stored, returned, held in a display or a parameter default, or
+  given to another decorator may be constructed where heki does not see it) holds in such a
+  field, or in an attribute its `__init__` stores a parameter in on every path, what every
+  construction of the project passes there joined with what every other store of the attribute
+  binds through a receiver of the class or of a base (`self` in a method or a closure, a
+  parameter typed with the class in any module, a global, `setattr` or
   `object.__setattr__` with a constant name; `None`, also as one input of a choice, adds
   nothing), up to the candidate limit. A
   value that is a parameter of the storing or constructing function (`def use(self, fn):

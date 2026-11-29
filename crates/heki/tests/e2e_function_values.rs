@@ -2964,6 +2964,297 @@ fn a_private_class_attribute_stays_unknown_where_getattr_may_call_its_method() {
     );
 }
 
+// No `from __future__ import annotations`: the module evaluates its annotations.
+const HANDED_ON_DEFS: &str = r#"import functools
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from pkg.model import Field, noop, require
+
+REGISTRY: list = []
+
+
+def build(factory, hook):
+    return factory(hook)
+
+
+def register(cls):
+    REGISTRY.append(cls)
+    return cls
+
+
+class _Passed:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Mapped:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Partial:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Listed:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Defaulted:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Returned:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Aliased:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Classy:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+    @classmethod
+    def kind(cls) -> type:
+        return cls
+
+
+class _Plugin:
+    def __init_subclass__(cls) -> None:
+        REGISTRY.append(cls)
+
+
+class _Sub(_Plugin):
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+@register
+class _Decorated:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Typed:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Paired:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Checked:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+    def again(self) -> str:
+        return super(_Checked, self).__repr__()
+
+
+class _Tested:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Annotated:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Based:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+class _Derived(_Based):
+    pass
+
+
+class _Called:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+    @classmethod
+    def make(cls) -> "_Called":
+        return cls(require)
+
+
+@dataclass(frozen=True)
+class _Data:
+    run: Callable[[Field], bool]
+
+
+_ALIAS = _Aliased
+TABLE = {"listed": _Listed}
+PAIRED = (_Paired, noop)
+
+
+def make(factory=_Defaulted):
+    return factory(noop)
+
+
+def kind():
+    return _Returned
+
+
+def remake(item: _Typed) -> None:
+    build(type(item), noop)
+
+
+def inspect(value: object, item: _Annotated) -> _Annotated:
+    if isinstance(value, (_Checked, _Tested)) or issubclass(type(value), _Tested):
+        return item
+    if type(value) is _Checked:
+        return item
+    return item
+
+
+build(_Passed, noop)
+build(_ALIAS, noop)
+list(map(_Mapped, [noop]))
+functools.partial(_Partial)(noop)
+_Called.make()
+ITEMS = (
+    _Passed(require),
+    _Mapped(require),
+    _Partial(require),
+    _Listed(require),
+    _Defaulted(require),
+    _Returned(require),
+    _Aliased(require),
+    _Classy(require),
+    _Sub(require),
+    _Decorated(require),
+    _Typed(require),
+    _Paired(require),
+    _Checked(require),
+    _Tested(require),
+    _Annotated(require),
+    _Derived(require),
+    _Called(require),
+    _Data(require),
+)
+"#;
+
+const HANDED_ON_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import (
+    _Aliased,
+    _Annotated,
+    _Based,
+    _Called,
+    _Checked,
+    _Classy,
+    _Data,
+    _Decorated,
+    _Defaulted,
+    _Listed,
+    _Mapped,
+    _Partial,
+    _Paired,
+    _Passed,
+    _Returned,
+    _Sub,
+    _Tested,
+    _Typed,
+)
+from pkg.model import Field
+
+
+def passed(item: _Passed, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def mapped(item: _Mapped, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def partial(item: _Partial, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def listed(item: _Listed, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def defaulted(item: _Defaulted, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def returned(item: _Returned, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def aliased(item: _Aliased, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def class_method(item: _Classy, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def subclass_hook(item: _Sub, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def decorated(item: _Decorated, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def type_of(item: _Typed, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def paired(item: _Paired, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
+def checked(item: _Checked, field: Field) -> None:
+    item.hook(field)  # writes
+
+
+def tested(item: _Tested, field: Field) -> None:
+    item.hook(field)  # writes
+
+
+def annotated(item: _Annotated, field: Field) -> None:
+    item.hook(field)  # writes
+
+
+def base(item: _Based, field: Field) -> None:
+    item.hook(field)  # writes
+
+
+def called(item: _Called, field: Field) -> None:
+    item.hook(field)  # writes
+
+
+def dataclass_field(item: _Data, field: Field) -> None:
+    item.run(field)  # writes
+"#;
+
+/// A private class object handed to code heki does not follow may be constructed there with
+/// positions no construction in view passes: passed to a function that calls it (also under a
+/// private alias), to `map` or `functools.partial`, held in a display (a dict, a stored
+/// tuple), a parameter default, returned, returned as `cls` by a class method, registered by a
+/// base's `__init_subclass__`, received by a class decorator, or as `type(obj)`. A class only
+/// tested (`isinstance` with a tuple, `issubclass`, `is`, `super`), annotated, subclassed,
+/// called through a class method, or built by `@dataclass` keeps the join.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_the_class_object_is_handed_on() {
+    check_marks("function_values_handed_on", HANDED_ON_DEFS, HANDED_ON_CALLS);
+}
+
 const RESOLVED_CALLEE_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable
