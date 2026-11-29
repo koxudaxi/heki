@@ -23,7 +23,7 @@ use heki_effect::{
     BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
     OverrideRoles, ProjectDecls, TypedWrites,
 };
-use heki_env::HekiConfig;
+use heki_env::{HekiConfig, LambdaScope};
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -140,6 +140,8 @@ pub(crate) struct ConfigContracts {
     write_protocols: bool,
     /// [`Contracts::judges_handed_objects`].
     judges_handed_objects: bool,
+    /// [`Contracts::lambda_scopes`].
+    lambda_scopes: Vec<(LambdaScope, Option<String>)>,
 }
 
 /// What the contracts name outside the project ([`Contracts::external_call`],
@@ -359,6 +361,15 @@ impl ConfigContracts {
                     !b.write_universe.is_empty() || b.forbid.iter().any(|f| f == "writes-targets");
                 judges_writes && b.fresh_objects.as_deref() != Some("report")
             }),
+            // A bad lambda scope is a configuration error of `EFF201`, which parses it before it
+            // reports.
+            lambda_scopes: (config.effect_boundaries.iter())
+                .flat_map(|b| {
+                    (b.scopes.iter())
+                        .filter_map(|t| LambdaScope::parse(t)?)
+                        .map(|scope| (scope, b.self_type.clone()))
+                })
+                .collect(),
         })
     }
 }
@@ -549,6 +560,10 @@ impl Contracts for ConfigContracts {
         &self.marked_params
     }
 
+    fn lambda_scopes(&self) -> &[(LambdaScope, Option<String>)] {
+        &self.lambda_scopes
+    }
+
     fn any_callee_arguments(&self) -> bool {
         self.any_callee_arguments
     }
@@ -624,6 +639,7 @@ pub fn summary_contracts(
         && contracts.marked_params.is_empty()
         && !contracts.module_members
         && contracts.external.is_empty()
+        && contracts.lambda_scopes.is_empty()
     {
         return Ok(None);
     }

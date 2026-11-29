@@ -522,14 +522,54 @@ pub struct ImportsConfig {
     pub module_distributions: BTreeMap<String, Vec<String>>,
 }
 
+/// An effect-boundary scope naming lambdas: `MODULE:<lambda>`, every lambda of the module, or
+/// `MODULE:VALUE:<lambda>`, the lambdas nested in the tuple, list, set, and dict displays of the
+/// value a module-level assignment binds to `VALUE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LambdaScope {
+    pub module: String,
+    pub holder: Option<String>,
+}
+
+impl LambdaScope {
+    /// The entry's lambda scope, when it ends in `:<lambda>`: `Some(None)` when what comes
+    /// before is no dotted module name, optionally followed by `:` and a name.
+    pub fn parse(entry: &str) -> Option<Option<Self>> {
+        let rest = entry.strip_suffix(":<lambda>")?;
+        let name = |s: &str| {
+            s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+        };
+        let (module, holder) = match rest.split_once(':') {
+            Some((module, holder)) => (module, Some(holder)),
+            None => (rest, None),
+        };
+        let valid = module.split('.').all(name) && holder.is_none_or(name);
+        Some(valid.then(|| Self {
+            module: module.to_owned(),
+            holder: holder.map(str::to_owned),
+        }))
+    }
+
+    /// Whether the scope selects a lambda of `module` that the value `holder` holds (`None`: no
+    /// module-level display holds it).
+    pub fn selects(&self, module: &str, holder: Option<&str>) -> bool {
+        self.module == module && (self.holder.is_none() || self.holder.as_deref() == holder)
+    }
+}
+
 /// `[[tool.heki.effect-boundaries]]` contract for `EFF201`: effects that must not be reached,
 /// directly or through calls, from the functions of `scopes`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct EffectBoundaryRule {
     pub name: String,
-    /// Modules, classes, or functions (dotted patterns) whose functions are checked.
+    /// Modules, classes, or functions (dotted patterns) whose functions are checked, and lambdas
+    /// ([`LambdaScope`]).
     pub scopes: Vec<String>,
+    /// The class of the first parameter of the lambdas the lambda scopes select (`self` of
+    /// `lambda self, _: ...`), as their module names it or by its full dotted name.
+    pub self_type: Option<String>,
     /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,
     /// `reads-targets`, `calls`, `reads-environment`.
@@ -1607,6 +1647,7 @@ import-probes = "report"
             EffectBoundaryRule {
                 name: "pure-render".into(),
                 scopes: vec!["*.render".into()],
+                self_type: None,
                 forbid: vec![
                     "writes-targets".into(),
                     "blocking".into(),

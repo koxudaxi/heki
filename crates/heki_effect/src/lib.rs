@@ -42,6 +42,7 @@ pub mod imports;
 mod infer;
 mod invalidation;
 mod invokes;
+pub mod lambdas;
 pub mod iterations;
 pub mod locks;
 pub mod one_at_a_time;
@@ -3143,6 +3144,11 @@ pub struct OptInTables {
     /// one needs besides its summary ([`OptInFacts::suggestions`]; [`AnnotationFacts`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub annotation_facts: BTreeMap<String, AnnotationFacts>,
+    /// The module-level values whose displays hold lambdas ([`lambdas::held_lambdas`]; empty
+    /// unless an effect boundary has a lambda scope, [`Contracts::lambda_scopes`]). Read through
+    /// [`FileSummary::lambda_holders`].
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub lambda_holders: BTreeSet<String>,
 }
 
 /// A call heki binds to no project function or class: of a function or class outside the
@@ -3218,6 +3224,14 @@ impl FileSummary {
         self.opt_in_tables
             .iter()
             .flat_map(|t| &t.kept_removals)
+            .map(String::as_str)
+    }
+
+    /// [`OptInTables::lambda_holders`] (none while the facts are not computed).
+    pub fn lambda_holders(&self) -> impl Iterator<Item = &str> {
+        self.opt_in_tables
+            .iter()
+            .flat_map(|t| &t.lambda_holders)
             .map(String::as_str)
     }
 
