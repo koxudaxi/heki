@@ -1465,9 +1465,9 @@ mod tests {
         ] {
             let target = format!("f({entry})");
             let (_, arguments) = split_arguments(&target, "call-owners.targets").unwrap();
-            let [(_, pattern)] = &arguments.unwrap()[..] else {
-                panic!("{target}");
-            };
+            let arguments = arguments.unwrap();
+            assert_eq!(arguments.len(), 1, "{target}");
+            let pattern = &arguments[0].1;
             let found: Vec<_> = (values.iter())
                 .filter(|v| pattern.matches(v))
                 .cloned()

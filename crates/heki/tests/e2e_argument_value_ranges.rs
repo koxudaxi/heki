@@ -212,6 +212,17 @@ class Emitter:
 
 def through_partial() -> None:
     Emitter.held("x")
+
+
+RATE = 2.5
+
+
+def float_shifted() -> None:
+    warnings.warn("x", stacklevel=RATE + 1)
+
+
+def through_open(options: dict) -> None:
+    Emitter.held("x", **options)
 "#;
     let above = "*(stacklevel>2)";
     let dynamic = "*(stacklevel=<dynamic>)";
@@ -232,14 +243,17 @@ def through_partial() -> None:
                 "from pkg import warn\n\n\ndef configure() -> None:\n    warn.LEVEL = 1\n",
             );
         }
-        // `LEVEL` is a constant only while no module rebinds it, and a keyword a partial
-        // object holds passes its value as the call making the object does.
+        // `LEVEL` is a constant only while no module rebinds it, a keyword a partial object
+        // holds passes its value as the call making the object does (by a value heki cannot
+        // bound when a mapping the call unpacks may replace it), and a float is no operand.
         let level = if rebound { dynamic } else { above };
         let expected = vec![
             calls(9, "plain", level),
             calls(13, "shifted", level),
             calls(21, "<module>", dynamic),
             calls(25, "through_partial", held),
+            calls(32, "float_shifted", dynamic),
+            calls(36, "through_open", held),
         ];
         assert_eq!(reports(&p), expected, "rebound: {rebound}");
     }
