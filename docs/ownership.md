@@ -12,8 +12,8 @@ Some rules belong to your project, not to Python: only `app.store` may append to
 
 | You want | Contract | Rules | Tier |
 | --- | --- | --- | --- |
-| Only some functions change an attribute, a container, or the items of a container class | `write-owners` | [`MUT201`](rules/write-owner-violation.md), [`MUT205`](rules/unresolved-guarded-write.md) | heuristic, contract |
-| Only some functions read an attribute | `read-owners` | [`MUT203`](rules/read-owner-violation.md), [`MUT206`](rules/unresolved-guarded-read.md) | heuristic, contract |
+| Only some functions change an attribute, a container, the items of a container class, or a name of a module | `write-owners` | [`MUT201`](rules/write-owner-violation.md), [`MUT205`](rules/unresolved-guarded-write.md) | heuristic, contract |
+| Only some functions read an attribute or a name of a module | `read-owners` | [`MUT203`](rules/read-owner-violation.md), [`MUT206`](rules/unresolved-guarded-read.md) | heuristic, contract |
 | Only some functions call a function, method, or class | `call-owners` | [`MUT204`](rules/call-owner-violation.md), [`MUT207`](rules/unresolved-guarded-call.md) | heuristic, contract |
 | Nobody changes a shared value that a producer returns | `readonly-returns` | [`MUT202`](rules/readonly-return-mutation.md) | heuristic, contract |
 | Every change of an attribute is followed by a call that announces it | `invalidation` | [`MUT208`](rules/write-without-invalidation.md) | heuristic, contract |
@@ -25,6 +25,8 @@ A contract rule is on as soon as a contract table exists. Its reports are warnin
 Each exception an `allowed-*` or `exempt-*` list grants can say why: list it in a [group with a `reason`](configuration.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`baseline-exact = true`](adoption.md#exact-baselines), a baseline entry that can shrink fails the run, so a fixed break cannot come back unnoticed.
 
 An exception outlives the code it allowed: a function that no longer writes the target keeps its place in `allowed-writers`, and a later write there passes unseen. Set [`unused-allowances = "warning"` or `"error"`](configuration.md#unused-allowances) (opt-in, default `"ignore"`) on a `write-owners`, `read-owners`, or `call-owners` contract or its defaults table, and `heki check` over the whole project reports each `allowed-*`, `exempt-methods`, and `allowed-protocols` entry that allowed no access of the targets.
+
+An exception can also live in the code, one function at a time: [`exempt-decorators`](configuration.md#exempting-decorators) names decorators (a pytest marker such as `pytest.mark.allow_fail`) that exempt the functions they mark from the contract when they state a reason (`@pytest.mark.allow_fail("the plugin under test calls fail")`). A listed decorator without a reason exempts nothing and is reported.
 
 ### Only the store changes the order
 
@@ -52,9 +54,17 @@ app/api.py:9:5: MUT201 (write-owner-violation) [error, heuristic] `add_gift_wrap
 Found 1 diagnostic(s) in 4 file(s).
 ```
 
-The run exits with code 1. `read-owners` and `call-owners` take the same shape with `allowed-readers` and `allowed-callers`. A target covers the subclasses of its class too, and a read or call through a value typed with a project `Protocol` that only the class and its subclasses implement: with `Order` the one class implementing `HasItems`, `cart.items` with `cart: HasItems` reads `Order.items` ([`read-owners`](configuration.md#read-owners)).
+The run exits with code 1. `read-owners` and `call-owners` take the same shape with `allowed-readers` and `allowed-callers`. A target covers the subclasses of its class too, and a read or call through a value typed with a project `Protocol` that only the class and its subclasses implement: with `Order` the one class implementing `HasItems`, `cart.items` with `cart: HasItems` reads `Order.items` ([`read-owners`](configuration.md#read-owners)). A class target of `call-owners` also covers the copies `dataclasses.replace(order, ...)` and `copy.replace(order, ...)` make of an instance of a stdlib dataclass (or a `NamedTuple`, for `copy.replace`), which call the class with the changed fields; where a class along the MRO defines its own `__replace__`, that method decides what the copy is, and the call is not reported (`MUT204`, heuristic, contract).
+
+A `call-owners` target may also name a class outside the project. With `references = "calls-and-bases"` or `"reads"`, a class statement naming it among its bases (`class T(unittest.TestCase)`) subclasses it, and, unless `subclasses = false`, so does one naming a project class deriving from it in any module (`class T(Base)` with `class Base(unittest.TestCase)`). A base heki cannot name, such as a parameter, is not reported (`MUT204`, heuristic, contract, opt-in through `references`; [`call-owners`](configuration.md#call-owners)).
+
+A `call-owners` target can end in an argument list and then names only the calls passing its constants (`MUT204`, heuristic, contract). An entry names a parameter (`DataType(is_dict=True)`), a position (`0="#"`, the receiver of a method not counted), or is a bare value for the next position: `builtins.str.split("#")` names `text.split("#")`, `text.split(sep="#")`, and `str.split(text, "#")` alike, since the stubs declare `sep` at position 0, and `*(0="#")` names every call passing `"#"` first, whatever it calls. A function outside the project takes an argument list too (`os.getenv("HOME")`); where heki knows no signature, a position is the one written ([`call-owners`](configuration.md#call-owners)).
 
 A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method the class inherits, and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](configuration.md#items-of-a-container-class); `MUT201`, heuristic, contract). With `unlisted-attributes = "report"`, the contract also reports a write of an attribute that no `write-owners` target names on an object of a class its targets cover, under the same allowed writers, and with `unresolved = "report"` such an attribute written on an object of unknown class (`MUT205`, heuristic, contract).
+
+A `write-owners` or `read-owners` target can also name a name of a module's namespace: `app.api:run` is the `run` that `app.api` binds, and `app.api:*` every name it binds. An assignment, `del`, `setattr`, or `delattr` through the module object, and a store in a function that declares the name `global`, write it; `app.api.LIMIT`, `getattr(api, "LIMIT")`, and an import of the name with each use of what it binds read it ([Names of a module's namespace](configuration.md#names-of-a-modules-namespace); `MUT201`, `MUT203`, heuristic, contract). A `write-owners` target also names an attribute of a module or class outside the project by its full name, such as `sys.stdin`, `pathlib.Path.*`, or the entries `sys.modules["app.*"]`, so one contract keeps tests from patching them ([Symbols outside the project](configuration.md#symbols-outside-the-project)).
+
+A `read-owners` target names an attribute outside the project the same way (`sys._getframe`): every load of it heki resolves reads it, and a name loaded only to be called there is a call (`MUT204`). Where a library object serves its attributes through `__getattr__` (heki's catalog lists them: `pytest.mark`, whose `MarkGenerator` makes a mark for any name not starting with an underscore), a name is read wherever it is loaded, also where it is called: `@pytest.mark.skip(reason="x")`, and `@mark.skipif(...)` after `from pytest import mark`, read `pytest.mark.skip` and `pytest.mark.skipif`, and the decorator call is a call of them too. A target without a glob that the analyzed files only call (`pytest.skip`) can never match a read: with `unmatched-contract-entries = "error"` it is reported, and the message says it names no read outside the project, only calls of it, and no library `__getattr__` heki knows serves it. Tier: heuristic, contract ([Symbols outside the project](configuration.md#symbols-outside-the-project); [`MUT203`](rules/read-owner-violation.md)).
 
 ### Every change must be announced
 
@@ -152,7 +162,7 @@ Or annotate the helper's parameter with a mutable type, so the type checker show
 
 ### A cached result changed in place
 
-A function under `lru_cache` or `cache` hands the same list, dict, or set to every caller with the same arguments. `MUT114` reports a change of that object. Tier: exact, default ([`MUT114`](rules/cached-result-mutation.md)).
+A function under `lru_cache` or `cache`, or one that keeps its results in a memo dict it fills itself, hands the same list, dict, or set to every caller with the same arguments. `MUT114` reports a change of that object. Tier: exact, default ([`MUT114`](rules/cached-result-mutation.md)).
 
 ```python
 # app/stock.py
@@ -181,7 +191,38 @@ app/stock.py:11:5: MUT114 (cached-result-mutation) [error] `tag` changes in plac
 ```
 
 
-`MUT114` is an error, so it fails the run. A producer that is not cached, such as a function that returns a module-level dict, is covered by a `readonly-returns` contract.
+A function that keeps its results in a memo it fills itself is a cache too: it stores what it computes from its arguments in a dict that outlives the call and is named as a cache or memo (`self._cache`, `_CACHE`), and a later call with the same arguments returns what the dict keeps. `MUT114` reports a change of that object as well.
+
+```python
+# app/settings.py
+_CACHE = {}
+
+
+def load(name: str) -> dict:
+    if name not in _CACHE:
+        _CACHE[name] = {"name": name, "debug": False}
+    return _CACHE[name]
+
+
+def debug_settings(name: str) -> dict:
+    settings = load(name)
+    settings["debug"] = True
+    return settings
+```
+
+```console
+$ heki check
+app/settings.py:12:5: MUT114 (cached-result-mutation) [error] `debug_settings` changes in place the dict that `load` returned; `load` keeps it in `_CACHE`
+   |
+12 |     settings["debug"] = True
+   |     ^
+  = help: change a copy (`dict(...)`) instead
+...
+```
+
+Such a report is exact when every return of the memo function hands out what a builtin `dict` holds under one key when it returns, and its return annotation names `list`, `dict`, or `set`. It is heuristic when the function stores the value on some paths only, removes or changes the entry before it returns, or keeps the memo in a class attribute. A memo that clears or drops the key before every read keeps nothing and gives no report. The name decides because the code does not: a get-or-create registry of the same shape whose dict is named otherwise (`_sessions`, `_BY_NAME`) is not taken for a cache.
+
+`MUT114` is an error, so it fails the run. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract, which also takes precedence over a memo.
 
 ### A shared return value changed
 

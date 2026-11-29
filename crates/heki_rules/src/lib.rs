@@ -711,6 +711,19 @@ pub const CORE_RULES: &[RuleMeta] = &[
         doc: include_str!("../rule-docs/EFF201.md"),
     },
     RuleMeta {
+        code: "EFF202",
+        slug: "path-boundary-violation",
+        family: RuleFamily::Eff,
+        certainty: Certainty::Heuristic,
+        activation: Activation::Contract,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        summary: "Reading, copying, or listing a file whose path is built from a constant path below a root of a declared `path-boundaries` contract, in one of its scopes.",
+        doc: include_str!("../rule-docs/EFF202.md"),
+    },
+    RuleMeta {
         code: "DATA101",
         slug: "loop-carried-concat",
         family: RuleFamily::Data,
@@ -1017,6 +1030,16 @@ pub enum RuleConfigError {
         "effect-boundaries `{0}` sets `import-probes = \"report\"` but does not forbid `reads-environment`"
     )]
     ImportProbesWithoutEnvironment(String),
+    #[error("effect-boundaries `{boundary}` has the lambda scope `{entry}`, which names no module")]
+    BadLambdaScope { boundary: String, entry: String },
+    #[error("effect-boundaries `{0}` sets `self-type` but has no lambda scope")]
+    SelfTypeWithoutLambdas(String),
+    #[error("`self-type` `{class}` of effect-boundaries `{boundary}` names no class in `{module}`")]
+    SelfTypeNamesNoClass {
+        boundary: String,
+        class: String,
+        module: String,
+    },
     /// A mode key of a contract (`fresh-objects`, `unresolved`) with an unknown value.
     #[error("unknown `{key}` value `{value}` in {section} `{contract}` (expected {expected})")]
     UnknownMode {
@@ -1105,6 +1128,16 @@ pub enum RuleConfigError {
     },
     #[error("{0} `invalidation` contracts declared; at most {MAX_INVALIDATIONS} are supported")]
     TooManyInvalidations(usize),
+    /// A `forbid` token or a `roots` entry of a path boundary heki cannot read.
+    #[error(
+        "invalid `{key}` entry `{value}` in path-boundaries `{contract}` (expected {expected})"
+    )]
+    PathBoundaryEntry {
+        contract: String,
+        key: &'static str,
+        value: String,
+        expected: &'static str,
+    },
 }
 
 impl Explain for RuleConfigError {
@@ -1142,6 +1175,13 @@ impl Explain for RuleConfigError {
                 problem.did_you_mean(near(token, values)),
                 boundary(name, "forbid", Some(token)),
             ),
+            Self::PathBoundaryEntry { contract, key, value, .. } => (
+                match *key {
+                    "forbid" => problem.did_you_mean(near(value, eff_rules::PATH_OPERATIONS)),
+                    _ => problem.help("write a root as a directory relative to the project root, with `/` between its names: `\"tests/data/expected\"`"),
+                },
+                in_table("path-boundaries", contract, Some(key), Some(value)),
+            ),
             Self::MissingTargets { boundary: name, token, key } => (
                 problem.help(format!("add `{key}` to the boundary, or take `{token}` out of `forbid`")),
                 boundary(name, "forbid", Some(token)),
@@ -1157,6 +1197,18 @@ impl Explain for RuleConfigError {
             Self::ImportProbesWithoutEnvironment(name) => (
                 problem.help("add `reads-environment` to `forbid`, or remove `import-probes`"),
                 boundary(name, "import-probes", None),
+            ),
+            Self::BadLambdaScope { boundary: name, entry } => (
+                problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`"),
+                boundary(name, "scopes", Some(entry)),
+            ),
+            Self::SelfTypeWithoutLambdas(name) => (
+                problem.help("`self-type` types the first parameter of the lambdas the boundary's lambda scopes select: add one (`\"pkg.gates:<lambda>\"`), or remove `self-type`"),
+                boundary(name, "self-type", None),
+            ),
+            Self::SelfTypeNamesNoClass { boundary: name, class, .. } => (
+                problem.help("name a project class as the lambdas' module names it, or by its full dotted name"),
+                boundary(name, "self-type", Some(class)),
             ),
             Self::UnknownMode { section, contract, key, value, values, .. } => (
                 problem.did_you_mean(near(value, values)),
@@ -1410,6 +1462,7 @@ pub fn check_project(
         snapshot::mut103(&cx, snap, &mut out);
     }
     let readonly = mut_rules::ReadOnlyReturns::new(&cx)?;
+    let path_boundaries = eff_rules::PathBoundaries::new(&cx)?;
     // Assumption A1(b) is project-wide: one module patching `builtins` taints them all.
     let opt_opts = heki_soundness::AnalysisOptions {
         project_patches_builtins: extras.project_patches_builtins.unwrap_or_else(|| {
@@ -1430,6 +1483,7 @@ pub fn check_project(
                 eff_rules::eff117(&cx, view, u, &mut d);
             }
             eff_rules::eff118(&cx, u, &mut d);
+            project::exemption_without_reason(&cx, u, &mut d);
             mut_rules::mut106(&cx, u, &mut d);
             mut_rules::mut202(&cx, u, &readonly, &mut d);
             mut_rules::mut119(&cx, u, &mut d);
@@ -1442,6 +1496,7 @@ pub fn check_project(
             eff_rules::eff114(&cx, u, &mut d);
             eff_rules::eff115(&cx, u, &mut d);
             eff_rules::eff116(&cx, u, &mut d);
+            eff_rules::eff202(&cx, &path_boundaries, u, &mut d);
             data_rules::data101(&cx, u, &mut d);
             opt_rules::opt(&cx, u, &opt_opts, &mut d);
             opt_rules::opt112(&cx, u, &mut d);
@@ -1691,6 +1746,18 @@ impl<'a> CheckContext<'a> {
             .collect()
     }
 
+    /// The listed decorators each project function carries (`FileSummary::exempt_marks`), for
+    /// the contracts' `exempt-decorators`; empty while no contract lists one.
+    pub fn decorated_functions(
+        &self,
+    ) -> FxHashMap<FuncKey, Vec<heki_effect::exempt_marks::ExemptMark>> {
+        let files = self.index.files.values();
+        let marks = files.flat_map(|file| file.exempt_marks());
+        marks
+            .map(|(key, marks)| (key.clone(), marks.to_vec()))
+            .collect()
+    }
+
     /// The reference sites of every summarized function (`FileSummary::reference_sites`), as
     /// [`Self::sites_by_caller`] keeps the call sites.
     pub fn reference_sites_by_caller(&self) -> SitesByCaller<'a> {
@@ -1872,7 +1939,7 @@ impl NamePart {
         self.glob.as_ref()
     }
 
-    fn is_match(&self, name: &str) -> bool {
+    pub fn is_match(&self, name: &str) -> bool {
         self.glob
             .as_ref()
             .map_or(name == self.text, |glob| glob.is_match(name))

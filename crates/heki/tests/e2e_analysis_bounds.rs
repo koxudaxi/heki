@@ -20,8 +20,10 @@
 //! and casts spell, the names a module `__getattr__` serves, and the parameters functions return
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
 //! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
-//! through hundreds of values an effect boundary allows, and the methods and parameters a private
-//! class's attributes are joined through, over a wide class graph or hundreds of parameters.
+//! through hundreds of values an effect boundary allows, the copies of a list `__import__` takes
+//! names from, the methods and parameters a private class's attributes are joined through, over a
+//! wide class graph or hundreds of parameters, the classes thousands of `raise` statements
+//! construct, and the marks the class bodies around many nested methods pass on to them.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -1305,6 +1307,50 @@ fn entries_down_a_long_chain_of_views_and_aliases_are_found_in_one_fixpoint() {
         vec![("scan", 5 * links as u64 + 10)],
         "{found:#?}"
     );
+}
+
+/// A function with a long chain of values sharing the entries of a `write-owners` target's list
+/// (`s{i + 1}` a slice, `list(...)`, `sorted(...)`, or `reversed(...)` of `s{i}`), a loop over
+/// the last one, and a change of its step (`MUT201`): the entries go down the chain in the same
+/// fixpoint, each value visited again only when a fact it reads grows.
+#[test]
+fn entries_down_a_long_chain_of_slices_and_copies_are_found_in_one_fixpoint() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+                  [[tool.heki.write-owners]]\nname = \"rows\"\ntargets = [\"m.Holder.rows\"]\n\
+                  allowed-writers = [\"m.Holder.*\"]\n";
+    let links = 800;
+    let found = check_linear(links, |links| {
+        let mut lines = vec![
+            "class Holder:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.rows: list[set[str]] = []".to_owned(),
+            String::new(),
+            String::new(),
+            "def scan(holder: Holder) -> None:".to_owned(),
+            "    s0 = holder.rows".to_owned(),
+        ];
+        for i in 0..links {
+            let shared = match i % 4 {
+                0 => format!("s{i}[1:]"),
+                1 => format!("list(s{i})"),
+                2 => format!("sorted(s{i}, key=len)"),
+                _ => format!("reversed(s{i})"),
+            };
+            lines.push(format!("    s{} = {shared}", i + 1));
+        }
+        lines.push(format!("    for row in s{links}:"));
+        lines.push("        row.discard(\"v\")".to_owned());
+        let p = Project::new(&format!("bounds_entry_shared_chain_{links}"));
+        p.write("pyproject.toml", config)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reported: Vec<(&str, u64)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(reported, vec![("scan", links as u64 + 9)], "{found:#?}");
 }
 
 /// A function creating `children` child scopes, each over a value it binds just before and
@@ -3403,6 +3449,133 @@ fn module_names_bound_along_a_long_attribute_chain_take_a_bounded_walk() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Six thousand test classes each defining a fixture `fx` that requests `fx`: a fixture's
+/// parameter joins every fixture of its name (a test below may see any of them), which the
+/// module joins once, not once per fixture, and each lookup finds a class's fixture by its key.
+#[test]
+fn fixtures_of_one_name_requesting_it_join_once_per_module() {
+    let found = check_linear(6_000, |classes| {
+        let mut lines = vec![
+            "import pytest".to_owned(),
+            String::new(),
+            "from pkg.db import Db".to_owned(),
+        ];
+        for i in 0..classes {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Test{i}:"),
+                "    @pytest.fixture".to_owned(),
+                "    def fx(self, fx) -> Db:".to_owned(),
+                "        return fx".to_owned(),
+                String::new(),
+                "    def test_a(self, fx):".to_owned(),
+                "        fx.save()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fixture_joins_{classes}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "tests/conftest.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n",
+            )
+            .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Six thousand tests requesting a fixture renamed `fx` by `name=`, in a module binding six
+/// thousand names by imports: pytest registers a renamed fixture by its `name=` whatever name a
+/// module binds it to, so the lookup of `fx` reads the names a module binds, once per module and
+/// name, not once per test.
+#[test]
+fn names_a_module_binds_are_read_once_per_fixture_name() {
+    let found = check_linear(6_000, |tests| {
+        let mut lines = Vec::new();
+        for i in 0..tests {
+            lines.push(format!("from pkg.db import Db as D{i}"));
+        }
+        for i in 0..tests {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def test_{i}(fx):"),
+                "    fx.save()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fixture_bindings_{tests}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "tests/conftest.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture(name=\"fx\")\ndef _fx() -> Db:\n    return Db()\n",
+            )
+            .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A conftest fixture `client(fx)` while a test module defines six thousand class fixtures `fx`:
+/// the join of every fixture of the name a fixture parameter takes is a step per fixture of the
+/// conftest's budget, past which `fx` stays open.
+#[test]
+fn fixtures_joined_for_a_small_module_stop_at_its_budget() {
+    let found = check_past_budgets(6_000, &["fixture joins"], |classes| {
+        let mut lines = vec![
+            "import pytest".to_owned(),
+            String::new(),
+            "from pkg.db import Db".to_owned(),
+        ];
+        for i in 0..classes {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Test{i}:"),
+                "    @pytest.fixture".to_owned(),
+                "    def fx(self) -> Db:".to_owned(),
+                "        return Db()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fixture_joins_small_{classes}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "tests/conftest.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(fx):\n    fx.save()\n    return fx\n",
+            )
+            .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A test module requesting a fixture renamed `fx` by `name=` from a conftest binding six
+/// thousand names: the names a module binds are read for a renamed fixture as steps of the
+/// requesting module's budget, past which `fx` stays open.
+#[test]
+fn names_a_conftest_binds_stop_at_the_budget_of_the_test_module() {
+    let found = check_past_budgets(6_000, &["fixture bindings"], |names| {
+        let mut lines: Vec<String> = (0..names)
+            .map(|i| format!("from pkg.db import Db as D{i}"))
+            .collect();
+        lines.push("from pkg.fx import _fx".to_owned());
+        let p = Project::new(&format!("bounds_fixture_conftest_bindings_{names}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "pkg/fx.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture(name=\"fx\")\ndef _fx() -> Db:\n    return Db()\n",
+            )
+            .write("tests/conftest.py", &(lines.join("\n") + "\n"))
+            .write("tests/test_one.py", "def test_one(fx):\n    fx.save()\n");
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// One function making twenty thousand project calls (`Base.reset(obj, ...)` with eight
 /// operands each), about as many as its IR budget models: `MUT202` maps each call instruction
 /// to its call site and tests its operands' definitions, which it looks up in the function's
@@ -4461,6 +4634,48 @@ fn references_carried_by_a_long_phi_chain_are_found_in_one_walk() {
             .count();
         assert_eq!(taken, 2000, "{references}");
     }
+}
+
+/// Thousands of `raise` statements in one function, each constructing a `call-owners` target by
+/// raising it or naming it as the cause (with `references = "reads"`): each statement and each
+/// cause finds the classes it constructs in one lookup, not by scanning every other `raise`.
+#[test]
+fn raised_classes_are_looked_up_once_per_statement() {
+    let found = check_linear(2000, |raises| {
+        let mut lines = vec![
+            "class Failed(Exception):".to_owned(),
+            "    pass".to_owned(),
+            String::new(),
+            String::new(),
+            "def check(flags, items):".to_owned(),
+        ];
+        for i in 0..raises {
+            lines.push(format!("    if flags[{i}]:"));
+            lines.push(if i % 2 == 0 {
+                "        raise Failed".to_owned()
+            } else {
+                format!("        raise ValueError(items[{i}]) from Failed")
+            });
+        }
+        let p = Project::new(&format!("bounds_raised_classes_{raises}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n\
+             [[tool.heki.call-owners]]\nname = \"failures\"\ntargets = [\"m.Failed\"]\n\
+             allowed-callers = [\"m.Failed\"]\nreferences = \"reads\"\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let messages: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .filter_map(|d| d["message"].as_str())
+        .collect();
+    assert_eq!(messages.len(), 2000, "{messages:#?}");
+    assert!(
+        messages.iter().all(|m| m.contains("constructs")),
+        "{messages:#?}"
+    );
 }
 
 /// Puts after each of many branches that may build a new unbounded queue: the queue of each put
@@ -8316,6 +8531,48 @@ fn star_imports_are_followed_a_bounded_depth() {
     );
 }
 
+/// A public module star-importing the first of a chain of `levels` private modules, each
+/// star-importing the next and the last importing the first back, with a public class holding a
+/// blocking function on every level, constructed there, which a function calls through an
+/// instance of the last level's class.
+fn star_reexported_chain(levels: usize) -> Project {
+    let p = Project::new(&format!("bounds_star_reexported_{levels}"));
+    p.write("pkg/__init__.py", "from pkg._c0 import *\n");
+    for level in 0..levels {
+        let next = (level + 1) % levels;
+        let text = format!(
+            "import time\n\nfrom pkg._c{next} import *\n\n\ndef nap{level}():\n    time.sleep(1)\n\n\n\
+             class Store{level}:\n    def __init__(self, hook):\n        self.hook = hook\n\n\n\
+             ITEMS{level} = (Store{level}(nap{level}),)\n"
+        );
+        p.write(&format!("pkg/_c{level}.py"), &text);
+    }
+    let last = levels - 1;
+    p.write(
+        "pkg/users.py",
+        &format!(
+            "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from pkg._c{last} import Store{last}\n\n\n\
+             async def use(store: \"Store{last}\"):\n    store.hook()\n"
+        ),
+    );
+    p
+}
+
+/// The names a public module's star imports bind through a chain of private modules are read
+/// once per module of the chain: each class the chain holds is reachable from outside, so the
+/// call through its attribute stays unresolved at every size.
+#[test]
+fn star_imports_through_private_modules_are_read_once_each() {
+    assert_eq!(
+        blocking_callers(&check(&star_reexported_chain(4))),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        blocking_callers(&check_linear(8 * SCALE, star_reexported_chain)),
+        Vec::<String>::new()
+    );
+}
+
 /// A chain of `n` modules, each star-importing the next, with a blocking `near` on the third
 /// and a blocking `far` on the last, which a function calls each through the first module.
 fn star_import_chain(n: usize) -> Project {
@@ -8535,6 +8792,106 @@ fn memo_keys_of_many_values_are_compared_once() {
         found.iter().all(|d| d["rule_code"] != "MUT114"),
         "{found:#?}"
     );
+}
+
+/// A memo method whose key passes `branches` tests, each of which may rebuild it, before the
+/// method reads its memo (`cache_flow::hand_memo`): the values derived from the arguments, a
+/// path to the read that passes no fill, and the values the returns hand out are each found in
+/// one walk of the function, and the caller's change stays exact.
+#[test]
+fn a_memo_read_after_many_branches_is_decided_in_one_walk() {
+    let found = check_linear(2048, |branches| {
+        let mut lines: Vec<String> = [
+            "class Store:",
+            "    def __init__(self):",
+            "        self._cache = {}",
+            "",
+            "    def entry(self, key) -> dict:",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for i in 0..branches {
+            lines.push(format!("        if key == {i}:"));
+            lines.push(format!("            key = (key, {i})"));
+        }
+        lines.extend(
+            [
+                "        if key in self._cache:",
+                "            return self._cache[key]",
+                "        value = {\"key\": key}",
+                "        self._cache[key] = value",
+                "        return value",
+                "",
+                "",
+                "def use(s: Store, k):",
+                "    s.entry(k)[\"x\"] = 1",
+            ]
+            .map(str::to_owned),
+        );
+        let p = Project::new(&format!("bounds_memo_branches_{branches}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let exact = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT114" && d["certainty"] == "exact")
+        .count();
+    assert_eq!(exact, 1, "{found:#?}");
+}
+
+/// A memo method that, before its read, tests and drops the key under `branches` conditions,
+/// and between its store and its return changes the stored value under as many
+/// (`cache_flow::hand_memo`): the path from the store to a later call's read, with what each
+/// test finds of the key, and the paths back from each return to what the memo holds are each
+/// found in one walk of the function, and the caller's change stays exact.
+#[test]
+fn a_memo_with_many_drops_and_changes_around_its_store_is_decided_in_one_walk() {
+    let found = check_linear(512, |branches| {
+        let mut lines: Vec<String> = [
+            "class Store:",
+            "    def __init__(self):",
+            "        self._cache = {}",
+            "",
+            "    def entry(self, key, flag) -> dict:",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for i in 0..branches {
+            lines.push(format!("        if flag == {i} and key in self._cache:"));
+            lines.push("            self._cache.pop(key)".to_owned());
+        }
+        lines.extend(
+            [
+                "        if key in self._cache:",
+                "            return self._cache[key]",
+                "        value = {\"key\": key}",
+                "        self._cache[key] = value",
+            ]
+            .map(str::to_owned),
+        );
+        for i in 0..branches {
+            lines.push(format!("        if flag == {i}:"));
+            lines.push(format!("            value[\"n\"] = {i}"));
+        }
+        lines.extend(
+            [
+                "        return value",
+                "",
+                "",
+                "def use(s: Store, k, flag):",
+                "    s.entry(k, flag)[\"x\"] = 1",
+            ]
+            .map(str::to_owned),
+        );
+        let p = Project::new(&format!("bounds_memo_drops_{branches}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let exact = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT114" && d["certainty"] == "exact")
+        .count();
+    assert_eq!(exact, 1, "{found:#?}");
 }
 
 /// A chain of `links` functions, each returning what the next one returns, the last the rows
@@ -10591,4 +10948,258 @@ fn a_save_handing_super_an_instance_through_loop_copies_takes_linear_steps() {
     };
     assert_eq!(exact_creates(check(&shape(4))), 1);
     assert_eq!(exact_creates(check_linear(1600, shape)), 1);
+}
+
+/// An `async def` passing `__import__` an empty list as the names to take through `copies` copies
+/// of it.
+fn names_through_copies(copies: usize) -> String {
+    let mut out = vec!["async def load():".to_owned(), "    c0 = []".to_owned()];
+    for k in 1..=copies {
+        out.push(format!("    c{k} = c{}", k - 1));
+    }
+    out.push(format!(
+        "    __import__(\"pkg.slow\", fromlist=c{copies}).slow.wait()"
+    ));
+    out.join("\n") + "\n"
+}
+
+/// Whether nothing but the import call reads the list it takes names from is a walk over the
+/// copies of the list, in steps linear in them: the call still gives the package, and the call
+/// on it stays an exact `EFF101`.
+#[test]
+fn names_to_take_through_many_copies_take_linear_steps() {
+    let shape = |copies: usize| {
+        let p = Project::new(&format!("bounds_import_names_copies_{copies}"));
+        p.write("pkg/__init__.py", "");
+        p.write(
+            "pkg/slow.py",
+            "import time\n\n\ndef wait():\n    time.sleep(1)\n",
+        );
+        p.write("app/run.py", &names_through_copies(copies));
+        p
+    };
+    let exact_blocking = |found: Vec<Value>| {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF101" && d["certainty"] != "heuristic")
+            .count()
+    };
+    assert_eq!(exact_blocking(check(&shape(4))), 1);
+    assert_eq!(exact_blocking(check_linear(1600, shape)), 1);
+}
+
+/// `chains` decorated classes, each holding classes nested `depth` deep with a test in each, the
+/// methods of a contract's `exempt-decorators`, and one test without the mark.
+fn exempt_marks_down_nested_classes(chains: usize, depth: usize) -> String {
+    let mut out = vec!["import pytest".to_owned()];
+    for c in 0..chains {
+        out.push(String::new());
+        out.push(format!("@pytest.mark.allow_fail(\"chain {c}\")"));
+        for d in 0..depth {
+            let indent = "    ".repeat(d);
+            out.push(format!("{indent}class TestC{c}D{d}:"));
+            out.push(format!("{indent}    def test_{d}(self):"));
+            out.push(format!("{indent}        pytest.fail(\"x\")"));
+        }
+    }
+    out.extend(["", "def test_plain():", "    pytest.fail(\"x\")"].map(str::to_owned));
+    out.join("\n") + "\n"
+}
+
+/// The marks a class body passes on to the functions in it are decided once per body, not walked
+/// up again from each method: every test below a decorated class is exempt, and only the one
+/// without the mark is reported.
+#[test]
+fn the_marks_of_nested_classes_are_decided_once_per_body() {
+    let config = "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"no-fail\"\n\
+                  targets = [\"pytest.fail\"]\nforbidden-callers = [\"tests.*\"]\n\
+                  exempt-decorators = [{ name = \"pytest.mark.allow_fail\" }]\n";
+    let depth = 8;
+    let chains = 600;
+    let found = check_linear(chains, |chains| {
+        let p = Project::new(&format!("bounds_exempt_marks_{chains}"));
+        p.write("pyproject.toml", config)
+            .write("tests/__init__.py", "")
+            .write(
+                "tests/test_x.py",
+                &exempt_marks_down_nested_classes(chains, depth),
+            );
+        p
+    });
+    let reported: Vec<(&str, u64)> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    let plain_call = (chains * (2 + 3 * depth) + 4) as u64;
+    assert_eq!(reported, [("test_plain", plain_call)], "{found:#?}");
+}
+
+/// The positions of the tuples functions return, with a change of the cached value at each
+/// position the caller reads (`MUT114`): a tuple of 8 items, nested 3 deep, and 28 positions are
+/// followed; one of 9 items, nested 4 deep, or past 32 positions holds no known position, so a
+/// read there reports nothing and reads no other exit's value either. A function returning its own
+/// value inside a tuple converges, and both positions keep the cached value.
+const RETURNED_POSITIONS: &str = r#"from functools import cache
+
+
+@cache
+def table(key):
+    return {key: []}
+
+
+def eight(key, flag):
+    if flag:
+        return table(key)
+    return 1, 2, 3, 4, 5, 6, 7, table(key)
+
+
+def nine(key, flag):
+    if flag:
+        return table(key)
+    return 1, 2, 3, 4, 5, 6, 7, 8, table(key)
+
+
+def three_deep(key, flag):
+    if flag:
+        return table(key)
+    return (((table(key),),),)
+
+
+def four_deep(key, flag):
+    if flag:
+        return table(key)
+    return ((((table(key),),),),)
+
+
+def positions_28(key):
+    t = table(key)
+    return (t, t, t, t, t, t, t, t), (t, t, t, t, t, t, t, t), (t, t, t, t, t, t, t, t)
+
+
+def positions_37(key):
+    t = table(key)
+    return (
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+    )
+
+
+def forward_nine(key):
+    return nine(key, False)[8]
+
+
+def forward_37(key):
+    return positions_37(key)[3]
+
+
+def forward_all_37(key):
+    return positions_37(key)
+
+
+def nested(key, n):
+    if n:
+        return nested(key, n - 1), table(key)
+    return table(key)
+
+
+def change(key):
+    _, _, _, _, _, _, _, a = eight(key, False)
+    a.pop(key)  # reported
+    _, _, _, _, _, _, _, _, b = nine(key, False)
+    b.pop(key)
+    (((c,),),) = three_deep(key, False)
+    c.pop(key)  # reported
+    ((((d,),),),) = four_deep(key, False)
+    d.pop(key)
+    positions_28(key)[2][7].pop(key)  # reported
+    positions_37(key)[3][7].pop(key)
+    forward_nine(key).pop(key)
+    forward_37(key)[7].pop(key)
+    forward_all_37(key)[0][0].pop(key)
+    inner, last = nested(key, 3)
+    last.pop(key)  # reported
+    inner.pop(key)  # reported
+"#;
+
+#[test]
+fn positions_of_returned_tuples_stay_within_their_bounds() {
+    let p = Project::new("bounds_returned_positions");
+    p.write("m.py", RETURNED_POSITIONS);
+    let reported: Vec<u64> = (check(&p).iter())
+        .filter(|d| d["rule_code"] == "MUT114")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    let expected: Vec<u64> = (RETURNED_POSITIONS.lines().zip(1..))
+        .filter(|(line, _)| line.ends_with("# reported"))
+        .map(|(_, n)| n)
+        .collect();
+    assert_eq!(reported, expected);
+}
+
+/// A path below the root `data` joined from `segments` names, read; and a path a loop joins
+/// again on each pass, read after it.
+fn joined_paths(segments: usize) -> String {
+    let names: String = (0..segments).map(|k| format!(" / \"s{k}\"")).collect();
+    format!(
+        "from pathlib import Path\n\nROOT = Path(__file__).parent / \"data\"\n\n\ndef deep(flag):\n    p = ROOT{names}\n    p.read_text()\n    q = ROOT\n    while flag:\n        q = q / \"x\"\n    q.read_text()\n"
+    )
+}
+
+/// A path keeps a bounded number of segments: past them the path is unknown and `EFF202` does not
+/// report it; a path a loop joins again is unknown.
+#[test]
+fn path_segments_past_their_bound_are_unknown() {
+    let shape = |segments: usize| {
+        let p = Project::new(&format!("bounds_path_segments_{segments}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
+        )
+        .write("m.py", &joined_paths(segments));
+        p
+    };
+    let lines = |found: Vec<Value>| -> Vec<u64> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF202")
+            .map(|d| d["line"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(lines(check(&shape(4))), [8]);
+    assert_eq!(lines(check_linear(400, shape)), Vec::<u64>::new());
+}
+
+/// A path joined again before each of `reads` reads of it.
+fn reads_along_a_chain(reads: usize) -> String {
+    let body: String = (0..reads)
+        .map(|_| "    p = p / \"a\"\n    p.read_text()\n")
+        .collect();
+    format!(
+        "from pathlib import Path\n\nROOT = Path(__file__).parent / \"data\"\n\n\ndef deep():\n    p = ROOT\n{body}"
+    )
+}
+
+/// Each value of a chain of joins is placed once, not once per read further down the chain: the
+/// reads within the segment bound are reported, the rest are unknown.
+#[test]
+fn a_chain_of_joins_read_at_each_link_is_placed_once_per_value() {
+    let shape = |reads: usize| {
+        let p = Project::new(&format!("bounds_path_chain_{reads}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
+        )
+        .write("m.py", &reads_along_a_chain(reads));
+        p
+    };
+    let lines = |found: Vec<Value>| -> Vec<u64> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF202")
+            .map(|d| d["line"].as_u64().unwrap())
+            .collect()
+    };
+    // `ROOT` has two segments (`..`, `data`), each join one more, up to `MAX_PATH_SEGMENTS`.
+    let within: Vec<u64> = (0..14).map(|k| 9 + 2 * k).collect();
+    assert_eq!(lines(check(&shape(4))), within[..4]);
+    assert_eq!(lines(check_linear(1600, shape)), within);
 }

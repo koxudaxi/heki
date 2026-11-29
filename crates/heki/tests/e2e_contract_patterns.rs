@@ -407,10 +407,10 @@ fn malformed_module_patterns_exit_2() {
             "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"a:b:c.d\"]\n".to_owned(),
             "invalid pattern `a:b:c` in write-owners.targets",
         ),
-        // The attribute comes after the module part.
+        // A name of a module's namespace comes after the module part.
         (
-            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg:Model\"]\n".to_owned(),
-            "invalid write-owners target `pkg:Model` (expected `Class.attr`)",
+            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg:\"]\n".to_owned(),
+            "invalid pattern `pkg:` in write-owners.targets (expected `module:qualname`",
         ),
         (
             "[[tool.heki.readonly-returns]]\nname = \"r\"\nproducers = [\"pkg:[x\"]\n".to_owned(),

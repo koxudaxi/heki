@@ -10,6 +10,7 @@
 //! calling it (invalidation in bulk by a caller) is not reported.
 
 use super::{MergedReports, is_private, place_functions};
+use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::contracts::ConfigContracts;
 use crate::{CheckContext, RuleConfigError, SitesByCaller};
 use heki_diagnostics::{ContractEntry, Diagnostic};
@@ -27,6 +28,12 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     let names = ConfigContracts::new(cx.config, cx.kb)?;
     let sites = cx.sites_by_caller();
     let covers = CoveredAfter::new(cx.index);
+    // Per contract: where the `exempt-writers` entries that let a write go unannounced are
+    // marked (`unused-allowances`).
+    let exempt_marks: Vec<EntryMarks> = (0..cx.config.invalidation.len())
+        .map(|c| AllowanceUses::marks(cx.allowance_uses, "invalidation", c, "exempt-writers"))
+        .collect();
+    mark_exempt_writers(cx, &names, &exempt_marks);
     let mut paths: Vec<_> = cx.index.files.keys().collect();
     paths.sort();
     // Per contract: two contracts naming one target are two reports.
@@ -66,7 +73,8 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             for u in &s.unmet_invalidation {
                 // The index was built with these contracts, so the contract exists.
                 let rule = &cx.config.invalidation[usize::from(u.contract)];
-                if announced_by_callers(cx, &sites, &covers, &names, key, u) {
+                let marks = &exempt_marks[usize::from(u.contract)];
+                if announced_by_callers(cx, (&sites, &covers), (&names, marks), key, u) {
                     continue;
                 }
                 // The configured target that names the write, as the summary matched it.
@@ -175,6 +183,23 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     Ok(())
 }
 
+/// Mark the `exempt-writers` entries naming a function whose writes its exemption leaves
+/// unannounced (`EffectSummary::exempt_unannounced`): they allowed a write `MUT208` would judge.
+fn mark_exempt_writers(cx: &CheckContext<'_>, names: &ConfigContracts, marks: &[EntryMarks]) {
+    if !marks.iter().any(EntryMarks::is_on) {
+        return;
+    }
+    // A private writer counts whether or not its callers announce what it leaves unannounced.
+    for (key, s) in cx.defined_functions() {
+        for (c, marks) in marks.iter().enumerate() {
+            if s.exempt_unannounced & 1 << c != 0 {
+                let contract = &names.invalidations[c];
+                (contract.exempt_entries(cx.decls, key)).for_each(|p| marks.set(p));
+            }
+        }
+    }
+}
+
 /// What a report of a write of `attr` on an object of `class` that the configured `target` of
 /// the contract `contract` names says: the report's target and the member it quotes. The
 /// report's target names the contract, so two contracts announcing one write are two reports,
@@ -192,17 +217,18 @@ fn reported_names(contract: &str, target: &str, class: &str, attr: &str) -> (Str
 /// distant caller). The walk goes breadth first over the written object as each function sees
 /// it (where it comes from, and the parameters it may be), like `MUT201`'s allowed-context walk:
 /// a function without project callers ends a path unannounced, and paths that only cycle
-/// announce nothing.
+/// announce nothing. Once every path is announced, the `exempt-writers` entries naming the
+/// exempt callers the paths end in are marked in `marks`.
 fn announced_by_callers<'i>(
     cx: &CheckContext<'i>,
-    sites: &SitesByCaller<'i>,
-    covers: &CoveredAfter<'i>,
-    names: &ConfigContracts,
+    (sites, covers): (&SitesByCaller<'i>, &CoveredAfter<'i>),
+    (names, marks): (&ConfigContracts, &EntryMarks),
     func: &FuncKey,
     u: &UnmetWrite,
 ) -> bool {
     let bit = 1u64 << u.contract;
     let contract = &names.invalidations[usize::from(u.contract)];
+    let mut exempt_callers: Vec<&FuncKey> = Vec::new();
     let start = (func.clone(), u.reach, u.obj_params);
     let mut queue = VecDeque::from([start.clone()]);
     let mut visited: FxHashSet<(FuncKey, Reach, u64)> = FxHashSet::default();
@@ -222,6 +248,7 @@ fn announced_by_callers<'i>(
         callers.sort();
         for caller in callers {
             if contract.exempts(cx.decls, caller) {
+                exempt_callers.push(caller);
                 announced = true;
                 continue;
             }
@@ -252,6 +279,11 @@ fn announced_by_callers<'i>(
                     }
                 }
             }
+        }
+    }
+    if announced {
+        for caller in exempt_callers.into_iter().filter(|_| marks.is_on()) {
+            (contract.exempt_entries(cx.decls, caller)).for_each(|p| marks.set(p));
         }
     }
     announced

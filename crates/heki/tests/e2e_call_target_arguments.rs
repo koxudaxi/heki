@@ -271,7 +271,7 @@ fn an_effect_boundary_reaches_a_call_with_the_arguments_of_a_target() {
     let p = Project::new("call_target_arguments_boundary");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.view.render\", \"pkg.view.plain\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.types.DataType(is_dict=True)\", 'os.getenv(key=\"HOME\")']\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.view.render\", \"pkg.view.plain\", \"pkg.view.home\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.types.DataType(is_dict=True)\", 'os.getenv(key=\"HOME\")']\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/types.py", TYPES)
@@ -294,8 +294,15 @@ fn an_effect_boundary_reaches_a_call_with_the_arguments_of_a_target() {
         )
     };
     // A boundary reaches every call of its scope functions' callees, whichever branch runs; a
-    // target with an argument list names nothing outside the project.
-    assert_eq!(reports(&p), vec![reached("render"), reached("plain")]);
+    // library function's position binds the parameter its stubs declare there (`key`).
+    let home = report(
+        "pkg/view.py",
+        16,
+        12,
+        "EFF201",
+        "`home` calls `os.getenv(key=\"HOME\")`, which effect boundary `pure` forbids",
+    );
+    assert_eq!(reports(&p), vec![reached("render"), reached("plain"), home]);
 }
 
 #[test]
@@ -328,7 +335,7 @@ fn an_argument_list_heki_cannot_read_is_a_configuration_error() {
     for (i, target) in [
         "DataType(is_dict=True",
         "DataType()",
-        "DataType(True)",
+        "DataType(is_dict=True, True)",
         "DataType(is_dict=yes)",
         "DataType(is_dict=True, is_dict=False)",
         "DataType(is_dict=True is_list=False)",
@@ -1741,6 +1748,120 @@ fn a_copy_constructs_its_arguments_class() {
             constructs(21, "duplicate"),
             constructs(25, "duplicate_deep"),
             constructs(45, "duplicate_by_keyword"),
+        ]
+    );
+}
+
+const REPLACED: &str = r#"import copy
+import dataclasses
+from dataclasses import dataclass, replace
+from typing import NamedTuple
+
+
+@dataclass(frozen=True)
+class Ref:
+    name: str
+    kind: bool = False
+
+
+class Pair(NamedTuple):
+    left: int
+    right: int
+
+
+@dataclass
+class Own:
+    name: str
+
+    def __replace__(self, **changes) -> "Own":
+        return self
+
+
+class Plain:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+def renamed(ref: Ref) -> Ref:
+    return replace(ref, name="x")
+
+
+def kind(ref: Ref) -> Ref:
+    return dataclasses.replace(ref, kind=True)
+
+
+def copied(ref: Ref) -> Ref:
+    return copy.replace(ref, name="x")
+
+
+def pair(p: Pair) -> Pair:
+    return copy.replace(p, left=1)
+
+
+def own(o: Own) -> Own:
+    return copy.replace(o, name="x")
+
+
+def own_by_dataclasses(o: Own) -> Own:
+    return replace(o, name="x")
+
+
+def plain(p: Plain) -> Plain:
+    return replace(p, name="x")
+
+
+def plain_copy(p: Plain) -> Plain:
+    return copy.replace(p, name="x")
+
+
+def anything(value):
+    return replace(value, name="x")
+
+
+def unpacked(refs: list[Ref]) -> Ref:
+    return replace(*refs)
+
+
+def of_class() -> Ref:
+    return replace(Ref, name="x")
+"#;
+
+/// `dataclasses.replace` and `copy.replace` call the class of their original with the changes:
+/// a class target counts them as constructions, and an argument target reads the changes as
+/// keywords of the call. `copy.replace` runs the `__replace__` a dataclass or a named tuple
+/// gets, and a class's own `__replace__` decides what it returns (`dataclasses.replace` does
+/// not call it). A replace of an instance of a plain class raises, and one of a class object, of
+/// a value of no class heki knows, or one `*` unpacking passes, builds nothing heki claims.
+#[test]
+fn a_replace_constructs_its_arguments_class() {
+    let p = Project::new("call_target_arguments_replaces");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"refs\"\ntargets = [\"pkg.models.Ref\", \"pkg.models.Pair\", \"pkg.models.Own\", \"pkg.models.Plain\"]\n\n[[tool.heki.call-owners]]\nname = \"kinds\"\ntargets = [\"pkg.models.Ref(kind=True)\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/models.py", REPLACED);
+    let built = |line: u64, func: &str, target: &str, contract: &str| {
+        report(
+            "pkg/models.py",
+            line,
+            12,
+            "MUT204",
+            &format!("`{func}` constructs `{target}` outside the call owners of `{contract}`"),
+        )
+    };
+    let refs = |line: u64, func: &str, class: &str| {
+        built(line, func, &format!("pkg.models.{class}"), "refs")
+    };
+    assert_eq!(
+        reports(&p),
+        vec![
+            refs(32, "renamed", "Ref"),
+            built(36, "kind", "pkg.models.Ref(kind=True)", "kinds"),
+            refs(36, "kind", "Ref"),
+            refs(40, "copied", "Ref"),
+            refs(44, "pair", "Pair"),
+            refs(52, "own_by_dataclasses", "Own"),
         ]
     );
 }

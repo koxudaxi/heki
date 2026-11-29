@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 pub mod stubs;
-pub use stubs::{StubCall, StubKind, StubMember, StubTable};
+pub use stubs::{StubCall, StubKind, StubMember, StubSignature, StubTable};
 
 /// Embedded Layer 1 files (`kb/soundness/*.toml`): `(path relative to the repository, contents)`.
 const SOUNDNESS_KB_FILES: &[(&str, &str)] = &[(
@@ -561,6 +561,32 @@ pub struct EcosystemEntry {
     /// follows the `mode` and `buffering` it passes ([`FileArgs::class`]). Boxed: three
     /// entries have one, and every entry holds the field.
     pub file_object: Option<Box<FileArgs>>,
+    /// What the call does to the file or directory a path names, for `path-boundaries`, and
+    /// where it takes the path. Boxed: few entries have one.
+    pub path_access: Option<Box<PathAccess>>,
+}
+
+/// The operation of a call on the path it is given (`EcosystemEntry::path_access`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathOp {
+    /// Reads the file's contents (`open` in a reading mode, `Path.read_text`).
+    Read,
+    /// Copies the file or the tree (`shutil.copy`, `shutil.copytree`): the path is the source.
+    Copy,
+    /// Lists the directory (`os.listdir`, `Path.glob`).
+    List,
+}
+
+/// The operation of a call and the argument naming its path. Unset `path`: the receiver
+/// (`pathlib.Path.read_text`). A call that also has `file_object` reads only in a mode that
+/// reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathAccess {
+    pub op: PathOp,
+    #[serde(default)]
+    pub path: ArgSlot,
 }
 
 /// Where a call opening a file as `io.open` does (`EcosystemEntry::file_object`) takes its
@@ -693,6 +719,10 @@ pub struct LoadsModule {
     /// How many packages up from the caller's a relative name starts (`__import__`'s `level`):
     /// the name is absolute only where this is not passed or is `0`.
     pub level: Option<ArgSlot>,
+    /// The names to take from the module (`__import__`'s `fromlist`): the call gives the
+    /// top-level package of the name unless this is passed and not empty, and the module named
+    /// then. Without it, the call gives the module named.
+    pub fromlist: Option<ArgSlot>,
 }
 
 /// The modules a distribution installs whose names are not its own (`[[provides]]`): `PyYAML`
@@ -1057,6 +1087,13 @@ impl EcosystemEntry {
         case.and_then(|c| c.emits).unwrap_or(self.emits)
     }
 
+    /// The call returns the coroutine of an `async def` that hands back what the callable it is
+    /// handed returns ([`Self::result_of`] without a future's `return_type`): what it does with
+    /// that callable happens once the coroutine runs (`asyncio.to_thread(f)`), not at the call.
+    pub fn returns_coroutine(&self) -> bool {
+        self.result_of.is_some() && self.return_type.is_none()
+    }
+
     /// The class of what the call returns, when the catalog names one.
     pub fn return_type_in<'e>(&'e self, case: Option<&'e ArgCase>) -> Option<&'e str> {
         self.declared_return_in(case)
@@ -1399,6 +1436,20 @@ pub struct AttributeType {
     pub class: String,
 }
 
+/// A library object whose class serves attribute names through `__getattr__`
+/// (`[[getattr_objects]]`): `pytest.mark`, a `MarkGenerator`, makes a `MarkDecorator` for any
+/// name, so `pytest.mark.skip` is no attribute any class declares. Reading such a name runs the
+/// hook, which makes the object a call of it then calls: the read is one even when the name is
+/// only called ([`EffectiveEcosystemKb::getattr_object_serves`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GetattrObject {
+    /// The object, as an import names it (`pytest.mark`).
+    pub symbol: String,
+    /// Its class, which defines `__getattr__`.
+    pub class: String,
+}
+
 /// What reading an attribute on a class object deriving from a library base gives
 /// (`[[class_attributes]]`): the base keeps, for each of its subclasses, instances of the
 /// library class `type` as class attributes. Reading `attribute` on a subclass gives an instance
@@ -1418,6 +1469,49 @@ pub struct ClassAttribute {
     pub class: String,
     /// The versions whose source the row was checked against.
     pub versions: String,
+}
+
+/// A class a library function holds as an attribute (`[[held_classes]]`): in every release the
+/// distribution's `verified` range admits ([`Distribution`]), reading `symbol` gives the class
+/// object `class` itself, not an instance of it (pytest's `fail` keeps the class it raises as
+/// `fail.Exception`, `_pytest.outcomes.Failed`). An `[[attributes]]` row types an instance an
+/// attribute holds, and an entry's `aliases` are the names an import gives a class.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldClass {
+    /// The attribute, through the function as an import names it (`pytest.fail.Exception`).
+    pub symbol: String,
+    /// The class, by the name an import of its defining module gives it.
+    pub class: String,
+}
+
+/// A fixture pytest or a plugin provides to every test (`[[fixtures]]`): in every release the
+/// distribution's `verified` range admits ([`Distribution`]), a test or fixture requesting the
+/// fixture `name` by a parameter receives an instance of the class `type` (`monkeypatch`, a
+/// `pytest.MonkeyPatch`). A plugin's rows hold for a project only when it declares the
+/// plugin's distribution ([`PytestSetup`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixtureRow {
+    pub name: String,
+    /// The class, by the name an annotation would give it (`pytest.MonkeyPatch`).
+    #[serde(rename = "type")]
+    pub class: String,
+    /// The distribution providing it (`pytest` for pytest's own, `pytest-mock`).
+    pub distribution: String,
+}
+
+/// What the project's files say of how pytest runs its tests, which the `[[fixtures]]` rows a
+/// project reaches depend on ([`EffectiveEcosystemKb::with_pytest`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PytestSetup {
+    /// The distributions the project declares (dependencies, extras, development groups),
+    /// normalized: a plugin's fixtures exist only where its distribution is installed.
+    pub declared: BTreeSet<String>,
+    /// A pytest setting heki does not read changes discovery or loads plugins
+    /// (`python_files`, `python_classes`, `python_functions`, `addopts` with `-p`): heki cannot
+    /// tell which functions pytest calls with fixtures.
+    pub discovery_open: bool,
 }
 
 /// A distribution whose catalog rows were checked against its releases
@@ -1452,6 +1546,12 @@ struct EcosystemKbFile {
     attributes: Vec<AttributeType>,
     #[serde(default)]
     class_attributes: Vec<ClassAttribute>,
+    #[serde(default)]
+    held_classes: Vec<HeldClass>,
+    #[serde(default)]
+    fixtures: Vec<FixtureRow>,
+    #[serde(default)]
+    getattr_objects: Vec<GetattrObject>,
     #[serde(default)]
     invokes: Vec<Invokes>,
     #[serde(default)]
@@ -1498,6 +1598,21 @@ pub struct EffectiveEcosystemKb {
     /// ([`ClassAttribute`]).
     #[serde(default)]
     pub class_attributes: Vec<ClassAttribute>,
+    /// The attribute of a library function -> the class it holds ([`HeldClass`]).
+    #[serde(default)]
+    pub held_classes: BTreeMap<String, String>,
+    /// Every `[[fixtures]]` row ([`FixtureRow`]); [`Self::fixture_class`] answers from those
+    /// the project reaches ([`Self::with_pytest`]).
+    #[serde(default)]
+    pub fixture_rows: Vec<FixtureRow>,
+    /// The fixtures the project's tests reach, by name -> class ([`Self::with_pytest`]); `None`
+    /// when heki cannot tell which functions pytest calls with fixtures.
+    #[serde(default)]
+    pub fixtures: Option<BTreeMap<String, String>>,
+    /// The library objects serving attribute names through `__getattr__`, by symbol, with
+    /// their classes ([`GetattrObject`]).
+    #[serde(default)]
+    pub getattr_objects: BTreeMap<String, String>,
     /// The releases each distribution's rows were checked against ([`Distribution`]); the
     /// analysis never reads them.
     pub distributions: Vec<Distribution>,
@@ -1588,6 +1703,10 @@ impl EffectiveEcosystemKb {
             annotation_readers: Vec::new(),
             attributes: BTreeMap::new(),
             class_attributes: Vec::new(),
+            held_classes: BTreeMap::new(),
+            fixture_rows: Vec::new(),
+            fixtures: None,
+            getattr_objects: BTreeMap::new(),
             distributions: Vec::new(),
             provides: Vec::new(),
             result_of_names,
@@ -1612,6 +1731,9 @@ impl EffectiveEcosystemKb {
         let mut annotation_readers = Vec::new();
         let mut attributes = BTreeMap::new();
         let mut class_attributes = Vec::new();
+        let mut held_classes = BTreeMap::new();
+        let mut fixture_rows = Vec::new();
+        let mut getattr_objects = BTreeMap::new();
         let mut distributions = Vec::new();
         let mut provides = Vec::new();
         for &(file, text) in ECOSYSTEM_KB_FILES {
@@ -1621,6 +1743,14 @@ impl EffectiveEcosystemKb {
             raw.extend(parsed.entries.into_iter().map(|e| (e.symbol.clone(), e)));
             attributes.extend(parsed.attributes.into_iter().map(|a| (a.symbol, a.class)));
             class_attributes.extend(parsed.class_attributes);
+            held_classes.extend(parsed.held_classes.into_iter().map(|h| (h.symbol, h.class)));
+            fixture_rows.extend(parsed.fixtures);
+            getattr_objects.extend(
+                parsed
+                    .getattr_objects
+                    .into_iter()
+                    .map(|o| (o.symbol, o.class)),
+            );
             opaque_packages.extend(parsed.opaque_packages);
             invokes.extend(parsed.invokes.into_iter().map(|i| (i.symbol.clone(), i)));
             cached_properties.extend(
@@ -1663,11 +1793,14 @@ impl EffectiveEcosystemKb {
         let readers = serde_json::to_string(&annotation_readers).unwrap_or_default();
         let read = serde_json::to_string(&attributes).unwrap_or_default();
         let class_read = serde_json::to_string(&class_attributes).unwrap_or_default();
+        let held = serde_json::to_string(&held_classes).unwrap_or_default();
+        let fixtures = serde_json::to_string(&fixture_rows).unwrap_or_default();
+        let served = serde_json::to_string(&getattr_objects).unwrap_or_default();
         let provided = serde_json::to_string(&provides).unwrap_or_default();
         let stubs = blake3::hash(StubTable::text().as_bytes()).to_hex();
         kb.digest = blake3::hash(
             format!(
-                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{provided}|{stubs}",
+                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{held}|{fixtures}|{served}|{provided}|{stubs}",
                 kb.digest
             )
             .as_bytes(),
@@ -1681,6 +1814,9 @@ impl EffectiveEcosystemKb {
         kb.annotation_readers = annotation_readers;
         kb.attributes = attributes;
         kb.class_attributes = class_attributes;
+        kb.held_classes = held_classes;
+        kb.fixture_rows = fixture_rows;
+        kb.getattr_objects = getattr_objects;
         kb.distributions = distributions;
         kb.provides = provides;
         kb.user_symbols = overrides
@@ -1915,6 +2051,52 @@ impl EffectiveEcosystemKb {
     pub fn effect_through(&self, symbol: &str) -> Option<(&str, &[String])> {
         let base = self.lookup(symbol)?.effect_through.as_deref()?;
         Some((base, self.lookup(base)?.effect_methods.as_slice()))
+    }
+
+    /// The catalog under the project's pytest setup: the fixtures of pytest's own rows and of
+    /// the plugins whose distribution the project declares, none at all when the setup leaves
+    /// discovery open. The digest keeps the setup.
+    pub fn with_pytest(mut self, setup: &PytestSetup) -> Self {
+        let reached = (!setup.discovery_open).then(|| {
+            (self.fixture_rows.iter())
+                .filter(|row| {
+                    row.distribution == "pytest" || setup.declared.contains(&row.distribution)
+                })
+                .map(|row| (row.name.clone(), row.class.clone()))
+                .collect::<BTreeMap<_, _>>()
+        });
+        let keyed = format!(
+            "{}|pytest|{}",
+            self.digest,
+            serde_json::to_string(&reached).unwrap_or_default()
+        );
+        self.digest = blake3::hash(keyed.as_bytes()).to_hex().to_string();
+        self.fixtures = reached;
+        self
+    }
+
+    /// Whether heki can tell which functions pytest calls with fixtures ([`Self::with_pytest`]).
+    pub fn pytest_discovery_known(&self) -> bool {
+        self.fixtures.is_some()
+    }
+
+    /// The class of the catalog's fixture `name` the project reaches ([`Self::with_pytest`]).
+    pub fn fixture_class(&self, name: &str) -> Option<&str> {
+        self.fixtures.as_ref()?.get(name).map(String::as_str)
+    }
+
+    /// The class the attribute `symbol` of a library function holds, when the catalog lists it
+    /// ([`HeldClass`]).
+    pub fn held_class(&self, symbol: &str) -> Option<&str> {
+        self.held_classes.get(symbol).map(String::as_str)
+    }
+
+    /// Whether the `__getattr__` of the library object `object` serves its attribute `name`
+    /// ([`GetattrObject`]): `skip` of `pytest.mark`. A name starting with an underscore is left
+    /// to the class's own attributes: Python looks dunder names up on the class, and
+    /// `MarkGenerator` raises for a private one.
+    pub fn getattr_object_serves(&self, object: &str, name: &str) -> bool {
+        !name.starts_with('_') && self.getattr_objects.contains_key(object)
     }
 
     /// The rows of `[[class_attributes]]` for the library base `base` ([`ClassAttribute`]).
@@ -4220,6 +4402,7 @@ mod tests {
                         name: slot(0, "name"),
                         package: Some(slot(1, "package")),
                         level: None,
+                        fromlist: None,
                     })),
                     ..returning("types.ModuleType", tagged(EnvironmentAccess::Import))
                 },
@@ -4231,6 +4414,7 @@ mod tests {
                         name: slot(0, "name"),
                         package: None,
                         level: Some(slot(4, "level")),
+                        fromlist: Some(slot(3, "fromlist")),
                     })),
                     ..entry(&[])
                 },
@@ -6413,6 +6597,63 @@ mod tests {
         (Some(0), &["contextvars.ContextVar.get"]),
     ];
 
+    /// `(op, the argument naming the path or none for the receiver, symbols)` of [`PathAccess`].
+    type PathAccessRow = (PathOp, Option<(u8, &'static str)>, &'static [&'static str]);
+
+    /// The calls reading, copying, or listing what a path names.
+    const PATH_ACCESSES: &[PathAccessRow] = &[
+        (
+            PathOp::Read,
+            Some((0, "file")),
+            &["builtins.open", "io.open"],
+        ),
+        (
+            PathOp::Read,
+            None,
+            &[
+                "pathlib.Path.read_text",
+                "pathlib.Path.read_bytes",
+                "pathlib.Path.open",
+            ],
+        ),
+        (
+            PathOp::List,
+            Some((0, "path")),
+            &["os.listdir", "os.scandir"],
+        ),
+        (PathOp::List, Some((0, "top")), &["os.walk"]),
+        (
+            PathOp::List,
+            Some((0, "pathname")),
+            &["glob.glob", "glob.iglob"],
+        ),
+        (
+            PathOp::List,
+            None,
+            &[
+                "pathlib.Path.iterdir",
+                "pathlib.Path.glob",
+                "pathlib.Path.rglob",
+                "pathlib.Path.walk",
+            ],
+        ),
+        (
+            PathOp::Copy,
+            Some((0, "src")),
+            &[
+                "shutil.copy",
+                "shutil.copy2",
+                "shutil.copyfile",
+                "shutil.copytree",
+            ],
+        ),
+        (
+            PathOp::Copy,
+            None,
+            &["pathlib.Path.copy", "pathlib.Path.copy_into"],
+        ),
+    ];
+
     const RESULTS_OF: &[(u8, bool, &[&str])] = &[
         (
             0,
@@ -6628,6 +6869,18 @@ mod tests {
                             sorted_by_default: *sorted_by_default,
                         },
                     );
+                let path_access = PATH_ACCESSES
+                    .iter()
+                    .find(|(.., symbols)| symbols.contains(&symbol.as_str()))
+                    .map(|(op, path, _)| {
+                        Box::new(PathAccess {
+                            op: *op,
+                            path: path.map_or_else(ArgSlot::default, |(arg, param)| ArgSlot {
+                                arg: Some(arg),
+                                param: Some(param.to_owned()),
+                            }),
+                        })
+                    });
                 let delegates_to =
                     queryset_delegates(&symbol).unwrap_or_else(|| expected.delegates_to.clone());
                 let effect_through = (SAVES_THROUGH_MODEL.contains(&symbol.as_str()))
@@ -6644,6 +6897,7 @@ mod tests {
                     writes_in_order,
                     result_of,
                     returns_held,
+                    path_access,
                     ..expected.clone()
                 };
                 assert_eq!(kb.lookup(&symbol), Some(&expected), "{symbol}");
@@ -7839,6 +8093,7 @@ mod tests {
                 name: slot(0, "name"),
                 package: Some(slot(1, "package")),
                 level: None,
+                fromlist: None,
             })
         );
         assert_eq!(
@@ -7847,6 +8102,7 @@ mod tests {
                 name: slot(0, "name"),
                 package: None,
                 level: Some(slot(4, "level")),
+                fromlist: Some(slot(3, "fromlist")),
             })
         );
         assert_eq!(loads("importlib.util.find_spec"), None);

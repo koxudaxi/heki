@@ -207,11 +207,31 @@ Exact claims hold in every run consistent with eight assumptions
   of an imported module, and building a `list` or `tuple` display, do not raise; other attribute
   loads, subscripts, `set` and `dict` displays, calls, awaits, and operators may.
 - **R8**: the constructor a `dataclass_transform` (PEP 681) of the project generates binds each
-  field to its argument unchanged, as the stdlib dataclass constructor does. A class with a field
-  specifier, a construction hook, a metaclass, or a decorator argument turning `init` off has no
-  such fields, and a field holds its value only while no code of the project stores it (of a
+  field to its argument unchanged, as the stdlib dataclass constructor does, also where a
+  metaclass carrying the transform builds the class, and reads a call of a field specifier the
+  transform lists as PEP 681 describes. A class with a field specifier passed another keyword
+  (`converter`), not listed, overloaded, or defaulting `init` to `False`, a construction hook, a
+  metaclass defining `__call__` or not carrying the transform, or a decorator argument or class
+  keyword turning `init` off has no such fields, and a field holds its value only while no code of the project stores it (of a
   private class, what its constructions and the other stores heki reads bind): the transform
   is not taken to guard it, frozen or not.
+- **R9**: pytest runs with the configuration in the project's files (options from the command
+  line and the environment are not read), and plugins outside the catalog do not replace
+  pytest's own fixtures. A parameter of a test pytest collects by default, or of a fixture, with
+  no annotation and no default reads as annotated with the type of the fixture pytest binds to
+  its name: its return annotation or what its body gives, for a generator fixture what it
+  yields. pytest's lookup decides the fixture: the test's class, its module, the nearest
+  `conftest.py` up to the project root, the project modules `pytest_plugins` names, then
+  pytest's own fixtures and those of the plugins the catalog lists where the project declares
+  the plugin's distribution (pytest-mock's `mocker`). A module registers a fixture it imports
+  or aliases by that name (`from fixtures import other as db` is `db`), or by the fixture's
+  `name=`. A fixture's parameter may be another fixture of the name for another test, so it is
+  the join of them. Left open: settings that change discovery or load plugins (`python_files`,
+  `python_classes`, `python_functions`, `addopts` with `-p`), `pytest_generate_tests` in the
+  module, a conftest above it, or any other module (pytest may load it as a plugin, whose hook
+  sees every test), a name a parametrize mark of the module names, async tests and fixtures, a
+  test with a decorator other than pytest's marks, a fixture whose declaration gives no class,
+  and a name heki does not find.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an
@@ -254,7 +274,7 @@ A rule is certified exact when all four hold:
    by hand by two reviewers. A false claim needs a minimal reproduction, and is fixed as a
    defect of a premise's fact, never by a list of exclusions.
 3. **Holdout**: one run on a frozen holdout corpus of 100 packages, never looked at while the
-   rule was designed or fixed, finds no false claim outside a violation of R1-R8.
+   rule was designed or fixed, finds no false claim outside a violation of R1-R9.
 4. **Run-time oracle**: the claimed events (the call that runs, the statement executed on each
    iteration) happen where the code ran, checked with `sys.monitoring` on the differential test
    suite and on datamodel-code-generator and, for a rule whose sites those do not have, on
