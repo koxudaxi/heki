@@ -11558,3 +11558,30 @@ fn allowed_helpers_calling_each_other_share_one_budget_for_the_searches_past_the
         "{found:?}"
     );
 }
+
+/// One function making `lambdas` lambdas, each passed to `sorted` and given a default, and
+/// calling a value joined from `lambdas` conditionals.
+fn many_lambdas(lambdas: usize) -> String {
+    let mut text =
+        String::from("class Node:\n    def poke(self) -> bool:\n        return True\n\n\n");
+    text.push_str("def keep(node: Node) -> None:\n    return None\n\n\n");
+    text.push_str("def many(nodes: list[Node], c: bool) -> None:\n    step = keep\n");
+    for _ in 0..lambdas {
+        text.push_str(
+            "    nodes = sorted(nodes, key=lambda n, d=Node(): n.poke())\n    step = keep if c else step\n",
+        );
+    }
+    text.push_str("    step(nodes[0])\n");
+    text
+}
+
+/// The context of a lambda is found from the function making it, which is walked once for each
+/// lambda it makes: a function with thousands of them finishes.
+#[test]
+fn many_lambdas_in_one_function_are_typed_from_their_context() {
+    check_linear(2000, |lambdas| {
+        let p = Project::new(&format!("bounds_lambdas_{lambdas}"));
+        p.write("m.py", &many_lambdas(lambdas));
+        p
+    });
+}

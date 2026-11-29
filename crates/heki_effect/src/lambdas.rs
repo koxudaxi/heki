@@ -4,11 +4,12 @@
 //! lambda is told apart by its definition's span.
 
 use crate::resolver::{ModuleDecls, ProjectDecls, TypeCtx};
+use crate::types::Elem;
 use crate::types::Ty;
 use heki_ast::Span;
 use heki_env::LambdaScope;
 use heki_ir::walk::FnShape;
-use heki_ir::{BuiltinKind, DictEntry, FunctionId, InstKind, ModuleIr, VarId};
+use heki_ir::{BuiltinKind, DictEntry, FunctionId, InstKind, IrFunction, ModuleIr, VarId};
 use rustc_hash::FxHashMap;
 
 /// Where a display holds a value.
@@ -182,4 +183,136 @@ pub fn self_type_class(project: &ProjectDecls, module: &ModuleDecls, text: &str)
     named
         .filter(|t| t.obj().is_some())
         .or_else(|| project.class_decl(text).map(|_| Ty::inst(text)))
+}
+
+/// The types the context of the lambda `f` gives its parameters, by position: the class of the
+/// value each default holds, and, for a lambda passed to a builtin that calls it with the items
+/// of an iterable it gets (`sorted`, `min`, `max` and `list.sort` by `key`, `map`, `filter`), or to
+/// a function of the module whose parameter is annotated `Callable[[T], ...]`, the class of the
+/// item or `T`. A call site giving the lambda an argument of its own may pass another class.
+pub(crate) fn context_params(
+    cx: &TypeCtx<'_>,
+    f: &IrFunction,
+    types: &crate::infer::Inferred,
+) -> Vec<(usize, Ty)> {
+    let Some((creator, made, captured)) = cx.lambda_sites().get(&f.id) else {
+        return Vec::new();
+    };
+    let creator = cx.ir().function(*creator);
+    let mut copies = rustc_hash::FxHashSet::default();
+    copies.insert(*made);
+    for inst in creator.blocks.iter().flat_map(|b| &b.insts) {
+        if let InstKind::Copy { dst, src } = &inst.kind
+            && copies.contains(src)
+        {
+            copies.insert(*dst);
+        }
+    }
+    let items = |v: VarId| match types.ty(v)? {
+        Ty::Inst(o) => match o.args.item() {
+            Elem::Of(t) => Some(t),
+            _ => None,
+        },
+        _ => None,
+    };
+    let is_lambda = |v: VarId| copies.contains(&v);
+    let mut out: Vec<(usize, Ty)> = Vec::new();
+    for inst in creator.blocks.iter().flat_map(|b| &b.insts) {
+        match &inst.kind {
+            InstKind::Call {
+                callee_var: Some(callee),
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            } => {
+                let Some(Ty::Ref(fqn)) = types.ty(*callee) else {
+                    continue;
+                };
+                let keyed = kwargs
+                    .iter()
+                    .any(|(k, v)| k.as_deref() == Some("key") && is_lambda(*v));
+                match fqn.as_str() {
+                    "builtins.sorted" | "builtins.min" | "builtins.max"
+                        if keyed && args.len() == 1 =>
+                    {
+                        out.extend(items(args[0]).map(|t| (0, t)));
+                    }
+                    "builtins.filter" if args.len() == 2 && is_lambda(args[0]) => {
+                        out.extend(items(args[1]).map(|t| (0, t)));
+                    }
+                    "builtins.map" if args.len() >= 2 && is_lambda(args[0]) => {
+                        let rest = args[1..].iter().enumerate();
+                        out.extend(rest.filter_map(|(i, a)| Some((i, items(*a)?))));
+                    }
+                    _ => {
+                        let at = args.iter().position(|a| is_lambda(*a));
+                        let by_name = kwargs.iter().find(|(_, v)| is_lambda(*v));
+                        out.extend(callable_param(
+                            cx,
+                            fqn,
+                            at,
+                            by_name.and_then(|(k, _)| k.as_deref()),
+                        ));
+                    }
+                }
+            }
+            InstKind::MethodCall {
+                recv,
+                method,
+                kwargs,
+                ..
+            } if method == "sort"
+                && kwargs
+                    .iter()
+                    .any(|(k, v)| k.as_deref() == Some("key") && is_lambda(*v)) =>
+            {
+                out.extend(items(*recv).map(|t| (0, t)));
+            }
+            _ => {}
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    let defaulted: Vec<usize> = (f.params.iter().enumerate())
+        .filter(|(_, p)| p.has_default)
+        .map(|(i, _)| i)
+        .collect();
+    if let Some(from) = captured.len().checked_sub(defaulted.len()) {
+        for (i, v) in defaulted.iter().zip(&captured[from..]) {
+            if let Some(t) = types.ty(*v)
+                && !out.iter().any(|(j, _)| j == i)
+            {
+                out.push((*i, t.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// The type the first parameter of a lambda has where it is passed to the function `fqn` of
+/// the module, at position `at` or by keyword `name`, whose parameter is annotated
+/// `Callable[[T], ...]`.
+fn callable_param(
+    cx: &TypeCtx<'_>,
+    fqn: &str,
+    at: Option<usize>,
+    name: Option<&str>,
+) -> Option<(usize, Ty)> {
+    let local = fqn.strip_prefix(cx.module_name())?.strip_prefix('.')?;
+    let callee = cx
+        .ir()
+        .functions
+        .iter()
+        .find(|g| g.owner_class.is_none() && crate::resolver::func_qualname(g) == local)?;
+    let param = match (at, name) {
+        (Some(i), _) => callee.params.get(i)?,
+        (None, Some(n)) => callee.params.iter().find(|p| p.name == n)?,
+        (None, None) => return None,
+    };
+    let text = cx
+        .module
+        .callable_first_param(param.annotation.as_deref()?, &[])?;
+    Some((0, self_type_class(cx.project, cx.module, text)?))
 }
