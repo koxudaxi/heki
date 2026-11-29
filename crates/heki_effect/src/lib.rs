@@ -1291,8 +1291,7 @@ pub struct EffectSummary {
     /// and `None` for any other change (`p.clear()`, `p[key] = v`). A helper handed a typed
     /// field's container or an instance holding items writes the entries of these keys
     /// ([`TypedFieldWriteSite::key`]). Recorded only with an ownership contract
-    /// ([`Contracts::ownership`]); a changed parameter left out is changed under keys heki
-    /// cannot tell.
+    /// ([`Contracts::ownership`]), and then for every changed parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param_store_keys: Option<Box<BTreeMap<u8, BTreeSet<Option<String>>>>>,
     /// `param index -> attributes` of the argument whose objects are changed, in place or
@@ -2319,30 +2318,15 @@ impl EffectSummary {
         memo: bool,
         keys: Option<&BTreeSet<Option<String>>>,
     ) {
-        if path.is_empty() {
-            let changed_before = self
-                .mutated_param_paths
-                .get(&p)
-                .is_some_and(|paths| paths.contains(""));
-            let all_keys = self.param_store_keys.get_or_insert_with(Box::default);
-            // A parameter left out is changed under keys heki cannot tell.
-            match (keys, all_keys.get_mut(&p)) {
-                (Some(keys), Some(known)) => known.extend(keys.iter().cloned()),
-                (Some(keys), None) => {
-                    let mut known = keys.clone();
-                    if changed_before {
-                        known.insert(None);
-                    }
-                    all_keys.insert(p, known);
-                }
-                (None, Some(known)) => {
-                    known.insert(None);
-                }
-                (None, None) => {}
-            }
-            if all_keys.is_empty() {
-                self.param_store_keys = None;
-            }
+        // Every change of the argument itself carries its keys exactly when the run has an
+        // ownership contract.
+        if path.is_empty()
+            && let Some(keys) = keys
+        {
+            (self.param_store_keys.get_or_insert_with(Box::default))
+                .entry(p)
+                .or_default()
+                .extend(keys.iter().cloned());
         }
         let paths = self.mutated_param_paths.entry(p).or_default();
         let all_memos = self.memo_param_paths.get_or_insert_with(Box::default);
