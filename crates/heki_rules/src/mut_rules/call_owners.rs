@@ -21,8 +21,8 @@ use crate::{
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::{
-    AccessKind, ArgValue, CallHop, CallSite, ContractClass, FuncKey, ProjectDecls, SiteRole,
-    UnboundCall,
+    AccessKind, ArgValue, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey, ProjectDecls,
+    SiteRole, UnboundCall,
 };
 use heki_env::glob::AnyGlob;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -103,6 +103,14 @@ impl CallTargets {
     fn passes<'v>(&self, i: usize, argument: impl Fn(&str) -> Option<&'v ArgValue>) -> bool {
         (self.patterns[i].arguments.iter())
             .all(|(name, value)| argument(name).is_some_and(|passed| value.matches(passed)))
+    }
+
+    /// The targets `access`, a call of a function or class outside the project, calls: those
+    /// naming it ([`FunctionMatchers::naming_external`]) whose constants it passes, ascending.
+    pub(crate) fn calling_external(&self, access: &ExternalAccess) -> Vec<usize> {
+        let mut found = self.functions.naming_external(&access.name);
+        found.retain(|&i| self.passes(i, |n| access.argument(n)));
+        found
     }
 
     /// The targets naming every callee that `call`, which heki binds to no project code,
@@ -306,11 +314,14 @@ impl<'t> ContractCalls<'t> {
         })
     }
 
-    /// The `(contract, target)` pairs naming `symbol`, a function or class outside the project
-    /// ([`FunctionMatchers::naming_external`]), ascending.
-    fn naming_external(&self, symbol: &str) -> Vec<(usize, usize)> {
-        let found = self.functions.naming_external(symbol).into_iter();
-        found.map(|m| self.owners[m]).collect()
+    /// The `(contract, target)` pairs `access`, a call outside the project, calls
+    /// ([`CallTargets::calling_external`]), ascending.
+    fn naming_external(&self, access: &ExternalAccess) -> Vec<(usize, usize)> {
+        let found = self.functions.naming_external(&access.name).into_iter();
+        let found = found.map(|m| self.owners[m]);
+        found
+            .filter(|&(c, t)| self.contracts[c].passes(t, |n| access.argument(n)))
+            .collect()
     }
 
     /// [`CallTargets::called`] of every contract `site` calls a target of, by contract.
@@ -601,8 +612,14 @@ impl CallTargetPattern {
     }
 }
 
-/// The constants an argument list names, by parameter.
+/// The constants an argument list names, by parameter or by position ([`is_position`]).
 pub(crate) type Arguments = Vec<(String, ArgPattern)>;
+
+/// Whether `key` of [`Arguments`] is a position (`0` of `*(0="#")`, the receiver not counted),
+/// which no parameter name is.
+pub(crate) fn is_position(key: &str) -> bool {
+    !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit())
+}
 
 /// A value of an argument list: a constant, or a string glob (`"pkg.backend.*"`), which
 /// matches every string constant it matches whole, dots included.
@@ -632,7 +649,10 @@ pub(crate) fn names_every_callee(text: &str) -> bool {
 
 /// A call target's text split into the name it matches and the constants its argument list
 /// names (`pkg.types.DataType(is_dict=True)`; none for a text without a list). The name never
-/// holds a parenthesis (no dotted name or glob does), so the list starts at the first one.
+/// holds a parenthesis (no dotted name or glob does), so the list starts at the first one. An
+/// entry names a parameter (`sep="#"`), a position (`0="#"`), or, as a bare constant, the
+/// position after the bare constants before it (`str.split("#")`), which come first, as in a
+/// call.
 pub(crate) fn split_arguments<'t>(
     text: &'t str,
     context: &'static str,
@@ -650,14 +670,22 @@ pub(crate) fn split_arguments<'t>(
         .ok_or_else(|| invalid("the list does not end the text"))?
         .trim_start();
     let mut arguments: Arguments = Vec::new();
+    let mut named = false;
     loop {
-        let (name, after) = rest
-            .split_once('=')
-            .filter(|(name, _)| is_identifier(name.trim()))
-            .ok_or_else(|| invalid("an entry is not `parameter=value`"))?;
-        let name = name.trim();
-        if arguments.iter().any(|(n, _)| n == name) {
-            return Err(invalid("a parameter is named twice"));
+        let keyed = (rest.split_once('='))
+            .map(|(name, after)| (name.trim(), after))
+            .filter(|(name, _)| is_identifier(name) || is_position(name));
+        let (name, after) = match keyed {
+            Some((name, after)) => {
+                named = true;
+                (name.to_owned(), after)
+            }
+            None if named => return Err(invalid("a bare constant follows a named entry")),
+            None if literal_prefix(rest).is_some() => (arguments.len().to_string(), rest),
+            None => return Err(invalid("an entry is not `parameter=value` or a constant")),
+        };
+        if arguments.iter().any(|(n, _)| *n == name) {
+            return Err(invalid("a parameter or position is named twice"));
         }
         let (value, after) =
             literal_prefix(after.trim_start()).ok_or_else(|| invalid("a value is no constant"))?;
@@ -667,7 +695,7 @@ pub(crate) fn split_arguments<'t>(
             ),
             value => ArgPattern::Value(value),
         };
-        arguments.push((name.to_owned(), value));
+        arguments.push((name, value));
         let after = after.trim_start();
         if after.is_empty() {
             return Ok((&text[..open], Some(arguments)));
@@ -731,9 +759,6 @@ pub(crate) fn parse_call_targets(
     for text in texts {
         let (name, arguments) = split_arguments(text, context)?;
         let mut functions = FunctionMatcher::new(cx, all_classes, name, context)?;
-        if arguments.is_some() {
-            functions = functions.project_only();
-        }
         if names_every_callee(text) {
             functions = functions.naming_calls_only();
         }
@@ -1102,7 +1127,7 @@ pub(crate) fn mut204<'c>(
             if a.kind != AccessKind::Call {
                 continue;
             }
-            for (c, t) in contracts.naming_external(&a.name) {
+            for (c, t) in contracts.naming_external(a) {
                 let rule = &rules[c];
                 let target = rule.targets.patterns[t].text.as_str();
                 let called = format!("`{}`", matched_name(target, || a.name.clone()));
@@ -1164,7 +1189,7 @@ pub(crate) fn mut204<'c>(
                 if a.kind != AccessKind::Call {
                     continue;
                 }
-                for (c, t) in contracts.naming_external(&a.name) {
+                for (c, t) in contracts.naming_external(a) {
                     let rule = &rules[c];
                     if !rule.allowance.names_place(key) {
                         continue;
@@ -1248,6 +1273,26 @@ mod tests {
                 "*",
                 Some(vec![("n", ArgValue::Int(1))]),
             ),
+            // A bare constant names the next position, and `0=` a position.
+            (
+                r##"builtins.str.split("#")"##,
+                "builtins.str.split",
+                Some(vec![("0", text("#"))]),
+            ),
+            (
+                r#"f("a=b", -1, sep="c")"#,
+                "f",
+                Some(vec![
+                    ("0", text("a=b")),
+                    ("1", ArgValue::Int(-1)),
+                    ("sep", text("c")),
+                ]),
+            ),
+            (
+                r##"*(0="#", 2=None)"##,
+                "*",
+                Some(vec![("0", text("#")), ("2", ArgValue::None)]),
+            ),
         ] {
             let expected = arguments.map(|list| {
                 list.into_iter()
@@ -1264,6 +1309,12 @@ mod tests {
                     .collect::<Vec<_>>()
             });
             assert_eq!((split, values), (name, expected), "{target}");
+        }
+        for invalid in [r#"f(sep="a", "b")"#, r#"f("a", 0="b")"#, "f(x)"] {
+            assert!(
+                split_arguments(invalid, "call-owners.targets").is_err(),
+                "{invalid}"
+            );
         }
     }
 }

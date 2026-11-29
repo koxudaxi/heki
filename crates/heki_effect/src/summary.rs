@@ -4383,6 +4383,7 @@ impl<'a> Extractor<'a> {
                 name: fqn.clone(),
                 span,
                 imports_project_module: false,
+                arguments: None,
             });
         }
     }
@@ -4424,6 +4425,7 @@ impl<'a> Extractor<'a> {
                 name,
                 span,
                 imports_project_module: false,
+                arguments: None,
             });
         }
     }
@@ -7602,7 +7604,7 @@ impl<'a> Extractor<'a> {
         // parameter; a construction of a project class binds them on its own site.
         let constructs = (self.sites[sites_before..].iter()).any(|s| s.constructs.is_some());
         if !matches!(callee, Callee::Project(..)) && !constructs {
-            self.unbound_call(call);
+            self.unbound_call(&callee, call);
         }
         if let Some((site, params)) = made
             && let Some(dst) = call.dst
@@ -7619,14 +7621,18 @@ impl<'a> Extractor<'a> {
         self.callees.insert((bb, index), callee);
     }
 
-    /// [`FileSummary::unbound_calls`]: `call`, which heki binds to no project function or class,
-    /// when it passes by keyword a constant for a marked parameter and a call target names
-    /// every callee.
-    fn unbound_call(&mut self, call: &Call<'_>) {
+    /// [`FileSummary::unbound_calls`]: `call` of `callee`, which heki binds to no project function
+    /// or class, when it passes a constant for a marked parameter or position and a call target
+    /// names every callee.
+    fn unbound_call(&mut self, callee: &Callee, call: &Call<'_>) {
         if !self.contracts.is_some_and(|c| c.any_callee_arguments()) {
             return;
         }
-        if let Some(arguments) = self.keyword_marks(call) {
+        let arguments = match callee {
+            Callee::External(symbol) => self.library_marks(call, symbol),
+            _ => self.keyword_marks(call),
+        };
+        if let Some(arguments) = arguments {
             self.unbound.push(UnboundCall {
                 span: call.span,
                 arguments: *arguments,
@@ -7838,6 +7844,7 @@ impl<'a> Extractor<'a> {
                             imports_project_module: imports
                                 && !environment::guarded_against_import_errors(self.f, bb)
                                 && self.imports_project_module(&call.passed()),
+                            arguments: self.library_marks(call, symbol),
                         });
                     }
                     if let Some(step) = call.dst.and_then(|d| self.returned.get(&d).copied())

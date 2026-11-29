@@ -3550,6 +3550,47 @@ fn steps_callee_globs() -> Vec<Step> {
     ]
 }
 
+/// A call target naming a position: a keyword binds the position of the parameter it names in
+/// the callee's signature, which another module declares, so moving that parameter changes the
+/// match.
+fn steps_positional_targets() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"second-hash\"\ntargets = ['*(1=\"#\")']\nforbidden-callers = [\"pkg.pos_use:*\"]\n"
+    );
+    let library = |params: &str| format!("def cut({params}):\n    return []\n");
+    let using = "from pkg.pos_lib import cut\n\n\ndef split(reference):\n    return cut(reference, sep=\"#\")\n";
+    vec![
+        Step::new(
+            "a keyword binds the second parameter of the callee",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/pos_lib.py", library("text, sep=\"/\"")),
+                Action::Create("pkg/pos_use.py", using.to_owned()),
+            ],
+        )
+        .present(&[("pkg/pos_use.py", "MUT204")]),
+        Step::new(
+            "the other module moves the parameter first",
+            vec![save("pkg/pos_lib.py", &library("sep=\"/\", text=\"\""))],
+        )
+        .absent(&[("pkg/pos_use.py", "MUT204")]),
+        Step::new(
+            "it moves the parameter back",
+            vec![save("pkg/pos_lib.py", &library("text, sep=\"/\""))],
+        )
+        .present(&[("pkg/pos_use.py", "MUT204")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/pos_use.py"),
+                Action::Delete("pkg/pos_lib.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/pos_use.py", "MUT204")]),
+    ]
+}
+
 /// A call target naming every callee, below a boundary scope and a private helper's caller in
 /// another module: editing only the string a helper passes to a parameter's call changes no
 /// summary, yet the scope's `EFF201` and the caller's `MUT204` follow it.
@@ -9324,6 +9365,7 @@ sessions!(editing, Session::start, {
     bases_and_attribution: steps_bases_and_attribution,
     argument_lists: steps_argument_lists,
     callee_globs: steps_callee_globs,
+    positional_targets: steps_positional_targets,
     unbound_helpers: steps_unbound_helpers,
     module_members: steps_module_members,
     enum_facts: steps_enum_facts,

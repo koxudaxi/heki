@@ -2864,10 +2864,7 @@ impl<'a> Reach<'a> {
                 chain
             };
             let (calls, reads) = match a.kind {
-                AccessKind::Call if b.calls => (
-                    b.call_targets.functions.naming_external(&a.name),
-                    Vec::new(),
-                ),
+                AccessKind::Call if b.calls => (b.call_targets.calling_external(a), Vec::new()),
                 AccessKind::Read if b.reads_targets => {
                     (Vec::new(), b.external_reads.naming_external(&a.name))
                 }

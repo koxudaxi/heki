@@ -1757,7 +1757,7 @@ pub struct ConstArg {
 
 /// A constant a call passes for a parameter ([`CallSite::arguments`]), in the kinds a call
 /// target's argument list names.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ArgValue {
     None,
     Bool(bool),
@@ -1792,11 +1792,14 @@ impl ArgValue {
 
 /// [`CallSite::arguments`]: each parameter a call target's argument list names
 /// ([`Contracts::marked_params`]) that the call binds to a constant it establishes, with it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// A parameter is keyed by its name, and also by its position (`"0"`, the receiver not
+/// counted) when the list names one: the position a constant is passed at, or that of the
+/// parameter a keyword binds where heki knows the callee's parameters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ArgumentValues(pub Vec<(String, ArgValue)>);
 
 impl ArgumentValues {
-    /// The constant passed for parameter `name`.
+    /// The constant passed for the parameter or position `name`.
     pub fn get(&self, name: &str) -> Option<&ArgValue> {
         self.0.iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
@@ -3153,7 +3156,8 @@ pub struct OptInTables {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnboundCall {
     pub span: Span,
-    /// The constants it passes so for the parameters the argument lists of call targets name.
+    /// The constants it passes for the parameters and positions the argument lists of call
+    /// targets name.
     pub arguments: ArgumentValues,
 }
 

@@ -167,12 +167,13 @@ impl ExternalNames {
                 .iter()
                 .filter(move |b| b.forbid.iter().any(|t| t == token))
         };
-        // A call target with an argument list names project functions only.
+        // A call target with an argument list names what its name before the list names.
         let matchers = |texts: Vec<&String>, context: &'static str| {
             let named = texts
                 .into_iter()
-                .filter(|t| matches!(split_arguments(t, context), Ok((_, None))))
-                .filter_map(|t| FunctionMatcher::named(t, context).ok())
+                .filter_map(|t| {
+                    FunctionMatcher::named(split_arguments(t, context).ok()?.0, context).ok()
+                })
                 .collect();
             FunctionMatchers::new(named, context).ok()
         };

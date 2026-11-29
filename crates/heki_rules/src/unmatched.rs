@@ -16,8 +16,8 @@
 //! `import-boundaries`) are judged when an entry's first name is a module of the project.
 
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, FunctionMatcher, Overrides, Subclasses, class_set, items_target,
-    parse_targets, project_classes, split_arguments, split_item,
+    Allowance, AllowanceKeys, FunctionMatcher, Overrides, Subclasses, class_set, is_position,
+    items_target, parse_targets, project_classes, split_arguments, split_item,
 };
 use crate::selection::RuleSelection;
 use crate::{
@@ -788,10 +788,9 @@ impl<'a> ProjectNames<'a> {
             }
             _ => return Ok(false),
         };
-        // A call target with an argument list names project functions only.
-        let (name, arguments) = split_arguments(entry, context)?;
+        let (name, _) = split_arguments(entry, context)?;
         let first = name.split('.').next().unwrap_or(name);
-        if arguments.is_some() || name.contains(':') || self.project_modules.contains(first) {
+        if name.contains(':') || self.project_modules.contains(first) {
             return Ok(false);
         }
         let matcher = FunctionMatcher::named(name, context)?;
@@ -1068,7 +1067,11 @@ fn judge<'a>(
         None => names_definition(cx, names, definition, name, context)?,
     };
     if matched {
-        let parameters: Vec<String> = arguments.into_iter().flatten().map(|(p, _)| p).collect();
+        // A position is bound to whatever parameter the callee has there.
+        let parameters: Vec<String> = (arguments.into_iter().flatten())
+            .map(|(p, _)| p)
+            .filter(|p| !is_position(p))
+            .collect();
         if parameters.is_empty() || takes_parameters(cx, names, name, &parameters, context)? {
             return Ok(None);
         }

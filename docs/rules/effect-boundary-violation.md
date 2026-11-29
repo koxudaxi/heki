@@ -62,8 +62,8 @@ count for a read.
     argument list names only the calls passing its
     constants, as for `MUT204`. An entry also names a function or class outside the project by
     its full dotted name (`os.getenv`, `platform.*`), or every private member outside the project
-    (`<external>._*`, as for `MUT204`); a dotted suffix, a leading glob, a module part, or an
-    argument list does not. With `references = "calls"`, a reached function handing a target on to be called
+    (`<external>._*`, as for `MUT204`), also with an argument list (`'os.getenv("HOME")'`); a
+    dotted suffix, a leading glob, or a module part does not. With `references = "calls"`, a reached function handing a target on to be called
     later (passed, stored, returned, yielded, raised, or held by such a display) counts too, as
     for `MUT204` ("`render` hands on `pkg.core.decide`"), with `"calls-and-bases"` a class
     statement naming a class target among its bases ("`render` subclasses `pkg.core.Rule`"), and
