@@ -39,11 +39,8 @@ pub struct Exempted {
 /// The function a report is in, as the index keys it.
 fn function_of(index: &ProjectIndex, d: &Diagnostic) -> Option<FuncKey> {
     let module = &index.files.get(d.path.as_path())?.module_name;
-    let qualname = if d.qualname.is_empty() {
-        "<module>"
-    } else {
-        &d.qualname
-    };
+    let qualname = Some(d.qualname.as_str()).filter(|q| !q.is_empty());
+    let qualname = qualname.unwrap_or("<module>");
     Some(FuncKey {
         module: module.clone(),
         qualname: qualname.to_owned(),
@@ -215,7 +212,7 @@ pub(crate) fn exempted(
         out.hidden.push((d.clone(), at));
     }
     if unused {
-        out.unused = unused_decorators(&graph, &hidden, &by_kind, &budget);
+        out.unused = unused_decorators(&graph, &hidden, &by_kind, &budget).unwrap_or_default();
     }
     out
 }
@@ -241,11 +238,10 @@ fn nearest_carrier<'i>(
     let next = |k: &'i FuncKey, out: &mut Vec<&'i FuncKey>| {
         graph.next(downward, k, out);
         let mut nearest = nearest.borrow_mut();
-        let Some(at) = nearest.get(k).cloned() else {
-            return;
-        };
-        for w in out.iter() {
-            nearest.entry(w).or_insert_with(|| at.clone());
+        if let Some(at) = nearest.get(k).cloned() {
+            for w in out.iter() {
+                nearest.entry(w).or_insert_with(|| at.clone());
+            }
         }
     };
     let _ = walk::reach_breadth_first(budget, starts, next, |_| Visit::<()>::Expand);
@@ -263,30 +259,13 @@ fn unused_decorators<'i>(
     hidden: &[Diagnostic],
     by_kind: &BTreeMap<&'static str, Carriers<'i>>,
     budget: &Budget,
-) -> Vec<DecoratorAt> {
-    let index = graph.index;
+) -> Option<Vec<DecoratorAt>> {
     let mut all: BTreeMap<&DecoratorAt, bool> = BTreeMap::new();
     for (&kind, carriers) in by_kind {
         let reports: Vec<&Diagnostic> = (hidden.iter())
             .filter(|d| kind_of(d) == Some(kind))
             .collect();
-        let mut related: FxHashSet<FuncKey> = FxHashSet::default();
-        let starts: Vec<&FuncKey> = (reports.iter())
-            .filter_map(|d| function_of(index, d))
-            .filter_map(|f| {
-                related.extend(with_enclosing(&f));
-                graph.node(&f)
-            })
-            .collect();
-        let below = exempt_from_below(kind);
-        let next = |k, out: &mut Vec<_>| graph.next(below, k, out);
-        let reached = walk::reach(budget, starts, next, |k: &FuncKey| {
-            related.extend(with_enclosing(k));
-            Visit::<()>::Expand
-        });
-        if reached == Answer::Open {
-            return Vec::new();
-        }
+        let related = related_functions(graph, &reports, exempt_from_below(kind), budget)?;
         let files: FxHashSet<&std::path::Path> = if kind == IMPORT_BOUNDARIES {
             (reports.iter()).flat_map(|d| chain_paths(d)).collect()
         } else {
@@ -299,10 +278,37 @@ fn unused_decorators<'i>(
             }
         }
     }
-    (all.into_iter())
-        .filter(|(_, used)| !used)
-        .map(|(a, _)| a.clone())
-        .collect()
+    Some(
+        (all.into_iter())
+            .filter(|(_, used)| !used)
+            .map(|(a, _)| a.clone())
+            .collect(),
+    )
+}
+
+/// The functions `reports` relate to: those they are in, the scopes around them, and those one
+/// walk reaches from them (down to the functions they run when `below`, else up to those
+/// running them). `None` when the walk ran out of `budget`.
+fn related_functions(
+    graph: &Graph<'_>,
+    reports: &[&Diagnostic],
+    below: bool,
+    budget: &Budget,
+) -> Option<FxHashSet<FuncKey>> {
+    let mut related: FxHashSet<FuncKey> = FxHashSet::default();
+    let starts: Vec<&FuncKey> = (reports.iter())
+        .filter_map(|d| function_of(graph.index, d))
+        .filter_map(|f| {
+            related.extend(with_enclosing(&f));
+            graph.node(&f)
+        })
+        .collect();
+    let next = |k, out: &mut Vec<_>| graph.next(below, k, out);
+    let reached = walk::reach(budget, starts, next, |k: &FuncKey| {
+        related.extend(with_enclosing(k));
+        Visit::<()>::Expand
+    });
+    (reached != Answer::Open).then_some(related)
 }
 
 /// The project call graph both ways.
