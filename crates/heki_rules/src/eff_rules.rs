@@ -3458,7 +3458,7 @@ impl<'a> Reach<'a> {
             let call = a.kind == AccessKind::Call;
             if call && b.allows_symbol(&a.name) {
                 let noted = b.calls && !b.call_targets.calling_external(a).is_empty()
-                    || b.forbids_environment(cx, a);
+                    || b.forbids_environment(cx, a).is_some();
                 if b.marks.callees.is_on() && noted {
                     b.mark_named(&a.name, &a.name);
                 }
