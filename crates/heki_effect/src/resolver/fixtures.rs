@@ -238,7 +238,7 @@ impl PytestDecls {
                     kwargs,
                     ..
                 } => {
-                    let Some(recv) = read_names.of(*recv) else {
+                    let Some(recv) = read_names.dotted(*recv) else {
                         continue;
                     };
                     (format!("{recv}.{method}"), args, kwargs)
@@ -259,7 +259,7 @@ impl PytestDecls {
                     }
                     // The name the callee reads, through the body's own names for it (`local =
                     // params` in a class body).
-                    let read = callee_var.and_then(|v| read_names.of(v));
+                    let read = callee_var.and_then(|v| read_names.dotted(v));
                     (read.unwrap_or_else(|| callee.clone()), args, kwargs)
                 }
                 _ => continue,
@@ -324,7 +324,7 @@ impl<'b> ReadNames<'b> {
         matches!(def, Some(InstKind::AttrLoad { attr, .. }) if attr == "parametrize")
     }
 
-    fn of(&mut self, var: VarId) -> Option<String> {
+    fn dotted(&mut self, var: VarId) -> Option<String> {
         let start = self.shape.copy_root(var);
         let mut attrs: Vec<&'b str> = Vec::new();
         let mut v = start;
