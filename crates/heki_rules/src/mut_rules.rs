@@ -21,10 +21,8 @@ use heki_effect::{
     initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::HekiConfig;
-use heki_ir::walk::{
-    self, Answer, Budget, Def, FnShape, Join, Sparse, Use, Visit, fixpoint, reach,
-};
-use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, VarId};
+use heki_ir::walk::{self, Answer, Budget, FnShape, Join, Sparse, Use, Visit, fixpoint, reach};
+use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -4449,6 +4447,13 @@ impl PartialEq for TupleOrigin<'_> {
     }
 }
 
+/// What defines a value whose tuples [`Mut202Fn::tuple_facts`] decides.
+#[derive(Clone, Copy)]
+enum TupleSite<'f> {
+    Phi(&'f PhiNode),
+    Inst(&'f Inst),
+}
+
 /// The tuples a value may be ([`TupleOrigin`]); past [`readonly::MAX_ITEM_ENTRIES`] of them,
 /// `open`: a tuple whose positions are unknown.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -4955,11 +4960,17 @@ impl<'a> Mut202Fn<'a> {
     fn tuple_facts(&self) -> Answer<FxHashMap<VarId, TupleOrigins<'a>>> {
         let shape = &self.ix.shape;
         let f = self.f;
-        let vars: Vec<VarId> = (f.blocks.iter())
+        let sites: Vec<(VarId, TupleSite)> = (f.blocks.iter())
             .flat_map(|b| {
-                (b.phis.iter().map(|p| p.dst)).chain(b.insts.iter().filter_map(|i| i.kind.dst()))
+                let phis = b.phis.iter().map(|p| (p.dst, TupleSite::Phi(p)));
+                phis.chain(
+                    b.insts
+                        .iter()
+                        .filter_map(|i| Some((i.kind.dst()?, TupleSite::Inst(i)))),
+                )
             })
             .collect();
+        let vars: Vec<VarId> = sites.iter().map(|(v, _)| *v).collect();
         let index: FxHashMap<VarId, usize> =
             vars.iter().enumerate().map(|(i, v)| (*v, i)).collect();
         let readers = |i: usize, out: &mut Vec<usize>| {
@@ -4980,21 +4991,17 @@ impl<'a> Mut202Fn<'a> {
         };
         let transfer = |i: usize, known: &walk::Facts<TupleOrigins<'a>>| {
             let of = |w: VarId| index.get(&w).and_then(|j| known.get(*j));
-            let found = match shape.def(vars[i]) {
-                Def::Phi(b, k) => {
+            let found = match sites[i].1 {
+                TupleSite::Phi(phi) => {
                     let mut joined = TupleOrigins::default();
-                    for (_, v) in &f.block(b).phis[k as usize].incoming {
+                    for (_, v) in &phi.incoming {
                         if let Some(t) = of(*v) {
                             joined.join(t);
                         }
                     }
                     joined
                 }
-                Def::Inst(b, k) => {
-                    let inst = &f.block(b).insts[k as usize];
-                    self.inst_tuples(inst, of)?
-                }
-                Def::Param | Def::None => return None,
+                TupleSite::Inst(inst) => self.inst_tuples(inst, of)?,
             };
             (!found.is_empty()).then_some(found)
         };
