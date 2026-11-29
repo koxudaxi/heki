@@ -697,10 +697,12 @@ fn a_module_handed_to_a_helper_runs_the_functions_the_helper_calls_of_it() {
         r("EFF201", "run_hand_on", "write"),
         r("EFF201", "run_import_attribute", "write"),
         // Every return of the function gives the module.
+        // The library method calls the function it is handed once per item, through a
+        // parameter heki binds to nothing: a call the boundary cannot judge.
+        unresolved("run_library_method", "fn"),
         r("EFF201", "run_loaded", "write"),
         r("EFF201", "run_method", "write"),
         r("EFF201", "run_module", "write"),
-        // Nothing for `run_library_method`: the method handed the function is a library one.
         // The scope's own parameter: its callers are outside the reach.
         unresolved("run_own", "name"),
         // The parameter is rebound before the call: what the call passes is not called.

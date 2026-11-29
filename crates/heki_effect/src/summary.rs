@@ -4352,6 +4352,7 @@ impl<'a> Extractor<'a> {
             once_loops: 0,
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,
+            worker_unstarted: false,
             binds_recv: false,
             handed_callable: None,
             per_item: None,
@@ -7691,6 +7692,28 @@ impl<'a> Extractor<'a> {
     /// block `bb` when heki resolves it to no function, or to a library name the catalog has no
     /// entry for.
     fn note_blind(&mut self, bb: BlockId, name: &str, callee: &Callee, call: &Call<'_>) {
+        let subject = (call.value, call.recv_var);
+        self.note_blind_of(
+            bb,
+            name,
+            callee,
+            subject,
+            (call.span, call.is_awaited),
+            false,
+        );
+    }
+
+    /// [`Self::note_blind`] of a call of `subject` (the value called, or the receiver whose
+    /// member `name` is called) at `(span, is_awaited)`, run on a worker with `on_worker`.
+    fn note_blind_of(
+        &mut self,
+        bb: BlockId,
+        name: &str,
+        callee: &Callee,
+        (value, recv_var): (Option<VarId>, Option<VarId>),
+        (span, is_awaited): (Span, bool),
+        on_worker: bool,
+    ) {
         let member = name;
         // The method called, or the value called when it is a dotted name (`handler`), not an
         // expression computing it (`make()`, `xs[0]`).
@@ -7708,9 +7731,8 @@ impl<'a> Extractor<'a> {
             }
             Callee::TooMany(_) | Callee::Unresolved => Blind::Unresolved {
                 name: name(),
-                reason: call
-                    .recv_var
-                    .or(call.value)
+                reason: recv_var
+                    .or(value)
                     .map_or(UnresolvedReason::UntypedValue, |subject| {
                         self.unresolved_reason(callee, subject)
                     }),
@@ -7720,18 +7742,50 @@ impl<'a> Extractor<'a> {
                 },
             },
         };
-        let params =
-            (call.value.filter(|_| call.recv_var.is_none())).map_or(0, |v| self.one_of_params(v));
-        let receiver_params = (call.recv_var.filter(|_| call.value.is_none()))
+        let params = (value.filter(|_| recv_var.is_none())).map_or(0, |v| self.one_of_params(v));
+        let receiver_params = (recv_var.filter(|_| value.is_none()))
             .map_or(0, |recv| self.member_params(recv, member));
         self.blind.push(BlindCall {
-            span: call.span,
+            span,
             loop_depth: self.shape.loop_depth(bb),
-            is_awaited: call.is_awaited,
+            is_awaited,
+            on_worker,
             blind,
             params,
             receiver_params,
         });
+    }
+
+    /// [`FileSummary::blind_calls`]: the callable `var` an API runs for `call` (with `runner`)
+    /// when heki resolves it to no function, named by the method of a bound method or by the
+    /// variable holding it.
+    fn note_blind_callable(
+        &mut self,
+        bb: BlockId,
+        var: VarId,
+        callee: &Callee,
+        (call, runner): (&Call<'_>, Runner),
+    ) {
+        if !matches!(callee, Callee::TooMany(_) | Callee::Unresolved) {
+            return;
+        }
+        let (name, subject) = match self.bound_method(var) {
+            Some((recv, method)) => (Some(method), (None, Some(recv))),
+            None => {
+                let name = self.f.var_name(self.shape.copy_root(var));
+                (name.map(str::to_owned), (Some(var), None))
+            }
+        };
+        let at = (call.span, call.is_awaited);
+        let on_worker = runner == Runner::Worker;
+        self.note_blind_of(
+            bb,
+            name.as_deref().unwrap_or(""),
+            callee,
+            subject,
+            at,
+            on_worker,
+        );
     }
 
     /// The parameters `recv` is one of on every path ([`Self::one_of_params`]) when the
@@ -7921,6 +7975,7 @@ impl<'a> Extractor<'a> {
                         once_loops: 0,
                         runner: Runner::Caller,
                         offloads_to: OffloadsTo::Thread,
+                        worker_unstarted: false,
                         binds_recv: false,
                         handed_callable: None,
                         per_item: None,
@@ -8444,7 +8499,9 @@ impl<'a> Extractor<'a> {
     }
 
     /// The site of `callees` an offloading API runs on a worker thread for `call`
-    /// (`Runner::Worker`).
+    /// (`Runner::Worker`). The offloading decorators wrap the function in an `async` callable
+    /// (`sync_to_async`, `asyncify`): calling it returns a coroutine, which starts the worker
+    /// once it runs.
     fn worker_site(&mut self, bb: BlockId, callees: Vec<BoundCallee>, call: &Call<'_>) {
         if callees.is_empty() {
             return;
@@ -8458,8 +8515,50 @@ impl<'a> Extractor<'a> {
         self.sites.push(CallSite {
             recv_is_self: call.recv_is_self,
             runner: Runner::Worker,
+            worker_unstarted: self.never_runs(call),
             ..site
         });
+    }
+
+    /// Whether the caller never runs the coroutine `call` returns: the call is not awaited, and
+    /// nothing reads its value but copies of it and the caller's `return`. Any other use (an
+    /// `await` later, `asyncio.gather`, a task, a list of coroutines, a callee it is passed to)
+    /// may run it.
+    fn never_runs(&self, call: &Call<'_>) -> bool {
+        if call.is_awaited {
+            return false;
+        }
+        let uses = |v: VarId| self.uses.get(&v).into_iter().flatten();
+        let copy_of = |u: &&InstKind| match u {
+            InstKind::Copy { dst, .. } => Some(*dst),
+            _ => None,
+        };
+        let read = heki_ir::walk::reach(
+            &self.walk_budget,
+            call.dst,
+            |v, next| next.extend(uses(v).filter_map(copy_of)),
+            |v| {
+                let used = uses(v).any(|u| copy_of(u).is_none());
+                if used || self.flow_uses().contains(&v) && !self.only_returned(v) {
+                    heki_ir::walk::Visit::Stop(())
+                } else {
+                    heki_ir::walk::Visit::Expand
+                }
+            },
+        );
+        read == Answer::Known(None)
+    }
+
+    /// Whether no phi and no terminator but a `return` reads `v`.
+    fn only_returned(&self, v: VarId) -> bool {
+        self.f.blocks.iter().all(|b| {
+            let merged = (b.phis.iter()).any(|p| p.incoming.iter().any(|(_, x)| *x == v));
+            let tested = matches!(
+                b.terminator,
+                Terminator::Branch { cond, .. } | Terminator::Raise(Some(cond)) if cond == v
+            );
+            !merged && !tested
+        })
     }
 
     /// A callable the callees of `call` run at the call ([`Handing`]), when it is a project
@@ -8523,6 +8622,11 @@ impl<'a> Extractor<'a> {
                 (callable, passed, runner, per_item, symbol, false)
             }
         };
+        // An API returning a coroutine starts the worker once the coroutine runs
+        // (`asyncio.to_thread(f)`); a pool's `submit` and `map` start it at the call.
+        let worker_unstarted = runner == Runner::Worker
+            && (self.cx.kb.lookup(api)).is_some_and(|e| e.returns_coroutine())
+            && self.never_runs(call);
         // An API's callable is one of the call's arguments.
         let position = (runner != Runner::Helper)
             .then(|| call.args.iter().position(|a| *a == callable))
@@ -8549,6 +8653,13 @@ impl<'a> Extractor<'a> {
             None => self.callable_callee(target),
         };
         let Callee::Project(targets, _) = &callee else {
+            if member.is_none()
+                && runner != Runner::Helper
+                && !worker_unstarted
+                && self.opt_in.blind_spots
+            {
+                self.note_blind_callable(bb, target, &callee, (call, runner));
+            }
             return None;
         };
         // A generator function's body runs where what it returns is iterated, and an `async
@@ -8644,6 +8755,7 @@ impl<'a> Extractor<'a> {
         handed_site.handed_callable = position;
         handed_site.per_item = per_item;
         handed_site.offloads_to = offloads_to;
+        handed_site.worker_unstarted = worker_unstarted;
         bind_pickled_copies(handed_site);
         // The callables the callees call of what they are handed run where the callees run.
         if runner == Runner::Worker {
@@ -8651,6 +8763,7 @@ impl<'a> Extractor<'a> {
                 if run_by_callee.runner == Runner::Helper {
                     run_by_callee.runner = Runner::Worker;
                     run_by_callee.offloads_to = offloads_to;
+                    run_by_callee.worker_unstarted = worker_unstarted;
                     bind_pickled_copies(run_by_callee);
                 }
             }
@@ -8948,6 +9061,7 @@ impl<'a> Extractor<'a> {
             once_loops: self.guards.once_loops_at(&cx, bb, self.loops_around(bb)),
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,
+            worker_unstarted: false,
             binds_recv: false,
             handed_callable: None,
             per_item: None,
@@ -10439,6 +10553,7 @@ fn role_site(
         once_loops: 0,
         runner: site.runner,
         offloads_to: site.offloads_to,
+        worker_unstarted: site.worker_unstarted,
         binds_recv: site.binds_recv,
         handed_callable: site.handed_callable,
         per_item: site.per_item.clone(),
