@@ -1936,6 +1936,37 @@ mod tests {
     };
 
     #[test]
+    fn literals_order_by_kind_then_value_and_agree_with_equality() {
+        use LiteralValue::{Bool, Float, Int, Str};
+        let mut literals = vec![
+            Str("b".into()),
+            Float(1.5),
+            Int(2),
+            Bool(true),
+            Str("a".into()),
+            Float(-0.5),
+            Int(-1),
+            Bool(false),
+        ];
+        literals.sort();
+        assert_eq!(
+            literals,
+            [
+                Bool(false),
+                Bool(true),
+                Int(-1),
+                Int(2),
+                Float(-0.5),
+                Float(1.5),
+                Str("a".into()),
+                Str("b".into()),
+            ]
+        );
+        assert_eq!(Float(0.0).cmp(&Float(-0.0)), std::cmp::Ordering::Equal);
+        assert_eq!(Float(0.0), Float(-0.0));
+    }
+
+    #[test]
     fn layer1_downgrades_entries_past_verified_max_python() {
         let kb = EffectiveSoundnessKb::materialize(
             vec![

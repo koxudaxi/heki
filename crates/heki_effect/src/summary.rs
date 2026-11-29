@@ -34,8 +34,8 @@ use crate::readonly::{
 };
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
-    self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, TypeCtx, Val, func_qualname,
-    is_generator_function, is_overload, self_aliases,
+    self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, Recv, TypeCtx, Val,
+    func_qualname, is_generator_function, is_overload, self_aliases,
 };
 use crate::types::{Held, HeldKeywords, Ty};
 use crate::witness;
@@ -5999,7 +5999,10 @@ impl<'a> Extractor<'a> {
                     None => self.cx.called_keywords(callable),
                 };
                 let target = match (callee_var, &partial) {
-                    (Some(_), Some(p)) => (self.cx).partial_targets(&p.names, p.held, &p.keywords),
+                    (Some(_), Some(p)) => {
+                        let named = |c: &str| self.cx.call_targets(Some(Recv::Ref(c)));
+                        (self.cx).partial_targets(&p.names, p.held, &p.keywords, named)
+                    }
                     (Some(_), None) => self.cx.resolve_call(callable),
                     // Non-inlined comprehension (Python 3.11, `__comp_<function id>`) runs
                     // immediately.

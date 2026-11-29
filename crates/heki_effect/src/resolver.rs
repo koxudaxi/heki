@@ -12399,22 +12399,24 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// What calling a `functools.partial` object of one of the named objects `callables`, holding
-    /// `held` and `keywords`, runs: what calling the callable runs, with the call's own positions
-    /// and the keywords. Held positions shift the call's past ones heki does not know. A library
-    /// callable runs only while every keyword held is a constant ([`HeldKeywords::all_constant`]),
-    /// which the catalog reads as a call passing it: by another value the catalog may choose a
-    /// case, and the library may call it. A project class is constructed either way.
+    /// `held` and `keywords`, runs, `targets` giving what calling a callable runs: that, with the
+    /// call's own positions and the keywords. Held positions shift the call's past ones heki does
+    /// not know. A library callable runs only while every keyword held is a constant
+    /// ([`HeldKeywords::all_constant`]), which the catalog reads as a call passing it: by another
+    /// value the catalog may choose a case, and the library may call it. A project class is
+    /// constructed either way.
     pub(crate) fn partial_targets(
         &self,
         callables: &[String],
         held: Held,
         keywords: &HeldKeywords,
+        targets: impl Fn(&str) -> Callee,
     ) -> Callee {
         if held == Held::Positions {
             return Callee::Unresolved;
         }
         let constant = keywords.all_constant(|f| self.kb.decides_flag(f));
-        named_targets(callables, |c| match self.call_targets(Some(Recv::Ref(c))) {
+        named_targets(callables, |c| match targets(c) {
             Callee::External(_)
                 if !constant && !matches!(self.called_symbol(c), Symbol::Class(_)) =>
             {
@@ -12485,7 +12487,8 @@ impl<'a> TypeCtx<'a> {
                 Symbol::Global(_)
                     if let Some((callable, held, keywords)) = self.global_partial(fqn) =>
                 {
-                    self.partial_targets(Ty::named(&callable), held, &keywords)
+                    let named = |c: &str| self.definition_targets(c, self.called_symbol(c));
+                    self.partial_targets(Ty::named(&callable), held, &keywords, named)
                 }
                 symbol => self.definition_targets(fqn, symbol),
             },
@@ -12831,6 +12834,7 @@ impl<'a> TypeCtx<'a> {
                     std::slice::from_ref(&callable),
                     partial.held(),
                     &partial.keywords,
+                    |c| self.call_targets(Some(Recv::Ref(c))),
                 ),
                 None => Callee::Unresolved,
             }
@@ -12885,16 +12889,17 @@ impl<'a> TypeCtx<'a> {
             else {
                 return HeldKeywords::default();
             };
-            let of_class =
-                |c: &String| {
-                    let alias = self.project.class_aliases(c, method);
-                    match alias.and_then(|a| a.partial) {
-                        Some(p) => p.keywords.over(&self.called_keywords(Some(&Val::Ref(
-                            self.project.object_named(&p.callable),
-                        )))),
-                        None => HeldKeywords::default(),
-                    }
+            let of_class = |c: &String| {
+                let Some(p) = self
+                    .project
+                    .class_aliases(c, method)
+                    .and_then(|a| a.partial)
+                else {
+                    return HeldKeywords::default();
                 };
+                let callable = Val::Ref(self.project.object_named(&p.callable));
+                p.keywords.over(&self.called_keywords(Some(&callable)))
+            };
             (classes.iter().map(of_class))
                 .reduce(|a, b| a.join(&b))
                 .unwrap_or_default()
