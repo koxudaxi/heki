@@ -60,10 +60,10 @@ count for a read.
     the protocol, and `allowed-callees` naming the declaration or every method the call may run
     allows it; `reads-targets` reads through such a value as `MUT203` does. An entry with an
     argument list names only the calls passing its
-    constants, as for `MUT204`. An entry also names a function or class outside the project by
+    values (constants, comparisons, exclusions, `<dynamic>`), as for `MUT204`. An entry also names a function or class outside the project by
     its full dotted name (`os.getenv`, `platform.*`), or every private member outside the project
-    (`<external>._*`, as for `MUT204`); a dotted suffix, a leading glob, a module part, or an
-    argument list does not. With `references = "calls"`, a reached function handing a target on to be called
+    (`<external>._*`, as for `MUT204`), also with an argument list (`'os.getenv("HOME")'`); a
+    dotted suffix, a leading glob, or a module part does not. With `references = "calls"`, a reached function handing a target on to be called
     later (passed, stored, returned, yielded, raised, or held by such a display) counts too, as
     for `MUT204` ("`render` hands on `pkg.core.decide`"), with `"calls-and-bases"` a class
     statement naming a class target among its bases ("`render` subclasses `pkg.core.Rule`"), and
@@ -123,9 +123,19 @@ chain is a shortest one. The search does not enter:
 - `async def` functions called without `await` (calling one only creates a coroutine), and
   generators that are not iterated (calling a generator function only creates the generator;
   its body is searched where it is iterated, as for `EFF101`, and a generator a function
-  returns where the object it returns is iterated);
-- functions an offloading decorator or API runs on another thread (`@sync_to_async`,
-  `asyncio.to_thread(f)`, ...).
+  returns where the object it returns is iterated).
+
+A function a worker runs (`pool.submit(step.execute, x)`, `executor.map(f, xs)`,
+`asyncio.to_thread(f)`, `loop.run_in_executor(None, f)`, a function `@sync_to_async` decorates) is
+searched like a call of it: what it does happens, on another thread or process. Its blocking
+calls are no blocking effect of the scope: they make the worker's thread wait, not the scope's.
+A process worker (`ProcessPoolExecutor`) works on copies of the arguments and on module state of
+its own process, so its writes and the changes of what it is handed do not count either; what it
+runs (its reads, calls, I/O, and environment reads) does. `asyncio.to_thread(f)` and a call of a
+function an offloading decorator wraps return a coroutine that starts the worker once it runs: a
+scope that builds it without awaiting it, or only returns it, starts no worker, so `f` is not
+searched there; one awaited, gathered, or made a task is. A pool's `submit` and `map` and
+`loop.run_in_executor` start the worker at the call.
 
 A call or a read outside the project counts only when heki resolves it to the name: through
 imports and aliases of the module, never by an attribute name computed at run time or on an
@@ -147,8 +157,9 @@ report.
 
 With `unresolved = "report"`, the boundary also reports what it cannot judge in the reach: a call
 heki resolves to no function (`HANDLERS[kind](...)` on a table something changes, a parameter
-called), a function it does not model (`eval`, a body too large) or whose body only a stub
-declares, and a write of an attribute `write-targets` or `write-universe` names on an object of
+called, a function a worker or a builtin is handed to run, `pool.submit(job, x)` of an
+unannotated `job`), a function it does not model (`eval`, a body too large) or whose body only a
+stub declares, and a write of an attribute `write-targets` or `write-universe` names on an object of
 unknown class or under a name computed at run time (`thing.required = True` of an unannotated
 `thing`, `setattr(thing, name, v)`), and a read of an attribute `read-targets` (with
 `reads-targets`) or `read-universe` names on an object of unknown class (`other.debug` of an
@@ -158,7 +169,12 @@ of unknown class (`getattr(config, name)`, `hasattr(config, name)`, `config.__di
 the `__dict__` or `vars(config)` used whole: anything but a read or write of one key, an `in`
 test, or iterating its keys); a class's own initialization is none, so constructing an
 object whose initializer runs `setattr(self, name, v)` or `getattr(self, name)`, itself or in a
-helper it hands `self` to, is not reported. A call that may run more functions than heki follows
+helper it hands `self` to, is not reported. Nor is an access that the allowances name for
+every class it may be of: `allow-writes = ["*.updated_at"]` allows `thing.updated_at = now` on
+an object of unknown class, and `allow-writes = ["Model.updated_at"]` does where only `Model`
+entries name `updated_at` (`write-universe = ["Model.*"]`), not where `Other.*` does too; an
+attribute name computed at run time needs an allowance naming every attribute (`Model.*`). A
+call that may run more functions than heki follows
 (eight: the implementations of a method, the getters of a property, or the values of a table or
 a name, `for step in STEPS: step.run(state)` over a table of many steps) is judged when
 `allowed-callees` names every one of them, since the search would not enter them; one value

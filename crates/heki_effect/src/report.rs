@@ -148,7 +148,7 @@ fn boundary_steps(
     gaps: &mut impl FnMut(MustGap) -> ControlFlow<()>,
 ) -> ControlFlow<(), bool> {
     let mut open = false;
-    if !site.runs_targets_here() {
+    if !index.runs_targets_at(site) {
         return ControlFlow::Continue(open);
     }
     for bc in site.project_callees() {

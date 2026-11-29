@@ -43,11 +43,11 @@ use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, ArgValue, AttrKeyPath, BoundCallee, CallHop,
     CallSite, CallTarget, CallTests, CellChange, ComputedRead, Construction, ContainerParams,
     ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, FileSummary, FuncKey,
-    GuardSubject, HandedState, Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven,
-    ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts,
-    OverrideRoles, PerItem, ProjectDecls, ReadKind, ReturnsNew, Runner, SharedLine, SharedState,
-    SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff,
-    Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
+    GuardSubject, HandedBy, HandedState, Implementers, InputGuard, Items, KeptFacts, ListedCache,
+    MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts,
+    OverrideRoles, ParamCall, PerItem, ProjectDecls, ReadKind, ReturnsNew, Runner, SharedLine,
+    SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
+    UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
 };
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
@@ -200,7 +200,7 @@ fn extract_module(
     opt_in: OptInFacts,
     seeded: Option<&crate::resolver::SeededParams>,
 ) -> FileSummary {
-    let cx = TypeCtx::new(input, decls, kb)
+    let mut cx = TypeCtx::new(input, decls, kb)
         .with_layer1(soundness)
         .with_seeded(seeded);
     let mut file = FileSummary {
@@ -209,6 +209,17 @@ fn extract_module(
         content_hash: input.content_hash.clone(),
         ..FileSummary::default()
     };
+    let lambda_scopes = contracts.map_or(&[][..], |c| c.lambda_scopes());
+    if !lambda_scopes.is_empty() {
+        let held = crate::lambdas::held_lambdas(input.ir);
+        cx.lambda_params = crate::lambdas::lambda_param_types(&cx, &held, lambda_scopes);
+        let holders: BTreeSet<String> = (held.into_iter())
+            .filter_map(|l| l.holder.map(|(name, _)| name))
+            .collect();
+        if !holders.is_empty() {
+            file.opt_in_tables_mut().lambda_holders = holders;
+        }
+    }
     // `typing.overload` signatures are replaced by the implementation when it is defined: only
     // the implementation runs.
     let implemented: FxHashSet<&str> = input
@@ -616,6 +627,8 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         .extend(other.transitive_exec_effects);
     into.add_ways_of(&other.exec_chains, other.witness_ways.as_deref());
     into.must_exec = Some(Box::new(MustExec::of_name_bound_twice()));
+    // Which definition a caller runs is not known: neither one's calls of its parameters.
+    into.param_calls = None;
     into.mutates_params |= other.mutates_params;
     // Typed only where both definitions type it.
     into.typed_params &= other.typed_params;
@@ -627,9 +640,10 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     into.entry_change_params |= other.entry_change_params;
     for (i, paths) in other.mutated_param_paths {
         let memos = other.memo_param_paths.as_deref().and_then(|m| m.get(&i));
+        let keys = other.param_store_keys.as_deref().and_then(|k| k.get(&i));
         for path in paths {
             let memo = memos.is_some_and(|m| m.contains(&path));
-            into.note_param_change(i, path, memo);
+            into.note_keyed_param_change(i, path, memo, keys);
         }
     }
     for (i, attrs) in other.changed_param_attrs {
@@ -1989,8 +2003,13 @@ impl<'a> Extractor<'a> {
     /// The project classes `var` may be an instance of: one, the members of a union, or a
     /// protocol with the classes implementing it structurally.
     fn project_classes(&self, var: VarId) -> Vec<String> {
+        self.project_classes_in(self.pos.0, var)
+    }
+
+    /// [`Self::project_classes`] in block `bb`.
+    fn project_classes_in(&self, bb: BlockId, var: VarId) -> Vec<String> {
         let project = self.cx.project;
-        match self.val(var) {
+        match self.val_in(bb, var) {
             Some(Val::Inst(c, _)) if project.is_project_class(c) => {
                 let mut out = vec![c.clone()];
                 out.extend(
@@ -2583,14 +2602,19 @@ impl<'a> Extractor<'a> {
     /// project classes it may be that hold items ([`ProjectDecls::holds_items`]). Only with an
     /// ownership contract, whose targets alone name items.
     fn items_of(&self, var: VarId) -> Option<ObjAttr> {
+        self.items_of_in(self.pos.0, var)
+    }
+
+    /// [`Self::items_of`] in block `bb`.
+    fn items_of_in(&self, bb: BlockId, var: VarId) -> Option<ObjAttr> {
         if !self.ownership {
             return None;
         }
         // `super()` is the method's own `self`, an instance of the method's class.
         let own = self.f.params.first().map(|p| p.var);
-        let (classes, holder) = match (self.val(var), own) {
+        let (classes, holder) = match (self.val_in(bb, var), own) {
             (Some(Val::Super(owner)), Some(own)) => (vec![owner.clone()], own),
-            _ => (self.project_classes(var), var),
+            _ => (self.project_classes_in(bb, var), var),
         };
         let classes: Vec<String> = (classes.into_iter())
             .filter(|c| self.cx.project.holds_items(c))
@@ -3345,6 +3369,7 @@ impl<'a> Extractor<'a> {
             }
         }
         self.must_through_one_of();
+        self.param_call_facts();
         if self.contracts.is_some_and(|c| c.import_probes()) {
             self.import_probes();
         }
@@ -4352,8 +4377,10 @@ impl<'a> Extractor<'a> {
             once_loops: 0,
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,
+            worker_unstarted: false,
             binds_recv: false,
             handed_callable: None,
+            handed_by: None,
             per_item: None,
             dispatch: None,
             result_discarded: false,
@@ -4397,6 +4424,7 @@ impl<'a> Extractor<'a> {
                 name: fqn.clone(),
                 span,
                 imports_project_module: false,
+                arguments: None,
             });
         }
     }
@@ -4438,6 +4466,7 @@ impl<'a> Extractor<'a> {
                 name,
                 span,
                 imports_project_module: false,
+                arguments: None,
             });
         }
     }
@@ -6540,8 +6569,16 @@ impl<'a> Extractor<'a> {
 
     /// The function's own change, at `span`, of parameter `i` at `path`.
     fn mutate_param(&mut self, i: u8, path: String, span: Span) {
+        self.mutate_param_keyed(i, path, None, span);
+    }
+
+    /// [`Self::mutate_param`]; `key`: the constant key of the item a change of the parameter
+    /// itself stores or removes ([`EffectSummary::param_store_keys`]).
+    fn mutate_param_keyed(&mut self, i: u8, path: String, key: Option<&str>, span: Span) {
         let memo = self.memo_fills.contains(&self.pos);
-        self.summary.note_param_change(i, path, memo);
+        let keys =
+            (self.ownership && path.is_empty()).then(|| BTreeSet::from([key.map(str::to_owned)]));
+        (self.summary).note_keyed_param_change(i, path, memo, keys.as_ref());
         self.summary
             .param_change_sites
             .entry(i)
@@ -7316,7 +7353,7 @@ impl<'a> Extractor<'a> {
                         changes.entry(i).or_default().insert(span);
                     }
                 }
-                self.mutate_param(i, String::new(), span);
+                self.mutate_param_keyed(i, String::new(), item_key.0.as_deref(), span);
             }
             Some((i, Some(path))) => self.change_below_param_attr(i, path, span),
             None => self.change_param_element(Some(var), true, span),
@@ -7399,9 +7436,12 @@ impl<'a> Extractor<'a> {
             self.write_named(owner, &name, is_delete, WriteKind::DictDirect, span);
             return;
         }
-        // The changed entry's key matters only for a typed attribute's container or the items
-        // of an instance.
-        let item_key = if self.obj_attr_alias.contains_key(&obj) || self.items_of(obj).is_some() {
+        // The changed entry's key matters only for a typed attribute's container, the items of
+        // an instance, or a parameter, which a caller may hand either.
+        let item_key = if self.obj_attr_alias.contains_key(&obj)
+            || self.items_of(obj).is_some()
+            || self.ownership && matches!(self.param_alias.get(&obj), Some((_, None)))
+        {
             self.entry_key(key_const, index)
         } else {
             (None, EntryKey::Written)
@@ -7455,7 +7495,9 @@ impl<'a> Extractor<'a> {
             Some(a)
                 if matches!(method, "pop" | "__delitem__" | "setdefault" | "__setitem__")
                     && (self.obj_attr_alias.contains_key(&recv)
-                        || self.items_of(recv).is_some()) =>
+                        || self.items_of(recv).is_some()
+                        || self.ownership
+                            && matches!(self.param_alias.get(&recv), Some((_, None)))) =>
             {
                 self.entry_key(None, *a)
             }
@@ -7531,30 +7573,42 @@ impl<'a> Extractor<'a> {
         false
     }
 
-    /// The constant `var` holds ([`ArgValue`]): a literal through copies, a string constant
-    /// bound to a name ([`TypeCtx::str_constant_with`]), or a module's number or boolean
-    /// constant ([`TypeCtx::global_literal`]).
+    /// What `var` passes as an argument ([`ArgValue`]): a literal through copies, a string
+    /// constant bound to a name ([`TypeCtx::str_constant_with`]), a module's number or boolean
+    /// constant ([`TypeCtx::global_literal`]), an integer expression the code fixes from them
+    /// ([`heki_ir::FnIndex::fixed_int_with`]), or else [`ArgValue::Dynamic`]. `None` for a constant
+    /// of a kind no argument list names (a float, bytes), which matches no entry.
     fn arg_value(&self, var: VarId) -> Option<ArgValue> {
         let def = |v: VarId| self.defs.get(&v).copied();
-        resolver::const_literal(def, var)
-            .and_then(ArgValue::of_literal)
-            .or_else(|| {
-                let text = self.cx.str_constant_with(var, &def, &self.types)?;
-                Some(ArgValue::Str(text))
-            })
-            .or_else(|| {
-                let module_of = |v: VarId| match self.types.get(&v)? {
-                    Val::Ref(fqn) => Some(fqn.clone()),
+        if let Some(literal) = resolver::const_literal(def, var) {
+            return ArgValue::of_literal(literal);
+        }
+        if let Some(text) = self.cx.str_constant_with(var, &def, &self.types) {
+            return Some(ArgValue::Str(text));
+        }
+        let module_of = |v: VarId| match self.types.get(&v)? {
+            Val::Ref(fqn) => Some(fqn.clone()),
+            _ => None,
+        };
+        let globals = |inst: &Inst| self.cx.module_constant(inst, &module_of);
+        match resolver::literal(def, &globals, var) {
+            Some(LiteralValue::Bool(b)) => Some(ArgValue::Bool(b)),
+            Some(LiteralValue::Int(n)) => Some(ArgValue::Int(n)),
+            // A string is read above, and a float is no value an argument list names.
+            Some(_) => None,
+            None => {
+                let ints = (self.ints)
+                    .get_or_init(|| heki_ir::FnIndex::new(self.f, &self.cx.ir().constants));
+                // A global operand is read as `globals` reads one, so a constant another module
+                // rebinds is no operand.
+                let global_int = |inst: &Inst| match globals(inst)? {
+                    LiteralValue::Int(n) => Some(n),
                     _ => None,
                 };
-                let globals = |inst: &Inst| self.cx.module_constant(inst, &module_of);
-                match resolver::literal(def, &globals, var)? {
-                    LiteralValue::Bool(b) => Some(ArgValue::Bool(b)),
-                    LiteralValue::Int(n) => Some(ArgValue::Int(n)),
-                    // A string is read above, and a float is no value an argument list names.
-                    _ => None,
-                }
-            })
+                let fixed = ints.fixed_int_with(var, &global_int);
+                Some(fixed.map_or(ArgValue::Dynamic, ArgValue::Int))
+            }
+        }
     }
 
     /// The positional arguments of `call` with the parameter slot each one binds, counted from
@@ -7623,7 +7677,7 @@ impl<'a> Extractor<'a> {
         // parameter; a construction of a project class binds them on its own site.
         let constructs = (self.sites[sites_before..].iter()).any(|s| s.constructs.is_some());
         if !matches!(callee, Callee::Project(..)) && !constructs {
-            self.unbound_call(call);
+            self.unbound_call(&callee, call);
         }
         if let Some((site, params)) = made
             && let Some(dst) = call.dst
@@ -7640,14 +7694,18 @@ impl<'a> Extractor<'a> {
         self.callees.insert((bb, index), callee);
     }
 
-    /// [`FileSummary::unbound_calls`]: `call`, which heki binds to no project function or class,
-    /// when it passes by keyword a constant for a marked parameter and a call target names
-    /// every callee.
-    fn unbound_call(&mut self, call: &Call<'_>) {
+    /// [`FileSummary::unbound_calls`]: `call` of `callee`, which heki binds to no project function
+    /// or class, when it passes a constant for a marked parameter or position and a call target
+    /// names every callee.
+    fn unbound_call(&mut self, callee: &Callee, call: &Call<'_>) {
         if !self.contracts.is_some_and(|c| c.any_callee_arguments()) {
             return;
         }
-        if let Some(arguments) = self.keyword_marks(call) {
+        let arguments = match callee {
+            Callee::External(symbol) => self.library_marks(call, symbol),
+            _ => self.keyword_marks(call),
+        };
+        if let Some(arguments) = arguments {
             self.unbound.push(UnboundCall {
                 span: call.span,
                 arguments: *arguments,
@@ -7691,6 +7749,28 @@ impl<'a> Extractor<'a> {
     /// block `bb` when heki resolves it to no function, or to a library name the catalog has no
     /// entry for.
     fn note_blind(&mut self, bb: BlockId, name: &str, callee: &Callee, call: &Call<'_>) {
+        let subject = (call.value, call.recv_var);
+        self.note_blind_of(
+            bb,
+            name,
+            callee,
+            subject,
+            (call.span, call.is_awaited),
+            false,
+        );
+    }
+
+    /// [`Self::note_blind`] of a call of `subject` (the value called, or the receiver whose
+    /// member `name` is called) at `(span, is_awaited)`, run on a worker with `on_worker`.
+    fn note_blind_of(
+        &mut self,
+        bb: BlockId,
+        name: &str,
+        callee: &Callee,
+        (value, recv_var): (Option<VarId>, Option<VarId>),
+        (span, is_awaited): (Span, bool),
+        on_worker: bool,
+    ) {
         let member = name;
         // The method called, or the value called when it is a dotted name (`handler`), not an
         // expression computing it (`make()`, `xs[0]`).
@@ -7708,9 +7788,8 @@ impl<'a> Extractor<'a> {
             }
             Callee::TooMany(_) | Callee::Unresolved => Blind::Unresolved {
                 name: name(),
-                reason: call
-                    .recv_var
-                    .or(call.value)
+                reason: recv_var
+                    .or(value)
                     .map_or(UnresolvedReason::UntypedValue, |subject| {
                         self.unresolved_reason(callee, subject)
                     }),
@@ -7720,18 +7799,50 @@ impl<'a> Extractor<'a> {
                 },
             },
         };
-        let params =
-            (call.value.filter(|_| call.recv_var.is_none())).map_or(0, |v| self.one_of_params(v));
-        let receiver_params = (call.recv_var.filter(|_| call.value.is_none()))
+        let params = (value.filter(|_| recv_var.is_none())).map_or(0, |v| self.one_of_params(v));
+        let receiver_params = (recv_var.filter(|_| value.is_none()))
             .map_or(0, |recv| self.member_params(recv, member));
         self.blind.push(BlindCall {
-            span: call.span,
+            span,
             loop_depth: self.shape.loop_depth(bb),
-            is_awaited: call.is_awaited,
+            is_awaited,
+            on_worker,
             blind,
             params,
             receiver_params,
         });
+    }
+
+    /// [`FileSummary::blind_calls`]: the callable `var` an API runs for `call` (with `runner`)
+    /// when heki resolves it to no function, named by the method of a bound method or by the
+    /// variable holding it.
+    fn note_blind_callable(
+        &mut self,
+        bb: BlockId,
+        var: VarId,
+        callee: &Callee,
+        (call, runner): (&Call<'_>, Runner),
+    ) {
+        if !matches!(callee, Callee::TooMany(_) | Callee::Unresolved) {
+            return;
+        }
+        let (name, subject) = match self.bound_method(var) {
+            Some((recv, method)) => (Some(method), (None, Some(recv))),
+            None => {
+                let name = self.f.var_name(self.shape.copy_root(var));
+                (name.map(str::to_owned), (Some(var), None))
+            }
+        };
+        let at = (call.span, call.is_awaited);
+        let on_worker = runner == Runner::Worker;
+        self.note_blind_of(
+            bb,
+            name.as_deref().unwrap_or(""),
+            callee,
+            subject,
+            at,
+            on_worker,
+        );
     }
 
     /// The parameters `recv` is one of on every path ([`Self::one_of_params`]) when the
@@ -7859,6 +7970,7 @@ impl<'a> Extractor<'a> {
                             imports_project_module: imports
                                 && !environment::guarded_against_import_errors(self.f, bb)
                                 && self.imports_project_module(&call.passed()),
+                            arguments: self.library_marks(call, symbol),
                         });
                     }
                     if let Some(step) = call.dst.and_then(|d| self.returned.get(&d).copied())
@@ -7921,8 +8033,10 @@ impl<'a> Extractor<'a> {
                         once_loops: 0,
                         runner: Runner::Caller,
                         offloads_to: OffloadsTo::Thread,
+                        worker_unstarted: false,
                         binds_recv: false,
                         handed_callable: None,
+                        handed_by: None,
                         per_item: None,
                         dispatch: None,
                         result_discarded: false,
@@ -8290,8 +8404,11 @@ impl<'a> Extractor<'a> {
                     let ran = |s: &mut Self, handing| {
                         (s.handed_callable(bb, handing, call)).is_some_and(|(_, complete)| complete)
                     };
-                    let called =
-                        (run.called).map(|awaited| ran(self, Handing::Param { value, awaited }));
+                    let called = (run.called).map(|awaited| {
+                        let handing = Handing::Param { value, awaited };
+                        (self.handed_callable(bb, handing, call))
+                            .is_some_and(|handed| self.name_helper(at, &run, handed))
+                    });
                     // Every member gets its site, complete or not.
                     let mut members = (!run.members.is_empty()).then_some(true);
                     for &(name, awaited) in &run.members {
@@ -8444,7 +8561,9 @@ impl<'a> Extractor<'a> {
     }
 
     /// The site of `callees` an offloading API runs on a worker thread for `call`
-    /// (`Runner::Worker`).
+    /// (`Runner::Worker`). The offloading decorators wrap the function in an `async` callable
+    /// (`sync_to_async`, `asyncify`): calling it returns a coroutine, which starts the worker
+    /// once it runs.
     fn worker_site(&mut self, bb: BlockId, callees: Vec<BoundCallee>, call: &Call<'_>) {
         if callees.is_empty() {
             return;
@@ -8458,8 +8577,50 @@ impl<'a> Extractor<'a> {
         self.sites.push(CallSite {
             recv_is_self: call.recv_is_self,
             runner: Runner::Worker,
+            worker_unstarted: self.never_runs(call),
             ..site
         });
+    }
+
+    /// Whether the caller never runs the coroutine `call` returns: the call is not awaited, and
+    /// nothing reads its value but copies of it and the caller's `return`. Any other use (an
+    /// `await` later, `asyncio.gather`, a task, a list of coroutines, a callee it is passed to)
+    /// may run it.
+    fn never_runs(&self, call: &Call<'_>) -> bool {
+        if call.is_awaited {
+            return false;
+        }
+        let uses = |v: VarId| self.uses.get(&v).into_iter().flatten();
+        let copy_of = |u: &&InstKind| match u {
+            InstKind::Copy { dst, .. } => Some(*dst),
+            _ => None,
+        };
+        let read = heki_ir::walk::reach(
+            &self.walk_budget,
+            call.dst,
+            |v, next| next.extend(uses(v).filter_map(copy_of)),
+            |v| {
+                let used = uses(v).any(|u| copy_of(u).is_none());
+                if used || self.flow_uses().contains(&v) && !self.only_returned(v) {
+                    heki_ir::walk::Visit::Stop(())
+                } else {
+                    heki_ir::walk::Visit::Expand
+                }
+            },
+        );
+        read == Answer::Known(None)
+    }
+
+    /// Whether no phi and no terminator but a `return` reads `v`.
+    fn only_returned(&self, v: VarId) -> bool {
+        self.f.blocks.iter().all(|b| {
+            let merged = (b.phis.iter()).any(|p| p.incoming.iter().any(|(_, x)| *x == v));
+            let tested = matches!(
+                b.terminator,
+                Terminator::Branch { cond, .. } | Terminator::Raise(Some(cond)) if cond == v
+            );
+            !merged && !tested
+        })
     }
 
     /// A callable the callees of `call` run at the call ([`Handing`]), when it is a project
@@ -8523,6 +8684,11 @@ impl<'a> Extractor<'a> {
                 (callable, passed, runner, per_item, symbol, false)
             }
         };
+        // An API returning a coroutine starts the worker once the coroutine runs
+        // (`asyncio.to_thread(f)`); a pool's `submit` and `map` start it at the call.
+        let worker_unstarted = runner == Runner::Worker
+            && (self.cx.kb.lookup(api)).is_some_and(|e| e.returns_coroutine())
+            && self.never_runs(call);
         // An API's callable is one of the call's arguments.
         let position = (runner != Runner::Helper)
             .then(|| call.args.iter().position(|a| *a == callable))
@@ -8549,6 +8715,13 @@ impl<'a> Extractor<'a> {
             None => self.callable_callee(target),
         };
         let Callee::Project(targets, _) = &callee else {
+            if member.is_none()
+                && runner != Runner::Helper
+                && !worker_unstarted
+                && self.opt_in.blind_spots
+            {
+                self.note_blind_callable(bb, target, &callee, (call, runner));
+            }
             return None;
         };
         // A generator function's body runs where what it returns is iterated, and an `async
@@ -8644,6 +8817,7 @@ impl<'a> Extractor<'a> {
         handed_site.handed_callable = position;
         handed_site.per_item = per_item;
         handed_site.offloads_to = offloads_to;
+        handed_site.worker_unstarted = worker_unstarted;
         bind_pickled_copies(handed_site);
         // The callables the callees call of what they are handed run where the callees run.
         if runner == Runner::Worker {
@@ -8651,11 +8825,86 @@ impl<'a> Extractor<'a> {
                 if run_by_callee.runner == Runner::Helper {
                     run_by_callee.runner = Runner::Worker;
                     run_by_callee.offloads_to = offloads_to;
+                    run_by_callee.worker_unstarted = worker_unstarted;
                     bind_pickled_copies(run_by_callee);
                 }
             }
         }
         Some((site, complete))
+    }
+
+    /// [`EffectSummary::param_calls`]: of each parameter the declaration counts the function's
+    /// own calls of in `FunctionDecl::calls_params` and no call handing values on may bind, the
+    /// guards every one of those calls needs, and whether one that can be no other value returned
+    /// whenever the function returns normally.
+    fn param_call_facts(&mut self) {
+        let Some(decl) = self.cx.project.function_decl(self.key) else {
+            return;
+        };
+        let own = decl.calls_params & !decl.hands_on_params();
+        if own == 0 {
+            return;
+        }
+        let mut calls: BTreeMap<u8, ParamCall> = BTreeMap::new();
+        let cx = self.guard_inputs();
+        for bb in &self.f.blocks {
+            for (index, inst) in bb.insts.iter().enumerate() {
+                let InstKind::Call {
+                    callee_var: Some(callee),
+                    ..
+                } = &inst.kind
+                else {
+                    continue;
+                };
+                let params = crate::resolver::own_params(self.shape, self.f, *callee) & own;
+                if params == 0 {
+                    continue;
+                }
+                let guards = self.guards.occurrence(&cx, bb.id);
+                // A callee that may also be another value (`if not enabled: fn = noop`) does not
+                // prove the parameter is called.
+                let returned = crate::resolver::sole_param(self.shape, self.f, *callee).is_some()
+                    && (self.must_run.get(&(bb.id, index))).is_some_and(|run| run.returned);
+                for k in (0..64u8).filter(|k| params & (1u64 << k) != 0) {
+                    match calls.entry(k) {
+                        std::collections::btree_map::Entry::Vacant(slot) => {
+                            slot.insert(ParamCall {
+                                guards: guards.clone(),
+                                on_every_return: returned,
+                            });
+                        }
+                        std::collections::btree_map::Entry::Occupied(slot) => {
+                            let call = slot.into_mut();
+                            call.guards.join(&guards);
+                            call.on_every_return |= returned;
+                        }
+                    }
+                }
+            }
+        }
+        self.summary.param_calls = (!calls.is_empty()).then(|| Box::new(calls));
+    }
+
+    /// Name the project callee `run` binds at the call of site `at` on the site `handed` made of
+    /// what the callee runs through the parameter (`CallSite::handed_by`). Returns whether that
+    /// site names every function the value can be.
+    fn name_helper(
+        &mut self,
+        at: usize,
+        run: &HandedRun<'_>,
+        (site, complete): (usize, bool),
+    ) -> bool {
+        let callees = self.sites[at].project_callees();
+        let sole = callees.len() == 1;
+        let named = callees.get(run.callee).cloned();
+        self.sites[site].handed_by = named.map(|helper| {
+            Box::new(HandedBy {
+                helper,
+                param: run.slot,
+                complete: complete && sole,
+            })
+        });
+        complete
     }
 
     /// A project function handed to the library call `call` of `symbol` that calls it without
@@ -8948,8 +9197,10 @@ impl<'a> Extractor<'a> {
             once_loops: self.guards.once_loops_at(&cx, bb, self.loops_around(bb)),
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,
+            worker_unstarted: false,
             binds_recv: false,
             handed_callable: None,
+            handed_by: None,
             per_item: None,
             dispatch: None,
             result_discarded: false,
@@ -10439,8 +10690,10 @@ fn role_site(
         once_loops: 0,
         runner: site.runner,
         offloads_to: site.offloads_to,
+        worker_unstarted: site.worker_unstarted,
         binds_recv: site.binds_recv,
         handed_callable: site.handed_callable,
+        handed_by: site.handed_by.clone(),
         per_item: site.per_item.clone(),
         dispatch: site.dispatch.clone(),
         result_discarded: false,

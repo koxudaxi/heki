@@ -1307,6 +1307,50 @@ fn entries_down_a_long_chain_of_views_and_aliases_are_found_in_one_fixpoint() {
     );
 }
 
+/// A function with a long chain of values sharing the entries of a `write-owners` target's list
+/// (`s{i + 1}` a slice, `list(...)`, `sorted(...)`, or `reversed(...)` of `s{i}`), a loop over
+/// the last one, and a change of its step (`MUT201`): the entries go down the chain in the same
+/// fixpoint, each value visited again only when a fact it reads grows.
+#[test]
+fn entries_down_a_long_chain_of_slices_and_copies_are_found_in_one_fixpoint() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+                  [[tool.heki.write-owners]]\nname = \"rows\"\ntargets = [\"m.Holder.rows\"]\n\
+                  allowed-writers = [\"m.Holder.*\"]\n";
+    let links = 800;
+    let found = check_linear(links, |links| {
+        let mut lines = vec![
+            "class Holder:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.rows: list[set[str]] = []".to_owned(),
+            String::new(),
+            String::new(),
+            "def scan(holder: Holder) -> None:".to_owned(),
+            "    s0 = holder.rows".to_owned(),
+        ];
+        for i in 0..links {
+            let shared = match i % 4 {
+                0 => format!("s{i}[1:]"),
+                1 => format!("list(s{i})"),
+                2 => format!("sorted(s{i}, key=len)"),
+                _ => format!("reversed(s{i})"),
+            };
+            lines.push(format!("    s{} = {shared}", i + 1));
+        }
+        lines.push(format!("    for row in s{links}:"));
+        lines.push("        row.discard(\"v\")".to_owned());
+        let p = Project::new(&format!("bounds_entry_shared_chain_{links}"));
+        p.write("pyproject.toml", config)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reported: Vec<(&str, u64)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(reported, vec![("scan", links as u64 + 9)], "{found:#?}");
+}
+
 /// A function creating `children` child scopes, each over a value it binds just before and
 /// opening a session per item, then one over a display of two items: comprehensions, which are
 /// functions of their own before 3.12, or generator expressions.
