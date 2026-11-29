@@ -3415,6 +3415,66 @@ fn steps_class_bodies() -> Vec<Step> {
     ]
 }
 
+const GATE_MODEL: &str = "class Options:\n    flag = True\n\n\nclass Parser:\n    config = Options()\n    results: list[int] = []\n";
+
+fn gates(body: &str) -> String {
+    format!(
+        "GATES = (\n    (\"option\", lambda self, _: self.config.flag),\n    (\"fact\", lambda self, _: {body}),\n)\n"
+    )
+}
+
+/// A boundary over the lambdas of a module-level value, their first parameter typed by
+/// `self-type`: editing a lambda's body to read an attribute the boundary does not allow is
+/// reported in the lambda's file, and editing it back, or renaming the value, takes the report
+/// away.
+fn steps_lambda_scopes() -> Vec<Step> {
+    let lambdas = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.gates:GATES:<lambda>\"]\nself-type = \"pkg.gate_model.Parser\"\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+    );
+    vec![
+        Step::new(
+            "a boundary over the lambdas of a table, which read allowed attributes",
+            vec![
+                Action::Create("pkg/gate_model.py", GATE_MODEL.to_owned()),
+                Action::Create("pkg/gates.py", gates("self.config is None")),
+                Action::Configure(lambdas),
+            ],
+        )
+        .absent(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "a lambda's body reads an attribute the boundary does not allow",
+            vec![save("pkg/gates.py", &gates("bool(self.results)"))],
+        )
+        .present(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "the value holding the lambdas is renamed",
+            vec![save(
+                "pkg/gates.py",
+                &gates("bool(self.results)").replace("GATES", "CHECKS"),
+            )],
+        )
+        .absent(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "the name and the read come back",
+            vec![save("pkg/gates.py", &gates("bool(self.results)"))],
+        )
+        .present(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "the body reads an allowed attribute again",
+            vec![save("pkg/gates.py", &gates("self.config.flag"))],
+        )
+        .absent(&[("pkg/gates.py", "EFF201")]),
+        Step::new(
+            "the boundary and the files are removed",
+            vec![
+                Action::Configure(CONFIG.to_owned()),
+                Action::Delete("pkg/gates.py"),
+                Action::Delete("pkg/gate_model.py"),
+            ],
+        ),
+    ]
+}
+
 /// `references = "calls-and-bases"` and `attribution = "lexical"` on the `ledger` call contract:
 /// a class of another module derives from the guarded dataclass, whose renaming and restoring
 /// in its own module turns the base off and on; then the private helper's construction is
@@ -9466,6 +9526,7 @@ sessions!(editing, Session::start, {
     include_overrides: steps_include_overrides,
     references: steps_references,
     class_bodies: steps_class_bodies,
+    lambda_scopes: steps_lambda_scopes,
     bases_and_attribution: steps_bases_and_attribution,
     argument_lists: steps_argument_lists,
     callee_globs: steps_callee_globs,

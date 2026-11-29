@@ -167,6 +167,11 @@ pub trait Contracts: Debug + Send + Sync {
     /// looking up the names of the parameters the call binds.
     fn marked_params(&self) -> &FxHashSet<String>;
 
+    /// The effect boundaries' lambda scopes, each with its boundary's `self-type`, in
+    /// configuration order: the summaries type the first parameter of the lambdas they select
+    /// ([`crate::lambdas::lambda_param_types`]).
+    fn lambda_scopes(&self) -> &[(heki_env::LambdaScope, Option<String>)];
+
     /// Whether a call target with an argument list names every callee (`*(module="pkg.*")`):
     /// the calls heki binds to no project function or class then keep the constants they pass
     /// by keyword for the marked parameters (`FileSummary::unbound_calls`).
