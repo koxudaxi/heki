@@ -561,6 +561,32 @@ pub struct EcosystemEntry {
     /// follows the `mode` and `buffering` it passes ([`FileArgs::class`]). Boxed: three
     /// entries have one, and every entry holds the field.
     pub file_object: Option<Box<FileArgs>>,
+    /// What the call does to the file or directory a path names, for `path-boundaries`, and
+    /// where it takes the path. Boxed: few entries have one.
+    pub path_access: Option<Box<PathAccess>>,
+}
+
+/// The operation of a call on the path it is given (`EcosystemEntry::path_access`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathOp {
+    /// Reads the file's contents (`open` in a reading mode, `Path.read_text`).
+    Read,
+    /// Copies the file or the tree (`shutil.copy`, `shutil.copytree`): the path is the source.
+    Copy,
+    /// Lists the directory (`os.listdir`, `Path.glob`).
+    List,
+}
+
+/// The operation of a call and the argument naming its path. Unset `path`: the receiver
+/// (`pathlib.Path.read_text`). A call that also has `file_object` reads only in a mode that
+/// reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathAccess {
+    pub op: PathOp,
+    #[serde(default)]
+    pub path: ArgSlot,
 }
 
 /// Where a call opening a file as `io.open` does (`EcosystemEntry::file_object`) takes its

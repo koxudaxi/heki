@@ -128,6 +128,12 @@ name = "dial"
 targets = ["pkg.dials:*.level"]
 invalidators = ["pkg.dials:recalibrate"]
 
+[[tool.heki.path-boundaries]]
+name = "expected-files"
+roots = ["pkg/data/expected"]
+scopes = ["pkg.pb_use"]
+forbid = ["read"]
+
 [[tool.heki.effect-boundaries]]
 name = "portable"
 scopes = ["pkg.portable", "pkg.portable_boot:<module>"]
@@ -1007,6 +1013,15 @@ const ML_SHADOW_HOOKED: &str = "from pkg.ml_base import Steady\n\n\nclass Shadow
 // another module binds; the constant switches between no time and a wait, and a third module
 // starts and stops rebinding it.
 const LC_SETTINGS: &str = "PAUSE = 0\n";
+
+/// A path constant below the root of the `expected-files` path boundary, read by `pb_use`.
+const PB_PATHS: &str =
+    "from pathlib import Path\n\nEXPECTED = Path(__file__).parent / \"data\" / \"expected\"\n";
+
+const PB_PATHS_ELSEWHERE: &str =
+    "from pathlib import Path\n\nEXPECTED = Path(__file__).parent / \"data\" / \"other\"\n";
+
+const PB_USE: &str = "from pkg.pb_paths import EXPECTED\n\n\ndef load():\n    return (EXPECTED / \"a.txt\").read_text()\n";
 const LC_SETTINGS_WAIT: &str = "PAUSE = 1\n";
 const LC_SETTINGS_COMPUTED: &str = "BASE = 2\nPAUSE = BASE - 2\n";
 const LC_USE: &str = "import time\n\nfrom pkg.lc_settings import PAUSE\n\n\nasync def nap():\n    time.sleep(PAUSE)\n";
@@ -1508,6 +1523,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/st_lite.py", ST_LITE),
         ("pkg/st_lite_use.py", ST_LITE_USE),
         ("pkg/lc_settings.py", LC_SETTINGS),
+        ("pkg/pb_paths.py", PB_PATHS),
+        ("pkg/pb_use.py", PB_USE),
         ("pkg/lc_use.py", LC_USE),
         ("pkg/ml_base.py", ML_BASE),
         ("pkg/ml_use.py", ML_USE),
@@ -3000,6 +3017,23 @@ fn steps_imported_constants() -> Vec<Step> {
             vec![save("pkg/lc_rebind.py", LC_REBIND)],
         )
         .absent(&[("pkg/lc_use.py", "EFF101")]),
+    ]
+}
+
+/// A path constant of another module moves out of a path boundary's root and back: the module
+/// reading below it is re-checked (`ModuleDecls::path_constants`).
+fn steps_path_constants() -> Vec<Step> {
+    vec![
+        Step::new(
+            "the imported path constant moves out of the root",
+            vec![save("pkg/pb_paths.py", PB_PATHS_ELSEWHERE)],
+        )
+        .absent(&[("pkg/pb_use.py", "EFF202")]),
+        Step::new(
+            "it moves back below the root",
+            vec![save("pkg/pb_paths.py", PB_PATHS)],
+        )
+        .present(&[("pkg/pb_use.py", "EFF202")]),
     ]
 }
 
@@ -9312,6 +9346,7 @@ sessions!(editing, Session::start, {
     helper_witnesses: steps_helper_witnesses,
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
+    path_constants: steps_path_constants,
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
     private_names: steps_private_names,

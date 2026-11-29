@@ -8,7 +8,7 @@
 - [Overview](https://heki.koxudaxi.dev/): 🧱 heki (壁, Japanese for "wall") checks the semantics of Python code
 - [Installation](https://heki.koxudaxi.dev/installation/): heki is a single executable: its Python package ships only that executable and installs no Python dependencies into your environment
 - [Getting Started](https://heki.koxudaxi.dev/getting-started/): This page runs heki on a project, reads a diagnostic, applies a fix, and picks the rules
-- [Rules](https://heki.koxudaxi.dev/rules/): heki has 55 rules in four families
+- [Rules](https://heki.koxudaxi.dev/rules/): heki has 56 rules in four families
 - [Design Philosophy](https://heki.koxudaxi.dev/philosophy/): heki asks nothing of your code and never runs it
 - [Rule Precision](https://heki.koxudaxi.dev/precision/): heki reports a claim only when it can back it
 - [Scope and Limitations](https://heki.koxudaxi.dev/scope/): This page says what heki checks, what it leaves to other tools, where its knowledge comes from, and what it does when it cannot tell
@@ -72,6 +72,7 @@
 - [loop-unpooled-client (EFF102)](https://heki.koxudaxi.dev/rules/loop-unpooled-client/): Family: Execution Effects (EFF) · Exact · Enabled by default · Severity warning (slower code) · No automatic fix
 - [nested-loop-equijoin (OPT113)](https://heki.koxudaxi.dev/rules/nested-loop-equijoin/): Family: Complexity Rewrites (OPT) · Exact · Enabled by default · Severity warning (slower code) · No automatic fix
 - [optional-dependency-at-import-time (IMP302)](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/): Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity error (a bug) · No automatic fix
+- [path-boundary-violation (EFF202)](https://heki.koxudaxi.dev/rules/path-boundary-violation/): Family: Execution Effects (EFF) · Heuristic · Runs when its contract is declared · Experimental · Severity error (a bug) · No automatic fix
 - [read-owner-violation (MUT203)](https://heki.koxudaxi.dev/rules/read-owner-violation/): Family: Mutation & State (MUT) · Heuristic · Runs when its contract is declared · Severity error (a bug) · No automatic fix
 - [readonly-param-mutation (MUT110)](https://heki.koxudaxi.dev/rules/readonly-param-mutation/): Family: Mutation & State (MUT) · Exact · Enabled by default · Severity warning (a bug that is rarely harmful) · No automatic fix
 - [readonly-return-mutation (MUT202)](https://heki.koxudaxi.dev/rules/readonly-return-mutation/): Family: Mutation & State (MUT) · Heuristic · Runs when its contract is declared · Severity error (a bug) · No automatic fix

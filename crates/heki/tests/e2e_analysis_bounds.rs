@@ -10484,3 +10484,36 @@ fn a_save_handing_super_an_instance_through_loop_copies_takes_linear_steps() {
     assert_eq!(exact_creates(check(&shape(4))), 1);
     assert_eq!(exact_creates(check_linear(1600, shape)), 1);
 }
+
+/// A path below the root `data` joined from `segments` names, read; and a path a loop joins
+/// again on each pass, read after it.
+fn joined_paths(segments: usize) -> String {
+    let names: String = (0..segments).map(|k| format!(" / \"s{k}\"")).collect();
+    format!(
+        "from pathlib import Path\n\nROOT = Path(__file__).parent / \"data\"\n\n\ndef deep(flag):\n    p = ROOT{names}\n    p.read_text()\n    q = ROOT\n    while flag:\n        q = q / \"x\"\n    q.read_text()\n"
+    )
+}
+
+/// A path keeps a bounded number of segments and its walk reads a bounded number of values: past
+/// them the path is unknown and `EFF202` does not report it; a path a loop joins again is
+/// unknown.
+#[test]
+fn path_segments_past_their_bound_are_unknown() {
+    let shape = |segments: usize| {
+        let p = Project::new(&format!("bounds_path_segments_{segments}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
+        )
+        .write("m.py", &joined_paths(segments));
+        p
+    };
+    let lines = |found: Vec<Value>| -> Vec<u64> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF202")
+            .map(|d| d["line"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(lines(check(&shape(4))), [8]);
+    assert_eq!(lines(check_linear(400, shape)), Vec::<u64>::new());
+}

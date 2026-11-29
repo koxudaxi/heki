@@ -54,6 +54,7 @@ mod package_paths;
 mod returns;
 mod sentinels;
 pub(crate) mod stores;
+mod sym_paths;
 mod type_names;
 mod workspace;
 
@@ -62,6 +63,7 @@ pub use fields::{
 };
 pub use forwarded::{ForwardedReturn, ForwardingCall};
 pub use handed::{CalledMember, HandingCall};
+pub use sym_paths::{MAX_PATH_SEGMENTS, PathBase, PathReads, PathSegment, SymPath, sym_path};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
 pub(crate) use type_names::type_expression_text;
@@ -1704,6 +1706,13 @@ pub struct ModuleDecls {
     /// them ([`ProjectDecls::file_constant`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub file_constants: BTreeSet<String>,
+    /// Module-level names bound once, outside a loop, under the conditions of
+    /// [`Self::file_constants`], to a value built as a path ([`sym_path`]) from `__file__`, from
+    /// the file system's root, or from the working directory
+    /// (`EXPECTED = Path(__file__).parent / "data"`), with that path
+    /// ([`ProjectDecls::path_constant`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub path_constants: BTreeMap<String, SymPath>,
     /// Module-level names bound once, outside a loop, to a new object of the builtin `object`
     /// (`MISSING = object()`), with the conditions of a string constant: no import binds the
     /// name, and neither `exec` / `globals()` nor a star import may rebind it. Such an object
@@ -4801,6 +4810,31 @@ impl ProjectDecls {
                 .is_some_and(|(m, rest)| m.file_constants.contains(rest))
                 && !self.constant_rebound(&fqn, true)
         })
+    }
+
+    /// The path of the module constant `fqn` ([`ModuleDecls::path_constants`]), through
+    /// re-exports, unless another module rebinds it.
+    /// A constant built from another module's is placed on that one's path, through at most
+    /// [`MAX_CONSTANT_HOPS`] constants.
+    pub fn path_constant(&self, fqn: &str) -> Option<SymPath> {
+        let mut fqn = fqn.to_owned();
+        let mut pending: Vec<SymPath> = Vec::new();
+        for _ in 0..=MAX_CONSTANT_HOPS {
+            let canonical = self.canonical_value(&fqn)?;
+            if self.constant_rebound(&canonical, true) {
+                return None;
+            }
+            let (m, rest) = self.split_module(&canonical)?;
+            let path = m.path_constants.get(rest)?.clone();
+            match &path.base {
+                PathBase::Constant(of) => {
+                    fqn = of.clone();
+                    pending.push(path);
+                }
+                _ => return Some(pending.into_iter().rev().fold(path, |p, c| c.placed_on(p))),
+            }
+        }
+        None
     }
 
     /// The value of the string constant `fqn` (`pkg.keys.KEY`, `pkg.model.Model.KEY`), through
@@ -8863,6 +8897,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.str_constants = str_constants(input, &decls);
     decls.literal_constants = literal_constants(input, &decls);
     decls.file_constants = file_constants(input, &decls);
+    decls.path_constants = path_constants(input, &decls);
     decls.object_sentinels = sentinels::object_sentinels(input, &decls);
     sentinels::named_attrs(input, &mut decls);
     fields::init_fields(input, &mut decls);
@@ -9954,6 +9989,77 @@ fn file_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<Stri
                 && names_a_file(&|v| shape.inst(v), &name_of, &globals, &files, *value);
             if names_file {
                 out.insert(name.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The module constants [`ProjectDecls::path_constant`] follows from one to the one it is built
+/// from, at most: past them the path is unknown.
+const MAX_CONSTANT_HOPS: usize = 8;
+
+/// [`ModuleDecls::path_constants`], in the order the module body binds them: a constant may be
+/// built from one bound before it (`EXPECTED = DATA / "expected"`) or imported
+/// ([`PathBase::Constant`]). A text alone is a string constant, and a value heki cannot place or
+/// the result of a call is no path constant.
+fn path_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeMap<String, SymPath> {
+    let mut out: BTreeMap<String, SymPath> = BTreeMap::new();
+    if input.ir.constants.dynamic || input.ir.has_star_import {
+        return out;
+    }
+    let body = input.ir.function(input.ir.module_fn);
+    let stores = GlobalStores::of(&input.ir.functions);
+    let shape = FnShape::new(body);
+    let imports: FxHashMap<Span, String> = input
+        .semantic
+        .imports
+        .iter()
+        .filter(|imp| !imp.in_type_checking)
+        .filter_map(|imp| Some((imp.span, import_target(imp, input)?)))
+        .collect();
+    let name_of = |v: VarId| match module_read(&shape, &imports, v)? {
+        ModuleRead::Name(text) => decls.resolve_dotted(&text, true),
+        ModuleRead::Imported(fqn) => Some(fqn),
+    };
+    let def = |v| shape.inst(v);
+    let no_phis = |_: VarId, _: &mut Vec<VarId>| false;
+    let texts = |_: &Inst| None;
+    for bb in body.blocks.iter().filter(|b| shape.loop_depth(b.id) == 0) {
+        for inst in &bb.insts {
+            let InstKind::StoreGlobal { name, value } = &inst.kind else {
+                continue;
+            };
+            if !stores.once(name) || matches!(path_step(&def, &name_of, *value), PathStep::Text(_)) {
+                continue;
+            }
+            let constant = |inst: &Inst| match &inst.kind {
+                InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
+                    out.get(name).cloned().or_else(|| {
+                        let fqn = decls.fixed_import(name)?;
+                        Some(SymPath {
+                            base: PathBase::Constant(fqn.clone()),
+                            segments: Vec::new(),
+                        })
+                    })
+                }
+                _ => None,
+            };
+            let reads = PathReads {
+                module: &input.module_name,
+                constant: &constant,
+                text: &texts,
+                phi_inputs: &no_phis,
+            };
+            let path = sym_path(&def, &name_of, &reads, *value);
+            if matches!(
+                path.base,
+                PathBase::ModuleFile(_)
+                    | PathBase::Absolute
+                    | PathBase::WorkingDirectory
+                    | PathBase::Constant(_)
+            ) {
+                out.insert(name.clone(), path);
             }
         }
     }
@@ -11490,6 +11596,77 @@ const PATH_METHODS: &[&str] = &[
     "absolute",
 ];
 
+/// How a value is built, as far as the path walks ([`names_a_file`], [`sym_path`]) read it.
+pub(crate) enum PathStep<'i> {
+    /// A string literal.
+    Text(&'i str),
+    /// `__file__`, the module's own file.
+    ModuleFile,
+    Copy(VarId),
+    /// `lhs + rhs`.
+    Concat(VarId, VarId),
+    /// `lhs / rhs`.
+    Join(VarId, VarId),
+    /// `obj.parent`.
+    Parent(VarId),
+    /// A [`PATH_FUNCTIONS`] call (the called object or receiver resolved by `name_of`), by the
+    /// function's name, with its arguments.
+    Function(String, &'i [VarId]),
+    /// A [`PATH_METHODS`] call on the receiver.
+    Method(&'i str, VarId, &'i [VarId]),
+    /// Anything else: a module constant, a parameter, a phi, an f-string, another call.
+    Other(Option<&'i Inst>),
+}
+
+/// The step `var` is built by: a copy, `+`, `/`, and `.parent` are made from their operands, a
+/// [`PATH_FUNCTIONS`] call from its arguments, and a [`PATH_METHODS`] call from its receiver and
+/// arguments.
+pub(crate) fn path_step<'i>(
+    def: &impl Fn(VarId) -> Option<&'i Inst>,
+    name_of: &impl Fn(VarId) -> Option<String>,
+    var: VarId,
+) -> PathStep<'i> {
+    let path_function = |name: Option<String>| name.filter(|n| PATH_FUNCTIONS.contains(&n.as_str()));
+    let inst = def(var);
+    match inst.map(|i| &i.kind) {
+        Some(InstKind::Const {
+            literal: ConstLiteral::Str(text),
+            ..
+        }) => PathStep::Text(text),
+        Some(InstKind::LoadGlobal { name, .. }) if name == "__file__" => PathStep::ModuleFile,
+        Some(InstKind::Copy { src, .. }) => PathStep::Copy(*src),
+        Some(InstKind::BinOp {
+            op: BinOpKind::Add,
+            lhs,
+            rhs,
+            ..
+        }) => PathStep::Concat(*lhs, *rhs),
+        Some(InstKind::BinOp {
+            op: BinOpKind::Div,
+            lhs,
+            rhs,
+            ..
+        }) => PathStep::Join(*lhs, *rhs),
+        Some(InstKind::AttrLoad { obj, attr, .. }) if attr == "parent" => PathStep::Parent(*obj),
+        Some(InstKind::Call {
+            callee_var, args, ..
+        }) => match path_function(callee_var.and_then(name_of)) {
+            Some(name) => PathStep::Function(name, args),
+            None => PathStep::Other(inst),
+        },
+        Some(InstKind::MethodCall {
+            recv, method, args, ..
+        }) => match path_function(name_of(*recv).map(|m| format!("{m}.{method}"))) {
+            Some(name) => PathStep::Function(name, args),
+            None if PATH_METHODS.contains(&method.as_str()) => {
+                PathStep::Method(method, *recv, args)
+            }
+            None => PathStep::Other(inst),
+        },
+        _ => PathStep::Other(inst),
+    }
+}
+
 /// How a value is built, as far as [`names_a_file`] reads it.
 enum FilePart {
     /// A part that names a file by itself (`true`), or one that may not.
@@ -11498,14 +11675,12 @@ enum FilePart {
     Made(Vec<VarId>),
 }
 
-/// What `var` is built from: a string literal or a module string constant bound once
-/// (`globals`, read by name, through an import, or as a module's attribute) names a file unless
-/// it has an in-memory form ([`in_memory_name`]), a module constant that names one (`files`,
-/// [`ModuleDecls::file_constants`]) names one, and so does
-/// `__file__`; a copy, `+`, `/`, and `.parent` are made from their operands, a [`PATH_FUNCTIONS`]
-/// call (the called object or receiver resolved by `name_of`) from its arguments, and a
-/// [`PATH_METHODS`] call from its receiver and arguments. Anything else (a parameter, a phi, an
-/// f-string, an environment lookup, another attribute or call) may name an in-memory database.
+/// What `var` is built from ([`path_step`]): a string literal or a module string constant bound
+/// once (`globals`, read by name, through an import, or as a module's attribute) names a file
+/// unless it has an in-memory form ([`in_memory_name`]), a module constant that names one
+/// (`files`, [`ModuleDecls::file_constants`]) names one, and so does `__file__`. Anything else (a
+/// parameter, a phi, an f-string, an environment lookup, another attribute or call) may name an
+/// in-memory database.
 fn file_part<'i>(
     def: &impl Fn(VarId) -> Option<&'i Inst>,
     name_of: &impl Fn(VarId) -> Option<String>,
@@ -11513,43 +11688,20 @@ fn file_part<'i>(
     files: &dyn Fn(&Inst) -> bool,
     var: VarId,
 ) -> FilePart {
-    let path_function =
-        |name: Option<String>| name.is_some_and(|n| PATH_FUNCTIONS.contains(&n.as_str()));
-    let inst = def(var);
     let names_file = |inst: &Inst| {
         files(inst)
             || matches!(globals(inst), Some(LiteralValue::Str(text)) if !in_memory_name(&text))
     };
-    match inst.map(|i| &i.kind) {
-        Some(InstKind::Const {
-            literal: ConstLiteral::Str(text),
-            ..
-        }) => FilePart::Leaf(!in_memory_name(text)),
-        Some(InstKind::LoadGlobal { name, .. }) if name == "__file__" => FilePart::Leaf(true),
-        Some(InstKind::Copy { src, .. }) => FilePart::Made(vec![*src]),
-        Some(InstKind::BinOp {
-            op: BinOpKind::Add | BinOpKind::Div,
-            lhs,
-            rhs,
-            ..
-        }) => FilePart::Made(vec![*lhs, *rhs]),
-        Some(InstKind::AttrLoad { obj, attr, .. }) if attr == "parent" => {
-            FilePart::Made(vec![*obj])
+    match path_step(def, name_of, var) {
+        PathStep::Text(text) => FilePart::Leaf(!in_memory_name(text)),
+        PathStep::ModuleFile => FilePart::Leaf(true),
+        PathStep::Copy(src) | PathStep::Parent(src) => FilePart::Made(vec![src]),
+        PathStep::Concat(lhs, rhs) | PathStep::Join(lhs, rhs) => FilePart::Made(vec![lhs, rhs]),
+        PathStep::Function(_, args) => FilePart::Made(args.to_vec()),
+        PathStep::Method(_, recv, args) => {
+            FilePart::Made(std::iter::once(recv).chain(args.iter().copied()).collect())
         }
-        Some(InstKind::Call {
-            callee_var, args, ..
-        }) if path_function(callee_var.and_then(name_of)) => FilePart::Made(args.clone()),
-        Some(InstKind::MethodCall {
-            recv, method, args, ..
-        }) if path_function(name_of(*recv).map(|m| format!("{m}.{method}"))) => {
-            FilePart::Made(args.clone())
-        }
-        Some(InstKind::MethodCall {
-            recv, method, args, ..
-        }) if PATH_METHODS.contains(&method.as_str()) => {
-            FilePart::Made(std::iter::once(*recv).chain(args.iter().copied()).collect())
-        }
-        _ => FilePart::Leaf(inst.is_some_and(names_file)),
+        PathStep::Other(inst) => FilePart::Leaf(inst.is_some_and(names_file)),
     }
 }
 
@@ -12053,6 +12205,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     str_constants: BTreeMap::new(),
     literal_constants: BTreeMap::new(),
     file_constants: BTreeSet::new(),
+    path_constants: BTreeMap::new(),
     object_sentinels: BTreeSet::new(),
     copy_registrations: BTreeSet::new(),
     abc_registrations: BTreeMap::new(),
@@ -13221,6 +13374,36 @@ impl<'a> TypeCtx<'a> {
             None => None,
         };
         fqn.is_some_and(|fqn| self.project.file_constant(&fqn))
+    }
+
+    /// The path of the module constant the read `inst` gives (as for [`Self::module_constant`],
+    /// [`ProjectDecls::path_constant`]).
+    pub fn path_constant(
+        &self,
+        inst: &Inst,
+        module_of: &dyn Fn(VarId) -> Option<String>,
+    ) -> Option<SymPath> {
+        let fqn = match self.global_read(inst, module_of)? {
+            GlobalRead::Own(name) => match self.module.imports.get(name) {
+                Some(_) => self.module.fixed_import(name).cloned()?,
+                None => format!("{}.{name}", self.module.module_name),
+            },
+            GlobalRead::Other(fqn) => fqn,
+        };
+        self.project.path_constant(&fqn)
+    }
+
+    /// The text of the module string constant the read `inst` gives
+    /// ([`Self::module_constant`]).
+    pub fn text_constant(
+        &self,
+        inst: &Inst,
+        module_of: &dyn Fn(VarId) -> Option<String>,
+    ) -> Option<String> {
+        match self.module_constant(inst, module_of)? {
+            LiteralValue::Str(text) => Some(text),
+            _ => None,
+        }
     }
 
     pub(crate) fn module_constant(

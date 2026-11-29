@@ -7,7 +7,7 @@ use crate::defaults::{NOT_DEFAULTED, SUFFIX};
 use crate::problem::{settings_root, table_items, table_name};
 use crate::{
     CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride, EffectBoundaryRule, GroupTable,
-    HekiConfig, ImportBoundaryRule, ImportsConfig, InvalidationRule, LintConfig,
+    HekiConfig, ImportBoundaryRule, ImportsConfig, InvalidationRule, LintConfig, PathBoundaryRule,
     OrderedOutputSetting, ReadOnlyReturnRule, ReadOwnerRule, WriteOwnerRule,
 };
 use crate::{Docs, Problem};
@@ -62,6 +62,7 @@ fn tables() -> &'static [Table] {
             table("readonly-returns", keys_of::<ReadOnlyReturnRule>()),
             table("invalidation", keys_of::<InvalidationRule>()),
             table("import-boundaries", keys_of::<ImportBoundaryRule>()),
+            table("path-boundaries", keys_of::<PathBoundaryRule>()),
             defaults("write-owners-defaults", keys_of::<WriteOwnerRule>()),
             defaults("read-owners-defaults", keys_of::<ReadOwnerRule>()),
             defaults("call-owners-defaults", keys_of::<CallOwnerRule>()),
@@ -232,6 +233,11 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     ("import-boundaries.type-checking", r#""report""#),
     ("import-boundaries.reach", r#""import-time""#),
+    ("path-boundaries.roots", r#"["tests/data/expected"]"#),
+    ("path-boundaries.scopes", r#"["tests.*"]"#),
+    ("path-boundaries.exempt-scopes", r#"["tests.conftest.*"]"#),
+    ("path-boundaries.forbid", r#"["read", "copy", "list"]"#),
+    ("path-boundaries.sanitizers", r#"["tests.conftest.stored_expected"]"#),
     ("imports.cycle-edges", r#"["body", "lazy"]"#),
     ("imports.module-distributions", r#"{ yaml = ["PyYAML"] }"#),
     ("imports.module-distributions.*", r#"["PyYAML"]"#),
