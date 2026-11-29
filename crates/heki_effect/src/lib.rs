@@ -964,6 +964,11 @@ pub enum Unresolved {
     /// fields the class or a subclass declares (`for name in type(src).model_fields`). It adds
     /// no attribute.
     Existing(String),
+    /// An item stored or deleted with the subscript syntax (`box[k] = v`, `del box[k]`,
+    /// `box[k] += v`) on an object of unknown class, which may be an instance of any project
+    /// class holding items. A method call named like a container's (`box.add(v)`) is none: it
+    /// would be `session.add(obj)` too.
+    Items,
 }
 
 /// A read or a call heki cannot tie to a class (`MUT206`, `MUT207`): an attribute read, or a

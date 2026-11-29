@@ -636,3 +636,190 @@ fn a_typed_item_changed_in_place_is_a_write_of_its_entry() {
         "`add_typing` writes `Imports[\"typing\"]` (in place inside an item), which effect boundary `typing-fixed` forbids"
     );
 }
+
+const OPERATORS: &str = r#"from typing import Dict
+
+from pkg.containers import Imports, Names
+from pkg.model import Model
+
+
+class Tags(set[str]):
+    pass
+
+
+class Legacy(Dict[str, int]):
+    pass
+
+
+class Merging(dict[str, int]):
+    def __ior__(self, other):
+        return self
+
+
+def merge(target: Imports, other: Imports) -> None:
+    target |= other
+
+
+def extend(names: Names) -> None:
+    names += ["x"]
+
+
+def tags(t: Tags) -> None:
+    t -= {"x"}
+    t &= {"y"}
+    t ^= {"z"}
+
+
+def legacy(table: Legacy, other: Legacy) -> None:
+    table |= other
+
+
+def own(m: Merging, other: Merging) -> None:
+    m |= other
+
+
+def through_attribute(model: Model, other: Imports) -> None:
+    model.imports |= other
+
+
+def plain(target: dict[str, set[str]], other: dict[str, set[str]]) -> None:
+    target |= other
+
+
+def hand(imports: Imports) -> None:
+    plain(imports, {})
+
+
+def joined(t: Tags) -> set[str]:
+    return t | {"x"}
+"#;
+
+/// An in-place operator on an instance of a class deriving from a builtin container changes its
+/// items as `update` does, where the class inherits the in-place method (`|=` of a `dict` or a
+/// `typing.Dict` subclass, `+=` of a list, `-=`, `&=`, `^=` of a set), also when the instance is
+/// stored back to the attribute holding it. A class defining the method itself writes nothing
+/// at the operator, nor does the plain operator. A helper taking a builtin container changes
+/// the items of the instance a caller hands it, reported at the call.
+#[test]
+fn in_place_operators_change_the_items_of_a_subclass_instance() {
+    let contract = "[[tool.heki.write-owners]]\nname = \"items\"\n\
+         targets = [\"pkg.containers.Imports[*]\", \"pkg.containers.Names[*]\", \
+         \"pkg.operators.*[*]\"]\nallowed-writers = [\"pkg.containers.*\"]\n";
+    let p = items_project("items_operators", contract);
+    p.write("pkg/operators.py", OPERATORS);
+    let diags = diagnostics(&p);
+    let o = "pkg/operators.py";
+    let in_operators: Vec<_> = (found(&diags).into_iter())
+        .filter(|(path, ..)| path == o)
+        .collect();
+    let (imports, tags) = ("pkg.containers.Imports[*]", "pkg.operators.*[*]");
+    assert_eq!(
+        in_operators,
+        vec![
+            d(o, 21, "MUT201", "merge", imports),
+            d(o, 25, "MUT201", "extend", "pkg.containers.Names[*]"),
+            d(o, 29, "MUT201", "tags", tags),
+            d(o, 30, "MUT201", "tags", tags),
+            d(o, 31, "MUT201", "tags", tags),
+            d(o, 35, "MUT201", "legacy", tags),
+            d(o, 43, "MUT201", "through_attribute", imports),
+            d(o, 51, "MUT201", "hand", imports),
+        ]
+    );
+    assert_eq!(
+        message_at(&diags, o, 21),
+        "`merge` writes `pkg.containers.Imports[*]` (in place) outside the write owners of `items`"
+    );
+}
+
+const UNKNOWN: &str = r#"from pkg.containers import Imports
+
+
+def helper(holder) -> None:
+    holder.imports["x"] = {"y"}
+
+
+def change(box) -> None:
+    box["k"] = {"v"}
+    del box["k2"]
+    box["k3"] |= {"w"}
+    box["k4"].add("x")
+    box.update({})
+    box |= {}
+
+
+def session_add(session, obj) -> None:
+    session.add(obj)
+
+
+def tied(box) -> None:
+    box["k"] = {"v"}
+
+
+def caller(imports: Imports) -> None:
+    tied(imports)
+"#;
+
+/// An item stored or deleted with the subscript syntax on an object of unknown class may change
+/// the items of an instance of an items target: `MUT205` and an effect boundary's
+/// `unresolved-writes` report it, also on an attribute of such an object, which writes the
+/// attribute too; the boundary reports the first of them in its scope. A method named like a
+/// container's is no such change (`box["k4"].add(x)`, a call the boundary cannot resolve,
+/// `box.update({})`, `session.add(obj)`), nor is an in-place operator on the object. When every
+/// caller types the object, `MUT201` reports the callers instead.
+#[test]
+fn an_item_changed_on_an_object_of_unknown_class_cannot_be_told() {
+    let p = items_project("items_unknown", "");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\n\
+         select = [\"MUT201\", \"MUT205\", \"EFF201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"imports\"\n\
+         targets = [\"pkg.containers.Imports[*]\"]\nallowed-writers = [\"pkg.containers.*\"]\n\
+         unresolved = \"report\"\n\n\
+         [[tool.heki.write-owners]]\nname = \"model\"\n\
+         targets = [\"pkg.model.Model.imports\"]\nallowed-writers = [\"pkg.model.*\"]\n\
+         unresolved = \"report\"\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"fixed\"\n\
+         scopes = [\"pkg.unknown.change\"]\nforbid = [\"writes-targets\"]\n\
+         write-targets = [\"Imports[*]\"]\nunresolved = \"report\"\n",
+    )
+    .write("pkg/unknown.py", UNKNOWN);
+    let diags = diagnostics(&p);
+    let u = "pkg/unknown.py";
+    let mut in_unknown: Vec<_> = (found(&diags).into_iter())
+        .filter(|(path, ..)| path == u)
+        .collect();
+    in_unknown.sort();
+    let (items, fixed) = ("[*]", "fixed:unresolved-writes:[*]");
+    assert_eq!(
+        in_unknown,
+        vec![
+            d(u, 5, "MUT205", "helper", items),
+            d(u, 5, "MUT205", "helper", "imports"),
+            d(u, 9, "EFF201", "change", fixed),
+            d(u, 9, "MUT205", "change", items),
+            d(u, 10, "MUT205", "change", items),
+            d(u, 11, "MUT205", "change", items),
+            d(u, 12, "EFF201", "change", "fixed:unresolved-calls"),
+            d(u, 26, "MUT201", "caller", "pkg.containers.Imports[*]"),
+        ]
+    );
+    let message = |code: &str| {
+        (diags.iter())
+            .find(|x| x["path"] == u && x["line"] == 9 && x["rule_code"] == code)
+            .unwrap()["message"]
+            .as_str()
+            .unwrap()
+    };
+    assert_eq!(
+        message("MUT205"),
+        "`change` changes an item (in place) of an object of unknown class outside the write owners of `imports`: heki cannot tell whether it writes `pkg.containers.Imports[*]`"
+    );
+    assert!(
+        message("EFF201")
+            .starts_with("`change` writes an item on an object of unknown class (in place)"),
+        "{}",
+        message("EFF201")
+    );
+}

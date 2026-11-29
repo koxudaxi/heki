@@ -687,10 +687,16 @@ replaces the store or the deletion, the caller's `imports["k"] = v` runs that me
 writes (`super().__setitem__(key, value)`) are judged in it. Reading an item is no write, also
 when the read of a missing key inserts one (the default of a `defaultdict`): a `__missing__` the
 class defines is a method like the others, so the stores in its body are judged in it. A change
-through a value heki cannot type is not tied to the items (`MUT205` and the boundaries'
-`unresolved` name attributes), and an in-place operator on the instance (`imports |= other`) and
-a change of an item a loop over the instance itself steps to (`for row in rows: row.append(x)`)
-are not followed.
+An in-place operator the class inherits from its builtin base changes the items too
+(`imports |= other`, `names += more`, `-=`, `&=`, `^=` on a set), also when the instance is
+stored back to an attribute (`model.imports |= other`); a class defining the in-place method runs
+it, as for `__setitem__`. An item stored or deleted with the subscript syntax on a value heki
+cannot type (`box["k"] = v`, `del box["k"]`, `box["k"] += v`, also `holder.imports["k"] = v`) may
+be one of the items: with `unresolved = "report"` it is `MUT205` and a boundary's
+`unresolved-writes`, unless every caller hands the value as an instance of a known class, where
+`MUT201` reports the call. A method named like a container's on such a value (`box.update(x)`,
+`box["k"].add(v)`, `session.add(obj)`) is not tied to the items. A change of an item a loop over
+the instance itself steps to (`for row in rows: row.append(x)`) is not followed.
 
 A write into the entries of a target's container (`model.meta["kw"][name] = v`) is a write of
 the target. So is a write through a local alias of the container (`kw = model.meta["kw"]`), also
