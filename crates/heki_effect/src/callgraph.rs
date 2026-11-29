@@ -16,9 +16,9 @@ use crate::{
     ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallHop, CallSite, CallTarget, CallTests,
     CellChange, Construction, ContractSharing, Delivery, EffectSummary, EntryKey, Facts, FuncKey,
     KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins,
-    PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ProjectIndex, ProtectedReturn, Provided, ReturnsNew,
-    Runner, Shared, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite,
-    UnresolvedWriteSite, WriteKind, cache_flow, readonly,
+    PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ProjectIndex, ProtectedReturn, Provided, ResultCache,
+    ReturnsNew, Runner, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite,
+    TypedFieldWriteSite, UnresolvedWriteSite, WriteKind, cache_flow, readonly,
 };
 use heki_ast::Span;
 use heki_kb::ExecEffectKind;
@@ -1268,29 +1268,35 @@ fn return_flow_edge(
         path: path.to_path_buf(),
     });
     // The callee's returned value, its chains starting below the call (`relabel` adds the call).
-    let (produced, items) = if callee.is_lru_cache {
-        let produced = ProtectedReturn {
-            producer: fqn,
-            shared: Shared::produced(true),
-            chain: Vec::new(),
-            declared: false,
-            contracts: ContractSharing::default(),
-        };
-        (Some(produced), None)
-    } else if let Some(contracts) =
-        contracts.and_then(|c| c.readonly_producer(&fqn, &bc.callee.qualname))
-    {
-        let produced = ProtectedReturn {
-            producer: fqn,
-            shared: contracts.shared(),
-            chain: Vec::new(),
-            declared: true,
-            contracts,
-        };
-        (Some(produced), None)
-    } else {
-        let root = callee.returns_protected.as_deref().cloned();
-        (root, callee.returned_items.as_deref())
+    let kept_by = |cache: &ResultCache| ProtectedReturn {
+        producer: fqn.clone(),
+        shared: cache.shared(),
+        chain: Vec::new(),
+        declared: false,
+        contracts: ContractSharing::default(),
+    };
+    let declared = || contracts.and_then(|c| c.readonly_producer(&fqn, &bc.callee.qualname));
+    // A `functools` cache goes before a declared producer, which goes before a memo the
+    // function fills itself: a contract naming such a function reports under its own rule.
+    let (produced, items) = match &callee.result_cache {
+        Some(cache @ ResultCache::Decorator) => (Some(kept_by(cache)), None),
+        memo => {
+            if let Some(contracts) = declared() {
+                let produced = ProtectedReturn {
+                    producer: fqn,
+                    shared: contracts.shared(),
+                    chain: Vec::new(),
+                    declared: true,
+                    contracts,
+                };
+                (Some(produced), None)
+            } else if let Some(memo) = memo {
+                (Some(kept_by(memo)), None)
+            } else {
+                let root = callee.returns_protected.as_deref().cloned();
+                (root, callee.returned_items.as_deref())
+            }
+        }
     };
     if produced.is_none() && items.is_none() {
         return;

@@ -150,7 +150,7 @@ was checked by hand, with no false claim
 
 | What goes wrong | Rule |
 | --- | --- |
-| A list, dict, or set that an `lru_cache` / `cache` function returned, changed in place | `MUT114` |
+| A list, dict, or set that an `lru_cache` / `cache` function, or one keeping a memo dict it fills itself, returned, changed in place | `MUT114` |
 | A `Sequence` / `Mapping` / `AbstractSet` argument changed in place by a helper | `MUT110` |
 | A change of a builtin container that is lost because the object is new and nothing holds it (`list(xs).sort()`) | `MUT119` |
 | A database statement on every iteration of a loop over data | `EFF103` |
