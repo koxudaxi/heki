@@ -275,8 +275,11 @@ pub(crate) fn context_params(
             break;
         }
     }
+    let supplied = supplied_arguments(creator, &copies, types);
     let defaulted: Vec<usize> = (f.params.iter().enumerate())
-        .filter(|(_, p)| p.has_default)
+        .filter(|(i, p)| {
+            p.has_default && *i >= supplied.positional && !supplied.keywords.contains(&p.name)
+        })
         .map(|(i, _)| i)
         .collect();
     if let Some(from) = captured.len().checked_sub(defaulted.len()) {
@@ -289,6 +292,120 @@ pub(crate) fn context_params(
         }
     }
     out
+}
+
+/// What the uses of a lambda in its creator pass it: a parameter keeps its default's class only
+/// when no use may bind it to another value.
+struct Supplied {
+    /// The number of leading parameters some use binds by position (`usize::MAX`: any).
+    positional: usize,
+    keywords: Vec<String>,
+}
+
+/// The arguments the lambda (and its copies) gets in `creator`. A call of the lambda supplies
+/// what it passes; `sorted`, `min`, `max` and `list.sort` by `key`, and `filter` pass one
+/// item, `map` one per iterable; every other use (stored, returned, joined, passed to another
+/// function, called with `*` or `**`) may pass anything.
+fn supplied_arguments(
+    creator: &IrFunction,
+    copies: &rustc_hash::FxHashSet<VarId>,
+    types: &crate::infer::Inferred,
+) -> Supplied {
+    let is_lambda = |v: &VarId| copies.contains(v);
+    let mut supplied = Supplied {
+        positional: 0,
+        keywords: Vec::new(),
+    };
+    for block in &creator.blocks {
+        let held = match &block.terminator {
+            heki_ir::Terminator::Return(Some(v)) | heki_ir::Terminator::Raise(Some(v)) => {
+                is_lambda(v)
+            }
+            heki_ir::Terminator::Branch { cond, .. } => is_lambda(cond),
+            _ => false,
+        } || block
+            .phis
+            .iter()
+            .any(|p| p.incoming.iter().any(|(_, v)| is_lambda(v)));
+        if held {
+            supplied.positional = usize::MAX;
+        }
+        for inst in &block.insts {
+            if matches!(&inst.kind, InstKind::Copy { src, .. } if is_lambda(src))
+                || !inst.kind.operands().iter().any(is_lambda)
+            {
+                continue;
+            }
+            match &inst.kind {
+                InstKind::Call {
+                    callee_var: Some(callee),
+                    args,
+                    kwargs,
+                    star_from: None,
+                    ..
+                } if is_lambda(callee)
+                    && !args.iter().any(is_lambda)
+                    && !kwargs.iter().any(|(_, v)| is_lambda(v)) =>
+                {
+                    supplied.positional = supplied.positional.max(args.len());
+                    for (name, _) in kwargs {
+                        match name {
+                            Some(name) => supplied.keywords.push(name.clone()),
+                            None => supplied.positional = usize::MAX,
+                        }
+                    }
+                }
+                InstKind::Call {
+                    callee_var: Some(callee),
+                    args,
+                    kwargs,
+                    star_from: None,
+                    ..
+                } => {
+                    let by_key = |only: &[VarId]| {
+                        !only.iter().any(is_lambda)
+                            && kwargs.iter().filter(|(_, v)| is_lambda(v)).count() == 1
+                            && kwargs
+                                .iter()
+                                .any(|(k, v)| k.as_deref() == Some("key") && is_lambda(v))
+                    };
+                    let by_first = |args: &[VarId]| {
+                        is_lambda(&args[0])
+                            && !args[1..].iter().any(is_lambda)
+                            && !kwargs.iter().any(|(_, v)| is_lambda(v))
+                    };
+                    let items = match types.ty(*callee) {
+                        Some(Ty::Ref(fqn)) => match fqn.as_str() {
+                            "builtins.sorted" | "builtins.min" | "builtins.max" if by_key(args) => {
+                                1
+                            }
+                            "builtins.filter" if args.len() == 2 && by_first(args) => 1,
+                            "builtins.map" if args.len() >= 2 && by_first(args) => args.len() - 1,
+                            _ => usize::MAX,
+                        },
+                        _ => usize::MAX,
+                    };
+                    supplied.positional = supplied.positional.max(items);
+                }
+                InstKind::MethodCall {
+                    method,
+                    args,
+                    kwargs,
+                    star_from: None,
+                    ..
+                } if method == "sort"
+                    && !args.iter().any(is_lambda)
+                    && kwargs
+                        .iter()
+                        .all(|(k, v)| !is_lambda(v) || k.as_deref() == Some("key")) =>
+                {
+                    supplied.positional = supplied.positional.max(1);
+                }
+                _ => supplied.positional = usize::MAX,
+            }
+        }
+    }
+    supplied
 }
 
 /// The type the first parameter of a lambda has where it is passed to the function `fqn` of

@@ -38,6 +38,12 @@ const MODEL: &str = r#"class Node:
         return self.flag
 
 
+class Marker:
+    def poke(self) -> bool:
+        Node().flag = True
+        return True
+
+
 def keep(node: Node) -> None:
     return None
 
@@ -54,7 +60,7 @@ const USE: &str = r#"from collections.abc import Callable
 from types import MappingProxyType
 from typing import Any, Final, Mapping
 
-from pkg.model import Node, keep, keep_too, mutate
+from pkg.model import Marker, Node, keep, keep_too, mutate
 
 
 def f01_conditional_function_and_method(node: Node, deep: bool) -> None:
@@ -167,6 +173,38 @@ def f30_lambda_default_object(nodes: list[Node]) -> None:
     probe(nodes[0])
 
 
+def f31_lambda_default_without_the_argument(node: Node) -> None:
+    probe = lambda helper=Node(): helper.poke()
+    probe()
+
+
+def f32_lambda_default_given_another_value(node: Node) -> None:
+    probe = lambda helper=Node(): helper.poke()
+    probe(Marker())  # unknown
+
+
+def f33_lambda_default_given_another_value_by_keyword(node: Node) -> None:
+    probe = lambda helper=Node(): helper.poke()
+    probe(helper=Marker())  # unknown
+
+
+def f34_lambda_default_of_a_returned_lambda(node: Node) -> Callable[..., bool]:
+    return lambda helper=Node(): helper.poke()  # unknown
+
+
+def f35_lambda_default_given_a_function(node: Node) -> None:
+    probe = lambda n, run=keep: run(n)  # unknown
+    probe(node, mutate)  # write
+
+
+def f36_lambda_default_in_a_key(nodes: list[Node]) -> list[Node]:
+    return sorted(nodes, key=lambda n, helper=Node(): helper.poke())
+
+
+def f37_lambda_default_passed_on(nodes: list[Node], other: Callable[..., Any]) -> None:
+    other(lambda helper=Node(): helper.poke())  # unknown
+
+
 _BASE: Final = {"int": int, "str": str}
 _SPREAD: Final[Mapping[str, Callable[[Any], object]]] = {**_BASE, "bytes": bytes}
 _PROXY: Final[Mapping[str, Callable[[Any], object]]] = MappingProxyType(
@@ -276,4 +314,55 @@ fn joined_values_typed_lambdas_and_spread_tables_resolve() {
         .write("pkg/m.py", USE);
     let diags = diagnostics(&p);
     assert_eq!(reported(&diags), expected(), "{diags:#?}");
+}
+
+/// A call of a callable joined from two (`client.request if client is not None else
+/// httpx.request`) runs one of them: a loop over the call is not an exact report of the effect
+/// of either, and a call heki cannot bind to the one that runs stays a heuristic report.
+#[test]
+fn a_joined_callable_gives_no_exact_report_of_either_alternative() {
+    let p = Project::new("joined_callable_not_exact");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write(
+            "app.py",
+            r#"import httpx
+
+
+def send(client: httpx.Client | None, url: str):
+    sender = client.request if client is not None else httpx.request
+    return sender("GET", url)
+
+
+def with_none(urls: list[str]):
+    for url in urls:
+        send(None, url)
+
+
+def with_client(client: httpx.Client, urls: list[str]):
+    for url in urls:
+        send(client, url)
+
+
+def with_either(client: httpx.Client | None, urls: list[str]):
+    for url in urls:
+        send(client, url)
+"#,
+        );
+    let (code, stdout, stderr) = p.check(&["--select", "EFF102", "--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert!(
+        diags.iter().all(|d| d["certainty"] == "heuristic"),
+        "{diags:#?}"
+    );
+    let mut loops: Vec<&str> = diags
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    loops.sort_unstable();
+    assert_eq!(
+        loops,
+        ["with_client", "with_either", "with_none"],
+        "{diags:#?}"
+    );
 }

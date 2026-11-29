@@ -1052,6 +1052,9 @@ struct Extractor<'a> {
     /// calls, has as its targets every implementation it can run, by position
     /// ([`Self::targets_complete_at`]).
     held_calls_complete: FxHashMap<Position, bool>,
+    /// The calls of a value that is one of several callables (`step = keep if deep else
+    /// obj.method`): each alternative's site is one the call may not run, so none is complete.
+    alternative_calls: FxHashSet<Position>,
     /// The project calls (`Call` / `MethodCall`), for the sites of the objects they return.
     project_calls: Vec<ProjectCall>,
     contracts: Option<&'a dyn Contracts>,
@@ -1536,6 +1539,7 @@ impl<'a> Extractor<'a> {
             sites: Vec::new(),
             callees: FxHashMap::default(),
             held_calls_complete: FxHashMap::default(),
+            alternative_calls: FxHashSet::default(),
             project_calls: Vec::new(),
             own_line: OnceCell::new(),
             lambdas: OnceCell::new(),
@@ -6295,6 +6299,7 @@ impl<'a> Extractor<'a> {
                 };
                 match callee_var.and_then(|v| self.value_alternatives(v)) {
                     Some(alternatives) => {
+                        self.alternative_calls.insert((bb, index));
                         for alternative in alternatives {
                             self.call_value((bb, index), &Some(alternative), &parts);
                         }
@@ -6511,6 +6516,7 @@ impl<'a> Extractor<'a> {
             self.call_inst((bb, index), callee, target, &call);
             return;
         };
+        self.alternative_calls.insert((bb, index));
         for alternative in alternatives {
             self.call_inst((bb, index), callee, alternative, &call);
         }
@@ -9740,6 +9746,9 @@ impl<'a> Extractor<'a> {
     /// (those its callee was resolved with); for a call of a held callable, those of the call
     /// it was resolved to ([`Self::held_calls_complete`]).
     fn targets_complete_at(&self, (bb, index): Position) -> bool {
+        if self.alternative_calls.contains(&(bb, index)) {
+            return false;
+        }
         if let Some(&complete) = self.held_calls_complete.get(&(bb, index)) {
             return complete;
         }
