@@ -2463,7 +2463,7 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      (`readonly::returned_into`, the one transfer for the call edge, a declared producer's seed,
      and the variant merge) into `returned_items`; `returns_protected` stays the value of the
      other exits. A read at a position of a value that may be a tuple there (in the caller, the
-     same transfer forward: `Mut202Fn::propagate_tuples`) reads only what the tuples hold there,
+     same transfer forward: `Mut202Fn::tuple_pass`) reads only what the tuples hold there,
      never the value another exit returns; a read of a value no tuple display decides is an item
      or an element of it, and dynamic subscripts, slices, `*` unpacking and iteration read the
      whole value as before. The positions are bounded (`MAX_ITEM_DEPTH` 3 deep, `MAX_ITEMS` 8

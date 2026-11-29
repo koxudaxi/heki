@@ -4083,7 +4083,7 @@ struct Mut202Fn<'a> {
     key: FuncKey,
     types: FxHashMap<VarId, Val>,
     ro: FxHashMap<VarId, Ro>,
-    /// The tuples each value may be, as project functions return them ([`Self::propagate_tuples`]).
+    /// The tuples each value may be, as project functions return them ([`Self::tuple_pass`]).
     tuples: FxHashMap<VarId, TupleOrigins<'a>>,
     /// The function's call sites in the index, every role.
     sites: FnSites<'a, 'a>,
@@ -4597,57 +4597,50 @@ impl<'a> Mut202Fn<'a> {
         usize::try_from(index).ok()
     }
 
-    /// The tuples a value may be, from the project calls and property reads returning them,
-    /// through copies, phis and reads of their positions, to a fixpoint before
-    /// [`Self::propagate`] reads them. They only grow, each value's to a bounded number.
-    fn propagate_tuples(&mut self) {
-        let rpo = self.ix.shape.rpo().to_vec();
-        loop {
-            let mut changed = false;
-            for &bb in &rpo {
-                let block = self.f.block(bb);
-                for phi in &block.phis {
-                    let mut joined = TupleOrigins::default();
-                    for (_, v) in &phi.incoming {
-                        if let Some(t) = self.tuples.get(v) {
-                            joined.join(t);
-                        }
-                    }
-                    changed |= self.grow_tuples(phi.dst, &joined);
-                }
-                for inst in &block.insts {
-                    let Some(dst) = inst.kind.dst() else {
-                        continue;
-                    };
-                    let found = match &inst.kind {
-                        InstKind::Copy { src, .. } => self.tuples.get(src).cloned(),
-                        InstKind::SubscriptLoad {
-                            obj,
-                            index,
-                            is_slice,
-                            ..
-                        } => (self.position(*index, *is_slice))
-                            .and_then(|i| Some(self.tuples.get(obj)?.at(i))),
-                        InstKind::AttrLoad { obj, attr, .. }
-                            if self.returns.getters.contains(attr.as_str()) =>
-                        {
-                            (self.tcx.resolve_attr_load(self.types.get(obj), attr))
-                                .map(|getter| self.returned_tuples(&getter, inst.span))
-                        }
-                        InstKind::Call { .. } | InstKind::MethodCall { .. } => self
-                            .call_of(inst)
-                            .map(|call| self.returned_tuples(&call.callee, inst.span)),
-                        _ => None,
-                    };
-                    if let Some(found) = found {
-                        changed |= self.grow_tuples(dst, &found);
-                    }
+    /// One pass of the tuples a value may be over the block `bb`, from the project calls and
+    /// property reads returning them, through copies, phis and reads of their positions; whether
+    /// any grew. They only grow, each value's to a bounded number ([`Self::propagate`]).
+    fn tuple_pass(&mut self, bb: BlockId) -> bool {
+        let mut changed = false;
+        let block = self.f.block(bb);
+        for phi in &block.phis {
+            let mut joined = TupleOrigins::default();
+            for (_, v) in &phi.incoming {
+                if let Some(t) = self.tuples.get(v) {
+                    joined.join(t);
                 }
             }
-            if !changed {
-                break;
+            changed |= self.grow_tuples(phi.dst, &joined);
+        }
+        for inst in &block.insts {
+            let Some(dst) = inst.kind.dst() else {
+                continue;
+            };
+            let found = match &inst.kind {
+                InstKind::Copy { src, .. } => self.tuples.get(src).cloned(),
+                InstKind::SubscriptLoad {
+                    obj,
+                    index,
+                    is_slice,
+                    ..
+                } => (self.position(*index, *is_slice))
+                    .and_then(|i| Some(self.tuples.get(obj)?.at(i))),
+                InstKind::AttrLoad { obj, attr, .. }
+                    if self.returns.getters.contains(attr.as_str()) =>
+                {
+                    (self.tcx.resolve_attr_load(self.types.get(obj), attr))
+                        .map(|getter| self.returned_tuples(&getter, inst.span))
+                }
+                InstKind::Call { .. } | InstKind::MethodCall { .. } => self
+                    .call_of(inst)
+                    .map(|call| self.returned_tuples(&call.callee, inst.span)),
+                _ => None,
+            };
+            if let Some(found) = found {
+                changed |= self.grow_tuples(dst, &found);
             }
         }
+        changed
     }
 
     fn grow_tuples(&mut self, var: VarId, found: &TupleOrigins<'a>) -> bool {
@@ -4756,39 +4749,50 @@ impl<'a> Mut202Fn<'a> {
     /// The read-only origins of the function's values, to a fixpoint: a phi joins the origins
     /// of every incoming value (a shallow copy on one branch and the shared object on the other
     /// is the shared object), and a value is derived again when its operand's origin grows. An
-    /// origin only grows (`Ro::join`), so the loop ends.
+    /// origin only grows (`Ro::join`), so the loop ends. The tuples the values may be go to their
+    /// fixpoint first.
     fn propagate(&mut self) {
         // A copy: the passes change `self`.
         let rpo = self.ix.shape.rpo().to_vec();
-        loop {
-            let mut changed = false;
-            for &bb in &rpo {
-                let block = self.f.block(bb);
-                for phi in &block.phis {
-                    let joined = phi
-                        .incoming
-                        .iter()
-                        .filter_map(|(_, v)| self.ro.get(v))
-                        .fold(None::<Ro>, |acc, r| {
-                            Some(acc.map_or_else(|| r.clone(), |a| a.join(r)))
-                        });
-                    if let Some(r) = joined {
-                        changed |= self.grow(phi.dst, r);
-                    }
+        // The tuples first, so a read at a position finds every tuple the value may be.
+        for pass in [Self::tuple_pass, Self::origin_pass] {
+            loop {
+                let mut changed = false;
+                for &bb in &rpo {
+                    changed |= pass(self, bb);
                 }
-                for inst in &block.insts {
-                    let Some(dst) = inst.kind.dst() else {
-                        continue;
-                    };
-                    if let Some(r) = self.transfer(inst) {
-                        changed |= self.grow(dst, r);
-                    }
+                if !changed {
+                    break;
                 }
-            }
-            if !changed {
-                break;
             }
         }
+    }
+
+    /// One pass of the read-only origins over the block `bb`; whether any grew.
+    fn origin_pass(&mut self, bb: BlockId) -> bool {
+        let mut changed = false;
+        let block = self.f.block(bb);
+        for phi in &block.phis {
+            let joined = phi
+                .incoming
+                .iter()
+                .filter_map(|(_, v)| self.ro.get(v))
+                .fold(None::<Ro>, |acc, r| {
+                    Some(acc.map_or_else(|| r.clone(), |a| a.join(r)))
+                });
+            if let Some(r) = joined {
+                changed |= self.grow(phi.dst, r);
+            }
+        }
+        for inst in &block.insts {
+            let Some(dst) = inst.kind.dst() else {
+                continue;
+            };
+            if let Some(r) = self.transfer(inst) {
+                changed |= self.grow(dst, r);
+            }
+        }
+        changed
     }
 
     /// Join `r` into the origin of `var`; whether it grew.
@@ -4814,7 +4818,6 @@ impl<'a> Mut202Fn<'a> {
         if !self.cx.enabled("MUT202", self.unit) && !self.cx.enabled("MUT114", self.unit) {
             return;
         }
-        self.propagate_tuples();
         self.propagate();
         if self.ro.is_empty() {
             return;
