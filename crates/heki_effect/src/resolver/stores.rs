@@ -4040,8 +4040,8 @@ impl ProjectDecls {
     /// Whether some module stores `attr`, by name or under a name heki cannot read, through a
     /// receiver of no class heki knows and past the `__setattr__` of the instance's class
     /// (`object.__setattr__(obj, "run", f)`, `vars(obj)["run"] = f`;
-    /// [`StoresElsewhere::untyped_past_guard`]): the one such store a field of a named tuple or
-    /// a frozen dataclass does not reject.
+    /// [`StoresElsewhere::untyped_past_guard`]): the one such store a field of a frozen dataclass
+    /// does not reject.
     pub(super) fn attr_stored_past_guard(&self, attr: &str) -> bool {
         self.read(|k| note(&mut k.grown_globals, &past_guard_key(attr)));
         self.read(|k| note(&mut k.grown_globals, PAST_GUARD_UNNAMED_KEY));

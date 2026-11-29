@@ -720,7 +720,7 @@ app/api.py:9:5: MUT201 (write-owner-violation) [error, heuristic] `add_gift_wrap
 Found 1 diagnostic(s) in 4 file(s).
 ```
 
-The run exits with code 1. `read-owners` and `call-owners` take the same shape with `allowed-readers` and `allowed-callers`. A target covers the subclasses of its class too, and a read or call through a value typed with a project `Protocol` that only the class and its subclasses implement: with `Order` the one class implementing `HasItems`, `cart.items` with `cart: HasItems` reads `Order.items` ([`read-owners`](https://heki.koxudaxi.dev/configuration/#read-owners)).
+The run exits with code 1. `read-owners` and `call-owners` take the same shape with `allowed-readers` and `allowed-callers`. A target covers the subclasses of its class too, and a read or call through a value typed with a project `Protocol` that only the class and its subclasses implement: with `Order` the one class implementing `HasItems`, `cart.items` with `cart: HasItems` reads `Order.items` ([`read-owners`](https://heki.koxudaxi.dev/configuration/#read-owners)). A class target of `call-owners` also covers the copies `dataclasses.replace(order, ...)` and `copy.replace(order, ...)` make of an instance of a stdlib dataclass (or a `NamedTuple`, for `copy.replace`), which call the class with the changed fields; where a class along the MRO defines its own `__replace__`, that method decides what the copy is, and the call is not reported (`MUT204`, heuristic, contract).
 
 A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method the class inherits, and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](https://heki.koxudaxi.dev/configuration/#items-of-a-container-class); `MUT201`, heuristic, contract). With `unlisted-attributes = "report"`, the contract also reports a write of an attribute that no `write-owners` target names on an object of a class its targets cover, under the same allowed writers, and with `unresolved = "report"` such an attribute written on an object of unknown class (`MUT205`, heuristic, contract).
 
@@ -9785,7 +9785,11 @@ the allowed callers and resolves to a target:
   through a `functools.partial` object holding the class (`make = partial(FinalFacts)`, then
   `make()`, reported at `make()`), and through a library method building an instance of its
   receiver's class without its `__init__` (a pydantic model's `FinalFacts.model_construct(...)`,
-  `FinalFacts.model_validate({...})` of a dict, `facts.model_copy(...)`); with
+  `FinalFacts.model_validate({...})` of a dict, `facts.model_copy(...)`), and through
+  `dataclasses.replace(facts, ...)` of a stdlib dataclass or `copy.replace(facts, ...)` of a
+  stdlib dataclass or a `NamedTuple`, which call the class of `facts` (a class along the MRO
+  defining its own `__replace__`, `_replace` or `_make` decides what `copy.replace` makes, and
+  such a call is not matched); with
   `subclasses = false`, constructing exactly the class;
 - what a property returns, called (`self.data_type(is_dict=True)` with a property `data_type`
   returning `type[DataType]` constructs `DataType`): the value the getter's return annotation
@@ -9830,7 +9834,8 @@ Calling a `functools.partial` object the function makes passes what the object h
 positions, and its keywords, which a keyword of the call replaces), then the call's arguments; a
 call unpacking a mapping over keywords the object holds is not followed. A pydantic model's
 `model_construct` passes its keywords to the fields, `model_validate` the entries of the dict it
-is passed, and `model_copy` those of `update`. A call that
+is passed, and `model_copy` those of `update`; `dataclasses.replace` and `copy.replace` pass
+their keywords to the fields. A call that
 raises `TypeError` instead of running the function (two keywords of one name, a parameter bound by a
 position, or the receiver, and a keyword, a keyword without `**kwargs` to land in, a position past
 the parameters without `*args`, a parameter without a default left unbound where no `*` unpacking or

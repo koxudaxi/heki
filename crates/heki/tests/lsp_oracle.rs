@@ -921,8 +921,11 @@ const SPEC_MODEL_HIDDEN: &str = "from typing import Any, dataclass_transform\n\n
 const SPEC_DEFS: &str = "import time\nfrom collections.abc import Callable\n\nfrom pkg.spec_model import model, model_field\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\n@model\nclass _Specified:\n    build: Callable[[], None] = model_field()\n\n\nWAITING = _Specified(nap)\n";
 const SPEC_USE: &str = "from pkg.spec_defs import _Specified\n\n\nasync def through_specifier(item: _Specified) -> None:\n    item.build()\n";
 const HELD_FIELD: &str = "from pkg.held_defs import View, nap\n\n\nasync def through_field() -> None:\n    View(nap).run()\n";
-// A store through a receiver of unknown class: a plain one raises on a named tuple's field,
-// `object.__setattr__` gets past the class's `__setattr__`.
+// A frozen dataclass's field, and a store through a receiver of unknown class: a plain one
+// raises on a frozen dataclass's or a named tuple's field, `object.__setattr__` gets past the
+// frozen dataclass's `__setattr__`, and a named tuple's field refuses it too.
+const HELD_FROZEN_DEFS: &str = "import time\nfrom collections.abc import Callable\nfrom dataclasses import dataclass\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\n@dataclass(frozen=True)\nclass Spec:\n    run: Callable[[], None]\n";
+const HELD_FROZEN: &str = "from pkg.held_frozen_defs import Spec, nap\n\n\nasync def through_frozen() -> None:\n    Spec(nap).run()\n";
 const HELD_PATCH_PLAIN: &str = "def patch(obj, f) -> None:\n    obj.run = f\n";
 const HELD_PATCH_PAST_GUARD: &str =
     "def patch(obj, f) -> None:\n    object.__setattr__(obj, \"run\", f)\n";
@@ -1516,6 +1519,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/spec_use.py", SPEC_USE),
         ("pkg/joined_sub.py", JOINED_SUB_NONE),
         ("pkg/held_partial.py", HELD_PARTIAL),
+        ("pkg/held_frozen_defs.py", HELD_FROZEN_DEFS),
+        ("pkg/held_frozen.py", HELD_FROZEN),
         ("pkg/held_table.py", HELD_TABLE),
         ("pkg/held_consts.py", HELD_CONSTS),
         ("pkg/held_const_use.py", HELD_CONST_USE),
@@ -2301,6 +2306,7 @@ fn steps_declared_types() -> Vec<Step> {
 fn steps_held_functions() -> Vec<Step> {
     const FACTORY: &[(&str, &str)] = &[("pkg/held_factory.py", "EFF101")];
     const FIELD: &[(&str, &str)] = &[("pkg/held_field.py", "EFF101 [heuristic]")];
+    const FROZEN: &[(&str, &str)] = &[("pkg/held_frozen.py", "EFF101 [heuristic]")];
     const PARTIAL: &[(&str, &str)] = &[("pkg/held_partial.py", "EFF101")];
     const TABLE: &[(&str, &str)] = &[("pkg/held_table.py", "EFF101")];
     const JOINED: &[(&str, &str)] = &[("pkg/joined_use.py", "EFF101 [heuristic]")];
@@ -2363,17 +2369,20 @@ fn steps_held_functions() -> Vec<Step> {
                 HELD_PATCH_PLAIN.to_owned(),
             )],
         )
-        .present(ALL),
+        .present(ALL)
+        .present(FROZEN),
         Step::new(
-            "the store goes through `object.__setattr__`, past the named tuple's guard",
+            "the store goes through `object.__setattr__`, past the frozen dataclass's guard",
             vec![save("pkg/held_patch.py", HELD_PATCH_PAST_GUARD)],
         )
-        .absent(FIELD),
+        .absent(FROZEN)
+        .present(FIELD),
         Step::new(
             "the store is gone",
             vec![Action::Delete("pkg/held_patch.py")],
         )
-        .present(ALL),
+        .present(ALL)
+        .present(FROZEN),
         Step::new(
             "another module constructs the private class with a function that waits",
             vec![save("pkg/joined_make.py", JOINED_MAKE)],

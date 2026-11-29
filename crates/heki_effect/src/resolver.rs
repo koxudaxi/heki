@@ -624,8 +624,8 @@ pub struct StoresElsewhere {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
     /// Those of them it stores past the `__setattr__` of the instance's class
-    /// (`object.__setattr__(obj, "db", v)`, `vars(obj)["db"] = v`), which a named tuple or a
-    /// frozen dataclass does not reject ([`ProjectDecls::field_holds_given`]).
+    /// (`object.__setattr__(obj, "db", v)`, `vars(obj)["db"] = v`), which a frozen dataclass
+    /// does not reject ([`ProjectDecls::field_holds_given`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_past_guard: BTreeSet<String>,
     /// It stores or deletes under a name heki cannot read through a receiver heki types as no
@@ -691,8 +691,8 @@ pub struct StoredElsewhere {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
     /// A store gets past the `__setattr__` of the instance's class
-    /// (`object.__setattr__(obj, "client", v)`, `vars(obj)["client"] = v`), which a named tuple
-    /// or a frozen dataclass does not reject ([`ProjectDecls::field_holds_given`]).
+    /// (`object.__setattr__(obj, "client", v)`, `vars(obj)["client"] = v`), which a frozen
+    /// dataclass does not reject ([`ProjectDecls::field_holds_given`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub past_guard: bool,
 }

@@ -1878,11 +1878,11 @@ def tuple_field(field: Field) -> bool:
     return View(noop).check(field)
 "#;
 
-/// A field of a frozen dataclass or a named tuple holds what its construction passed while no
-/// store through a receiver of no class heki knows gets past the class's `__setattr__`: a plain
-/// store and `setattr` raise there, `object.__setattr__` and a write through the namespace do
-/// not, by name or under a name heki cannot read. A store through a receiver of the class in
-/// another module is one too.
+/// A field of a frozen dataclass holds what its construction passed while no store through a
+/// receiver of no class heki knows gets past the class's `__setattr__`: a plain store and
+/// `setattr` raise there, `object.__setattr__` and a write through the namespace do not, by name
+/// or under a name heki cannot read. A store through a receiver of the class in another module
+/// is one too. A named tuple's field refuses every store, and its instance has no namespace.
 #[test]
 fn a_frozen_field_stays_unknown_where_an_untyped_store_gets_past_its_guard() {
     let p = Project::new("function_values_past_guard");
@@ -1892,7 +1892,7 @@ fn a_frozen_field_stays_unknown_where_an_untyped_store_gets_past_its_guard() {
         .write("pkg/defs.py", GUARDED_DEFS)
         .write("pkg/passes.py", GUARDED_CALLS);
     assert_eq!(reported(&p), vec![]);
-    let (spec, view) = ((8, "unresolved"), (12, "unresolved"));
+    let spec = (8, "unresolved");
     for (name, patch, expected) in [
         (
             "plain",
@@ -1906,13 +1906,13 @@ fn a_frozen_field_stays_unknown_where_an_untyped_store_gets_past_its_guard() {
         ),
         (
             "namespace",
-            "def patch(obj, f):\n    vars(obj)[\"check\"] = f\n",
-            vec![view],
+            "def patch(obj, f):\n    vars(obj)[\"run\"] = f\n    vars(obj)[\"check\"] = f\n",
+            vec![spec],
         ),
         (
             "unnamed",
             "def patch(obj, name, f):\n    object.__setattr__(obj, name, f)\n",
-            vec![spec, view],
+            vec![spec],
         ),
         (
             "typed",
