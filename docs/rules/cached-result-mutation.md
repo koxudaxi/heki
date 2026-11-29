@@ -24,7 +24,8 @@ a new container), and none on the way to the read that leaves the key missing th
 - `if key in cache: return cache[key]`, then `cache[key] = value; return value`;
 - `if key not in cache: cache[key] = value`, then `return cache[key]`;
 - `return cache.setdefault(key, value)`;
-- `found = cache.get(key)`, then a store when it is `None`, and `return found`.
+- `found = cache.get(key)`, then, when it is `None`, `found = value` and a store of `found`, and
+  `return found`.
 
 A function that returns a copy of the kept value (`copy.deepcopy(cache[key])`, `dict(...)`), keys
 the container by something other than its arguments, removes the key before every read or after
@@ -79,13 +80,14 @@ other functions that return it on some path (a function returning a tuple hands 
 position what it holds there: `up, (down, _) = bundle(k)` reads only what the tuples `bundle`
 returns hold at `[1][0]`, while `bundle(k)[1][0]` also reads an item of what `bundle` returns
 where it hands out no such tuple, such as a cached dict), a change made by a helper the value is
-passed to, a function that returns its cached value on some paths only, a memo that
-stores the value it returns on some paths only or changes the container between that store or
-read and the return, a memo that is not known to be a builtin `dict` or whose function has no
+passed to, a function that returns its cached value on some paths only, a memo function that
+returns on some path a value the memo may not hold or changes the container between its store
+or read and the return, a memo that is not known to be a builtin `dict` or whose function has no
 return annotation naming the kind, and a call that may run a function heki does not see, such as
 a method called on a value typed by a protocol whose one implementer in the project is cached. A
 memo function named as a producer of a `readonly-returns` contract reports under `MUT202`
-instead.
+instead. A function that returns a contract producer's value on some paths and a cached one on
+others hands out both: a change of what it returns is reported under each rule.
 
 Mutations through attributes, subscripts, container methods, in-place operators, and helpers
 that mutate their argument are followed for the heuristic reports, with the same copies and
