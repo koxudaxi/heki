@@ -109,7 +109,8 @@ For the oldest and the newest release the `verified` range admits, and the first
 each major release, it installs the release in a throwaway environment (with its dependencies as
 they were a day after its upload) and checks that each `[[attributes]]` row's attribute, read on
 an instance, is of exactly the row's class, that each `[[held_classes]]` row's attribute is the
-row's class itself, that each `async_safe` method is a coroutine function
+row's class itself, that pytest passes each `[[fixtures]]` row's fixture to a generated test as
+an instance of the row's class, that each `async_safe` method is a coroutine function
 and each blocking one is not, and that each `return_type = "Self"` method returns an instance of
 the receiver's class, also on a subclass; the clients and builders run with the network refused.
 It needs `uv` and PyPI, so it runs in its own workflow (`sentinel.yml`): when the catalog or the
@@ -176,7 +177,7 @@ its open ones, since the causes come from the decision that made the report heur
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
 
-A refutation is a heki bug unless the program breaks one of the assumptions R1 to R8; the oracle
+A refutation is a heki bug unless the program breaks one of the assumptions R1 to R9; the oracle
 reports such a case as a violation instead (for example a library call whose deciding argument is
 computed, R6), and the generator keeps its programs inside them. The output directory holds
 `summary.json` and one folder per refutation with the project, `finding.json`, and with

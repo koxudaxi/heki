@@ -19,6 +19,8 @@ interpreter there (docs/ANALYSIS_AND_KB_SPEC.md section 4.2):
      calls on a constructed root (`CHAINS`), and a subclass instance is that receiver re-classed.
   4. Every `[[held_classes]]` row under the distribution's packages: the attribute is the row's
      class itself.
+  5. Every `[[fixtures]]` row of the distribution: pytest, run on a generated test requesting the
+     fixture, passes it an instance of the row's `type`.
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
 
@@ -254,22 +256,82 @@ for symbol, entry in rows["entries"].items():
             if type(result) is not cls:
                 failures.append(f"{symbol}: on {cls.__qualname__} returns {type(result).__qualname__}")
 
+FIXTURE_TEST = '''
+import importlib
+
+
+def resolve(path):
+    parts = path.split(".")
+    for i in range(len(parts), 0, -1):
+        try:
+            obj = importlib.import_module(".".join(parts[:i]))
+        except ImportError:
+            continue
+        for part in parts[i:]:
+            obj = getattr(obj, part)
+        return obj
+    raise ImportError(path)
+'''
+
+if rows["fixtures"]:
+    import contextlib
+    import io
+    import os
+    import tempfile
+
+    import pytest
+
+    class Collect:
+        def __init__(self):
+            self.passed = set()
+
+        def pytest_runtest_logreport(self, report):
+            if report.when == "call" and report.passed:
+                self.passed.add(report.nodeid.rpartition("::")[2])
+            elif report.failed:
+                text = report.longreprtext.strip().splitlines()
+                failures.append(f"fixture {report.nodeid}: {text[-1] if text else report.when}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        source = [FIXTURE_TEST]
+        for name, type_path in rows["fixtures"].items():
+            source.append(
+                f"\n\ndef test_{name}({name}):\n"
+                f"    assert isinstance({name}, resolve({type_path!r})), type({name})\n"
+            )
+        with open(os.path.join(tmp, "test_fixtures.py"), "w") as f:
+            f.write("".join(source))
+        ini = os.path.join(tmp, "pytest.ini")
+        with open(ini, "w") as f:
+            f.write("[pytest]\n")
+        collect = Collect()
+        with contextlib.redirect_stdout(io.StringIO()):
+            pytest.main(
+                [tmp, "-q", "-c", ini, "--rootdir", tmp, "-o", f"cache_dir={tmp}/.cache"],
+                plugins=[collect],
+            )
+        for name in rows["fixtures"]:
+            if f"test_{name}" not in collect.passed:
+                failures.append(f"fixture {name}: no passing test")
+
 print(json.dumps(failures))
 """
 
 
-def load_catalog() -> tuple[list[dict], dict[str, dict], dict[str, str], dict[str, str]]:
+def load_catalog() -> tuple[list[dict], dict[str, dict], dict[str, str], dict[str, str], list[dict]]:
     distributions: list[dict] = []
     entries: dict[str, dict] = {}
     attributes: dict[str, str] = {}
     held_classes: dict[str, str] = {}
+    fixtures: list[dict] = []
     for path in sorted(KB_DIR.glob("*.toml")):
         data = tomllib.loads(path.read_text())
         distributions += data.get("distributions", [])
         entries.update({e["symbol"]: e for e in data.get("entries", [])})
         attributes.update({a["symbol"]: a["type"] for a in data.get("attributes", [])})
         held_classes.update({h["symbol"]: h["class"] for h in data.get("held_classes", [])})
-    return distributions, entries, attributes, held_classes
+        fixtures += data.get("fixtures", [])
+    return distributions, entries, attributes, held_classes, fixtures
 
 
 def under(symbol: str, packages: list[str]) -> bool:
@@ -355,7 +417,7 @@ def main() -> int:
     for spec in args.version:
         dist, _, version = spec.partition("==")
         pinned.setdefault(dist, []).append(version)
-    distributions, entries, attributes, held_classes = load_catalog()
+    distributions, entries, attributes, held_classes, fixtures = load_catalog()
     failed = 0
     for dist in distributions:
         name = dist["name"]
@@ -369,6 +431,7 @@ def main() -> int:
             "attributes": {s: t for s, t in attributes.items() if under(s, packages)},
             "entries": {s: e for s, e in entries.items() if under(s, packages)},
             "held_classes": {s: c for s, c in held_classes.items() if under(s, packages)},
+            "fixtures": {f["name"]: f["type"] for f in fixtures if f["distribution"] == name},
             "blocking": sorted(BLOCKING),
         }
         if name in pinned:
@@ -388,6 +451,7 @@ def main() -> int:
             print(
                 f"{name} {version}: {len(rows['attributes'])} attribute rows, "
                 f"{len(rows['held_classes'])} held classes, "
+                f"{len(rows['fixtures'])} fixtures, "
                 f"{len(rows['entries'])} entries: {status}"
             )
             for f in failures:
