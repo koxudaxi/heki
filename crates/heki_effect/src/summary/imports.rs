@@ -151,7 +151,7 @@ impl Extractor<'_> {
         let (packages, anchored_here): (Vec<Option<Arc<str>>>, bool) = if relative {
             let package = package.and_then(at)?;
             let texts = self.package_texts(package)?;
-            let anchored_here = self.own_name(package).is_some();
+            let anchored_here = self.own_name_of(package).is_some();
             (texts.into_iter().map(Text::whole).collect(), anchored_here)
         } else {
             (vec![None], false)
@@ -179,9 +179,9 @@ impl Extractor<'_> {
     }
 
     /// Every text the `package` argument of an import may hold: the texts the code fixes, or the
-    /// module's own name ([`Self::own_name`]).
+    /// module's own name ([`Self::own_name_of`]).
     fn package_texts(&self, package: VarId) -> Option<Vec<Text>> {
-        match self.own_name(package) {
+        match self.own_name_of(package) {
             Some(named) => Some(vec![Text::Whole(Arc::from(named))]),
             None => self.statement_texts(package, &mut Walk::exact()),
         }
@@ -189,7 +189,7 @@ impl Extractor<'_> {
 
     /// The package `value` names when it reads the module's own `__name__` or `__package__`
     /// ([`resolver::TypeCtx::own_name`]).
-    fn own_name(&self, value: VarId) -> Option<&str> {
+    fn own_name_of(&self, value: VarId) -> Option<&str> {
         let def = self.defs.get(&self.shape.copy_root(value)).copied();
         self.cx.own_name(def)
     }
