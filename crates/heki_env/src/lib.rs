@@ -145,7 +145,8 @@ pub struct LintConfig {
     /// whatever their tier and severity, as `fail = true` does for the reports of a contract.
     pub fail: Vec<String>,
     /// Report the codes of suppression comments that suppressed no report of a rule that ran,
-    /// and the baseline entries that matched no report. Defaults to `false`.
+    /// the baseline entries that matched no report, and the decorators `exempt-decorators` lists
+    /// that hid none. Defaults to `false`.
     pub report_unused_suppressions: Option<bool>,
     /// Report `# heki: ignore` comments that name no rule. Defaults to `false`.
     pub require_suppression_codes: Option<bool>,
