@@ -25,7 +25,7 @@ use crate::{
     has_glob_syntax, last_name, split_last_dot,
 };
 use heki_effect::{AccessKind, ContractClass, FuncKey, ReadKind, Unresolved};
-use heki_env::{EntryPlace, HekiConfig, UnmatchedEntries};
+use heki_env::{EntryPlace, HekiConfig, LambdaScope, UnmatchedEntries};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -1042,6 +1042,13 @@ fn judge<'a>(
     (section, context): (&'static str, &'static str),
     entry: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
+    if context == "effect-boundaries.scopes"
+        && let Some(scope) = LambdaScope::parse(entry)
+    {
+        // A lambda scope naming no module is a configuration error of `EFF201`.
+        let selects = scope.is_none_or(|scope| selects_lambdas(cx, names, &scope));
+        return Ok((!selects).then(|| Missing::new("lambda".to_owned(), Vec::new())));
+    }
     let definition = match shape {
         // Each side is a module pattern, whose first name says whether it is judged.
         Shape::ModulePair => {
@@ -1087,6 +1094,18 @@ fn judge<'a>(
         definition.names_no().to_owned(),
         nearest,
     )))
+}
+
+/// Whether the lambda scope selects a lambda: one of its module, or one that the displays of the
+/// value it names hold ([`heki_effect::FileSummary::lambda_holders`]).
+fn selects_lambdas(cx: &CheckContext<'_>, names: &ProjectNames<'_>, scope: &LambdaScope) -> bool {
+    match &scope.holder {
+        None => (names.functions.iter())
+            .any(|k| k.module == scope.module && k.qualname.ends_with("<lambda>")),
+        Some(holder) => (cx.index.files.values())
+            .filter(|f| f.module_name == scope.module)
+            .any(|f| f.lambda_holders().any(|h| h == holder)),
+    }
 }
 
 /// [`judge`] of a `readonly-returns` producer, which names a function or method as a function

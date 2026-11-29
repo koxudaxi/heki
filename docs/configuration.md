@@ -1002,7 +1002,8 @@ The call side of `write-owners`.
   keywords, which a keyword the call writes replaces: after `make = partial(DataType,
   is_dict=True)`, `make()` constructs `DataType(is_dict=True)`, reported at `make()`, where the
   class is constructed (a call unpacking a mapping with `**` over keywords the object holds is not
-  followed). A pydantic model's `model_construct` passes its keywords to the fields,
+  followed). A `functools.partial` object read from a table, a module global, or a class
+  attribute passes the constants it holds the same way. A pydantic model's `model_construct` passes its keywords to the fields,
   `model_validate` the entries of the dict it is passed, and `model_copy` those of `update`. A
   call that raises `TypeError` instead of running the function passes nothing: two keywords of one
   name (written and in such a display, or in two displays), a keyword binding a parameter a
@@ -1235,8 +1236,9 @@ import-probes = "report"
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The boundary's name in reports. |
-| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary; nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). |
+| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary; nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). Lambdas are named with `<lambda>` ([Lambda scopes](#lambda-scopes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
+| `self-type` | none | The class of the first parameter of the lambdas the lambda scopes select, as their module names it (`Parser`) or by its full dotted name ([Lambda scopes](#lambda-scopes)). |
 | `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, and `Class[*]` / `Class["key"]` the items of a container class, as in `write-owners`. |
 | `read-targets` | `[]` | `Class.attr` targets of `reads-targets`, required with it: reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below). |
 | `call-targets` | `[]` | Functions, methods, or classes of `calls`, required with it, matched as the `targets` of `call-owners` (also with an argument list). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
@@ -1249,7 +1251,7 @@ import-probes = "report"
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`, as for `call-owners`: whether a reference handing a `call-targets` entry on (and a class statement naming one among its bases, and any other use of its value) counts for `calls`. |
 | `import-probes` | `"allow"` | `"allow"` or `"report"`: whether `reads-environment` also forbids an import probe, an `import` inside a `try` with an `except` clause naming `ImportError` or `ModuleNotFoundError`. `"report"` without `reads-environment` is a configuration error. |
 | `include-overrides` | `false` | `true`: a `scopes` or `allowed-callees` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`, with the scopes nested in them. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
-| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function, a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain; the JSON output lists every site of a call or write report ([Output Formats](output-formats.md#what-an-effect-boundary-cannot-judge)). |
+| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain; the JSON output lists every site of a call or write report ([Output Formats](output-formats.md#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allow-writes` and `allowed-callees` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
@@ -1341,6 +1343,41 @@ does not have. A `call-targets` entry naming `importlib.import_module` matches e
 - A violation inside another scope function is reported there only, once.
 - One report per scope function and forbidden kind (or target) stands for every distinct site of
   it that the function reaches.
+
+#### Lambda scopes
+
+A `scopes` entry ending in `:<lambda>` names lambdas: `pkg.gates:<lambda>` every lambda of the
+module `pkg.gates` (in its functions and class bodies too), and `pkg.gates:GATES:<lambda>` the
+lambdas the module-level value `GATES` holds in its tuple, list, set, or dict display, nested
+displays included. The boundary judges their bodies as it judges a function's. A lambda's first
+parameter is typed by the boundary's `self-type`, or else by the annotation of the value holding
+it, which gives the lambda's place a `Callable[[Parser, ...], R]`:
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["pkg.gates:GATES:<lambda>"]
+self-type = "Parser"
+read-universe = ["Parser.*"]
+allow-reads = ["Parser.config"]
+```
+
+```python
+GATES = (
+    ("option", lambda self, _: self.config.flag),
+    ("fact", lambda self, _: bool(self.results)),  # EFF201: reads `Parser.results`
+)
+```
+
+Without `self-type`, `GATES: tuple[tuple[str, Callable[[Parser, object], bool]], ...]` types `self`
+the same way: a tuple by position (or `tuple[X, ...]` by its item), a list, set, or sequence by its
+item, and a dict or mapping by its key or value, also inside `Final`. Only the lambdas a lambda
+scope selects are typed, and when two boundaries type one lambda, the first in the configuration
+wins. The lambdas of one function are one function to the reports, so a read repeated in several of
+them is one report with more sites, and what the lambdas no scope selects do (their calls, reads,
+writes, and changes of their parameters) counts for none. An entry whose module has no lambda, or
+whose value holds none, matches nothing ([Entries that match
+nothing](#entries-that-match-nothing)).
 
 ### `readonly-returns`
 
