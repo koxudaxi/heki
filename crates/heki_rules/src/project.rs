@@ -1174,18 +1174,55 @@ impl Indexed {
     /// [`Self::diagnose`], and the reports of the selected rules that inline suppressions hid
     /// (not the heuristic reports the selection withholds), each with the suppression that hid
     /// it, from the same analysis.
+    ///
+    /// The reports the contracts' `exempt-decorators` hid are among them, and, with
+    /// `lint.report-unused-suppressions`, the exempting decorators that hid none
+    /// ([`crate::exempted`]): both from a second analysis with every `exempt-decorators`
+    /// emptied, run only when a contract lists one.
     pub fn diagnose_recording_hidden(&self) -> Result<Diagnosed, RuleConfigError> {
         let units = self.project.units();
         let mut diags = self.reports(&units, false)?;
+        let exempted = self.exempted(&units, &diags)?;
         let mut hidden = Vec::new();
         self.retain_unsuppressed_in(&units, &mut diags, Some(&mut hidden));
+        let by_decorators = exempted.hidden.into_iter().map(|(report, at)| Hidden {
+            report,
+            by: HiddenBy::Decorator(at),
+        });
+        hidden.extend(by_decorators);
         hidden.retain(|h| !self.selection.withholds(&h.report));
         let withheld = self.selection.take_heuristic(&mut diags);
         Ok(Diagnosed {
             diags,
             withheld,
             hidden,
+            unused_decorators: exempted.unused,
         })
+    }
+
+    /// What the contracts' `exempt-decorators` hid of `real` (the reports of `units` before
+    /// inline suppressions): the same reports made with them emptied, by an index built so.
+    fn exempted(
+        &self,
+        units: &[ModuleUnit<'_>],
+        real: &[Diagnostic],
+    ) -> Result<crate::exempted::Exempted, RuleConfigError> {
+        let env = &self.project.env;
+        if heki_env::exempt_decorators(&env.cfg).next().is_none() {
+            return Ok(crate::exempted::Exempted::default());
+        }
+        let bare_cfg = heki_env::without_exempt_decorators(&env.cfg);
+        let facts = IndexFacts::of(Facts::Check, &bare_cfg, &env.kb, &self.selection)?;
+        let bare_index = self.project.index(facts);
+        let bare = self.reports_with(&bare_cfg, &bare_index, None, units, false)?;
+        let unused = self.rules_run().unused_reported();
+        Ok(crate::exempted::exempted(
+            &env.cfg,
+            &self.index,
+            real,
+            bare,
+            unused,
+        ))
     }
 
     /// [`Self::diagnose`] in `units` (some or all of the project's files): the rules read the
@@ -1215,7 +1252,7 @@ impl Indexed {
         // comments are not among `diags`.
         let mut next = kept
             .iter()
-            .filter(|k| !is_suppression_report(&k.rule_code))
+            .filter(|k| !on_suppression_comment(&k.rule_code))
             .peekable();
         diags.retain(|d| next.next_if(|k| *k == d).is_none());
         let mut suppressed = diags;
@@ -1251,7 +1288,22 @@ impl Indexed {
         open_premises: bool,
     ) -> Result<Vec<Diagnostic>, RuleConfigError> {
         let env = &self.project.env;
-        let decls = self.index.project_decls();
+        let uses = self.allowance_uses.as_ref();
+        self.reports_with(&env.cfg, &self.index, uses, units, open_premises)
+    }
+
+    /// [`Self::reports`] with the contracts of `cfg` over `index` (built with them), marking
+    /// the allowances in `allowance_uses`.
+    fn reports_with(
+        &self,
+        cfg: &HekiConfig,
+        index: &ProjectIndex,
+        allowance_uses: Option<&AllowanceUses>,
+        units: &[ModuleUnit<'_>],
+        open_premises: bool,
+    ) -> Result<Vec<Diagnostic>, RuleConfigError> {
+        let env = &self.project.env;
+        let decls = index.project_decls();
         let sources: FxHashMap<&Path, &str> = self
             .project
             .files
@@ -1273,16 +1325,9 @@ impl Indexed {
                 modules: &env.layout,
             },
             runtime: env.runtime,
-            allowance_uses: self.allowance_uses.as_ref(),
+            allowance_uses,
         };
-        check_project(
-            units,
-            &env.cfg,
-            &env.kb,
-            &self.index,
-            &self.selection,
-            &extras,
-        )
+        check_project(units, cfg, &env.kb, index, &self.selection, &extras)
     }
 }
 
@@ -1322,8 +1367,19 @@ pub const UNUSED_SUPPRESSION: &str = "unused-suppression";
 /// (`lint.require-suppression-codes`).
 pub const SUPPRESSION_WITHOUT_CODE: &str = "suppression-without-code";
 
-/// Whether `code` is the code of a report on a suppression comment, which no rule makes.
+/// The code of a report that a decorator an `exempt-decorators` entry lists states no reason
+/// where the entry asks for one.
+pub const EXEMPTION_WITHOUT_REASON: &str = "exemption-without-reason";
+
+/// Whether `code` is the code of a report on a suppression comment or an exempting decorator,
+/// which no rule makes and no suppression comment hides.
 pub fn is_suppression_report(code: &str) -> bool {
+    on_suppression_comment(code) || code == EXEMPTION_WITHOUT_REASON
+}
+
+/// Whether `code` is the code of a report on a suppression comment, which the suppressions add
+/// after the rules ran ([`retain_unsuppressed`]).
+fn on_suppression_comment(code: &str) -> bool {
     code == UNUSED_SUPPRESSION || code == SUPPRESSION_WITHOUT_CODE
 }
 
@@ -1337,7 +1393,8 @@ pub struct RulesRun<'a> {
 }
 
 impl RulesRun<'_> {
-    fn unused_reported(&self) -> bool {
+    /// Whether `lint.report-unused-suppressions` asks for the unused suppressions.
+    pub fn unused_reported(&self) -> bool {
         self.lint.report_unused_suppressions.unwrap_or(false)
     }
 
@@ -1357,6 +1414,8 @@ impl RulesRun<'_> {
         match code {
             UNUSED_SUPPRESSION => self.unused_reported(),
             SUPPRESSION_WITHOUT_CODE => self.codes_required(),
+            // Reported wherever a contract lists the decorator, whatever the rules that run.
+            EXEMPTION_WITHOUT_REASON => true,
             _ => find_rule(code)
                 .is_some_and(|r| crate::runs_on(self.selection, self.snapshot, r.code, rel_path)),
         }
@@ -1405,16 +1464,26 @@ pub struct Diagnosed {
     pub diags: Vec<Diagnostic>,
     /// The heuristic reports the selection withholds.
     pub withheld: Vec<Diagnostic>,
-    /// The reports inline suppressions hid, in the order of the reports.
+    /// The reports inline suppressions hid, in the order of the reports, then those the
+    /// contracts' `exempt-decorators` hid.
     pub hidden: Vec<Hidden>,
+    /// The exempting decorators that hid no report, with `lint.report-unused-suppressions`.
+    pub unused_decorators: Vec<crate::exempted::DecoratorAt>,
 }
 
 /// A report that an inline suppression hid.
 pub struct Hidden {
     pub report: Diagnostic,
-    /// The suppression that hid it, in the report's file: the first of them in the source when
+    pub by: HiddenBy,
+}
+
+/// What hid a report.
+pub enum HiddenBy {
+    /// An inline suppression, in the report's file: the first of them in the source when
     /// several do.
-    pub by: Suppression,
+    Comment(Suppression),
+    /// An `exempt-decorators` entry's decorator ([`crate::exempted::Exempted::hidden`]).
+    Decorator(crate::exempted::DecoratorAt),
 }
 
 /// Drop diagnostics suppressed by `# heki: ignore[...]` / `# noqa` comments of their file
@@ -1449,7 +1518,10 @@ fn retain_unsuppressed_recording<'f>(
     diags.retain(|d| {
         let mut kept = true;
         // A diagnostic on a path without a checked source has no suppressions: no iteration.
-        for (_, ign, suppressed) in ignores.get_mut(d.path.as_path()).into_iter() {
+        // A report on an exemption is no rule's to suppress.
+        let ignoring = ignores.get_mut(d.path.as_path());
+        let ignoring = ignoring.filter(|_| !is_suppression_report(&d.rule_code));
+        for (_, ign, suppressed) in ignoring.into_iter() {
             for i in ign.suppressing(d.line, &d.rule_code, &d.rule_slug) {
                 if judged {
                     suppressed[i].insert(d.rule_code.clone());
@@ -1457,7 +1529,7 @@ fn retain_unsuppressed_recording<'f>(
                 if kept && let Some(hidden) = hidden.as_deref_mut() {
                     hidden.push(Hidden {
                         report: d.clone(),
-                        by: ign.suppressions()[i].clone(),
+                        by: HiddenBy::Comment(ign.suppressions()[i].clone()),
                     });
                 }
                 kept = false;
@@ -1545,43 +1617,120 @@ fn suppression_report(
             Some(vec![s.without(&file.source, &unused)]),
         )
     };
-    let (line, column) = lines.line_col(s.span.start);
-    Some(Diagnostic {
-        path: file.path.clone(),
-        line,
-        column,
-        span: s.span,
-        qualname: enclosing_function(file, lines, line).to_owned(),
-        rule_code: code.to_owned(),
-        rule_slug: setting.to_owned(),
+    let line = lines.line_col(s.span.start).0;
+    let qualname = enclosing_function(&file.ir, lines, line);
+    let report = SuppressionReport {
+        code,
+        setting,
         target,
-        severity: Severity::Error,
-        certainty: Certainty::Exact,
         message,
-        help: Some(help),
-        evidence: None,
-        blocker: None,
-        related: Vec::new(),
-        contract_locations: Vec::new(),
+        help,
         fix,
-        sites: 1,
-        unresolved_sites: Vec::new(),
-        fold_key: None,
-        open_records: Vec::new(),
-        contracts: Vec::new(),
-        contract_entries: Vec::new(),
-        allowed_examples: Vec::new(),
-        group: false,
-        key_target: None,
-        key_module: None,
-        fails_run_by_config: false,
-    })
+    };
+    Some(report.at(&file.path, lines, s.span, qualname))
 }
 
-/// The qualified name of the innermost function of `file` whose lines hold `line`.
-fn enclosing_function<'f>(file: &'f ParsedFile, lines: &LineIndex, line: u32) -> &'f str {
-    file.ir
-        .functions
+/// A report on a suppression comment or an exempting decorator, which no rule makes.
+struct SuppressionReport {
+    code: &'static str,
+    /// The setting or the key that asks for it (`require-suppression-codes`).
+    setting: &'static str,
+    target: String,
+    message: String,
+    help: String,
+    fix: Option<Vec<heki_diagnostics::TextEdit>>,
+}
+
+impl SuppressionReport {
+    /// The report at `span` of the file at `path` (whose lines are `lines`), in the function
+    /// `qualname`.
+    fn at(self, path: &Path, lines: &LineIndex, span: Span, qualname: &str) -> Diagnostic {
+        let (line, column) = lines.line_col(span.start);
+        let Self {
+            code,
+            setting,
+            target,
+            message,
+            help,
+            fix,
+        } = self;
+        Diagnostic {
+            path: path.to_path_buf(),
+            line,
+            column,
+            span,
+            qualname: qualname.to_owned(),
+            rule_code: code.to_owned(),
+            rule_slug: setting.to_owned(),
+            target,
+            severity: Severity::Error,
+            certainty: Certainty::Exact,
+            message,
+            help: Some(help),
+            evidence: None,
+            blocker: None,
+            related: Vec::new(),
+            contract_locations: Vec::new(),
+            fix,
+            sites: 1,
+            unresolved_sites: Vec::new(),
+            fold_key: None,
+            open_records: Vec::new(),
+            contracts: Vec::new(),
+            contract_entries: Vec::new(),
+            allowed_examples: Vec::new(),
+            group: false,
+            key_target: None,
+            key_module: None,
+            fails_run_by_config: false,
+        }
+    }
+}
+
+/// The reports on the decorators of `unit` that an `exempt-decorators` entry asking for a reason
+/// lists and that state none (`exemption-without-reason`): they exempt nothing from that entry.
+/// One per decorator written, however many functions carry it (a class's, a `pytestmark`).
+pub(crate) fn exemption_without_reason(
+    cx: &crate::CheckContext<'_>,
+    unit: &ModuleUnit<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let file = cx.index.files.get(&unit.input.path);
+    let mut reasonless: std::collections::BTreeMap<(u32, u32), &str> = Default::default();
+    for (_, marks) in file.into_iter().flat_map(|f| f.exempt_marks()) {
+        for m in marks.iter().filter(|m| !m.states_reason) {
+            reasonless.insert((m.span.start, m.span.end), &m.decorator);
+        }
+    }
+    if reasonless.is_empty() {
+        return;
+    }
+    let asking: FxHashSet<&str> = heki_env::exempt_decorators(cx.config)
+        .filter(|(_, _, e)| e.requires_reason())
+        .map(|(_, _, e)| e.name.as_str())
+        .collect();
+    for ((start, end), decorator) in reasonless {
+        if !asking.contains(decorator) {
+            continue;
+        }
+        let span = Span { start, end };
+        let line = unit.lines.line_col(start).0;
+        let report = SuppressionReport {
+            code: EXEMPTION_WITHOUT_REASON,
+            setting: "exempt-decorators",
+            target: decorator.to_owned(),
+            message: format!("`{decorator}` states no reason, so it exempts nothing"),
+            help: format!("pass the reason as its one argument: `@{decorator}(\"...\")`"),
+            fix: None,
+        };
+        let qualname = enclosing_function(unit.input.ir, &unit.lines, line);
+        out.push(report.at(&unit.input.path, &unit.lines, span, qualname));
+    }
+}
+
+/// The qualified name of the innermost function of `ir` whose lines hold `line`.
+fn enclosing_function<'f>(ir: &'f ModuleIr, lines: &LineIndex, line: u32) -> &'f str {
+    ir.functions
         .iter()
         .filter(|f| (lines.line(f.span.start)..=lines.line(f.span.end)).contains(&line))
         .min_by_key(|f| f.span.end - f.span.start)

@@ -21,8 +21,9 @@
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
 //! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
 //! through hundreds of values an effect boundary allows, the methods and parameters a private
-//! class's attributes are joined through, over a wide class graph or hundreds of parameters, and
-//! the classes thousands of `raise` statements construct.
+//! class's attributes are joined through, over a wide class graph or hundreds of parameters,
+//! the classes thousands of `raise` statements construct, and
+//! the marks the class bodies around many nested methods pass on to them.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -10837,4 +10838,150 @@ fn a_save_handing_super_an_instance_through_loop_copies_takes_linear_steps() {
     };
     assert_eq!(exact_creates(check(&shape(4))), 1);
     assert_eq!(exact_creates(check_linear(1600, shape)), 1);
+}
+
+/// `chains` decorated classes, each holding classes nested `depth` deep with a test in each, the
+/// methods of a contract's `exempt-decorators`, and one test without the mark.
+fn exempt_marks_down_nested_classes(chains: usize, depth: usize) -> String {
+    let mut out = vec!["import pytest".to_owned()];
+    for c in 0..chains {
+        out.push(String::new());
+        out.push(format!("@pytest.mark.allow_fail(\"chain {c}\")"));
+        for d in 0..depth {
+            let indent = "    ".repeat(d);
+            out.push(format!("{indent}class TestC{c}D{d}:"));
+            out.push(format!("{indent}    def test_{d}(self):"));
+            out.push(format!("{indent}        pytest.fail(\"x\")"));
+        }
+    }
+    out.extend(["", "def test_plain():", "    pytest.fail(\"x\")"].map(str::to_owned));
+    out.join("\n") + "\n"
+}
+
+/// The marks a class body passes on to the functions in it are decided once per body, not walked
+/// up again from each method: every test below a decorated class is exempt, and only the one
+/// without the mark is reported.
+#[test]
+fn the_marks_of_nested_classes_are_decided_once_per_body() {
+    let config = "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"no-fail\"\n\
+                  targets = [\"pytest.fail\"]\nforbidden-callers = [\"tests.*\"]\n\
+                  exempt-decorators = [{ name = \"pytest.mark.allow_fail\" }]\n";
+    let depth = 8;
+    let chains = 600;
+    let found = check_linear(chains, |chains| {
+        let p = Project::new(&format!("bounds_exempt_marks_{chains}"));
+        p.write("pyproject.toml", config)
+            .write("tests/__init__.py", "")
+            .write(
+                "tests/test_x.py",
+                &exempt_marks_down_nested_classes(chains, depth),
+            );
+        p
+    });
+    let reported: Vec<(&str, u64)> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    let plain_call = (chains * (2 + 3 * depth) + 4) as u64;
+    assert_eq!(reported, [("test_plain", plain_call)], "{found:#?}");
+}
+
+/// What every exempting decorator hid, and which hid nothing, is found by walks from all
+/// decorated functions and all hidden reports at once, not by a walk per report: a chain of
+/// helpers below one decorated test, each calling the target, hides a report in each helper.
+#[test]
+fn what_the_decorators_hid_is_found_by_one_walk_per_direction() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nreport-unused-suppressions = true\n\n\
+                  [[tool.heki.call-owners]]\nname = \"no-fail\"\ntargets = [\"pytest.fail\"]\n\
+                  forbidden-callers = [\"tests.*\"]\n\
+                  exempt-decorators = [{ name = \"pytest.mark.allow_fail\" }]\n";
+    let helpers = 2000;
+    let found = check_linear(helpers, |helpers| {
+        let mut source = String::from("import pytest\n\n\n");
+        for i in 0..helpers {
+            source.push_str(&format!(
+                "def h{i}():\n    pytest.fail(\"x\")\n    h{}()\n\n\n",
+                i + 1
+            ));
+        }
+        source.push_str(&format!("def h{helpers}():\n    pass\n\n\n"));
+        source
+            .push_str("@pytest.mark.allow_fail(\"runs the chain\")\ndef test_chain():\n    h0()\n");
+        let p = Project::new(&format!("bounds_exempt_hidden_{helpers}"));
+        p.write("pyproject.toml", config)
+            .write("tests/__init__.py", "")
+            .write("tests/test_x.py", &source);
+        p
+    });
+    let reported: Vec<&Value> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .collect();
+    assert!(reported.is_empty(), "{reported:#?}");
+}
+
+/// A path below the root `data` joined from `segments` names, read; and a path a loop joins
+/// again on each pass, read after it.
+fn joined_paths(segments: usize) -> String {
+    let names: String = (0..segments).map(|k| format!(" / \"s{k}\"")).collect();
+    format!(
+        "from pathlib import Path\n\nROOT = Path(__file__).parent / \"data\"\n\n\ndef deep(flag):\n    p = ROOT{names}\n    p.read_text()\n    q = ROOT\n    while flag:\n        q = q / \"x\"\n    q.read_text()\n"
+    )
+}
+
+/// A path keeps a bounded number of segments: past them the path is unknown and `EFF202` does not
+/// report it; a path a loop joins again is unknown.
+#[test]
+fn path_segments_past_their_bound_are_unknown() {
+    let shape = |segments: usize| {
+        let p = Project::new(&format!("bounds_path_segments_{segments}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
+        )
+        .write("m.py", &joined_paths(segments));
+        p
+    };
+    let lines = |found: Vec<Value>| -> Vec<u64> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF202")
+            .map(|d| d["line"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(lines(check(&shape(4))), [8]);
+    assert_eq!(lines(check_linear(400, shape)), Vec::<u64>::new());
+}
+
+/// A path joined again before each of `reads` reads of it.
+fn reads_along_a_chain(reads: usize) -> String {
+    let body: String = (0..reads)
+        .map(|_| "    p = p / \"a\"\n    p.read_text()\n")
+        .collect();
+    format!(
+        "from pathlib import Path\n\nROOT = Path(__file__).parent / \"data\"\n\n\ndef deep():\n    p = ROOT\n{body}"
+    )
+}
+
+/// Each value of a chain of joins is placed once, not once per read further down the chain: the
+/// reads within the segment bound are reported, the rest are unknown.
+#[test]
+fn a_chain_of_joins_read_at_each_link_is_placed_once_per_value() {
+    let shape = |reads: usize| {
+        let p = Project::new(&format!("bounds_path_chain_{reads}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
+        )
+        .write("m.py", &reads_along_a_chain(reads));
+        p
+    };
+    let lines = |found: Vec<Value>| -> Vec<u64> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF202")
+            .map(|d| d["line"].as_u64().unwrap())
+            .collect()
+    };
+    // `ROOT` has two segments (`..`, `data`), each join one more, up to `MAX_PATH_SEGMENTS`.
+    let within: Vec<u64> = (0..14).map(|k| 9 + 2 * k).collect();
+    assert_eq!(lines(check(&shape(4))), within[..4]);
+    assert_eq!(lines(check_linear(1600, shape)), within);
 }

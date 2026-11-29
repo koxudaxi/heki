@@ -1,110 +1,149 @@
-//! The entries of the owner contracts' allowing keys that allowed an access in a run
-//! (`unused-allowances`). The rules mark an entry where its contract's allowance allows an
-//! access by it (`mut_rules::Allowance`), and `heki check` reports the entries left unmarked
-//! after a run over the whole project. An entry that names code no access goes through allows
-//! nothing, whatever else it names.
+//! The entries of the contracts' allowing keys that allowed an access in a run
+//! (`unused-allowances`). The rules mark an entry where its contract stops at it for an access
+//! it would report with no allowances (`mut_rules::Allowance`, the import and invalidation
+//! rules), and `heki check` reports the entries left unmarked after a run over the
+//! whole project. An entry that names code no access goes through allows nothing, whatever
+//! else it names.
 
 use crate::selection::RuleSelection;
 use heki_env::{EntryPlace, HekiConfig, UnusedAllowances};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The allowing keys of an owner contract: the functions allowed, the exempt methods, and the
-/// protocols accesses through which are allowed.
-struct OwnerKeys {
-    allowed: &'static str,
-    exempt: &'static str,
-    protocols: &'static str,
-}
-
-/// Each owner contract kind, the rule that judges its accesses, and its allowing keys.
-const OWNER_KINDS: [(&str, &str, OwnerKeys); 3] = [
-    (
-        "write-owners",
-        "MUT201",
-        OwnerKeys {
-            allowed: "allowed-writers",
-            exempt: "exempt-methods",
-            protocols: "allowed-protocols",
-        },
-    ),
-    (
-        "read-owners",
-        "MUT203",
-        OwnerKeys {
-            allowed: "allowed-readers",
-            exempt: "exempt-methods",
-            protocols: "allowed-protocols",
-        },
-    ),
-    (
-        "call-owners",
-        "MUT204",
-        OwnerKeys {
-            allowed: "allowed-callers",
-            exempt: "exempt-methods",
-            protocols: "allowed-protocols",
-        },
-    ),
-];
-
-/// One owner contract as the judgment of its allowances reads it.
-struct OwnerContract<'c> {
+/// A contract kind whose allowances a run judges: its section, the rule that judges its
+/// accesses, and its allowing keys (an owner contract's: the functions allowed, the exempt
+/// methods, the protocols accesses through which are allowed, and the decorators that exempt
+/// the functions they mark).
+struct Kind {
     kind: &'static str,
     rule: &'static str,
+    keys: &'static [&'static str],
+}
+
+const KINDS: [Kind; 5] = [
+    Kind {
+        kind: "write-owners",
+        rule: "MUT201",
+        keys: &[
+            "allowed-writers",
+            "exempt-methods",
+            "allowed-protocols",
+            "exempt-decorators",
+        ],
+    },
+    Kind {
+        kind: "read-owners",
+        rule: "MUT203",
+        keys: &[
+            "allowed-readers",
+            "exempt-methods",
+            "allowed-protocols",
+            "exempt-decorators",
+        ],
+    },
+    Kind {
+        kind: "call-owners",
+        rule: "MUT204",
+        keys: &[
+            "allowed-callers",
+            "exempt-methods",
+            "allowed-protocols",
+            "exempt-decorators",
+        ],
+    },
+    Kind {
+        kind: "import-boundaries",
+        rule: "IMP201",
+        keys: &[
+            "allowed-imports",
+            "exempt-importers",
+            "ignored-imports",
+            "exempt-decorators",
+        ],
+    },
+    Kind {
+        kind: "invalidation",
+        rule: "MUT208",
+        keys: &["exempt-writers", "exempt-decorators"],
+    },
+];
+
+/// One contract as the judgment of its allowances reads it.
+struct Contract<'c> {
+    kind: &'static Kind,
     index: usize,
     name: &'c str,
     judged: Option<UnusedAllowances>,
-    lists: [(&'static str, &'c [String]); 3],
+    /// The entries of each of the kind's keys, in the order of [`Kind::keys`] (an
+    /// `exempt-decorators` entry by its decorator's name).
+    lists: Vec<Vec<&'c str>>,
 }
 
-fn owner_contracts(config: &HekiConfig) -> Vec<OwnerContract<'_>> {
+fn texts(entries: &[String]) -> Vec<&str> {
+    entries.iter().map(String::as_str).collect()
+}
+
+/// The `exempt-decorators` entries by their decorators' names.
+fn names(entries: &[heki_env::ExemptDecorator]) -> Vec<&str> {
+    entries.iter().map(|e| e.name.as_str()).collect()
+}
+
+fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
+    let [write, read, call, import, invalidation] = &KINDS;
     let mut out = Vec::new();
-    let [write, read, call] = &OWNER_KINDS;
-    for (index, r) in config.write_owners.iter().enumerate() {
-        let lists = [
-            (write.2.allowed, r.allowed_writers.as_slice()),
-            (write.2.exempt, r.exempt_methods.as_slice()),
-            (write.2.protocols, r.allowed_protocols.as_slice()),
-        ];
-        out.push(OwnerContract {
-            kind: write.0,
-            rule: write.1,
+    let mut add = |kind, index, name, judged, lists| {
+        out.push(Contract {
+            kind,
             index,
-            name: &r.name,
-            judged: r.unused_allowances,
+            name,
+            judged,
             lists,
         });
+    };
+    for (i, r) in config.write_owners.iter().enumerate() {
+        let lists = vec![
+            texts(&r.allowed_writers),
+            texts(&r.exempt_methods),
+            texts(&r.allowed_protocols),
+            names(&r.exempt_decorators),
+        ];
+        add(write, i, &r.name, r.unused_allowances, lists);
     }
-    for (index, r) in config.read_owners.iter().enumerate() {
-        let lists = [
-            (read.2.allowed, r.allowed_readers.as_slice()),
-            (read.2.exempt, r.exempt_methods.as_slice()),
-            (read.2.protocols, r.allowed_protocols.as_slice()),
+    for (i, r) in config.read_owners.iter().enumerate() {
+        let lists = vec![
+            texts(&r.allowed_readers),
+            texts(&r.exempt_methods),
+            texts(&r.allowed_protocols),
+            names(&r.exempt_decorators),
         ];
-        out.push(OwnerContract {
-            kind: read.0,
-            rule: read.1,
-            index,
-            name: &r.name,
-            judged: r.unused_allowances,
-            lists,
-        });
+        add(read, i, &r.name, r.unused_allowances, lists);
     }
-    for (index, r) in config.call_owners.iter().enumerate() {
-        let lists = [
-            (call.2.allowed, r.allowed_callers.as_slice()),
-            (call.2.exempt, r.exempt_methods.as_slice()),
-            (call.2.protocols, r.allowed_protocols.as_slice()),
+    for (i, r) in config.call_owners.iter().enumerate() {
+        let lists = vec![
+            texts(&r.allowed_callers),
+            texts(&r.exempt_methods),
+            texts(&r.allowed_protocols),
+            names(&r.exempt_decorators),
         ];
-        out.push(OwnerContract {
-            kind: call.0,
-            rule: call.1,
-            index,
-            name: &r.name,
-            judged: r.unused_allowances,
-            lists,
-        });
+        add(call, i, &r.name, r.unused_allowances, lists);
+    }
+    for (i, r) in config.import_boundaries.iter().enumerate() {
+        let lists = vec![
+            texts(&r.allowed_imports),
+            texts(&r.exempt_importers),
+            texts(&r.ignored_imports),
+            names(&r.exempt_decorators),
+        ];
+        add(import, i, &r.name, r.unused_allowances, lists);
+    }
+    for (i, r) in config.invalidation.iter().enumerate() {
+        add(
+            invalidation,
+            i,
+            &r.name,
+            r.unused_allowances,
+            vec![texts(&r.exempt_writers), names(&r.exempt_decorators)],
+        );
     }
     out
 }
@@ -121,6 +160,13 @@ impl EntryMarks {
         }
     }
 
+    /// Mark every entry: the run cannot tell which of them allowed an access.
+    pub(crate) fn set_all(&self) {
+        for mark in self.0.iter().flat_map(|m| m.iter()) {
+            mark.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn is_on(&self) -> bool {
         self.0.is_some()
     }
@@ -132,11 +178,15 @@ pub(crate) struct OwnerMarks {
     pub allowed: EntryMarks,
     pub exempt: EntryMarks,
     pub protocols: EntryMarks,
+    pub decorators: EntryMarks,
 }
 
 impl OwnerMarks {
     pub(crate) fn is_on(&self) -> bool {
-        self.allowed.is_on() || self.exempt.is_on() || self.protocols.is_on()
+        self.allowed.is_on()
+            || self.exempt.is_on()
+            || self.protocols.is_on()
+            || self.decorators.is_on()
     }
 }
 
@@ -161,14 +211,15 @@ impl AllowanceUses {
     /// `selection` runs (a rule that does not run allows nothing); `None` when there are none.
     pub fn of(config: &HekiConfig, selection: &RuleSelection) -> Option<Self> {
         let mut keys = Vec::new();
-        let judged = owner_contracts(config).into_iter().filter(|c| {
-            c.judged.unwrap_or_default() != UnusedAllowances::Ignore && selection.is_enabled(c.rule)
+        let judged = contracts(config).into_iter().filter(|c| {
+            c.judged.unwrap_or_default() != UnusedAllowances::Ignore
+                && selection.is_enabled(c.kind.rule)
         });
         for c in judged {
-            for (key, entries) in c.lists {
+            for (&key, entries) in c.kind.keys.iter().zip(c.lists) {
                 if !entries.is_empty() {
                     keys.push(KeyMarks {
-                        kind: c.kind,
+                        kind: c.kind.kind,
                         contract: c.index,
                         key,
                         marks: entries.iter().map(|_| AtomicBool::new(false)).collect(),
@@ -186,20 +237,29 @@ impl AllowanceUses {
         EntryMarks(found.map(|k| Arc::clone(&k.marks)))
     }
 
+    /// The marks of `key` of the contract at `contract` of `kind` (`import-boundaries`,
+    /// `exempt-importers`); none without `uses`.
+    pub(crate) fn marks(uses: Option<&Self>, kind: &str, contract: usize, key: &str) -> EntryMarks {
+        uses.map(|u| u.key(kind, contract, key)).unwrap_or_default()
+    }
+
     /// The marks of the allowing keys of the owner contract at `contract` of `kind`
     /// (`write-owners`); none without `uses`.
     pub(crate) fn owner(uses: Option<&Self>, kind: &str, contract: usize) -> OwnerMarks {
-        let keys = OWNER_KINDS
+        let keys = KINDS
             .iter()
-            .find(|(k, _, _)| *k == kind)
-            .map(|(_, _, keys)| keys);
-        match (uses, keys) {
-            (Some(u), Some(keys)) => OwnerMarks {
-                allowed: u.key(kind, contract, keys.allowed),
-                exempt: u.key(kind, contract, keys.exempt),
-                protocols: u.key(kind, contract, keys.protocols),
-            },
-            _ => OwnerMarks::default(),
+            .find(|k| k.kind == kind)
+            .map_or(&[][..], |k| k.keys);
+        let marks = |i: usize| {
+            keys.get(i).map_or_else(EntryMarks::default, |key| {
+                Self::marks(uses, kind, contract, key)
+            })
+        };
+        OwnerMarks {
+            allowed: marks(0),
+            exempt: marks(1),
+            protocols: marks(2),
+            decorators: marks(3),
         }
     }
 
@@ -207,28 +267,31 @@ impl AllowanceUses {
     pub fn unused(&self, config: &HekiConfig) -> Vec<UnusedAllowance> {
         let sources = &config.sources;
         let mut out = Vec::new();
-        for c in owner_contracts(config) {
-            for (key, entries) in c.lists {
+        for c in contracts(config) {
+            let kind = c.kind.kind;
+            for (&key, entries) in c.kind.keys.iter().zip(c.lists) {
                 // A contract that does not judge its allowances, or an empty key, has no marks.
-                let EntryMarks(Some(marks)) = self.key(c.kind, c.index, key) else {
+                let EntryMarks(Some(marks)) = self.key(kind, c.index, key) else {
                     continue;
                 };
                 let unmarked =
                     (marks.iter().enumerate()).filter(|(_, m)| !m.load(Ordering::Relaxed));
                 for (position, _) in unmarked {
-                    let defined = sources.entry_at(c.kind, c.index, key, position);
+                    let defined = sources.entry_at(kind, c.index, key, position);
                     out.push(UnusedAllowance {
-                        kind: c.kind,
+                        kind,
                         key,
-                        entry: defined
-                            .map_or_else(|| entries[position].clone(), |(text, _)| text.to_owned()),
-                        contract: match heki_env::contract_label(c.kind, c.index, c.name) {
+                        entry: defined.map_or_else(
+                            || entries[position].to_owned(),
+                            |(text, _)| text.to_owned(),
+                        ),
+                        contract: match heki_env::contract_label(kind, c.index, c.name) {
                             label if c.name.is_empty() => label,
-                            label => format!("{} {label}", c.kind),
+                            label => format!("{kind} {label}"),
                         },
                         error: c.judged == Some(UnusedAllowances::Error),
                         entry_at: defined.map(|(_, at)| at.place.clone()),
-                        contract_at: (sources.contract(c.kind, c.index)).map(|t| t.place.clone()),
+                        contract_at: (sources.contract(kind, c.index)).map(|t| t.place.clone()),
                     });
                 }
             }

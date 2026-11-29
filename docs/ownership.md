@@ -26,6 +26,8 @@ Each exception an `allowed-*` or `exempt-*` list grants can say why: list it in 
 
 An exception outlives the code it allowed: a function that no longer writes the target keeps its place in `allowed-writers`, and a later write there passes unseen. Set [`unused-allowances = "warning"` or `"error"`](configuration.md#unused-allowances) (opt-in, default `"ignore"`) on a `write-owners`, `read-owners`, or `call-owners` contract or its defaults table, and `heki check` over the whole project reports each `allowed-*`, `exempt-methods`, and `allowed-protocols` entry that allowed no access of the targets.
 
+An exception can also live in the code, one function at a time: [`exempt-decorators`](configuration.md#exempting-decorators) names decorators (a pytest marker such as `pytest.mark.allow_fail`) that exempt the functions they mark from the contract when they state a reason (`@pytest.mark.allow_fail("the plugin under test calls fail")`). A listed decorator without a reason exempts nothing and is reported. An `invalidation` contract takes the key too: a decorated function is an exempt writer. `--report-suppressed` lists what each decorator hid, and `report-unused-suppressions` reports a decorator that hid nothing.
+
 ### Only the store changes the order
 
 ```toml

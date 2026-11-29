@@ -237,6 +237,9 @@ fn extract_module(
     }
     let mut cell_aliases = CellAliases::default();
     let mut imported_by_name: Vec<ImportSite> = Vec::new();
+    let scope_marks = (contracts.map(|c| c.exempt_decorators()))
+        .filter(|listed| !listed.is_empty())
+        .map(|listed| crate::exempt_marks::ScopeMarks::new(input.ir, cx.module, listed));
     for f in &input.ir.functions {
         if f.is_class_body || (is_overload(f) && implemented.contains(func_qualname(f))) {
             continue;
@@ -245,6 +248,12 @@ fn extract_module(
             module: input.module_name.clone(),
             qualname: func_qualname(f).to_owned(),
         };
+        let marks = match &scope_marks {
+            Some(scopes) if !f.is_module_body => scopes.of(f),
+            _ => Vec::new(),
+        };
+        let decorated = (contracts.filter(|_| !marks.is_empty()))
+            .map_or_else(OverrideRoles::default, |c| c.decorated_roles(&marks));
         let shape = FnShape::new(f);
         let Extracted {
             mut summary,
@@ -270,9 +279,14 @@ fn extract_module(
             opt_in,
             &cell_aliases,
         )
+        .with_decorated_roles(decorated)
         .run();
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
+        if !marks.is_empty() {
+            let slot = file.opt_in_tables_mut().exempt_marks.entry(key.clone());
+            slot.or_default().extend(marks);
+        }
         if opt_in.dispatch {
             summary.dispatch = crate::dispatch::extract(&cx, input.ir, f);
         }
@@ -1383,6 +1397,18 @@ fn is_dotted_name(text: &str) -> bool {
 }
 
 impl<'a> Extractor<'a> {
+    /// The extractor, with the roles the function's exempting decorators give it
+    /// ([`Contracts::decorated_roles`]) joined into its override roles before its writes are
+    /// judged.
+    fn with_decorated_roles(mut self, decorated: OverrideRoles) -> Self {
+        if decorated != OverrideRoles::default() {
+            let roles = self.summary.override_roles.get_or_insert_with(Box::default);
+            roles.exempt_writer |= decorated.exempt_writer;
+            roles.writer_contexts |= decorated.writer_contexts;
+        }
+        self
+    }
+
     fn new(
         shape: &'a FnShape<'a>,
         key: &'a FuncKey,
@@ -6705,21 +6731,24 @@ impl<'a> Extractor<'a> {
             let initializer = invalidation::is_initializer(self.key);
             let own_init = invalidation::builds_written_object(initializer, reach, obj.params);
             // The class and its project bases: a target class covers its subclasses.
-            let mut mask = c.target_of(&ContractClass::lineage(c, self.cx.project, &class), attr);
+            let mask = c.target_of(&ContractClass::lineage(c, self.cx.project, &class), attr);
+            let mut exempt = 0;
             if mask != 0 {
                 let key = self.key;
                 let overriding =
                     (self.summary.override_roles.as_deref()).map_or(0, |roles| roles.exempt_writer);
-                mask &= !*self
-                    .exempt
-                    .get_or_insert_with(|| c.exempt_writer(&key.fqn(), &key.qualname) | overriding);
+                exempt = mask
+                    & *self.exempt.get_or_insert_with(|| {
+                        c.exempt_writer(&key.fqn(), &key.qualname) | overriding
+                    });
             }
             if mask != 0 && !own_init {
                 events.writes.push((
                     self.pos.0,
                     self.pos.1,
                     FlowWrite {
-                        contracts: mask,
+                        contracts: mask & !exempt,
+                        exempt,
                         class_qualname: class.clone(),
                         attr: attr.to_owned(),
                         kind,

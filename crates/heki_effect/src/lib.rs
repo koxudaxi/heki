@@ -34,6 +34,7 @@ pub(crate) mod decorators;
 mod edited;
 pub use edited::{FactChange, OffsetMap, Restated};
 mod environment;
+pub mod exempt_marks;
 pub mod fresh;
 pub mod guarded;
 pub mod guards;
@@ -1421,6 +1422,10 @@ pub struct EffectSummary {
     /// Writes to `invalidation` targets that some normal path leaves unannounced: the function's
     /// own, and those the private helpers it calls pass up (`MUT208`; propagated).
     pub unmet_invalidation: BTreeSet<UnmetWrite>,
+    /// `invalidation` contracts (bits) whose `exempt-writers` name the function and whose
+    /// writes some normal path would leave unannounced without that: the writes of
+    /// [`Self::unmet_invalidation`] its exemption removes (`unused-allowances`; propagated).
+    pub exempt_unannounced: u64,
     /// Parameters the function may keep beyond the call: stored in an object, a container, a
     /// global, or a closure cell, yielded, captured by a closure, handed to code heki does not
     /// follow, or to a project function that keeps them. Reading, writing, or passing a
@@ -1567,7 +1572,8 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_order: Option<Box<order_flow::SetOrderFacts>>,
     /// What the contracts with `include-overrides` say of the function as an override
-    /// ([`Contracts::override_roles`]; a local fact, `None` while they say nothing).
+    /// ([`Contracts::override_roles`]), and the roles its exempting decorators give
+    /// ([`Contracts::decorated_roles`]); a local fact, `None` while they say nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_roles: Option<Box<OverrideRoles>>,
 }
@@ -3241,6 +3247,11 @@ pub struct OptInTables {
     /// one needs besides its summary ([`OptInFacts::suggestions`]; [`AnnotationFacts`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub annotation_facts: BTreeMap<String, AnnotationFacts>,
+    /// The decorators an `exempt-decorators` entry lists that each function carries
+    /// ([`Contracts::exempt_decorators`]; local, IR-free). The contracts read them across files:
+    /// a helper that only runs inside exempt functions is allowed.
+    #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
+    pub exempt_marks: FxHashMap<FuncKey, Vec<exempt_marks::ExemptMark>>,
     /// The module-level values whose displays hold lambdas ([`lambdas::held_lambdas`]; empty
     /// unless an effect boundary has a lambda scope, [`Contracts::lambda_scopes`]). Read through
     /// [`FileSummary::lambda_holders`].
@@ -3314,6 +3325,11 @@ impl FileSummary {
     /// The opt-in tables of the file, made when it first has one of their facts.
     pub(crate) fn opt_in_tables_mut(&mut self) -> &mut OptInTables {
         self.opt_in_tables.get_or_insert_with(Box::default)
+    }
+
+    /// [`OptInTables::exempt_marks`].
+    pub fn exempt_marks(&self) -> impl Iterator<Item = (&FuncKey, &[exempt_marks::ExemptMark])> {
+        (self.opt_in_tables.iter()).flat_map(|t| t.exempt_marks.iter().map(|(k, m)| (k, &m[..])))
     }
 
     /// [`OptInTables::kept_removals`] (none while the facts are not computed).

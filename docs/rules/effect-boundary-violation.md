@@ -112,6 +112,9 @@ count for a read.
 Each scope function is searched breadth first over the project call graph, so the reported
 chain is a shortest one. The search does not enter:
 
+- a function carrying a decorator the boundary's `exempt-decorators` lists, with a reason
+  (`@pytest.mark.allow_post("why")`): it is an allowed callee, and a scope function carrying
+  one, or nested in one that does, is not searched at all;
 - `allowed-callees` (project functions or ecosystem symbols, matched like `scopes`): their
   effects are allowed, also when a helper hands them a field it was given
   (`helper(model.fields)` writes nothing when `helper` only passes `fields` to an allowed

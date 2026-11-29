@@ -9,13 +9,14 @@ use crate::{AnalysisArgs, CheckArgs, ColorChoice, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BASELINE_VERSION, BaselineKey, BaselineVersion, CountUnit, Diagnostic, FileFailure,
-    RatchetBaseline, Regression, StaleEntry, Stylesheet, Tally, TextEdit, baseline_counts,
-    fix_python_source, github_escape, path_text, render, unified_diff,
+    BaselineKey, BaselineVersion, CountUnit, Diagnostic, FileFailure, RatchetBaseline, Regression,
+    StaleEntry, Stylesheet, Tally, TextEdit, baseline_counts, fix_python_source, github_escape,
+    path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
-use heki_env::{Docs, LintConfig, Problem, Setting, Severity, UnmatchedEntries};
+use heki_env::{Docs, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries};
 use heki_rules::allowance_uses::AllowanceUses;
+use heki_rules::exempted::DecoratorAt;
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedFile, Project, ProjectEnv,
     ProjectOptions, RulesRun, baseline_key, canonical, canonical_allowing_missing,
@@ -155,8 +156,11 @@ struct Analyzed {
     diags: Vec<Diagnostic>,
     /// The heuristic rules that did not run only because `lint.heuristic` is off.
     heuristic_off: usize,
-    /// The reports inline suppressions hid, when `--report-suppressed` is given.
+    /// The reports inline suppressions and exempting decorators hid, when `--report-suppressed`
+    /// is given.
     hidden: Vec<Hidden>,
+    /// The exempting decorators that hid no report (`lint.report-unused-suppressions`).
+    unused_decorators: Vec<DecoratorAt>,
     /// The heuristic reports of exact rules withheld because `lint.heuristic` is off.
     withheld: Vec<Diagnostic>,
     selection: RuleSelection,
@@ -191,13 +195,24 @@ fn analyze(
         overrides,
         Facts::Check,
     )?;
-    let (diags, withheld, hidden) = if args.report_suppressed.is_some() {
-        let found = indexed.diagnose_recording_hidden()?;
-        (found.diags, found.withheld, found.hidden)
-    } else {
-        let (diags, withheld) = indexed.diagnose()?;
-        (diags, withheld, Vec::new())
-    };
+    // Which decorators hid nothing is known from what they hid.
+    let judges_decorators = indexed.rules_run().unused_reported()
+        && heki_env::exempt_decorators(&indexed.project.env.cfg)
+            .next()
+            .is_some();
+    let (diags, withheld, hidden, unused_decorators) =
+        if args.report_suppressed.is_some() || judges_decorators {
+            let found = indexed.diagnose_recording_hidden()?;
+            let hidden = if args.report_suppressed.is_some() {
+                found.hidden
+            } else {
+                Vec::new()
+            };
+            (found.diags, found.withheld, hidden, found.unused_decorators)
+        } else {
+            let (diags, withheld) = indexed.diagnose()?;
+            (diags, withheld, Vec::new(), Vec::new())
+        };
     let Indexed {
         project,
         index,
@@ -211,6 +226,7 @@ fn analyze(
         index,
         diags,
         hidden,
+        unused_decorators,
         heuristic_off: selection.heuristic_off().len(),
         withheld,
         selection,
@@ -930,8 +946,8 @@ fn regression_note(regression: &Regression, unit: CountUnit) -> String {
     format!("note: {key} is a new group: {how}")
 }
 
-/// The note of a run compared with a baseline written before [`BASELINE_VERSION`]: what its
-/// entries allow that the current format does not, until `--update-baseline` rewrites it.
+/// The note of a run compared with a baseline written before version 3: what its entries allow
+/// that the current format does not, until `--update-baseline` rewrites it.
 fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputFormat) {
     let path = path.display();
     match version {
@@ -942,9 +958,10 @@ fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputForm
         ),
         BaselineVersion::V2 => log!(
             fmt,
-            "note: baseline {path} does not record which sites were heuristic (written before version {BASELINE_VERSION}), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them"
+            "note: baseline {path} does not record which sites were heuristic (written before version {}), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them",
+            BaselineVersion::V3.number()
         ),
-        BaselineVersion::V3 => {}
+        BaselineVersion::V3 | BaselineVersion::V4 => {}
     }
 }
 
@@ -978,6 +995,11 @@ fn report(
         _ => None,
     };
     let current = baseline_counts(&diags, &key_path, BaselineVersion::V3);
+    // The entries the rewrite takes groups from, known before the check keeps only regressions.
+    let entries_of = (recorded.as_ref())
+        .filter(|_| args.update_baseline)
+        .map(|b| b.entries_of(&diags, &key_path))
+        .unwrap_or_default();
     let found = diags.len();
     let mut regressions = 0;
     // The update the run was asked for did not happen: it fails whatever the reports' severity.
@@ -1000,6 +1022,15 @@ fn report(
         let unit = baseline.version.unit();
         if !args.update_baseline {
             outdated_baseline_note(bp, baseline.version, fmt);
+            if project.env.cfg.lint.baseline_reasons == Some(Reasons::Required) {
+                for key in baseline.ungrouped() {
+                    log!(
+                        fmt,
+                        "error: baseline entry {key} is in no group (`lint.baseline-reasons = \"required\"`)"
+                    );
+                    failing_entries = true;
+                }
+            }
         }
         // Legacy entries compare in their own unit, before `--update-baseline` rewrites them.
         let cmp = baseline.keep_regressions(&mut diags, &key_path);
@@ -1121,7 +1152,10 @@ fn report(
                 covered(key)
             });
             counts.extend(kept.into_iter().map(|(key, count)| (key.clone(), *count)));
-            let baseline = RatchetBaseline::from_counts(counts);
+            let baseline = match &recorded {
+                Some(recorded) => recorded.rewritten(counts, &entries_of),
+                None => RatchetBaseline::from_counts(counts),
+            };
             baseline.save(bp)?;
             log!(
                 fmt,
@@ -1135,6 +1169,7 @@ fn report(
 
     let unmatched_entries = report_unmatched_entries(args, analyzed)?;
     let unused_allowances = report_unused_allowances(args, analyzed)?;
+    let unused_decorators = report_unused_decorators(args, analyzed)?;
     note_imports_left_out(project, fmt)?;
     let errors = Touched::errors(touched, &project.errors, fmt);
     let fail_on = fail_on(args, &project.env.cfg.lint);
@@ -1179,7 +1214,11 @@ fn report(
         summary(
             &diags,
             errors.len(),
-            refused_update || failing_entries || unmatched_entries || unused_allowances,
+            refused_update
+                || failing_entries
+                || unmatched_entries
+                || unused_allowances
+                || unused_decorators,
             project.files.len(),
             baseline_path.is_some(),
             touched.map(Touched::file_count),
@@ -1210,6 +1249,7 @@ fn report(
         || failing_entries
         || unmatched_entries
         || unused_allowances
+        || unused_decorators
         || any_failing(&diags, fail_on)
     {
         ExitCode::from(1)
@@ -1284,6 +1324,30 @@ fn report_unused_allowances(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
         );
     }
     Ok(unused.iter().any(|e| e.error))
+}
+
+/// Print the exempting decorators that hid no report (`lint.report-unused-suppressions`), in a
+/// run over the whole project only: a file the paths leave out may hold the report a decorator
+/// hides. Whether there is one: each fails the run, as an unused suppression does.
+fn report_unused_decorators(args: &CheckArgs, analyzed: &Analyzed) -> Result<bool> {
+    if analyzed.unused_decorators.is_empty() || !analyzes_whole_project(&analyzed.project)? {
+        return Ok(false);
+    }
+    let files: FxHashMap<&Path, &ParsedFile> = (analyzed.project.files.iter())
+        .map(|f| (f.path.as_path(), f))
+        .collect();
+    let found = (analyzed.unused_decorators.iter())
+        .filter_map(|at| files.get(at.path.as_path()).map(|file| (at, file)));
+    for (at, file) in found {
+        let (line, column) = LineIndex::from_source(&file.source).line_col(at.span.start);
+        log!(
+            args.output_format,
+            "error: `{}` at {}:{line}:{column} exempted no report of a contract that lists it (`lint.report-unused-suppressions`)",
+            at.decorator,
+            file.rel
+        );
+    }
+    Ok(true)
 }
 
 /// Whether the run analyzes every Python file of the project: its paths leave none out, and

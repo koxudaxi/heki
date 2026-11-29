@@ -10,6 +10,7 @@ use crate::{
 };
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
+use heki_effect::exempt_marks::ExemptMark;
 use heki_effect::readonly::{self, Derivation};
 use heki_effect::{
     AccessKind, ArgOrigin, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop, CallSite,
@@ -1438,6 +1439,12 @@ pub(crate) struct Allowance {
     protocols: FxHashSet<String>,
     /// The protocols of each `allowed-protocols` entry, in list order.
     protocol_entries: Vec<FxHashSet<String>>,
+    /// `exempt-decorators`, in list order: a function carrying one of them (with a reason
+    /// where the entry asks for one) is allowed like an `allowed-*` function.
+    decorators: Vec<heki_env::ExemptDecorator>,
+    /// The listed decorators each project function carries ([`CheckContext::decorated_functions`]);
+    /// `None` while `decorators` is empty.
+    decorated: Option<DecoratedFunctions>,
     /// Where an access an entry allows is marked (`unused-allowances`).
     marks: OwnerMarks,
     /// With `unresolved = "report"`: the functions some code hands on as values
@@ -1841,6 +1848,8 @@ impl Allowance {
             own_receiver: false,
             protocols: FxHashSet::default(),
             protocol_entries: Vec::new(),
+            decorators: Vec::new(),
+            decorated: None,
             marks: OwnerMarks::default(),
             escaping: None,
         };
@@ -1877,9 +1886,23 @@ impl Allowance {
         self.exempts(key)
             || self.names_allowed(key)
             || self.targets.as_ref().is_some_and(|t| t.any(key))
+            || self.decorates(key)
     }
 
-    /// Mark the entries of `allowed-*` and `exempt-methods` that name `key`.
+    /// Whether an `exempt-decorators` entry exempts `key`.
+    pub(crate) fn decorates(&self, key: &FuncKey) -> bool {
+        self.exempting_decorators(key).next().is_some()
+    }
+
+    /// The positions of the `exempt-decorators` entries that exempt `key`.
+    fn exempting_decorators(&self, key: &FuncKey) -> impl Iterator<Item = usize> + '_ {
+        let marks = self.decorated.as_ref().and_then(|d| d.get(key));
+        let marks = marks.map_or(&[][..], Vec::as_slice);
+        heki_effect::exempt_marks::exempting(&self.decorators, marks)
+    }
+
+    /// Mark the entries of `allowed-*`, `exempt-methods`, and `exempt-decorators` that name or
+    /// exempt `key`.
     pub(crate) fn mark(&self, key: &FuncKey) {
         if !self.marks.is_on() {
             return;
@@ -1899,6 +1922,9 @@ impl Allowance {
                 self.marks.exempt.set(position);
             }
         }
+        for position in self.exempting_decorators(key) {
+            self.marks.decorators.set(position);
+        }
     }
 
     /// The same allowance, marking the entries that allow an access in `marks`.
@@ -1906,8 +1932,8 @@ impl Allowance {
         Self { marks, ..self }
     }
 
-    /// Whether the contract only narrows where it applies (`forbidden-*` without any `allowed-*`
-    /// or `exempt-methods`): it allows no function, so it judges no write outside the
+    /// Whether the contract only narrows where it applies (`forbidden-*` without any `allowed-*`,
+    /// `exempt-methods`, or `exempt-decorators`): it allows no function, so it judges no write outside the
     /// forbidden ones.
     pub(crate) fn only_forbids(&self) -> bool {
         !self.forbidden.is_empty()
@@ -1915,6 +1941,7 @@ impl Allowance {
             && self.exempt_names.is_empty()
             && self.exempt_patterns.is_empty()
             && self.targets.is_none()
+            && self.decorators.is_empty()
     }
 
     /// Whether `exempt-methods` names `key`.
@@ -1985,6 +2012,21 @@ impl Allowance {
         Self {
             protocols,
             protocol_entries: by_entry,
+            ..self
+        }
+    }
+
+    /// The same allowance, allowing the functions that carry a decorator of `entries`
+    /// (`exempt-decorators`); `decorated` says which ones each function carries
+    /// ([`decorated_for`]).
+    pub(crate) fn with_exempt_decorators(
+        self,
+        entries: &[heki_env::ExemptDecorator],
+        decorated: Option<DecoratedFunctions>,
+    ) -> Self {
+        Self {
+            decorators: entries.to_vec(),
+            decorated,
             ..self
         }
     }
@@ -3084,6 +3126,20 @@ pub(crate) fn escaping_for(
     strict.then(|| std::sync::Arc::clone(known.get_or_init(|| cx.escaping_functions().into())))
 }
 
+/// The listed decorators each project function carries ([`CheckContext::decorated_functions`]).
+pub(crate) type DecoratedFunctions = std::sync::Arc<FxHashMap<FuncKey, Vec<ExemptMark>>>;
+
+/// [`DecoratedFunctions`], for a contract with `exempt-decorators` `entries`, computed at most
+/// once per check (`known`).
+pub(crate) fn decorated_for(
+    cx: &CheckContext<'_>,
+    entries: &[heki_env::ExemptDecorator],
+    known: &std::cell::OnceCell<DecoratedFunctions>,
+) -> Option<DecoratedFunctions> {
+    (!entries.is_empty())
+        .then(|| std::sync::Arc::clone(known.get_or_init(|| cx.decorated_functions().into())))
+}
+
 /// Whether a contract reports the accesses heki cannot tie to a class (`unresolved`).
 pub(crate) fn reports_unresolved(
     value: Option<&str>,
@@ -3498,7 +3554,7 @@ pub(crate) fn mut201(
     );
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let escaping = std::cell::OnceCell::new();
+    let (escaping, decorated) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
     for (index, rule) in cx.config.write_owners.iter().enumerate() {
         let report_unresolved =
             reports_unresolved(rule.unresolved.as_deref(), "write-owners", &rule.name)?;
@@ -3533,6 +3589,10 @@ pub(crate) fn mut201(
                 "write-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_exempt_decorators(
+                &rule.exempt_decorators,
+                decorated_for(cx, &rule.exempt_decorators, &decorated),
+            )
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "write-owners",
@@ -5330,7 +5390,7 @@ pub(crate) fn mut203<'c>(
     }
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let escaping = std::cell::OnceCell::new();
+    let (escaping, decorated) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
     for (index, rule) in cx.config.read_owners.iter().enumerate() {
         let report_unresolved =
             reports_unresolved(rule.unresolved.as_deref(), "read-owners", &rule.name)?;
@@ -5370,6 +5430,10 @@ pub(crate) fn mut203<'c>(
                 "read-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_exempt_decorators(
+                &rule.exempt_decorators,
+                decorated_for(cx, &rule.exempt_decorators, &decorated),
+            )
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "read-owners",
