@@ -160,6 +160,42 @@ fn an_import_boundary_accepts_the_imports_of_a_decorated_function() {
     );
 }
 
+const MODULE_READS: &str = "\
+[[tool.heki.import-boundaries]]
+name = \"no-db\"
+importers = [\"tests.*\"]
+forbidden-imports = [\"pkg.db\"]
+module-reads = \"report\"
+exempt-decorators = [{ name = \"pytest.mark.allow_db\" }]
+unused-allowances = \"error\"
+";
+
+const MODULE_READS_SOURCE: &str = "\
+import pytest
+
+import pkg
+
+
+@pytest.mark.allow_db(\"checks the store\")
+def test_reads():
+    return pkg.db
+
+
+def test_plain():
+    return pkg.db
+";
+
+#[test]
+fn an_import_boundary_accepts_the_module_reads_of_a_decorated_function() {
+    let p = project("exempt_module_reads", MODULE_READS, "", MODULE_READS_SOURCE);
+    p.write("pkg/__init__.py", "from . import db\n")
+        .write("pkg/db.py", "");
+    let (code, found, stderr) = check(&p, &[]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(found, vec![report(12, "IMP201", "test_plain")], "{stderr}");
+    assert!(!stderr.contains("allowed no access"), "{stderr}");
+}
+
 const INVALIDATION: &str = "\
 [[tool.heki.invalidation]]
 name = \"sizes\"

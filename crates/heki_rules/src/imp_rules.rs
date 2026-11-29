@@ -1081,31 +1081,30 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let graph: &'r ImportGraph<'g> = self.graph;
         (graph.sites(m).into_iter().flatten().enumerate())
             .filter(|(_, (site, target))| {
-                contract.counts(site.timing) && !self.decorated(c, m, site, Some(target))
+                contract.counts(site.timing)
+                    && !self.decorated(c, m, &site.qualname, || {
+                        !matches!(self.verdict(c, m, site, target, true, false), Verdict::Fine)
+                    })
             })
             .map(|(j, (site, target))| (j, *site, target))
             .collect()
     }
 
-    /// Whether contract `c` accepts the import `site` of module `m` because its function carries
-    /// an `exempt-decorators` entry ([`ExemptScopes::exempting`]). The entries are marked when
-    /// the contract would judge `target` a break otherwise; a walk's step (`target` `None`)
-    /// marks them whatever it leads to.
-    fn decorated(&self, c: usize, m: u32, site: &ImportSite, target: Option<&Target>) -> bool {
+    /// Whether contract `c` accepts an import or a module read in the function `qualname` of
+    /// module `m` because it carries an `exempt-decorators` entry ([`ExemptScopes::exempting`]).
+    /// The entries are marked when the contract `breaks` otherwise; a walk's step marks them
+    /// whatever it leads to.
+    fn decorated(&self, c: usize, m: u32, qualname: &str, breaks: impl FnOnce() -> bool) -> bool {
         let contract = &self.contracts.contracts[c];
         let key = FuncKey {
             module: self.graph.name(ModuleRef::Project(m)).to_owned(),
-            qualname: site.qualname.clone(),
+            qualname: qualname.to_owned(),
         };
         let exempting = contract.exempt.exempting(&key);
         if exempting.is_empty() {
             return false;
         }
         let marks = &contract.marks.decorators;
-        let breaks = || {
-            target
-                .is_none_or(|t| !matches!(self.verdict(c, m, site, t, true, false), Verdict::Fine))
-        };
         if marks.is_on() && breaks() {
             exempting.into_iter().for_each(|p| marks.set(p));
         }
@@ -1156,7 +1155,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 project: graph.module(&read.name).is_some(),
                 taken: None,
             };
-            let Some(breach) = contracts.judge(c, importer, module, false, true) else {
+            let judged = || contracts.judge(c, importer, module, false, true);
+            if self.decorated(c, m, qualname, || judged().is_some()) {
+                continue;
+            }
+            let Some(breach) = judged() else {
                 continue;
             };
             let broken = [(read.name.clone(), breach)];
@@ -1462,7 +1465,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             let Some(t) = target.certain().filter(|_| contract.counts(site.timing)) else {
                 continue;
             };
-            if self.decorated(c, from, site, None) {
+            if self.decorated(c, from, &site.qualname, || true) {
                 continue;
             }
             let imported = Imported::of(graph, t).at(site);
