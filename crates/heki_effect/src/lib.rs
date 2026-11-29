@@ -1085,6 +1085,16 @@ pub enum ReadKind {
 }
 
 impl ReadKind {
+    /// The stable machine name, as the serialized form gives it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DirectAttr => "direct_attr",
+            Self::GetAttr => "get_attr",
+            Self::HasAttr => "has_attr",
+            Self::DictDirect => "dict_direct",
+        }
+    }
+
     /// The kind in words, for report messages.
     pub fn describe(self) -> &'static str {
         match self {
@@ -1765,6 +1775,19 @@ impl ArgValue {
             ConstLiteral::Int(n) => Some(Self::Int(*n)),
             ConstLiteral::Str(s) => Some(Self::Str(s.clone())),
             _ => None,
+        }
+    }
+
+    /// The value `fact` describes: its literal (no float), or what its constant's class and
+    /// truthiness decide ([`Self::decided`]).
+    pub fn of_fact(fact: &heki_kb::ArgFact) -> Option<Self> {
+        use heki_kb::LiteralValue;
+        match &fact.literal {
+            Some(LiteralValue::Bool(b)) => Some(Self::Bool(*b)),
+            Some(LiteralValue::Int(n)) => Some(Self::Int(*n)),
+            Some(LiteralValue::Str(s)) => Some(Self::Str(s.clone())),
+            Some(LiteralValue::Float(_)) => None,
+            None => ConstArg::of_fact(fact).and_then(|c| Self::decided(&c)),
         }
     }
 

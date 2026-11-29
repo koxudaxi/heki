@@ -3683,6 +3683,116 @@ fn a_private_class_attribute_holds_what_its_constructions_pass_where_no_public_n
     assert_eq!(reported(&p), Vec::new());
 }
 
+const EXTERNAL_BASE_CORE: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop
+from vendor import Base
+
+
+class _Packed:
+    def __init__(self, packed: Callable[[Field], bool]) -> None:
+        self.packed = packed
+
+
+class _Mixin:
+    def pack(self, fn: Callable[[Field], bool]) -> _Packed:
+        return _Packed(fn)
+
+
+class _Mixed(Base, _Mixin):
+    pass
+
+
+PACKED = _Mixed().pack(noop)
+"#;
+
+const EXTERNAL_BASE_CALLS: &str = r#"from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pkg._core import _Packed
+    from pkg.model import Field
+
+
+def made_by_a_method_beside_an_external_base(item: _Packed, field: Field) -> None:
+    item.packed(field)  # unresolved
+"#;
+
+/// A method a private class inherits from a project class is called with anything where code
+/// outside the project reaches the class, whatever bases of other modules stand before it in
+/// the MRO.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_a_reached_class_has_an_external_base() {
+    let p = Project::new("function_values_class_external_base");
+    p.write("pyproject.toml", CONFIG);
+    p.write("pkg/__init__.py", "from pkg._core import _Mixed as Mixed\n");
+    p.write("pkg/model.py", MODEL);
+    p.write("pkg/_core.py", EXTERNAL_BASE_CORE);
+    p.write("pkg/passes.py", EXTERNAL_BASE_CALLS);
+    assert_eq!(reported(&p), marked(EXTERNAL_BASE_CALLS));
+}
+
+const OWN_NAME_CORE: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop
+
+
+class _Held:
+    def __init__(self, held: Callable[[Field], bool]) -> None:
+        self.held = held
+
+
+def hold(fn: Callable[[Field], bool]) -> _Held:
+    return _Held(fn)
+
+
+HELD = hold(noop)
+"#;
+
+const OWN_NAME_CALLS: &str = r#"from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pkg._core import _Held
+    from pkg.model import Field
+
+
+def made_by_a_function_the_module_redefines(item: _Held, field: Field) -> None:
+    item.held(field)
+"#;
+
+/// A star import of a private module binds no name the star importing public module defines
+/// itself afterwards: code outside the project reaches that definition, not the private
+/// module's function, which keeps its calls in view. Without the definition it is reached.
+#[test]
+fn a_private_class_attribute_holds_what_its_constructions_pass_where_a_star_import_is_redefined() {
+    let p = Project::new("function_values_star_redefined");
+    p.write("pyproject.toml", CONFIG);
+    p.write(
+        "pkg/__init__.py",
+        "from pkg._core import *\n\n\ndef hold(fn: object) -> None:\n    return None\n",
+    );
+    p.write("pkg/model.py", MODEL);
+    p.write("pkg/_core.py", OWN_NAME_CORE);
+    p.write("pkg/passes.py", OWN_NAME_CALLS);
+    assert_eq!(reported(&p), Vec::new());
+
+    let q = Project::new("function_values_star_not_redefined");
+    q.write("pyproject.toml", CONFIG);
+    q.write("pkg/__init__.py", "from pkg._core import *\n");
+    q.write("pkg/model.py", MODEL);
+    q.write("pkg/_core.py", OWN_NAME_CORE);
+    let calls = OWN_NAME_CALLS.replace("item.held(field)", "item.held(field)  # unresolved");
+    q.write("pkg/passes.py", &calls);
+    assert_eq!(reported(&q), marked(&calls));
+}
+
 const STARRED_GETATTR_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable
@@ -4557,10 +4667,10 @@ fn a_class_body_reads_a_name_it_binds_later_from_the_module() {
     );
 }
 
-/// A keyword a partial class attribute holds binds its parameter with a value the call does not
-/// show: the parameter's default is not what the callable gets, so the wait its default selects
-/// is no exact report. A partial holding nothing passes the default, as the call written out
-/// does.
+/// A keyword a partial class attribute holds binds its parameter with the value it holds, as the
+/// call written out (`nap(seconds=0)`) does: the parameter's default is not what the callable
+/// gets, and `time.sleep(0)` waits for nothing. A partial holding nothing passes the default, as
+/// the call written out does.
 #[test]
 fn a_keyword_a_partial_holds_is_no_default() {
     let p = Project::new("function_values_partial_keywords");
@@ -4597,7 +4707,7 @@ class Napper:
             .map(common::tiered_code)
             .collect()
     };
-    assert_eq!(at(14), ["EFF101 [heuristic]"], "{stdout}");
+    assert_eq!(at(14), Vec::<&str>::new(), "{stdout}");
     assert_eq!(at(17), ["EFF101"], "{stdout}");
 }
 
@@ -5073,7 +5183,7 @@ from pkg.model import Field
 
 
 def library_keywords(field: Field) -> Field:
-    return Copier().with_keywords(field)  # unknown class, unresolved
+    return Copier().with_keywords(field)  # unknown class
 
 
 def subclasses_binding_other_callables(copier: Copier, field: Field) -> Field:
@@ -5092,10 +5202,11 @@ def read_through_a_parameter(copier: Copier, field: Field) -> Field:
     return a_read_on_a_parameter(copier, field)  # unresolved, writes
 "#;
 
-/// A partial class attribute holding keywords for a library function leaves the call
-/// unresolved (the catalog reads the arguments the call shows), and so does one a subclass
-/// binds to another callable, also when the attribute is read first and its value called; on an
-/// instance of exactly the class (`Copier()._copy`) only the class's own binding counts.
+/// A partial class attribute holding constant keywords for a library function calls it as the
+/// call written out does (`dataclasses.replace(field, name="x")`). One a subclass binds to
+/// another callable leaves the call unresolved, also when the attribute is read first and its
+/// value called; on an instance of exactly the class (`Copier()._copy`) only the class's own
+/// binding counts.
 #[test]
 fn a_partial_class_attribute_is_followed_through_reads_and_subclasses() {
     check_marks(

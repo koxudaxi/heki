@@ -581,6 +581,13 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "reason": {
+          "description": "Why the entry is listed: the reason of the innermost group with one that the entry\ncomes through.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
