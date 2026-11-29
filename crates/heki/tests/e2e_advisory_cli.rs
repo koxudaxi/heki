@@ -414,6 +414,20 @@ fn ignore_files_apply_from_the_top_of_the_working_tree_down() {
         .write("repo/inner/.gitignore", "w3/\n")
         .write("repo/worktree/.git", "gitdir: ../.git/worktrees/worktree\n")
         .write("repo/worktree/.gitignore", "w1/\n");
+    // A project outside any working tree with a repository below it, and one whose own `.git`
+    // is no repository.
+    common::init_repository(&t.dir.join("loose/vendor/repo"));
+    t.write("loose/vendor/repo/.gitignore", "w1/\nthird/\n")
+        .write("loose/vendor/repo/.git/info/exclude", "w4/\n")
+        .write("loose/.gitignore", "w1/\n")
+        .write("stray/.git/HEAD", "ref: refs/heads/main\n")
+        .write("stray/.gitignore", "w1/\n");
+    t.write("loose/vendor/repo/third/sub/m.py", BLOCKING);
+    for w in ["w1", "w2", "w4", "w5", "third"] {
+        t.write(&format!("loose/vendor/repo/pkg/{w}/m.py"), BLOCKING)
+            .write(&format!("loose/pkg/{w}/m.py"), BLOCKING)
+            .write(&format!("stray/pkg/{w}/m.py"), BLOCKING);
+    }
     for project in ["plain", "repo/proj", "repo/inner", "repo/worktree"] {
         t.write(&format!("{project}/pyproject.toml"), "");
         for w in ["w1", "w2", "w3", "w4", "w5"] {
@@ -463,6 +477,27 @@ fn ignore_files_apply_from_the_top_of_the_working_tree_down() {
     // A directory given that the working tree's ignore files leave out is walked with the
     // ignore files from that directory down.
     assert_eq!(analyzed("repo/proj", &["third/sub"]), ["third/sub/m.py"]);
+    // Outside a working tree, a repository below the project root has its own ignore files and
+    // the global one, as a walk of the whole project or of a directory of it enters it; the
+    // project's own `.gitignore` is no one's.
+    let nested = ["vendor/repo/pkg/w2/m.py"];
+    let mut expected: Vec<String> = ["third", "w1", "w2", "w4", "w5"]
+        .map(|w| format!("pkg/{w}/m.py"))
+        .into();
+    expected.extend(nested.map(str::to_owned));
+    assert_eq!(analyzed("loose", &[]), expected);
+    assert_eq!(analyzed("loose", &["vendor"]), nested);
+    assert_eq!(analyzed("loose", &["vendor/repo"]), nested);
+    // A directory given that the repository ignores is walked with the ignore files from it down.
+    assert_eq!(
+        analyzed("loose", &["vendor/repo/third"]),
+        ["vendor/repo/third/sub/m.py"]
+    );
+    // A `.git` that is no repository, at the project root, makes no ignore file apply.
+    assert_eq!(
+        analyzed("stray", &[]),
+        ["third", "w1", "w2", "w4", "w5"].map(|w| format!("pkg/{w}/m.py"))
+    );
 }
 
 // Unix only: the directory is made unreadable with permission bits; on Windows that takes an

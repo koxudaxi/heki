@@ -2991,7 +2991,8 @@ the installed release changed, and the changelog on GitHub lists every release.
 - Ignore files apply from the top of the Git working tree that holds the project root down, as
   Git reads them: `.gitignore`, `.git/info/exclude`, and the global excludes file
   (`core.excludesFile`) only inside a working tree, and a nested working tree with its own.
-  Outside a working tree, `.ignore` and `.hekiignore` files apply from the project root down.
+  Outside a working tree, `.ignore` and `.hekiignore` files apply from the project root down,
+  and a working tree below the root brings its own Git files.
   Ignore files in the directories above never hide files. When the directory given, or one on the way to it, is itself left out
   by the ignore files or hidden, they apply from that directory down.
 - Directories given are analyzed as given: heki takes the files it finds there as the whole

@@ -270,18 +270,21 @@ struct FoundRoot {
     marked: bool,
 }
 
+/// Whether `dir` holds a repository as Git tells one: a `.git` directory with `HEAD`, `objects`,
+/// and `refs`, or a `.git` file naming the repository of a worktree or a submodule. Git takes any
+/// other `.git` for no repository, and so does heki.
+fn holds_repository(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    if git.is_file() {
+        return std::fs::read(&git).is_ok_and(|text| text.starts_with(b"gitdir: "));
+    }
+    git.join("HEAD").is_file() && git.join("objects").is_dir() && git.join("refs").is_dir()
+}
+
 /// The top of the Git working tree that holds `dir`: the nearest directory at or above it that
-/// holds a repository as Git tells one, a `.git` directory with `HEAD`, `objects`, and `refs`, or
-/// a `.git` file naming the repository of a worktree or a submodule. Git takes any other `.git`
-/// for no repository, and so does heki.
+/// holds a repository ([`holds_repository`]).
 fn working_tree_top(dir: &Path) -> Option<&Path> {
-    dir.ancestors().find(|d| {
-        let git = d.join(".git");
-        if git.is_file() {
-            return std::fs::read(&git).is_ok_and(|text| text.starts_with(b"gitdir: "));
-        }
-        git.join("HEAD").is_file() && git.join("objects").is_dir() && git.join("refs").is_dir()
-    })
+    dir.ancestors().find(|d| holds_repository(d))
 }
 
 fn locate_root(start: &Path, working_dir: &Path) -> FoundRoot {
@@ -442,40 +445,101 @@ fn ignore_rules(scope: &Path, in_working_tree: bool) -> ignore::IncrementalIgnor
 
 /// The ignore files that apply to a walk of the directory `dir` (canonical) besides those of
 /// `dir` and below: those of `scope` ([`ignore_scope`]) and of the directories on the way from it
-/// to `dir`, with that way. A directory on the way, or `dir`, that those ignore files leave out (or
-/// a hidden one) starts the scope itself: the walk was given what is below it. `None`: the scope
-/// is `dir`.
+/// to `dir`, with that way, and the working trees below a scope outside any ([`NestedTrees`]). A
+/// directory on the way, or `dir`, that those ignore files leave out (or a hidden one) starts the
+/// scope itself: the walk was given what is below it. The rules are `None` when the scope is
+/// `dir`.
 fn ignore_rules_above(
     dir: &Path,
     mut scope: PathBuf,
     in_working_tree: bool,
-) -> Option<(ignore::IncrementalIgnore, PathBuf)> {
+) -> (
+    Option<NestedTrees>,
+    Option<(ignore::IncrementalIgnore, PathBuf)>,
+) {
     loop {
         let on_the_way = dir
             .strip_prefix(&scope)
             .unwrap_or(Path::new(""))
             .to_path_buf();
+        let mut nested = (!in_working_tree).then(|| NestedTrees::new(scope.clone()));
         if on_the_way.as_os_str().is_empty() {
-            return None;
+            return (nested, None);
         }
         let mut rules = ignore_rules(&scope, in_working_tree);
         let mut walked = PathBuf::new();
         let left_out = on_the_way.components().find_map(|c| {
             walked.push(c);
-            let left_out = rules.matched(&walked, true).is_ignore();
+            let left_out = rules.matched(&walked, true).is_ignore()
+                || nested.as_mut().is_some_and(|n| n.ignores(&walked, true));
             left_out.then(|| walked.clone())
         });
         match left_out {
             Some(left_out) => scope.push(left_out),
-            None => return Some((rules, on_the_way)),
+            None => return (nested, Some((rules, on_the_way))),
         }
+    }
+}
+
+/// The Git working trees below the scope of a walk that is outside any working tree. The ignore
+/// crate takes a `.git` above the walk for a repository, so the walk itself reads no Git ignore
+/// file; a working tree it enters ([`holds_repository`]) judges what is below it with its own
+/// files, those of `.git/info/exclude` and the global excludes file included, as Git reads them.
+/// Working trees inside it are the crate's to tell apart.
+struct NestedTrees {
+    scope: PathBuf,
+    /// The outermost working tree that holds each directory seen, relative to `scope` (empty for
+    /// the scope itself).
+    tree_of: FxHashMap<PathBuf, Option<PathBuf>>,
+    /// The rules of a working tree, from its top.
+    rules: FxHashMap<PathBuf, ignore::IncrementalIgnore>,
+}
+
+impl NestedTrees {
+    fn new(scope: PathBuf) -> Self {
+        Self {
+            scope,
+            tree_of: FxHashMap::default(),
+            rules: FxHashMap::default(),
+        }
+    }
+
+    /// The outermost working tree holding the directory `dir` (relative to the scope).
+    fn tree_holding(&mut self, dir: &Path) -> Option<PathBuf> {
+        if let Some(known) = self.tree_of.get(dir) {
+            return known.clone();
+        }
+        let tree = match dir.parent().and_then(|parent| self.tree_holding(parent)) {
+            Some(outer) => Some(outer),
+            None => holds_repository(&self.scope.join(dir)).then(|| dir.to_path_buf()),
+        };
+        self.tree_of.insert(dir.to_path_buf(), tree.clone());
+        tree
+    }
+
+    /// Whether the working tree that holds the parent of `rel` (relative to the scope) leaves it
+    /// out.
+    fn ignores(&mut self, rel: &Path, is_dir: bool) -> bool {
+        let Some(parent) = rel.parent() else {
+            return false;
+        };
+        let Some(tree) = self.tree_holding(parent) else {
+            return false;
+        };
+        let scope = &self.scope;
+        self.rules
+            .entry(tree.clone())
+            .or_insert_with(|| ignore_rules(&scope.join(&tree), true))
+            .matched(rel.strip_prefix(&tree).unwrap_or(rel), is_dir)
+            .is_ignore()
     }
 }
 
 /// The walk of the directory `dir` that `collect_files` makes (`root`: the project root), by
 /// name when `sorted`: hidden files and directories, the entries of the ignore files of `dir` and
-/// below ([`read_ignore_files`]) and of those above it that apply ([`ignore_rules_above`]), and
-/// the entries `keep` rejects are left out.
+/// below ([`read_ignore_files`]) and of those above it that apply ([`ignore_rules_above`]), those
+/// of the working trees below a scope that is outside any ([`NestedTrees`]), and the entries
+/// `keep` rejects are left out.
 fn walk(
     dir: &Path,
     root: &Path,
@@ -488,23 +552,44 @@ fn walk(
     }
     let canonical_dir = canonical_or_given(dir);
     let (scope, in_working_tree) = ignore_scope(&canonical_dir, root);
-    match ignore_rules_above(&canonical_dir, scope, in_working_tree) {
-        None => {
+    let (nested, above) = ignore_rules_above(&canonical_dir, scope, in_working_tree);
+    let nested = nested.map(Mutex::new);
+    match above {
+        None if nested.is_none() => {
             read_ignore_files(&mut builder, dir, in_working_tree);
             builder.filter_entry(keep);
         }
-        Some((rules, on_the_way)) => {
-            // Every entry is judged as a walk of the scope judges it, the ignore files of the
-            // directories on the way included.
-            builder.standard_filters(false);
-            let (rules, dir) = (Mutex::new(rules), dir.to_path_buf());
+        above => {
+            let (rules, on_the_way) = match above {
+                Some((rules, on_the_way)) => {
+                    // Every entry is judged as a walk of the scope judges it, the ignore files
+                    // of the directories on the way included.
+                    builder.standard_filters(false);
+                    (Some(Mutex::new(rules)), on_the_way)
+                }
+                None => {
+                    read_ignore_files(&mut builder, dir, in_working_tree);
+                    (None, PathBuf::new())
+                }
+            };
+            let dir = dir.to_path_buf();
             builder.filter_entry(move |e| {
-                let below = e.path().strip_prefix(&dir).unwrap_or(e.path());
+                let rel = on_the_way.join(e.path().strip_prefix(&dir).unwrap_or(e.path()));
                 let is_dir = e.file_type().is_some_and(|t| t.is_dir());
                 keep(e)
-                    && !(rules.lock().unwrap_or_else(PoisonError::into_inner))
-                        .matched(on_the_way.join(below), is_dir)
-                        .is_ignore()
+                    && !rules.as_ref().is_some_and(|rules| {
+                        rules
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .matched(&rel, is_dir)
+                            .is_ignore()
+                    })
+                    && !nested.as_ref().is_some_and(|nested| {
+                        nested
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .ignores(&rel, is_dir)
+                    })
             });
         }
     }
