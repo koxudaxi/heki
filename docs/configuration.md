@@ -476,9 +476,9 @@ allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*`
 
 - An entry's reason is the reason of the innermost group it comes through that has one: the
   group that lists it, else the group that names that group, and so on. In the example,
-  `tests.fixtures.loader` has the reason of `fixtures-as-user-code`, and so would an entry of a
-  group without a reason that `legacy-writers` names. An entry written in a contract or a
-  defaults table has none.
+  `tests.fixtures.loader` has the reason of `fixtures-as-user-code`, and an entry of a group
+  without a reason that `legacy-writers` names would have the reason of `legacy-writers`. An
+  entry written in a contract or a defaults table has none.
 - Every report of an entry shows its reason after its group:
   [entries that match nothing](#entries-that-match-nothing) (``from group `legacy-writers` at
   pyproject.toml:6, reason "Writers from before the store; remove with the old loader."``), the
