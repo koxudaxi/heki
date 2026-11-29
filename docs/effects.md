@@ -1,6 +1,6 @@
 # Async and Execution Effects
 
-heki finds blocking calls in async code, database queries and clients in loops, and lock and task hazards, keeps scopes free of an effect with `effect-boundaries`, and reports functions that gained an effect with `heki snapshot`.
+heki finds blocking calls in async code, database queries and clients in loops, and lock and task hazards, keeps scopes free of an effect with `effect-boundaries` and away from the files below a directory with `path-boundaries` (experimental), and reports functions that gained an effect with `heki snapshot`.
 
 An effect is what a call does besides returning a value: it waits on the network, sends a query, takes a lock, writes a field. heki follows effects through helper calls and across files, so a report names the function that does the work and the chain of calls that leads to it. [Rules](rules/index.md) has one page per rule, and [Contracts](configuration.md#contracts) has every contract key.
 
@@ -48,9 +48,14 @@ or by handing the parameter on to another project function: by name, as an attri
 where every project implementation of the method may run). A module handed as an argument is
 followed too: a helper that calls a member of a parameter with no annotation or one annotated
 `types.ModuleType` (`c.save(item)`) runs the module's function of that name when the caller
-passes a project module, also one that a function returns on every path. Whether and on which
-paths the helper calls what it is handed is the helper's, so `EFF101` reports a blocking call
-reached this way as heuristic (with `--heuristic`). Nothing runs on the caller's thread through
+passes a project module, also one that a function returns on every path. Where the helper calls
+its parameter itself and hands it on to no other call, the function runs on the helper's paths of
+that call: a call whose arguments fail the helper's test around it (`maybe(fetch, False)` with
+`if enabled: return fn()`) runs nothing there, and a helper that calls it on every normal return
+(`def call(fn): return fn()`) gives the exact `EFF101` report the direct call gives, when that call
+can be no other value (a helper that may replace it first, `if not enabled: fn = noop`, keeps the
+heuristic report). Otherwise
+`EFF101` reports a blocking call reached this way as heuristic (with `--heuristic`). Nothing runs on the caller's thread through
 a generator function, an `async def` the call does not await, or a function an offloading
 decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
 helper, a function the helper hands the value on to, or the function handed over.
@@ -275,6 +280,8 @@ The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-n
 
 A value that an annotation declares as a union of up to eight classes is each of them, so a call on it reaches the method of each class; a union that different assignments join keeps three. A loop over a `TypedDict`'s keys or items that calls `setattr(obj, name, value)` writes the keys the class declares only for a closed `TypedDict` (`closed=True`, or a base that is closed). For an open one the write stays an attribute named at run time (`unresolved-writes`), because a subclass value may carry more keys.
 
+A `call-targets` entry may name a class outside the project. With `references = "calls-and-bases"` or `"reads"` in the boundary, a class statement in scope naming it among its bases (`class T(unittest.TestCase)`) reaches it, and so does one naming a project class deriving from it in any module, as for `call-owners` (`EFF201`, heuristic, contract, opt-in through `references`).
+
 A `scopes` or `allowed-callees` entry naming a method (`Class.method`) names that method only. With `include-overrides = true` in the boundary (or in its [defaults table](configuration.md#defaults-for-the-tables-of-a-kind)) it also names the overrides in the project subclasses of `Class`, nested scopes included, so a subclass written later is in scope or allowed with no change of the configuration. The key is off by default for that reason.
 
 `read-universe` and `allow-reads` keep a scope's reads to a list, the way `write-universe` and `allow-writes` do for writes (opt-in, contract). A reached read of a `Class.attr` entry of `read-universe` that no `allow-reads` entry names is reported under `EFF201`, in every form `reads-targets` follows. With `unresolved = "report"` the boundary also reports a read it cannot tell: an attribute of an object of unknown class, or one under a name computed at run time (`getattr(x, name)`, `obj.__dict__[key]`, `vars(obj).pop(key)`, `obj.__dict__.popitem()`).
@@ -286,6 +293,19 @@ The boundary follows a function a worker runs like a call of it, since what the 
 A call that heki resolves to many functions, such as one through a table of more than eight entries, is judged by `allowed-callees` when the list names every function it may reach. The call no longer stays unresolved past the candidate limit.
 
 An `allowed-callees`, `allow-writes`, or `allow-reads` entry can say why it is allowed: list it in a [group with a `reason`](configuration.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the boundary or its defaults table so that an entry without one is a configuration error.
+
+`path-boundaries` (experimental) keeps scopes from reading, copying, or listing the files below a directory: tests that must not read the expected outputs they are compared with, except through the helper that stores them. A call that reads, copies, or lists a path heki builds from a constant path at or below a root (`__file__`, module constants, also imported ones, locals, `/`, `joinpath`, `os.path.join`, `.parent`) is reported as [`EFF202`](rules/path-boundary-violation.md) (heuristic, contract, experimental). The result of a `sanitizers` function may be read or copied, not listed, and a path heki cannot place (a parameter, another call's result) is reported only with `unresolved = "report"`.
+
+```toml
+# heki.toml
+[[path-boundaries]]
+name = "expected-outputs"
+roots = ["tests/data/expected"]
+scopes = ["tests.*"]
+exempt-scopes = ["tests.conftest.*"]
+forbid = ["read", "copy", "list"]
+sanitizers = ["tests.conftest.stored_expected"]
+```
 
 ## 📸 Public API effect changes across pull requests
 
@@ -318,7 +338,7 @@ The run exits with code 1. When the new effect is intended, refresh the snapshot
 
 ## 👉 Next steps
 
-- [Configuration: effect-boundaries](configuration.md#effect-boundaries) lists every key and `forbid` token.
+- [Configuration: effect-boundaries](configuration.md#effect-boundaries) lists every key and `forbid` token, and [path-boundaries](configuration.md#path-boundaries) the keys of a path boundary.
 - [Adopting heki in a code base](adoption.md) shows how to start with a baseline, and has the [blocking and database-write contracts of a web service](adoption.md#an-async-web-or-database-service) to copy.
 - `heki inspect app.render.render_page` (experimental) shows what one function reaches, with the call chains. See [Coding agents](coding-agents.md#what-a-function-does-heki-inspect-experimental).
 - [State Ownership and Mutation](ownership.md) covers the contracts about who may change, read, or call a thing, and the rules for borrowed, shared, and single-use values.

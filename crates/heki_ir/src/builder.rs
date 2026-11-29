@@ -245,6 +245,7 @@ fn release_spare_capacity(f: &mut IrFunction) {
     f.str_heads.shrink_to_fit();
     f.str_tails.shrink_to_fit();
     f.class_patterns.shrink_to_fit();
+    f.raises.shrink_to_fit();
     for bb in &mut f.blocks {
         bb.insts.shrink_to_fit();
         bb.phis.shrink_to_fit();
@@ -484,6 +485,7 @@ impl<'a> ModuleLowerer<'a> {
             str_tails: Vec::new(),
             class_patterns: Vec::new(),
             finally_bodies: Vec::new(),
+            raises: Vec::new(),
             blocks: Vec::new(),
             loops: Vec::new(),
             loop_carried: Vec::new(),
@@ -798,6 +800,8 @@ struct FnBuilder<'m, 'a> {
     class_patterns: Vec<ClassPattern>,
     /// `IrFunction::finally_bodies`.
     finally_bodies: Vec<Span>,
+    /// `IrFunction::raises`.
+    raises: Vec<(BlockId, Option<VarId>)>,
     /// The statement uses of the function (`ModuleIr::statement_uses`).
     statement_uses: Vec<(VarId, Span)>,
     /// The annotations the function evaluates (`ModuleIr::annotations`).
@@ -901,6 +905,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             str_tails: Vec::new(),
             class_patterns: Vec::new(),
             finally_bodies: Vec::new(),
+            raises: Vec::new(),
             statement_uses: Vec::new(),
             annotations: Vec::new(),
             type_values: Vec::new(),
@@ -1550,9 +1555,12 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             Stmt::Match(m) => self.lower_match(m),
             Stmt::Raise(r) => {
                 let exc = r.exc.as_ref().map(|e| self.lower_expr(e));
-                if let Some(cause) = &r.cause {
+                let cause = r.cause.as_ref().map(|cause| {
                     let value = self.lower_expr(cause);
-                    self.note_statement_use(value, cause);
+                    self.note_statement_use(value, cause)
+                });
+                if exc.is_some() && !self.terminated[self.cur_bb.0 as usize] {
+                    self.raises.push((self.cur_bb, cause));
                 }
                 self.terminate_at(Terminator::Raise(exc), Span::from(r.range));
             }
@@ -4135,6 +4143,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.str_tails.clear();
         self.class_patterns.clear();
         self.finally_bodies.clear();
+        self.raises.clear();
         self.statement_uses.clear();
         self.annotations.clear();
         self.type_values.clear();
@@ -4183,6 +4192,11 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             }
             for (v, _) in &mut self.statement_uses {
                 *v = resolve(*v);
+            }
+            for (_, cause) in &mut self.raises {
+                if let Some(v) = cause {
+                    *v = resolve(*v);
+                }
             }
         }
 
@@ -4241,6 +4255,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             str_tails: self.str_tails,
             class_patterns: self.class_patterns,
             finally_bodies: self.finally_bodies,
+            raises: self.raises,
             blocks: self.blocks,
             loops: self.finished_loops,
             loop_carried,

@@ -99,7 +99,7 @@ Its premises:
   value that may be a class of the project, and no class statement or import of a project module
   runs there. Established.
 
-Besides R1-R8, the claim assumes that no finalizer (`__del__`, which reference counting or the
+Besides R1-R9, the claim assumes that no finalizer (`__del__`, which reference counting or the
 garbage collector runs when it frees an object) and no other thread runs code between the write
 and the method's return: either may remove the value at any instruction, and no premise rules
 them out.
