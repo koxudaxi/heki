@@ -1127,7 +1127,7 @@ struct Extractor<'a> {
     handed: FxHashSet<(VarId, VarId)>,
     /// The classes the function's `raise` statements construct ([`Self::raised_classes`]), with
     /// the span of the statement: called there, not handed on.
-    raised: Vec<(VarId, Span)>,
+    raised: FxHashSet<(VarId, Span)>,
     /// The accesses outside the project that effect boundaries forbid
     /// (`FileSummary::external_accesses`).
     external: Vec<ExternalAccess>,
@@ -1526,7 +1526,7 @@ impl<'a> Extractor<'a> {
             builtin_methods: FxHashMap::default(),
             references: opt_in.suggestions || contracts.is_some_and(|c| c.references()),
             handed: FxHashSet::default(),
-            raised: Vec::new(),
+            raised: FxHashSet::default(),
             external: Vec::new(),
             kept_points: Vec::new(),
             established: OnceCell::new(),
@@ -3729,7 +3729,7 @@ impl<'a> Extractor<'a> {
     fn construct_raised(&mut self, raised: Vec<RaisedClass>) {
         for r in raised {
             self.pos = r.at;
-            self.raised.push((r.class, r.statement));
+            self.raised.insert((r.class, r.statement));
             let call = Call {
                 dst: None,
                 value: Some(r.class),

@@ -20,7 +20,8 @@
 //! and casts spell, the names a module `__getattr__` serves, and the parameters functions return
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
 //! the instance a model's `save` hands `super()` through the copies a loop carries, and the calls
-//! through hundreds of values an effect boundary allows.
+//! through hundreds of values an effect boundary allows, and the classes thousands of `raise`
+//! statements construct.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -4460,6 +4461,48 @@ fn references_carried_by_a_long_phi_chain_are_found_in_one_walk() {
             .count();
         assert_eq!(taken, 2000, "{references}");
     }
+}
+
+/// Thousands of `raise` statements in one function, each constructing a `call-owners` target by
+/// raising it or naming it as the cause (with `references = "reads"`): each statement and each
+/// cause finds the classes it constructs in one lookup, not by scanning every other `raise`.
+#[test]
+fn raised_classes_are_looked_up_once_per_statement() {
+    let found = check_linear(2000, |raises| {
+        let mut lines = vec![
+            "class Failed(Exception):".to_owned(),
+            "    pass".to_owned(),
+            String::new(),
+            String::new(),
+            "def check(flags, items):".to_owned(),
+        ];
+        for i in 0..raises {
+            lines.push(format!("    if flags[{i}]:"));
+            lines.push(if i % 2 == 0 {
+                "        raise Failed".to_owned()
+            } else {
+                format!("        raise ValueError(items[{i}]) from Failed")
+            });
+        }
+        let p = Project::new(&format!("bounds_raised_classes_{raises}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n\
+             [[tool.heki.call-owners]]\nname = \"failures\"\ntargets = [\"m.Failed\"]\n\
+             allowed-callers = [\"m.Failed\"]\nreferences = \"reads\"\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let messages: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .filter_map(|d| d["message"].as_str())
+        .collect();
+    assert_eq!(messages.len(), 2000, "{messages:#?}");
+    assert!(
+        messages.iter().all(|m| m.contains("constructs")),
+        "{messages:#?}"
+    );
 }
 
 /// Puts after each of many branches that may build a new unbounded queue: the queue of each put
