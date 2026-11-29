@@ -4751,28 +4751,12 @@ fn steps_small_displays() -> Vec<Step> {
     ]
 }
 
-/// Constant keys, objects under construction, and the strict modes. A key constant is a
-/// declaration another module's summary resolves names through: one without `Final` stops
-/// being one when a third module rebinds it, and a class constant when a subclass in another
-/// module defines the name again or lists a base defining it first, or code rebinds it on the
-/// class or a subclass, and a `Final` one when a decorator in another module building its class
-/// becomes a `dataclass_transform` (a project-wide fact); whether a helper keeps the object its caller hands it is a summary fact
-/// of the helper, and so are the tests of its parameters under which a helper keeps that object
-/// or the one it returns, and whether a copy helper returns an element of an optional table only
-/// where the table defaults to a value without elements, and whether a factory's result holds
-/// itself through the new objects it links; whether a model's write validates the value (its
-/// class keywords, or a configuration in a subclass of another module), and whether an operator
-/// on a linked object runs project code that may return what it reads out of it, is a
-/// declaration of the modules of its classes; whether a helper returns its parameter
-/// is a declaration of its module; whether a parameter is typed, and with which class, is a fact of
-/// the callers the strict modes walk (`MUT205` writes, `MUT206` reads, `MUT207` calls), and
-/// whether that class defines a method a call target naming no class names is a declaration of
-/// the class's module.
-fn steps_keys_fresh_strict() -> Vec<Step> {
-    let storing = FRESH_OPS.replace(
-        "    r.entries.append(1)\n",
-        "    KEPT.append(r)\n    r.entries.append(1)\n",
-    );
+/// Constant keys of modules. A key constant is a declaration another module's summary resolves
+/// names through: one without `Final` stops being one when a third module rebinds it, and a
+/// `Final` one while another module calls a `__getattr__` of its module that may rebind it;
+/// whether a store operation writes the entry its caller passes is a summary fact of the
+/// operation.
+fn steps_module_keys() -> Vec<Step> {
     let fixed_key = EXTRAS.replace("e.values[key]", "e.values[\"other\"]");
     vec![
         Step::new(
@@ -4939,6 +4923,15 @@ fn steps_keys_fresh_strict() -> Vec<Step> {
             ],
         )
         .present(&[("pkg/key_writer.py", "MUT201")]),
+    ]
+}
+
+/// Constant keys of classes. A class constant stops being one when a subclass in another module
+/// defines the name again or lists a base defining it first, or code rebinds it on the class or
+/// a subclass, and a `Final` one when a decorator in another module building its class becomes
+/// a `dataclass_transform` (a project-wide fact).
+fn steps_class_keys() -> Vec<Step> {
+    vec![
         Step::new(
             "a subclass in another module defines the class constant again",
             vec![Action::Create(
@@ -5036,6 +5029,24 @@ fn steps_keys_fresh_strict() -> Vec<Step> {
         )
         .present(&[("pkg/field_reader.py", "MUT201")])
         .absent(&[("pkg/field_reader.py", "MUT205")]),
+    ]
+}
+
+/// Objects under construction. Whether a helper keeps the object its caller hands it is a summary
+/// fact of the helper, and so are the tests of its parameters under which a helper keeps that
+/// object or the one it returns, and whether a copy helper returns an element of an optional
+/// table only where the table defaults to a value without elements, and whether a factory's
+/// result holds itself through the new objects it links; whether a model's write validates the
+/// value (its class keywords, or a configuration in a subclass of another module), and whether
+/// an operator on a linked object runs project code that may return what it reads out of it, is
+/// a declaration of the modules of its classes; whether a helper returns its parameter is a
+/// declaration of its module.
+fn steps_fresh_objects() -> Vec<Step> {
+    let storing = FRESH_OPS.replace(
+        "    r.entries.append(1)\n",
+        "    KEPT.append(r)\n    r.entries.append(1)\n",
+    );
+    vec![
         Step::new(
             "a helper starts storing the fresh object before writing it",
             vec![Action::Save("pkg/fresh_ops.py", storing)],
@@ -5046,74 +5057,6 @@ fn steps_keys_fresh_strict() -> Vec<Step> {
             vec![save("pkg/fresh_ops.py", FRESH_OPS)],
         )
         .absent(&[("pkg/fresh_build.py", "MUT201")]),
-        Step::new(
-            "the caller stops typing the object it hands the helper",
-            vec![Action::Save(
-                "pkg/strict_use.py",
-                STRICT_USE.replace("def run(r: Registry):", "def run(r):"),
-            )],
-        )
-        .present(&[("pkg/strict_ops.py", "MUT205")])
-        .absent(&[("pkg/strict_use.py", "MUT201")]),
-        Step::new(
-            "the caller types it again",
-            vec![save("pkg/strict_use.py", STRICT_USE)],
-        )
-        .present(&[("pkg/strict_use.py", "MUT201")])
-        .absent(&[("pkg/strict_ops.py", "MUT205")]),
-        Step::new(
-            "a caller in another module binds the helpers' object to another class",
-            vec![Action::Create("pkg/seal_use.py", SEAL_USE.to_owned())],
-        )
-        .absent(&[
-            ("pkg/seal_peek.py", "MUT206"),
-            ("pkg/seal_peek.py", "MUT207"),
-        ]),
-        Step::new(
-            "the caller binds a guarded object",
-            vec![Action::Save(
-                "pkg/seal_use.py",
-                SEAL_USE
-                    .replace("def use(p: Plain):", "def use(p: Seal):")
-                    .replace(
-                        "import crack, peek\n",
-                        "import crack, peek\nfrom pkg.seal import Seal\n",
-                    ),
-            )],
-        )
-        .present(&[
-            ("pkg/seal_peek.py", "MUT206"),
-            ("pkg/seal_peek.py", "MUT207"),
-        ]),
-        Step::new(
-            "the caller binds the other class again",
-            vec![save("pkg/seal_use.py", SEAL_USE)],
-        )
-        .absent(&[
-            ("pkg/seal_peek.py", "MUT206"),
-            ("pkg/seal_peek.py", "MUT207"),
-        ]),
-        Step::new(
-            "the caller is deleted",
-            vec![Action::Delete("pkg/seal_use.py")],
-        )
-        .present(&[
-            ("pkg/seal_peek.py", "MUT206"),
-            ("pkg/seal_peek.py", "MUT207"),
-        ]),
-        Step::new(
-            "the class bound to the helper's object renames the method a target names",
-            vec![save(
-                "pkg/sealer.py",
-                &SEALER.replace("def reseal(self):", "def close(self):"),
-            )],
-        )
-        .absent(&[("pkg/reseal_helper.py", "MUT207")]),
-        Step::new(
-            "the class defines the method again",
-            vec![save("pkg/sealer.py", SEALER)],
-        )
-        .present(&[("pkg/reseal_helper.py", "MUT207")]),
         Step::new(
             "the constructor of another module's class binds the list to a shared one",
             vec![Action::Save(
@@ -5281,6 +5224,82 @@ fn steps_keys_fresh_strict() -> Vec<Step> {
             vec![save("pkg/copy_ops.py", COPY_OPS)],
         )
         .absent(&[("pkg/link_neg_pass.py", "EFF201")]),
+    ]
+}
+
+/// The strict modes. Whether a parameter is typed, and with which class, is a fact of the callers
+/// the strict modes walk (`MUT205` writes, `MUT206` reads, `MUT207` calls), and whether that class
+/// defines a method a call target naming no class names is a declaration of the class's module.
+fn steps_strict_modes() -> Vec<Step> {
+    vec![
+        Step::new(
+            "the caller stops typing the object it hands the helper",
+            vec![Action::Save(
+                "pkg/strict_use.py",
+                STRICT_USE.replace("def run(r: Registry):", "def run(r):"),
+            )],
+        )
+        .present(&[("pkg/strict_ops.py", "MUT205")])
+        .absent(&[("pkg/strict_use.py", "MUT201")]),
+        Step::new(
+            "the caller types it again",
+            vec![save("pkg/strict_use.py", STRICT_USE)],
+        )
+        .present(&[("pkg/strict_use.py", "MUT201")])
+        .absent(&[("pkg/strict_ops.py", "MUT205")]),
+        Step::new(
+            "a caller in another module binds the helpers' object to another class",
+            vec![Action::Create("pkg/seal_use.py", SEAL_USE.to_owned())],
+        )
+        .absent(&[
+            ("pkg/seal_peek.py", "MUT206"),
+            ("pkg/seal_peek.py", "MUT207"),
+        ]),
+        Step::new(
+            "the caller binds a guarded object",
+            vec![Action::Save(
+                "pkg/seal_use.py",
+                SEAL_USE
+                    .replace("def use(p: Plain):", "def use(p: Seal):")
+                    .replace(
+                        "import crack, peek\n",
+                        "import crack, peek\nfrom pkg.seal import Seal\n",
+                    ),
+            )],
+        )
+        .present(&[
+            ("pkg/seal_peek.py", "MUT206"),
+            ("pkg/seal_peek.py", "MUT207"),
+        ]),
+        Step::new(
+            "the caller binds the other class again",
+            vec![save("pkg/seal_use.py", SEAL_USE)],
+        )
+        .absent(&[
+            ("pkg/seal_peek.py", "MUT206"),
+            ("pkg/seal_peek.py", "MUT207"),
+        ]),
+        Step::new(
+            "the caller is deleted",
+            vec![Action::Delete("pkg/seal_use.py")],
+        )
+        .present(&[
+            ("pkg/seal_peek.py", "MUT206"),
+            ("pkg/seal_peek.py", "MUT207"),
+        ]),
+        Step::new(
+            "the class bound to the helper's object renames the method a target names",
+            vec![save(
+                "pkg/sealer.py",
+                &SEALER.replace("def reseal(self):", "def close(self):"),
+            )],
+        )
+        .absent(&[("pkg/reseal_helper.py", "MUT207")]),
+        Step::new(
+            "the class defines the method again",
+            vec![save("pkg/sealer.py", SEALER)],
+        )
+        .present(&[("pkg/reseal_helper.py", "MUT207")]),
     ]
 }
 
@@ -9357,7 +9376,10 @@ sessions!(editing, Session::start, {
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
     boundary_reads_and_callees: steps_boundary_reads_and_callees,
-    keys_fresh_strict: steps_keys_fresh_strict,
+    module_keys: steps_module_keys,
+    class_keys: steps_class_keys,
+    fresh_objects: steps_fresh_objects,
+    strict_modes: steps_strict_modes,
     files: steps_files,
     configuration: steps_configuration,
     workspace_members: steps_workspace_members,
