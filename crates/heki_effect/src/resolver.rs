@@ -5495,6 +5495,28 @@ impl ProjectDecls {
         kb.lookup(symbol)
     }
 
+    /// The instance the library module variable `fqn` holds for a read or a call of its member
+    /// `member` (`sys.stdout.write`): one of the class its stub annotation declares
+    /// (`typing.TextIO`), followed once. The one rule of a member of a module variable outside
+    /// the project, for result types and call targets alike. `None`, the variable staying the
+    /// object it names, under a project module; when the catalog lists `fqn.member`
+    /// (`os.environ.copy`), which answers first as for any name; and when a project module stores
+    /// the variable's name through a receiver of no class heki knows (`sys.stdout = Tee()`),
+    /// which may bind it to an object of another class.
+    pub(crate) fn followed_module_variable(
+        &self,
+        fqn: &str,
+        member: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> Option<crate::types::Obj> {
+        if self.in_project_module(fqn) || self.catalog(kb, &format!("{fqn}.{member}")).is_some() {
+            return None;
+        }
+        let declared = crate::stub_types::module_variable(kb.stubs(), fqn)?;
+        let (_, name) = fqn.rsplit_once('.')?;
+        (!self.attr_stored_untyped(name)).then_some(declared)
+    }
+
     fn class(&self, fqn: &str) -> Option<&ClassDecl> {
         match self.symbol(fqn) {
             Symbol::Class(c) => Some(c),
@@ -13362,10 +13384,15 @@ impl<'a> TypeCtx<'a> {
             Recv::Ref(owner) if self.project.is_project_class(owner) => !self
                 .project
                 .call_rebound(&format!("{}.{method}", self.project.canonical(owner))),
-            Recv::Ref(owner) => {
-                let named = self.project.object_named(&format!("{owner}.{method}"));
-                self.name_targets_complete(&self.outside_object(named))
-            }
+            Recv::Ref(owner) => match self.followed_class(owner, method) {
+                Some(declared) => {
+                    (self.project).instance_targets_complete(&declared, method, callee, self.kb)
+                }
+                None => {
+                    let named = self.project.object_named(&format!("{owner}.{method}"));
+                    self.name_targets_complete(&self.outside_object(named))
+                }
+            },
             // The library method `super()` finds looks names up on the instance, of any class
             // the value may be (R2).
             Recv::Super(owner) => {
@@ -13498,6 +13525,15 @@ impl<'a> TypeCtx<'a> {
         })
     }
 
+    /// The class of the instance the library module variable `fqn` holds for a call of its
+    /// member `method` ([`ProjectDecls::followed_module_variable`]).
+    fn followed_class(&self, fqn: &str, method: &str) -> Option<String> {
+        let declared = self
+            .project
+            .followed_module_variable(fqn, method, self.kb)?;
+        Some(declared.class)
+    }
+
     /// Resolve `recv.method(...)`.
     pub fn resolve_method(&self, recv: Option<&Val>, method: &str) -> Callee {
         if let Some(Val::OneOf(fqns)) = recv {
@@ -13530,6 +13566,9 @@ impl<'a> TypeCtx<'a> {
             Some(Recv::Ref(fqn)) => {
                 if self.project.is_project_class(fqn) {
                     return self.through_class(self.project.class_targets(fqn, method, self.kb));
+                }
+                if let Some(declared) = self.followed_class(fqn, method) {
+                    return self.method_call_targets(Some(Recv::Inst(&declared)), method);
                 }
                 // A module alias called through its module (`aliased.nap(1)`) is the object it
                 // names, as the name imported from the module is.

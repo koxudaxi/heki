@@ -1,5 +1,5 @@
-//! The types typeshed's standard-library stubs declare for call results and attribute reads, and
-//! the positional parameters of functions and methods (`kb/ecosystem/typeshed_stdlib.tsv`, written by `scripts/build_typeshed_kb.py` at a pinned
+//! The types typeshed's standard-library stubs declare for call results, attribute reads and
+//! module variables, and the positional parameters of functions and methods (`kb/ecosystem/typeshed_stdlib.tsv`, written by `scripts/build_typeshed_kb.py` at a pinned
 //! typeshed revision). Layer 2 data for the Advisory lane's receiver typing, reached only
 //! through [`crate::EffectiveEcosystemKb::stubs`]: the Soundness lane never reads it (ADR-004).
 //!
@@ -19,6 +19,7 @@ pub struct StubTable {
     calls: HashMap<&'static str, &'static str>,
     reads: HashMap<&'static str, &'static str>,
     signatures: HashMap<&'static str, &'static str>,
+    variables: HashMap<&'static str, &'static str>,
 }
 
 /// What the stubs declare a call returns.
@@ -117,6 +118,7 @@ impl StubTable {
                 "C" => &mut table.bases,
                 "F" => &mut table.calls,
                 "R" => &mut table.reads,
+                "V" => &mut table.variables,
                 _ => continue,
             };
             rows.insert(name, value);
@@ -144,6 +146,12 @@ impl StubTable {
     /// What reading the attribute or property `name` on an instance of `class` gives.
     pub fn attribute(&self, class: &str, name: &str) -> Option<StubMember<&'static str>> {
         self.along_mro(class, name, |key| self.reads.get(key).copied())
+    }
+
+    /// The type the module variable `fqn` (`sys.stdout`) is annotated with, under any spelling
+    /// that re-exports it.
+    pub fn variable(&self, fqn: &str) -> Option<&'static str> {
+        self.variables.get(self.canonical(fqn)).copied()
     }
 
     /// The positional parameters of the library function or method `symbol`: a module
@@ -238,6 +246,8 @@ mod tests {
             "R\tm.Child.get\tbuiltins.str\n",
             "P\tm._impl.Base.get\tm\tkey\t/\tdefault\n",
             "P\tm.load\tf\n",
+            "V\tm._impl.out\tm.Child\n",
+            "A\tm.out\tm._impl.out\n",
             "bad line\n",
             "F\tm.no_kind\n",
             "Z\tm.unknown_tag\tvalue\n",
@@ -284,6 +294,9 @@ mod tests {
         let load = t.signature("m.load").unwrap();
         assert_eq!((load.kind, load.positional(0)), (StubKind::Function, None));
         assert!(t.signature("m.Child.get").is_none());
+        assert_eq!(t.variable("m.out"), Some("m.Child"));
+        assert_eq!(t.variable("m._impl.out"), Some("m.Child"));
+        assert_eq!(t.variable("m.load"), None);
     }
 
     #[test]
@@ -297,5 +310,6 @@ mod tests {
                 .base
                 .is_some()
         );
+        assert_eq!(t.variable("sys.stdout"), Some("typing.TextIO"));
     }
 }

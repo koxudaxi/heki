@@ -2439,7 +2439,10 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
             }
             InstKind::AttrLoad { obj, attr, .. } => match self.need(*obj)? {
-                Some(Ty::Ref(fqn)) => Some(self.named_attribute(fqn, false, attr)),
+                recv @ Some(Ty::Ref(fqn)) => match self.followed(recv, attr) {
+                    Some(declared) => return self.member(&declared, attr),
+                    None => Some(self.named_attribute(fqn, false, attr)),
+                },
                 Some(Ty::Class(fqn)) => Some(self.named_attribute(fqn, true, attr)),
                 Some(recv) => return self.member(recv, attr),
                 None => None,
@@ -2640,7 +2643,8 @@ impl<'e, 'a> Engine<'e, 'a> {
         {
             return Ok(Some(Ty::Ref(class.clone())));
         }
-        let Some(o) = container.and_then(Ty::obj) else {
+        let followed = self.followed(container, "__getitem__");
+        let Some(o) = followed.as_ref().or(container).and_then(Ty::obj) else {
             return Ok(None);
         };
         let item = match (&o.args, is_slice) {
@@ -3190,6 +3194,17 @@ impl<'e, 'a> Engine<'e, 'a> {
         project.names_module(&name).then(|| self.cx.named(&name))
     }
 
+    /// The instance the library module variable `recv` names holds for a read or a call of its
+    /// member `member` ([`ProjectDecls::followed_module_variable`]).
+    fn followed(&self, recv: Option<&Ty>, member: &str) -> Option<Ty> {
+        let Some(Ty::Ref(fqn)) = recv else {
+            return None;
+        };
+        (self.cx.project)
+            .followed_module_variable(fqn, member, self.cx.kb)
+            .map(Ty::Inst)
+    }
+
     /// The member `name` of the module or library class `recv` names (`os.listdir`), by its
     /// canonical name.
     fn module_member(&self, recv: Option<&Ty>, name: &str) -> Option<String> {
@@ -3205,6 +3220,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     fn method_call(&self, recv: VarId, method: &str, call: Passed<'_>) -> Step {
         let cx = self.cx;
         let r = self.need(recv)?;
+        let followed = self.followed(r, method);
+        let r = followed.as_ref().or(r);
         if let Some(member) = self.module_member(r, method) {
             return self.call_named(&member, CalledThrough::Name, call);
         }
