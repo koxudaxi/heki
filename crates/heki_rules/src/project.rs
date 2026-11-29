@@ -1683,11 +1683,9 @@ pub(crate) fn exemption_without_reason(
     unit: &ModuleUnit<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(file) = cx.index.files.get(&unit.input.path) else {
-        return;
-    };
+    let file = cx.index.files.get(&unit.input.path);
     let mut reasonless: std::collections::BTreeMap<(u32, u32), &str> = Default::default();
-    for (_, marks) in file.exempt_marks() {
+    for (_, marks) in file.into_iter().flat_map(|f| f.exempt_marks()) {
         for m in marks.iter().filter(|m| !m.states_reason) {
             reasonless.insert((m.span.start, m.span.end), &m.decorator);
         }
