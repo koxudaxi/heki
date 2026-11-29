@@ -48,9 +48,14 @@ or by handing the parameter on to another project function: by name, as an attri
 where every project implementation of the method may run). A module handed as an argument is
 followed too: a helper that calls a member of a parameter with no annotation or one annotated
 `types.ModuleType` (`c.save(item)`) runs the module's function of that name when the caller
-passes a project module, also one that a function returns on every path. Whether and on which
-paths the helper calls what it is handed is the helper's, so `EFF101` reports a blocking call
-reached this way as heuristic (with `--heuristic`). Nothing runs on the caller's thread through
+passes a project module, also one that a function returns on every path. Where the helper calls
+its parameter itself and hands it on to no other call, the function runs on the helper's paths of
+that call: a call whose arguments fail the helper's test around it (`maybe(fetch, False)` with
+`if enabled: return fn()`) runs nothing there, and a helper that calls it on every normal return
+(`def call(fn): return fn()`) gives the exact `EFF101` report the direct call gives, when that call
+can be no other value (a helper that may replace it first, `if not enabled: fn = noop`, keeps the
+heuristic report). Otherwise
+`EFF101` reports a blocking call reached this way as heuristic (with `--heuristic`). Nothing runs on the caller's thread through
 a generator function, an `async def` the call does not await, or a function an offloading
 decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
 helper, a function the helper hands the value on to, or the function handed over.
@@ -271,11 +276,17 @@ The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-n
 
 `write-targets`, `write-universe`, and `allow-writes` take the targets `write-owners` takes, also the items of a project class that derives from a builtin `dict`, `list`, or `set` (`Imports[*]`, `Imports["typing"]`). An attribute pattern such as `Model.*` never names the items, so a boundary that guards them lists them on their own.
 
+`call-targets` entries take the argument lists of `call-owners` targets, also on functions outside the project: `call-targets = ['os.getenv("HOME")']` with `calls` reports a reached `os.getenv("HOME")` or `os.getenv(key="HOME")` and no other `os.getenv` call, and `'builtins.str.split("#")'` matches the constant passed at position 0 or as `sep` (`EFF201`, heuristic, contract).
+
 A value that an annotation declares as a union of up to eight classes is each of them, so a call on it reaches the method of each class; a union that different assignments join keeps three. A loop over a `TypedDict`'s keys or items that calls `setattr(obj, name, value)` writes the keys the class declares only for a closed `TypedDict` (`closed=True`, or a base that is closed). For an open one the write stays an attribute named at run time (`unresolved-writes`), because a subclass value may carry more keys.
 
 A `scopes` or `allowed-callees` entry naming a method (`Class.method`) names that method only. With `include-overrides = true` in the boundary (or in its [defaults table](configuration.md#defaults-for-the-tables-of-a-kind)) it also names the overrides in the project subclasses of `Class`, nested scopes included, so a subclass written later is in scope or allowed with no change of the configuration. The key is off by default for that reason.
 
 `read-universe` and `allow-reads` keep a scope's reads to a list, the way `write-universe` and `allow-writes` do for writes (opt-in, contract). A reached read of a `Class.attr` entry of `read-universe` that no `allow-reads` entry names is reported under `EFF201`, in every form `reads-targets` follows. With `unresolved = "report"` the boundary also reports a read it cannot tell: an attribute of an object of unknown class, or one under a name computed at run time (`getattr(x, name)`, `obj.__dict__[key]`, `vars(obj).pop(key)`, `obj.__dict__.popitem()`).
+
+With `unresolved = "report"`, a write or a read on an object of unknown class, or under a name computed at run time, is allowed when the allowances name it for every class it may be of, since it is then no forbidden access whatever the object is: `allow-writes = ["*.updated_at"]` allows `thing.updated_at = now` of an unannotated `thing` for every class, and `allow-writes = ["Model.updated_at"]` allows it where only `Model` entries name `updated_at` (`write-universe = ["Model.*"]`), not where `Other.*` names it too. Several allowances may cover the classes together. A name computed at run time (`setattr(model, name, v)`, `getattr(x, name)`) needs an allowance naming every attribute of each class (`Model.*`); `allow-reads` covers reads the same way (heuristic, contract).
+
+The boundary follows a function a worker runs like a call of it, since what the function does still happens, on another thread or process: `pool.submit(step.execute, x)`, `executor.map(f, xs)`, `loop.run_in_executor(None, f)`, `asyncio.to_thread(f)`, `anyio.to_thread.run_sync(f)`, and a call of a function `@sync_to_async` decorates (heuristic, contract). What the function writes, changes of its arguments, reads, calls, and its I/O count for the scope. Its blocking calls (`blocking`, `blocking-net`, `sleep`, ...) do not: they make the worker's thread wait, not the scope's. A process worker (`ProcessPoolExecutor`, `anyio.to_process.run_sync`) works on copies of its arguments and on module state of its own process, so what it writes and changes stays there and does not count either; what it runs (its reads, calls, I/O, and environment reads) does. `asyncio.to_thread(f)`, the `run_sync` APIs, and a call of a decorated function return a coroutine that starts the worker only once it runs: a scope that builds it without awaiting it, or only returns it, starts no worker, so `f` is not searched there, while one awaited, gathered (`asyncio.gather`), or made a task is. A pool's `submit` and `map` and `loop.run_in_executor` start the worker at the call. With `unresolved = "report"`, a function handed to a worker or to a builtin that calls it (`map(f, xs)`, `xs.sort(key=f)`) that heki resolves to no function is a call the boundary cannot judge, and `allowed-callees` naming the worker function stops the search there.
 
 A call that heki resolves to many functions, such as one through a table of more than eight entries, is judged by `allowed-callees` when the list names every function it may reach. The call no longer stays unresolved past the candidate limit.
 

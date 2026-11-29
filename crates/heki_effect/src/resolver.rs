@@ -63,6 +63,7 @@ pub use fields::{
 };
 pub use forwarded::{ForwardedReturn, ForwardingCall};
 pub use handed::{CalledMember, HandingCall};
+pub(crate) use handed::{own_params, sole_param};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
 pub(crate) use type_names::type_expression_text;
@@ -2102,6 +2103,82 @@ impl ModuleDecls {
     /// (`"Iterable[Model]"` without the import).
     pub fn resolve_annotation_ty(&self, text: &str) -> Option<Ty> {
         self.resolve_annotation_ty_in(text, &LocalNames::default())
+    }
+
+    /// The first parameter of the `Callable[[P, ...], R]` that `annotation` gives the place
+    /// `path` of a display ([`crate::lambdas::Step`]): `tuple[A, B]` by position, `tuple[A,
+    /// ...]`, a list, set, or sequence by its item, a dict or mapping by its key or value, after
+    /// `Final`, `Annotated`, `ClassVar`, and quotes.
+    pub(crate) fn callable_first_param<'t>(
+        &self,
+        annotation: &'t str,
+        path: &[crate::lambdas::Step],
+    ) -> Option<&'t str> {
+        use crate::lambdas::Step;
+        const ITEMS: &[&str] = &[
+            "builtins.list",
+            "builtins.set",
+            "builtins.frozenset",
+            "Sequence",
+            "MutableSequence",
+            "Iterable",
+            "Collection",
+            "AbstractSet",
+            "Set",
+            "MutableSet",
+        ];
+        const MAPPINGS: &[&str] = &["builtins.dict", "Mapping", "MutableMapping"];
+        let locals = LocalNames::default();
+        // The class an annotation head names, `typing` and `collections.abc` names by their name.
+        let head_class = |head: &str| match self.resolve_type_head(head, &locals) {
+            NameBinding::Object(class) => Some(
+                (class.strip_prefix("typing."))
+                    .or_else(|| class.strip_prefix("collections.abc."))
+                    .map_or(class.clone(), str::to_owned),
+            ),
+            NameBinding::Unbound | NameBinding::Unknown => None,
+        };
+        let unwrapped = |mut t: &'t str| loop {
+            t = unquote(t);
+            match subscript(t) {
+                Some((head, inner))
+                    if matches!(
+                        self.typing_name(head, &locals).as_deref(),
+                        Some("Final" | "Annotated" | "ClassVar")
+                    ) =>
+                {
+                    t = first_arg(inner);
+                }
+                _ => return t,
+            }
+        };
+        let mut t = unwrapped(annotation);
+        for step in path {
+            let (head, inner) = subscript(t)?;
+            let args = split_top_level(inner, ',');
+            let class = head_class(head)?;
+            let arg = match step {
+                Step::Position(at) if class == "builtins.tuple" => match args.as_slice() {
+                    [item, "..."] => Some(*item),
+                    _ => args.get((*at)?).copied(),
+                },
+                Step::Position(_) | Step::Item if ITEMS.contains(&class.as_str()) => {
+                    args.first().copied()
+                }
+                Step::Key if MAPPINGS.contains(&class.as_str()) => args.first().copied(),
+                Step::Value if MAPPINGS.contains(&class.as_str()) => args.get(1).copied(),
+                _ => None,
+            };
+            t = unwrapped(arg?);
+        }
+        let (head, inner) = subscript(t)?;
+        if head_class(head)? != "Callable" {
+            return None;
+        }
+        let params = *split_top_level(inner, ',').first()?;
+        let params = params.strip_prefix('[')?.strip_suffix(']')?;
+        let first = unquote(split_top_level(params, ',').first()?);
+        (!first.is_empty()).then_some(first)
     }
 
     /// [`Self::resolve_annotation_ty`] for an annotation of a local of a function that binds
@@ -12043,6 +12120,9 @@ pub struct TypeCtx<'a> {
     /// Parameter types a registration context assumes (`heki inspect` only): the type of an
     /// unannotated parameter of one function, by qualname and position.
     seeded: Option<&'a SeededParams>,
+    /// The type of the first parameter of the module's lambdas that a lambda scope selects
+    /// ([`crate::lambdas::lambda_param_types`]).
+    pub(crate) lambda_params: FxHashMap<heki_ir::FunctionId, Ty>,
 }
 
 /// The parameter types one registration context assumes, by function qualname and position.
@@ -12153,6 +12233,7 @@ impl<'a> TypeCtx<'a> {
             taken: RefCell::default(),
             store_reads: None,
             seeded: None,
+            lambda_params: FxHashMap::default(),
         }
     }
 
@@ -12162,8 +12243,14 @@ impl<'a> TypeCtx<'a> {
         Self { seeded, ..self }
     }
 
-    /// The type a registration context gives parameter `i` of `f`.
+    /// The type a registration context gives parameter `i` of `f`, or a lambda scope the first
+    /// parameter of a lambda.
     pub(crate) fn seeded_param(&self, f: &IrFunction, i: usize) -> Option<Ty> {
+        if i == 0
+            && let Some(t) = self.lambda_params.get(&f.id)
+        {
+            return Some(t.clone());
+        }
         self.seeded?.get(&(f.qualname.clone(), i)).cloned()
     }
 

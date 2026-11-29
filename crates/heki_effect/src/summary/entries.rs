@@ -1,12 +1,15 @@
 //! The entries of the containers project-class attributes hold (`WriteKind::ItemMut`): through
-//! item reads, copies, agreeing phis, the closure cells of enclosing functions, and the views
-//! and iterators of the entries (`values()`, `items()`, a loop over them), as one fixpoint over
-//! the values of a function on its own budget.
+//! item reads, copies, agreeing phis, the closure cells of enclosing functions, the views and
+//! iterators of the entries (`values()`, `items()`, a loop over them or over a sequence), and
+//! the values sharing the items of a sequence (a slice, `list(c)`, `sorted(c)`,
+//! `enumerate(c)`), as one fixpoint over the values of a function on its own budget.
 
 use super::{Extractor, ItemOf, ItemStep, ObjAttr, joined_item};
 use crate::EntryKey;
+use crate::readonly::{ContainerFamily, ContainerKind};
+use crate::resolver::{Callee, Val};
 use heki_ir::walk::{Budget, Facts, Join, Sparse, fixpoint};
-use heki_ir::{InstKind, PhiNode, VarId};
+use heki_ir::{BlockId, InstKind, PhiNode, VarId};
 use rustc_hash::FxHashMap;
 
 /// What a value hands out of the entries of a container a project-class attribute holds.
@@ -78,10 +81,17 @@ enum Made<'f> {
         key: Option<VarId>,
         view: Option<EntryView>,
     },
-    /// `iter(view)`.
+    /// `iter(v)` ([`Extractor::stepped`]).
     Iter(VarId),
     /// A step of an iterator.
     Next(VarId),
+    /// A value iterating as `of` does, over the same objects: a slice, `list(of)`,
+    /// `tuple(of)`, `sorted(of)`, `reversed(of)`, a shallow copy of `of`; `pairs`:
+    /// `enumerate(of)`, whose steps are `(index, item)` pairs.
+    Shares {
+        of: VarId,
+        pairs: bool,
+    },
 }
 
 impl Made<'_> {
@@ -89,7 +99,9 @@ impl Made<'_> {
     fn sources(&self, out: &mut Vec<VarId>) {
         match self {
             Made::Cell(_) => {}
-            Made::Same(v) | Made::Iter(v) | Made::Next(v) => out.push(*v),
+            Made::Same(v) | Made::Iter(v) | Made::Next(v) | Made::Shares { of: v, .. } => {
+                out.push(*v);
+            }
             Made::Phi(phi) => out.extend(phi.incoming.iter().map(|(_, v)| *v)),
             Made::Item { container, .. } | Made::Access { container, .. } => out.push(*container),
         }
@@ -110,12 +122,15 @@ impl<'a> Extractor<'a> {
             return;
         }
         let made = self.entry_values(cells, follows);
-        let index: FxHashMap<VarId, usize> =
-            made.iter().enumerate().map(|(i, (v, _))| (*v, i)).collect();
+        let index: FxHashMap<VarId, usize> = made
+            .iter()
+            .enumerate()
+            .map(|(i, (v, ..))| (*v, i))
+            .collect();
         let mut readers: Vec<Vec<usize>> = vec![Vec::new(); made.len()];
         let mut sources = Vec::new();
         let mut most_sources = 0;
-        for (i, (_, m)) in made.iter().enumerate() {
+        for (i, (_, _, m)) in made.iter().enumerate() {
             sources.clear();
             m.sources(&mut sources);
             most_sources = most_sources.max(sources.len());
@@ -134,10 +149,11 @@ impl<'a> Extractor<'a> {
         let budget = Budget::of_function("summary::entry_aliases", self.f);
         let transfer = |i: usize, facts: &Facts<EntryFact>| {
             let fact_of = |v: VarId| index.get(&v).map(|j| facts.get(*j));
-            self.entry_fact(&made[i].1, fact_of)
+            let (_, at, made) = &made[i];
+            self.entry_fact(*at, made, fact_of)
         };
         let facts = fixpoint(&budget, spec, transfer).map(Facts::into_vec);
-        for ((v, _), fact) in made.iter().zip(facts.open_means(Vec::new())) {
+        for ((v, ..), fact) in made.iter().zip(facts.open_means(Vec::new())) {
             if let Some(EntryFact::Entry(item)) = fact {
                 self.item_alias.insert(*v, item);
             }
@@ -145,16 +161,22 @@ impl<'a> Extractor<'a> {
     }
 
     /// Whether the function reads an entry, a view, or an iterator of the items of an instance
-    /// holding items ([`Self::items_of`]).
+    /// holding items ([`Self::items_of`]), or a value sharing them.
     fn reads_items(&mut self) -> bool {
         let f = self.f;
         for bb in &f.blocks {
             self.pos = (bb.id, 0);
             for inst in &bb.insts {
-                if let Some(Made::Item { container, .. } | Made::Access { container, .. }) =
-                    self.made_entry(&inst.kind)
-                    && self.items_of(container).is_some()
-                {
+                let container = match self.made_entry(&inst.kind) {
+                    Some(
+                        Made::Item { container, .. }
+                        | Made::Access { container, .. }
+                        | Made::Iter(container)
+                        | Made::Shares { of: container, .. },
+                    ) => container,
+                    _ => continue,
+                };
+                if self.items_of(container).is_some() {
                     return true;
                 }
             }
@@ -163,30 +185,31 @@ impl<'a> Extractor<'a> {
     }
 
     /// The values of the function that may be entries or hand them out, in block order, each
-    /// with how it is made: `cells` the reads of closure cells bound to entries, and with
-    /// `follows` the item reads, views, and iterators of the containers.
+    /// with its block, whose narrowing gives the classes of what it reads, and how it is made:
+    /// `cells` the reads of closure cells bound to entries, and with `follows` the item reads,
+    /// views, iterators, and shared items of the containers.
     fn entry_values(
         &mut self,
         mut cells: FxHashMap<VarId, ItemOf>,
         follows: bool,
-    ) -> Vec<(VarId, Made<'a>)> {
+    ) -> Vec<(VarId, BlockId, Made<'a>)> {
         let f = self.f;
         let mut made = Vec::new();
         for bb in &f.blocks {
             self.pos = (bb.id, 0);
             for phi in &bb.phis {
-                made.push((phi.dst, Made::Phi(phi)));
+                made.push((phi.dst, bb.id, Made::Phi(phi)));
             }
             for inst in &bb.insts {
                 let Some(dst) = inst.kind.dst() else {
                     continue;
                 };
                 if let Some(item) = cells.remove(&dst) {
-                    made.push((dst, Made::Cell(item)));
+                    made.push((dst, bb.id, Made::Cell(item)));
                 } else if let Some(src) = self.same_objects.get(&dst) {
-                    made.push((dst, Made::Same(*src)));
+                    made.push((dst, bb.id, Made::Same(*src)));
                 } else if follows && let Some(m) = self.made_entry(&inst.kind) {
-                    made.push((dst, m));
+                    made.push((dst, bb.id, m));
                 }
             }
         }
@@ -209,8 +232,44 @@ impl<'a> Extractor<'a> {
                 index: *index,
                 second: matches!(self.shape.int_const(*index), Some(1 | -1)),
             }),
+            InstKind::SubscriptLoad {
+                obj,
+                is_slice: true,
+                ..
+            } => Some(Made::Shares {
+                of: *obj,
+                pairs: false,
+            }),
             InstKind::MakeIter { iterable, .. } => Some(Made::Iter(*iterable)),
             InstKind::IterNext { iter, .. } => Some(Made::Next(*iter)),
+            InstKind::Call {
+                callee_var: Some(callee),
+                args,
+                star_from: None,
+                ..
+            } => {
+                let Some(Val::Ref(symbol)) = self.val(*callee) else {
+                    return None;
+                };
+                let pairs = match (symbol.as_str(), args.len()) {
+                    ("builtins.enumerate", 1 | 2) => true,
+                    ("builtins.sorted", 1)
+                    | ("builtins.list" | "builtins.tuple" | "builtins.reversed" | "copy.copy", 1) => {
+                        false
+                    }
+                    _ => return None,
+                };
+                Some(Made::Shares { of: args[0], pairs })
+            }
+            InstKind::MethodCall {
+                recv, method, args, ..
+            } if method == "copy" && args.is_empty() => {
+                // A project class's own `copy` copies as its body does.
+                (!matches!(self.callee_of(kind), Callee::Project(..))).then_some(Made::Shares {
+                    of: *recv,
+                    pairs: false,
+                })
+            }
             InstKind::MethodCall { method, .. } => {
                 let Some((container, ItemStep::Items(key))) = self.element_view(kind) else {
                     return None;
@@ -230,12 +289,13 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// The fact of a value made as `made`, from the facts `fact_of` gives the values it reads:
-    /// `Some(None)` for a value that has none yet, `None` for one that is no entry or view
-    /// (made by nothing [`Self::entry_values`] lists). A phi joins the inputs that have one;
-    /// any other value waits for the fact it reads.
+    /// The fact of a value made as `made` in block `at`, from the facts `fact_of` gives the
+    /// values it reads: `Some(None)` for a value that has none yet, `None` for one that is no
+    /// entry or view (made by nothing [`Self::entry_values`] lists). A phi joins the inputs that
+    /// have one; any other value waits for the fact it reads.
     fn entry_fact<'m>(
         &self,
+        at: BlockId,
         made: &Made<'_>,
         fact_of: impl Fn(VarId) -> Option<Option<&'m EntryFact>>,
     ) -> Option<EntryFact> {
@@ -270,7 +330,13 @@ impl<'a> Extractor<'a> {
                 Read::Fact(EntryFact::View(item, EntryView::Pair)) if *second => {
                     EntryFact::Entry(item.clone())
                 }
-                fact => self.entry_below(*container, fact, || self.entry_key(*key_const, *index)),
+                // An item of a sequence sharing the entries (`list(obj.rows)[0]`).
+                Read::Fact(EntryFact::View(item, EntryView::Values)) => {
+                    EntryFact::Entry(item.clone())
+                }
+                fact => {
+                    self.entry_below(at, *container, fact, || self.entry_key(*key_const, *index))
+                }
             },
             Made::Access {
                 container,
@@ -279,13 +345,20 @@ impl<'a> Extractor<'a> {
             } => {
                 // A view hands out the entries under every key.
                 let key = || key.map_or((None, EntryKey::Unknown), |k| self.entry_key(None, k));
-                match (self.entry_below(*container, read(*container)?, key), view) {
+                match (
+                    self.entry_below(at, *container, read(*container)?, key),
+                    view,
+                ) {
                     (EntryFact::Entry(item), Some(view)) => EntryFact::View(item, *view),
                     (fact, _) => fact,
                 }
             }
-            Made::Iter(src) => match read(*src)? {
-                Read::Fact(fact @ EntryFact::View(..)) => fact.clone(),
+            Made::Iter(src) => self.stepped(at, *src, read(*src)?),
+            Made::Shares { of, pairs } => match self.stepped(at, *of, read(*of)?) {
+                EntryFact::View(item, EntryView::Values) if *pairs => {
+                    EntryFact::View(item, EntryView::Items)
+                }
+                fact @ EntryFact::View(..) if !*pairs => fact,
                 _ => EntryFact::Unnamed,
             },
             Made::Next(src) => match read(*src)? {
@@ -301,11 +374,12 @@ impl<'a> Extractor<'a> {
         Some(fact)
     }
 
-    /// The entry under `key` of `container`, whose fact is `fact`: an entry of an entry is one
-    /// of the attribute's container, under its first key, and an item of an instance holding
-    /// items is one of its items.
+    /// The entry under `key` of `container`, read in block `at`, whose fact is `fact`: an entry
+    /// of an entry is one of the attribute's container, under its first key, and an item of an
+    /// instance holding items is one of its items.
     fn entry_below(
         &self,
+        at: BlockId,
         container: VarId,
         fact: Read<'_>,
         key: impl FnOnce() -> (Option<String>, EntryKey),
@@ -313,12 +387,57 @@ impl<'a> Extractor<'a> {
         match fact {
             Read::Fact(EntryFact::Entry(outer)) => EntryFact::Entry(outer.clone()),
             _ => match self.obj_attr_alias.get(&container) {
-                Some(a) => EntryFact::Entry(entry_of_attr(a, key(), self.items_of(container))),
-                None => match self.items_of(container) {
+                Some(a) => {
+                    let items = self.items_of_in(at, container);
+                    EntryFact::Entry(entry_of_attr(a, key(), items))
+                }
+                None => match self.items_of_in(at, container) {
                     Some(items) => EntryFact::Entry(entry_of_attr(&items, key(), None)),
                     None => EntryFact::Unnamed,
                 },
             },
+        }
+    }
+
+    /// What iterating `v` in block `at`, whose fact is `fact`, hands out: the steps of a view,
+    /// and the entries of a sequence ([`Self::iterates_items`]), each under a key heki cannot
+    /// tell. A mapping steps over its keys, which are no entries.
+    fn stepped(&self, at: BlockId, v: VarId, fact: Read<'_>) -> EntryFact {
+        match fact {
+            Read::Fact(view @ EntryFact::View(..)) => view.clone(),
+            _ if self.iterates_items(at, v) => {
+                match self.entry_below(at, v, fact, || (None, EntryKey::Unknown)) {
+                    EntryFact::Entry(item) => EntryFact::View(item, EntryView::Values),
+                    other => other,
+                }
+            }
+            _ => EntryFact::Unnamed,
+        }
+    }
+
+    /// Whether iterating `v` in block `at` steps over its items: every class it may be, `None`
+    /// aside, is a library sequence (the `list` family: `list`, `tuple`, `Sequence`, `deque`,
+    /// ...) or a project class iterating as the one it derives from does
+    /// ([`crate::resolver::ProjectDecls::library_view`]: no `__iter__` or `__getitem__` of its
+    /// own).
+    fn iterates_items(&self, at: BlockId, v: VarId) -> bool {
+        let project = self.cx.project;
+        let sequence =
+            |class: &str| ContainerFamily::of(class).is_some_and(|f| f.kind == ContainerKind::List);
+        let iterates = |class: &String| {
+            if project.is_project_class(class) {
+                (project.library_view(class, "__iter__")).is_some_and(|o| sequence(&o.class))
+            } else {
+                sequence(class)
+            }
+        };
+        match self.val_in(at, v) {
+            Some(Val::Inst(class, _)) => iterates(class),
+            Some(Val::Union(classes)) => {
+                let mut some = classes.iter().filter(|c| c.as_str() != "builtins.NoneType");
+                some.clone().next().is_some() && some.all(iterates)
+            }
+            _ => false,
         }
     }
 }
