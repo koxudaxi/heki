@@ -65,8 +65,9 @@ pub struct CalledMember {
     pub awaited: bool,
 }
 
-/// Record, for each function of the module, the parameters it calls and awaits itself and the
-/// calls that may hand them on.
+/// Record, for each function of the module, the parameters it calls and awaits itself, the
+/// calls that may hand them on, and the parameters it stores or passes as themselves
+/// ([`FunctionDecl::passes_params`]).
 pub(super) fn record(
     ir: &ModuleIr,
     decls: &mut ModuleDecls,
@@ -76,7 +77,12 @@ pub(super) fn record(
     let mut found: Vec<(&str, Own)> = Vec::new();
     for f in ir.functions.iter().filter(|f| is_summarized_function(f)) {
         let own = Own::of(ir, f, decls, &cells, captured.get(f.qualname.as_str()));
-        if own.calls != 0 || own.awaits != 0 || !own.handing.is_empty() || !own.members.is_empty() {
+        if own.calls != 0
+            || own.awaits != 0
+            || own.passes != 0
+            || !own.handing.is_empty()
+            || !own.members.is_empty()
+        {
             found.push((&f.qualname, own));
         }
     }
@@ -86,6 +92,7 @@ pub(super) fn record(
             (decls.functions.get_mut(qualname)).expect("pass 1 declares every summarized function");
         decl.calls_params |= own.calls;
         decl.awaits_params |= own.awaits;
+        decl.passes_params |= own.passes;
         let mut handing = decl.handing.take().map(Vec::from).unwrap_or_default();
         handing.extend(own.handing);
         decl.handing = (!handing.is_empty()).then(|| handing.into_boxed_slice());
@@ -124,6 +131,7 @@ fn module_params(f: &IrFunction, decls: &ModuleDecls, captured: Option<&Captured
 struct Own {
     calls: u64,
     awaits: u64,
+    passes: u64,
     handing: Vec<HandingCall>,
     members: Vec<CalledMember>,
 }
@@ -154,8 +162,14 @@ impl Own {
         let mut own = Self {
             calls: 0,
             awaits: 0,
+            passes: 0,
             handing: Vec::new(),
             members: Vec::new(),
+        };
+        // A cell of an enclosing function's parameter is no parameter of this function.
+        let own_params = match f.params.len() {
+            n @ 0..64 => (1u64 << n) - 1,
+            _ => u64::MAX,
         };
         let module_params = module_params(f, decls, captured);
         // An instance method's receiver is its first parameter: a method it calls on it may run
@@ -165,6 +179,20 @@ impl Own {
             .filter(|_| f.params.first().is_some_and(|p| !p.is_vararg && !p.kw_only))
             .map(|class| format!("{}.{class}", decls.module_name));
         for kind in f.blocks.iter().flat_map(|b| &b.insts).map(|i| &i.kind) {
+            let passed = match kind {
+                InstKind::AttrStore { value, .. } => std::slice::from_ref(value),
+                InstKind::Call { args, .. } | InstKind::MethodCall { args, .. } => args.as_slice(),
+                _ => &[],
+            };
+            let keywords = match kind {
+                InstKind::Call { kwargs, .. } | InstKind::MethodCall { kwargs, .. } => {
+                    kwargs.as_slice()
+                }
+                _ => &[],
+            };
+            for v in passed.iter().chain(keywords.iter().map(|(_, v)| v)) {
+                own.passes |= values.params(*v) & own_params;
+            }
             let mut param = |v: VarId| one_param(values.params(v));
             if let InstKind::MethodCall {
                 recv,

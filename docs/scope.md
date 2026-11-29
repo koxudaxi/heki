@@ -388,14 +388,23 @@ Missed findings close as heki learns more:
   store of the attribute binds through a receiver of the class or of a base (`self` in a method
   or a closure, a parameter typed with the class in any module, a global, `setattr` or
   `object.__setattr__` with a constant name; `None` adds nothing), up to the candidate limit. A
+  value that is a parameter of the storing or constructing function (`def use(self, fn):
+  self.run = fn`) holds what every call of that function passes there, also through private
+  functions handing their own parameter on, by name, on a module, on a class object, or on a
+  receiver of a known class (every project implementation, `super()` included), where heki sees
+  every call (R5: a private function or a method of a private class, no dunder method, no
+  decorator replacing it, no static or class method). A call passing a value of no named
+  object, `*` or `**` unpacking, a default other than `None` left, the function named other
+  than as a call's callee (`keep = store.use`, a list of handlers), a call or a load of a method
+  of the name through a receiver of unknown class, `getattr` with a computed name, or a public
+  function passing its own parameter leaves the attribute unknown. A
   construction passing a value of no named object, `**` unpacking, a copy replacing the field
   with such a value, `__init__` called again on an instance, a class along the MRO with a
   `__new__`, a metaclass, or a `__setattr__`, a subclass with its own `__init__` that does not
   store the parameter, a subclass binding the name to a method or a property, a base's
   `__init__` storing its own parameter there through `super().__init__(...)`, or a store heki
-  does not read leaves it unknown: one binding a value of no named object (a method's own
-  parameter among them: the calls of that method are not joined), through a receiver of unknown
-  class or of a `Protocol`, under a name heki cannot read, through the instance's namespace
+  does not read leaves it unknown: one binding a value of no named object, through a receiver
+  of unknown class or of a `Protocol`, under a name heki cannot read, through the instance's namespace
   (`vars(obj)`, `obj.__dict__`). A deletion in any module (`del obj.attr`, `delattr` or
   `object.__delattr__`, also under a computed name or through a receiver of unknown class)
   leaves a read to find the class-level binding of the name along the MRO, or raise: it joins

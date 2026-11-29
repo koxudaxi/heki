@@ -18,13 +18,17 @@ use crate::ModuleInput;
 use crate::infer::Inferred;
 use crate::readonly::ContainerFamily;
 use crate::types::Ty;
-use heki_ir::walk::FnShape;
+use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{ConstLiteral, GlobalStores, InstKind, IrFunction, LastBindings, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The owner of the budget of resolving the parameters the join names
+/// ([`ProjectDecls::resolve_passed`]).
+const OWNER: &str = "heki_effect::resolver::fields";
 
 /// The parameters the generated constructor of a class takes for its own fields, in order
 /// ([`super::ClassDecl::init_fields`]).
@@ -544,24 +548,66 @@ pub struct FieldValues {
     /// ([`Values::other_stores`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub held: BTreeMap<String, BTreeMap<Box<str>, BoundObjects>>,
+    /// What the module's calls pass for the parameters of project functions whose calls the
+    /// join reads ([`ProjectDecls::bound_params`]), by the function's fqn, then the position;
+    /// [`ANY_PARAM`] `Open` for a function the module may call where heki does not see it (a
+    /// reference other than a call's callee, a call through a receiver of unknown class,
+    /// `getattr` with a computed name).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passed: BTreeMap<String, BTreeMap<u8, BoundObjects>>,
 }
 
 /// The objects the calls of the project bind to one attribute, as far as calling it runs them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BoundObjects {
-    /// The named objects (functions, classes) by fqn; `None`, which a call cannot run, adds
-    /// none.
-    Named(BTreeSet<Box<str>>),
+    /// The named objects (functions, classes) by fqn, and the parameters of project functions
+    /// (by fqn and position) whose arguments the values are, which the join replaces with what
+    /// every call passes there ([`ProjectDecls::joined_field_values`]); `None`, which a call
+    /// cannot run, adds none.
+    Named {
+        names: BTreeSet<Box<str>>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        params: Params,
+    },
     /// A value of no named object, or one heki does not see.
     Open,
 }
 
 impl BoundObjects {
+    /// No object: what `None` or a call raising `TypeError` binds.
+    fn nothing() -> Self {
+        Self::of(BTreeSet::new())
+    }
+
+    fn of(names: BTreeSet<Box<str>>) -> Self {
+        Self::Named {
+            names,
+            params: BTreeSet::new(),
+        }
+    }
+
     fn join(&mut self, other: BoundObjects) {
         match (&mut *self, other) {
             (BoundObjects::Open, _) => {}
             (_, BoundObjects::Open) => *self = BoundObjects::Open,
-            (BoundObjects::Named(names), BoundObjects::Named(more)) => names.extend(more),
+            (
+                BoundObjects::Named { names, params },
+                BoundObjects::Named {
+                    names: more,
+                    params: more_params,
+                },
+            ) => {
+                names.extend(more);
+                params.extend(more_params);
+            }
+        }
+    }
+
+    /// The parameters whose arguments the value is; `None` for an open value.
+    fn params(&self) -> Option<&Params> {
+        match self {
+            BoundObjects::Named { params, .. } => Some(params),
+            BoundObjects::Open => None,
         }
     }
 }
@@ -593,8 +639,18 @@ impl FieldValues {
         }
     }
 
+    fn pass(&mut self, function: &str, param: u8, value: BoundObjects) {
+        let params = self.passed.entry(function.to_owned()).or_default();
+        match params.entry(param) {
+            Entry::Vacant(e) => {
+                e.insert(value);
+            }
+            Entry::Occupied(mut e) => e.get_mut().join(value),
+        }
+    }
+
     fn is_empty(&self) -> bool {
-        self.bound.is_empty() && self.held.is_empty()
+        self.bound.is_empty() && self.held.is_empty() && self.passed.is_empty()
     }
 }
 
@@ -609,8 +665,11 @@ impl FieldValues {
 /// It also records what the module's other stores bind to the attributes of private classes
 /// their constructors bind ([`Values::other_stores`]).
 ///
-/// Only a function that may make such a call ([`may_make_instances`]) or such a store
-/// ([`StoreScope::of`]) is inferred.
+/// It also records what the module's calls pass for the parameters whose calls the join reads,
+/// and the functions it may call unseen ([`FieldValues::passed`]).
+///
+/// Only a function that may make such a call ([`may_make_instances`]), such a store
+/// ([`StoreScope::of`]), or such a call ([`may_pass_params`]) is inferred.
 pub(super) fn field_values(
     input: &ModuleInput<'_>,
     cx: &TypeCtx<'_>,
@@ -622,13 +681,24 @@ pub(super) fn field_values(
     for f in &input.ir.functions {
         let makes = may_make_instances(f, cx, &mut tracked);
         let stores = StoreScope::of(f, cx, &held_names, &mut tracked);
-        if !makes && stores.is_none() {
+        let passes = may_pass_params(f, input.ir, cx);
+        if !makes && stores.is_none() && !passes {
             continue;
         }
         let types = cx.infer_types(f);
-        let values = Values { cx, types: &types };
+        let module = cx.module_name();
+        let values = Values {
+            cx,
+            types: &types,
+            f,
+            shape: FnShape::new(f),
+            fqn: (cx.project).canonical(&format!("{module}.{}", super::func_qualname(f))),
+        };
         if let Some(scope) = &stores {
             values.other_stores(f, scope, &mut tracked, &mut out);
+        }
+        if passes {
+            values.passed(&mut out);
         }
         if !makes {
             continue;
@@ -851,6 +921,51 @@ fn may_make_instances(
         })
 }
 
+/// Whether `f` may call or name a project function whose calls the join reads
+/// ([`ProjectDecls::bound_params`]), or `getattr`: a name read by its last name
+/// ([`ProjectDecls::may_bind_params`]) or by the object it resolves to at module scope (an
+/// import under another name, a re-export, `builtins.getattr`), and a call of a callee the
+/// module does not bind (a local alias, a parameter), which may be either.
+fn may_pass_params(f: &IrFunction, ir: &heki_ir::ModuleIr, cx: &TypeCtx<'_>) -> bool {
+    let project = cx.project;
+    let defs: FxHashMap<VarId, &InstKind> = (f.blocks.iter().flat_map(|b| &b.insts))
+        .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
+        .collect();
+    let binds = |fqn: &str| {
+        let fqn = project.canonical(fqn);
+        fqn == GETATTR || project.bound_params(&fqn).is_some()
+    };
+    let resolves = |text: &str| cx.module.resolve_dotted(text, false);
+    let names = |text: &str| {
+        let last = text.rsplit('.').next().unwrap_or(text);
+        project.may_bind_params(last) || resolves(text).is_some_and(|fqn| binds(&fqn))
+    };
+    (f.blocks.iter().flat_map(|b| &b.insts)).any(|inst| match &inst.kind {
+        InstKind::Call { callee, .. } => resolves(callee).is_none_or(|fqn| binds(&fqn)),
+        InstKind::MakeClosure {
+            func_id: Some(id), ..
+        } => project.may_bind_params(&super::mangling::member_name(&ir.function(*id).qualname)),
+        InstKind::MethodCall {
+            recv: obj,
+            method: name,
+            ..
+        }
+        | InstKind::AttrLoad {
+            obj, attr: name, ..
+        } => {
+            project.may_bind_params(name)
+                || dotted_text(&defs, *obj).is_some_and(|text| names(&format!("{text}.{name}")))
+        }
+        InstKind::LoadGlobal { name, .. }
+        | InstKind::LoadName { name, .. }
+        | InstKind::LoadDeref { name, .. } => names(name),
+        _ => false,
+    })
+}
+
+/// The builtin whose call with a computed name may load any method (`getattr(obj, name)`).
+const GETATTR: &str = "builtins.getattr";
+
 /// Whether `recv.method(...)` may call a class with tracked fields or a copy the catalog lists:
 /// the dotted name it reads resolves to one, or a name the module does not bind; a receiver
 /// that no instruction of the function defines (a parameter) may be anything.
@@ -995,7 +1110,7 @@ fn held_params(project: &ProjectDecls, class: &str) -> Vec<HeldParam> {
                 // A required parameter left unbound raises `TypeError`; a default may be any
                 // value.
                 unbound: if required {
-                    BoundObjects::Named(BTreeSet::new())
+                    BoundObjects::nothing()
                 } else {
                     BoundObjects::Open
                 },
@@ -1032,9 +1147,9 @@ fn held_instance_classes(
 fn unbound_field(project: &ProjectDecls, default: &FieldDefault) -> BoundObjects {
     match default {
         // The call raises `TypeError`, or the field holds `None`.
-        FieldDefault::Required | FieldDefault::None => BoundObjects::Named(BTreeSet::new()),
+        FieldDefault::Required | FieldDefault::None => BoundObjects::nothing(),
         FieldDefault::Named(name) => {
-            BoundObjects::Named(BTreeSet::from([project.object_named(name).into()]))
+            BoundObjects::of(BTreeSet::from([project.object_named(name).into()]))
         }
         FieldDefault::Value | FieldDefault::Other => BoundObjects::Open,
     }
@@ -1058,6 +1173,10 @@ struct Replaced<'i> {
 struct Values<'v, 'a> {
     cx: &'v TypeCtx<'a>,
     types: &'v Inferred,
+    f: &'v IrFunction,
+    shape: FnShape<'v>,
+    /// The function's fqn, which names its parameters ([`Self::held`]).
+    fqn: String,
 }
 
 /// What a call's callee is, by the types of the function.
@@ -1214,7 +1333,7 @@ impl Values<'_, '_> {
     ) {
         let project = self.cx.project;
         let vals = self.types.vals();
-        let shape = FnShape::new(f);
+        let shape = &self.shape;
         let selfs = scope.selfs.as_ref();
         let is_self = |v: VarId| selfs.is_some_and(|(_, vars)| vars.contains(&v));
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
@@ -1268,7 +1387,7 @@ impl Values<'_, '_> {
                 continue;
             }
             let held = match value {
-                Some(v) if !named.is_empty() => self.stored_value(&shape, v),
+                Some(v) if !named.is_empty() => self.stored_value(shape, v),
                 _ => BoundObjects::Open,
             };
             for class in classes {
@@ -1328,27 +1447,308 @@ impl Values<'_, '_> {
             )
         });
         if none {
-            BoundObjects::Named(BTreeSet::new())
+            BoundObjects::nothing()
         } else {
             self.held(v)
         }
     }
 
-    /// What the value `v` holds for a call of it: the named objects its type gives, or nothing
-    /// heki can name.
+    /// What the value `v` holds for a call of it: the named objects its type gives, or the
+    /// parameter of the function it is (what every call passes there, which the join reads),
+    /// through copies and one choice; else nothing heki can name.
     fn held(&self, v: VarId) -> BoundObjects {
+        let root = self.shape.copy_root(v);
+        let heki_ir::walk::Def::Phi(block, i) = self.shape.def(root) else {
+            return self.held_as_itself(root);
+        };
+        let mut out = BoundObjects::nothing();
+        let incoming = &self.f.block(block).phis[i as usize].incoming;
+        for (_, x) in incoming {
+            out.join(self.held_as_itself(self.shape.copy_root(*x)));
+        }
+        out
+    }
+
+    /// [`Self::held`] of a value no copy or choice defines.
+    fn held_as_itself(&self, v: VarId) -> BoundObjects {
         let names: Vec<&String> = match self.types.ty(v) {
             Some(Ty::Ref(fqn)) => vec![fqn],
             Some(Ty::OneOf(fqns)) => fqns.iter().collect(),
-            _ => return BoundObjects::Open,
+            _ => {
+                return match self.param_of(v) {
+                    Some(i) => BoundObjects::Named {
+                        names: BTreeSet::new(),
+                        params: BTreeSet::from([(Box::from(self.fqn.as_str()), i)]),
+                    },
+                    None => BoundObjects::Open,
+                };
+            }
         };
         let project = self.cx.project;
-        BoundObjects::Named(
+        BoundObjects::of(
             names
                 .into_iter()
                 .map(|f| project.canonical(f).into())
                 .collect(),
         )
+    }
+
+    /// The position of the parameter of the function `v` is, other than `*args`, `**kwargs`,
+    /// and a method's receiver (which no argument of a call binds).
+    fn param_of(&self, v: VarId) -> Option<u8> {
+        let i = (self.f.params.iter()).position(|p| p.var == v && !p.is_vararg && !p.is_kwarg)?;
+        let receiver = i == 0
+            && self.f.owner_class_qualname.is_some()
+            && !self.f.has_decorator(&["staticmethod"]);
+        u8::try_from(i).ok().filter(|i| *i < 64 && !receiver)
+    }
+
+    /// What the function's calls pass for the parameters whose calls the join reads
+    /// ([`ProjectDecls::bound_params`]): by name, on a module, on a class object (the receiver
+    /// passed first), or on an instance, `self` or `super()` (every project implementation the
+    /// receiver's classes and their subclasses may run); and the functions it may call where
+    /// heki does not see the call ([`ANY_PARAM`]): one named other than as a call's callee, a
+    /// method called or named through a receiver of unknown class, or `getattr`.
+    fn passed(&self, out: &mut FieldValues) {
+        let project = self.cx.project;
+        for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
+            match &inst.kind {
+                InstKind::Call {
+                    callee_var: Some(callee),
+                    args,
+                    kwargs,
+                    star_from,
+                    ..
+                } => match self.types.ty(*callee) {
+                    Some(Ty::Ref(fqn)) if fqn == GETATTR => self.got(args, out),
+                    Some(Ty::Ref(fqn)) => {
+                        let call = Passing {
+                            receiver_bound: false,
+                            args,
+                            kwargs,
+                            star_from: *star_from,
+                        };
+                        self.pass_to(&project.canonical(fqn), &call, out);
+                    }
+                    _ => {}
+                },
+                // `builtins.getattr(obj, name)` calls the builtin through its module.
+                InstKind::MethodCall {
+                    recv, method, args, ..
+                } if self.module_function(*recv, method).as_deref() == Some(GETATTR) => {
+                    self.got(args, out);
+                }
+                InstKind::MethodCall {
+                    recv,
+                    method,
+                    args,
+                    kwargs,
+                    star_from,
+                    ..
+                } if self.may_bind(*recv, method) => match self.implementations(*recv, method) {
+                    Some((found, receiver_bound)) => {
+                        let call = Passing {
+                            receiver_bound,
+                            args,
+                            kwargs,
+                            star_from: *star_from,
+                        };
+                        for fqn in found {
+                            self.pass_to(&fqn, &call, out);
+                        }
+                    }
+                    None => out.pass(&any_named(method), ANY_PARAM, BoundObjects::Open),
+                },
+                InstKind::AttrLoad { obj, attr, .. } if project.may_bind_params(attr) => {
+                    self.named(*obj, attr, out);
+                }
+                _ => {}
+            }
+            // A function defined, or loaded by name or on its module, that is no call's callee
+            // hands it on (`register(_handler)`, `HANDLERS = [_handler]`).
+            let loads = matches!(
+                inst.kind,
+                InstKind::LoadGlobal { .. }
+                    | InstKind::LoadName { .. }
+                    | InstKind::LoadDeref { .. }
+                    | InstKind::AttrLoad { .. }
+                    | InstKind::MakeClosure { .. }
+            );
+            if let Some(dst) = inst.kind.dst().filter(|_| loads)
+                && let Some(Ty::Ref(fqn)) = self.types.ty(dst)
+                && project.bound_params(fqn).is_some()
+                && !self.called_only(dst)
+            {
+                out.pass(&project.canonical(fqn), ANY_PARAM, BoundObjects::Open);
+            }
+        }
+    }
+
+    /// The project functions `recv.method(...)` may run, and whether the call binds the
+    /// receiver itself (a method of an instance, `self`, `super()`) rather than passing it (a
+    /// class object, whose method takes it as its first argument; a module's function). `None`
+    /// for a receiver of unknown class, or typed with a protocol, whose implementations need
+    /// not be its subclasses.
+    fn implementations(&self, recv: VarId, method: &str) -> Option<(Vec<String>, bool)> {
+        let project = self.cx.project;
+        let along = |class: &str, skip_self: bool| -> Vec<String> {
+            let class = project.canonical(class);
+            (project
+                .definitions(&class, method, skip_self, true, |_| true)
+                .into_iter())
+            .map(|k| k.fqn())
+            .collect()
+        };
+        match self.types.ty(recv)? {
+            Ty::Ref(m) if project.module(m).is_some() => {
+                Some((vec![project.canonical(&format!("{m}.{method}"))], false))
+            }
+            Ty::Ref(c) | Ty::Class(c) if project.is_project_class(c) => {
+                Some((along(c, false), false))
+            }
+            Ty::Super(c) => Some((along(c, true), true)),
+            t @ (Ty::Inst(_) | Ty::Union(_)) => {
+                let mut found = Vec::new();
+                for o in t.members() {
+                    let any = matches!(
+                        o.class.as_str(),
+                        "typing.Any" | "typing_extensions.Any" | "builtins.object"
+                    );
+                    if any || project.protocol(&o.class).is_some() {
+                        return None;
+                    }
+                    found.extend(along(&o.class, false));
+                }
+                Some((found, true))
+            }
+            Ty::Ref(_) => Some((Vec::new(), false)),
+            _ => None,
+        }
+    }
+
+    /// Whether `recv.name` may be a project function whose calls the join reads: by its name
+    /// ([`ProjectDecls::may_bind_params`]), or, on a module, by the function it resolves to (a
+    /// re-export under another name).
+    fn may_bind(&self, recv: VarId, name: &str) -> bool {
+        let project = self.cx.project;
+        project.may_bind_params(name)
+            || (self.module_function(recv, name))
+                .is_some_and(|f| project.bound_params(&f).is_some())
+    }
+
+    /// The function, canonical, that `recv.name` reads when `recv` is a module (a project one,
+    /// or `builtins`).
+    fn module_function(&self, recv: VarId, name: &str) -> Option<String> {
+        let project = self.cx.project;
+        match self.types.ty(recv)? {
+            Ty::Ref(m) if project.module(m).is_some() || m == "builtins" => {
+                Some(project.canonical(&format!("{m}.{name}")))
+            }
+            _ => None,
+        }
+    }
+
+    /// `obj.name` loaded, or `getattr(obj, "name")`: the methods it may name are handed on.
+    fn named(&self, obj: VarId, name: &str, out: &mut FieldValues) {
+        match self.implementations(obj, name) {
+            Some((found, _)) => {
+                for fqn in found {
+                    out.pass(&fqn, ANY_PARAM, BoundObjects::Open);
+                }
+            }
+            None => out.pass(&any_named(name), ANY_PARAM, BoundObjects::Open),
+        }
+    }
+
+    /// `getattr(obj, name, ...)`: with a constant name, as `obj.name`; with a computed one, any
+    /// function may be handed on.
+    fn got(&self, args: &[VarId], out: &mut FieldValues) {
+        let name = args.get(1).map(|name| self.shape.str_const(*name));
+        match (args.first(), name) {
+            (Some(obj), Some(Some(name))) if self.may_bind(*obj, name) => {
+                self.named(*obj, name, out);
+            }
+            (Some(_), Some(None)) => out.pass(&any_named(ANY_FIELD), ANY_PARAM, BoundObjects::Open),
+            // A constant name no function whose calls the join reads has, or fewer than two
+            // arguments.
+            _ => {}
+        }
+    }
+
+    /// Whether every read of `v`, through copies, is as the callee of a call that does not
+    /// also pass it, or binds a name (whose loads are read in turn).
+    fn called_only(&self, v: VarId) -> bool {
+        let reader = |u: &heki_ir::walk::Use| match u {
+            heki_ir::walk::Use::Inst(block, i) => {
+                Some(&self.f.block(*block).insts[*i as usize].kind)
+            }
+            _ => None,
+        };
+        let budget = Budget::of_function(OWNER, self.f);
+        let walked = reach(
+            &budget,
+            [v],
+            |x, out| {
+                for kind in self.shape.readers(x).iter().filter_map(reader) {
+                    if let InstKind::Copy { dst, .. } = kind {
+                        out.push(*dst);
+                    }
+                }
+            },
+            |x| {
+                let handed_on = self.shape.readers(x).iter().any(|u| match reader(u) {
+                    Some(InstKind::Call {
+                        callee_var: Some(c),
+                        args,
+                        kwargs,
+                        ..
+                    }) => *c != x || args.contains(&x) || kwargs.iter().any(|(_, a)| *a == x),
+                    Some(
+                        InstKind::Copy { .. }
+                        | InstKind::StoreGlobal { .. }
+                        | InstKind::StoreDeref { .. },
+                    ) => false,
+                    _ => true,
+                });
+                if handed_on {
+                    Visit::Stop(())
+                } else {
+                    Visit::Expand
+                }
+            },
+        );
+        matches!(walked, Answer::Known(None))
+    }
+
+    /// What `call` passes for the parameters of `fqn` whose calls the join reads: the value of
+    /// each, as [`Self::held`] reads it; a `*` or `**` unpacking may pass anything, as a default
+    /// other than `None` may; a required parameter left unbound raises `TypeError`.
+    fn pass_to(&self, fqn: &str, call: &Passing<'_>, out: &mut FieldValues) {
+        let Some((mask, decl)) = self.cx.project.bound_params(fqn) else {
+            return;
+        };
+        let unpacked = call.star_from.is_some() || call.kwargs.iter().any(|(k, _)| k.is_none());
+        let offset = usize::from(call.receiver_bound);
+        for k in (0..64u8).filter(|k| mask & (1u64 << k) != 0) {
+            let i = usize::from(k);
+            let at = (i.checked_sub(offset))
+                .filter(|_| i < usize::from(decl.positional_params))
+                .and_then(|p| call.args.get(p));
+            let by_keyword = (decl.param_names.get(i))
+                .filter(|name| decl.keyword_param(name) == Some(i))
+                .and_then(|name| {
+                    (call.kwargs.iter())
+                        .find_map(|(kw, v)| (kw.as_deref() == Some(name.as_str())).then_some(v))
+                });
+            let value = match (at, by_keyword) {
+                _ if unpacked => BoundObjects::Open,
+                (Some(v), None) | (None, Some(v)) => self.held(*v),
+                // Bound twice: the call raises `TypeError`.
+                (Some(_), Some(_)) => continue,
+                (None, None) => default_passed(decl, k),
+            };
+            out.pass(fqn, k, value);
+        }
     }
 
     /// A call of the private class `class` (or of a subclass, through a class object), whose
@@ -1504,8 +1904,8 @@ impl ProjectDecls {
     /// objects ([`Self::class_binding`]), none where the read raises.
     fn deleted_value(&self, class: &str, attr: &str) -> BoundObjects {
         match self.class_binding(class, attr) {
-            ClassBinding::None => BoundObjects::Named(BTreeSet::new()),
-            ClassBinding::Objects(objects) => BoundObjects::Named(objects),
+            ClassBinding::None => BoundObjects::nothing(),
+            ClassBinding::Objects(objects) => BoundObjects::of(objects),
             ClassBinding::Unknown => BoundObjects::Open,
         }
     }
@@ -1551,10 +1951,12 @@ impl ProjectDecls {
 
     /// [`Self::field_values`] and [`Self::held_values`]: what every module binds to each
     /// read-only container field, and to each attribute of a private class its constructor
-    /// binds.
+    /// binds, a parameter's value replaced by what every call passes there
+    /// ([`Self::resolve_passed`]).
     pub(super) fn joined_field_values(&self) -> (JoinedBound, JoinedHeld) {
         let mut out: JoinedBound = FxHashMap::default();
         let mut held: JoinedHeld = FxHashMap::default();
+        let mut passed: FxHashMap<(Box<str>, u8), BoundObjects> = FxHashMap::default();
         for v in self
             .modules
             .values()
@@ -1580,8 +1982,121 @@ impl ProjectDecls {
                     }
                 }
             }
+            for (function, params) in &v.passed {
+                let function: Box<str> = match function.strip_prefix(ANY_CLASS) {
+                    Some(_) => function.as_str().into(),
+                    None => self.canonical(function).into(),
+                };
+                for (param, value) in params {
+                    match passed.entry((function.clone(), *param)) {
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            e.insert(value.clone());
+                        }
+                        std::collections::hash_map::Entry::Occupied(mut e) => {
+                            e.get_mut().join(value.clone());
+                        }
+                    }
+                }
+            }
         }
+        let held = self.resolve_passed(held, &passed);
         (out, held)
+    }
+
+    /// `held` with each parameter a value names replaced by what every call of its function
+    /// passes there (`passed`, [`FieldValues::passed`]), which may name a parameter of the caller
+    /// in turn: the named objects of every parameter reached, read once per set of parameters, or
+    /// `Open` once one is reached whose calls heki may not see all of
+    /// ([`Self::bound_params`], [`ANY_PARAM`]) or a call passes a value of no named object.
+    /// Past the budget of the graph the attribute is `Open`.
+    fn resolve_passed(
+        &self,
+        held: JoinedHeld,
+        passed: &FxHashMap<(Box<str>, u8), BoundObjects>,
+    ) -> JoinedHeld {
+        if !(held.values()).any(|v| v.params().is_some_and(|params| !params.is_empty())) {
+            return held;
+        }
+        let edges: usize = (passed.values())
+            .map(|v| v.params().map_or(0, BTreeSet::len))
+            .sum();
+        let budget = Budget::of_graph(OWNER, passed.len() + edges);
+        let unseen = |function: &str, param: u8| {
+            let last = function.rsplit('.').next().unwrap_or(function);
+            let open = |f: &str| {
+                matches!(
+                    passed.get(&(Box::from(f), ANY_PARAM)),
+                    Some(BoundObjects::Open)
+                )
+            };
+            let recorded = self
+                .bound_params(function)
+                .is_some_and(|(mask, _)| param < 64 && mask & (1u64 << param) != 0);
+            !recorded || open(function) || open(&any_named(last)) || open(&any_named(ANY_FIELD))
+        };
+        // Attributes the same parameters bind share their answer.
+        let mut kept: FxHashMap<Params, Option<BTreeSet<Box<str>>>> = FxHashMap::default();
+        let mut passed_to = |params: Params| -> Option<BTreeSet<Box<str>>> {
+            if let Some(answer) = kept.get(&params) {
+                return answer.clone();
+            }
+            let mut names = BTreeSet::new();
+            let mut start: Vec<(&str, u8)> = Vec::new();
+            let mut open = false;
+            for (f, k) in &params {
+                open |= unseen(f, *k);
+                // No call: the function's store or call of it never runs.
+                if let Some(((f, k), _)) = passed.get_key_value(&(f.clone(), *k)) {
+                    start.push((&**f, *k));
+                }
+            }
+            let walked = (!open).then(|| {
+                reach(
+                    &budget,
+                    start,
+                    |(f, k), out| {
+                        let params = passed
+                            .get(&(Box::from(f), k))
+                            .and_then(BoundObjects::params);
+                        out.extend(params.into_iter().flatten().map(|(f, k)| (&**f, *k)));
+                    },
+                    |(f, k)| {
+                        if unseen(f, k) {
+                            return Visit::Stop(());
+                        }
+                        match passed.get(&(Box::from(f), k)) {
+                            Some(BoundObjects::Open) => Visit::Stop(()),
+                            Some(BoundObjects::Named { names: more, .. }) => {
+                                names.extend(more.iter().cloned());
+                                Visit::Expand
+                            }
+                            None => Visit::Prune,
+                        }
+                    },
+                )
+            });
+            let answer = matches!(walked, Some(Answer::Known(None))).then_some(names);
+            kept.insert(params, answer.clone());
+            answer
+        };
+        held.into_iter()
+            .map(|(key, value)| {
+                let BoundObjects::Named { mut names, params } = value else {
+                    return (key, value);
+                };
+                if params.is_empty() {
+                    return (key, BoundObjects::of(names));
+                }
+                let resolved = match passed_to(params) {
+                    Some(more) => {
+                        names.extend(more);
+                        BoundObjects::of(names)
+                    }
+                    None => BoundObjects::Open,
+                };
+                (key, resolved)
+            })
+            .collect()
     }
 
     /// What the attribute `attr` of an instance of the project class `class` holds where the
@@ -1619,7 +2134,7 @@ impl ProjectDecls {
                 self.read(|k| note(&mut k.class_facts, &held_key(c, a)));
                 match self.held_values.get(&(c.to_owned(), a.to_owned())) {
                     Some(BoundObjects::Open) => return None,
-                    Some(BoundObjects::Named(names)) => {
+                    Some(BoundObjects::Named { names, .. }) => {
                         made |= i < family.len();
                         named.extend(names.iter().cloned());
                     }
@@ -1632,7 +2147,7 @@ impl ProjectDecls {
                 for c in &family {
                     match self.deleted_value(c, attr) {
                         BoundObjects::Open => return None,
-                        BoundObjects::Named(names) => named.extend(names),
+                        BoundObjects::Named { names, .. } => named.extend(names),
                     }
                 }
             }
@@ -1732,6 +2247,10 @@ impl ProjectDecls {
 /// [`ProjectDecls::field_values`], by class and field.
 pub(super) type JoinedBound = FxHashMap<(String, String), Changeable>;
 
+/// Parameters of project functions, by the function's fqn and the position
+/// ([`BoundObjects::Named`]).
+type Params = BTreeSet<(Box<str>, u8)>;
+
 /// [`ProjectDecls::held_values`], by class and attribute.
 pub(super) type JoinedHeld = FxHashMap<(String, String), BoundObjects>;
 
@@ -1743,6 +2262,44 @@ pub(crate) enum ConstructedValue {
     /// More objects than a call through the attribute is resolved to.
     TooMany,
 }
+
+/// The arguments of a call [`Values::pass_to`] reads.
+struct Passing<'c> {
+    /// The call binds the callee's receiver (its parameter 0) itself.
+    receiver_bound: bool,
+    args: &'c [VarId],
+    kwargs: &'c [(Option<String>, VarId)],
+    star_from: Option<u8>,
+}
+
+/// What a call leaving the parameter `k` of `decl` unbound passes there: nothing for a required
+/// one (the call raises `TypeError`) or a `None` default; any value for another default.
+fn default_passed(decl: &FunctionDecl, k: u8) -> BoundObjects {
+    let i = usize::from(k);
+    let required = if i < usize::from(decl.positional_params) {
+        k < decl.required_positional
+    } else {
+        let bit = i - usize::from(decl.positional_params);
+        bit < 8 && decl.required_keyword_only >> bit & 1 == 1
+    };
+    let none_default = (decl.defaults.iter()).any(|(at, fact)| {
+        *at == k && fact.exact && fact.class.as_deref() == Some(crate::ConstClass::None.name())
+    });
+    if required || none_default {
+        BoundObjects::nothing()
+    } else {
+        BoundObjects::Open
+    }
+}
+
+/// The key of [`FieldValues::passed`] standing for every project function named `name` (the last
+/// name of its qualname), or every function with [`ANY_FIELD`].
+fn any_named(name: &str) -> String {
+    format!("{ANY_CLASS}.{name}")
+}
+
+/// The position of [`FieldValues::passed`] standing for every parameter.
+const ANY_PARAM: u8 = u8::MAX;
 
 /// The class a copy of an object of unknown class binds fields of ([`FieldValues::bound`]): any.
 const ANY_CLASS: &str = "*";

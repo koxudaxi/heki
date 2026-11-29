@@ -1804,6 +1804,8 @@ ITEMS = (
 
 const OPEN_STORED_CALLS: &str = r#"from __future__ import annotations
 
+from collections.abc import Callable
+
 from pkg.defs import (
     Public,
     _Again,
@@ -1826,6 +1828,10 @@ def computed(item: _Computed, field: Field) -> None:
 
 def a_parameter(item: _Param, field: Field) -> None:
     item.param(field)  # unresolved
+
+
+def set_from(item: _Param, value: Callable[[Field], bool]) -> None:
+    item.set(value)
 
 
 def untyped(item: _Untyped, field: Field) -> None:
@@ -1865,7 +1871,7 @@ def stored_through_another(item: _Copied, field: Field) -> None:
 "#;
 
 /// Each store the join cannot read leaves the call unresolved: a value of no named object, a
-/// parameter of a method other than the constructor, a store through a receiver of unknown
+/// parameter of a method a public function passes its own parameter to, a store through a receiver of unknown
 /// class (also beside a store through `self`) or of a protocol, `setattr` with a computed name, a store through the namespace of an
 /// instance, a subclass binding the name to a method, a base's `__init__` storing its own
 /// parameter through `super().__init__(...)`, and a public class. A deletion through `self` of
@@ -2089,6 +2095,583 @@ def another_attribute(item: _Other, field: Field) -> None:
 #[test]
 fn a_private_class_attribute_stays_unknown_where_another_module_deletes_it() {
     check_marks("function_values_deleted", DELETED_DEFS, DELETED_CALLS);
+}
+
+const PARAM_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from pkg.model import Field, noop, require
+
+
+def pick(key: str) -> Any:
+    return {"a": require}[key]
+
+
+def _logged(method: Any) -> Any:
+    return method
+
+
+class _Store:
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+    def use(self, fn: Callable[[Field], bool]) -> None:
+        self.run = fn
+
+
+class _Quiet:
+    def __init__(self, quiet: Callable[[Field], bool]) -> None:
+        self.quiet = quiet
+
+    def use(self, fn: Callable[[Field], bool] | None = None) -> None:
+        self.quiet = fn
+
+
+class _Wired:
+    def __init__(self, act: Callable[[Field], bool]) -> None:
+        self.act = act
+
+    def set(self, fn: Callable[[Field], bool]) -> None:
+        self.act = fn
+
+
+def _inner(item: _Wired, fn: Callable[[Field], bool]) -> None:
+    item.set(fn)
+
+
+def _outer(item: _Wired, fn: Callable[[Field], bool]) -> None:
+    _inner(item, fn=fn)
+
+
+class _Base:
+    def __init__(self, step: Callable[[Field], bool]) -> None:
+        self.step = step
+
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.step = fn
+
+
+class _Child(_Base):
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        super().put(fn)
+
+
+class _Made:
+    def __init__(self, made: Callable[[Field], bool]) -> None:
+        self.made = made
+
+
+def _make(fn: Callable[[Field], bool]) -> _Made:
+    return _Made(fn)
+
+
+class _Unbound:
+    def __init__(self, unbound: Callable[[Field], bool]) -> None:
+        self.unbound = unbound
+
+    def use(self, fn: Callable[[Field], bool]) -> None:
+        self.unbound = fn
+
+
+class _Unknown:
+    def __init__(self, unknown: Callable[[Field], bool]) -> None:
+        self.unknown = unknown
+
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.unknown = fn
+
+
+class _Star:
+    def __init__(self, star: Callable[[Field], bool]) -> None:
+        self.star = star
+
+    def take(self, fn: Callable[[Field], bool]) -> None:
+        self.star = fn
+
+
+class _Keywords:
+    def __init__(self, keywords: Callable[[Field], bool]) -> None:
+        self.keywords = keywords
+
+    def grab(self, fn: Callable[[Field], bool]) -> None:
+        self.keywords = fn
+
+
+class _Escaped:
+    def __init__(self, escaped: Callable[[Field], bool]) -> None:
+        self.escaped = escaped
+
+    def hold(self, fn: Callable[[Field], bool]) -> None:
+        self.escaped = fn
+
+
+class _Dunder:
+    def __init__(self, dunder: Callable[[Field], bool]) -> None:
+        self.dunder = dunder
+
+    def __call__(self, fn: Callable[[Field], bool]) -> None:
+        self.dunder = fn
+
+
+class _Decorated:
+    def __init__(self, decorated: Callable[[Field], bool]) -> None:
+        self.decorated = decorated
+
+    @_logged
+    def keep(self, fn: Callable[[Field], bool]) -> None:
+        self.decorated = fn
+
+
+class _Untyped:
+    def __init__(self, untyped: Callable[[Field], bool]) -> None:
+        self.untyped = untyped
+
+    def attach(self, fn: Callable[[Field], bool]) -> None:
+        self.untyped = fn
+
+
+class _Handed:
+    def __init__(self, handed: Callable[[Field], bool]) -> None:
+        self.handed = handed
+
+    def set(self, fn: Callable[[Field], bool]) -> None:
+        self.handed = fn
+
+
+def _hand(item: _Handed, fn: Callable[[Field], bool]) -> None:
+    item.set(fn)
+
+
+HANDS = [_hand]
+
+
+def attach_any(obj: Any) -> None:
+    obj.attach(noop)
+
+
+def setup(
+    unknown: _Unknown,
+    star: _Star,
+    keywords: _Keywords,
+    escaped: _Escaped,
+    dunder: _Dunder,
+    decorated: _Decorated,
+    fns: list[Callable[[Field], bool]],
+    opts: dict[str, Any],
+) -> None:
+    unknown.put(pick("a"))
+    star.take(*fns)
+    keywords.grab(**opts)
+    escaped.hold(noop)
+    keep = escaped.hold
+    keep(noop)
+    dunder(noop)
+    decorated.keep(noop)
+
+
+ITEMS = (
+    _Store(noop),
+    _Quiet(noop),
+    _Wired(noop),
+    _Child(noop),
+    _Unbound(noop),
+    _Unknown(noop),
+    _Star(noop),
+    _Keywords(noop),
+    _Escaped(noop),
+    _Dunder(noop),
+    _Decorated(noop),
+    _Untyped(noop),
+    _Handed(noop),
+)
+"#;
+
+const PARAM_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import (
+    _Child,
+    _Decorated,
+    _Dunder,
+    _Escaped,
+    _Handed,
+    _Keywords,
+    _Made,
+    _Quiet,
+    _Star,
+    _Store,
+    _Unbound,
+    _Unknown,
+    _Untyped,
+    _Wired,
+    _hand,
+    _make,
+    _outer,
+)
+from pkg.model import Field, noop, require
+
+
+def wire(store: _Store, quiet: _Quiet, wired: _Wired, child: _Child, handed: _Handed) -> None:
+    store.use(require)
+    quiet.use()
+    quiet.use(fn=noop)
+    _outer(wired, require)
+    child.put(require)
+    _Unbound.use(_Unbound(noop), require)
+    _hand(handed, noop)
+
+
+def by_a_method(item: _Store, field: Field) -> None:
+    item.run(field)  # writes
+
+
+def every_call_quiet(item: _Quiet, field: Field) -> None:
+    item.quiet(field)
+
+
+def handed_down_a_chain(item: _Wired, field: Field) -> None:
+    item.act(field)  # writes
+
+
+def through_super(item: _Child, field: Field) -> None:
+    item.step(field)  # writes
+
+
+def made_by_a_factory(field: Field) -> None:
+    item = _make(require)
+    item.made(field)  # writes
+
+
+def made_elsewhere(item: _Made, field: Field) -> None:
+    item.made(field)  # writes
+
+
+def on_the_class(item: _Unbound, field: Field) -> None:
+    item.unbound(field)  # writes
+
+
+def unknown_value(item: _Unknown, field: Field) -> None:
+    item.unknown(field)  # unresolved
+
+
+def star_args(item: _Star, field: Field) -> None:
+    item.star(field)  # unresolved
+
+
+def star_keywords(item: _Keywords, field: Field) -> None:
+    item.keywords(field)  # unresolved
+
+
+def escaped(item: _Escaped, field: Field) -> None:
+    item.escaped(field)  # unresolved
+
+
+def a_dunder(item: _Dunder, field: Field) -> None:
+    item.dunder(field)  # unresolved
+
+
+def decorated(item: _Decorated, field: Field) -> None:
+    item.decorated(field)  # unresolved
+
+
+def unknown_receiver(item: _Untyped, field: Field) -> None:
+    item.untyped(field)  # unresolved
+
+
+def handed_on_as_a_value(item: _Handed, field: Field) -> None:
+    item.handed(field)  # unresolved
+"#;
+
+/// A parameter a store or a construction binds holds what every call of its function passes
+/// there, where heki sees every call: a method storing its parameter through `self`, one a
+/// private function hands its own parameter to (also by keyword, down a chain), `super()` of an
+/// override, a private factory constructing the class, a method called on the class object, and
+/// a `None` default left. Each call stays unresolved where a call heki does not read may pass
+/// something else: a value of no named object, `*` or `**` unpacking, the method loaded as a
+/// value, a dunder method, a decorator replacing the method, a call through a receiver of
+/// unknown class, and a function handed on as a value.
+#[test]
+fn a_private_class_attribute_joins_what_the_calls_of_a_storing_method_pass() {
+    check_marks("function_values_param_stores", PARAM_DEFS, PARAM_CALLS);
+}
+
+const COMPUTED_GETATTR_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from pkg.model import Field, noop, require
+
+
+class _Store:
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+    def use(self, fn: Callable[[Field], bool]) -> None:
+        self.run = fn
+
+
+def wire(store: _Store, obj: Any, name: str) -> None:
+    store.use(noop)
+    getattr(obj, name)(require)
+
+
+ITEMS = (_Store(noop),)
+"#;
+
+const COMPUTED_GETATTR_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Store
+from pkg.model import Field
+
+
+def by_a_method(item: _Store, field: Field) -> None:
+    item.run(field)  # unresolved
+"#;
+
+/// `getattr` with a computed name may call any function with any value.
+#[test]
+fn a_private_class_attribute_stays_unknown_where_getattr_may_call_its_method() {
+    check_marks(
+        "function_values_param_getattr",
+        COMPUTED_GETATTR_DEFS,
+        COMPUTED_GETATTR_CALLS,
+    );
+}
+
+const RESOLVED_CALLEE_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop
+
+
+class _Made:
+    def __init__(self, made: Callable[[Field], bool]) -> None:
+        self.made = made
+
+
+def _make(fn: Callable[[Field], bool]) -> _Made:
+    return _Made(fn)
+
+
+class _Store:
+    def __init__(self, run: Callable[[Field], bool]) -> None:
+        self.run = run
+
+    def use(self, fn: Callable[[Field], bool]) -> None:
+        self.run = fn
+
+
+ITEMS = (_Made(noop), _Store(noop))
+"#;
+
+const ALIASED_CALLEE_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Made
+from pkg.defs import _make as create
+from pkg.model import Field, require
+
+
+def wire_by_alias() -> None:
+    create(require)
+
+
+def made(item: _Made, field: Field) -> None:
+    item.made(field)  # writes
+"#;
+
+const QUALIFIED_GETATTR_CALLS: &str = r#"from __future__ import annotations
+
+import builtins
+from typing import Any
+
+from pkg.defs import _Store
+from pkg.model import Field, noop, require
+
+
+def wire(store: _Store) -> None:
+    store.use(noop)
+
+
+def wire_by_name(obj: Any, name: str) -> None:
+    builtins.getattr(obj, name)(require)  # unresolved
+
+
+def stored(item: _Store, field: Field) -> None:
+    item.run(field)  # unresolved
+"#;
+
+/// The calls are found by the function the callee resolves to: a private factory imported
+/// under another name passes its argument on, and `getattr` with a computed name through the
+/// `builtins` module may call any method with any value.
+#[test]
+fn a_private_class_attribute_joins_the_calls_its_callee_resolves_to() {
+    check_marks(
+        "function_values_param_aliased",
+        RESOLVED_CALLEE_DEFS,
+        ALIASED_CALLEE_CALLS,
+    );
+    check_marks(
+        "function_values_param_qualified_getattr",
+        RESOLVED_CALLEE_DEFS,
+        QUALIFIED_GETATTR_CALLS,
+    );
+}
+
+const PASSED_ARGUMENT_DEFS: &str = r#"from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+from pkg.model import Field, noop, require
+
+
+class _Chosen:
+    def __init__(self, chosen: Callable[[Field], bool]) -> None:
+        self.chosen = chosen
+
+    def use(self, fn: Callable[[Field], bool]) -> None:
+        self.chosen = fn
+
+
+class _Dumped:
+    def __init__(self, dumped: Callable[[Field], bool]) -> None:
+        self.dumped = dumped
+
+    def dump(self, fn: Callable[[Field], bool]) -> None:
+        self.dumped = fn
+
+
+class _Sent:
+    def __init__(self, sent: Callable[[Field], bool]) -> None:
+        self.sent = sent
+
+    def send(self, fn: Callable[[Field], bool]) -> None:
+        self.sent = fn
+
+
+class _Hooked:
+    def __init__(self, hooked: Callable[[Field], bool]) -> None:
+        self.hooked = hooked
+
+    def hook(self, fn: Callable[[Field], bool]) -> None:
+        self.hooked = fn
+
+
+class _Twice:
+    def __init__(self, twice: Callable[[Field], bool]) -> None:
+        self.twice = twice
+
+    def bind(self, fn: Callable[[Field], bool]) -> None:
+        self.twice = fn
+
+
+class _Defaulted:
+    def __init__(self, defaulted: Callable[[Field], bool]) -> None:
+        self.defaulted = defaulted
+
+    def reset(self, fn: Callable[[Field], bool] = noop) -> None:
+        self.defaulted = fn
+
+
+class _Gotten:
+    def __init__(self, gotten: Callable[[Field], bool]) -> None:
+        self.gotten = gotten
+
+    def take(self, fn: Callable[[Field], bool]) -> None:
+        self.gotten = fn
+
+
+async def fetch() -> int:
+    return 1
+
+
+HOOKS: list[Any] = []
+
+
+def wire(
+    chosen: _Chosen,
+    dumped: _Dumped,
+    sent: _Sent,
+    twice: _Twice,
+    defaulted: _Defaulted,
+    gotten: _Gotten,
+    key: str,
+    fp: Any,
+    obj: Any,
+) -> None:
+    chosen.use({"a": noop, "b": require}[key])
+    dumped.dump(noop)
+    json.dump({}, fp)
+    sent.send(noop)
+    fetch().send(None)
+    HOOKS.append(obj.hook)
+    twice.bind(noop)
+    twice.bind(require, fn=noop)
+    defaulted.reset()
+    HOOKS.append(getattr(gotten, "take"))
+
+
+ITEMS = (
+    _Chosen(noop),
+    _Dumped(noop),
+    _Sent(noop),
+    _Hooked(noop),
+    _Twice(noop),
+    _Defaulted(noop),
+    _Gotten(noop),
+)
+"#;
+
+const PASSED_ARGUMENT_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Chosen, _Defaulted, _Dumped, _Gotten, _Hooked, _Sent, _Twice
+from pkg.model import Field
+
+
+def one_of_a_table(item: _Chosen, field: Field) -> None:
+    item.chosen(field)  # writes
+
+
+def a_library_function_of_the_name(item: _Dumped, field: Field) -> None:
+    item.dumped(field)
+
+
+def a_coroutine_method_of_the_name(item: _Sent, field: Field) -> None:
+    item.sent(field)  # unresolved
+
+
+def loaded_through_an_unknown_receiver(item: _Hooked, field: Field) -> None:
+    item.hooked(field)  # unresolved
+
+
+def bound_twice(item: _Twice, field: Field) -> None:
+    item.twice(field)
+
+
+def a_default_left_out(item: _Defaulted, field: Field) -> None:
+    item.defaulted(field)  # unresolved
+
+
+def got_under_a_constant_name(item: _Gotten, field: Field) -> None:
+    item.gotten(field)  # unresolved
+"#;
+
+/// What each call of a storing method passes: an item of a table of functions is one of them,
+/// a library module's function of the same name runs no project method, and a call binding the
+/// parameter both by position and by keyword raises `TypeError`. A method of the same name on a
+/// coroutine, the method loaded through a receiver of unknown class or through `getattr` with
+/// a constant name, and a default other than `None` left out may pass anything.
+#[test]
+fn a_private_class_attribute_joins_what_each_call_of_a_storing_method_binds() {
+    check_marks(
+        "function_values_param_arguments",
+        PASSED_ARGUMENT_DEFS,
+        PASSED_ARGUMENT_CALLS,
+    );
 }
 
 const CLASS_LEVEL_DEFS: &str = r#"from __future__ import annotations

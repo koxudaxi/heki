@@ -876,6 +876,12 @@ const JOINED_DELETE_UNTYPED: &str = "def drop(store) -> None:\n    del store.hoo
 const JOINED_DEFS_DEFAULT: &str = "import time\nfrom collections.abc import Callable\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\nclass _Store:\n    hook = staticmethod(nap)\n\n    def __init__(self, hook: Callable[[], None]) -> None:\n        self.hook = hook\n\n    def fire(self) -> None:\n        self.hook()\n\n\nQUIET = _Store(rest)\n";
 const JOINED_DELETE_OTHER: &str = "from pkg.joined_defs import _Store\n\n\ndef drop(store: _Store) -> None:\n    del store.other\n";
 const JOINED_STORE_QUIET: &str = "from pkg.joined_defs import _Store, rest\n\n\ndef arm(store: _Store) -> None:\n    store.hook = rest\n";
+// A method of the private class stores its parameter: what its calls in another module pass,
+// also through a private function handing its own parameter on, joins the attribute.
+const JOINED_DEFS_STORING: &str = "import time\nfrom collections.abc import Callable\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\nclass _Store:\n    def __init__(self, hook: Callable[[], None]) -> None:\n        self.hook = hook\n\n    def fire(self) -> None:\n        self.hook()\n\n    def use(self, hook: Callable[[], None]) -> None:\n        self.hook = hook\n\n\nQUIET = _Store(rest)\n";
+const JOINED_STORE_BY_METHOD: &str = "from pkg.joined_defs import _Store, nap\n\n\ndef arm(store: _Store) -> None:\n    store.use(nap)\n";
+const JOINED_STORE_BY_METHOD_QUIET: &str = "from pkg.joined_defs import _Store, rest\n\n\ndef arm(store: _Store) -> None:\n    store.use(rest)\n";
+const JOINED_STORE_HANDED_ON: &str = "from pkg.joined_defs import _Store, nap\n\n\ndef _arm(store: _Store, hook) -> None:\n    store.use(hook)\n\n\ndef arm(store: _Store) -> None:\n    _arm(store, nap)\n";
 const JOINED_MAKE_REBINDS: &str = "from pkg.joined_defs import _Store, nap, rest\n\nWAITING = _Store(nap)\n\n\ndef rebind(target) -> None:\n    target.hook = rest\n";
 const GENERATED_MODEL: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform()\ndef model(cls: Any) -> Any:\n    return cls\n";
 const GENERATED_MODEL_KEYWORD_ONLY: &str = "from typing import Any, dataclass_transform\n\n\n@dataclass_transform(kw_only_default=True)\ndef model(cls: Any) -> Any:\n    return cls\n";
@@ -2349,6 +2355,32 @@ fn steps_held_functions() -> Vec<Step> {
         Step::new(
             "the store binds a function that does not wait",
             vec![save("pkg/joined_store.py", JOINED_STORE_QUIET)],
+        )
+        .absent(JOINED),
+        Step::new(
+            "a method stores its parameter, and a call in another module passes a function that waits",
+            vec![
+                save("pkg/joined_defs.py", JOINED_DEFS_STORING),
+                save("pkg/joined_store.py", JOINED_STORE_BY_METHOD),
+            ],
+        )
+        .present(JOINED),
+        Step::new(
+            "the call in another module passes another function, which does not wait",
+            vec![save("pkg/joined_store.py", JOINED_STORE_BY_METHOD_QUIET)],
+        )
+        .absent(JOINED),
+        Step::new(
+            "a private function hands on its own parameter, and its call passes a function that waits",
+            vec![save("pkg/joined_store.py", JOINED_STORE_HANDED_ON)],
+        )
+        .present(JOINED),
+        Step::new(
+            "the class has no storing method, and the store binds a function that does not wait",
+            vec![
+                save("pkg/joined_defs.py", JOINED_DEFS),
+                save("pkg/joined_store.py", JOINED_STORE_QUIET),
+            ],
         )
         .absent(JOINED),
         Step::new(
