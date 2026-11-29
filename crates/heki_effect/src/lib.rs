@@ -1778,6 +1778,19 @@ impl ArgValue {
         }
     }
 
+    /// The value `fact` describes: its literal (no float), or what its constant's class and
+    /// truthiness decide ([`Self::decided`]).
+    pub fn of_fact(fact: &heki_kb::ArgFact) -> Option<Self> {
+        use heki_kb::LiteralValue;
+        match &fact.literal {
+            Some(LiteralValue::Bool(b)) => Some(Self::Bool(*b)),
+            Some(LiteralValue::Int(n)) => Some(Self::Int(*n)),
+            Some(LiteralValue::Str(s)) => Some(Self::Str(s.clone())),
+            Some(LiteralValue::Float(_)) => None,
+            None => ConstArg::of_fact(fact).and_then(|c| Self::decided(&c)),
+        }
+    }
+
     /// The value a constant's class and truthiness decide: `None`, `True`, `False`, `0`, `""`.
     pub fn decided(c: &ConstArg) -> Option<Self> {
         match (c.class, c.truthy) {
