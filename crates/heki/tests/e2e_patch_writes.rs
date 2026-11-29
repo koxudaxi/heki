@@ -199,8 +199,18 @@ def test_multiple(mocker):
 fn the_options_of_patch_multiple_write_no_attribute() {
     let contract = CONTRACT.replace("targets = [\"pkg.api:run\",", "targets = [\"pkg.api:*\",");
     let p = project("patch_multiple", &contract, MULTIPLE);
-    let names = ["run", "create", "spec", "spec_set", "autospec", "new_callable"];
-    let api: String = names.iter().map(|n| format!("def {n}():\n    pass\n\n\n")).collect();
+    let names = [
+        "run",
+        "create",
+        "spec",
+        "spec_set",
+        "autospec",
+        "new_callable",
+    ];
+    let api: String = names
+        .iter()
+        .map(|n| format!("def {n}():\n    pass\n\n\n"))
+        .collect();
     p.write("pkg/api.py", &api);
     assert_eq!(found(&p), vec![at(12, "MUT201", "test_multiple")]);
 }
