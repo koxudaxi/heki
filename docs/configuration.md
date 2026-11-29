@@ -251,6 +251,7 @@ the installed release changed, and the changelog on GitHub lists every release.
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](#suppressions-that-name-no-rule). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](cli-reference.md#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](#entries-that-match-nothing). |
+| `inherited-contract-entries` | `false` | `true`: `heki check` also reports a `Class.attr` entry whose class declares nothing named `attr` itself while a project base class does, naming the base (`declared on Base`), with the entries that match nothing and at their severity. See [Entries that match nothing](#entries-that-match-nothing). |
 | `baseline-exact` | `false` | `true`: a [baseline](adoption.md#ratchet-baselines) entry that can shrink fails `heki check` with exit code 1, as one that matched no report does with `report-unused-suppressions`: a smaller count, fewer exact sites, a group of fewer modules. See [Exact baselines](adoption.md#exact-baselines). |
 | `baseline-reasons` | `"optional"` | `"required"`: a [baseline](adoption.md#ratchet-baselines) entry in no group fails `heki check` with exit code 1. Groups of version 4 baselines give entries a reason. See [Reasons for entries](adoption.md#reasons-for-entries). |
 
@@ -746,6 +747,8 @@ unresolved = "report"
 | `name` | `""` | The contract's name in reports. |
 | `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api:run`, [below](#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](#symbols-outside-the-project)). |
 | `allowed-writers` | `[]` | Functions allowed to write the targets. |
+| `allowed-writers-marked-by` | `[]` | Function patterns, as `allowed-writers` takes them. With this or `allowed-writers-decorated-by`, `heki check` over the whole project reports an `allowed-writers` entry that names no function one of them marks, with the entries that match nothing: only store operations can be allowed writers. See [Restricting the allowed writers](#restricting-the-allowed-writers). |
+| `allowed-writers-decorated-by` | `[]` | Decorators that mark the functions `allowed-writers` may name, written as `exempt-decorators` entries are (the object the decorator is bound to, `pkg.store.store_operation`). See [Restricting the allowed writers](#restricting-the-allowed-writers). |
 | `forbidden-writers` | `[]` | When set, only writes by these functions are reported: see [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `exempt-methods` | `[]` | Construction and copy methods allowed to write the targets. A plain name (`__deepcopy__`) matches any method of that name; a name with a dot or a glob (`DataModel.copy_deep`, `create_*`) is a pattern, as in `allowed-writers`. |
 | `forbid-cached-property-on` | `[]` | Classes on which defining a `@cached_property` is itself reported. |
@@ -762,7 +765,7 @@ unresolved = "report"
 | `protocol-subclasses` | `true` | `false`: an `allowed-protocols` pattern names the protocols it matches, not their subprotocols (a protocol deriving from an allowed one stays judged). |
 | `include-overrides` | `false` | `true`: an entry naming a method (`Class.method`, `module:Class.method`) in `allowed-writers`, `forbidden-writers`, and the `exempt-methods` patterns also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `unlisted-dict-keys` | `"ignore"` | `"ignore"` or `"report"`: whether a `__dict__` key of a target's class that no `write-owners` target names is reported when it is written; with `unresolved = "report"`, also on an object of unknown class (`MUT205`). |
-| `unlisted-attributes` | `"ignore"` | `"ignore"` or `"report"`: whether an attribute of a target's class that no `write-owners` target names is reported when it is written (any write but a `__dict__` key, which is `unlisted-dict-keys`'s); with `unresolved = "report"`, also on an object of unknown class (`MUT205`). |
+| `unlisted-attributes` | `"ignore"` | `"ignore"`, `"report"`, or `"inventory"`: whether an attribute of a target's class that no `write-owners` target names is reported when it is written (any write but a `__dict__` key, which is `unlisted-dict-keys`'s); with `unresolved = "report"`, also on an object of unknown class (`MUT205`). `"inventory"` also reports the attributes the class body declares and the class's own initializers set. |
 
 A container entry (`Class.attr["key"]`):
 
@@ -945,6 +948,22 @@ rebinding or deleting it (`field.alias = v`, `del field.alias`), `setattr` with 
 and changing its container in place (`field.tags.append(v)`). The contract's allowance, the
 class's own initialization, and `fresh-objects` apply as to a target write. A `__dict__` key is
 `unlisted-dict-keys`'s, and the items of an instance are no attribute.
+
+With `unlisted-attributes = "inventory"`, a project that keeps one table of every attribute of
+its contract classes can check the table is complete: `MUT201` also reports
+
+- an attribute the body of a class a target covers declares, with a value or without
+  (`seed: int = 0`, `seed = 0`, `seed: int`), at the declaration, as a write of the class body
+  judged by the contract's allowance (a class body belongs to the function running the class
+  statement, so the module's functions are not allowed writers by being in the module);
+- an attribute the class's own initializers (`__init__`, `__post_init__`, `__new__`, ...) set on
+  `self`, also through a helper they hand `self` to, which `"report"` and a target write leave
+  out as the class's own initialization.
+
+A class covered by the targets includes its subclasses, whose own declarations count; a base
+class the targets do not cover is not inventoried. Methods and nested classes, dunder names
+(`__slots__`), an attribute some target of any contract names, and writes by allowed writers are
+not reported. Writes of an object the writer just built (`fresh-objects`) stay allowed.
 
 With `unresolved = "report"`, `MUT205` reports:
 
@@ -1990,6 +2009,29 @@ holds for `invalidation` too:
   Private functions (`_name`), special methods (`__init__`), and the exempt methods are not named.
   JSON output gives them with their files as `allowed_examples` (`fqn`, `path`).
 
+### Restricting the allowed writers
+
+An `allowed-writers` entry that names a function or method that exists passes whatever the
+function is. A project whose writers must be its store operations says so with
+`allowed-writers-marked-by` (function patterns) and `allowed-writers-decorated-by` (decorators):
+
+```toml
+[[tool.heki.write-owners]]
+name = "generation-store"
+targets = ["pkg.model.DataModel.fields"]
+allowed-writers = ["pkg.store.GenerationStore.set_fields", "pkg.store.GenerationStore.model_key"]
+allowed-writers-marked-by = ["pkg.store.GenerationStore.set_*"]
+allowed-writers-decorated-by = ["pkg.store.store_operation"]
+```
+
+`heki check` over the whole project then reports each entry that names no marked function
+(`names no function or method marked by ...`), with the entries that match nothing, at the severity of
+`unmatched-contract-entries`. An entry naming several functions passes when one of them is marked, and
+an entry that names a class or a glob is judged by the functions it matches. A decorator is
+resolved as in `exempt-decorators`: the object it is bound to, which a project function
+imported where it is used gives (`pkg.store.store_operation`). The keys judge the entries
+only; the writes are judged by `allowed-writers` as before.
+
 ### Entries that match nothing
 
 A contract entry that names nothing guards nothing: renaming or removing what it named leaves the
@@ -2083,6 +2125,14 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   last part. A run makes at most 64 such comparisons per function and class of the project (at
   least 4,096) for all its entries, so of thousands of entries that name nothing in a large
   module only the first get names. Every entry is still reported.
+- With `inherited-contract-entries = true`, a `Class.attr` entry that `Class` itself declares
+  nothing named `attr` for (no class-body name, no attribute its methods or module set), while a
+  project base does, is reported too, with the base: ``names no attribute, method, or `__dict__`
+  key declared on `pkg.Child` in the analyzed files (declared on `Base`)``. A table that names the
+  declaring class of each attribute can then check it. An entry on the declaring class, a glob,
+  and a class that gets attributes named at run time are not reported.
+- A target naming a module of a namespace package (`pkg:api`, with no `pkg/__init__.py`)
+  names it: the package's modules are the names it holds.
 - The warnings do not fail the run; with `unmatched-contract-entries = "error"` they are errors,
   which fail it, and `"ignore"` turns them off. A suppression comment or a baseline does not
   hide them.

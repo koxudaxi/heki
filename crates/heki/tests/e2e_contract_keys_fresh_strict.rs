@@ -4035,7 +4035,7 @@ fn unlisted_attributes_reports_the_attributes_no_target_names() {
     assert_eq!(code, 2, "{stdout}{stderr}");
     assert!(
         stderr.contains(
-            "unknown `unlisted-attributes` value `all` in write-owners `fields` (expected `ignore` or `report`)"
+            "unknown `unlisted-attributes` value `all` in write-owners `fields` (expected `ignore`, `report`, or `inventory`)"
         ),
         "{stderr}"
     );
@@ -5190,5 +5190,87 @@ fn a_target_of_a_forbid_only_contract_lists_no_dict_key() {
             ),
             d(u, 8, "MUT201", "write_keys", "pkg.model.Field.listed_*"),
         ]
+    );
+}
+
+const INVENTORY_MODEL: &str = r#"class Base:
+    kind: str = ""
+
+
+class Field(Base):
+    seed: int = 0
+    plain = 1
+    marker: str
+    name = ""
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.name = ""
+        self.required = False
+        self.seed_init = 1
+
+    def method(self) -> None:
+        pass
+
+
+class Sub(Field):
+    extra = 2
+
+
+class Other:
+    other_attr = 1
+"#;
+
+fn inventory_project(name: &str, keys: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+             [[tool.heki.write-owners]]\nname = \"fields\"\n\
+             targets = [\"pkg.model.Field.name\"]\nallowed-writers = [\"pkg.store.*\"]\n{keys}\n\
+             [[tool.heki.write-owners]]\nname = \"flags\"\n\
+             targets = [\"pkg.model.Field.plain\"]\nallowed-writers = [\"*\"]\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", INVENTORY_MODEL)
+    .write(
+        "pkg/store.py",
+        "from pkg.model import Field\n\n\ndef save(field: Field) -> None:\n    field.name = \"s\"\n    field.required = True\n",
+    );
+    p
+}
+
+/// `unlisted-attributes = "inventory"` also reports the attributes the class body of a class a
+/// target covers declares (annotated or not, with a value or without, on a subclass too) and
+/// the ones the class's own initializer sets, which `"report"` leaves out; an attribute some
+/// target of any contract names, a method, a dunder name, a base the targets do not cover,
+/// another class, and a function that is an allowed writer are not reported.
+#[test]
+fn unlisted_attributes_inventory_counts_declarations_and_initializer_writes() {
+    let m = "pkg/model.py";
+    let report = inventory_project("inventory_report", "unlisted-attributes = \"report\"\n");
+    assert_eq!(found(&diagnostics(&report, &[])), vec![]);
+    let p = inventory_project("inventory_on", "unlisted-attributes = \"inventory\"\n");
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(m, 6, "MUT201", "Field", "Field.seed"),
+            d(m, 8, "MUT201", "Field", "Field.marker"),
+            d(m, 15, "MUT201", "Field.__init__", "Field.required"),
+            d(m, 16, "MUT201", "Field.__init__", "Field.seed_init"),
+            d(m, 23, "MUT201", "Sub", "Sub.extra"),
+        ]
+    );
+    assert_eq!(
+        message_at(&diags, m, 6),
+        "`Field` declares `pkg.model.Field.seed` (in the class body), an attribute no target names, outside the write owners of `fields`"
+    );
+    assert_eq!(
+        message_at(&diags, m, 15),
+        "`Field.__init__` writes `pkg.model.Field.required` (by attribute), an attribute no target names, outside the write owners of `fields`"
     );
 }
