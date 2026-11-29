@@ -1628,6 +1628,10 @@ class HasFirst(Protocol):
     def _first_typed(self, value: object) -> object: ...
 
 
+class Bare:
+    pass
+
+
 def call(schema: Schema) -> object:
     return type(schema)._first_typed(schema)
 
@@ -1641,6 +1645,10 @@ def protocol(value: HasFirst) -> object:
 
 
 def union(value: Schema | Plain) -> object:
+    return type(value)._first_typed(value)
+
+
+def neither(value: Bare | Plain) -> object:
     return type(value)._first_typed(value)
 
 
@@ -1741,16 +1749,18 @@ fn closure_cells_hold_the_values_the_enclosing_function_binds() {
 }
 
 /// `type(obj)` of an instance of a project class is a class object that may be a subclass, as
-/// `cls` in a class method is: calling a method on it dispatches to the overrides too. It is
-/// unknown for a protocol, a union, an object of unknown class, and a class `type` creates.
+/// `cls` in a class method is: calling a method on it dispatches to the overrides too. For a
+/// protocol it is one of the classes implementing it, for a union one of its classes (a class
+/// without the method adds no target); it is unknown for an object of unknown class and a class
+/// `type` creates.
 #[test]
 fn type_of_an_instance_is_its_class_or_a_subclass() {
     let p = cells_project("type_of_instance");
     let expected = pairs(&[
         ("call", "MUT204"),
         ("constructed", "MUT204"),
-        ("protocol", "MUT207"),
-        ("union", "MUT207"),
+        ("protocol", "MUT204"),
+        ("union", "MUT204"),
         ("unknown", "MUT207"),
         ("created", "MUT207"),
     ]);
@@ -1759,6 +1769,12 @@ fn type_of_an_instance_is_its_class_or_a_subclass() {
     assert!(
         stdout.contains(
             "`call` calls `pkg.model.Schema._first_typed` or `pkg.model.SubSchema._first_typed`"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "`union` calls `pkg.model.Schema._first_typed` or `pkg.model.SubSchema._first_typed`"
         ),
         "{stdout}"
     );

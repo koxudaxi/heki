@@ -2038,10 +2038,34 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     /// What `type(value)` returns for a value of type `t`: the class object of the instance's
-    /// class ([`ProjectDecls::class_object`]); unknown for a union. (`value.__class__` is not
-    /// this: a class or a subclass may rebind it, as proxies do.)
+    /// class ([`ProjectDecls::class_object`]). An instance of a protocol is one of the classes
+    /// implementing it ([`ProjectDecls::protocol_implementers`], as a call on it dispatches).
+    /// For more than one class (a union, several implementations), one of their class objects:
+    /// each class or a project subclass of it, named one by one, as a [`Ty::Class`] holds one
+    /// class. (`value.__class__` is not this: a class or a subclass may rebind it, as proxies
+    /// do.)
     fn class_of(&self, t: &Ty) -> Option<Ty> {
-        self.cx.project.class_object(&t.obj()?.class)
+        let project = self.cx.project;
+        let mut classes: Vec<&str> = Vec::new();
+        for o in t.members() {
+            match project.protocol_implementers(&o.class) {
+                Some([]) => return None,
+                Some(found) => classes.extend(found.iter().map(String::as_str)),
+                None => classes.push(&o.class),
+            }
+        }
+        if let [class] = classes[..] {
+            return project.class_object(class);
+        }
+        let mut named = Vec::new();
+        for class in classes {
+            let Some(Ty::Class(class)) = project.class_object(class) else {
+                return None;
+            };
+            named.extend(project.subclasses_of(&class));
+            named.push(class);
+        }
+        Ty::one_of(named)
     }
 
     /// [`Self::need`] without the `isinstance` checks guarding the current block.
@@ -3033,17 +3057,25 @@ impl<'e, 'a> Engine<'e, 'a> {
             // reads `m.name`, as the methods called on such a value are its members
             // (`Self::module_member`).
             "builtins.getattr"
-                if args.len() == 2 && call.kwargs.is_empty() && call.star_from.is_none() =>
+                if (2..=3).contains(&args.len())
+                    && call.kwargs.is_empty()
+                    && call.star_from.is_none() =>
             {
                 let recv = self.need(args[0])?;
                 let name = || (self.cx).str_constant_in(self.shape, args[1], &FxHashMap::default());
-                return Ok(match recv {
-                    Some(Ty::Ref(fqn)) if !self.cx.project.is_project_class(fqn) => {
-                        name().map(|name| self.named_attribute(fqn, false, &name))
+                return match recv {
+                    Some(Ty::Ref(fqn))
+                        if args.len() == 2 && !self.cx.project.is_project_class(fqn) =>
+                    {
+                        Ok(name().map(|name| self.named_attribute(fqn, false, &name)))
                     }
-                    _ => None,
+                    Some(recv @ (Ty::Inst(_) | Ty::Union(_))) => match name() {
+                        Some(name) => self.got_attribute(recv, &name, args.get(2).copied()),
+                        None => Ok(None),
+                    },
+                    _ => Ok(None),
                 }
-                .or_else(result));
+                .map(|t| t.or_else(result));
             }
             // A call importing a module by a constant name gives the module.
             _ if let Some(module) =
@@ -3178,6 +3210,39 @@ impl<'e, 'a> Engine<'e, 'a> {
             Some(class) => Ty::inst(class),
             None => cx.named(&format!("{fqn}.{attr}")),
         }
+    }
+
+    /// What `getattr(obj, "name"[, default])` gives on an instance of type `recv`: what reading
+    /// `obj.name` gives ([`Self::member`]). With a default, either of them, or the default alone
+    /// where no class the instance may be has the attribute and no hook may supply it
+    /// ([`ProjectDecls::lacks_attribute`]). Unknown where the read may run code (a property,
+    /// a method, a hook, `__getattr__` when the instance may lack the attribute): the call runs
+    /// no getter, so a value typed past it would hide what the getter does.
+    fn got_attribute(&self, recv: &Ty, name: &str, default: Option<VarId>) -> Step {
+        let project = self.cx.project;
+        let runs_code = recv.members().iter().any(|o| {
+            // A protocol's value is an instance of an implementation, which may bind the name
+            // to a property, or supply it from a hook the protocol does not declare.
+            let implementers = project.protocol_implementers(&o.class);
+            let classes = implementers.unwrap_or(std::slice::from_ref(&o.class));
+            classes.is_empty()
+                || classes.iter().any(|class| {
+                    let read = project.attr_read(class, name);
+                    !read.code_binders.is_empty() || read.runs_hook(true)
+                })
+        });
+        if runs_code {
+            return Ok(None);
+        }
+        let Some(default) = default else {
+            return self.member(recv, name);
+        };
+        let default = self.need(default)?;
+        if (recv.members().iter()).all(|o| project.lacks_attribute(&o.class, name)) {
+            return Ok(default.cloned());
+        }
+        let attribute = self.member(recv, name)?;
+        Ok(attribute.zip(default).and_then(|(a, d)| a.join(d)))
     }
 
     /// The module the `index` of `sys.modules`, the value of `obj`, names when it is a

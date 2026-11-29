@@ -715,7 +715,15 @@ paths is typed again where it is read); `cls` in a class method may be any subcl
 `cls()` and `cls.method()` dispatch like a call on an instance, and so do `type(obj)` of an
 instance of a project class that is not a protocol (`obj.__class__` is not: a class or a
 subclass may rebind it) and a value annotated `type[C]` or `typing.Type[C]` (`Ty::Class`; the
-class object of a protocol, of `Any`, or of one of several classes is of no known class). A call
+class object of a protocol or of `Any` is of no known class). `type(obj)` of an instance of one
+of several classes (a union a `match` narrows to, `case A() | B():`) or of a project protocol
+(the classes implementing it, `ProjectDecls::protocol_implementers`) is one of their class
+objects, each class or a project subclass of it named one by one (`Ty::OneOf`); a protocol
+nothing implements leaves it unknown. `getattr(obj, "name")` with a constant name on an instance
+is typed as `obj.name`, and `getattr(obj, "name", default)` as either of them, or the default
+alone where no class the value may be binds the name and no hook may supply it
+(`ProjectDecls::lacks_attribute`); a name whose read may run code (a property, a method, a
+hook) stays unknown, as the call runs no getter. A call
 of a property's value (`obj.prop(...)`, the getter found first along the MRO, with or without a
 setter) runs the getter as reading `obj.prop` does and calls the value it gives, typed by the
 getter's return annotation (`self.data_type(is_dict=True)` of a property returning

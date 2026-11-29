@@ -13406,3 +13406,81 @@ fn lsp_diagnostics_equal_a_full_check_for_django_overrides_across_modules() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     s.lsp.stop(true);
 }
+
+const TYPE_AND_GETATTR_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT204"]
+
+[[tool.heki.call-owners]]
+name = "make"
+targets = ["pkg.impl.Impl.make", "pkg.impl.Worker.run"]
+forbidden-callers = ["pkg.use:*", "pkg.use2:*"]
+"#;
+const TYPE_AND_GETATTR_PROTO: &str =
+    "from typing import Protocol\n\n\nclass Maker(Protocol):\n    def make(self) -> int: ...\n";
+const TYPE_AND_GETATTR_IMPL: &str = "class Impl:\n    def make(self) -> int:\n        return 1\n\n\nclass Worker:\n    def run(self) -> None:\n        pass\n\n\nclass Box:\n    item: Worker\n";
+const TYPE_AND_GETATTR_USE: &str =
+    "from pkg.proto import Maker\n\n\ndef build(m: Maker) -> int:\n    return type(m).make(m)\n";
+const TYPE_AND_GETATTR_USE_ATTRIBUTE: &str =
+    "from pkg.impl import Box\n\n\ndef go(box: Box) -> None:\n    getattr(box, \"item\").run()\n";
+
+/// `type(x)` of a protocol-typed value is one of the classes implementing it, and `getattr` with
+/// a constant name types the attribute the class declares, both from the declarations of other
+/// modules: the module of the calls keeps its reports as the protocol's implementations and the
+/// attribute's annotation change and change back.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_type_of_a_protocol_and_getattr_across_modules() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/proto.py", TYPE_AND_GETATTR_PROTO.to_owned()),
+        ("pkg/impl.py", TYPE_AND_GETATTR_IMPL.to_owned()),
+        ("pkg/use.py", TYPE_AND_GETATTR_USE.to_owned()),
+        ("pkg/use2.py", TYPE_AND_GETATTR_USE_ATTRIBUTE.to_owned()),
+    ];
+    let mut s = Session::start_with(
+        "lsp_oracle_type_and_getattr",
+        TYPE_AND_GETATTR_CONFIG,
+        files,
+        false,
+    );
+    let both: &[(&str, &str)] = &[("pkg/use.py", "MUT204"), ("pkg/use2.py", "MUT204")];
+    let steps = [
+        Step::new("initial index", Vec::new()).present(both),
+        Step::new(
+            "nothing implements the protocol",
+            vec![save(
+                "pkg/impl.py",
+                &TYPE_AND_GETATTR_IMPL.replace("def make", "def made"),
+            )],
+        )
+        .absent(&[("pkg/use.py", "MUT204")])
+        .present(&[("pkg/use2.py", "MUT204")]),
+        Step::new(
+            "the implementation is back",
+            vec![save("pkg/impl.py", TYPE_AND_GETATTR_IMPL)],
+        )
+        .present(both),
+        Step::new(
+            "the attribute is an int",
+            vec![save(
+                "pkg/impl.py",
+                &TYPE_AND_GETATTR_IMPL.replace("item: Worker", "item: int"),
+            )],
+        )
+        .absent(&[("pkg/use2.py", "MUT204")])
+        .present(&[("pkg/use.py", "MUT204")]),
+        Step::new(
+            "the attribute is a Worker again",
+            vec![save("pkg/impl.py", TYPE_AND_GETATTR_IMPL)],
+        )
+        .present(both),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
