@@ -19,6 +19,46 @@
       ],
       "type": "object"
     },
+    "CalleeEntry": {
+      "additionalProperties": false,
+      "description": "A project function a call of the function runs: one entry per function a call may run.",
+      "properties": {
+        "candidates": {
+          "description": "How many functions the call may run: 1 when heki resolved it to this function alone.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "column": {
+          "description": "The byte column of the call.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fqn": {
+          "description": "The function the call runs, or one of those it may run.",
+          "type": "string"
+        },
+        "line": {
+          "description": "The line of the call.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The file of the call, relative to the project root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fqn",
+        "path",
+        "line",
+        "column",
+        "candidates"
+      ],
+      "type": "object"
+    },
     "CallerEntry": {
       "additionalProperties": false,
       "properties": {
@@ -897,6 +937,13 @@
     "InspectReport": {
       "additionalProperties": false,
       "properties": {
+        "callees": {
+          "description": "The project functions it calls directly, in the order of the calls.",
+          "items": {
+            "$ref": "#/$defs/CalleeEntry"
+          },
+          "type": "array"
+        },
         "callers": {
           "$ref": "#/$defs/CallersInfo",
           "description": "The functions that call it."
@@ -1012,6 +1059,7 @@
         "retains",
         "only_reads",
         "returns",
+        "callees",
         "callers",
         "reports",
         "contracts",
@@ -1245,6 +1293,13 @@
       ],
       "type": "object"
     },
+    "ReadAccess": {
+      "description": "The `access` of an [`UnresolvedRead`].",
+      "enum": [
+        "read"
+      ],
+      "type": "string"
+    },
     "RegisteredContext": {
       "additionalProperties": false,
       "description": "A registration that may reach the function with one of its parameters bound to the\nregistering object, under the condition the name a lookup selects the function by meets\n(`heki_effect::dispatch`). Advisory: no other fact, report, or fix assumes it.",
@@ -1464,7 +1519,7 @@
           "type": "string"
         },
         "unresolved_sites": {
-          "description": "Every site of an effect boundary's `unresolved-calls` or `unresolved-writes` report\n(`sites` counts them), ordered by path, line, and column: those the walk from the scope\nfunction records, not the code behind them, which heki does not follow. Written to JSON\nonly when not empty; no other output writes them.",
+          "description": "Every site of an effect boundary's `unresolved-calls`, `unresolved-writes`, or\n`unresolved-reads` report (`sites` counts them), ordered by path, line, and column: those\nthe walk from the scope function records, not the code behind them, which heki does not\nfollow. Written to JSON only when not empty; no other output writes them.",
           "items": {
             "$ref": "#/$defs/UnresolvedSite"
           },
@@ -1906,16 +1961,70 @@
       ],
       "type": "object"
     },
+    "UnresolvedRead": {
+      "additionalProperties": false,
+      "description": "A read, on an object of unknown class, of an attribute the boundary names, or a read under a\nname heki cannot read on an object that may have one.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/ReadAccess",
+          "description": "`read`: what tells a read from a write, which has the other fields too."
+        },
+        "attribute": {
+          "description": "The attribute read; `null` for a name computed at run time (`getattr(obj, name)`,\n`vars(obj).pop(name)`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "column": {
+          "description": "The 1-based byte column of the read.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "function": {
+          "description": "The function holding the read, by fully qualified name.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "How it is read: `direct_attr`, `get_attr` (also `object.__getattribute__`), `has_attr`,\nor `dict_direct` (an item of `__dict__` or `vars(obj)`).",
+          "type": "string"
+        },
+        "line": {
+          "description": "The 1-based line of the read.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The file, as reports print paths.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "column",
+        "function",
+        "attribute",
+        "kind",
+        "access"
+      ],
+      "type": "object"
+    },
     "UnresolvedSite": {
       "anyOf": [
         {
           "$ref": "#/$defs/UnresolvedCall"
         },
         {
+          "$ref": "#/$defs/UnresolvedRead"
+        },
+        {
           "$ref": "#/$defs/UnresolvedWrite"
         }
       ],
-      "description": "A site an effect boundary with `unresolved = \"report\"` cannot judge, one of those its\n`unresolved-calls` or `unresolved-writes` report stands for."
+      "description": "A site an effect boundary with `unresolved = \"report\"` cannot judge, one of those its\n`unresolved-calls`, `unresolved-writes`, or `unresolved-reads` report stands for."
     },
     "UnresolvedWrite": {
       "additionalProperties": false,
