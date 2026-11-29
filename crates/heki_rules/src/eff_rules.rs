@@ -1177,8 +1177,13 @@ struct Boundary<'r> {
     /// With marks on, the contract with its allowing keys empty: what a search past an allowed
     /// callee would find ([`Self::refuses`]).
     bare: Option<Box<Self>>,
-    /// Whether the bare contract finds anything searching from a node ([`Self::refuses`]).
+    /// Whether the bare contract finds anything searching from a node ([`Self::finds`]).
     bare_finds: RefCell<FxHashMap<(FuncKey, Facts, Place), bool>>,
+    /// The nodes and edges every bare search of the boundary may visit together, in proportion
+    /// to the project's call edges. Allowed helpers calling each other would otherwise start a
+    /// search each, over everything below them. Past it, a search cannot tell, and the entries
+    /// it would have judged count as used.
+    bare_budget: Budget,
 }
 
 impl<'r> std::ops::Deref for Boundary<'r> {
@@ -1292,6 +1297,7 @@ impl<'r> Boundary<'r> {
             marks: EffectMarks::default(),
             bare: None,
             bare_finds: RefCell::default(),
+            bare_budget: Budget::unmetered("effect_boundaries_unused_allowances"),
         }
     }
 
@@ -1313,22 +1319,20 @@ impl<'r> Boundary<'r> {
     }
 
     /// Whether `allowed-callees` names everything `site` calls ([`Self::allows_call`]), marking
-    /// the entries that do when the boundary would note a call of its call targets there.
+    /// the entries naming what it calls (the declaration, the constructed class, each project
+    /// callee) when the boundary would note a call of its call targets there.
     fn stops_call(&self, cx: &CheckContext<'_>, site: &CallSite) -> bool {
         if !self.allows_call(cx, site) {
             return false;
         }
         if self.marks.is_on() && !self.call_targets.called(cx.decls, site).is_empty() {
-            let every_callee = || {
-                let callees = site.project_callees().iter();
-                callees.for_each(|bc| self.mark_callee(&bc.callee));
-            };
-            match (site.declared(), &site.constructs) {
-                (Some(declared), _) if self.allows_callee(declared) => self.mark_callee(declared),
-                (None, Some(class)) => {
-                    self.mark_named(class, cx.decls.class_qualname(class).unwrap_or(class));
-                }
-                _ => every_callee(),
+            let callees = site.project_callees().iter().map(|bc| &bc.callee);
+            site.declared()
+                .into_iter()
+                .chain(callees)
+                .for_each(|k| self.mark_callee(k));
+            if let Some(class) = &site.constructs {
+                self.mark_named(class, cx.decls.class_qualname(class).unwrap_or(class));
             }
         }
         true
@@ -1342,27 +1346,15 @@ impl<'r> Boundary<'r> {
         sites: (&SitesByCaller<'_>, &SitesByCaller<'_>),
         refused: &[Refused],
     ) {
-        let Some(bare) = self.bare.as_deref() else {
-            return;
-        };
         for r in refused {
-            if bare.finds(cx, sites, r.node.clone(), r.span) {
-                let (callee, facts, _) = &r.node;
-                if cx
-                    .index
-                    .summary(callee)
-                    .is_some_and(|s| *facts == s.body_facts())
-                {
-                    self.mark_callee(callee);
-                }
-                if let Some(via) = &r.via {
-                    self.mark_callee(via);
-                }
+            if self.finds(cx, sites, r.node.clone(), r.span) {
+                r.refusing.iter().for_each(|k| self.mark_callee(k));
             }
         }
     }
 
-    /// Whether the search from `node` finds anything, once per node (for a bare contract).
+    /// Whether the bare contract finds anything searching from `node`, once per node and within
+    /// the boundary's budget: a search it cannot afford answers that it does.
     fn finds<'s>(
         &self,
         cx: &CheckContext<'r>,
@@ -1370,13 +1362,34 @@ impl<'r> Boundary<'r> {
         node: (FuncKey, Facts, Place),
         span: Span,
     ) -> bool {
+        let Some(bare) = self.bare.as_deref() else {
+            return false;
+        };
         if let Some(&found) = self.bare_finds.borrow().get(&node) {
             return found;
         }
-        let reach = Reach::search_from(cx, sites, self, (node.clone(), span), None);
-        let found = reach.finds_anything(cx, self);
+        let found = self.bare_search(cx, bare, |bare| {
+            Reach::search_from(cx, sites, bare, (node.clone(), span), None)
+        });
         self.bare_finds.borrow_mut().insert(node, found);
         found
+    }
+
+    /// Whether the search `run` makes with the bare contract finds anything, taking its nodes
+    /// and edges from the budget of the bare searches (`true` once it is spent: the search
+    /// does not run).
+    fn bare_search<'a>(
+        &self,
+        cx: &CheckContext<'_>,
+        bare: &Self,
+        run: impl FnOnce(&Self) -> Reach<'a>,
+    ) -> bool {
+        if self.bare_budget.spent() {
+            return true;
+        }
+        let reach = run(bare);
+        self.bare_budget.take(reach.nodes.len() + reach.edges.len());
+        reach.finds_anything(cx, bare)
     }
 
     /// Judge the scope function `key` (or the lambdas of it at `root_spans`) that an
@@ -1392,7 +1405,9 @@ impl<'r> Boundary<'r> {
         let Some(bare) = self.bare.as_deref() else {
             return;
         };
-        if Reach::search(cx, sites, bare, root, root_spans).finds_anything(cx, bare) {
+        if self.bare_search(cx, bare, |bare| {
+            Reach::search(cx, sites, bare, root, root_spans)
+        }) {
             let exempting = self.exempt.exempting(root.0).into_iter();
             exempting.for_each(|position| self.marks.decorators.set(position));
         }
@@ -1617,10 +1632,18 @@ fn boundary_label(index: usize, name: &str) -> String {
     }
 }
 
+/// The project's resolved call edges: what the bare searches of `unused-allowances` are
+/// budgeted by.
+fn project_call_edges(cx: &CheckContext<'_>) -> usize {
+    let sites = cx.index.files.values().flat_map(|file| &file.call_sites);
+    sites.map(|site| site.project_callees().len()).sum()
+}
+
 fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfigError> {
     let all_classes = project_classes(cx);
     let globs = Rc::default();
     let decorated = std::cell::OnceCell::new();
+    let call_edges = std::cell::OnceCell::new();
     let mut out = Vec::new();
     for (index, b) in cx.config.effect_boundaries.iter().enumerate() {
         let effects = forbidden_effects(b)?;
@@ -1734,7 +1757,15 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
         });
         let marks = EffectMarks::of(cx.allowance_uses, index);
         let bare = (marks.is_on()).then(|| Box::new(Boundary::new(Rc::clone(&contract))));
+        let bare_budget = match bare {
+            Some(_) => Budget::of_graph(
+                "effect_boundaries_unused_allowances",
+                *call_edges.get_or_init(|| project_call_edges(cx)),
+            ),
+            None => Budget::unmetered("effect_boundaries_unused_allowances"),
+        };
         out.push(Boundary {
+            bare_budget,
             allow_writes,
             allow_reads,
             allowed_callees,
@@ -1870,11 +1901,12 @@ fn changes_through_helper(
 
 /// A project callee the search does not follow because the allowances refuse it, while the
 /// bare contract would follow it (`unused-allowances`): the node the bare search starts from,
-/// the call reaching it, and the function iterating its result (`Delivery::via`).
+/// the call reaching it, and the functions an entry may name to refuse it
+/// ([`Boundary::counts`]: the callee when its body runs, the function iterating its result).
 struct Refused {
     node: (FuncKey, Facts, Place),
     span: Span,
-    via: Option<FuncKey>,
+    refusing: Vec<FuncKey>,
 }
 
 /// Reached nodes in breadth-first order (`0`: the scope function's body): a function, which of
@@ -2801,16 +2833,6 @@ impl<'a> Reach<'a> {
             return;
         }
         let buckets = self.write_buckets(cx, b, i, w, &b.allow_writes);
-        // An entry allowing the whole container stops the report of a key heki cannot tell.
-        if buckets.is_empty()
-            && w.key_from == EntryKey::Unknown
-            && b.marks.writes.is_on()
-            && !self.write_buckets(cx, b, i, w, &[]).is_empty()
-        {
-            let allowing = (b.allow_writes.iter().enumerate())
-                .filter(|(_, a)| a.key.is_none() && a.matches(&w.class_qualname, &w.attr));
-            allowing.for_each(|(position, _)| b.marks.writes.set(position));
-        }
         let nodes = &self.nodes;
         for (bucket, entry) in buckets {
             let found = note(&mut self.writes, bucket, (nodes[i].0.fqn(), w.span), || {
@@ -3622,10 +3644,13 @@ impl<'a> Reach<'a> {
     ) {
         let bare = b.bare.as_deref();
         if let Some(d) = bare.and_then(|bare| bare.follows(cx, site, &bc.callee, into)) {
+            let runs_body =
+                (cx.index.summary(&bc.callee)).is_some_and(|s| d.from == s.body_facts());
+            let callee = runs_body.then(|| bc.callee.clone());
             self.refused.push(Refused {
                 node: (bc.callee.clone(), d.from, place),
                 span: site.span,
-                via: d.via.cloned(),
+                refusing: callee.into_iter().chain(d.via.cloned()).collect(),
             });
         }
     }

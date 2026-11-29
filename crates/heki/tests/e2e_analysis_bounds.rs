@@ -10953,3 +10953,46 @@ fn a_chain_of_joins_read_at_each_link_is_placed_once_per_value() {
     assert_eq!(lines(check(&shape(4))), within[..4]);
     assert_eq!(lines(check_linear(1600, shape)), within);
 }
+
+/// A scope calling `helpers` allowed helpers, each calling the next, the last one sleeping. A
+/// boundary judging its `allowed-callees` entries searches on past each of them to see whether
+/// the entry held a report back: the searches share one budget, not one search per helper over
+/// everything below it.
+fn allowed_helpers_calling_each_other(helpers: usize) -> Project {
+    let p = Project::new(&format!("bounds_allowed_helpers_{helpers}"));
+    let imports: Vec<String> = (0..helpers).map(|i| format!("h{i}")).collect();
+    let mut chain = vec!["import time\n".to_owned()];
+    for i in 0..helpers {
+        let call = if i + 1 < helpers {
+            format!("h{}()", i + 1)
+        } else {
+            "time.sleep(1)".to_owned()
+        };
+        chain.push(format!("\ndef h{i}() -> None:\n    {call}\n"));
+    }
+    let calls: String = imports.iter().map(|h| format!("    {h}()\n")).collect();
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope:*\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers:*\"]\nunused-allowances = \"warning\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/helpers.py", &chain.join(""))
+    .write(
+        "pkg/scope.py",
+        &format!(
+            "from pkg.helpers import {}\n\n\ndef entry() -> None:\n{calls}",
+            imports.join(", ")
+        ),
+    );
+    p
+}
+
+#[test]
+fn allowed_helpers_calling_each_other_share_one_budget_for_the_searches_past_them() {
+    let found = check_past_budgets(
+        2_000,
+        &["effect_boundaries_unused_allowances"],
+        allowed_helpers_calling_each_other,
+    );
+    assert!(found.iter().all(|d| d["rule_code"] != "EFF201"), "{found:?}");
+}
