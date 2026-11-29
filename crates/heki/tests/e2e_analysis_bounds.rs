@@ -10484,3 +10484,107 @@ fn a_save_handing_super_an_instance_through_loop_copies_takes_linear_steps() {
     assert_eq!(exact_creates(check(&shape(4))), 1);
     assert_eq!(exact_creates(check_linear(1600, shape)), 1);
 }
+
+/// The positions of the tuples functions return, with a change of the cached value at each
+/// position the caller reads (`MUT114`): a tuple of 8 items, nested 3 deep, and 28 positions are
+/// followed; one of 9 items, nested 4 deep, or past 32 positions holds no known position, so a
+/// read there reports nothing and reads no other exit's value either. A function returning its own
+/// value inside a tuple converges, and both positions keep the cached value.
+const RETURNED_POSITIONS: &str = r#"from functools import cache
+
+
+@cache
+def table(key):
+    return {key: []}
+
+
+def eight(key, flag):
+    if flag:
+        return table(key)
+    return 1, 2, 3, 4, 5, 6, 7, table(key)
+
+
+def nine(key, flag):
+    if flag:
+        return table(key)
+    return 1, 2, 3, 4, 5, 6, 7, 8, table(key)
+
+
+def three_deep(key, flag):
+    if flag:
+        return table(key)
+    return (((table(key),),),)
+
+
+def four_deep(key, flag):
+    if flag:
+        return table(key)
+    return ((((table(key),),),),)
+
+
+def positions_28(key):
+    t = table(key)
+    return (t, t, t, t, t, t, t, t), (t, t, t, t, t, t, t, t), (t, t, t, t, t, t, t, t)
+
+
+def positions_37(key):
+    t = table(key)
+    return (
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+    )
+
+
+def forward_nine(key):
+    return nine(key, False)[8]
+
+
+def forward_37(key):
+    return positions_37(key)[3]
+
+
+def forward_all_37(key):
+    return positions_37(key)
+
+
+def nested(key, n):
+    if n:
+        return nested(key, n - 1), table(key)
+    return table(key)
+
+
+def change(key):
+    _, _, _, _, _, _, _, a = eight(key, False)
+    a.pop(key)  # reported
+    _, _, _, _, _, _, _, _, b = nine(key, False)
+    b.pop(key)
+    (((c,),),) = three_deep(key, False)
+    c.pop(key)  # reported
+    ((((d,),),),) = four_deep(key, False)
+    d.pop(key)
+    positions_28(key)[2][7].pop(key)  # reported
+    positions_37(key)[3][7].pop(key)
+    forward_nine(key).pop(key)
+    forward_37(key)[7].pop(key)
+    forward_all_37(key)[0][0].pop(key)
+    inner, last = nested(key, 3)
+    last.pop(key)  # reported
+    inner.pop(key)  # reported
+"#;
+
+#[test]
+fn positions_of_returned_tuples_stay_within_their_bounds() {
+    let p = Project::new("bounds_returned_positions");
+    p.write("m.py", RETURNED_POSITIONS);
+    let reported: Vec<u64> = (check(&p).iter())
+        .filter(|d| d["rule_code"] == "MUT114")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    let expected: Vec<u64> = (RETURNED_POSITIONS.lines().zip(1..))
+        .filter(|(line, _)| line.ends_with("# reported"))
+        .map(|(_, n)| n)
+        .collect();
+    assert_eq!(reported, expected);
+}

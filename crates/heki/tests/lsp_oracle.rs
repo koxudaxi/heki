@@ -504,6 +504,11 @@ const GLYPH_USER: &str = "from pkg.glyphs import shared_glyphs\n\n\ndef measure(
 const FIELDS: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef fields(name):\n    return [name, \"id\"]\n";
 const FIELDS_MAYBE: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef fields(name):\n    if not name:\n        return None\n    return [name, \"id\"]\n";
 const FIELDS_USER: &str = "from pkg.fields import fields\n\n\ndef extended(name):\n    result = fields(name)\n    result.append(\"extra\")\n    return result\n";
+// `MUT114` by tuple position: a wrapper in another module returns a cached value on one exit and a
+// tuple on another, the value at the tuple's second position copied or shared.
+const PAIR: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, dict(**configs(-key))\n    return up\n";
+const PAIR_SHARED: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, configs(-key)\n    return up\n";
+const PAIR_USER: &str = "from pkg.pair import bundle\n\n\ndef use(key):\n    _, down = bundle(key, True)\n    down.pop(key)\n";
 const TAGGER: &str = "from pkg.catalog import Catalog\nfrom pkg.lookup import find\n\n\ndef tag(c: Catalog):\n    find(c, \"k\")[\"tag\"] = 1\n";
 const NODES: &str = "class Node:\n    def __init__(self):\n        self.kids = []\n\n\nclass Index:\n    def refresh(self):\n        self.stale = False\n\n\ndef attach(node: Node, kid):\n    node.kids.append(kid)\n";
 // A class an `invalidation` target names by its module (`pkg.dials:*.level`): written in
@@ -1339,6 +1344,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/item_user.py", ITEM_USER),
         ("pkg/lookup.py", LOOKUP),
         ("pkg/tagger.py", TAGGER),
+        ("pkg/pair.py", PAIR),
+        ("pkg/pair_user.py", PAIR_USER),
         ("pkg/fields.py", FIELDS),
         ("pkg/fields_user.py", FIELDS_USER),
         ("pkg/glyphs.py", GLYPHS),
@@ -5833,6 +5840,16 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
             vec![save("pkg/lookup.py", LOOKUP)],
         )
         .absent(&[("pkg/tagger.py", "MUT202"), ("pkg/tagger.py", "MUT114")]),
+        Step::new(
+            "a wrapper in another module stops copying the cached value at one tuple position",
+            vec![save("pkg/pair.py", PAIR_SHARED)],
+        )
+        .present(&[("pkg/pair_user.py", "MUT114")]),
+        Step::new(
+            "the wrapper copies the value at that position again",
+            vec![save("pkg/pair.py", PAIR)],
+        )
+        .absent(&[("pkg/pair_user.py", "MUT114")]),
         Step::new(
             "a helper in another module stops calling the invalidator",
             vec![save("pkg/announce.py", ANNOUNCE_SILENT)],

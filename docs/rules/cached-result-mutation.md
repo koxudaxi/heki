@@ -37,7 +37,10 @@ set that a cached function returned:
 
 The other changes of a cached function's result are heuristic reports: an object below the
 result (`cached(k)["rows"].append(x)`), an instance of a class, a value handed out through
-other functions that return it on some path, a change made by a helper the value is passed to,
+other functions that return it on some path (a function returning a tuple hands out at each
+position what it holds there, so `up, (down, _) = bundle(k)` reads the cached value `bundle`
+puts at `[1][0]`, not the one another of its returns hands out), a change made by a helper the
+value is passed to,
 a function that returns its cached value on some paths only, and a call that may run a function
 heki does not see, such as a method called on a value typed by a protocol whose one implementer
 in the project is cached.

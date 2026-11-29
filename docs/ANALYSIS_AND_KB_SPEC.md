@@ -1240,6 +1240,9 @@ EffectSummary(f) = {
     returns_protected:        Option<Box<ProtectedReturn>>, // may return a protected value: producer, depth,
                                                            // call chain, the sharing under each
                                                            // readonly-returns contract (MUT202)
+    returned_items:           Option<Box<ReturnedItems>>,  // the tuple displays the exits return, by
+                                                           // position, and what the value at each shares
+                                                           // (MUT202 / MUT114 return flow by position)
     must_invalidate:          Bitset,                      // invalidation contracts announced on every
                                                            // normal path (MUT208)
     unmet_invalidation:       Set<UnmetWrite>,             // target writes, own or passed up by private
@@ -2395,7 +2398,8 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      constructors `dict` / `list` / `tuple` / `set` / `frozenset`, and the Layer 2
      `copy_sanitizer` entries, as deep as each entry says: a shallow copy ends it for the top
      level only), a display that only unpacks tagged values (`{**x}` with no other entry,
-     `[*xs, *ys]`, `readonly::display_copies`) is a shallow copy of them, and a slice is a shallow copy unless
+     `[*xs, *ys]`, `readonly::display_copies`) is a shallow copy of them, so is `dict(**x)` (the
+     builtin `dict` given only the one mapping, `readonly::first_operand`), and a slice is a shallow copy unless
      the value's class is inferred and is not a builtin sequence
      (`readonly::subscript_step`, shared with the return flow). `readonly::copy_of` is the one
      table of the copies an instruction makes of the values it is given alone, which
@@ -2450,6 +2454,23 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      (`Diagnostic::contracts`), and `fail = true` gates exactly those.
      Only plain functions are followed: a generator's `return` value is not what calling it
      returns.
+     The walk also keeps positions (`readonly::ItemPath`): an element of a returned tuple display
+     is at its position of the returned value (`return up, (down, n)` holds `down` at `[1][0]`),
+     and a constant subscript or an item of target unpacking reads a position of its operand,
+     which a tuple display answers with one of its elements (`readonly::Projection`). A call
+     whose result is returned at a position or read at one keeps those flows
+     (`CallSite::returned_flows`), and the callee's tuple positions move along them
+     (`readonly::returned_into`, the one transfer for the call edge, a declared producer's seed,
+     and the variant merge) into `returned_items`; `returns_protected` stays the value of the
+     other exits. A read at a position of a value that may be a tuple there (in the caller, the
+     same transfer forward: `Mut202Fn::propagate_tuples`) reads only what the tuples hold there,
+     never the value another exit returns; a read of a value no tuple display decides is an item
+     or an element of it, and dynamic subscripts, slices, `*` unpacking and iteration read the
+     whole value as before. The positions are bounded (`MAX_ITEM_DEPTH` 3 deep, `MAX_ITEMS` 8
+     items, `MAX_ITEM_ENTRIES` 32 positions per function and tuples per value); past a bound a
+     position is unknown (`ReturnedItems::open`, absorbing), and nothing is reported from it. A
+     cached function's or a declared producer's own result is shared as a whole, positions and
+     all.
 
 #### `MUT208`: announced changes
 - `[[tool.heki.invalidation]]` (`targets`, `invalidators`, `exempt-writers`, `message`):
