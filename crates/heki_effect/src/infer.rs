@@ -3017,9 +3017,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 if args.len() == 2 && call.kwargs.is_empty() && call.star_from.is_none() =>
             {
                 let recv = self.need(args[0])?;
-                let name = || {
-                    (self.cx).str_constant_in(self.shape, args[1], &FxHashMap::default())
-                };
+                let name = || (self.cx).str_constant_in(self.shape, args[1], &FxHashMap::default());
                 return Ok(match recv {
                     Some(t @ Ty::Ref(fqn)) if !self.cx.project.is_project_class(fqn) => {
                         name().and_then(|name| self.named_attribute(t, &name))

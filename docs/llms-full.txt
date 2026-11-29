@@ -4141,6 +4141,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `type-checking` | `"ignore"` | `"ignore"` or `"report"`: whether the imports under `if TYPE_CHECKING:`, which never run, count. |
 | `reach` | `"statement"` | `"statement"`: each import of an importer is judged. `"import-time"`: every module loading an importer loads while it loads. `"all"`: every module a chain of imports that run leads to. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the imports whose module heki cannot name are reported under [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/): a name the code does not fix, a call that may be `importlib.import_module` or `__import__` (a method of that name on an object of unknown class, a name bound to one on some path), and a relative import that climbs past the top-level package. |
+| `module-reads` | `"ignore"` | `"ignore"` or `"report"`: whether a module an importer reaches by value, without importing it, counts as an import of it ([Modules reached by value](https://heki.koxudaxi.dev/configuration/#modules-reached-by-value)). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
 
@@ -4157,6 +4158,28 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
   yet.
 - One report per import and module. A report's target, which a
   [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) counts it by, is the module imported.
+
+#### Modules reached by value
+
+With `module-reads = "report"`, a module that an importer reaches by value, without an import
+statement, counts as an import of that module, and is reported under `IMP201` as a read (`` `f`
+reads `pkg._impl` by value ``):
+
+- an attribute that is a project module: a submodule read through its package
+  (`pkg._impl.helper()`), also handed on (`register(pkg._impl)`), or a name of another module
+  holding the module (`pkg.helpers.impl`, also `from pkg.helpers import impl`);
+- `getattr(pkg, "_impl")` with a constant name, and a call returning a project module;
+- `sys.modules["pkg._impl"]` with a constant key, for any module.
+
+An import by a constant name (`importlib.import_module("pkg._impl").helper()`) is an import, with
+or without the key; what it gives is not counted again.
+
+A read names no module by its spelling, so a module of `relative-imports` is allowed. A read
+loads nothing: with `reach`, it is judged in its importer only. The report's target is the
+module, so an import and a read of the same module in one function share one baseline entry,
+which counts both. A load of a name bound to the module (`impl.helper()` after `impl =
+pkg._impl`) is no further read. `sys.modules["m"]` is taken to hold the module `m`: a module
+that puts another object there is not modelled.
 - With `reach`, each module reached is reported once per importer, at the import of the importer
   that starts a shortest chain to it, with the other steps as related locations. A step through
   a parent package counts: loading `pkg.models.base` runs `pkg/models/__init__.py` first. The
@@ -7233,7 +7256,12 @@ Missed findings close as heki learns more:
   return type (`importlib.util.module_from_spec(spec)` and `importlib.import_module(name)` are a
   `types.ModuleType`, though a custom loader's `create_module` may return another object and a
   module may put another object in `sys.modules`), or by the kind of path or URL it is passed
-  (`os.path.abspath(path)`, `urllib.parse.urlparse(url)`), an annotation of a local that names an
+  (`os.path.abspath(path)`, `urllib.parse.urlparse(url)`), a module reached by a constant name
+  (`importlib.import_module("m")`, also relative to a constant package or the module's own
+  `__package__`; `__import__("a.b")`, the package `a`, or `a.b` with a non-empty `fromlist`;
+  `sys.modules["m"]`; `getattr(m, "name")` on a module, what `m.name` gives), taken to be the
+  module of that name for the same reason (a custom loader, or a module putting another object
+  in `sys.modules`, is not modelled), an annotation of a local that names an
   import of its own function (not a name the function binds more than once or otherwise), a
   call of a value declared `type[C]` wherever the value is held (a parameter, a local, or an
   attribute annotated in `__init__` or the class body, read in a subclass too), and, in a
@@ -11536,6 +11564,12 @@ reported when it names it by its full name (`from pkg._runtime import b`, or a r
 anchored at a package the code spells), whatever the other lists say: a package copied into
 other packages under another name keeps working only with the relative imports.
 
+With `module-reads = "report"`, a module the importer reaches by value without importing it
+counts as an import of it, reported as a read: a submodule read through its package
+(`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, and
+`sys.modules["pkg._impl"]`. Its target is the module, so an import and a read of the same
+module in one function share one baseline entry.
+
 With `reach = "import-time"`, the contract judges every module that loading the importer loads
 while it loads, through the module bodies of the project's modules and the parent `__init__`
 files each import loads first. With `reach = "all"`, it follows every import that runs. Each
@@ -11552,7 +11586,8 @@ Its premises:
 
 - **Judged importer**: the module holding the import is one the contract's `importers` names
   (every module without the key) and `exempt-importers` does not. Established from the contract.
-- **Module loaded**: the import loads that module: the name it gives, made absolute and resolved
+- **Module loaded**: the import loads that module (a read with `module-reads`: the value is
+  that module, an attribute naming a project module or a constant name of one): the name it gives, made absolute and resolved
   against the project's modules, a `from` import of a name the package binds before any import of
   the submodule taken as an import of the package; with `reach`, a chain of imports of the
   classes the contract counts leads to it, each step loading the next module or, first, its
@@ -11634,7 +11669,7 @@ No automatic fix.
 ## Options
 - `[[tool.heki.import-boundaries]]`: `importers`, `exempt-importers`, `allowed-imports`,
   `forbidden-imports`, `relative-imports`, `ignored-imports`, `type-checking`, `reach`,
-  `unresolved`, `message`
+  `unresolved`, `module-reads`, `message`
   ([configuration](https://heki.koxudaxi.dev/configuration/#import-boundaries)).
 
 

@@ -922,7 +922,9 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     .map(|a| (key.qualname.as_str(), a))
             })
             .collect();
-        reads.sort_by(|a, b| (a.1.span.start, a.0, &a.1.name).cmp(&(b.1.span.start, b.0, &b.1.name)));
+        reads.sort_by(|a, b| {
+            (a.1.span.start, a.0, &a.1.name).cmp(&(b.1.span.start, b.0, &b.1.name))
+        });
         let unit = (self.cx.unit(path)).expect("reports are of checked modules");
         for (qualname, read) in reads {
             let timing = if qualname == "<module>" {

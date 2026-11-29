@@ -35,7 +35,10 @@ fn project(name: &str, source: &str) -> Project {
         "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n",
     );
     p.write("pkg/__init__.py", "");
-    p.write("pkg/slow.py", "import time\n\n\ndef wait():\n    time.sleep(1)\n");
+    p.write(
+        "pkg/slow.py",
+        "import time\n\n\ndef wait():\n    time.sleep(1)\n",
+    );
     p.write("app/__init__.py", "");
     p.write("app/run.py", source);
     p

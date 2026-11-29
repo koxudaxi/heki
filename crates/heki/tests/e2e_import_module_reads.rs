@@ -16,7 +16,11 @@ fn reports(p: &Project) -> Vec<String> {
     assert!(code == 0 || code == 1, "{code}: {out}\n{err}");
     let all: Vec<Value> = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
     (all.iter())
-        .filter(|d| d["rule_code"].as_str().is_some_and(|c| c.starts_with("IMP")))
+        .filter(|d| {
+            d["rule_code"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("IMP"))
+        })
         .map(|d| {
             format!(
                 "{}:{} {} {} {}",
@@ -175,7 +179,9 @@ fn an_import_and_a_read_share_one_baseline_entry() {
     assert_eq!(code, 0, "{err}");
     let recorded = p.read("b.toml");
     assert!(
-        recorded.contains("qualname = \"f\"\nrule_code = \"IMP201\"\ntarget = \"pkg._impl\"\ncount = 2\n"),
+        recorded.contains(
+            "qualname = \"f\"\nrule_code = \"IMP201\"\ntarget = \"pkg._impl\"\ncount = 2\n"
+        ),
         "{recorded}"
     );
     assert_eq!(recorded.matches("[[entries]]").count(), 1, "{recorded}");

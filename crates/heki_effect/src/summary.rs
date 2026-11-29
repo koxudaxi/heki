@@ -4441,15 +4441,13 @@ impl<'a> Extractor<'a> {
         let project = self.cx.project;
         let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
         let reached = match inst {
-            InstKind::SubscriptLoad { obj, .. }
-                if matches!(self.val(*obj), Some(Val::Ref(h)) if h == "sys.modules") =>
-            {
+            InstKind::SubscriptLoad { obj, .. } if matches!(self.val(*obj), Some(Val::Ref(h)) if h == "sys.modules") => {
                 true
             }
             InstKind::Import { .. } => {
                 self.cx
                     .import_target(span)
-                    .is_some_and(|named| project.canonical(named) != *module)
+                    .is_some_and(|named| named != module)
                     && of_project()
             }
             InstKind::AttrLoad { .. } | InstKind::SubscriptLoad { .. } => of_project(),
