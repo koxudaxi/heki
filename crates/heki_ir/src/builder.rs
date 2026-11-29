@@ -3,7 +3,7 @@ use crate::walk::FnShape;
 use crate::{
     A1Hazard, BasicBlock, BinOpKind, BlockId, BuiltinKind, ClassPattern, CompareOpKind,
     ConstLiteral, Conversion, DictEntry, FunctionId, FunctionKind, Inst, InstKind, IrFunction,
-    LocalAnnotation, LoopBound, LoopCarriedInfo, ModuleIr, NaturalLoop, ParamInfo, PhiNode,
+    LocalAnnotation, LoopBound, LoopCarriedInfo, Mark, ModuleIr, NaturalLoop, ParamInfo, PhiNode,
     Terminator, UnaryOpKind, VarId,
 };
 use heki_ast::raw_ast::{self as ast, Expr, Pattern, Stmt};
@@ -116,6 +116,7 @@ pub fn build_module_ir(
         params: None,
         return_annotation: None,
         decorators: Vec::new(),
+        decorator_marks: Vec::new(),
         span: full_span,
         is_module_body: true,
         is_class_body: false,
@@ -245,6 +246,7 @@ fn release_spare_capacity(f: &mut IrFunction) {
     f.str_heads.shrink_to_fit();
     f.str_tails.shrink_to_fit();
     f.class_patterns.shrink_to_fit();
+    f.raises.shrink_to_fit();
     for bb in &mut f.blocks {
         bb.insts.shrink_to_fit();
         bb.phis.shrink_to_fit();
@@ -308,6 +310,7 @@ struct FunctionSpec<'a> {
     params: Option<&'a ast::Parameters>,
     return_annotation: Option<String>,
     decorators: Vec<String>,
+    decorator_marks: Vec<Mark>,
     span: Span,
     is_module_body: bool,
     is_class_body: bool,
@@ -484,6 +487,7 @@ impl<'a> ModuleLowerer<'a> {
             str_tails: Vec::new(),
             class_patterns: Vec::new(),
             finally_bodies: Vec::new(),
+            raises: Vec::new(),
             blocks: Vec::new(),
             loops: Vec::new(),
             loop_carried: Vec::new(),
@@ -494,6 +498,8 @@ impl<'a> ModuleLowerer<'a> {
             stub_body: false,
             passed_from: None,
             enclosing: spec.enclosing,
+            decorator_marks: Vec::new(),
+            pytestmark: Vec::new(),
         };
         let fn_id = self.alloc_function_slot(placeholder);
         // The module body is no definition, and its span (the whole source) is also the span of
@@ -596,6 +602,7 @@ impl<'a> ModuleLowerer<'a> {
         let lowered = builder.finish();
         self.functions[fn_id.0 as usize] = IrFunction {
             enclosing: spec.enclosing,
+            decorator_marks: spec.decorator_marks,
             stub_body,
             ..lowered.function
         };
@@ -798,8 +805,14 @@ struct FnBuilder<'m, 'a> {
     class_patterns: Vec<ClassPattern>,
     /// `IrFunction::finally_bodies`.
     finally_bodies: Vec<Span>,
+    /// `IrFunction::raises`.
+    raises: Vec<(BlockId, Option<VarId>)>,
     /// The statement uses of the function (`ModuleIr::statement_uses`).
     statement_uses: Vec<(VarId, Span)>,
+    /// `IrFunction::pytestmark`.
+    pytestmark: Vec<(String, Mark)>,
+    /// How many suites the statement being lowered is in: 1 for a statement of the body itself.
+    suite_depth: u32,
     /// The annotations the function evaluates (`ModuleIr::annotations`).
     annotations: Vec<Span>,
     /// The `type` statement values of the function (`ModuleIr::type_values`).
@@ -901,7 +914,10 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             str_tails: Vec::new(),
             class_patterns: Vec::new(),
             finally_bodies: Vec::new(),
+            raises: Vec::new(),
             statement_uses: Vec::new(),
+            pytestmark: Vec::new(),
+            suite_depth: 0,
             annotations: Vec::new(),
             type_values: Vec::new(),
             introspection_locals: FxHashMap::default(),
@@ -1104,6 +1120,12 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         if let Some(renamed) = self.resolve_comp_rename(raw_name) {
             self.write_local(&renamed, self.cur_bb, val);
             return;
+        }
+        if raw_name == "pytestmark" {
+            // Any other binding leaves a value heki does not read: a conditional assignment, an
+            // augmented one, a loop target. `note_pytestmark` records the marks again after an
+            // assignment of the body itself.
+            self.pytestmark.clear();
         }
         let name = self.scope_name(raw_name);
         let raw_name = name.as_ref();
@@ -1466,9 +1488,11 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     }
 
     fn lower_suite(&mut self, stmts: &'a [Stmt]) {
+        self.suite_depth += 1;
         for stmt in stmts {
             self.lower_stmt(stmt);
         }
+        self.suite_depth -= 1;
     }
 
     fn lower_stmt(&mut self, stmt: &'a Stmt) {
@@ -1519,6 +1543,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 for target in &a.targets {
                     self.lower_assign_target(target, val, span);
                 }
+                self.note_pytestmark(a);
             }
             Stmt::AugAssign(aa) => self.lower_aug_assign(aa),
             Stmt::AnnAssign(aa) => {
@@ -1550,9 +1575,12 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             Stmt::Match(m) => self.lower_match(m),
             Stmt::Raise(r) => {
                 let exc = r.exc.as_ref().map(|e| self.lower_expr(e));
-                if let Some(cause) = &r.cause {
+                let cause = r.cause.as_ref().map(|cause| {
                     let value = self.lower_expr(cause);
-                    self.note_statement_use(value, cause);
+                    self.note_statement_use(value, cause)
+                });
+                if exc.is_some() && !self.terminated[self.cur_bb.0 as usize] {
+                    self.raises.push((self.cur_bb, cause));
                 }
                 self.terminate_at(Terminator::Raise(exc), Span::from(r.range));
             }
@@ -1702,7 +1730,9 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     fn lower_function_def(&mut self, func: &'a ast::StmtFunctionDef) {
         let span = Span::from(func.range);
         let mut decorators = Vec::new();
+        let mut decorator_marks = Vec::new();
         for dec in &func.decorator_list {
+            decorator_marks.push(mark_of(&dec.expression));
             decorators.push(self.module.slice_text(Span::from(dec.expression.range())));
             let value = self.lower_expr(&dec.expression);
             self.note_statement_use(value, &dec.expression);
@@ -1750,6 +1780,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             params: Some(&func.parameters),
             return_annotation,
             decorators,
+            decorator_marks,
             span,
             is_module_body: false,
             is_class_body: false,
@@ -1775,6 +1806,26 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             span,
         );
         self.write_var(func.name.as_str(), dst, span);
+    }
+
+    /// Record the marks a module or class body assigns to `pytestmark`: pytest applies them to
+    /// the tests it collects there. Only a statement of the body itself, not one under a
+    /// condition, a loop, or a `try`, fixes the value the body ends with.
+    fn note_pytestmark(&mut self, a: &ast::StmtAssign) {
+        let names_it = |t: &Expr| matches!(t, Expr::Name(n) if n.id.as_str() == "pytestmark");
+        let in_body = self.suite_depth == 1 && (self.is_module_body || self.is_class_body);
+        if !in_body || !a.targets.iter().any(names_it) {
+            return;
+        }
+        let elements: Vec<&Expr> = match &*a.value {
+            Expr::List(l) => l.elts.iter().collect(),
+            Expr::Tuple(t) => t.elts.iter().collect(),
+            value => vec![value],
+        };
+        self.pytestmark = elements
+            .into_iter()
+            .map(|e| (self.module.slice_text(Span::from(e.range())), mark_of(e)))
+            .collect();
     }
 
     /// Record `value`, which `expr` evaluates to, as a value its statement uses without an
@@ -1825,7 +1876,9 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     fn lower_class_def(&mut self, cls: &'a ast::StmtClassDef) {
         let span = Span::from(cls.range);
         let mut decorators = Vec::new();
+        let mut decorator_marks = Vec::new();
         for dec in &cls.decorator_list {
+            decorator_marks.push(mark_of(&dec.expression));
             decorators.push(self.module.slice_text(Span::from(dec.expression.range())));
             let value = self.lower_expr(&dec.expression);
             self.note_statement_use(value, &dec.expression);
@@ -1859,6 +1912,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             params: None,
             return_annotation: None,
             decorators,
+            decorator_marks,
             span,
             is_module_body: false,
             is_class_body: true,
@@ -3321,6 +3375,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     params: lam.parameters.as_deref(),
                     return_annotation: None,
                     decorators: Vec::new(),
+                    decorator_marks: Vec::new(),
                     span,
                     is_module_body: false,
                     is_class_body: false,
@@ -3361,6 +3416,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     params: None,
                     return_annotation: None,
                     decorators: Vec::new(),
+                    decorator_marks: Vec::new(),
                     span,
                     is_module_body: false,
                     is_class_body: false,
@@ -3795,6 +3851,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 params: None,
                 return_annotation: None,
                 decorators: Vec::new(),
+                decorator_marks: Vec::new(),
                 span,
                 is_module_body: false,
                 is_class_body: false,
@@ -4135,6 +4192,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.str_tails.clear();
         self.class_patterns.clear();
         self.finally_bodies.clear();
+        self.raises.clear();
         self.statement_uses.clear();
         self.annotations.clear();
         self.type_values.clear();
@@ -4183,6 +4241,11 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             }
             for (v, _) in &mut self.statement_uses {
                 *v = resolve(*v);
+            }
+            for (_, cause) in &mut self.raises {
+                if let Some(v) = cause {
+                    *v = resolve(*v);
+                }
             }
         }
 
@@ -4241,6 +4304,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             str_tails: self.str_tails,
             class_patterns: self.class_patterns,
             finally_bodies: self.finally_bodies,
+            raises: self.raises,
             blocks: self.blocks,
             loops: self.finished_loops,
             loop_carried,
@@ -4251,6 +4315,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             stub_body: false,
             passed_from: None,
             enclosing: None,
+            decorator_marks: Vec::new(),
+            pytestmark: self.pytestmark,
         };
         Lowered {
             function: f,
@@ -4803,6 +4869,22 @@ fn names_loaded(exprs: &[&Expr]) -> Vec<String> {
         loads.visit_expr(e);
     }
     loads.0
+}
+
+/// The [`Mark`] of the decorator or `pytestmark` element `expr`.
+fn mark_of(expr: &Expr) -> Mark {
+    let states_reason = match expr {
+        Expr::Call(call) => {
+            call.arguments.keywords.is_empty()
+                && matches!(&*call.arguments.args, [Expr::StringLiteral(s)]
+                    if !s.value.to_str().trim().is_empty())
+        }
+        _ => false,
+    };
+    Mark {
+        span: Span::from(expr.range()),
+        states_reason,
+    }
 }
 
 fn collect_suite_bindings(stmts: &[Stmt], out: &mut ScopeBindings) {

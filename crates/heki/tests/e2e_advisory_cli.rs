@@ -46,9 +46,10 @@ fn configuration_files_are_read_from_the_root_or_an_explicit_path() {
     );
     assert_eq!(p.check(&["--config", "alt/pyproject.toml"]).0, 0);
 
-    // Without `pyproject.toml`, `.git` marks the root and the defaults apply.
+    // Without `pyproject.toml`, the top of a Git working tree marks the root and the defaults
+    // apply.
     std::fs::remove_file(p.dir.join("pyproject.toml")).unwrap();
-    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    common::init_repository(&p.dir);
     let (code, stdout, _) = p.check(&["--output-format", "json"]);
     assert_eq!(code, 1);
     assert_eq!(hits(&stdout), vec![hit("a.py", 5, "EFF101")]);
@@ -377,6 +378,125 @@ fn discovery_of_explicit_files_outside_paths_and_excluded_directories() {
             "a.py".to_owned(),
             "b.py".to_owned()
         ]
+    );
+}
+
+/// Ignore files apply from the top of the Git working tree that holds the project root down, as
+/// Git reads them (`.gitignore`, `.git/info/exclude`, and the global excludes file only inside a
+/// working tree, each nested working tree with its own), and from the project root down outside
+/// a working tree: the ones above never hide files of the project. A `.git` that is not a
+/// repository (no `objects`) makes no working tree, for Git and for heki.
+#[test]
+fn ignore_files_apply_from_the_top_of_the_working_tree_down() {
+    let t = Project::new("ignore_scope");
+    std::fs::remove_file(t.dir.join("pyproject.toml")).unwrap();
+    common::init_repository(&t.dir.join("repo"));
+    common::init_repository(&t.dir.join("repo/inner"));
+    let excludes = t
+        .dir
+        .join("global-ignore")
+        .to_string_lossy()
+        .replace('\\', "/");
+    // A pattern that is not a glob (`{` opens a group) leaves out nothing and stops nothing.
+    t.write(".gitignore", "w1/\n")
+        .write(".ignore", "w2/\nnot{a-glob\n")
+        .write(".hekiignore", "w3/\n")
+        .write("global-ignore", "w5/\n")
+        .write(".git/HEAD", "ref: refs/heads/main\n")
+        .write(".git/refs/heads/main", "")
+        .write(
+            "gitconfig",
+            &format!("[core]\n\texcludesFile = {excludes}\n"),
+        )
+        .write("repo/.gitignore", "w1/\nthird/\n")
+        .write("repo/.ignore", "not{a-glob\nw2/\n")
+        .write("repo/.git/info/exclude", "w4/\n")
+        .write("repo/inner/.gitignore", "w3/\n")
+        .write("repo/worktree/.git", "gitdir: ../.git/worktrees/worktree\n")
+        .write("repo/worktree/.gitignore", "w1/\n");
+    // A project outside any working tree with a repository below it, and one whose own `.git`
+    // is no repository.
+    common::init_repository(&t.dir.join("loose/vendor/repo"));
+    t.write("loose/vendor/repo/.gitignore", "w1/\nthird/\n")
+        .write("loose/vendor/repo/.git/info/exclude", "w4/\n")
+        .write("loose/.gitignore", "w1/\n")
+        .write("stray/.git/HEAD", "ref: refs/heads/main\n")
+        .write("stray/.gitignore", "w1/\n");
+    t.write("loose/vendor/repo/third/sub/m.py", BLOCKING);
+    for w in ["w1", "w2", "w4", "w5", "third"] {
+        t.write(&format!("loose/vendor/repo/pkg/{w}/m.py"), BLOCKING)
+            .write(&format!("loose/pkg/{w}/m.py"), BLOCKING)
+            .write(&format!("stray/pkg/{w}/m.py"), BLOCKING);
+    }
+    for project in ["plain", "repo/proj", "repo/inner", "repo/worktree"] {
+        t.write(&format!("{project}/pyproject.toml"), "");
+        for w in ["w1", "w2", "w3", "w4", "w5"] {
+            t.write(&format!("{project}/pkg/{w}/m.py"), BLOCKING);
+        }
+    }
+    t.write("repo/proj/third/sub/m.py", BLOCKING);
+    let analyzed = |project: &str, args: &[&str]| -> Vec<String> {
+        let out = common::heki_command()
+            .args(["check", "--output-format", "json"])
+            .args(args)
+            .current_dir(t.dir.join(project))
+            .env("GIT_CONFIG_GLOBAL", t.dir.join("gitconfig"))
+            .env("GIT_CONFIG_SYSTEM", t.dir.join("no-system-config"))
+            .output()
+            .unwrap();
+        let mut paths: Vec<String> = hits(&String::from_utf8(out.stdout).unwrap())
+            .into_iter()
+            .map(|h| h.0)
+            .collect();
+        paths.dedup();
+        paths
+    };
+    let all = [
+        "pkg/w1/m.py",
+        "pkg/w2/m.py",
+        "pkg/w3/m.py",
+        "pkg/w4/m.py",
+        "pkg/w5/m.py",
+    ];
+    // Outside a working tree, the ignore files above the project root and the global one do
+    // not apply, whether the root or a directory below it is walked.
+    assert_eq!(analyzed("plain", &[]), all);
+    assert_eq!(analyzed("plain", &["pkg"]), all);
+    // Below the top of a working tree, its ignore files apply, and not those above the top.
+    assert_eq!(analyzed("repo/proj", &[]), ["pkg/w3/m.py"]);
+    assert_eq!(analyzed("repo/proj", &["pkg"]), ["pkg/w3/m.py"]);
+    // A nested working tree, or a worktree, has its own ignore files, and the global ones.
+    assert_eq!(
+        analyzed("repo/inner", &[]),
+        ["pkg/w1/m.py", "pkg/w2/m.py", "pkg/w4/m.py"]
+    );
+    assert_eq!(
+        analyzed("repo/worktree", &[]),
+        ["pkg/w2/m.py", "pkg/w3/m.py", "pkg/w4/m.py"]
+    );
+    // A directory given that the working tree's ignore files leave out is walked with the
+    // ignore files from that directory down.
+    assert_eq!(analyzed("repo/proj", &["third/sub"]), ["third/sub/m.py"]);
+    // Outside a working tree, a repository below the project root has its own ignore files and
+    // the global one, as a walk of the whole project or of a directory of it enters it; the
+    // project's own `.gitignore` is no one's.
+    let nested = ["vendor/repo/pkg/w2/m.py"];
+    let mut expected: Vec<String> = ["third", "w1", "w2", "w4", "w5"]
+        .map(|w| format!("pkg/{w}/m.py"))
+        .into();
+    expected.extend(nested.map(str::to_owned));
+    assert_eq!(analyzed("loose", &[]), expected);
+    assert_eq!(analyzed("loose", &["vendor"]), nested);
+    assert_eq!(analyzed("loose", &["vendor/repo"]), nested);
+    // A directory given that the repository ignores is walked with the ignore files from it down.
+    assert_eq!(
+        analyzed("loose", &["vendor/repo/third"]),
+        ["vendor/repo/third/sub/m.py"]
+    );
+    // A `.git` that is no repository, at the project root, makes no ignore file apply.
+    assert_eq!(
+        analyzed("stray", &[]),
+        ["third", "w1", "w2", "w4", "w5"].map(|w| format!("pkg/{w}/m.py"))
     );
 }
 

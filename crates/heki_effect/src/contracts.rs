@@ -168,6 +168,14 @@ pub trait Contracts: Debug + Send + Sync {
     /// the call binds.
     fn marked_params(&self) -> &FxHashSet<String>;
 
+    /// The decorators some contract's `exempt-decorators` lists (`pytest.mark.allow_fail`): the
+    /// summaries keep the functions marked with one ([`crate::OptInTables::exempt_marks`]).
+    fn exempt_decorators(&self) -> &FxHashSet<String>;
+
+    /// The bits of [`Self::writer_contexts`] a function carrying `marks` has by them: contract
+    /// `k`'s when its `exempt-decorators` exempts the function.
+    fn decorated_writer_contexts(&self, marks: &[crate::exempt_marks::ExemptMark]) -> u64;
+
     /// The effect boundaries' lambda scopes, each with its boundary's `self-type`, in
     /// configuration order: the summaries type the first parameter of the lambdas they select
     /// ([`crate::lambdas::lambda_param_types`]).

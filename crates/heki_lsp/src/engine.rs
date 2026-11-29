@@ -55,12 +55,17 @@ impl heki_env::Explain for EngineError {
 }
 
 /// The files of a project root whose change reloads the whole workspace: the configuration, the
-/// `hatch.toml` whose workspace members are source roots, and the summary snapshot (`MUT103`).
+/// `hatch.toml` whose workspace members are source roots, pytest's settings files
+/// (`heki_env::PYTEST_SETTINGS_FILES`), and the summary snapshot (`MUT103`).
 pub const CONFIG_FILES: &[&str] = &[
     "pyproject.toml",
     "heki.toml",
     ".heki.toml",
     "hatch.toml",
+    "pytest.ini",
+    ".pytest.ini",
+    "tox.ini",
+    "setup.cfg",
     SNAPSHOT_FILE,
 ];
 
@@ -345,7 +350,7 @@ struct CheckReads {
 }
 
 /// The number of fields of [`DeclKeys`].
-const DECL_KEY_KINDS: usize = 10;
+const DECL_KEY_KINDS: usize = 11;
 
 impl CheckReads {
     /// Every field of `keys` (destructured without `..`: a new kind of key does not compile
@@ -362,6 +367,7 @@ impl CheckReads {
             protocols,
             grown_globals,
             package_paths,
+            pytest_names,
         } = keys;
         [
             modules,
@@ -374,6 +380,7 @@ impl CheckReads {
             protocols,
             grown_globals,
             package_paths,
+            pytest_names,
         ]
     }
 
@@ -477,9 +484,10 @@ struct ContractReach {
     class_members: bool,
 }
 
-/// Per function of one file: its project call sites without positions, and the cached
-/// properties it invalidates (see `Workspace::callee_files`).
-type CallerView = BTreeMap<FuncKey, (Vec<CallSite>, BTreeSet<String>)>;
+/// Per function of one file: its project call sites without positions, the cached properties
+/// it invalidates, and the listed decorators it carries, by name and whether each states a
+/// reason (`exempt-decorators`; see `Workspace::callee_files`).
+type CallerView = BTreeMap<FuncKey, (Vec<CallSite>, BTreeSet<String>, Vec<(String, bool)>)>;
 
 /// Per function of one file: what it calls and accesses outside the project code, without
 /// positions (see `Workspace::affected_by`).
@@ -844,7 +852,8 @@ impl Workspace {
 
     /// What the callees of `path`'s functions see of them: per function, its project call
     /// sites and constructions of project classes, and its references handing one on (without
-    /// positions), and the cached properties it invalidates.
+    /// positions), the cached properties it invalidates, and the listed decorators it carries
+    /// (an owner contract allows what runs inside a function its `exempt-decorators` exempts).
     fn caller_view(&self, path: &Path) -> CallerView {
         let mut out = CallerView::new();
         let Some(file) = self.index.files.get(path) else {
@@ -861,7 +870,11 @@ impl Workspace {
                 .0
                 .push(site.unplaced());
         }
-        for (key, (_, invalidated)) in &mut out {
+        for (key, marks) in file.exempt_marks() {
+            let marks = marks.iter().map(|m| (m.decorator.clone(), m.states_reason));
+            out.entry(key.clone()).or_default().2.extend(marks);
+        }
+        for (key, (_, invalidated, _)) in &mut out {
             *invalidated = self
                 .index
                 .summary(key)
@@ -917,7 +930,7 @@ impl Workspace {
             if old == new {
                 continue;
             }
-            for (sites, _) in old.into_iter().chain(new) {
+            for (sites, ..) in old.into_iter().chain(new) {
                 out.extend(
                     sites
                         .iter()
@@ -1221,7 +1234,7 @@ impl Workspace {
         let callees: Vec<&FuncKey> = changed
             .iter()
             .flat_map(|k| callers.0.get(*k).into_iter().chain(callers.1.get(*k)))
-            .flat_map(|(sites, _)| sites)
+            .flat_map(|(sites, ..)| sites)
             .flat_map(CallSite::project_callees)
             .map(|bc| &bc.callee)
             .collect();
@@ -1298,7 +1311,7 @@ impl Workspace {
             .iter()
             .flat_map(|k| [callers.0.get(*k), callers.1.get(*k)])
             .flatten()
-            .flat_map(|(sites, _)| sites.iter().flat_map(CallSite::project_callees))
+            .flat_map(|(sites, ..)| sites.iter().flat_map(CallSite::project_callees))
             .map(|bc| &bc.callee)
             .collect();
         let mut seen: FxHashSet<&FuncKey> = queue.iter().copied().collect();

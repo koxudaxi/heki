@@ -150,7 +150,7 @@ was checked by hand, with no false claim
 
 | What goes wrong | Rule |
 | --- | --- |
-| A list, dict, or set that an `lru_cache` / `cache` function returned, changed in place | `MUT114` |
+| A list, dict, or set that an `lru_cache` / `cache` function, or one keeping a memo dict it fills itself, returned, changed in place | `MUT114` |
 | A `Sequence` / `Mapping` / `AbstractSet` argument changed in place by a helper | `MUT110` |
 | A change of a builtin container that is lost because the object is new and nothing holds it (`list(xs).sort()`) | `MUT119` |
 | A database statement on every iteration of a loop over data | `EFF103` |
@@ -194,6 +194,7 @@ Contract reports are heuristic, so they are warnings until the table sets `fail 
 | Code in `app.render` makes no blocking call | `effect-boundaries` | `scopes = ["app.render.*"]`, `forbid = ["blocking"]` |
 | Code in `app.render` reads no `Config` attribute except the ones listed | `effect-boundaries` | `scopes = ["app.render.*"]`, `read-universe = ["Config.*"]`, `allow-reads = ["Config.debug"]` |
 | `app.domain` imports nothing from `app.web`, even lazily or inside a function | `import-boundaries` (experimental) | `importers = ["app.domain.*"]`, `forbidden-imports = ["app.web", "app.web.*"]` |
+| Tests read the expected outputs under `tests/data/expected` only through the helper that stores them | `path-boundaries` (experimental) | `roots = ["tests/data/expected"]`, `scopes = ["tests.*"]`, `forbid = ["read", "copy", "list"]`, `sanitizers = ["tests.conftest.stored_expected"]` |
 
 See [Contracts](https://heki.koxudaxi.dev/configuration/#contracts) for every key. A coding agent
 can miss a rule written in its instructions, but not a contract that `heki check` enforces:
@@ -206,8 +207,10 @@ can miss a rule written in its instructions, but not a contract that `heki check
   group that says why ([Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances)).
 - With `baseline-exact = true`, a baseline entry that can shrink fails the run, so a fixed finding
   cannot come back unnoticed ([Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines)).
-- With `unused-allowances = "error"`, an exception in an owner contract that no longer allows
-  any access fails the run, so it cannot hide a later break ([Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances)).
+- With `baseline-reasons = "required"`, every baseline entry is in a group that says why it is
+  still there ([Reasons for entries](https://heki.koxudaxi.dev/adoption/#reasons-for-entries)).
+- With `unused-allowances = "error"`, an exception in an owner, `import-boundaries`, or
+  `invalidation` contract that no longer allows any access fails the run, so it cannot hide a later break ([Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances)).
 - Run `heki check --report-suppressed <PATH>` in CI: it lists every inline `# heki: ignore` and `# noqa`
   that silences a report, so a change that goes around a wall shows in review ([details](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)).
 - A contract's `message` starts the help line of its reports, so the agent reads it as the fix.

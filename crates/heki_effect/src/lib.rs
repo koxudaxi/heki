@@ -34,6 +34,7 @@ pub(crate) mod decorators;
 mod edited;
 pub use edited::{FactChange, OffsetMap, Restated};
 mod environment;
+pub mod exempt_marks;
 pub mod fresh;
 pub mod guarded;
 pub mod guards;
@@ -66,8 +67,8 @@ pub mod types;
 mod witness;
 
 pub use cache_flow::{
-    CacheEvent, CacheFlow, FlowBlock, InPlaceChange, KeptRemoval, SelfAttrWrite, attr_writes,
-    self_attr_writes,
+    CacheEvent, CacheFlow, FlowBlock, HandMemo, InPlaceChange, KeptRemoval, SelfAttrWrite,
+    attr_writes, self_attr_writes,
 };
 pub use capacity::{Bound, Capacity, CapacityOf, CapacityWait, ParamOf, SiteQueues, WhileFull};
 pub use contracts::{ContractClass, Contracts, OverrideRoles};
@@ -87,8 +88,8 @@ pub use ownership::{LocalOrigins, Origins, ResultOf, ReturnOrigins};
 pub use query::{CallerSite, Callers, CallsByCaller, ChangeChain, HandedChange, ParamChange};
 pub use readonly::container_mutator;
 pub use readonly::{
-    CacheDecorator, CachedResult, ContainerFamily, ContainerKind, ContractSharing, FamilyLevel,
-    FamilyRole, ProtectedReturn, ReturnStep, Shared,
+    CachedResult, ContainerFamily, ContainerKind, ContractSharing, FamilyLevel, FamilyRole, Keeper,
+    ProtectedReturn, ResultCache, ReturnStep, Shared,
 };
 pub use report::{BoundaryReport, boundary_reports, boundary_reports_in};
 pub use resolver::{
@@ -280,6 +281,17 @@ pub const WITNESS_LIMIT: usize = 8;
 /// parameter on.
 pub const PROVIDED_LIMIT: usize = 16;
 pub const PROVIDED_CHAIN_LIMIT: usize = 32;
+
+/// What a function's own calls of one of its parameters have in common
+/// ([`EffectSummary::param_calls`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamCall {
+    /// The guards every call of it needs, in the function's terms.
+    pub guards: EffectGuards,
+    /// A call that can be no other value returned whenever the function returns normally.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_every_return: bool,
+}
 
 /// The execution effects a function has run whenever it returns normally, each by a chain on
 /// which every call is made on every path that returns (exception edges included), every
@@ -1252,6 +1264,11 @@ pub struct EffectSummary {
     /// What the function has run whenever it returns normally ([`MustExec`]); `None` when it
     /// established nothing, or when no enabled rule reads it ([`OptInFacts::must_effects`]).
     pub must_exec: Option<Box<MustExec>>,
+    /// The parameters (by position) the function calls itself and hands on to no call
+    /// ([`ParamCall`]); `None` for none. A caller handing it a function reads them at the site of
+    /// that function ([`CallSite::handed_by`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_calls: Option<Box<BTreeMap<u8, ParamCall>>>,
 
     // Family 1: Mutation & State Effect (MUT1xx / MUT2xx)
     pub mutates_params: u64,
@@ -1404,12 +1421,21 @@ pub struct EffectSummary {
     /// producer itself (`MUT202`; seeded by the declared producers it returns from, propagated
     /// from the project callees whose result it returns). Boxed: few functions have one.
     pub returns_protected: Option<Box<ProtectedReturn>>,
+    /// The positions of the fixed-length tuples the function returns and what the value at each
+    /// shares (`MUT202` / `MUT114` return flow by position; `returns_protected` is the value of the
+    /// other exits). Boxed: few functions have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_items: Option<Box<readonly::ReturnedItems>>,
     /// `invalidation` contracts (bits) whose invalidators every normal path of the function
     /// reaches, directly or through calls (`MUT208`; propagated).
     pub must_invalidate: u64,
     /// Writes to `invalidation` targets that some normal path leaves unannounced: the function's
     /// own, and those the private helpers it calls pass up (`MUT208`; propagated).
     pub unmet_invalidation: BTreeSet<UnmetWrite>,
+    /// `invalidation` contracts (bits) whose `exempt-writers` name the function and whose
+    /// writes some normal path would leave unannounced without that: the writes of
+    /// [`Self::unmet_invalidation`] its exemption removes (`unused-allowances`; propagated).
+    pub exempt_unannounced: u64,
     /// Parameters the function may keep beyond the call: stored in an object, a container, a
     /// global, or a closure cell, yielded, captured by a closure, handed to code heki does not
     /// follow, or to a project function that keeps them. Reading, writing, or passing a
@@ -1516,13 +1542,16 @@ pub struct EffectSummary {
     /// generator; its body runs where the generator is iterated.
     pub is_generator: bool,
     pub is_cached_property: bool,
-    pub is_lru_cache: bool,
+    /// What keeps the function's results for later calls with the same arguments: a
+    /// `functools` cache by its decorator's name, or a memo the function fills itself (local).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_cache: Option<ResultCache>,
     /// What running the function's body runs of a call cycle (`EFF114`; propagated, computed
     /// only while the rule runs: [`OptInFacts::call_cycles`]; `None`: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_cycle: Option<CallCycle>,
-    /// A `functools` cache keeps the function's results, each a builtin container of one kind
-    /// (`MUT114`; a local fact, never propagated).
+    /// A cache keeps the function's results, each a builtin container of one kind (`MUT114`'s
+    /// exact claim; a local fact, never propagated).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_result: Option<readonly::CachedResult>,
     /// Module-relative class qualname of a method (`Outer.Inner`), as in `IrFunction`.
@@ -1556,7 +1585,8 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_order: Option<Box<order_flow::SetOrderFacts>>,
     /// What the contracts with `include-overrides` say of the function as an override
-    /// ([`Contracts::override_roles`]; a local fact, `None` while they say nothing).
+    /// ([`Contracts::override_roles`]), and the writer contexts its exempting decorators give
+    /// ([`Contracts::decorated_writer_contexts`]); a local fact, `None` while they say nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_roles: Option<Box<OverrideRoles>>,
 }
@@ -2161,6 +2191,9 @@ impl EffectSummary {
         if let Some(r) = &mut out.returns_protected {
             zero_hop_spans(&mut r.chain);
         }
+        if let Some(items) = &mut out.returned_items {
+            items.without_locations();
+        }
         out.unresolved_write_sites = out
             .unresolved_write_sites
             .into_iter()
@@ -2760,6 +2793,11 @@ pub struct CallSite {
     /// The calling function may return the call's result, through this step (`MUT202` return
     /// flow: a read-only callee makes the caller a producer).
     pub returned: Option<ReturnStep>,
+    /// Every flow of the call's result when the caller's returned value holds it at a position of
+    /// a tuple or reads a position of it (`return helper(), x`, `return helper()[1]`). Boxed: few
+    /// sites have any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_flows: Option<Box<Vec<readonly::ItemFlow>>>,
     /// What follows the call on every normal path of the caller (`MUT208`; only computed when
     /// an `invalidation` contract is configured).
     pub flow: Option<SiteFlow>,
@@ -2793,6 +2831,11 @@ pub struct CallSite {
     /// `sorted(xs, key=f)`). Run on a worker, the callees take the positional arguments after
     /// it; through a sync facade or per item, none of the call's.
     pub handed_callable: Option<u8>,
+    /// For a callable a project callee runs through the parameter it binds (`Runner::Helper`):
+    /// that callee as the call binds it, read with its facts of its own calls of the parameter
+    /// ([`ProjectIndex::handed_call`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_by: Option<Box<HandedBy>>,
     /// For a callable a builtin (`Runner::PerItem`) or a pool's worker (`Runner::Worker`:
     /// `ex.map(f, xs)`) calls once per item: the API and where it takes the items from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2949,10 +2992,23 @@ pub enum Runner {
     /// value of the caller.
     PerItem,
     /// On the caller's thread, by a project callee it is handed to, through the parameter that
-    /// callee calls (`each(xs, visit)` calling `visit`): whether, on which paths, and how often
-    /// the callee calls it are the callee's, so no fact of the site holds on every path. A callee
-    /// run on a worker runs it there (`Runner::Worker`).
+    /// callee calls (`each(xs, visit)` calling `visit`): whether and on which paths the callee
+    /// calls it are the callee's facts of its own calls of the parameter, which the site reads
+    /// through [`CallSite::handed_by`]; how often it calls it is not modeled. A callee run on a
+    /// worker runs it there (`Runner::Worker`).
     Helper,
+}
+
+/// The project callee that runs the callable of a site through its parameter `param`
+/// ([`CallSite::handed_by`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandedBy {
+    /// The callee, with the origins of its parameters at the call.
+    pub helper: BoundCallee,
+    pub param: u8,
+    /// The site names every function the value bound to `param` can be, and the call binds no
+    /// other project callee than `helper`.
+    pub complete: bool,
 }
 
 /// A builtin or a pool calling the callees of a site once per item ([`CallSite::per_item`]):
@@ -3212,6 +3268,11 @@ pub struct OptInTables {
     /// one needs besides its summary ([`OptInFacts::suggestions`]; [`AnnotationFacts`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub annotation_facts: BTreeMap<String, AnnotationFacts>,
+    /// The decorators an `exempt-decorators` entry lists that each function carries
+    /// ([`Contracts::exempt_decorators`]; local, IR-free). The contracts read them across files:
+    /// a helper that only runs inside exempt functions is allowed.
+    #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
+    pub exempt_marks: FxHashMap<FuncKey, Vec<exempt_marks::ExemptMark>>,
     /// The module-level values whose displays hold lambdas ([`lambdas::held_lambdas`]; empty
     /// unless an effect boundary has a lambda scope, [`Contracts::lambda_scopes`]). Read through
     /// [`FileSummary::lambda_holders`].
@@ -3285,6 +3346,11 @@ impl FileSummary {
     /// The opt-in tables of the file, made when it first has one of their facts.
     pub(crate) fn opt_in_tables_mut(&mut self) -> &mut OptInTables {
         self.opt_in_tables.get_or_insert_with(Box::default)
+    }
+
+    /// [`OptInTables::exempt_marks`].
+    pub fn exempt_marks(&self) -> impl Iterator<Item = (&FuncKey, &[exempt_marks::ExemptMark])> {
+        (self.opt_in_tables.iter()).flat_map(|t| t.exempt_marks.iter().map(|(k, m)| (k, &m[..])))
     }
 
     /// [`OptInTables::kept_removals`] (none while the facts are not computed).
@@ -3849,6 +3915,7 @@ impl ProjectIndex {
                             site,
                             bc,
                             facts.exec_guards.get(&e),
+                            (self.handed_call(site)).map(|(by, call)| (&by.helper, &call.guards)),
                             &self.param_capacities,
                         ) else {
                             continue;
@@ -3914,6 +3981,32 @@ impl ProjectIndex {
     /// Final summary of `func`, if known.
     pub fn summary(&self, func: &FuncKey) -> Option<&EffectSummary> {
         self.shared_summary(func).map(Arc::as_ref)
+    }
+
+    /// The project callee running the callable of `site` through its parameter, with its facts
+    /// of its own calls of that parameter ([`CallSite::handed_by`], [`EffectSummary::param_calls`]),
+    /// when it has them.
+    pub(crate) fn handed_call<'s>(
+        &'s self,
+        site: &'s CallSite,
+    ) -> Option<(&'s HandedBy, &'s ParamCall)> {
+        let by = (site.handed_by.as_deref()).filter(|_| site.runner == Runner::Helper)?;
+        let calls = self.summary(&by.helper.callee)?.param_calls.as_deref()?;
+        Some((by, calls.get(&by.param)?))
+    }
+
+    /// [`CallSite::runs_targets_here`], or a callable a project helper the call names alone runs on
+    /// every normal return of its own ([`Self::handed_call`]): then the site's completeness and
+    /// paths are about its targets' bodies too.
+    pub(crate) fn runs_targets_at(&self, site: &CallSite) -> bool {
+        site.runs_targets_here()
+            || (site.role == SiteRole::Call
+                && self.handed_call(site).is_some_and(|(by, call)| {
+                    by.complete
+                        && call.on_every_return
+                        && (self.summary(&by.helper.callee))
+                            .is_some_and(|h| !h.decorator_may_replace)
+                }))
     }
 
     /// The final `MUT119` fact of `func` ([`fresh::FreshReturns::resolved`]), if it has one.

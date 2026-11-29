@@ -904,6 +904,11 @@ pub struct IrFunction {
     /// instructions keep the spans of its statements.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub finally_bodies: Vec<Span>,
+    /// The blocks a `raise` statement naming what it raises ends, in order, with the cause of
+    /// `raise ... from` when it names one. A failed `assert` also ends in a `Raise`, of the
+    /// message, but raises `AssertionError` with it: no entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raises: Vec<(BlockId, Option<VarId>)>,
     pub blocks: Vec<BasicBlock>,
     pub loops: Vec<NaturalLoop>,
     pub loop_carried: Vec<LoopCarriedInfo>,
@@ -922,9 +927,29 @@ pub struct IrFunction {
     /// The scope whose code makes this one: the function, class body, or module body holding
     /// its `def`, `class`, `lambda`, or comprehension (`None` for the module body). The
     /// functions around a scope are not always those its qualname names: a definition under a
-    /// `global` declaration of its name is named as a module-level one.
+    /// `global` declaration of its name is named as a module-level one. It is an earlier
+    /// function of the module: a scope's id is taken before its body is lowered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enclosing: Option<FunctionId>,
+    /// Each decorator as a [`Mark`], in the order of [`Self::decorators`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decorator_marks: Vec<Mark>,
+    /// A module or class body: the marks its last `pytestmark = ...` statement assigns, each
+    /// element of a list or tuple display (or the one value) with its source text. None when
+    /// that statement is under a condition, a loop, or a `try`, or another binding of the name
+    /// follows it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pytestmark: Vec<(String, Mark)>,
+}
+
+/// A decorator, or an element of a `pytestmark` assignment: where it is written, and whether it
+/// is a call passing one non-empty string literal and nothing else
+/// (`@pytest.mark.allow_fail("the plugin calls fail")`), the reason an `exempt-decorators`
+/// entry asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub span: Span,
+    pub states_reason: bool,
 }
 
 impl IrFunction {
@@ -1262,13 +1287,29 @@ impl ModuleIr {
             .map(|t| t.2.as_str())
     }
 
-    /// The spans of the annotations function `id` evaluates ([`Self::annotations`]), in order.
-    pub fn annotations_of(&self, id: FunctionId) -> impl Iterator<Item = Span> + '_ {
-        let start = self.annotations.partition_point(|a| a.0 < id);
-        self.annotations[start..]
-            .iter()
-            .take_while(move |a| a.0 == id)
-            .map(|&(_, span)| span)
+    /// Whether `span` lies inside an annotation function `id` evaluates ([`Self::annotations`]).
+    pub fn in_annotation(&self, id: FunctionId, span: Span) -> bool {
+        let before = (self.annotations).partition_point(|a| (a.0, a.1.start) <= (id, span.start));
+        before > 0 && {
+            let (of, annotation) = self.annotations[before - 1];
+            of == id && span.end <= annotation.end
+        }
+    }
+
+    /// The captures `captured` of a `MakeClosure` of function `id` at `span` that are the
+    /// annotations it evaluates for the `def` it makes ([`Self::annotations`]): the builder
+    /// appends them after the cells and the defaults, which the object made holds too.
+    pub fn annotation_values<'c>(
+        &self,
+        id: FunctionId,
+        captured: &'c [VarId],
+        span: Span,
+    ) -> &'c [VarId] {
+        let start = (self.annotations).partition_point(|a| (a.0, a.1.start) < (id, span.start));
+        let count = (self.annotations[start..].iter())
+            .take_while(|a| a.0 == id && a.1.end <= span.end)
+            .count();
+        &captured[captured.len().saturating_sub(count)..]
     }
 
     pub fn all_a1_hazards(&self) -> Vec<(&IrFunction, &A1Hazard)> {

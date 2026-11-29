@@ -28,7 +28,7 @@ use heki_semantic::SemanticModel;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 
 /// Directories skipped during discovery unless `exclude` replaces this list (Ruff-style).
@@ -254,8 +254,8 @@ pub fn display_path(path: &Path) -> PathBuf {
 
 /// The project root of a run from `working_dir` whose first path is `start` (a file or a
 /// directory): the nearest directory at or above `start` holding a configuration file
-/// ([`CONFIG_MARKERS`]), searched up to the top of the enclosing Git working tree (the directory
-/// holding `.git`; a configuration above it belongs to another project). Without one, the root is
+/// ([`CONFIG_MARKERS`]), searched up to the top of the enclosing Git working tree
+/// ([`working_tree_top`]; a configuration above it belongs to another project). Without one, the root is
 /// `working_dir` when that holds `start`, as Ruff and ty take it, but never a directory above the
 /// top of the working tree: then the top itself. Outside both, it is `start`'s own directory.
 pub fn find_root(start: &Path, working_dir: &Path) -> PathBuf {
@@ -270,6 +270,23 @@ struct FoundRoot {
     marked: bool,
 }
 
+/// Whether `dir` holds a repository as Git tells one: a `.git` directory with `HEAD`, `objects`,
+/// and `refs`, or a `.git` file naming the repository of a worktree or a submodule. Git takes any
+/// other `.git` for no repository, and so does heki.
+fn holds_repository(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    if git.is_file() {
+        return std::fs::read(&git).is_ok_and(|text| text.starts_with(b"gitdir: "));
+    }
+    git.join("HEAD").is_file() && git.join("objects").is_dir() && git.join("refs").is_dir()
+}
+
+/// The top of the Git working tree that holds `dir`: the nearest directory at or above it that
+/// holds a repository ([`holds_repository`]).
+fn working_tree_top(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|d| holds_repository(d))
+}
+
 fn locate_root(start: &Path, working_dir: &Path) -> FoundRoot {
     let start = canonical_or_given(start);
     let dir = if start.is_dir() {
@@ -277,7 +294,7 @@ fn locate_root(start: &Path, working_dir: &Path) -> FoundRoot {
     } else {
         start.parent().map(Path::to_path_buf).unwrap_or_default()
     };
-    let mut git_top = None;
+    let git_top = working_tree_top(&dir);
     for d in dir.ancestors() {
         if CONFIG_MARKERS.iter().any(|m| d.join(m).exists()) {
             return FoundRoot {
@@ -285,8 +302,7 @@ fn locate_root(start: &Path, working_dir: &Path) -> FoundRoot {
                 marked: true,
             };
         }
-        if d.join(".git").exists() {
-            git_top = Some(d);
+        if Some(d) == git_top {
             break;
         }
     }
@@ -393,24 +409,212 @@ pub fn exclude_set(cfg: &HekiConfig) -> Result<GlobSet, ProjectError> {
 /// files the walk reads besides it).
 pub const IGNORE_FILES: &[&str] = &[".gitignore", ".ignore", ".hekiignore"];
 
-/// The walk of a directory `collect_files` makes: hidden files and directories, `.gitignore`
-/// (inside a Git repository), `.ignore`, and `.hekiignore` files leave entries out.
-fn walk(dir: &Path) -> ignore::WalkBuilder {
-    let mut builder = ignore::WalkBuilder::new(dir);
-    builder.add_custom_ignore_filename(".hekiignore");
+/// Where the ignore files that apply to a walk of the directory `dir` (canonical) start, and
+/// whether that is in a Git working tree: the top of the working tree that holds the project root
+/// `root`, as Git reads the ignore files of a working tree up to its top, and outside one the root
+/// itself (`dir` itself when it is outside the root).
+fn ignore_scope(dir: &Path, root: &Path) -> (PathBuf, bool) {
+    let base = if dir.starts_with(root) { root } else { dir };
+    match working_tree_top(base) {
+        Some(top) => (top.to_path_buf(), true),
+        None => (base.to_path_buf(), false),
+    }
+}
+
+/// The ignore files a walk of `dir` reads, from `dir` down: `.ignore` and `.hekiignore`, and in a
+/// Git working tree (`in_working_tree`) `.gitignore`, `.git/info/exclude`, and the global
+/// excludes file (`core.excludesFile`, whose patterns are relative to `dir`), as Git reads them.
+/// A `.git` above `dir` does not make a working tree: [`working_tree_top`] decides.
+fn read_ignore_files(builder: &mut ignore::WalkBuilder, dir: &Path, in_working_tree: bool) {
     builder
+        .add_custom_ignore_filename(".hekiignore")
+        .parents(false)
+        .git_ignore(in_working_tree)
+        .git_exclude(in_working_tree)
+        .git_global(in_working_tree)
+        .current_dir(dir);
+}
+
+/// What the ignore files of `scope` and below say of a path relative to it, as a walk of `scope`
+/// judges it (the directories on the way included).
+fn ignore_rules(scope: &Path, in_working_tree: bool) -> ignore::IncrementalIgnore {
+    let mut builder = ignore::WalkBuilder::new(scope);
+    read_ignore_files(&mut builder, scope, in_working_tree);
+    builder.build_matchers().swap_remove(0)
+}
+
+/// The ignore files that apply to a walk of the directory `dir` (canonical) besides those of
+/// `dir` and below: those of `scope` ([`ignore_scope`]) and of the directories on the way from it
+/// to `dir`, with that way, and the working trees below a scope outside any ([`NestedTrees`]). A
+/// directory on the way, or `dir`, that those ignore files leave out (or a hidden one) starts the
+/// scope itself: the walk was given what is below it. The rules are `None` when the scope is
+/// `dir`.
+fn ignore_rules_above(
+    dir: &Path,
+    mut scope: PathBuf,
+    in_working_tree: bool,
+) -> (
+    Option<NestedTrees>,
+    Option<(ignore::IncrementalIgnore, PathBuf)>,
+) {
+    loop {
+        let on_the_way = dir
+            .strip_prefix(&scope)
+            .unwrap_or(Path::new(""))
+            .to_path_buf();
+        let mut nested = (!in_working_tree).then(|| NestedTrees::new(scope.clone()));
+        if on_the_way.as_os_str().is_empty() {
+            return (nested, None);
+        }
+        let mut rules = ignore_rules(&scope, in_working_tree);
+        let mut walked = PathBuf::new();
+        let left_out = on_the_way.components().find_map(|c| {
+            walked.push(c);
+            let left_out = rules.matched(&walked, true).is_ignore()
+                || nested.as_mut().is_some_and(|n| n.ignores(&walked, true));
+            left_out.then(|| walked.clone())
+        });
+        match left_out {
+            Some(left_out) => scope.push(left_out),
+            None => return (nested, Some((rules, on_the_way))),
+        }
+    }
+}
+
+/// The Git working trees below the scope of a walk that is outside any working tree. The ignore
+/// crate takes a `.git` above the walk for a repository, so the walk itself reads no Git ignore
+/// file; a working tree it enters ([`holds_repository`]) judges what is below it with its own
+/// files, those of `.git/info/exclude` and the global excludes file included, as Git reads them.
+/// Working trees inside it are the crate's to tell apart.
+struct NestedTrees {
+    scope: PathBuf,
+    /// The outermost working tree that holds each directory seen, relative to `scope` (empty for
+    /// the scope itself).
+    tree_of: FxHashMap<PathBuf, Option<PathBuf>>,
+    /// The rules of a working tree, from its top.
+    rules: FxHashMap<PathBuf, ignore::IncrementalIgnore>,
+}
+
+impl NestedTrees {
+    fn new(scope: PathBuf) -> Self {
+        Self {
+            scope,
+            tree_of: FxHashMap::default(),
+            rules: FxHashMap::default(),
+        }
+    }
+
+    /// The outermost working tree holding the directory `dir` (relative to the scope).
+    fn tree_holding(&mut self, dir: &Path) -> Option<PathBuf> {
+        if let Some(known) = self.tree_of.get(dir) {
+            return known.clone();
+        }
+        let tree = match dir.parent().and_then(|parent| self.tree_holding(parent)) {
+            Some(outer) => Some(outer),
+            None => holds_repository(&self.scope.join(dir)).then(|| dir.to_path_buf()),
+        };
+        self.tree_of.insert(dir.to_path_buf(), tree.clone());
+        tree
+    }
+
+    /// Whether the working tree that holds the parent of `rel` (relative to the scope) leaves it
+    /// out.
+    fn ignores(&mut self, rel: &Path, is_dir: bool) -> bool {
+        let Some(parent) = rel.parent() else {
+            return false;
+        };
+        let Some(tree) = self.tree_holding(parent) else {
+            return false;
+        };
+        let scope = &self.scope;
+        self.rules
+            .entry(tree.clone())
+            .or_insert_with(|| ignore_rules(&scope.join(&tree), true))
+            .matched(rel.strip_prefix(&tree).unwrap_or(rel), is_dir)
+            .is_ignore()
+    }
+}
+
+/// The walk of the directory `dir` that `collect_files` makes (`root`: the project root), by
+/// name when `sorted`: hidden files and directories, the entries of the ignore files of `dir` and
+/// below ([`read_ignore_files`]) and of those above it that apply ([`ignore_rules_above`]), those
+/// of the working trees below a scope that is outside any ([`NestedTrees`]), and the entries
+/// `keep` rejects are left out.
+fn walk(
+    dir: &Path,
+    root: &Path,
+    sorted: bool,
+    keep: impl Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static,
+) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
+    let mut builder = ignore::WalkBuilder::new(dir);
+    if sorted {
+        builder.sort_by_file_name(|a, b| a.cmp(b));
+    }
+    let canonical_dir = canonical_or_given(dir);
+    let (scope, in_working_tree) = ignore_scope(&canonical_dir, root);
+    let (nested, above) = ignore_rules_above(&canonical_dir, scope, in_working_tree);
+    let nested = nested.map(Mutex::new);
+    match above {
+        None if nested.is_none() => {
+            read_ignore_files(&mut builder, dir, in_working_tree);
+            builder.filter_entry(keep);
+        }
+        above => {
+            let (rules, on_the_way) = match above {
+                Some((rules, on_the_way)) => {
+                    // Every entry is judged as a walk of the scope judges it, the ignore files
+                    // of the directories on the way included.
+                    builder.standard_filters(false);
+                    (Some(Mutex::new(rules)), on_the_way)
+                }
+                None => {
+                    read_ignore_files(&mut builder, dir, in_working_tree);
+                    (None, PathBuf::new())
+                }
+            };
+            let dir = dir.to_path_buf();
+            builder.filter_entry(move |e| {
+                let rel = on_the_way.join(e.path().strip_prefix(&dir).unwrap_or(e.path()));
+                let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+                keep(e)
+                    && !rules.as_ref().is_some_and(|rules| {
+                        rules
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .matched(&rel, is_dir)
+                            .is_ignore()
+                    })
+                    && !nested.as_ref().is_some_and(|nested| {
+                        nested
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .ignores(&rel, is_dir)
+                    })
+            });
+        }
+    }
+    // Before its first entry, the walk reports the ignore files above `dir` it could not read;
+    // none of them applies.
+    let mut started = false;
+    builder.build().filter(move |entry| {
+        started |= entry.is_ok();
+        started
+    })
 }
 
 /// [`walk`] of `dir` that never enters a directory `exclude` leaves out (it may not even be
 /// readable).
-fn walk_project(dir: &Path, root: &Path, exclude: &GlobSet) -> ignore::WalkBuilder {
-    let mut builder = walk(dir);
+fn walk_project(
+    dir: &Path,
+    root: &Path,
+    exclude: &GlobSet,
+    sorted: bool,
+) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
     let (dir_root, dir_exclude) = (root.to_path_buf(), exclude.clone());
-    builder.filter_entry(move |e| {
+    walk(dir, root, sorted, move |e| {
         !e.file_type().is_some_and(|t| t.is_dir())
             || !is_excluded(&rel_posix(e.path(), &dir_root), &dir_exclude)
-    });
-    builder
+    })
 }
 
 /// A file the walk keeps when no ignore file or `exclude` leaves it out.
@@ -434,7 +638,7 @@ pub fn collect_files(
             files.push(p.clone());
             continue;
         }
-        for entry in walk_project(p, root, exclude).build() {
+        for entry in walk_project(p, root, exclude, false) {
             let entry = entry.map_err(|cause| ProjectError::Walk {
                 path: p.clone(),
                 cause,
@@ -462,11 +666,9 @@ pub fn files_left_out(
     limit: usize,
     max_entries: usize,
 ) -> (Vec<PathBuf>, bool) {
-    let mut builder = walk_project(root, root, exclude);
-    builder.sort_by_file_name(|a, b| a.cmp(b));
     let mut found = Vec::new();
     let mut complete = true;
-    for (seen, entry) in builder.build().enumerate() {
+    for (seen, entry) in walk_project(root, root, exclude, true).enumerate() {
         if seen == max_entries || found.len() == limit {
             return (found, false);
         }
@@ -640,10 +842,7 @@ pub fn discovers(dir: &Path, root: &Path, exclude: &GlobSet, file: &Path) -> boo
         return true;
     }
     let target = on_disk.clone();
-    let mut builder = walk(dir);
-    builder.filter_entry(move |e| target.starts_with(e.path()));
-    builder
-        .build()
+    walk(dir, root, false, move |e| target.starts_with(e.path()))
         .flatten()
         .any(|e| e.path() == on_disk && e.depth() > 0)
 }
@@ -784,7 +983,7 @@ impl ProjectEnv {
                 .ok_or_else(|| ProjectError::TargetVersion(t.to_owned()))?,
             None => cfg.runtime_profile(),
         };
-        let kb = Self::catalog(&cfg)?;
+        let kb = Self::catalog(&root, &cfg)?;
         let soundness_kb = EffectiveSoundnessKb::load_builtin(runtime.python_version)?;
         let removed = opts.removed;
         let layout = ModuleLayout::detect_without(&root, &cfg, &|p| {
@@ -801,15 +1000,27 @@ impl ProjectEnv {
         })
     }
 
-    /// The ecosystem catalog of `cfg`: heki's own, with the configuration's
-    /// `[[ecosystem]]` entries over it.
-    pub fn catalog(cfg: &HekiConfig) -> Result<EffectiveEcosystemKb, ProjectError> {
+    /// How pytest runs the tests of the project at `root` ([`heki_kb::PytestSetup`]).
+    fn pytest_setup(root: &Path, cfg: &HekiConfig) -> heki_kb::PytestSetup {
+        heki_kb::PytestSetup {
+            declared: (cfg.declared.iter())
+                .flat_map(heki_env::Declared::distributions)
+                .cloned()
+                .collect(),
+            discovery_open: heki_env::pytest_discovery_open(root),
+        }
+    }
+
+    /// The ecosystem catalog of `cfg` for the project at `root`: heki's own, with the
+    /// configuration's `[[ecosystem]]` entries over it, under the project's pytest setup.
+    pub fn catalog(root: &Path, cfg: &HekiConfig) -> Result<EffectiveEcosystemKb, ProjectError> {
         let overrides = cfg
             .ecosystem
             .iter()
             .map(EcosystemPatch::try_from)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(EffectiveEcosystemKb::load_builtin(&overrides)?)
+        let kb = EffectiveEcosystemKb::load_builtin(&overrides)?;
+        Ok(kb.with_pytest(&Self::pytest_setup(root, cfg)))
     }
 }
 
@@ -1030,7 +1241,7 @@ impl Project {
             cfg.src == self.env.cfg.src && cfg.target_version == self.env.cfg.target_version,
             "the module names and the parse follow `src` and `target-version`"
         );
-        self.env.kb = ProjectEnv::catalog(&cfg)?;
+        self.env.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
         Ok(std::mem::replace(&mut self.env.cfg, cfg))
     }
 
@@ -1203,7 +1414,7 @@ impl Indexed {
         // comments are not among `diags`.
         let mut next = kept
             .iter()
-            .filter(|k| !is_suppression_report(&k.rule_code))
+            .filter(|k| !on_suppression_comment(&k.rule_code))
             .peekable();
         diags.retain(|d| next.next_if(|k| *k == d).is_none());
         let mut suppressed = diags;
@@ -1310,8 +1521,19 @@ pub const UNUSED_SUPPRESSION: &str = "unused-suppression";
 /// (`lint.require-suppression-codes`).
 pub const SUPPRESSION_WITHOUT_CODE: &str = "suppression-without-code";
 
-/// Whether `code` is the code of a report on a suppression comment, which no rule makes.
+/// The code of a report that a decorator an `exempt-decorators` entry lists states no reason
+/// where the entry asks for one.
+pub const EXEMPTION_WITHOUT_REASON: &str = "exemption-without-reason";
+
+/// Whether `code` is the code of a report on a suppression comment or an exempting decorator,
+/// which no rule makes and no suppression comment hides.
 pub fn is_suppression_report(code: &str) -> bool {
+    on_suppression_comment(code) || code == EXEMPTION_WITHOUT_REASON
+}
+
+/// Whether `code` is the code of a report on a suppression comment, which the suppressions add
+/// after the rules ran ([`retain_unsuppressed`]).
+fn on_suppression_comment(code: &str) -> bool {
     code == UNUSED_SUPPRESSION || code == SUPPRESSION_WITHOUT_CODE
 }
 
@@ -1345,6 +1567,8 @@ impl RulesRun<'_> {
         match code {
             UNUSED_SUPPRESSION => self.unused_reported(),
             SUPPRESSION_WITHOUT_CODE => self.codes_required(),
+            // Reported wherever a contract lists the decorator, whatever the rules that run.
+            EXEMPTION_WITHOUT_REASON => true,
             _ => find_rule(code)
                 .is_some_and(|r| crate::runs_on(self.selection, self.snapshot, r.code, rel_path)),
         }
@@ -1437,7 +1661,10 @@ fn retain_unsuppressed_recording<'f>(
     diags.retain(|d| {
         let mut kept = true;
         // A diagnostic on a path without a checked source has no suppressions: no iteration.
-        for (_, ign, suppressed) in ignores.get_mut(d.path.as_path()).into_iter() {
+        // A report on an exemption is no rule's to suppress.
+        let ignoring = ignores.get_mut(d.path.as_path());
+        let ignoring = ignoring.filter(|_| !is_suppression_report(&d.rule_code));
+        for (_, ign, suppressed) in ignoring.into_iter() {
             for i in ign.suppressing(d.line, &d.rule_code, &d.rule_slug) {
                 if judged {
                     suppressed[i].insert(d.rule_code.clone());
@@ -1533,43 +1760,120 @@ fn suppression_report(
             Some(vec![s.without(&file.source, &unused)]),
         )
     };
-    let (line, column) = lines.line_col(s.span.start);
-    Some(Diagnostic {
-        path: file.path.clone(),
-        line,
-        column,
-        span: s.span,
-        qualname: enclosing_function(file, lines, line).to_owned(),
-        rule_code: code.to_owned(),
-        rule_slug: setting.to_owned(),
+    let line = lines.line_col(s.span.start).0;
+    let qualname = enclosing_function(&file.ir, lines, line);
+    let report = SuppressionReport {
+        code,
+        setting,
         target,
-        severity: Severity::Error,
-        certainty: Certainty::Exact,
         message,
-        help: Some(help),
-        evidence: None,
-        blocker: None,
-        related: Vec::new(),
-        contract_locations: Vec::new(),
+        help,
         fix,
-        sites: 1,
-        unresolved_sites: Vec::new(),
-        fold_key: None,
-        open_records: Vec::new(),
-        contracts: Vec::new(),
-        contract_entries: Vec::new(),
-        allowed_examples: Vec::new(),
-        group: false,
-        key_target: None,
-        key_module: None,
-        fails_run_by_config: false,
-    })
+    };
+    Some(report.at(&file.path, lines, s.span, qualname))
 }
 
-/// The qualified name of the innermost function of `file` whose lines hold `line`.
-fn enclosing_function<'f>(file: &'f ParsedFile, lines: &LineIndex, line: u32) -> &'f str {
-    file.ir
-        .functions
+/// A report on a suppression comment or an exempting decorator, which no rule makes.
+struct SuppressionReport {
+    code: &'static str,
+    /// The setting or the key that asks for it (`require-suppression-codes`).
+    setting: &'static str,
+    target: String,
+    message: String,
+    help: String,
+    fix: Option<Vec<heki_diagnostics::TextEdit>>,
+}
+
+impl SuppressionReport {
+    /// The report at `span` of the file at `path` (whose lines are `lines`), in the function
+    /// `qualname`.
+    fn at(self, path: &Path, lines: &LineIndex, span: Span, qualname: &str) -> Diagnostic {
+        let (line, column) = lines.line_col(span.start);
+        let Self {
+            code,
+            setting,
+            target,
+            message,
+            help,
+            fix,
+        } = self;
+        Diagnostic {
+            path: path.to_path_buf(),
+            line,
+            column,
+            span,
+            qualname: qualname.to_owned(),
+            rule_code: code.to_owned(),
+            rule_slug: setting.to_owned(),
+            target,
+            severity: Severity::Error,
+            certainty: Certainty::Exact,
+            message,
+            help: Some(help),
+            evidence: None,
+            blocker: None,
+            related: Vec::new(),
+            contract_locations: Vec::new(),
+            fix,
+            sites: 1,
+            unresolved_sites: Vec::new(),
+            fold_key: None,
+            open_records: Vec::new(),
+            contracts: Vec::new(),
+            contract_entries: Vec::new(),
+            allowed_examples: Vec::new(),
+            group: false,
+            key_target: None,
+            key_module: None,
+            fails_run_by_config: false,
+        }
+    }
+}
+
+/// The reports on the decorators of `unit` that an `exempt-decorators` entry asking for a reason
+/// lists and that state none (`exemption-without-reason`): they exempt nothing from that entry.
+/// One per decorator written, however many functions carry it (a class's, a `pytestmark`).
+pub(crate) fn exemption_without_reason(
+    cx: &crate::CheckContext<'_>,
+    unit: &ModuleUnit<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let file = cx.index.files.get(&unit.input.path);
+    let mut reasonless: std::collections::BTreeMap<(u32, u32), &str> = Default::default();
+    for (_, marks) in file.into_iter().flat_map(|f| f.exempt_marks()) {
+        for m in marks.iter().filter(|m| !m.states_reason) {
+            reasonless.insert((m.span.start, m.span.end), &m.decorator);
+        }
+    }
+    if reasonless.is_empty() {
+        return;
+    }
+    let asking: FxHashSet<&str> = heki_env::exempt_decorators(cx.config)
+        .filter(|(_, _, e)| e.requires_reason())
+        .map(|(_, _, e)| e.name.as_str())
+        .collect();
+    for ((start, end), decorator) in reasonless {
+        if !asking.contains(decorator) {
+            continue;
+        }
+        let span = Span { start, end };
+        let line = unit.lines.line_col(start).0;
+        let report = SuppressionReport {
+            code: EXEMPTION_WITHOUT_REASON,
+            setting: "exempt-decorators",
+            target: decorator.to_owned(),
+            message: format!("`{decorator}` states no reason, so it exempts nothing"),
+            help: format!("pass the reason as its one argument: `@{decorator}(\"...\")`"),
+            fix: None,
+        };
+        let qualname = enclosing_function(unit.input.ir, &unit.lines, line);
+        out.push(report.at(&unit.input.path, &unit.lines, span, qualname));
+    }
+}
+
+/// The qualified name of the innermost function of `ir` whose lines hold `line`.
+fn enclosing_function<'f>(ir: &'f ModuleIr, lines: &LineIndex, line: u32) -> &'f str {
+    ir.functions
         .iter()
         .filter(|f| (lines.line(f.span.start)..=lines.line(f.span.end)).contains(&line))
         .min_by_key(|f| f.span.end - f.span.start)

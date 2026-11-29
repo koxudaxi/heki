@@ -72,6 +72,19 @@ impl InvalidationNames {
             || overrides_in(&self.exempt_writers, project, key)
     }
 
+    /// The places in `exempt-writers` of the entries naming the project function `key`, as
+    /// written or as an override ([`Self::exempts`]).
+    pub(crate) fn exempt_entries<'s>(
+        &'s self,
+        project: &'s ProjectDecls,
+        key: &'s FuncKey,
+    ) -> impl Iterator<Item = usize> + 's {
+        let (fqn, qualname) = (key.fqn(), key.qualname.as_str());
+        (self.exempt_writers.iter().enumerate())
+            .filter(move |(_, p)| p.names_def(&fqn, qualname) || p.overrides_in(project, key))
+            .map(|(position, _)| position)
+    }
+
     /// The first target naming attribute `attr` of an object of class `classes[0]` (`classes`:
     /// the class and its project bases): its place in `targets`, and its text as configured.
     ///
@@ -115,6 +128,9 @@ pub(crate) struct ConfigContracts {
     writers: Vec<Allowance>,
     /// The masks of [`Contracts::writer_contexts`] by name.
     writer_contexts: NameMasks,
+    /// Each `write-owners` contract's `exempt-decorators`, in configuration order
+    /// ([`Contracts::decorated_writer_contexts`]).
+    writer_decorators: Vec<Vec<heki_env::ExemptDecorator>>,
     /// Whether an `invalidation` or `write-owners` contract has `include-overrides`: only then
     /// may a function have [`Contracts::override_roles`].
     include_overrides: bool,
@@ -129,6 +145,8 @@ pub(crate) struct ConfigContracts {
     references: References,
     /// [`Contracts::marked_params`].
     marked_params: FxHashSet<String>,
+    /// [`Contracts::exempt_decorators`].
+    exempt_decorators: FxHashSet<String>,
     /// [`Contracts::any_callee_arguments`].
     any_callee_arguments: bool,
     /// [`Contracts::module_members`].
@@ -355,6 +373,9 @@ impl ConfigContracts {
             invalidators: NameMasks::default(),
             writers,
             writer_contexts: NameMasks::default(),
+            writer_decorators: (config.write_owners.iter())
+                .map(|r| r.exempt_decorators.clone())
+                .collect(),
             include_overrides,
             computed_reads: !boundary_reads.is_empty(),
             unresolved_reads: (last_names(reads.flat_map(|r| &r.targets), "read-owners.targets")?)
@@ -364,6 +385,7 @@ impl ConfigContracts {
             unresolved_calls: call_last_names(calls.flat_map(|r| &r.targets))?,
             references: counts_references(config),
             marked_params: marked_params(config),
+            exempt_decorators: heki_env::exempt_decorator_names(config).cloned().collect(),
             any_callee_arguments: call_target_texts(config).any(|t| names_every_callee(t)),
             module_members: call_target_texts(config).any(|t| {
                 split_arguments(t, "call-targets").is_ok_and(|(name, _)| name.contains(':'))
@@ -480,6 +502,13 @@ impl Contracts for ConfigContracts {
                 let forbidden = u64::from(a.has_forbidden() && a.in_scope(func)) << (bit + 1);
                 acc | allowed | forbidden
             })
+        })
+    }
+
+    fn decorated_writer_contexts(&self, marks: &[heki_effect::exempt_marks::ExemptMark]) -> u64 {
+        (self.writer_decorators.iter().enumerate()).fold(0, |acc, (k, entries)| {
+            let exempt = heki_effect::exempt_marks::exempting(entries, marks).next();
+            acc | u64::from(exempt.is_some()) << (2 * (k % 32))
         })
     }
 
@@ -602,6 +631,10 @@ impl Contracts for ConfigContracts {
 
     fn reference_reads(&self) -> bool {
         self.references == References::Reads
+    }
+
+    fn exempt_decorators(&self) -> &FxHashSet<String> {
+        &self.exempt_decorators
     }
 
     fn marked_params(&self) -> &FxHashSet<String> {
@@ -1000,6 +1033,7 @@ pub(crate) fn contract_table_of_rule(code: &str) -> Option<&'static str> {
         "EFF201" => "effect-boundaries",
         "MUT208" => "invalidation",
         "IMP201" | "IMP202" => "import-boundaries",
+        "EFF202" => "path-boundaries",
         _ => return None,
     })
 }

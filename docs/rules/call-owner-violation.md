@@ -23,11 +23,17 @@ the allowed callers and resolves to a target:
 - a module-level function (`pkg.util.reset_cache()`);
 - a class: constructing it or a subclass (`FinalFacts(...)`, `pkg.facts.FinalFacts(...)`,
   `cls(...)` in a class method, a value typed `type[FinalFacts]` or `typing.Type[FinalFacts]`,
-  `type(facts)(...)`), also for a dataclass or another class without an `__init__` of its own,
+  `type(facts)(...)`), by raising it (`raise FinalFacts`, `raise facts.FinalFacts`, a name bound
+  to it, a value typed `type[FinalFacts]`, and the cause of `raise ... from FinalFacts`: Python
+  calls a raised class with no arguments; the message of an `assert` is not raised), also for a dataclass or another class without an `__init__` of its own,
   through a `functools.partial` object holding the class (`make = partial(FinalFacts)`, then
   `make()`, reported at `make()`), and through a library method building an instance of its
   receiver's class without its `__init__` (a pydantic model's `FinalFacts.model_construct(...)`,
-  `FinalFacts.model_validate({...})` of a dict, `facts.model_copy(...)`); with
+  `FinalFacts.model_validate({...})` of a dict, `facts.model_copy(...)`), and through
+  `dataclasses.replace(facts, ...)` of a stdlib dataclass or `copy.replace(facts, ...)` of a
+  stdlib dataclass or a `NamedTuple`, which call the class of `facts` (a class along the MRO
+  defining its own `__replace__`, `_replace` or `_make` decides what `copy.replace` makes, and
+  such a call is not matched); with
   `subclasses = false`, constructing exactly the class;
 - what a property returns, called (`self.data_type(is_dict=True)` with a property `data_type`
   returning `type[DataType]` constructs `DataType`): the value the getter's return annotation
@@ -80,7 +86,8 @@ Calling a `functools.partial` object the function makes passes what the object h
 positions, and its keywords, which a keyword of the call replaces), then the call's arguments; a
 call unpacking a mapping over keywords the object holds is not followed. A pydantic model's
 `model_construct` passes its keywords to the fields, `model_validate` the entries of the dict it
-is passed, and `model_copy` those of `update`. A call that
+is passed, and `model_copy` those of `update`; `dataclasses.replace` and `copy.replace` pass
+their keywords to the fields. A call that
 raises `TypeError` instead of running the function (two keywords of one name, a parameter bound by a
 position, or the receiver, and a keyword, a keyword without `**kwargs` to land in, a position past
 the parameters without `*args`, a parameter without a default left unbound where no `*` unpacking or
@@ -95,7 +102,7 @@ the module body binds is read in the scope binding it without a position of its 
 reported there at the statement handing it on): passed to a call
 (`partial(decide)`, `register(self.decide)`, `field(default_factory=Rule)`), stored in an
 attribute, an item, or a global, returned, yielded, raised, or held by a display that is
-(`[decide]`, `{"a": decide}`), also through an import alias (`from pkg.core import decide as
+(`[decide]`, `{"a": decide}`; raising a class constructs it, a call), also through an import alias (`from pkg.core import decide as
 chosen`), a module alias (`run = core.decide`), or a module attribute (`core.decide`). A use that
 only names a class is no reference: an argument of `isinstance`, `issubclass`, another builtin that
 only inspects its arguments (`print`, `getattr`, `type`), `super`, `typing.TypeVar`,
@@ -118,7 +125,9 @@ argument of the class statement whose value is the class where the statement run
 `core.Base`, `Base[int]`, also through an import alias, a local alias, or a closure cell holding
 it; a parameter, a local, or a class-body name of the imported class's name is another value),
 matched as a construction is, so a base that is a subclass of the target counts unless
-`subclasses = false`; a keyword (`metaclass=Base`) is no base. It is reported at the base where
+`subclasses = false`; a keyword (`metaclass=Base`) is no base. A class target outside the project
+(`unittest.TestCase`) counts the same way: a base naming it, or, unless `subclasses = false`, a
+project class deriving from it in any module. It is reported at the base where
 the statement loads it, and at the class statement for a name an import or the module body
 binds, for the function running the class statement (a nested class: the function running the
 outer one).
@@ -131,8 +140,8 @@ named as a hand-on is: the object of an attribute access and a method's receiver
 operand (`f is decide`), a tested condition, an iterated, awaited, formatted, or `with` value, a
 dict display's key, the class of a class pattern (`case Keys():`), the types of an `except` clause
 an exception may reach, a decorator, a default of a function or lambda, a keyword of a class
-statement, and the cause of `raise ... from`, also through copies and the displays holding it.
-A class body or a module binding a name to the target (`model_type = Keys`, `Alias = Keys`) is a
+statement, and the cause of `raise ... from` that heki does not tie to a class (a class there is
+constructed), also through copies and the displays holding it. A class body or a module binding a name to the target (`model_type = Keys`, `Alias = Keys`) is a
 read too: the uses of a class attribute or a global are not all followed back to the target. No
 read: a call, an annotation, evaluated or not (`list[Keys]`), the values Python evaluates only
 when asked (a `type` statement's value, the bounds and defaults of type parameters), an import, a
@@ -242,7 +251,8 @@ Its premises:
   merged from several paths is enough. Whether the code it is handed to calls it is not part of
   the claim.
 - **Subclasses** (`references = "calls-and-bases"`): the value the class statement passes as a
-  base is the target class, typed where the statement runs. Established: a base heki cannot type
+  base is the target class, or a project class deriving from a class target outside the project,
+  typed where the statement runs. Established: a base heki cannot type
   (a parameter, a call's result, a value merged from paths that disagree) is no match. Whether
   the subclass is constructed is not part of the claim.
 - **Reads** (`references = "reads"`): the value named is the target, and it reaches, through

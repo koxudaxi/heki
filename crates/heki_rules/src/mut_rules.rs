@@ -10,14 +10,15 @@ use crate::{
 };
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
-use heki_effect::readonly::{self, Derivation};
+use heki_effect::exempt_marks::ExemptMark;
+use heki_effect::readonly::{self, Derivation, ItemPath, ProtectedReturn, ReturnedItems};
 use heki_effect::{
     AccessKind, ArgOrigin, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop, CallSite,
     CallTarget, Callee, Construction, ContractClass, ContractSharing, Delivery, ELEMENTS_PATH,
     EffectSummary, ExternalAccess, Facts, FuncKey, ITEMS_ATTR, ProjectDecls, ProjectIndex,
-    ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite,
-    Unresolved, Val, WriteKind, attr_writes, container_mutator, initializes_own_self,
-    is_initializer, self_attr_writes,
+    ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx, TypedFieldReadSite,
+    TypedFieldWriteSite, Unresolved, Val, WriteKind, attr_writes, container_mutator,
+    initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
@@ -1525,6 +1526,12 @@ pub(crate) struct Allowance {
     protocols: FxHashSet<String>,
     /// The protocols of each `allowed-protocols` entry, in list order.
     protocol_entries: Vec<FxHashSet<String>>,
+    /// `exempt-decorators`, in list order: a function carrying one of them (with a reason
+    /// where the entry asks for one) is allowed like an `allowed-*` function.
+    decorators: Vec<heki_env::ExemptDecorator>,
+    /// The listed decorators each project function carries ([`CheckContext::decorated_functions`]);
+    /// `None` while `decorators` is empty.
+    decorated: Option<DecoratedFunctions>,
     /// Where an access an entry allows is marked (`unused-allowances`).
     marks: OwnerMarks,
     /// With `unresolved = "report"`: the functions some code hands on as values
@@ -1928,6 +1935,8 @@ impl Allowance {
             own_receiver: false,
             protocols: FxHashSet::default(),
             protocol_entries: Vec::new(),
+            decorators: Vec::new(),
+            decorated: None,
             marks: OwnerMarks::default(),
             escaping: None,
         };
@@ -1964,9 +1973,18 @@ impl Allowance {
         self.exempts(key)
             || self.names_allowed(key)
             || self.targets.as_ref().is_some_and(|t| t.any(key))
+            || self.exempting_decorators(key).next().is_some()
     }
 
-    /// Mark the entries of `allowed-*` and `exempt-methods` that name `key`.
+    /// The positions of the `exempt-decorators` entries that exempt `key`.
+    fn exempting_decorators(&self, key: &FuncKey) -> impl Iterator<Item = usize> + '_ {
+        let marks = self.decorated.as_ref().and_then(|d| d.get(key));
+        let marks = marks.map_or(&[][..], Vec::as_slice);
+        heki_effect::exempt_marks::exempting(&self.decorators, marks)
+    }
+
+    /// Mark the entries of `allowed-*`, `exempt-methods`, and `exempt-decorators` that name or
+    /// exempt `key`.
     pub(crate) fn mark(&self, key: &FuncKey) {
         if !self.marks.is_on() {
             return;
@@ -1986,6 +2004,9 @@ impl Allowance {
                 self.marks.exempt.set(position);
             }
         }
+        for position in self.exempting_decorators(key) {
+            self.marks.decorators.set(position);
+        }
     }
 
     /// The same allowance, marking the entries that allow an access in `marks`.
@@ -1993,8 +2014,8 @@ impl Allowance {
         Self { marks, ..self }
     }
 
-    /// Whether the contract only narrows where it applies (`forbidden-*` without any `allowed-*`
-    /// or `exempt-methods`): it allows no function, so it judges no write outside the
+    /// Whether the contract only narrows where it applies (`forbidden-*` without any `allowed-*`,
+    /// `exempt-methods`, or `exempt-decorators`): it allows no function, so it judges no write outside the
     /// forbidden ones.
     pub(crate) fn only_forbids(&self) -> bool {
         !self.forbidden.is_empty()
@@ -2002,6 +2023,7 @@ impl Allowance {
             && self.exempt_names.is_empty()
             && self.exempt_patterns.is_empty()
             && self.targets.is_none()
+            && self.decorators.is_empty()
     }
 
     /// Whether `exempt-methods` names `key`.
@@ -2072,6 +2094,21 @@ impl Allowance {
         Self {
             protocols,
             protocol_entries: by_entry,
+            ..self
+        }
+    }
+
+    /// The same allowance, allowing the functions that carry a decorator of `entries`
+    /// (`exempt-decorators`); `decorated` says which ones each function carries
+    /// ([`decorated_for`]).
+    pub(crate) fn with_exempt_decorators(
+        self,
+        entries: &[heki_env::ExemptDecorator],
+        decorated: Option<DecoratedFunctions>,
+    ) -> Self {
+        Self {
+            decorators: entries.to_vec(),
+            decorated,
             ..self
         }
     }
@@ -3171,6 +3208,20 @@ pub(crate) fn escaping_for(
     strict.then(|| std::sync::Arc::clone(known.get_or_init(|| cx.escaping_functions().into())))
 }
 
+/// The listed decorators each project function carries ([`CheckContext::decorated_functions`]).
+pub(crate) type DecoratedFunctions = std::sync::Arc<FxHashMap<FuncKey, Vec<ExemptMark>>>;
+
+/// [`DecoratedFunctions`], for a contract with `exempt-decorators` `entries`, computed at most
+/// once per check (`known`).
+pub(crate) fn decorated_for(
+    cx: &CheckContext<'_>,
+    entries: &[heki_env::ExemptDecorator],
+    known: &std::cell::OnceCell<DecoratedFunctions>,
+) -> Option<DecoratedFunctions> {
+    (!entries.is_empty())
+        .then(|| std::sync::Arc::clone(known.get_or_init(|| cx.decorated_functions().into())))
+}
+
 /// Whether a contract reports the accesses heki cannot tie to a class (`unresolved`).
 pub(crate) fn reports_unresolved(
     value: Option<&str>,
@@ -3653,7 +3704,7 @@ pub(crate) fn mut201(
     );
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let escaping = std::cell::OnceCell::new();
+    let (escaping, decorated) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
     for (index, rule) in cx.config.write_owners.iter().enumerate() {
         let report_unresolved =
             reports_unresolved(rule.unresolved.as_deref(), "write-owners", &rule.name)?;
@@ -3691,6 +3742,10 @@ pub(crate) fn mut201(
                 "write-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_exempt_decorators(
+                &rule.exempt_decorators,
+                decorated_for(cx, &rule.exempt_decorators, &decorated),
+            )
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "write-owners",
@@ -4090,7 +4145,8 @@ impl ReadOnlyReturns {
             .flat_map(|f| &f.functions)
             .filter(|(k, s)| {
                 s.returns_protected.is_some()
-                    || s.is_lru_cache
+                    || s.result_cache.is_some()
+                    || s.returned_items.is_some()
                     || producers.names(&k.fqn(), &k.qualname) && property(k, s)
             })
             .map(|(k, _)| {
@@ -4359,6 +4415,8 @@ struct Mut202Fn<'a> {
     key: FuncKey,
     types: FxHashMap<VarId, Val>,
     ro: FxHashMap<VarId, Ro>,
+    /// The tuples each value may be, as project functions return them ([`Self::tuple_pass`]).
+    tuples: FxHashMap<VarId, TupleOrigins<'a>>,
     /// The function's call sites in the index, every role.
     sites: FnSites<'a, 'a>,
     /// The distinct facts of each project callee that the sites of one call run in the function
@@ -4372,6 +4430,73 @@ struct Mut202Fn<'a> {
     /// The project functions the function calls, by their dotted names (built on the first
     /// explanation of a `MUT114` report, [`Self::cached_function`]).
     callees_by_fqn: std::cell::OnceCell<FxHashMap<String, &'a FuncKey>>,
+}
+
+/// A tuple a project function returns, as one a value may be: the function's tuple positions, the
+/// position the value is at, and the call it returned from.
+#[derive(Debug, Clone)]
+struct TupleOrigin<'a> {
+    items: &'a ReturnedItems,
+    at: ItemPath,
+    call: std::rc::Rc<CallHop>,
+}
+
+impl PartialEq for TupleOrigin<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.items, other.items) && self.at == other.at && self.call == other.call
+    }
+}
+
+/// The tuples a value may be ([`TupleOrigin`]); past [`readonly::MAX_ITEM_ENTRIES`] of them,
+/// `open`: a tuple whose positions are unknown.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct TupleOrigins<'a> {
+    of: Vec<TupleOrigin<'a>>,
+    open: bool,
+}
+
+impl<'a> TupleOrigins<'a> {
+    fn is_empty(&self) -> bool {
+        self.of.is_empty() && !self.open
+    }
+
+    fn add(&mut self, origin: TupleOrigin<'a>) {
+        if self.open || self.of.contains(&origin) {
+            return;
+        }
+        if origin.items.open || self.of.len() == readonly::MAX_ITEM_ENTRIES {
+            *self = Self {
+                of: Vec::new(),
+                open: true,
+            };
+            return;
+        }
+        self.of.push(origin);
+    }
+
+    fn join(&mut self, other: &Self) {
+        if other.open {
+            self.open = true;
+            self.of.clear();
+        }
+        for origin in &other.of {
+            self.add(origin.clone());
+        }
+    }
+
+    /// The tuples at position `index` of these.
+    fn at(&self, index: usize) -> Self {
+        let mut out = Self {
+            of: Vec::new(),
+            open: self.open,
+        };
+        for o in &self.of {
+            if let Some(at) = o.at.child(index).filter(|at| o.items.is_tuple(*at)) {
+                out.add(TupleOrigin { at, ..o.clone() });
+            }
+        }
+        out
+    }
 }
 
 /// Per call ([`CallSite::of_call`]) and project callee, the distinct facts of the callee that the
@@ -4467,6 +4592,7 @@ impl<'a> Mut202Fn<'a> {
             key,
             types: tcx.infer(f),
             ro: FxHashMap::default(),
+            tuples: FxHashMap::default(),
             facts_by_call: std::cell::OnceCell::new(),
             cached: std::cell::OnceCell::new(),
             shape: std::cell::OnceCell::new(),
@@ -4737,23 +4863,24 @@ impl<'a> Mut202Fn<'a> {
             Callee::Project(keys, _) => keys.iter().find_map(|k| {
                 let fqn = k.fqn();
                 let summary = self.cx.index.summary(k);
-                if summary.is_some_and(|s| s.is_lru_cache) {
+                let cache = summary.and_then(|s| s.result_cache.as_ref());
+                let kept_by = |cache: &ResultCache| {
                     let cached = ContractSharing::default();
-                    return Ro::new(fqn, false, Shared::produced(true), cached, vec![]);
+                    Ro::new(fqn.clone(), false, cache.shared(), cached, vec![])
+                };
+                // The order of `callgraph`'s return flow: a `functools` cache, a declared
+                // producer, a memo the function fills itself, a wrapper.
+                if let Some(cache @ ResultCache::Decorator) = cache {
+                    return kept_by(cache);
                 }
                 if let Some(c) = self.returns.producers.protecting(&fqn, &k.qualname) {
                     return Ro::produced(fqn, c, vec![]);
                 }
+                if let Some(memo) = cache {
+                    return kept_by(memo);
+                }
                 let r = summary?.returns_protected.as_ref()?;
-                let mut via = vec![CallHop {
-                    caller: self.key.clone(),
-                    callee: fqn,
-                    span,
-                    path: self.unit.input.path.clone(),
-                }];
-                via.extend(heki_effect::owned_chain(&r.chain));
-                let contracts = r.contracts.clone();
-                Ro::new(r.producer.clone(), r.declared, r.shared, contracts, via)
+                Self::returned_ro(self.call_hop(k, span), r)
             }),
             Callee::External(sym) => (self.returns.producers.protecting(sym, sym))
                 .and_then(|c| Ro::produced(sym.clone(), c, vec![])),
@@ -4761,11 +4888,141 @@ impl<'a> Mut202Fn<'a> {
         }
     }
 
+    fn call_hop(&self, callee: &FuncKey, span: Span) -> CallHop {
+        CallHop {
+            caller: self.key.clone(),
+            callee: callee.fqn(),
+            span,
+            path: self.unit.input.path.clone(),
+        }
+    }
+
+    /// The origin of a value a project function returns, `r`, reached through `call`.
+    fn returned_ro(call: CallHop, r: &ProtectedReturn) -> Option<Ro> {
+        let mut via = vec![call];
+        via.extend(heki_effect::owned_chain(&r.chain));
+        let contracts = r.contracts.clone();
+        Ro::new(r.producer.clone(), r.declared, r.shared, contracts, via)
+    }
+
+    /// The tuples the project functions `callee` names return, called at `span`. A cached
+    /// function's or a declared producer's result is shared as a whole ([`Self::producer`]).
+    fn returned_tuples(&self, callee: &Callee, span: Span) -> TupleOrigins<'a> {
+        let mut out = TupleOrigins::default();
+        let Callee::Project(keys, _) = callee else {
+            return out;
+        };
+        let summaries = keys
+            .iter()
+            .filter_map(|k| Some((k, self.cx.index.summary(k)?)));
+        for (k, summary) in summaries {
+            let produced = summary.result_cache.is_some()
+                || (self.returns.producers)
+                    .protecting(&k.fqn(), &k.qualname)
+                    .is_some();
+            if let Some(items) = summary.returned_items.as_deref().filter(|_| !produced) {
+                let call = std::rc::Rc::new(self.call_hop(k, span));
+                out.add(TupleOrigin {
+                    items,
+                    at: ItemPath::ROOT,
+                    call,
+                });
+            }
+        }
+        out
+    }
+
+    /// The position a subscript reads of a tuple (`t[1]`, an item of target unpacking).
+    fn position(&self, index: VarId, is_slice: bool) -> Option<usize> {
+        let index = self.ix.shape.int_const(index).filter(|_| !is_slice)?;
+        usize::try_from(index).ok()
+    }
+
+    /// One pass of the tuples a value may be over the block `bb`, from the project calls and
+    /// property reads returning them, through copies, phis and reads of their positions; whether
+    /// any grew. They only grow, each value's to a bounded number ([`Self::propagate`]).
+    fn tuple_pass(&mut self, bb: BlockId) -> bool {
+        let mut changed = false;
+        let block = self.f.block(bb);
+        for phi in &block.phis {
+            let mut joined = TupleOrigins::default();
+            for (_, v) in &phi.incoming {
+                if let Some(t) = self.tuples.get(v) {
+                    joined.join(t);
+                }
+            }
+            changed |= self.grow_tuples(phi.dst, &joined);
+        }
+        for inst in &block.insts {
+            let Some(dst) = inst.kind.dst() else {
+                continue;
+            };
+            let found = match &inst.kind {
+                InstKind::Copy { src, .. } => self.tuples.get(src).cloned(),
+                InstKind::SubscriptLoad {
+                    obj,
+                    index,
+                    is_slice,
+                    ..
+                } => (self.position(*index, *is_slice))
+                    .and_then(|i| Some(self.tuples.get(obj)?.at(i))),
+                InstKind::AttrLoad { obj, attr, .. }
+                    if self.returns.getters.contains(attr.as_str()) =>
+                {
+                    (self.tcx.resolve_attr_load(self.types.get(obj), attr))
+                        .map(|getter| self.returned_tuples(&getter, inst.span))
+                }
+                InstKind::Call { .. } | InstKind::MethodCall { .. } => self
+                    .call_of(inst)
+                    .map(|call| self.returned_tuples(&call.callee, inst.span)),
+                _ => None,
+            };
+            if let Some(found) = found {
+                changed |= self.grow_tuples(dst, &found);
+            }
+        }
+        changed
+    }
+
+    fn grow_tuples(&mut self, var: VarId, found: &TupleOrigins<'a>) -> bool {
+        if found.is_empty() {
+            return false;
+        }
+        let entry = self.tuples.entry(var).or_default();
+        let before = entry.clone();
+        entry.join(found);
+        *entry != before
+    }
+
+    /// The origin of what position `index` of a value that may be the tuples `tuples` holds:
+    /// only what the tuples hold there, never the value another exit of the same functions
+    /// returns (a read at a position names one of the tuple's values).
+    fn read_position(&self, tuples: &TupleOrigins<'a>, index: usize) -> Option<Ro> {
+        if tuples.open {
+            return None;
+        }
+        (tuples.of.iter())
+            .filter_map(|o| {
+                let fact = o.items.at(o.at.child(index)?)?;
+                Self::returned_ro((*o.call).clone(), fact)
+            })
+            .reduce(|a, b| a.join(&b))
+    }
+
     /// Value produced by one instruction from read-only operands (the derivations of
     /// `heki_effect::readonly`, which the return flow applies backward).
     fn transfer(&self, inst: &Inst) -> Option<Ro> {
         match &inst.kind {
             InstKind::Copy { src, .. } => self.ro.get(src).cloned(),
+            InstKind::SubscriptLoad {
+                obj,
+                index,
+                is_slice,
+                ..
+            } if self.tuples.contains_key(obj) && self.position(*index, *is_slice).is_some() => {
+                let index = self.position(*index, *is_slice)?;
+                self.read_position(&self.tuples[obj], index)
+            }
             InstKind::SubscriptLoad { obj, .. } => {
                 let class = match self.types.get(obj) {
                     Some(Val::Inst(class, _)) => Some(class.as_str()),
@@ -4806,23 +5063,21 @@ impl<'a> Mut202Fn<'a> {
                 if let Some(r) = self.producer(&call.callee, inst.span) {
                     return Some(r);
                 }
-                let (operand, method) = match call.recv {
+                let (operand, method, own_items) = match call.recv {
                     Some((recv, method)) if self.ro.contains_key(&recv) => {
-                        (Some(recv), Some(method))
+                        let own_items = call.args.len() > 1 || !call.kwargs.is_empty();
+                        (recv, Some(method), own_items)
                     }
-                    _ => (
-                        call.args
-                            .first()
-                            .copied()
-                            .filter(|a| self.ro.contains_key(a)),
-                        None,
-                    ),
+                    _ => {
+                        let (first, own_items) =
+                            readonly::first_operand(&call.callee, call.args, call.kwargs)?;
+                        (first, None, own_items)
+                    }
                 };
-                let r = self.ro.get(&operand?)?;
+                let r = self.ro.get(&operand)?;
                 let deep = readonly::deep_copy_requested(call.kwargs, |v| {
                     self.ix.shape.bool_const(v) == Some(true)
                 });
-                let own_items = call.args.len() > 1 || !call.kwargs.is_empty();
                 match readonly::call_derivation(method, &call.callee, self.cx.kb, deep, own_items)?
                 {
                     Derivation::DeepCopy => None,
@@ -4835,39 +5090,50 @@ impl<'a> Mut202Fn<'a> {
     /// The read-only origins of the function's values, to a fixpoint: a phi joins the origins
     /// of every incoming value (a shallow copy on one branch and the shared object on the other
     /// is the shared object), and a value is derived again when its operand's origin grows. An
-    /// origin only grows (`Ro::join`), so the loop ends.
+    /// origin only grows (`Ro::join`), so the loop ends. The tuples the values may be go to their
+    /// fixpoint first.
     fn propagate(&mut self) {
         // A copy: the passes change `self`.
         let rpo = self.ix.shape.rpo().to_vec();
-        loop {
-            let mut changed = false;
-            for &bb in &rpo {
-                let block = self.f.block(bb);
-                for phi in &block.phis {
-                    let joined = phi
-                        .incoming
-                        .iter()
-                        .filter_map(|(_, v)| self.ro.get(v))
-                        .fold(None::<Ro>, |acc, r| {
-                            Some(acc.map_or_else(|| r.clone(), |a| a.join(r)))
-                        });
-                    if let Some(r) = joined {
-                        changed |= self.grow(phi.dst, r);
-                    }
+        // The tuples first, so a read at a position finds every tuple the value may be.
+        for pass in [Self::tuple_pass, Self::origin_pass] {
+            loop {
+                let mut changed = false;
+                for &bb in &rpo {
+                    changed |= pass(self, bb);
                 }
-                for inst in &block.insts {
-                    let Some(dst) = inst.kind.dst() else {
-                        continue;
-                    };
-                    if let Some(r) = self.transfer(inst) {
-                        changed |= self.grow(dst, r);
-                    }
+                if !changed {
+                    break;
                 }
-            }
-            if !changed {
-                break;
             }
         }
+    }
+
+    /// One pass of the read-only origins over the block `bb`; whether any grew.
+    fn origin_pass(&mut self, bb: BlockId) -> bool {
+        let mut changed = false;
+        let block = self.f.block(bb);
+        for phi in &block.phis {
+            let joined = phi
+                .incoming
+                .iter()
+                .filter_map(|(_, v)| self.ro.get(v))
+                .fold(None::<Ro>, |acc, r| {
+                    Some(acc.map_or_else(|| r.clone(), |a| a.join(r)))
+                });
+            if let Some(r) = joined {
+                changed |= self.grow(phi.dst, r);
+            }
+        }
+        for inst in &block.insts {
+            let Some(dst) = inst.kind.dst() else {
+                continue;
+            };
+            if let Some(r) = self.transfer(inst) {
+                changed |= self.grow(dst, r);
+            }
+        }
+        changed
     }
 
     /// Join `r` into the origin of `var`; whether it grew.
@@ -4972,11 +5238,11 @@ impl<'a> Mut202Fn<'a> {
         let (message, help) = match exact {
             Some((key, cached)) => (
                 format!(
-                    "`{}` changes in place the {kind} that `{}` returned; `{}` is cached by `{}`",
+                    "`{}` changes in place the {kind} that `{}` returned; `{}` {}",
                     self.key.qualname,
                     key.qualname,
                     key.qualname,
-                    cached.decorator.fqn(),
+                    self.kept_by(key, cached.keeper),
                     kind = cached.kind.as_str(),
                 ),
                 format!("change a copy (`{}(...)`) instead", cached.kind.as_str()),
@@ -5012,6 +5278,24 @@ impl<'a> Mut202Fn<'a> {
             });
             debug_assert!(!open.is_empty(), "a heuristic MUT114 report records why");
             d.open_records = open.into_iter().map(OpenRecord::from).collect();
+        }
+    }
+
+    /// What keeps the results of the cached function `key` in an exact report's message: "is
+    /// cached by `functools.lru_cache`", or "keeps it in `self._cache`".
+    fn kept_by(&self, key: &FuncKey, keeper: heki_effect::Keeper) -> String {
+        let memo = match self
+            .cx
+            .index
+            .summary(key)
+            .and_then(|s| s.result_cache.as_ref())
+        {
+            Some(ResultCache::Memo(memo)) => memo.container.as_str(),
+            _ => "",
+        };
+        match keeper.decorator() {
+            Some(decorator) => format!("is cached by `{decorator}`"),
+            None => format!("keeps it in `{memo}`"),
         }
     }
 
@@ -5511,7 +5795,7 @@ pub(crate) fn mut203<'c>(
     }
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let escaping = std::cell::OnceCell::new();
+    let (escaping, decorated) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
     for (index, rule) in cx.config.read_owners.iter().enumerate() {
         let report_unresolved =
             reports_unresolved(rule.unresolved.as_deref(), "read-owners", &rule.name)?;
@@ -5551,6 +5835,10 @@ pub(crate) fn mut203<'c>(
                 "read-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_exempt_decorators(
+                &rule.exempt_decorators,
+                decorated_for(cx, &rule.exempt_decorators, &decorated),
+            )
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "read-owners",
