@@ -1448,13 +1448,17 @@ impl RatchetBaseline {
     }
 
     /// This baseline rewritten to allow `counts` ([`Self::from_counts`]), each entry in the group
-    /// of the entry it comes from ([`Self::group_passed_to`]): a new report is in no group. A
-    /// group left without entries is dropped, and the file has version 4 only while it has a
-    /// group.
-    pub fn rewritten(&self, counts: BTreeMap<BaselineKey, Tally>) -> Self {
+    /// of the entry it comes from ([`Self::group_passed_to`]; `entries` from
+    /// [`Self::entries_of`]): a new report is in no group. A group left without entries is
+    /// dropped, and the file has version 4 only while it has a group.
+    pub fn rewritten(
+        &self,
+        counts: BTreeMap<BaselineKey, Tally>,
+        entries: &BTreeMap<BaselineKey, BaselineKey>,
+    ) -> Self {
         let mut out = Self::from_counts(counts);
         out.groups.of = (out.counts.keys())
-            .filter_map(|key| Some((key.clone(), self.group_passed_to(key)?.clone())))
+            .filter_map(|key| Some((key.clone(), self.group_passed_to(key, entries)?.clone())))
             .collect();
         let used: BTreeSet<&String> = out.groups.of.values().collect();
         out.groups.reasons = (self.groups.reasons.iter())
@@ -1467,11 +1471,16 @@ impl RatchetBaseline {
         out
     }
 
-    /// The group a rewrite puts the entry `key` in: the group of its own entry; for an import
-    /// cycle group, the one named by every entry holding it (the entry it shrank or split from).
-    fn group_passed_to(&self, key: &BaselineKey) -> Option<&String> {
+    /// The group a rewrite puts the entry `key` in: the group of the entry its reports were
+    /// counted under (`entries`, else its own); for an import cycle group, the one named by every
+    /// entry holding it (the entry it shrank or split from).
+    fn group_passed_to(
+        &self,
+        key: &BaselineKey,
+        entries: &BTreeMap<BaselineKey, BaselineKey>,
+    ) -> Option<&String> {
         if !key.is_group() {
-            return self.groups.of.get(key);
+            return self.groups.of.get(entries.get(key).unwrap_or(key));
         }
         let mut holders = (self.counts.keys())
             .filter(|entry| entry.holds(key))
@@ -1571,6 +1580,24 @@ impl RatchetBaseline {
             }
             _ => key,
         }
+    }
+
+    /// The entry of this baseline ([`Self::key_of`]) that each key of `diags` in the written
+    /// format comes from, where the two differ: the entry of a module, for the reports of the
+    /// names it covers, which `--update-baseline` writes per name.
+    pub fn entries_of(
+        &self,
+        diags: &[Diagnostic],
+        key_path: &dyn Fn(&Path) -> String,
+    ) -> BTreeMap<BaselineKey, BaselineKey> {
+        (diags.iter())
+            .filter_map(|d| {
+                let path = key_path(&d.path);
+                let written = baseline_key(d, path.clone(), BaselineVersion::V3);
+                let entry = self.key_of(d, path);
+                (entry != written).then_some((written, entry))
+            })
+            .collect()
     }
 
     /// The counts of `diags` per key of this baseline ([`Self::key_of`]), in its unit.

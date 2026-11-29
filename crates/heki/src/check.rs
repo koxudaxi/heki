@@ -979,6 +979,11 @@ fn report(
         _ => None,
     };
     let current = baseline_counts(&diags, &key_path, BaselineVersion::V3);
+    // The entries the rewrite takes groups from, known before the check keeps only regressions.
+    let entries_of = (recorded.as_ref())
+        .filter(|_| args.update_baseline)
+        .map(|b| b.entries_of(&diags, &key_path))
+        .unwrap_or_default();
     let found = diags.len();
     let mut regressions = 0;
     // The update the run was asked for did not happen: it fails whatever the reports' severity.
@@ -1132,7 +1137,7 @@ fn report(
             });
             counts.extend(kept.into_iter().map(|(key, count)| (key.clone(), *count)));
             let baseline = match &recorded {
-                Some(recorded) => recorded.rewritten(counts),
+                Some(recorded) => recorded.rewritten(counts, &entries_of),
                 None => RatchetBaseline::from_counts(counts),
             };
             baseline.save(bp)?;
