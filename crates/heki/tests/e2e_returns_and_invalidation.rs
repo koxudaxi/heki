@@ -656,6 +656,12 @@ class Holder:
 def change_property(holder: Holder) -> None:
     _, (down, _) = holder.pair
     down.pop("flag")
+
+
+def change_either(key: int, flag: bool) -> None:
+    pair = shared(key, return_down=True) if flag else copied(key, return_down=True)
+    _, (down, _) = pair
+    down.pop("flag")
 "#;
 
 /// A shallow copy `dict(**t)` at a position: its own items may change, the values it holds are
@@ -686,6 +692,17 @@ def change_top(key: int) -> None:
 def change_shared(key: int) -> None:
     shared, _ = pair(key)
     shared.pop("rows")
+
+
+def either(key: int, flag: bool):
+    if flag:
+        return tables(key), None
+    return dict(**tables(key)), None
+
+
+def change_either(key: int) -> None:
+    first, _ = either(key, True)
+    first.pop("rows")
 "#;
 const SHADOWED_DICT: &str = r#"from functools import cache
 
@@ -763,6 +780,8 @@ fn mut114_reads_each_position_of_a_returned_tuple() {
     expected.push(d("pkg/forwarded.py", 25, "MUT114", "change_nested"));
     expected.push(d("pkg/forwarded.py", 41, "MUT114", "change_variant"));
     expected.push(d("pkg/forwarded.py", 54, "MUT114", "change_property"));
+    expected.push(d("pkg/forwarded.py", 60, "MUT114", "change_either"));
+    expected.push(d("pkg/shallow_positions.py", 37, "MUT114", "change_either"));
     expected.push(d("pkg/settings_pair.py", 10, "MUT202", "change_settings"));
     expected.push(d("pkg/shallow_positions.py", 16, "MUT114", "change_nested"));
     expected.push(d("pkg/shallow_positions.py", 26, "MUT114", "change_shared"));

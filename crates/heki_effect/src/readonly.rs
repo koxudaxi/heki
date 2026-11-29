@@ -1689,21 +1689,26 @@ pub(crate) fn returned_values<'t>(
             }
             continue;
         };
-        match &inst.kind {
+        // A copy passes the position on, a tuple display answers it, a constant subscript reads
+        // one more.
+        let positional = match &inst.kind {
             InstKind::Copy { src, .. } => {
                 work.push(((*src, read, into), step));
-                continue;
+                true
             }
             InstKind::AllocBuiltin {
                 kind: heki_ir::BuiltinKind::Tuple,
                 elems,
                 ..
-            } if !elems.iter().any(|v| f.is_unpacked(*v)) => {
+            } if !elems.iter().any(|v| f.is_unpacked(*v))
+                && (read != Projection::NONE
+                    || (step == ReturnStep::ITSELF && !out.tuples.open)) =>
+            {
                 if let Some((index, rest)) = read.split_first() {
                     if let Some(elem) = elems.get(index) {
                         work.push(((*elem, rest, into), step));
                     }
-                } else if step == ReturnStep::ITSELF && !out.tuples.open {
+                } else {
                     out.tuples.mark(into);
                     let followed = !out.tuples.open && elems.len() <= MAX_ITEMS;
                     for (index, elem) in elems.iter().enumerate().filter(|_| followed) {
@@ -1713,7 +1718,7 @@ pub(crate) fn returned_values<'t>(
                         }
                     }
                 }
-                continue;
+                true
             }
             InstKind::SubscriptLoad {
                 obj,
@@ -1722,15 +1727,16 @@ pub(crate) fn returned_values<'t>(
                 ..
             } => {
                 let derived = subscript_step(shape, inst, type_of(*obj));
-                let positional = (shape.int_const(*index))
+                let read = (shape.int_const(*index))
                     .and_then(|i| usize::try_from(i).ok())
                     .and_then(|i| read.after_read(i, derived));
-                if let Some(read) = positional {
-                    work.push(((*obj, read, into), step));
-                    continue;
-                }
+                read.map(|read| work.push(((*obj, read, into), step)))
+                    .is_some()
             }
-            _ => {}
+            _ => false,
+        };
+        if positional {
+            continue;
         }
         // No tuple display answers the read here: the value read is an item or an element.
         let step = step.after(read.collapsed());
