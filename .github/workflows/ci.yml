@@ -304,12 +304,14 @@ jobs:
           SHARDS: ${{ matrix.shards }}
         run: |
           python scripts/ci_test_shards.py plan --shard "$SHARD" --shards "$SHARDS" \
-            --skip "${SKIPPED_ON_PULL_REQUEST:-}" --out "$RUNNER_TEMP/shard.toml"
+            --skip-binary "${SKIPPED_ON_PULL_REQUEST:-}" --out "$RUNNER_TEMP/shard.toml"
           cargo nextest run --archive-file tests.tar.zst --extract-to "$TREE" --extract-overwrite \
             --workspace-remap "$TREE" --config-file "$RUNNER_TEMP/shard.toml" --no-fail-fast
 
   test-macos:
-    # The account runs at most 5 macOS jobs at once: the build, then these 4.
+    # The account runs at most 5 macOS jobs at once. A pull request runs 2 shards of the tests
+    # without `lsp_oracle` (5 minutes each): its build and shards take 3 jobs, so the macOS jobs of
+    # two pull requests seldom wait for each other. Every other run runs all tests in 4 shards.
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-macos]
     if: *full-run
@@ -320,13 +322,13 @@ jobs:
     # coverage shards run it, and every push to main, release, and manual run builds the
     # optimized binaries and runs all of it on every platform. `test-windows` shares the list.
     env: &skipped-on-pull-request
-      SKIPPED_ON_PULL_REQUEST: ${{ github.event_name == 'pull_request' && 'binary_id(=heki::lsp_oracle)' || '' }}
+      SKIPPED_ON_PULL_REQUEST: ${{ github.event_name == 'pull_request' && 'heki::lsp_oracle' || '' }}
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15]
-        shard: [1, 2, 3, 4]
-        shards: [4]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2]' || '[1, 2, 3, 4]') }}
+        shards: ${{ fromJSON(github.event_name == 'pull_request' && '[2]' || '[4]') }}
     runs-on: ${{ matrix.os }}
     steps: *test-steps
 
