@@ -453,3 +453,215 @@ forbidden-readers = ["tests.*"]
     assert!(!warnings.contains("`pkg:api`"), "{warnings}");
     assert!(!warnings.contains("`pkg.api:LIMIT` names"), "{warnings}");
 }
+
+/// An access of a module's namespace or of a name outside the project is no read of the
+/// environment: a function of a boundary forbidding `reads-environment` that only writes
+/// `sys.stdin`, stores `pkg.api.run`, or reads `pkg.api.LIMIT` is clean, one calling
+/// `os.getenv` is not.
+#[test]
+fn namespace_and_outside_writes_are_no_environment_reads() {
+    let p = api_project(
+        "namespace_environment",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "env"
+scopes = ["pkg.generate.*"]
+forbid = ["reads-environment"]
+
+[[tool.heki.write-owners]]
+name = "writers"
+targets = ["sys.stdin", "pkg.api:run"]
+allowed-writers = ["pkg.generate.*"]
+
+[[tool.heki.read-owners]]
+name = "readers"
+targets = ["pkg.api:LIMIT"]
+allowed-readers = ["pkg.generate.*"]
+"#,
+    );
+    p.write(
+        "pkg/generate.py",
+        r#"import os
+import sys
+
+import pkg.api
+
+
+def writes_stdin(stream):
+    sys.stdin = stream
+
+
+def stores_run(f):
+    pkg.api.run = f
+
+
+def reads_limit():
+    return pkg.api.LIMIT
+
+
+def reads_environ():
+    return os.getenv("X")
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let messages: Vec<&str> = diags
+        .iter()
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            "`reads_environ` reads the environment (calls `os.getenv`), which effect boundary `env` forbids"
+        ]
+    );
+}
+
+/// The allowed writers a report names are the ones of its own contract: another contract's
+/// allowed writer, which also writes the name the report is about, is not named.
+#[test]
+fn examples_of_allowed_writers_follow_their_contract() {
+    let p = api_project(
+        "namespace_examples",
+        r#"[tool.heki.lint]
+select = ["MUT201"]
+
+[[tool.heki.write-owners]]
+name = "stdin"
+targets = ["sys.stdin"]
+allowed-writers = ["pkg.boot.install"]
+
+[[tool.heki.write-owners]]
+name = "run"
+targets = ["pkg.api:run"]
+allowed-writers = ["pkg.api.install"]
+"#,
+    );
+    p.write(
+        "pkg/boot.py",
+        "import sys\n\nimport pkg.api\n\n\ndef install(stream):\n    sys.stdin = stream\n    pkg.api.run = stream\n",
+    )
+    .write(
+        "tests/test_e.py",
+        "import sys\n\n\ndef test_stdin(stream):\n    sys.stdin = stream\n",
+    );
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let help = |qualname: &str| {
+        let d = diags.iter().find(|d| d["qualname"] == qualname);
+        d.unwrap_or_else(|| panic!("{qualname}: {stdout}"))["help"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let stdin = help("test_stdin");
+    assert!(stdin.contains("`pkg.boot.install`"), "{stdin}");
+    assert!(!stdin.contains("pkg.api.install"), "{stdin}");
+    let run = help("reset");
+    assert!(run.contains("`pkg.api.install`"), "{run}");
+    assert!(!run.contains("pkg.boot.install"), "{run}");
+}
+
+/// A write made in a private helper is reported at the callers of the helper; a caller in a
+/// file that `heki inspect` does not analyze has no report of its own.
+#[test]
+fn a_helper_write_is_reported_only_in_analyzed_callers() {
+    let p = api_project(
+        "namespace_unchecked_caller",
+        r#"[tool.heki.lint]
+select = ["MUT201"]
+
+[[tool.heki.write-owners]]
+name = "run"
+targets = ["pkg.api:run"]
+forbidden-writers = ["tests.*"]
+"#,
+    );
+    p.write(
+        "tests/test_x.py",
+        r#"import pkg.api
+
+
+def _patch(f):
+    pkg.api.run = f
+
+
+def test_x(f):
+    _patch(f)
+"#,
+    )
+    .write(
+        "tests/test_y.py",
+        r#"from tests.test_x import _patch
+
+
+def test_y(f):
+    _patch(f)
+"#,
+    );
+    let qualnames = |diags: &[Value]| -> Vec<String> {
+        let mut names: Vec<String> = (diags.iter())
+            .map(|d| d["qualname"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let checked: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(qualnames(&checked), vec!["test_x", "test_y"]);
+    // `heki inspect` analyzes the file of the function it is asked about: the caller in the
+    // other file is not one of the files it judges.
+    let (code, stdout, stderr) =
+        p.heki(&["inspect", "tests.test_x.test_x", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let inspected: Value = serde_json::from_str(&stdout).unwrap();
+    let reports = inspected["reports"].as_array().unwrap();
+    assert_eq!(qualnames(reports), vec!["test_x"]);
+}
+
+/// A glob over the names of a module outside the project names the entry a `sys.modules`
+/// write binds, with its key, and the attribute another write binds without one.
+#[test]
+fn a_glob_target_names_the_entry_it_matched() {
+    let p = Project::new("outside_glob_entries");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "m1"
+version = "0"
+requires-python = ">=3.11"
+
+[tool.heki.lint]
+select = ["MUT201"]
+
+[[tool.heki.write-owners]]
+name = "global-state"
+targets = ["sys.*"]
+forbidden-writers = ["pkg.*"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/boot.py",
+        "import sys\n\n\ndef install(m, stream):\n    sys.modules[\"pkg.api\"] = m\n    sys.stdin = stream\n",
+    );
+    let (diags, _) = found(&p);
+    assert_eq!(
+        diags,
+        vec![
+            at(
+                5,
+                "MUT201",
+                "install",
+                "sys.modules[\"pkg.api\"]",
+                "in place"
+            ),
+            at(6, "MUT201", "install", "sys.stdin", "by attribute"),
+        ]
+    );
+}

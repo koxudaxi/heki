@@ -1416,19 +1416,19 @@ fn judge_namespace(
     entry: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
     let pattern = DottedPattern::new(entry, context)?;
-    let Some(module_part) = pattern.module() else {
-        return Ok(None);
-    };
+    let module_part = (pattern.module()).expect("a namespace target has a module part");
     let modules: Vec<&str> = (cx.index.files.values())
         .map(|f| f.module_name.as_str())
         .collect();
-    let mut named = false;
+    let named_modules: Vec<&str> = (modules.iter().copied())
+        .filter(|m| module_part.is_match(m))
+        .collect();
     let mut known: Vec<&str> = Vec::new();
-    for &module in modules.iter().filter(|m| module_part.is_match(m)) {
-        named = true;
-        let Some(decls) = cx.decls.module(module) else {
-            continue;
-        };
+    // A module without declarations binds no name.
+    let declared = named_modules
+        .iter()
+        .filter_map(|&m| Some((m, cx.decls.module(m)?)));
+    for (module, decls) in declared {
         let defined =
             (decls.classes.keys().chain(decls.functions.keys())).filter(|q| !q.contains('.'));
         let bound = (decls.imports.keys().chain(decls.aliases.keys()))
@@ -1446,7 +1446,7 @@ fn judge_namespace(
             known.push(name);
         }
     }
-    if !named {
+    if named_modules.is_empty() {
         return Ok(Some(Missing::new("project module".to_owned(), Vec::new())));
     }
     known.sort_unstable();
