@@ -19,6 +19,9 @@ pub struct BlindCall {
     /// The loops around the call in its function (0: none).
     pub loop_depth: u16,
     pub is_awaited: bool,
+    /// A callable an API runs on a worker (`Runner::Worker`): it holds up no event loop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_worker: bool,
     pub blind: Blind,
     /// The parameters of the function (a nested scope's captured ones at their positions) the
     /// value called is on every path, itself or as a choice among them: what calls of the

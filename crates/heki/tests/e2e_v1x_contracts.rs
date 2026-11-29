@@ -1308,7 +1308,7 @@ fn eff201_reports_a_write_a_private_helper_hands_over_once() {
     assert!(messages(&diags)[1].contains("(by attribute via `pkg.render_mod._reset`)"));
 }
 
-/// A scope function's work on a worker thread is not its own (the sleep there blocks no scope),
+/// A scope function's work on a worker thread is searched like a call (the sleep happens there),
 /// and iterating the generator a helper returns runs it in the scope: the parameter the
 /// generator drains is the scope's.
 #[test]
@@ -1330,7 +1330,10 @@ fn eff201_follows_where_offloaded_callables_and_returned_generators_run() {
     let diags = diagnostics(&p, &["--select", "EFF201"]);
     assert_eq!(
         found(&diags),
-        vec![d("pkg/views.py", 10, "show", "domain:mutates-params")],
+        vec![
+            d("pkg/views.py", 7, "offload", "domain:sleep"),
+            d("pkg/views.py", 10, "show", "domain:mutates-params"),
+        ],
         "{diags:#?}"
     );
 }

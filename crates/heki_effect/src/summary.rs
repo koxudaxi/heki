@@ -7670,6 +7670,28 @@ impl<'a> Extractor<'a> {
     /// block `bb` when heki resolves it to no function, or to a library name the catalog has no
     /// entry for.
     fn note_blind(&mut self, bb: BlockId, name: &str, callee: &Callee, call: &Call<'_>) {
+        let subject = (call.value, call.recv_var);
+        self.note_blind_of(
+            bb,
+            name,
+            callee,
+            subject,
+            (call.span, call.is_awaited),
+            false,
+        );
+    }
+
+    /// [`Self::note_blind`] of a call of `subject` (the value called, or the receiver whose
+    /// member `name` is called) at `(span, is_awaited)`, run on a worker with `on_worker`.
+    fn note_blind_of(
+        &mut self,
+        bb: BlockId,
+        name: &str,
+        callee: &Callee,
+        (value, recv_var): (Option<VarId>, Option<VarId>),
+        (span, is_awaited): (Span, bool),
+        on_worker: bool,
+    ) {
         let member = name;
         // The method called, or the value called when it is a dotted name (`handler`), not an
         // expression computing it (`make()`, `xs[0]`).
@@ -7687,9 +7709,8 @@ impl<'a> Extractor<'a> {
             }
             Callee::TooMany(_) | Callee::Unresolved => Blind::Unresolved {
                 name: name(),
-                reason: call
-                    .recv_var
-                    .or(call.value)
+                reason: recv_var
+                    .or(value)
                     .map_or(UnresolvedReason::UntypedValue, |subject| {
                         self.unresolved_reason(callee, subject)
                     }),
@@ -7699,18 +7720,50 @@ impl<'a> Extractor<'a> {
                 },
             },
         };
-        let params =
-            (call.value.filter(|_| call.recv_var.is_none())).map_or(0, |v| self.one_of_params(v));
-        let receiver_params = (call.recv_var.filter(|_| call.value.is_none()))
+        let params = (value.filter(|_| recv_var.is_none())).map_or(0, |v| self.one_of_params(v));
+        let receiver_params = (recv_var.filter(|_| value.is_none()))
             .map_or(0, |recv| self.member_params(recv, member));
         self.blind.push(BlindCall {
-            span: call.span,
+            span,
             loop_depth: self.shape.loop_depth(bb),
-            is_awaited: call.is_awaited,
+            is_awaited,
+            on_worker,
             blind,
             params,
             receiver_params,
         });
+    }
+
+    /// [`FileSummary::blind_calls`]: the callable `var` an API runs for `call` (with `runner`)
+    /// when heki resolves it to no function, named by the method of a bound method or by the
+    /// variable holding it.
+    fn note_blind_callable(
+        &mut self,
+        bb: BlockId,
+        var: VarId,
+        callee: &Callee,
+        (call, runner): (&Call<'_>, Runner),
+    ) {
+        if !matches!(callee, Callee::TooMany(_) | Callee::Unresolved) {
+            return;
+        }
+        let (name, subject) = match self.bound_method(var) {
+            Some((recv, method)) => (Some(method), (None, Some(recv))),
+            None => {
+                let name = self.f.var_name(self.shape.copy_root(var));
+                (name.map(str::to_owned), (Some(var), None))
+            }
+        };
+        let at = (call.span, call.is_awaited);
+        let on_worker = runner == Runner::Worker;
+        self.note_blind_of(
+            bb,
+            name.as_deref().unwrap_or(""),
+            callee,
+            subject,
+            at,
+            on_worker,
+        );
     }
 
     /// The parameters `recv` is one of on every path ([`Self::one_of_params`]) when the
@@ -8521,6 +8574,9 @@ impl<'a> Extractor<'a> {
             None => self.callable_callee(target),
         };
         let Callee::Project(targets, _) = &callee else {
+            if member.is_none() && runner != Runner::Helper && self.opt_in.blind_spots {
+                self.note_blind_callable(bb, target, &callee, (call, runner));
+            }
             return None;
         };
         // A generator function's body runs where what it returns is iterated, and an `async
