@@ -1664,10 +1664,12 @@ fn returns(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Returns
             Some(heki_effect::NewKind::Copy) => "copy",
             None => "no",
         }),
-        shared_with: s.returns_protected.as_ref().map(|p| SharedWith {
-            producer: p.producer.clone(),
-            chain: b.hops(p.chain.iter().map(|h| &**h)),
-        }),
+        shared_with: (s.returns_protected.as_ref())
+            .and_then(|p| p.named())
+            .map(|p| SharedWith {
+                producer: p.producer.clone(),
+                chain: b.hops(p.chain.iter().map(|h| &**h)),
+            }),
         self_attrs: s.returns_self_attrs.iter().cloned().collect(),
         iterated_effects: s
             .iterated

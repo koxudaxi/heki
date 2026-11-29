@@ -1290,30 +1290,25 @@ fn constructed_kind<'t>(
     complete.open_means(Some(())).map_or(kind, |()| None)
 }
 
-/// A function that may return (on some path) a value shared with a read-only producer's other
-/// callers: a declared `readonly-returns` producer's or an `@lru_cache` function's result, or a
-/// part of one, directly or through other such functions.
+/// One read-only producer a returned value may come from: a declared `readonly-returns`
+/// producer, or an `@lru_cache` function or a memo the function fills itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProtectedReturn {
-    /// The declared producer or `@lru_cache` function the value comes from.
+pub struct ReturnOrigin {
+    /// The declared producer or cached function the value comes from.
     pub producer: String,
     /// What the returned value shares, joined over the paths that return such a value.
     pub shared: Shared,
     /// Calls from this function down to the one that returns the producer's value.
     pub chain: SharedChain,
-    /// `producer` is declared in `readonly-returns` (`MUT202`), not an `@lru_cache` function
-    /// (`MUT114`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub declared: bool,
     /// What the returned value shares under each `readonly-returns` contract, joined over the
-    /// paths that return such a value (`shared` also counts an `@lru_cache` function's result).
+    /// paths that return such a value (empty for a cached function's result).
     #[serde(default, skip_serializing_if = "ContractSharing::is_empty")]
     pub contracts: ContractSharing,
 }
 
-impl ProtectedReturn {
+impl ReturnOrigin {
     /// Join the value another path returns: what either shares, named by the shorter chain.
-    pub fn join(&mut self, other: Self) {
+    fn join(&mut self, other: Self) {
         let shared = self.shared.join(other.shared);
         let contracts = self.contracts.join(&other.contracts);
         if other.chain.len() < self.chain.len() {
@@ -1323,28 +1318,14 @@ impl ProtectedReturn {
         self.contracts = contracts;
     }
 
-    /// Record in `slot` that the function returns, through `step`, the value `produced`
-    /// describes (nothing when the step shares nothing of it).
-    pub fn add(slot: &mut Option<Box<Self>>, produced: Self, step: ReturnStep) {
-        let shared = step.apply(produced.shared);
-        if !shared.any() {
-            return;
-        }
-        let found = Self {
-            shared,
-            contracts: produced.contracts.apply(step),
-            ..produced
-        };
-        match slot {
-            Some(r) => r.join(found),
-            None => *slot = Some(Box::new(found)),
+    fn join_some(&mut self, other: Option<Self>) {
+        if let Some(other) = other {
+            self.join(other);
         }
     }
-}
 
-impl ProtectedReturn {
     /// The value derived from this one by `step` (none when the step shares nothing of it).
-    pub fn derived(&self, step: ReturnStep) -> Option<Self> {
+    fn derived(&self, step: ReturnStep) -> Option<Self> {
         let shared = step.apply(self.shared);
         shared.any().then(|| Self {
             shared,
@@ -1352,6 +1333,135 @@ impl ProtectedReturn {
             ..self.clone()
         })
     }
+}
+
+/// A function that may return (on some path) a value shared with a read-only producer's other
+/// callers: a declared `readonly-returns` producer's or an `@lru_cache` function's result, or a
+/// part of one, directly or through other such functions. Each rule keeps its own origin: a value
+/// that is a declared producer's on one path and a cached one on another is both.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectedReturn {
+    /// The `@lru_cache` function or memo the value may come from (`MUT114`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached: Option<ReturnOrigin>,
+    /// The `readonly-returns` producer the value may come from (`MUT202`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared: Option<ReturnOrigin>,
+}
+
+impl ProtectedReturn {
+    /// The result of the cached function `producer`, sharing `shared`.
+    pub fn cached(producer: String, shared: Shared, chain: SharedChain) -> Self {
+        let contracts = ContractSharing::default();
+        let origin = ReturnOrigin {
+            producer,
+            shared,
+            chain,
+            contracts,
+        };
+        Self {
+            cached: Some(origin),
+            declared: None,
+        }
+    }
+
+    /// The result of the declared producer `producer`, as the contracts naming it protect it.
+    pub fn declared(producer: String, contracts: ContractSharing, chain: SharedChain) -> Self {
+        let origin = ReturnOrigin {
+            producer,
+            shared: contracts.shared(),
+            chain,
+            contracts,
+        };
+        Self {
+            cached: None,
+            declared: Some(origin),
+        }
+    }
+
+    pub fn origins(&self) -> impl Iterator<Item = &ReturnOrigin> {
+        self.cached.iter().chain(&self.declared)
+    }
+
+    pub fn origins_mut(&mut self) -> impl Iterator<Item = &mut ReturnOrigin> {
+        self.cached.iter_mut().chain(&mut self.declared)
+    }
+
+    /// The origin a single name stands for: the one with the shorter chain, the cached one on a
+    /// tie.
+    pub fn named(&self) -> Option<&ReturnOrigin> {
+        self.origins()
+            .reduce(|a, b| if b.chain.len() < a.chain.len() { b } else { a })
+    }
+
+    /// Join the value another path returns: each origin joined with the other path's.
+    pub fn join(&mut self, other: Self) {
+        let join = |slot: &mut Option<ReturnOrigin>, other: Option<ReturnOrigin>| match slot {
+            Some(o) => o.join_some(other),
+            None => *slot = other,
+        };
+        join(&mut self.cached, other.cached);
+        join(&mut self.declared, other.declared);
+    }
+
+    /// Record in `slot` that the function returns, through `step`, the value `produced`
+    /// describes (nothing when the step shares nothing of it).
+    pub fn add(slot: &mut Option<Box<Self>>, produced: Self, step: ReturnStep) {
+        let Some(found) = produced.derived(step) else {
+            return;
+        };
+        match slot {
+            Some(r) => r.join(found),
+            None => *slot = Some(Box::new(found)),
+        }
+    }
+
+    /// The value derived from this one by `step` (none when the step shares nothing of it).
+    pub fn derived(&self, step: ReturnStep) -> Option<Self> {
+        let derived = Self {
+            cached: self.cached.as_ref().and_then(|o| o.derived(step)),
+            declared: self.declared.as_ref().and_then(|o| o.derived(step)),
+        };
+        (derived.cached.is_some() || derived.declared.is_some()).then_some(derived)
+    }
+}
+
+/// What a call of the project function `fqn` returns of read-only producers' values, the chains
+/// starting below the call, and the tuple positions it returns them at. A `functools` cache's
+/// result is the kept object as a whole; a function a `readonly-returns` contract names
+/// (`declared` gives the contracts) returns the contract's value, so the contract reports a
+/// change of it under its own rule; a memo the function fills itself is its cached result, next
+/// to what the function returns on its other paths; any other function returns what its summary
+/// says.
+pub fn call_result<'s>(
+    callee: Option<&'s crate::EffectSummary>,
+    fqn: &str,
+    declared: impl FnOnce() -> Option<ContractSharing>,
+) -> (Option<ProtectedReturn>, Option<&'s ReturnedItems>) {
+    let cache = callee.and_then(|s| s.result_cache.as_ref());
+    let kept =
+        |cache: &ResultCache| ProtectedReturn::cached(fqn.to_owned(), cache.shared(), vec![]);
+    if let Some(cache @ ResultCache::Decorator) = cache {
+        return (Some(kept(cache)), None);
+    }
+    if let Some(contracts) = declared() {
+        return (
+            Some(ProtectedReturn::declared(fqn.to_owned(), contracts, vec![])),
+            None,
+        );
+    }
+    let returned = callee.and_then(|s| s.returns_protected.as_deref());
+    if let Some(memo) = cache {
+        let mut kept = kept(memo);
+        if let Some(r) = returned {
+            kept.join(r.clone());
+        }
+        return (Some(kept), None);
+    }
+    (
+        returned.cloned(),
+        callee.and_then(|s| s.returned_items.as_deref()),
+    )
 }
 
 /// The deepest nesting of tuple displays whose positions the return flow follows (`return a, (b, c)`
@@ -1621,7 +1731,8 @@ impl ReturnedItems {
     /// Zero the spans of the chains (`EffectSummary::without_locations`).
     pub fn without_locations(&mut self) {
         for (_, r) in &mut self.shared {
-            crate::zero_hop_spans(&mut r.chain);
+            r.origins_mut()
+                .for_each(|o| crate::zero_hop_spans(&mut o.chain));
         }
     }
 }
@@ -1936,22 +2047,20 @@ mod tests {
                 path: "m.py".into(),
             })
         };
-        let mut long = ProtectedReturn {
-            producer: "m.deep".into(),
-            shared: shared(false, true),
-            chain: vec![hop("m.a"), hop("m.deep")],
-            declared: true,
-            contracts: ContractSharing::produced([(1, true)]).apply(ReturnStep::SHALLOW_COPY),
-        };
-        long.join(ProtectedReturn {
-            producer: "m.flat".into(),
-            shared: shared(true, false),
-            chain: vec![hop("m.flat")],
-            declared: false,
-            contracts: ContractSharing::produced([(1, true), (0, false)]),
-        });
+        let deep = ContractSharing::produced([(1, true)]).apply(ReturnStep::SHALLOW_COPY);
+        let mut long =
+            ProtectedReturn::declared("m.deep".into(), deep, vec![hop("m.a"), hop("m.deep")]);
+        let flat = ContractSharing::produced([(1, true), (0, false)]);
+        long.join(ProtectedReturn::declared(
+            "m.flat".into(),
+            flat,
+            vec![hop("m.flat")],
+        ));
+        let cached = ProtectedReturn::cached("m.kept".into(), shared(true, true), vec![]);
+        long.join(cached.clone());
+        assert_eq!(long.cached, cached.cached);
+        let long = long.declared.unwrap();
         assert_eq!(long.producer, "m.flat");
-        assert!(!long.declared);
         assert_eq!(long.shared, shared(true, true));
         assert_eq!(long.chain.len(), 1);
         assert_eq!(

@@ -2452,7 +2452,8 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      every read or after every store none. A store of a new object built from none of the
      arguments, a copy on every such return, and a decorator that may replace the result make no
      memo. A `MUT114` report is exact when the cached function carries a `CachedResult` (a
-     `functools` cache resolved by import, with a `maxsize` other than `0`, a parameter besides
+     `functools` cache resolved by import, with `maxsize` left out, `None`, or a positive integer
+     literal (not `-1`, nor a name such as `maxsize=LIMIT`), a parameter besides
      `self` / `cls`, and a builtin list, dict, or set on every live return, by its return
      annotation or by construction; or a memo typed a builtin `dict` wherever the function reads
      or fills it, whose every live return hands out what the memo holds under one key when the

@@ -10811,13 +10811,7 @@ impl<'a> Extractor<'a> {
         span: Span,
     ) {
         let chain = vec![Arc::new(self.hop(producer.clone(), span))];
-        let produced = ProtectedReturn {
-            producer,
-            shared: produced.shared(),
-            chain,
-            declared: true,
-            contracts: produced,
-        };
+        let produced = ProtectedReturn::declared(producer, produced, chain);
         let s = &mut self.summary;
         if let Some(flows) = self.returned_flows.get(&var) {
             for flow in flows {

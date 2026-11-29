@@ -11,7 +11,9 @@ use crate::{
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
 use heki_effect::exempt_marks::ExemptMark;
-use heki_effect::readonly::{self, Derivation, ItemPath, ProtectedReturn, ReturnedItems};
+use heki_effect::readonly::{
+    self, Derivation, ItemPath, ProtectedReturn, ReturnOrigin, ReturnedItems,
+};
 use heki_effect::{
     AccessKind, ArgOrigin, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop, CallSite,
     CallTarget, Callee, Construction, ContractClass, ContractSharing, Delivery, ELEMENTS_PATH,
@@ -4166,70 +4168,59 @@ impl ReadOnlyReturns {
     }
 }
 
-/// Read-only origin of a value.
+/// One read-only producer a value may come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Ro {
+struct RoOrigin {
     producer: String,
-    deep: bool,
-    /// A shallow copy of a deep read-only value: its own top level may change, its
-    /// elements / attributes are still shared.
-    shallow_copy: bool,
+    /// What the value shares of the producer's result: a shallow copy of a deep read-only value
+    /// shares its elements / attributes, not its own top level.
+    shared: Shared,
     /// How the function got the value from the producer: the call of a function that returns
     /// it (a wrapper), then the wrapper's calls down to the producer (empty: a direct call).
     via: Vec<CallHop>,
-    /// `producer` is declared in `readonly-returns` (`MUT202`), not an `@lru_cache` function
-    /// (`MUT114`).
-    declared: bool,
-    /// What the value shares under each `readonly-returns` contract (the sharing above also
-    /// counts an `@lru_cache` function's result).
+    /// What the value shares under each `readonly-returns` contract (empty for a cached
+    /// function's result).
     contracts: ContractSharing,
 }
 
-impl Ro {
+impl RoOrigin {
     fn new(
         producer: String,
-        declared: bool,
         shared: Shared,
         contracts: ContractSharing,
         via: Vec<CallHop>,
     ) -> Option<Self> {
         shared.any().then_some(Self {
             producer,
-            deep: shared.elements,
-            shallow_copy: !shared.object,
+            shared,
             via,
-            declared,
             contracts,
         })
     }
 
-    /// The value a declared producer returns.
-    fn produced(producer: String, contracts: ContractSharing, via: Vec<CallHop>) -> Option<Self> {
-        Self::new(producer, true, contracts.shared(), contracts, via)
-    }
-
-    fn shared(&self) -> Shared {
-        Shared {
-            object: !self.shallow_copy,
-            elements: self.deep,
+    /// The origin of a value a project function returns, `r`, reached through `call`: a direct
+    /// call when `r`'s chain is empty (the function is the producer).
+    fn returned(call: &CallHop, r: &ReturnOrigin) -> Option<Self> {
+        let mut via = Vec::new();
+        if !r.chain.is_empty() {
+            via.push(call.clone());
+            via.extend(heki_effect::owned_chain(&r.chain));
         }
+        Self::new(r.producer.clone(), r.shared, r.contracts.clone(), via)
     }
 
     /// The origin of a value that is this one on some paths and `other` on the others: what
     /// either shares, named after the one that shares the object itself.
     fn join(&self, other: &Self) -> Self {
-        let shared = self.shared().join(other.shared());
-        let named = if !self.shared().object && other.shared().object {
+        let named = if !self.shared.object && other.shared.object {
             other
         } else {
             self
         };
         Self {
             producer: named.producer.clone(),
-            deep: shared.elements,
-            shallow_copy: !shared.object,
+            shared: self.shared.join(other.shared),
             via: named.via.clone(),
-            declared: named.declared,
             contracts: self.contracts.join(&other.contracts),
         }
     }
@@ -4238,11 +4229,72 @@ impl Ro {
     fn derive(&self, step: ReturnStep) -> Option<Self> {
         Self::new(
             self.producer.clone(),
-            self.declared,
-            step.apply(self.shared()),
+            step.apply(self.shared),
             self.contracts.apply(step),
             self.via.clone(),
         )
+    }
+}
+
+/// Read-only origin of a value: the cached function (`MUT114`) and the declared producer
+/// (`MUT202`) it may come from, each kept apart, so a value that is one's on some paths and the
+/// other's on others is reported under both rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Ro {
+    cached: Option<RoOrigin>,
+    declared: Option<RoOrigin>,
+}
+
+impl Ro {
+    fn of(cached: Option<RoOrigin>, declared: Option<RoOrigin>) -> Option<Self> {
+        (cached.is_some() || declared.is_some()).then_some(Self { cached, declared })
+    }
+
+    /// The value a declared producer returns.
+    fn produced(producer: String, contracts: ContractSharing, via: Vec<CallHop>) -> Option<Self> {
+        let declared = RoOrigin::new(producer, contracts.shared(), contracts, via);
+        Self::of(None, declared)
+    }
+
+    /// The origin of what a project function returns, `r`, reached through `call`.
+    fn returned(call: &CallHop, r: &ProtectedReturn) -> Option<Self> {
+        let origin =
+            |o: &Option<ReturnOrigin>| o.as_ref().and_then(|o| RoOrigin::returned(call, o));
+        Self::of(origin(&r.cached), origin(&r.declared))
+    }
+
+    fn origins(&self) -> impl Iterator<Item = &RoOrigin> {
+        self.cached.iter().chain(&self.declared)
+    }
+
+    /// What the value shares under either origin.
+    fn shared(&self) -> Shared {
+        (self.origins()).fold(Shared::default(), |all, o| all.join(o.shared))
+    }
+
+    /// The origin of a value that is this one on some paths and `other` on the others: each
+    /// rule's origin joined with the other's.
+    fn join(&self, other: &Self) -> Self {
+        let join = |a: &Option<RoOrigin>, b: &Option<RoOrigin>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.join(b)),
+            (a, b) => a.clone().or_else(|| b.clone()),
+        };
+        Self {
+            cached: join(&self.cached, &other.cached),
+            declared: join(&self.declared, &other.declared),
+        }
+    }
+
+    /// The origin of a value derived from this one by `step`.
+    fn derive(&self, step: ReturnStep) -> Option<Self> {
+        let derive = |o: &Option<RoOrigin>| o.as_ref().and_then(|o| o.derive(step));
+        Self::of(derive(&self.cached), derive(&self.declared))
+    }
+
+    /// The origins under whose sharing a change is one (`breaks`).
+    fn broken_by(&self, breaks: impl Fn(Shared) -> bool) -> Option<Self> {
+        let broken = |o: &Option<RoOrigin>| o.clone().filter(|o| breaks(o.shared));
+        Self::of(broken(&self.cached), broken(&self.declared))
     }
 }
 
@@ -4718,7 +4770,7 @@ impl<'a> Mut202Fn<'a> {
         &self,
         inst: &'a Inst,
         changed: VarId,
-        r: &Ro,
+        r: &RoOrigin,
         chain: &[CallHop],
         steps: &mut dyn FnMut((&'static OpenCause, Option<String>)) -> ControlFlow<()>,
     ) -> Option<(&'a FuncKey, heki_effect::CachedResult)> {
@@ -4800,7 +4852,7 @@ impl<'a> Mut202Fn<'a> {
 
     /// The cached function `r` names, when the value's identity is not established: the callee
     /// of the last call through a wrapper, or of a call of this function.
-    fn cached_function(&self, r: &Ro) -> Option<&'a FuncKey> {
+    fn cached_function(&self, r: &RoOrigin) -> Option<&'a FuncKey> {
         let Some(hop) = r.via.last() else {
             let callees = self.callees_by_fqn.get_or_init(|| {
                 self.sites
@@ -4882,25 +4934,10 @@ impl<'a> Mut202Fn<'a> {
         match callee {
             Callee::Project(keys, _) => keys.iter().find_map(|k| {
                 let fqn = k.fqn();
+                let declared = || self.returns.producers.protecting(&fqn, &k.qualname);
                 let summary = self.cx.index.summary(k);
-                let cache = summary.and_then(|s| s.result_cache.as_ref());
-                let kept_by = |cache: &ResultCache| {
-                    let cached = ContractSharing::default();
-                    Ro::new(fqn.clone(), false, cache.shared(), cached, vec![])
-                };
-                // The order of `callgraph`'s return flow: a `functools` cache, a declared
-                // producer, a memo the function fills itself, a wrapper.
-                if let Some(cache @ ResultCache::Decorator) = cache {
-                    return kept_by(cache);
-                }
-                if let Some(c) = self.returns.producers.protecting(&fqn, &k.qualname) {
-                    return Ro::produced(fqn, c, vec![]);
-                }
-                if let Some(memo) = cache {
-                    return kept_by(memo);
-                }
-                let r = summary?.returns_protected.as_ref()?;
-                Self::returned_ro(self.call_hop(k, span), r)
+                let (r, _) = readonly::call_result(summary, &fqn, declared);
+                Ro::returned(&self.call_hop(k, span), &r?)
             }),
             Callee::External(sym) => (self.returns.producers.protecting(sym, sym))
                 .and_then(|c| Ro::produced(sym.clone(), c, vec![])),
@@ -4917,14 +4954,6 @@ impl<'a> Mut202Fn<'a> {
         }
     }
 
-    /// The origin of a value a project function returns, `r`, reached through `call`.
-    fn returned_ro(call: CallHop, r: &ProtectedReturn) -> Option<Ro> {
-        let mut via = vec![call];
-        via.extend(heki_effect::owned_chain(&r.chain));
-        let contracts = r.contracts.clone();
-        Ro::new(r.producer.clone(), r.declared, r.shared, contracts, via)
-    }
-
     /// The tuples the project functions `callee` names return, called at `span`. A cached
     /// function's or a declared producer's result is shared as a whole ([`Self::producer`]).
     fn returned_tuples(&self, callee: &Callee, span: Span) -> TupleOrigins<'a> {
@@ -4932,15 +4961,11 @@ impl<'a> Mut202Fn<'a> {
         let Callee::Project(keys, _) = callee else {
             return out;
         };
-        let summaries = keys
-            .iter()
-            .filter_map(|k| Some((k, self.cx.index.summary(k)?)));
-        for (k, summary) in summaries {
-            let produced = summary.result_cache.is_some()
-                || (self.returns.producers)
-                    .protecting(&k.fqn(), &k.qualname)
-                    .is_some();
-            if let Some(items) = summary.returned_items.as_deref().filter(|_| !produced) {
+        for k in keys {
+            let fqn = k.fqn();
+            let declared = || self.returns.producers.protecting(&fqn, &k.qualname);
+            let (_, items) = readonly::call_result(self.cx.index.summary(k), &fqn, declared);
+            if let Some(items) = items {
                 let call = std::rc::Rc::new(self.call_hop(k, span));
                 out.add(TupleOrigin {
                     items,
@@ -5067,7 +5092,7 @@ impl<'a> Mut202Fn<'a> {
         (tuples.of.iter())
             .filter_map(|o| {
                 let fact = o.items.at(o.at.child(index)?)?;
-                Self::returned_ro((*o.call).clone(), fact)
+                Ro::returned(&o.call, fact)
             })
             .reduce(|a, b| a.join(&b))
     }
@@ -5226,7 +5251,7 @@ impl<'a> Mut202Fn<'a> {
 
     /// Read-only origin of `var` when mutating its own top level is a violation.
     fn guarded(&self, var: VarId) -> Option<&Ro> {
-        self.ro.get(&var).filter(|r| !r.shallow_copy)
+        self.ro.get(&var).filter(|r| r.shared().object)
     }
 
     fn run(mut self, out: &mut Vec<Diagnostic>) {
@@ -5244,7 +5269,7 @@ impl<'a> Mut202Fn<'a> {
         let objects: FxHashMap<VarId, u32> = self
             .ro
             .iter()
-            .filter(|(_, r)| !r.shallow_copy)
+            .filter(|(_, r)| r.shared().object)
             .map(|(v, _)| (*v, self.ix.shape.copy_root(*v).0))
             .collect();
         let memo_fills: FxHashSet<(BlockId, u32)> = attr_writes(&self.ix.shape, &objects)
@@ -5262,33 +5287,32 @@ impl<'a> Mut202Fn<'a> {
                 if let Some(change) = self.violation(inst)
                     && reported.insert(inst.span)
                 {
-                    self.report(out, inst, change);
+                    self.report(out, inst, &change);
                 }
             }
         }
     }
 
     /// Report the change `inst` makes to a shared value: under `MUT202` for a declared
-    /// producer, of the contracts under whose sharing it is a change, else under `MUT114`,
-    /// exact when its narrowed claim holds ([`Self::cached_change_steps`]).
-    fn report(&self, out: &mut Vec<Diagnostic>, inst: &'a Inst, change: SharedChange) {
+    /// producer, of the contracts under whose sharing it is a change, and under `MUT114` for a
+    /// cached function, exact when its narrowed claim holds ([`Self::cached_change_steps`]).
+    fn report(&self, out: &mut Vec<Diagnostic>, inst: &'a Inst, change: &SharedChange) {
         let SharedChange {
             origin,
             changed,
             chain,
             contracts,
         } = change;
-        let r = &origin;
         // A value from a wrapper: the wrapper called here, then the hops down to the producer,
         // then the hop to the mutating helper.
-        let through = r
-            .via
-            .first()
-            .map(|h| format!(" through `{}`", h.callee))
-            .unwrap_or_default();
-        let mut related = r.via.clone();
-        related.extend(chain.iter().cloned());
-        if r.declared {
+        let through = |r: &RoOrigin| {
+            let through = (r.via.first()).map(|h| format!(" through `{}`", h.callee));
+            let mut related = r.via.clone();
+            related.extend(chain.iter().cloned());
+            (through.unwrap_or_default(), related)
+        };
+        if let Some(r) = &origin.declared {
+            let (through, related) = through(r);
             let d = self.cx.emit(
                 out,
                 "MUT202",
@@ -5304,12 +5328,16 @@ impl<'a> Mut202Fn<'a> {
                 &related,
             );
             if let Some(d) = d {
-                d.contracts = contracts;
+                d.contracts.clone_from(contracts);
             }
-            return;
         }
+        let Some(r) = &origin.cached else {
+            return;
+        };
+        let changed = *changed;
+        let (through, related) = through(r);
         let exact =
-            self.cached_change_steps(inst, changed, r, &chain, &mut |_| ControlFlow::Break(()));
+            self.cached_change_steps(inst, changed, r, chain, &mut |_| ControlFlow::Break(()));
         let (message, help) = match exact {
             Some((key, cached)) => (
                 format!(
@@ -5347,7 +5375,7 @@ impl<'a> Mut202Fn<'a> {
         d.certainty = tier.at_most(d.certainty);
         if self.cx.open_premises && tier == Certainty::Heuristic {
             let mut open: Vec<OpenPremise> = Vec::new();
-            self.cached_change_steps(inst, changed, r, &chain, &mut |(cause, about)| {
+            self.cached_change_steps(inst, changed, r, chain, &mut |(cause, about)| {
                 open.push(cause.open_at(None, about));
                 ControlFlow::Continue(())
             });
@@ -5393,11 +5421,14 @@ impl<'a> Mut202Fn<'a> {
             _ => None,
         };
         if let Some((v, r)) = changed.and_then(|v| Some((v, self.guarded(v)?))) {
+            let object = |s: Shared| s.object;
             return Some(SharedChange {
-                origin: r.clone(),
+                origin: r.broken_by(object)?,
                 changed: v,
                 chain: Vec::new(),
-                contracts: r.contracts.places(|s| s.object),
+                contracts: (r.declared.iter())
+                    .flat_map(|d| d.contracts.places(object))
+                    .collect(),
             });
         }
         // Passing a read-only value to a project function that mutates that parameter, also
@@ -5442,10 +5473,12 @@ impl<'a> Mut202Fn<'a> {
                     path: self.unit.input.path.clone(),
                 };
                 return Some(SharedChange {
-                    origin: r.clone(),
+                    origin: r.broken_by(mutates)?,
                     changed: var,
                     chain: vec![hop],
-                    contracts: r.contracts.places(mutates),
+                    contracts: (r.declared.iter())
+                        .flat_map(|d| d.contracts.places(mutates))
+                        .collect(),
                 });
             }
         }
@@ -5453,9 +5486,10 @@ impl<'a> Mut202Fn<'a> {
     }
 }
 
-/// A change of a shared value: the value's origin, the variable holding it, the call handing it
-/// to the project function that changes it (empty: the instruction changes it itself), and the
-/// places of the `readonly-returns` contracts under whose sharing it is a change.
+/// A change of a shared value: the value's origins under whose sharing it is a change, the
+/// variable holding it, the call handing it to the project function that changes it (empty: the
+/// instruction changes it itself), and the places of the `readonly-returns` contracts under whose
+/// sharing it is a change.
 struct SharedChange {
     origin: Ro,
     changed: VarId,

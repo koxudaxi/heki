@@ -499,6 +499,7 @@ const CATALOG: &str = "from functools import lru_cache\n\n\nclass Catalog:\n    
 const LOOKUP: &str = "from pkg.catalog import Catalog, defaults\n\n\ndef find(c: Catalog, key) -> dict:\n    return c.fresh(key)\n";
 const LOOKUP_SHARED: &str = "from pkg.catalog import Catalog, defaults\n\n\ndef find(c: Catalog, key) -> dict:\n    return c.entry(key)\n";
 const LOOKUP_CACHED: &str = "from pkg.catalog import Catalog, defaults\n\n\ndef find(c: Catalog, key) -> dict:\n    return defaults()\n";
+const LOOKUP_BOTH: &str = "from pkg.catalog import Catalog, defaults\n\n\ndef find(c: Catalog, key) -> dict:\n    if key:\n        return c.entry(key)\n    return defaults()\n";
 const LOOKUP_SHARED_ITEM: &str = "from pkg.catalog import Catalog, defaults\n\n\ndef find(c: Catalog, key) -> dict:\n    return c.entry(key)[\"inner\"]\n";
 // `MUT114`: a method of a cached object in another module fills the object's own memo, then
 // changes its state instead.
@@ -6538,6 +6539,17 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
         .present(&[("pkg/tagger.py", "MUT202")]),
         Step::new(
             "the wrapper returns an `@lru_cache` result instead",
+            vec![save("pkg/lookup.py", LOOKUP_CACHED)],
+        )
+        .present(&[("pkg/tagger.py", "MUT114")])
+        .absent(&[("pkg/tagger.py", "MUT202")]),
+        Step::new(
+            "the wrapper returns the declared producer's value on one path and the cached one on the other",
+            vec![save("pkg/lookup.py", LOOKUP_BOTH)],
+        )
+        .present(&[("pkg/tagger.py", "MUT202"), ("pkg/tagger.py", "MUT114")]),
+        Step::new(
+            "the wrapper drops the declared producer's path and keeps the cached one",
             vec![save("pkg/lookup.py", LOOKUP_CACHED)],
         )
         .present(&[("pkg/tagger.py", "MUT114")])
