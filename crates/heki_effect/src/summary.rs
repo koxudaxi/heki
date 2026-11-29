@@ -8297,8 +8297,8 @@ impl<'a> Extractor<'a> {
                     };
                     let called = (run.called).map(|awaited| {
                         let handing = Handing::Param { value, awaited };
-                        let handed = self.handed_callable(bb, handing, call);
-                        self.name_helper(at, &run, handed)
+                        (self.handed_callable(bb, handing, call))
+                            .is_some_and(|handed| self.name_helper(at, &run, handed))
                     });
                     // Every member gets its site, complete or not.
                     let mut members = (!run.members.is_empty()).then_some(true);
@@ -8694,7 +8694,9 @@ impl<'a> Extractor<'a> {
                     continue;
                 }
                 let guards = self.guards.occurrence(&cx, bb.id);
-                let returned = params.count_ones() == 1
+                // A callee that may also be another value (`if not enabled: fn = noop`) does not
+                // prove the parameter is called.
+                let returned = crate::resolver::sole_param(self.shape, self.f, *callee).is_some()
                     && (self.must_run.get(&(bb.id, index))).is_some_and(|run| run.returned);
                 for k in (0..64u8).filter(|k| params & (1u64 << k) != 0) {
                     match calls.entry(k) {
@@ -8723,11 +8725,8 @@ impl<'a> Extractor<'a> {
         &mut self,
         at: usize,
         run: &HandedRun<'_>,
-        handed: Option<(usize, bool)>,
+        (site, complete): (usize, bool),
     ) -> bool {
-        let Some((site, complete)) = handed else {
-            return false;
-        };
         let callees = self.sites[at].project_callees();
         let sole = callees.len() == 1;
         if let Some(helper) = callees.get(run.callee).cloned() {

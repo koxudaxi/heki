@@ -745,11 +745,38 @@ async def run_async(fn, enabled: bool):
 
 async def call_async(fn):
     return fn()
+
+
+def noop() -> None:
+    return None
+
+
+def choose(fn, enabled: bool):
+    if not enabled:
+        fn = noop
+    return fn()
+
+
+def copied(fn, enabled: bool):
+    if enabled:
+        run = fn
+    else:
+        run = fn
+    return run()
 "#;
 
 const PATH_CALLERS: &str = r#"import requests
 
-from pkg.path_helpers import call, call_async, hand_on, maybe, run_async, twice
+from pkg.path_helpers import (
+    call,
+    call_async,
+    choose,
+    copied,
+    hand_on,
+    maybe,
+    run_async,
+    twice,
+)
 
 
 def fetch() -> int:
@@ -800,6 +827,14 @@ async def awaited_off() -> None:
 
 async def awaited_always() -> int:
     return await call_async(fetch)
+
+
+async def replaced() -> None:
+    choose(fetch, False)
+
+
+async def through_copies(enabled: bool) -> int:
+    return copied(fetch, enabled)
 "#;
 
 fn paths_project(name: &str) -> Project {
@@ -830,6 +865,10 @@ fn a_handed_function_runs_on_the_paths_of_the_helpers_call() {
         // A helper handing the function on: the second helper's facts are not followed.
         r("handed_on", "pkg.path_callers.fetch, heuristic"),
         r("on_one_branch", "pkg.path_callers.fetch, heuristic"),
+        // The helper's call may be of `noop` instead.
+        r("replaced", "pkg.path_callers.fetch, heuristic"),
+        // Every value the helper's call may be is its parameter.
+        r("through_copies", "pkg.path_callers.fetch, exact"),
         // Nothing for `off`, `awaited_off`, or `direct_off`: `False` fails the helper's test.
     ];
     assert_eq!(found(&p), expected);

@@ -52,7 +52,9 @@ passes a project module, also one that a function returns on every path. Where t
 its parameter itself and hands it on to no other call, the function runs on the helper's paths of
 that call: a call whose arguments fail the helper's test around it (`maybe(fetch, False)` with
 `if enabled: return fn()`) runs nothing there, and a helper that calls it on every normal return
-(`def call(fn): return fn()`) gives the exact `EFF101` report the direct call gives. Otherwise
+(`def call(fn): return fn()`) gives the exact `EFF101` report the direct call gives, when that call
+can be no other value (a helper that may replace it first, `if not enabled: fn = noop`, keeps the
+heuristic report). Otherwise
 `EFF101` reports a blocking call reached this way as heuristic (with `--heuristic`). Nothing runs on the caller's thread through
 a generator function, an `async def` the call does not await, or a function an offloading
 decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the

@@ -326,6 +326,20 @@ pub(crate) fn own_params(shape: &FnShape<'_>, f: &IrFunction, var: VarId) -> u64
     })
 }
 
+/// The parameter of the function that `var` is whichever value it holds, through copies and one
+/// choice: only then is a call of `var` a call of that parameter and of nothing else.
+pub(crate) fn sole_param(shape: &FnShape<'_>, f: &IrFunction, var: VarId) -> Option<u8> {
+    let mut sole = None;
+    for v in binding::choices(shape, f, var) {
+        let i = binding::own_param(f, v)?;
+        if sole.is_some_and(|k| k != i) {
+            return None;
+        }
+        sole = Some(i);
+    }
+    sole
+}
+
 impl FunctionDecl {
     /// The parameters a call handing values on ([`Self::handing`]) may bind: every one when it
     /// calls a nested function, which reads them through its closure cells.
