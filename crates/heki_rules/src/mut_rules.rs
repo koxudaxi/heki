@@ -951,6 +951,17 @@ impl ContractTarget {
         (self.attr.as_ref()).is_some_and(|pattern| pattern.matches_on_unknown(attr, family))
     }
 
+    /// Whether the target, as an allowance, names the member `attr` of `class` (`None`: a name
+    /// computed at run time, which only a bare `*` names) as a whole, not one of its entries.
+    pub(crate) fn allows_member(&self, class: &str, attr: Option<&str>) -> bool {
+        self.key.is_none()
+            && self.classes.contains(class)
+            && match attr {
+                Some(attr) => self.matches_attr(attr),
+                None => (self.attr.as_ref()).is_some_and(MemberPattern::names_every_member),
+            }
+    }
+
     /// Whether `site` writes the target: its class and attribute, and for an item target the
     /// entry with its key (a write of the whole container, or with a computed key, writes the
     /// attribute only).
@@ -1038,6 +1049,12 @@ impl MemberPattern {
     /// may be one of any class.
     pub(crate) fn names_any_class(&self) -> bool {
         self.holders.is_none()
+    }
+
+    /// Whether the pattern is a bare `*`, which also names a member whose name is computed at
+    /// run time.
+    pub(crate) fn names_every_member(&self) -> bool {
+        self.pattern.module().is_none() && self.pattern.name().text() == "*"
     }
 }
 

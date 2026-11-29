@@ -3,6 +3,7 @@
 //! decides [`FunctionDecl::returns_param`] of its such functions against what the callees
 //! return in pass 1, through any number of calls ([`complete`]).
 
+use super::binding::{Arguments, Bound};
 use super::{FunctionDecl, ModuleDecls, ProjectDecls, Symbol};
 use crate::types::Ty;
 use crate::{FuncKey, ModuleInput};
@@ -118,14 +119,20 @@ impl ForwardingCall {
     }
 
     /// [`Self::binds`] of a call whose first `skipped` positions bind no parameter of `callee`
-    /// (the receiver of a static method called on an instance).
+    /// (the receiver of a static method called on an instance), as [`Arguments::bound`] binds
+    /// them.
     pub(super) fn binds_past(&self, callee: &FunctionDecl, k: u8, skipped: usize) -> Option<u8> {
-        let k = usize::from(k);
-        match self.positional.get(k + skipped) {
-            Some(param) => *param,
-            None => (self.keywords.iter())
-                .find(|(name, _)| callee.keyword_param(name) == Some(k))
-                .map(|(_, param)| *param),
+        let positional = self.positional.get(skipped..).unwrap_or_default();
+        let call = Arguments {
+            positional: positional.len(),
+            first: 0,
+            keywords: &self.keywords,
+            unpacked: false,
+        };
+        match call.bound(callee, k) {
+            Bound::Position(p) => positional[p],
+            Bound::Keyword(i) => Some(self.keywords[i].1),
+            Bound::Twice | Bound::Unpacked | Bound::Unbound => None,
         }
     }
 }

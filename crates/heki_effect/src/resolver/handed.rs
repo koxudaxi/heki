@@ -10,12 +10,13 @@
 //! of handed callables).
 
 use super::Callee;
+use super::binding;
 use super::forwarded::{self, ForwardingCall};
 use super::{CapturedParams, FunctionDecl, ModuleDecls, ProjectDecls};
 use super::{func_qualname, is_any_module, is_summarized_function};
 use crate::{FuncKey, ModuleInput};
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, KeySet, Or, Sparse, Visit, fixpoint, reach};
-use heki_ir::{BlockId, InstKind, IrFunction, ModuleIr, VarId};
+use heki_ir::{InstKind, IrFunction, ModuleIr, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -147,15 +148,11 @@ impl Own {
         let defs: FxHashMap<VarId, &InstKind> = (f.blocks.iter().flat_map(|b| &b.insts))
             .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
             .collect();
-        let phis: FxHashMap<VarId, &[(BlockId, VarId)]> = (f.blocks.iter().flat_map(|b| &b.phis))
-            .map(|p| (p.dst, p.incoming.as_slice()))
-            .collect();
         let values = Values {
             ir,
             f,
             shape: FnShape::new(f),
             defs: &defs,
-            phis: &phis,
             cells,
             captured,
         };
@@ -337,7 +334,6 @@ struct Values<'a> {
     f: &'a IrFunction,
     shape: FnShape<'a>,
     defs: &'a FxHashMap<VarId, &'a InstKind>,
-    phis: &'a FxHashMap<VarId, &'a [(BlockId, VarId)]>,
     cells: &'a crate::infer::ParamCells,
     captured: Option<&'a CapturedParams>,
 }
@@ -347,21 +343,12 @@ impl Values<'_> {
     /// position) `var` may hold as itself, through copies and one choice: a parameter rebound
     /// before is another value, and `*args` / `**kwargs` hold no one callable.
     fn params(&self, var: VarId) -> u64 {
-        let root = self.copied(var);
-        match self.phis.get(&root) {
-            Some(incoming) => {
-                (incoming.iter()).fold(0, |m, (_, v)| m | self.param_bit(self.copied(*v)))
-            }
-            None => self.param_bit(root),
-        }
+        (binding::choices(&self.shape, self.f, var)).fold(0, |m, v| m | self.param_bit(v))
     }
 
     /// The parameter `var` is, as a mask: one of the function's own, or a cell of one.
     fn param_bit(&self, var: VarId) -> u64 {
-        let own = (self.f.params.iter())
-            .position(|p| p.var == var && !p.is_vararg && !p.is_kwarg)
-            .filter(|i| *i < 64);
-        match (own, self.defs.get(&var)) {
+        match (binding::own_param(self.f, var), self.defs.get(&var)) {
             (Some(i), _) => 1u64 << i,
             (None, Some(InstKind::LoadDeref { name, .. })) => self.captured_bit(name),
             _ => 0,

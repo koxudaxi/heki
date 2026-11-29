@@ -28,7 +28,7 @@ use heki_effect::{
     HopGap, MustGap, PerItem, ReadKind, Runner, SiteEffect, SiteMust, TypeCtx, TypedFieldWriteSite,
     Unresolved, anchors_call_site, boundary_reports_in, initializes_own_self,
 };
-use heki_env::EffectBoundaryRule;
+use heki_env::{EffectBoundaryRule, LambdaScope};
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
 use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
@@ -1105,6 +1105,10 @@ struct Boundary<'r> {
     /// How a report names the contract ([`heki_env::contract_label`]).
     label: String,
     scopes: Vec<FunctionMatcher>,
+    /// The lambdas of the scopes ([`LambdaScope`]).
+    lambda_scopes: Vec<LambdaScope>,
+    /// `self-type`: the class of the first parameter of the lambdas of the scopes.
+    self_type: Option<&'r str>,
     /// The forbidden execution effects, with the place in `forbid` of the token forbidding each
     /// ([`forbidden_effects`]).
     effects: BTreeMap<ExecEffectKind, usize>,
@@ -1126,6 +1130,9 @@ struct Boundary<'r> {
     /// unknown class (`unresolved = "report"`), found once per entry, by boundary and entry
     /// ([`Self::read_entries`]): one table for every boundary of the run.
     globs: Rc<RefCell<GlobFamilies<'r>>>,
+    /// Whether the allowances name the member (`None`: any member) for every class of an
+    /// entry's family, by allowance list, entry text, and member ([`Self::allows_unresolved`]).
+    covered: RefCell<FxHashMap<CoverKey, bool>>,
     calls: bool,
     call_targets: CallTargets,
     /// The references that count for `calls` (`references`).
@@ -1207,8 +1214,10 @@ impl<'r> Boundary<'r> {
     /// Which facts of a project callee count at `site`, run where the site's caller runs
     /// `into` ([`heki_effect::ProjectIndex::delivery`]): `allowed-callees` names neither the
     /// callee whose body runs nor the function iterating its result (`SiteRole::Through`). A
-    /// function returning a generator is not checked itself: its own body does not run there,
-    /// nor does a callee run on a worker thread (`Runner::Worker`).
+    /// function returning a generator is not checked itself: its own body does not run there.
+    /// A callee run on a worker (`Runner::Worker`) counts: what it does happens, on another
+    /// thread or process; only its blocking calls do not ([`Place::hides`]). A worker whose
+    /// coroutine the caller never runs never starts (`CallSite::worker_unstarted`).
     fn counts<'s>(
         &self,
         cx: &CheckContext<'_>,
@@ -1216,7 +1225,7 @@ impl<'r> Boundary<'r> {
         callee: &FuncKey,
         into: Facts,
     ) -> Option<heki_effect::Delivery<'s>> {
-        if site.runner == Runner::Worker {
+        if site.worker_unstarted {
             return None;
         }
         let s = cx.index.summary(callee)?;
@@ -1312,6 +1321,38 @@ impl<'r> Boundary<'r> {
             .collect()
     }
 
+    /// Whether the allowances of `list` allow an access heki cannot tie to a class, of the member
+    /// `attr` (`None`: a name computed at run time), that may be one of `entries`: on an object
+    /// of `class`, that class; on an object of unknown class (`None`), every class of each
+    /// entry's family. Whatever class the object is, the access is then no forbidden one. An
+    /// entry naming no project class is never covered.
+    fn allows_unresolved<'t>(
+        &self,
+        list: AllowList,
+        mut entries: impl Iterator<Item = &'t ContractTarget>,
+        class: Option<&str>,
+        attr: Option<&str>,
+    ) -> bool {
+        let allowances = match list {
+            AllowList::Writes => &self.allow_writes,
+            AllowList::Reads => &self.allow_reads,
+        };
+        if allowances.is_empty() {
+            return false;
+        }
+        let allowed = |c: &str| allowances.iter().any(|a| a.allows_member(c, attr));
+        if let Some(class) = class {
+            return allowed(class);
+        }
+        let mut covered = self.covered.borrow_mut();
+        entries.all(|t| {
+            let key = (list, t.text.clone(), attr.map(str::to_owned));
+            *covered
+                .entry(key)
+                .or_insert_with(|| !t.classes.is_empty() && t.classes.iter().all(|c| allowed(c)))
+        })
+    }
+
     /// Whether `reads-environment` forbids `access`: a call or a read the ecosystem catalog
     /// tags as one of the environment, an import of a module not established to be the
     /// project's, or an import probe with `import-probes = "report"`.
@@ -1332,6 +1373,17 @@ impl<'r> Boundary<'r> {
                 AccessKind::ImportProbe => self.import_probes,
             }
     }
+}
+
+/// An allowance list, an entry's text, and a member (`None`: any member) of
+/// [`Boundary::covered`].
+type CoverKey = (AllowList, String, Option<String>);
+
+/// The allowances of a boundary ([`Boundary::allows_unresolved`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum AllowList {
+    Writes,
+    Reads,
 }
 
 /// `effect boundary `name``, or the position of a boundary without a name.
@@ -1389,11 +1441,28 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
             parse_targets(cx, &all_classes, texts, context, context)
         };
         let overrides = Overrides::of(b.include_overrides, cx, &all_classes);
+        let (lambda_texts, scope_texts): (Vec<String>, Vec<String>) =
+            (b.scopes.iter().cloned()).partition(|t| LambdaScope::parse(t).is_some());
+        let lambda_scopes = (lambda_texts.iter())
+            .filter_map(|t| LambdaScope::parse(t))
+            .zip(&lambda_texts)
+            .map(|(scope, entry)| {
+                scope.ok_or_else(|| RuleConfigError::BadLambdaScope {
+                    boundary: b.name.clone(),
+                    entry: entry.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if b.self_type.is_some() && lambda_scopes.is_empty() {
+            return Err(RuleConfigError::SelfTypeWithoutLambdas(b.name.clone()));
+        }
         out.push(Boundary {
             index,
             name: &b.name,
             label: boundary_label(index, &b.name),
-            scopes: scope_entries(&b.scopes, "effect-boundaries.scopes", overrides)?,
+            scopes: scope_entries(&scope_texts, "effect-boundaries.scopes", overrides)?,
+            lambda_scopes,
+            self_type: b.self_type.as_deref(),
             effects,
             mutates_params: position("mutates-params"),
             writes_targets: forbids("writes-targets"),
@@ -1424,6 +1493,7 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
                 "effect-boundaries.allow-reads",
             )?,
             globs: Rc::clone(&globs),
+            covered: RefCell::default(),
             calls: forbids("calls"),
             call_targets: parse_call_targets(
                 cx,
@@ -1474,6 +1544,7 @@ pub(crate) fn eff201(
     } else {
         SitesByCaller::default()
     };
+    let selects_lambdas = boundaries.iter().any(|b| !b.lambda_scopes.is_empty());
     for unit in cx.units {
         let mut done: FxHashSet<(FuncKey, usize)> = FxHashSet::default();
         for f in &unit.input.ir.functions {
@@ -1483,9 +1554,50 @@ pub(crate) fn eff201(
             let key = CheckContext::key(unit, f);
             for (bi, b) in boundaries.iter().enumerate() {
                 if b.in_scope(&key) && done.insert((key.clone(), bi)) {
-                    let reach = Reach::search(cx, (&sites, &references), b, (&key, f.span));
+                    let reach = Reach::search(cx, (&sites, &references), b, (&key, f.span), None);
                     reach.report(cx, b, unit, f, &key, out);
                 }
+            }
+        }
+        if !selects_lambdas {
+            continue;
+        }
+        let held = heki_effect::lambdas::held_lambdas(unit.input.ir);
+        for (bi, b) in boundaries.iter().enumerate() {
+            // The selected lambdas by key, with the first one's definition: a key a scope
+            // naming a function selects whole is searched whole.
+            let mut selected: BTreeMap<FuncKey, (&IrFunction, Vec<Span>)> = BTreeMap::new();
+            let module = &unit.input.module_name;
+            for lambda in &held {
+                if !(b.lambda_scopes.iter()).any(|s| s.selects(module, lambda.holder_name())) {
+                    continue;
+                }
+                let f = unit.input.ir.function(lambda.func);
+                let key = CheckContext::key(unit, f);
+                if !done.contains(&(key.clone(), bi)) {
+                    (selected.entry(key).or_insert_with(|| (f, Vec::new())).1).push(lambda.span);
+                }
+            }
+            if selected.is_empty() {
+                continue;
+            }
+            if let Some(class) = b.self_type {
+                let decls = cx.index.module_decls(module);
+                let typed = decls
+                    .as_deref()
+                    .and_then(|m| heki_effect::lambdas::self_type_class(cx.decls, m, class));
+                if typed.is_none() {
+                    return Err(RuleConfigError::SelfTypeNamesNoClass {
+                        boundary: b.name.to_owned(),
+                        class: class.to_owned(),
+                        module: module.clone(),
+                    });
+                }
+            }
+            for (key, (f, spans)) in selected {
+                let root = (&key, f.span);
+                let reach = Reach::search(cx, (&sites, &references), b, root, Some(spans));
+                reach.report(cx, b, unit, f, &key, out);
             }
         }
     }
@@ -1496,12 +1608,44 @@ pub(crate) fn eff201(
 /// its facts, and the parent node with the hops from it.
 type Nodes = Vec<(FuncKey, Facts, Option<(usize, Vec<CallHop>)>)>;
 
-/// The nodes of each function and kind of facts ([`Reach::node`]): the one binding no
-/// initializer's `self`, and the one binding some.
+/// The nodes of each function, kind of facts, and whether it runs in another process
+/// ([`Reach::node`]): the one binding no initializer's `self`, and the one binding some.
 #[derive(Default)]
 struct NodeIndex {
-    plain: FxHashMap<(FuncKey, Facts), usize>,
-    initializing: FxHashMap<(FuncKey, Facts), usize>,
+    plain: FxHashMap<(FuncKey, Facts, Place), usize>,
+    initializing: FxHashMap<(FuncKey, Facts, Place), usize>,
+}
+
+/// Where a node of the search runs relative to the thread of the scope the search starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Place {
+    /// The scope's own thread (the search's start, and what it calls there).
+    Caller,
+    /// Below a worker thread: what it writes and reads counts, but its blocking calls make the
+    /// worker wait, not the scope (`CallSite::hides`).
+    Thread,
+    /// Below a worker given copies of the arguments (`CallSite::passes_copies`): as `Thread`, and
+    /// what it changes stays there, as summary propagation leaves such a worker's changes out
+    /// of its caller's facts.
+    Process,
+}
+
+impl Place {
+    /// Where the callees of `site` run when the caller runs here.
+    fn below(self, site: &CallSite) -> Self {
+        if self == Self::Process || site.passes_copies() {
+            Self::Process
+        } else if self == Self::Thread || site.runner == Runner::Worker {
+            Self::Thread
+        } else {
+            Self::Caller
+        }
+    }
+
+    /// Whether the blocking effect `e` of a call made here does not block the scope's thread.
+    fn hides(self, e: ExecEffectKind) -> bool {
+        self != Self::Caller && e.blocks()
+    }
 }
 
 /// The parameters of `bc`'s callee bound to an object the caller's parameters `held` may be,
@@ -1756,6 +1900,8 @@ fn undeclared_text(entry: &str, attr: &str) -> String {
 /// (`None`: a name heki cannot read), and the read entries it may be one of.
 struct UnjudgedRead<'t> {
     name: Option<&'t str>,
+    /// The class of the object, for a name computed at run time on an object of a known class.
+    class: Option<&'t str>,
     entries: Vec<&'t ContractTarget>,
     kind: ReadKind,
     span: Span,
@@ -1789,6 +1935,8 @@ struct Reach<'a> {
     /// By node: the parameters of its function that the path to it binds to an initializer's
     /// own `self`, with that initializer's node ([`initializing_at`]).
     initializing: Vec<Option<(usize, u64)>>,
+    /// By node: where it runs relative to the scope's thread ([`Place`]).
+    place: Vec<Place>,
     /// Followed call edges.
     edges: Vec<Followed<'a>>,
     exec: BTreeMap<ExecEffectKind, Found>,
@@ -1809,6 +1957,14 @@ struct Reach<'a> {
     unjudged: BTreeMap<Unjudged, Found>,
     /// The scope function's definition.
     start_span: Span,
+    /// The lambdas the search starts from, when they share their key with lambdas no scope
+    /// selects ([`Self::outside_root`]).
+    root_spans: Option<Vec<Span>>,
+}
+
+/// Whether one of `spans` holds `span`.
+fn within(spans: &[Span], span: Span) -> bool {
+    (spans.iter()).any(|s| s.start <= span.start && span.end <= s.end)
 }
 
 /// What an effect boundary cannot judge in its reach.
@@ -1832,6 +1988,7 @@ impl<'a> Reach<'a> {
         sites: (&SitesByCaller<'a>, &SitesByCaller<'_>),
         b: &Boundary<'c>,
         (start, start_span): (&FuncKey, Span),
+        root_spans: Option<Vec<Span>>,
     ) -> Self {
         let (sites, references) = sites;
         let start_facts = cx
@@ -1841,6 +1998,7 @@ impl<'a> Reach<'a> {
         let mut reach = Self {
             nodes: vec![(start.clone(), start_facts, None)],
             initializing: vec![None],
+            place: vec![Place::Caller],
             edges: Vec::new(),
             exec: BTreeMap::new(),
             writes: BTreeMap::new(),
@@ -1851,9 +2009,14 @@ impl<'a> Reach<'a> {
             environment: None,
             unjudged: BTreeMap::new(),
             start_span,
+            root_spans,
         };
         let mut index_of = NodeIndex::default();
-        index_of.plain.insert((start.clone(), start_facts), 0);
+        if reach.root_spans.is_none() {
+            index_of
+                .plain
+                .insert((start.clone(), start_facts, Place::Caller), 0);
+        }
         // By node: whether it runs its function's body.
         let mut bodies: Vec<bool> = Vec::new();
         let mut i = 0;
@@ -1880,6 +2043,9 @@ impl<'a> Reach<'a> {
                 reach.collect_external(cx, b, i, &func);
             }
             for &(path, site) in own {
+                if reach.outside_root(i, site.span) {
+                    continue;
+                }
                 let hop = |caller: &FuncKey, callee: String| CallHop {
                     caller: caller.clone(),
                     callee,
@@ -1900,7 +2066,7 @@ impl<'a> Reach<'a> {
                         for e in effects
                             .iter()
                             .chain(on_full)
-                            .filter(|e| b.effects.contains_key(*e))
+                            .filter(|e| b.effects.contains_key(*e) && !reach.place[i].hides(**e))
                         {
                             let nodes = &reach.nodes;
                             note(&mut reach.exec, *e, (func.fqn(), site.span), || {
@@ -1916,7 +2082,8 @@ impl<'a> Reach<'a> {
                                 continue;
                             };
                             let initializing = held.and_then(|h| initializing_at(h, bc));
-                            let node = (bc.callee.clone(), d.from);
+                            let place = reach.place[i].below(site);
+                            let node = (bc.callee.clone(), d.from, place);
                             let hops = call_hops(&func, (path, site.span), d.via, &bc.callee);
                             let j = reach.node(&mut index_of, node, initializing, (i, hops));
                             reach.edges.push(Followed {
@@ -1937,6 +2104,9 @@ impl<'a> Reach<'a> {
                     .iter()
                     .filter(|(_, site)| b.references.counts(site) && !b.allows_call(cx, site));
                 for &entry in counted {
+                    if reach.outside_root(i, entry.1.span) {
+                        continue;
+                    }
                     reach.note_calls(cx, b, (i, &func), entry, true);
                 }
             }
@@ -1960,12 +2130,15 @@ impl<'a> Reach<'a> {
         }
         for (i, _) in bodies.iter().enumerate().filter(|(_, body)| **body) {
             let func = reach.nodes[i].0.clone();
-            if b.checks_writes() {
+            let changes_here = reach.place[i] != Place::Process;
+            if b.checks_writes() && changes_here {
                 let own = sites.get(&func).map_or(&[][..], Vec::as_slice);
                 reach.collect_writes(cx, sites, b, i, &func, own);
             }
             if b.report_unresolved {
-                reach.collect_unjudged_writes(cx, b, i, &func);
+                if changes_here {
+                    reach.collect_unjudged_writes(cx, b, i, &func);
+                }
                 if b.checks_reads() {
                     reach.collect_unjudged_reads(cx, b, i, &func);
                 }
@@ -1973,6 +2146,18 @@ impl<'a> Reach<'a> {
         }
         reach.judge_keyed_writes(cx, b);
         reach
+    }
+
+    /// Whether a fact of node `i` at `span` belongs to none of the lambdas the search starts
+    /// from: every lambda of a function shares one key, and so one summary, with the others. A
+    /// call reaching that key is a node of its own, which runs every lambda of the key, as a
+    /// call from any other function does.
+    fn outside_root(&self, i: usize, span: Span) -> bool {
+        i == 0
+            && self
+                .root_spans
+                .as_ref()
+                .is_some_and(|spans| !within(spans, span))
     }
 
     /// The parameters of node `i`'s function that hold an initializer's own `self`
@@ -1989,15 +2174,16 @@ impl<'a> Reach<'a> {
     }
 
     /// The node of `node` that the path through node `parent` (with `hops`) reaches, binding
-    /// `initializing` ([`initializing_at`]). A function has at most two nodes: one binding
-    /// no initializer's `self`, and one binding the parameters of the first path that binds
-    /// some. A later path binding others takes the second node when its parameters include all
-    /// of that node's, else the first: either way the path judges no access as initialization
-    /// that its own parameters do not make one.
+    /// `initializing` ([`initializing_at`]). A function has at most two nodes in this process
+    /// and two in each other place ([`Self::place`]): one binding no initializer's `self`, and one
+    /// binding the parameters of the first path that binds some. A later path binding others
+    /// takes the second node when its parameters include all of that node's, else the first:
+    /// either way the path judges no access as initialization that its own parameters do not
+    /// make one.
     fn node(
         &mut self,
         index: &mut NodeIndex,
-        node: (FuncKey, Facts),
+        node: (FuncKey, Facts, Place),
         initializing: Option<(usize, u64)>,
         parent: (usize, Vec<CallHop>),
     ) -> usize {
@@ -2024,12 +2210,13 @@ impl<'a> Reach<'a> {
 
     fn push(
         &mut self,
-        (func, facts): (FuncKey, Facts),
+        (func, facts, place): (FuncKey, Facts, Place),
         initializing: Option<(usize, u64)>,
         parent: (usize, Vec<CallHop>),
     ) -> usize {
         self.nodes.push((func, facts, Some(parent)));
         self.initializing.push(initializing);
+        self.place.push(place);
         self.nodes.len() - 1
     }
 
@@ -2099,6 +2286,9 @@ impl<'a> Reach<'a> {
             .into_iter()
             .flat_map(|s| &s.typed_field_write_sites);
         for w in writes {
+            if self.outside_root(i, w.span) {
+                continue;
+            }
             let route = match self.handed(i, &w.construction) {
                 Some(Handed::New) => continue,
                 Some(Handed::OtherBy(route)) => Some(route.clone()),
@@ -2500,6 +2690,9 @@ impl<'a> Reach<'a> {
             .flat_map(|s| &s.typed_field_read_sites)
             .filter(|r| r.counts_for_contracts());
         for r in reads {
+            if self.outside_root(i, r.span) {
+                continue;
+            }
             if b.allow_reads.iter().any(|a| a.matches_read(cx.decls, r)) {
                 continue;
             }
@@ -2549,9 +2742,13 @@ impl<'a> Reach<'a> {
         let summary = cx.index.summary(func);
         let mut unjudged: Vec<UnjudgedRead<'_>> = Vec::new();
         for a in summary.iter().flat_map(|s| &s.unresolved_access_sites) {
+            if self.outside_root(i, a.span) {
+                continue;
+            }
             if let Access::Read(kind) = a.access {
                 unjudged.push(UnjudgedRead {
                     name: Some(&a.name),
+                    class: None,
                     entries: b.reads_on_unknown(cx, &a.name),
                     kind,
                     span: a.span,
@@ -2560,6 +2757,9 @@ impl<'a> Reach<'a> {
             }
         }
         for c in (summary.iter()).flat_map(|s| s.computed_reads.iter().flat_map(|c| c.iter())) {
+            if self.outside_root(i, c.span) {
+                continue;
+            }
             let entries = (b.read_entries())
                 .map(|(_, t)| t)
                 .filter(|t| {
@@ -2570,6 +2770,7 @@ impl<'a> Reach<'a> {
                 .collect();
             unjudged.push(UnjudgedRead {
                 name: None,
+                class: c.class.as_deref(),
                 entries,
                 kind: c.kind,
                 span: c.span,
@@ -2579,7 +2780,15 @@ impl<'a> Reach<'a> {
         for read in unjudged {
             let initializes =
                 |t: &&ContractTarget| self.initializes(cx, i, &t.classes, read.obj_params);
-            if read.entries.is_empty() || read.entries.iter().any(initializes) {
+            if read.entries.is_empty()
+                || read.entries.iter().any(initializes)
+                || b.allows_unresolved(
+                    AllowList::Reads,
+                    read.entries.iter().copied(),
+                    read.class,
+                    read.name,
+                )
+            {
                 continue;
             }
             let nodes = &self.nodes;
@@ -2699,8 +2908,12 @@ impl<'a> Reach<'a> {
             else {
                 continue;
             };
-            // Such a call is why the function has `unknown_calls`, judged or not.
+            // Such a call is why the function has `unknown_calls`, judged or not, also in a
+            // lambda sharing the start's key.
             unresolved = true;
+            if self.outside_root(i, call.span) {
+                continue;
+            }
             let judged = |params: u64, bound: u64| params != 0 && params & !bound == 0;
             let allowed_values = values.as_deref().is_some_and(|values| {
                 (values.iter()).all(|v| names_function(&b.allowed_callees, v))
@@ -2784,6 +2997,9 @@ impl<'a> Reach<'a> {
     ) {
         let writes = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
         for w in writes {
+            if self.outside_root(i, w.span) {
+                continue;
+            }
             let route = match self.handed(i, &w.construction) {
                 Some(Handed::New) => continue,
                 Some(Handed::OtherBy(route)) => Some(route.clone()),
@@ -2792,23 +3008,34 @@ impl<'a> Reach<'a> {
             if b.allow_fresh && w.construction == Construction::Yes {
                 continue;
             }
-            let mut named = (b.write_targets.iter().filter(|_| b.writes_targets))
+            let named: Vec<&ContractTarget> = (b.write_targets.iter())
+                .filter(|_| b.writes_targets)
                 .chain(&b.write_universe)
                 .filter(|t| t.may_write_unresolved(&w.what))
-                .peekable();
+                .collect();
             // A class's own initialization (constructing a fresh object) is not a write, as in
             // `collect_writes`, also through the helpers it hands `self` to. Which target the
             // write hits is not known, so the initialization of a class of any target it may hit
             // decides, as for `MUT205`.
-            if named.peek().is_none()
-                || named.any(|t| self.initializes(cx, i, &t.classes, w.obj_params))
+            if named.is_empty()
+                || (named.iter()).any(|t| self.initializes(cx, i, &t.classes, w.obj_params))
             {
                 continue;
             }
-            let attr = match &w.what {
-                Unresolved::Receiver(attr) => Some(attr.clone()),
-                Unresolved::Name(_) | Unresolved::Existing(_) | Unresolved::Anything => None,
+            let (class, attr) = match &w.what {
+                Unresolved::Receiver(attr) => (None, Some(attr.clone())),
+                Unresolved::Name(class) | Unresolved::Existing(class) => (Some(class), None),
+                Unresolved::Anything => (None, None),
             };
+            let entries = named.iter().copied();
+            if b.allows_unresolved(
+                AllowList::Writes,
+                entries,
+                class.map(String::as_str),
+                attr.as_deref(),
+            ) {
+                continue;
+            }
             let nodes = &self.nodes;
             let listed = || Listed {
                 path: (cx.index.file_of(func).expect("summarized")).to_path_buf(),
@@ -2845,6 +3072,9 @@ impl<'a> Reach<'a> {
         func: &FuncKey,
     ) {
         for (path, a) in cx.external_accesses(func) {
+            if self.outside_root(i, a.span) {
+                continue;
+            }
             let call = a.kind == AccessKind::Call;
             if call && b.allows_symbol(&a.name) {
                 continue;
@@ -2892,6 +3122,9 @@ impl<'a> Reach<'a> {
         // constants it passes.
         let unbound = cx.unbound_calls(func).filter(|_| b.calls);
         for (path, u) in unbound {
+            if self.outside_root(i, u.span) {
+                continue;
+            }
             for t in b.call_targets.called_unbound(u) {
                 let site: SiteId = (func.fqn(), u.span);
                 let nodes = &self.nodes;
@@ -3005,6 +3238,14 @@ impl<'a> Reach<'a> {
                 continue;
             };
             for k in (0..64u8).filter(|k| local.mutates_params & (1u64 << k) != 0) {
+                let changes = local.param_change_sites.get(&k).into_iter().flatten();
+                let changes: Vec<Span> = (changes.copied())
+                    .filter(|&span| !self.outside_root(i, span))
+                    .collect();
+                // The lambdas sharing the start's key, and so its summary, change their own.
+                if changes.is_empty() && i == 0 && self.root_spans.is_some() {
+                    continue;
+                }
                 let (full, below) = alias(i, k);
                 let below = below
                     & if local
@@ -3019,8 +3260,7 @@ impl<'a> Reach<'a> {
                 let scope_params = full | below;
                 if scope_params != 0 {
                     out |= scope_params;
-                    let spans = local.param_change_sites.get(&k).into_iter().flatten();
-                    sites.extend(spans.map(|span| (func.fqn(), *span)));
+                    sites.extend(changes.iter().map(|span| (func.fqn(), *span)));
                 }
             }
         }
