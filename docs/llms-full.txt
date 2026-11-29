@@ -7282,7 +7282,8 @@ Exact claims hold in every run consistent with eight assumptions
   `python_classes`, `python_functions`, `addopts` with `-p`), `pytest_generate_tests` in the
   module, a conftest above it, or any other module (pytest may load it as a plugin, whose hook
   sees every test), a name a parametrize mark of the module or one of its classes names (also
-  through a name the module binds to `parametrize`), async tests and fixtures, a
+  through a name the module, one of its classes, or another module binds to `parametrize`,
+  imported under any name), async tests and fixtures, a
   test with a decorator other than pytest's marks, a fixture whose declaration gives no class,
   and a name heki does not find.
 

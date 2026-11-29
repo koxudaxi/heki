@@ -3286,7 +3286,8 @@ pub struct ProjectDecls {
     /// declarations.
     modules: FxHashMap<String, Arc<ModuleDecls>>,
     /// Each name the modules' pytest declarations mention, with those modules, sorted
-    /// ([`fixtures::PytestDecls::names`]).
+    /// ([`fixtures::PytestDecls::names`]), and the modules whose calls of a name bound to
+    /// `parametrize` in another module name a parameter ([`fixtures::aliased_parametrize`]).
     pytest_modules: FxHashMap<String, Vec<String>>,
     /// Class fqn -> direct project subclasses.
     subclasses: FxHashMap<String, Vec<String>>,
@@ -3965,6 +3966,18 @@ impl ProjectDecls {
             .flat_map(|m| &m.copy_registrations)
             .map(|c| self.canonical(c))
             .collect();
+        // Last: what a name of another module is reads every index above.
+        let mut aliased: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        for m in self.modules.values() {
+            for key in fixtures::aliased_parametrize(m, |callee| self.object_named(callee)) {
+                (aliased.entry(key).or_default()).push(m.module_name.clone());
+            }
+        }
+        for (key, mut modules) in aliased {
+            modules.sort();
+            modules.dedup();
+            self.pytest_modules.insert(key, modules);
+        }
     }
 
     /// [`Self::changed_paths`].
@@ -12689,6 +12702,9 @@ pub struct TypeCtx<'a> {
     /// Per module and fixture name, the fixture renamed to that name by `name=` that the module
     /// binds to another name, built on first use (`fixtures::TypeCtx::renamed_binding`).
     fixture_renames: RefCell<FxHashMap<(String, String), fixtures::Step>>,
+    /// Per module, the names it binds by the canonical fqn of their object (`None`: past the
+    /// budget), built on first use (`fixtures::TypeCtx::bindings_by_target`).
+    fixture_bindings: RefCell<FxHashMap<String, Option<fixtures::BindingIndex>>>,
     /// Per fixture name, the plugin modules giving a fixture of that name, with its type (`None`:
     /// heki cannot tell), built on first use (`fixtures::TypeCtx::plugin_fixtures`).
     fixture_plugins: RefCell<FxHashMap<String, Option<fixtures::PluginFixtures>>>,
@@ -12813,6 +12829,7 @@ impl<'a> TypeCtx<'a> {
             seeded: None,
             fixture_joins: RefCell::default(),
             fixture_renames: RefCell::default(),
+            fixture_bindings: RefCell::default(),
             fixture_plugins: RefCell::default(),
             loaded_plugins: OnceCell::default(),
             lambda_params: FxHashMap::default(),
