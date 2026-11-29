@@ -1483,6 +1483,7 @@ pub fn check_project(
                 eff_rules::eff117(&cx, view, u, &mut d);
             }
             eff_rules::eff118(&cx, u, &mut d);
+            project::exemption_without_reason(&cx, u, &mut d);
             mut_rules::mut106(&cx, u, &mut d);
             mut_rules::mut202(&cx, u, &readonly, &mut d);
             mut_rules::mut119(&cx, u, &mut d);
@@ -1745,6 +1746,18 @@ impl<'a> CheckContext<'a> {
             .collect()
     }
 
+    /// The listed decorators each project function carries (`FileSummary::exempt_marks`), for
+    /// the contracts' `exempt-decorators`; empty while no contract lists one.
+    pub fn decorated_functions(
+        &self,
+    ) -> FxHashMap<FuncKey, Vec<heki_effect::exempt_marks::ExemptMark>> {
+        let files = self.index.files.values();
+        let marks = files.flat_map(|file| file.exempt_marks());
+        marks
+            .map(|(key, marks)| (key.clone(), marks.to_vec()))
+            .collect()
+    }
+
     /// The reference sites of every summarized function (`FileSummary::reference_sites`), as
     /// [`Self::sites_by_caller`] keeps the call sites.
     pub fn reference_sites_by_caller(&self) -> SitesByCaller<'a> {
@@ -1926,7 +1939,7 @@ impl NamePart {
         self.glob.as_ref()
     }
 
-    fn is_match(&self, name: &str) -> bool {
+    pub fn is_match(&self, name: &str) -> bool {
         self.glob
             .as_ref()
             .map_or(name == self.text, |glob| glob.is_match(name))

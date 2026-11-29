@@ -2944,7 +2944,21 @@ deep = true   # changes to attributes and nested containers below are forbidden 
    `Val::Ref(fqn)` of no project symbol: `sys.platform`, `from sys import platform`), and the
    import probes (an `Import` whose block's exception edge reaches an `except` clause naming
    `ImportError` or `ModuleNotFoundError`, through the clauses of each `try` and the re-raise to
-   the enclosing handler). An access is kept only when a boundary forbids it
+   the enclosing handler). The same table holds what the owner contracts judge by name: the
+   writes of attributes of modules and classes outside the project and of the entries under a
+   constant key of a value there (`AccessKind::Write`, `Contracts::external_write`), and the
+   reads and writes of the names of a project module's namespace (`AccessKind::NamespaceRead`,
+   `NamespaceWrite`, named `module:name`, `Contracts::names_namespace`): an access through a
+   value `Val::Ref(module)` of a project module (in `typed_read` and `write_owner_attr`, so
+   every spelling those see), an import of the name and each load of the name it binds (judged
+   at the canonical definition), and a store under `global` outside the module body. With an
+   `import-boundaries` contract setting `module-reads = "report"` (`Contracts::reads_modules`)
+   it also holds the modules reached by value (`AccessKind::ModuleRead`, named by the module):
+   an `AttrLoad`, `SubscriptLoad`, `Call`, or `MethodCall` whose value is `Val::Ref(module)` of
+   a project module (not a call recording a by-name import site, which is the import), an
+   `Import` whose value is another module than the one it names, and a `sys.modules[c]`
+   subscript of any module. An access
+   is kept only when a boundary forbids it
    (`Contracts::external_call`, `external_read`, `import_probes`): a `call-targets` or
    `read-targets` entry names it by its full dotted name (its first name not a glob), or
    `reads-environment` and the Layer 2 tag `environment` name it. A call of a function tagged
@@ -3441,8 +3455,10 @@ finds the module its argument `name` names, a relative name anchored at its argu
 forbids; such an entry has no other fact but `loads_module`), `loads_module` (calling the function
 imports the module its arguments name, an import site of the caller (2.6): the argument holding
 the name, the one a relative name is anchored at, and the one giving how many packages up a
-relative name starts, which must be absent or `0`; `importlib.import_module`, `__import__`;
-`importlib.util.find_spec` only finds one), and
+relative name starts, which must be absent or `0`, and `fromlist`, the names to take: with it
+the call gives the top-level package of the name unless the argument is a non-empty display;
+`importlib.import_module`, `__import__`; `importlib.util.find_spec` only finds one; the call's
+value is the module named, `TypeCtx::module_loaded`), and
 `opaque_to_layer3` (reserved for Layer 3), and `cases`: what the call does instead when one
 argument (by position, the receiver not counted, or by keyword) is a given literal (an
 argument is the literal it is, or the one a module constant bound once holds:
@@ -3522,6 +3538,18 @@ which an entry leaves out, and a builtin dict or set hands on its keys with the 
 for them. A call of a catalogued library without such an entry runs code of the project only
 when it is handed a value not established as an instance of a library class that is not
 callable; `eval`, `exec`, `__import__`, `importlib.import_module`, and `pickle.loads` always may.
+
+A table `[[getattr_objects]]` (`heki_kb::GetattrObject`) names library objects whose class
+serves attribute names through `__getattr__` (`symbol = "pytest.mark"`, `class =
+"_pytest.mark.structures.MarkGenerator"`). `EffectiveEcosystemKb::getattr_object_serves` is
+the one answer to whether such an object serves a name (`skip`; a name starting with an
+underscore never). The owner contracts' outside reads count a call looking a served name up on
+the object (`pytest.mark.skip(...)`) as a read of it too, since the lookup runs the hook that
+makes the object called; a load not called is a read already. The standard library's stubs
+have `__getattr__` rows of classes but no module values, and heki names no read through an
+instance of a library class, so no stub class reaches a dotted target yet. The sentinel checks
+each row under a distribution's packages: the object is an instance of exactly `class`, which
+defines `__getattr__`.
 
 A table `[[class_attributes]]` (`heki_kb::ClassAttribute`) gives what reading an attribute on a
 class object deriving from a library base gives (`base = "django.db.models.Model"`, `attribute =
