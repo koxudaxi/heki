@@ -492,6 +492,23 @@ def test_joined(db, tmp_path):
     tmp_path.write_text("")
 "#;
 
+const LISTED_ARGNAMES: &str = r#"import pytest
+
+from pkg.db import Db
+
+
+@pytest.mark.parametrize(["db", "other"], [(Db(), 1)])
+def test_listed(db, tmp_path):
+    db.save()
+    tmp_path.write_text("")
+
+
+@pytest.mark.parametrize(argnames=("db",), argvalues=[Db()])
+def test_tupled(db, tmp_path):
+    db.save()
+    tmp_path.write_text("")
+"#;
+
 #[test]
 fn parametrize_through_a_name_or_of_names_built_at_run_time() {
     // A mark bound to another name parametrizes `db`, which `client(db)` may then get.
@@ -504,6 +521,21 @@ fn parametrize_through_a_name_or_of_names_built_at_run_time() {
         [
             calls("tests/conftest.py", 16, "client", path),
             calls("tests/test_marks.py", 11, "test_aliased", path),
+            calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
+            calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
+            calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+        ]
+    );
+
+    // Argnames in a list or a tuple name their parameters.
+    let p = plugin_project("pytest_fixtures_listed_names", "[project]\nname = \"t\"\n");
+    p.write("tests/test_listed.py", LISTED_ARGNAMES);
+    assert_eq!(
+        reports(&p),
+        [
+            calls("tests/conftest.py", 16, "client", path),
+            calls("tests/test_listed.py", 9, "test_listed", path),
+            calls("tests/test_listed.py", 15, "test_tupled", path),
             calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
             calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
             calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
@@ -628,6 +660,7 @@ fn pytest_plugins_heki_cannot_list_leave_the_names_open() {
         "pytest_plugins = [\"pkg.fixtures\"]\npytest_plugins += [\"pkg.more\"]",
         "pytest_plugins = list([\"pkg.fixtures\"])",
         "pytest_plugins = more = [\"pkg.fixtures\"]\nmore.append(\"pkg.more\")",
+        "pytest_plugins = [\"pkg.fixtures\"]\nif load():\n    pytest_plugins = [\"pkg.fixtures\"]\npytest_plugins.append(\"pkg.more\")",
         "def load():\n    global pytest_plugins\n    pytest_plugins = [\"pkg.more\"]\n\n\npytest_plugins = [\"pkg.fixtures\"]\nload()",
         "from pkg.plugin_list import pytest_plugins",
         "pytest_plugins = [\"pkg.fixtures\", \"outside_plugin\"]",
@@ -721,6 +754,30 @@ fn plugins_another_module_names_reach_every_test() {
     );
 }
 
+const TWICE_TESTS: &str = r#"def test_one(shared):
+    shared.save()
+
+
+def test_two(shared):
+    shared.save()
+"#;
+
+#[test]
+fn a_plugin_fixture_requested_twice_in_a_module_types_both() {
+    let p = plugin_project("pytest_fixtures_twice", "[project]\nname = \"t\"\n");
+    p.write("tests/test_twice.py", TWICE_TESTS);
+    let twice: Vec<_> = (reports(&p).into_iter())
+        .filter(|r| r.0 == "tests/test_twice.py")
+        .collect();
+    assert_eq!(
+        twice,
+        [
+            calls("tests/test_twice.py", 2, "test_one", "pkg.db.Db.save"),
+            calls("tests/test_twice.py", 6, "test_two", "pkg.db.Db.save"),
+        ]
+    );
+}
+
 const CLASS_MARK_ALIAS: &str = r#"import pytest
 
 from pkg.db import Db
@@ -797,6 +854,23 @@ fn parametrize_aliases_in_class_bodies_and_other_modules() {
             calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
         ]
     );
+
+    // A mark bound in a class body, or bound twice in a module, parametrizes `db`: it is open,
+    // also for `client(db)`.
+    for marks in [CLASS_BODY_MARK, TWICE_BOUND_MARK] {
+        let p = plugin_project("pytest_fixtures_body_alias", "[project]\nname = \"t\"\n");
+        p.write("tests/test_marks.py", marks);
+        assert_eq!(
+            reports(&p),
+            [
+                calls("tests/conftest.py", 16, "client", path),
+                calls(plugins, 6, "test_plugins", "pkg.db.Db.save"),
+                calls(plugins, 7, "test_plugins", "pkg.db.Db.save"),
+                calls("tests/thing_test.py", 2, "test_suffix", "pkg.db.Db.save"),
+            ],
+            "{marks}"
+        );
+    }
 }
 
 const MARKS_MODULE: &str = r#"import pytest
@@ -881,6 +955,34 @@ fn parametrize_aliases_another_module_binds() {
         assert_eq!(reports(&p), expected, "{name}");
     }
 }
+
+const CLASS_BODY_MARK: &str = r#"import pytest
+
+from pkg.db import Db
+
+
+class TestLocal:
+    local = pytest.mark.parametrize
+
+    @local("db", [Db()])
+    def test_local(self, db, tmp_path):
+        db.save()
+        tmp_path.write_text("")
+"#;
+
+const TWICE_BOUND_MARK: &str = r#"import pytest
+
+from pkg.db import Db
+
+params = pytest.mark.parametrize
+params = pytest.mark.parametrize
+
+
+@params("db", [Db()])
+def test_twice(db, tmp_path):
+    db.save()
+    tmp_path.write_text("")
+"#;
 
 const HELPERS_MODULE: &str = r#"from pkg.db import Other
 

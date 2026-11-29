@@ -528,7 +528,7 @@ fn plugins_of(
     }
     let grown = || {
         let names = FxHashSet::from_iter([PLUGINS]);
-        lists.iter().any(|v| !only_stored(body, *v))
+        !only_stored(body, &lists)
             || !grown_by_functions(&ir.functions, ir.module_fn, &ir.constants, &names).is_empty()
     };
     if !stores.exactly(PLUGINS, count) || (!lists.is_empty() && grown()) {
@@ -537,12 +537,13 @@ fn plugins_of(
     Some(Plugins::Named(named.into()))
 }
 
-/// Whether the module body uses the list `display` only to store it as `pytest_plugins` and
-/// to name it (copies, and phis it enters). The names are found in a few passes over the body,
-/// each in block order; a body whose names still grow after them may use it otherwise.
-fn only_stored(body: &IrFunction, display: VarId) -> bool {
+/// Whether the module body uses the list `displays` only to store them as `pytest_plugins` and
+/// to name them (copies, and phis they enter), all in the same passes. The names are found in a
+/// few passes over the body, each in block order; a body whose names still grow after them may
+/// use them otherwise.
+fn only_stored(body: &IrFunction, displays: &[VarId]) -> bool {
     const PASSES: usize = 4;
-    let mut names = FxHashSet::from_iter([display]);
+    let mut names: FxHashSet<VarId> = displays.iter().copied().collect();
     let mut settled = false;
     for _ in 0..PASSES {
         let before = names.len();
