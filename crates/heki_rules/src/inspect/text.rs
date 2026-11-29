@@ -1,13 +1,9 @@
 //! The text form of an [`InspectReport`]: at most one line per fact, a chain longer than four
-//! hops shown by its first two and last two hops.
+//! hops shown by its first two and last two hops. Every place is the file relative to the
+//! project root, as the header gives the function's, and the line.
 
 use super::{Hop, InspectReport, Location, ParamChangeInfo};
 use std::fmt::Write;
-
-/// The last component of a path (`pkg/mod.py` -> `mod.py`).
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
 
 /// A name without its module: the part after the module prefix, or the last two components.
 fn short(fqn: &str, module: &str) -> String {
@@ -45,8 +41,8 @@ fn hop_text(h: &Hop) -> String {
     } else {
         String::new()
     };
-    let place = format!("{}:{}", file_name(&h.path), h.line);
-    format!("{place:<20}{}{candidates}", callee_text(&h.calls))
+    let place = format!("{}:{}", h.path, h.line);
+    format!("{place:<19} {}{candidates}", callee_text(&h.calls))
 }
 
 /// One line per hop, the middle of a long chain folded.
@@ -74,14 +70,7 @@ fn chain_lines(out: &mut String, indent: &str, chain: &[Hop]) {
 fn inline_chain(chain: &[Hop], at: Option<&Location>) -> String {
     let mut parts: Vec<String> = chain
         .iter()
-        .map(|h| {
-            format!(
-                "{}:{} {}",
-                file_name(&h.path),
-                h.line,
-                callee_text(&h.calls)
-            )
-        })
+        .map(|h| format!("{}:{} {}", h.path, h.line, callee_text(&h.calls)))
         .collect();
     if parts.len() > 3 {
         let last = parts.split_off(parts.len() - 1);
@@ -90,7 +79,7 @@ fn inline_chain(chain: &[Hop], at: Option<&Location>) -> String {
         parts.extend(last);
     }
     if let Some(at) = at {
-        parts.push(format!("{}:{}", file_name(&at.path), at.line));
+        parts.push(format!("{}:{}", at.path, at.line));
     }
     parts.join(" -> ")
 }
@@ -177,13 +166,7 @@ pub fn render_text(r: &InspectReport) -> String {
         let _ = writeln!(
             out,
             "registered {} as {} by {} ({}:{}), when {} == {:?}{others}",
-            c.param,
-            c.class,
-            at.function,
-            file_name(&at.path),
-            at.line,
-            cond.selector,
-            cond.equals,
+            c.param, c.class, at.function, at.path, at.line, cond.selector, cond.equals,
         );
         for p in &c.changes {
             for (name, how) in param_change_lines(p, |_| false) {
@@ -218,6 +201,7 @@ pub fn render_text(r: &InspectReport) -> String {
             ret.iterated_effects.join(", ")
         );
     }
+    callees_text(&mut out, r);
     let c = &r.callers;
     if c.entries.is_empty() {
         out.push_str("callers   none in the checked files\n");
@@ -248,7 +232,7 @@ pub fn render_text(r: &InspectReport) -> String {
                 "  {}{}  {}:{}{notes}",
                 "  ".repeat(e.depth - 1),
                 short(&e.fqn, &f.module),
-                file_name(&e.path),
+                e.path,
                 e.line
             );
         }
@@ -281,6 +265,27 @@ pub fn render_text(r: &InspectReport) -> String {
         let _ = writeln!(out, "error: {e}");
     }
     out
+}
+
+/// The project functions the function calls, one line per function a call may run.
+fn callees_text(out: &mut String, r: &InspectReport) {
+    if r.callees.is_empty() {
+        out.push_str("callees   none\n");
+        return;
+    }
+    let _ = writeln!(out, "callees   {}", r.callees.len());
+    let names: Vec<String> = (r.callees.iter())
+        .map(|e| short(&e.fqn, &r.function.module))
+        .collect();
+    let width = names.iter().map(String::len).max().unwrap_or(0).min(40);
+    for (name, e) in names.iter().zip(&r.callees) {
+        let candidates = if e.candidates > 1 {
+            format!("  (1 of {} candidates)", e.candidates)
+        } else {
+            String::new()
+        };
+        let _ = writeln!(out, "  {name:<width$}  {}:{}{candidates}", e.path, e.line);
+    }
 }
 
 /// The functions heki cannot follow, one line each with the chain to it.
@@ -352,7 +357,7 @@ fn param_change_lines(
     let how = if p.direct {
         p.at.as_ref().map_or_else(
             || "directly".to_owned(),
-            |at| format!("directly: {}:{}", file_name(&at.path), at.line),
+            |at| format!("directly: {}:{}", at.path, at.line),
         )
     } else {
         inline_chain(&p.chain, p.at.as_ref())
@@ -406,7 +411,7 @@ fn changes_text(out: &mut String, r: &InspectReport) {
             None => format!("global {}", g.name),
         };
         let how = if g.direct {
-            format!("directly: {}:{}", file_name(&g.at.path), g.at.line)
+            format!("directly: {}:{}", g.at.path, g.at.line)
         } else {
             inline_chain(&g.chain, Some(&g.at))
         };

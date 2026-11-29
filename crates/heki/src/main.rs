@@ -145,7 +145,7 @@ enum Commands {
     #[command(after_long_help = help::ASSUMPTIONS.render())]
     Assumptions(AssumptionsArgs),
     /// Experimental: what heki knows about one function (its effects, what it changes, keeps, and
-    /// returns, whether it is pure, its callers, reports, and contracts).
+    /// returns, whether it is pure, the functions it calls, its callers, reports, and contracts).
     #[command(after_long_help = help::INSPECT.render())]
     Inspect(InspectArgs),
     /// Experimental: advice on the configuration of a project, with counts from its analysis, and
