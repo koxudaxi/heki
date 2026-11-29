@@ -3329,6 +3329,9 @@ fn changes_land_on_the_object_the_call_hands_over() {
             assert_eq!(r["purity"]["verdict"], *verdict, "{symbol}: {r:#}");
         }
     }
+    // A name computed at run time is an attribute write, not a change in place.
+    let set_named = report(&p, "m.set_named");
+    assert_eq!(set_named["changes"]["params"][0]["what"], json!(["*"]));
     // What a change of `**kwargs` is to the caller: the values it holds.
     let touch = report(&p, "m.touch");
     assert_eq!(touch["changes"]["params"][0]["what"], json!(["[]"]));

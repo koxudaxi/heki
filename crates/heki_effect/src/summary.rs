@@ -7272,9 +7272,9 @@ impl<'a> Extractor<'a> {
         if let Some(var) = owner.var {
             self.change_object(var, span);
         }
-        // A name heki cannot read may be any attribute: the object itself changes.
+        // A name heki cannot read may be any attribute of the object.
         match owner.param.clone() {
-            Some((i, None)) => self.mutate_param(i, String::new(), span),
+            Some((i, None)) => self.mutate_param(i, crate::COMPUTED_ATTR_PATH.to_owned(), span),
             Some((i, Some(path))) => self.change_below_param_attr(i, path, span),
             None => self.change_param_element(owner.var, owner.typed_classes.is_empty(), span),
         }
