@@ -18,7 +18,7 @@ use crate::{
     KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins,
     PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ProjectIndex, ProtectedReturn, Provided, ReturnsNew,
     Runner, Shared, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite,
-    UnresolvedWriteSite, WriteKind, cache_flow,
+    UnresolvedWriteSite, WriteKind, cache_flow, readonly,
 };
 use heki_ast::Span;
 use heki_kb::ExecEffectKind;
@@ -384,6 +384,13 @@ fn recompute(
             return_flow_edge(&mut s, contracts, func, site, bc, callee, site_path);
         }
         s.consumes_params |= consumed.unwrap_or(0) & s.unconditional_forwards;
+    }
+    // Tuple positions holding nothing shared tell a caller nothing when no exit returns a shared
+    // value either.
+    if s.returns_protected.is_none()
+        && (s.returned_items.as_deref()).is_some_and(|i| !i.has_shared() && !i.open)
+    {
+        s.returned_items = None;
     }
     if index.opt_in.return_origins {
         returned_results(
@@ -1250,10 +1257,7 @@ fn return_flow_edge(
     callee: &EffectSummary,
     path: &Path,
 ) {
-    let Some(step) = site.returned else {
-        return;
-    };
-    if !runs_at_call(callee, site) {
+    if site.returned.is_none() && site.returned_flows.is_none() || !runs_at_call(callee, site) {
         return;
     }
     let fqn = bc.callee.fqn();
@@ -1263,38 +1267,49 @@ fn return_flow_edge(
         span: site.span,
         path: path.to_path_buf(),
     });
-    let produced = if callee.is_lru_cache {
-        ProtectedReturn {
+    // The callee's returned value, its chains starting below the call (`relabel` adds the call).
+    let (produced, items) = if callee.is_lru_cache {
+        let produced = ProtectedReturn {
             producer: fqn,
             shared: Shared::produced(true),
-            chain: vec![hop],
+            chain: Vec::new(),
             declared: false,
             contracts: ContractSharing::default(),
-        }
+        };
+        (Some(produced), None)
     } else if let Some(contracts) =
         contracts.and_then(|c| c.readonly_producer(&fqn, &bc.callee.qualname))
     {
-        ProtectedReturn {
+        let produced = ProtectedReturn {
             producer: fqn,
             shared: contracts.shared(),
-            chain: vec![hop],
+            chain: Vec::new(),
             declared: true,
             contracts,
-        }
-    } else if let Some(r) = &callee.returns_protected {
-        let mut chain = vec![hop];
-        chain.extend(r.chain.iter().cloned());
-        ProtectedReturn {
-            producer: r.producer.clone(),
-            shared: r.shared,
-            chain,
-            declared: r.declared,
-            contracts: r.contracts.clone(),
-        }
+        };
+        (Some(produced), None)
     } else {
-        return;
+        let root = callee.returns_protected.as_deref().cloned();
+        (root, callee.returned_items.as_deref())
     };
-    ProtectedReturn::add(&mut s.returns_protected, produced, step);
+    if produced.is_none() && items.is_none() {
+        return;
+    }
+    let relabel = |r: &ProtectedReturn| {
+        let mut chain = vec![hop.clone()];
+        chain.extend(r.chain.iter().cloned());
+        ProtectedReturn { chain, ..r.clone() }
+    };
+    let whole = (site.returned).map(|step| readonly::ItemFlow {
+        read: readonly::Projection::NONE,
+        into: readonly::ItemPath::ROOT,
+        step,
+    });
+    let flows = (site.returned_flows.as_deref()).map_or(whole.as_slice(), Vec::as_slice);
+    for flow in flows {
+        let (root, into) = (&mut s.returns_protected, &mut s.returned_items);
+        readonly::returned_into(root, into, produced.as_ref(), items, *flow, &relabel);
+    }
 }
 
 /// `MUT112` return flow: what the project calls whose results the function may return

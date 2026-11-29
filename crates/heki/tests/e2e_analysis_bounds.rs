@@ -10933,6 +10933,179 @@ fn the_marks_of_nested_classes_are_decided_once_per_body() {
     assert_eq!(reported, [("test_plain", plain_call)], "{found:#?}");
 }
 
+/// The positions of the tuples functions return, with a change of the cached value at each
+/// position the caller reads (`MUT114`): a tuple of 8 items, nested 3 deep, and 28 positions are
+/// followed; one of 9 items, nested 4 deep, or past 32 positions holds no known position, so a
+/// read there reports nothing of the tuple (a subscript still reaches the items of what another
+/// exit returns, `forward_nine`). A function returning its own
+/// value inside a tuple converges, and both positions keep the cached value.
+const RETURNED_POSITIONS: &str = r#"from functools import cache
+
+
+@cache
+def table(key):
+    return {key: []}
+
+
+def eight(key, flag):
+    if flag:
+        return table(key)
+    return 1, 2, 3, 4, 5, 6, 7, table(key)
+
+
+def nine(key, flag):
+    if flag:
+        return table(key)
+    return 1, 2, 3, 4, 5, 6, 7, 8, table(key)
+
+
+def three_deep(key, flag):
+    if flag:
+        return table(key)
+    return (((table(key),),),)
+
+
+def four_deep(key, flag):
+    if flag:
+        return table(key)
+    return ((((table(key),),),),)
+
+
+def positions_28(key):
+    t = table(key)
+    return (t, t, t, t, t, t, t, t), (t, t, t, t, t, t, t, t), (t, t, t, t, t, t, t, t)
+
+
+def positions_37(key):
+    t = table(key)
+    return (
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+        (t, t, t, t, t, t, t, t),
+    )
+
+
+def forward_nine(key):
+    return nine(key, False)[8]
+
+
+def forward_37(key):
+    return positions_37(key)[3]
+
+
+def forward_all_37(key):
+    return positions_37(key)
+
+
+def nested(key, n):
+    if n:
+        return nested(key, n - 1), table(key)
+    return table(key)
+
+
+def change(key):
+    _, _, _, _, _, _, _, a = eight(key, False)
+    a.pop(key)  # reported
+    _, _, _, _, _, _, _, _, b = nine(key, False)
+    b.pop(key)
+    (((c,),),) = three_deep(key, False)
+    c.pop(key)  # reported
+    ((((d,),),),) = four_deep(key, False)
+    d.pop(key)
+    positions_28(key)[2][7].pop(key)  # reported
+    positions_37(key)[3][7].pop(key)
+    forward_nine(key).pop(key)  # reported
+    forward_37(key)[7].pop(key)
+    forward_all_37(key)[0][0].pop(key)
+    inner, last = nested(key, 3)
+    last.pop(key)  # reported
+    inner.pop(key)  # reported
+"#;
+
+#[test]
+fn positions_of_returned_tuples_stay_within_their_bounds() {
+    let p = Project::new("bounds_returned_positions");
+    p.write("m.py", RETURNED_POSITIONS);
+    let reported: Vec<u64> = (check(&p).iter())
+        .filter(|d| d["rule_code"] == "MUT114")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    let expected: Vec<u64> = (RETURNED_POSITIONS.lines().zip(1..))
+        .filter(|(line, _)| line.ends_with("# reported"))
+        .map(|(_, n)| n)
+        .collect();
+    assert_eq!(reported, expected);
+}
+
+/// A returned tuple handed along `n` variables by a loop whose copies run against the order of
+/// the blocks, one more each time round, then read at a position. Each variable starts as a tuple
+/// of the same kind holding nothing shared, so the variables' types are known at once.
+fn rotated_tuples(n: usize) -> String {
+    let start: String = (1..=n)
+        .map(|k| format!("    v{k} = fresh(key)\n"))
+        .collect();
+    let rotate: String = (1..=n)
+        .rev()
+        .map(|k| format!("        v{k} = v{}\n", k - 1))
+        .collect();
+    format!(
+        "from functools import cache\n\n\n@cache\ndef table(key):\n    return {{key: []}}\n\n\ndef pair(key):\n    return table(key), None\n\n\ndef fresh(key):\n    return [], None\n\n\ndef rotate(key, flag):\n    v0 = pair(key)\n{start}    while flag:\n{rotate}    v{n}[0].pop(key)\n"
+    )
+}
+
+/// The tuples a function's values may be go to their fixpoint in visits per value, not in passes
+/// over the function per variable a loop hands them along: the read at the end reaches the cached
+/// value.
+#[test]
+fn tuples_handed_along_a_loop_take_visits_per_value() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_rotated_tuples_{n}"));
+        p.write("m.py", &rotated_tuples(n));
+        p
+    };
+    let reported = |found: Vec<Value>| -> usize {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "MUT114")
+            .count()
+    };
+    assert_eq!(reported(check(&shape(4))), 1);
+    assert_eq!(reported(check_linear(400, shape)), 1);
+}
+
+/// A returned tuple of a call made once for each of `n` variables, handed around a ring by a loop
+/// (the first variable's tuple goes to the last, every other goes to the one before it), then
+/// read at a position, and a cached list unpacked.
+fn tuple_ring(n: usize) -> String {
+    let start: String = (1..=n).map(|k| format!("    v{k} = pair(key)\n")).collect();
+    let rotate: String = (1..n)
+        .map(|k| format!("        v{k} = v{}\n", k + 1))
+        .collect();
+    format!(
+        "from functools import cache\n\n\n@cache\ndef table(key):\n    return {{key: []}}\n\n\ndef pair(key):\n    return table(key), None\n\n\n@cache\ndef items(key):\n    return [[]]\n\n\ndef ring(key, flag):\n{start}    while flag:\n        first = v1\n{rotate}        v{n} = first\n    v1[0].pop(key)\n    head, _ = items(key)\n    head.pop(key)\n"
+    )
+}
+
+/// Each variable of a ring may be the tuple of every call, one more each time round: past the
+/// budget of the function the tuples are unknown: no position of a value is read, and unpacking
+/// reads nothing.
+#[test]
+fn tuples_handed_around_a_ring_are_unknown_past_the_budget() {
+    let reported = |found: Vec<Value>| -> usize {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "MUT114")
+            .count()
+    };
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_tuple_ring_{n}"));
+        p.write("m.py", &tuple_ring(n));
+        p
+    };
+    assert_eq!(reported(check(&shape(12))), 2);
+    let owners = ["heki_rules::mut_rules::Mut202Fn::tuple_facts"];
+    assert_eq!(reported(check_past_budgets(64, &owners, shape)), 0);
+}
+
 /// A path below the root `data` joined from `segments` names, read; and a path a loop joins
 /// again on each pass, read after it.
 fn joined_paths(segments: usize) -> String {

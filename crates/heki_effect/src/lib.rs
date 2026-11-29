@@ -1416,6 +1416,11 @@ pub struct EffectSummary {
     /// producer itself (`MUT202`; seeded by the declared producers it returns from, propagated
     /// from the project callees whose result it returns). Boxed: few functions have one.
     pub returns_protected: Option<Box<ProtectedReturn>>,
+    /// The positions of the fixed-length tuples the function returns and what the value at each
+    /// shares (`MUT202` / `MUT114` return flow by position; `returns_protected` is the value of the
+    /// other exits). Boxed: few functions have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_items: Option<Box<readonly::ReturnedItems>>,
     /// `invalidation` contracts (bits) whose invalidators every normal path of the function
     /// reaches, directly or through calls (`MUT208`; propagated).
     pub must_invalidate: u64,
@@ -2178,6 +2183,9 @@ impl EffectSummary {
         if let Some(r) = &mut out.returns_protected {
             zero_hop_spans(&mut r.chain);
         }
+        if let Some(items) = &mut out.returned_items {
+            items.without_locations();
+        }
         out.unresolved_write_sites = out
             .unresolved_write_sites
             .into_iter()
@@ -2777,6 +2785,11 @@ pub struct CallSite {
     /// The calling function may return the call's result, through this step (`MUT202` return
     /// flow: a read-only callee makes the caller a producer).
     pub returned: Option<ReturnStep>,
+    /// Every flow of the call's result when the caller's returned value holds it at a position of
+    /// a tuple or reads a position of it (`return helper(), x`, `return helper()[1]`). Boxed: few
+    /// sites have any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_flows: Option<Box<Vec<readonly::ItemFlow>>>,
     /// What follows the call on every normal path of the caller (`MUT208`; only computed when
     /// an `invalidation` contract is configured).
     pub flow: Option<SiteFlow>,

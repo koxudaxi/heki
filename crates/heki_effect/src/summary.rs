@@ -29,8 +29,8 @@ use crate::order_flow;
 use crate::ownership::{self, LocalOrigins, Origins, ParamRole, ReturnOrigins, Source};
 use crate::partial::Partial;
 use crate::readonly::{
-    self, ContainerKind, ContractSharing, Derivation, ProtectedReturn, ReturnStep,
-    container_mutator,
+    self, ContainerKind, ContractSharing, Derivation, ItemFlow, ProtectedReturn, ReturnStep,
+    ReturnedItems, container_mutator,
 };
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
@@ -135,6 +135,7 @@ fn bind_pickled_copies(site: &mut CallSite) {
     }
     site.recv_is_self = false;
     site.returned = None;
+    site.returned_flows = None;
     for bc in site.project_callees_mut().into_iter().flatten() {
         for param in &mut bc.params {
             *param = param.pickled();
@@ -705,6 +706,9 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     if let Some(o) = other.returns_protected {
         ProtectedReturn::add(&mut into.returns_protected, *o, ReturnStep::ITSELF);
     }
+    if let Some(o) = other.returned_items {
+        into.returned_items.get_or_insert_default().join(&o);
+    }
     // A must-fact: a new object only when both definitions return one.
     into.returns_new = match (std::mem::take(&mut into.returns_new), other.returns_new) {
         (
@@ -1055,6 +1059,11 @@ struct Extractor<'a> {
     /// Call results and attribute reads the function may return, with the step from each to the
     /// returned value (`MUT202` return flow).
     returned: FxHashMap<VarId, ReturnStep>,
+    /// The flows of the values the returned value holds or reads at a position
+    /// ([`readonly::Returned::flows`]).
+    returned_flows: FxHashMap<VarId, Vec<ItemFlow>>,
+    /// The positions where the function returns tuple displays.
+    returned_tuples: ReturnedItems,
     /// Position (block, instruction index) of the instruction being visited.
     pos: (BlockId, usize),
     /// The blocks the entry reaches without an exception edge (`Self::in_cleanup`).
@@ -1520,6 +1529,8 @@ impl<'a> Extractor<'a> {
             lambdas: OnceCell::new(),
             contracts,
             returned: FxHashMap::default(),
+            returned_flows: FxHashMap::default(),
+            returned_tuples: ReturnedItems::default(),
             pos: (BlockId(0), 0),
             normal_blocks: OnceCell::new(),
             events: contracts
@@ -1596,7 +1607,9 @@ impl<'a> Extractor<'a> {
             |kind| ex.derivations(kind),
             class_of,
         );
-        ex.returned = returned;
+        ex.returned = returned.steps;
+        ex.returned_flows = returned.flows;
+        ex.returned_tuples = returned.tuples;
         ex.summary.typed_params = (0..64u32)
             .zip(&f.params)
             .filter(|(_, p)| ex.project_class(p.var).is_some())
@@ -3350,10 +3363,10 @@ impl<'a> Extractor<'a> {
         {
             out.push((r, d));
         }
-        if let Some(a) = args.first()
+        if let Some((a, own_items)) = readonly::first_operand(&callee, args, kwargs)
             && let Some(d) = readonly::call_derivation(None, &callee, self.cx.kb, deep, own_items)
         {
-            out.push((*a, d));
+            out.push((a, d));
         }
         out
     }
@@ -3485,6 +3498,7 @@ impl<'a> Extractor<'a> {
             let hashed = self.hashed_whole_self_attrs();
             self.summary.hashed_whole_self_attrs = (!hashed.is_empty()).then(|| Box::new(hashed));
         }
+        self.keep_returned_tuples();
         self.summary.refresh_typed_field_writes(self.key);
         if let Some(state) = &mut self.summary.shared_state {
             Arc::make_mut(state).normalize();
@@ -4495,6 +4509,7 @@ impl<'a> Extractor<'a> {
             constructs,
             role: SiteRole::Call,
             returned: None,
+            returned_flows: None,
             flow: None,
             guards: Vec::new(),
             once_per: None,
@@ -5968,14 +5983,14 @@ impl<'a> Extractor<'a> {
                 let owner = self.owner_of(*obj);
                 self.typed_read(owner, attr, ReadKind::DirectAttr, span);
                 // A returned attribute that `readonly-returns` names (`Class.attr`).
-                if let Some(step) = self.returned.get(dst).copied()
+                if self.may_return(*dst)
                     && let Some(Val::Inst(class, _)) = self.val(*obj)
                     && let Some(c) = self.contracts
                 {
                     let class = ContractClass::with_qualname(self.cx.project, class.clone());
                     let (fqn, qualname) = class.member(attr);
                     if let Some(produced) = c.readonly_producer(&fqn, &qualname) {
-                        self.seed_protected(fqn, produced, step, span);
+                        self.seed_protected(*dst, fqn, produced, span);
                     }
                 }
                 self.property_read(bb, index, Some(*dst), *obj, attr, span);
@@ -8248,10 +8263,10 @@ impl<'a> Extractor<'a> {
                             ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
                         });
                     }
-                    if let Some(step) = call.dst.and_then(|d| self.returned.get(&d).copied())
+                    if let Some(dst) = call.dst.filter(|d| self.may_return(*d))
                         && let Some(produced) = c.readonly_producer(symbol, symbol)
                     {
-                        self.seed_protected(symbol.clone(), produced, step, call.span);
+                        self.seed_protected(dst, symbol.clone(), produced, call.span);
                     }
                     let mask = c.invalidator_of(symbol, symbol);
                     if let Some(events) = self.events.as_mut()
@@ -8302,6 +8317,7 @@ impl<'a> Extractor<'a> {
                         constructs: Some(class),
                         role: SiteRole::Call,
                         returned: None,
+                        returned_flows: None,
                         flow: None,
                         guards: Vec::new(),
                         once_per: None,
@@ -8665,6 +8681,12 @@ impl<'a> Extractor<'a> {
                         None
                     } else {
                         call.dst.and_then(|d| self.returned.get(&d).copied())
+                    },
+                    returned_flows: if constructor || call.per_item.is_some() {
+                        None
+                    } else {
+                        (call.dst.and_then(|d| self.returned_flows.get(&d)))
+                            .map(|flows| Box::new(flows.clone()))
                     },
                     // The instruction's completeness is its own call's (`Self::targets_complete`):
                     // the getters a call of a property's value runs, as a read of the property,
@@ -9466,6 +9488,7 @@ impl<'a> Extractor<'a> {
             constructs: None,
             role: SiteRole::Call,
             returned: None,
+            returned_flows: None,
             flow: None,
             guards: self.guards.facts_at(&cx, bb),
             once_per: self.guards.once_per_at(&cx, bb),
@@ -10557,9 +10580,9 @@ impl<'a> Extractor<'a> {
     /// the producer protect its result).
     fn seed_protected(
         &mut self,
+        var: VarId,
         producer: String,
         produced: ContractSharing,
-        step: ReturnStep,
         span: Span,
     ) {
         let chain = vec![Arc::new(self.hop(producer.clone(), span))];
@@ -10570,7 +10593,36 @@ impl<'a> Extractor<'a> {
             declared: true,
             contracts: produced,
         };
-        ProtectedReturn::add(&mut self.summary.returns_protected, produced, step);
+        let s = &mut self.summary;
+        if let Some(flows) = self.returned_flows.get(&var) {
+            for flow in flows {
+                let (root, items) = (&mut s.returns_protected, &mut s.returned_items);
+                readonly::returned_into(root, items, Some(&produced), None, *flow, &Clone::clone);
+            }
+        } else if let Some(step) = self.returned.get(&var) {
+            ProtectedReturn::add(&mut s.returns_protected, produced, *step);
+        }
+    }
+
+    /// Whether the function may return `var`, a part of it, or a value derived from it.
+    fn may_return(&self, var: VarId) -> bool {
+        self.returned.contains_key(&var) || self.returned_flows.contains_key(&var)
+    }
+
+    /// Keep the positions where the function returns tuple displays when a value it returns may
+    /// be shared (a call's result, a producer's value): a caller reading a position of the tuple
+    /// then reads no other exit's value there.
+    fn keep_returned_tuples(&mut self) {
+        let tuples = std::mem::take(&mut self.returned_tuples);
+        if tuples.tuples.is_empty() && !tuples.open {
+            return;
+        }
+        let sourced = self.summary.returns_protected.is_some()
+            || self.summary.returned_items.is_some()
+            || (self.sites.iter()).any(|s| s.returned.is_some() || s.returned_flows.is_some());
+        if sourced {
+            (self.summary.returned_items.get_or_insert_default()).join(&tuples);
+        }
     }
 }
 
@@ -10975,6 +11027,7 @@ fn role_site(
         constructs: None,
         role,
         returned: None,
+        returned_flows: None,
         flow: None,
         // The callees' facts run only where the object was made: under the guards of its call.
         // A lazy initialization of the caller around the call bounds them per call, not per

@@ -11,7 +11,7 @@ use crate::{
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
 use heki_effect::exempt_marks::ExemptMark;
-use heki_effect::readonly::{self, Derivation};
+use heki_effect::readonly::{self, Derivation, ItemPath, ProtectedReturn, ReturnedItems};
 use heki_effect::{
     AccessKind, ArgOrigin, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop, CallSite,
     CallTarget, Callee, Construction, ContractClass, ContractSharing, Delivery, ELEMENTS_PATH,
@@ -21,8 +21,8 @@ use heki_effect::{
     is_initializer, self_attr_writes,
 };
 use heki_env::HekiConfig;
-use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
-use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, VarId};
+use heki_ir::walk::{self, Answer, Budget, FnShape, Join, Sparse, Use, Visit, fixpoint, reach};
+use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -4137,6 +4137,7 @@ impl ReadOnlyReturns {
             .flat_map(|f| &f.functions)
             .filter(|(k, s)| {
                 s.returns_protected.is_some()
+                    || s.returned_items.is_some()
                     || s.is_lru_cache
                     || producers.names(&k.fqn(), &k.qualname) && property(k, s)
             })
@@ -4406,6 +4407,8 @@ struct Mut202Fn<'a> {
     key: FuncKey,
     types: FxHashMap<VarId, Val>,
     ro: FxHashMap<VarId, Ro>,
+    /// The tuples each value may be, as project functions return them ([`Self::tuple_facts`]).
+    tuples: Answer<FxHashMap<VarId, TupleOrigins<'a>>>,
     /// The function's call sites in the index, every role.
     sites: FnSites<'a, 'a>,
     /// The distinct facts of each project callee that the sites of one call run in the function
@@ -4419,6 +4422,88 @@ struct Mut202Fn<'a> {
     /// The project functions the function calls, by their dotted names (built on the first
     /// explanation of a `MUT114` report, [`Self::cached_function`]).
     callees_by_fqn: std::cell::OnceCell<FxHashMap<String, &'a FuncKey>>,
+}
+
+/// A tuple a project function returns, as one a value may be: the function's tuple positions, the
+/// position the value is at, and the call it returned from.
+#[derive(Debug, Clone)]
+struct TupleOrigin<'a> {
+    items: &'a ReturnedItems,
+    at: ItemPath,
+    call: std::rc::Rc<CallHop>,
+}
+
+impl PartialEq for TupleOrigin<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.items, other.items) && self.at == other.at && self.call == other.call
+    }
+}
+
+/// What defines a value whose tuples [`Mut202Fn::tuple_facts`] decides.
+#[derive(Clone, Copy)]
+enum TupleSite<'f> {
+    Phi(&'f PhiNode),
+    Inst(&'f Inst),
+}
+
+/// The tuples a value may be ([`TupleOrigin`]); past [`readonly::MAX_ITEM_ENTRIES`] of them,
+/// `open`: a tuple whose positions are unknown.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct TupleOrigins<'a> {
+    of: Vec<TupleOrigin<'a>>,
+    open: bool,
+}
+
+impl<'a> TupleOrigins<'a> {
+    fn is_empty(&self) -> bool {
+        self.of.is_empty() && !self.open
+    }
+
+    fn add(&mut self, origin: TupleOrigin<'a>) {
+        if self.open || self.of.contains(&origin) {
+            return;
+        }
+        if origin.items.open || self.of.len() == readonly::MAX_ITEM_ENTRIES {
+            *self = Self {
+                of: Vec::new(),
+                open: true,
+            };
+            return;
+        }
+        self.of.push(origin);
+    }
+
+    /// The tuples at position `index` of these.
+    fn at(&self, index: usize) -> Self {
+        let mut out = Self {
+            of: Vec::new(),
+            open: self.open,
+        };
+        for o in &self.of {
+            if let Some(at) = o.at.child(index).filter(|at| o.items.is_tuple(*at)) {
+                out.add(TupleOrigin { at, ..o.clone() });
+            }
+        }
+        out
+    }
+}
+
+impl Join for TupleOrigins<'_> {
+    fn join(&mut self, other: &Self) -> bool {
+        let before = (self.open, self.of.len());
+        if other.open {
+            self.open = true;
+            self.of.clear();
+        }
+        for origin in &other.of {
+            self.add(origin.clone());
+        }
+        (self.open, self.of.len()) != before
+    }
+
+    fn weight(&self) -> usize {
+        self.of.len() + 1
+    }
 }
 
 /// Per call ([`CallSite::of_call`]) and project callee, the distinct facts of the callee that the
@@ -4514,6 +4599,7 @@ impl<'a> Mut202Fn<'a> {
             key,
             types: tcx.infer(f),
             ro: FxHashMap::default(),
+            tuples: Answer::Known(FxHashMap::default()),
             facts_by_call: std::cell::OnceCell::new(),
             cached: std::cell::OnceCell::new(),
             shape: std::cell::OnceCell::new(),
@@ -4792,15 +4878,7 @@ impl<'a> Mut202Fn<'a> {
                     return Ro::produced(fqn, c, vec![]);
                 }
                 let r = summary?.returns_protected.as_ref()?;
-                let mut via = vec![CallHop {
-                    caller: self.key.clone(),
-                    callee: fqn,
-                    span,
-                    path: self.unit.input.path.clone(),
-                }];
-                via.extend(heki_effect::owned_chain(&r.chain));
-                let contracts = r.contracts.clone();
-                Ro::new(r.producer.clone(), r.declared, r.shared, contracts, via)
+                Self::returned_ro(self.call_hop(k, span), r)
             }),
             Callee::External(sym) => (self.returns.producers.protecting(sym, sym))
                 .and_then(|c| Ro::produced(sym.clone(), c, vec![])),
@@ -4808,18 +4886,195 @@ impl<'a> Mut202Fn<'a> {
         }
     }
 
+    fn call_hop(&self, callee: &FuncKey, span: Span) -> CallHop {
+        CallHop {
+            caller: self.key.clone(),
+            callee: callee.fqn(),
+            span,
+            path: self.unit.input.path.clone(),
+        }
+    }
+
+    /// The origin of a value a project function returns, `r`, reached through `call`.
+    fn returned_ro(call: CallHop, r: &ProtectedReturn) -> Option<Ro> {
+        let mut via = vec![call];
+        via.extend(heki_effect::owned_chain(&r.chain));
+        let contracts = r.contracts.clone();
+        Ro::new(r.producer.clone(), r.declared, r.shared, contracts, via)
+    }
+
+    /// The tuples the project functions `callee` names return, called at `span`. A cached
+    /// function's or a declared producer's result is shared as a whole ([`Self::producer`]).
+    fn returned_tuples(&self, callee: &Callee, span: Span) -> TupleOrigins<'a> {
+        let mut out = TupleOrigins::default();
+        let Callee::Project(keys, _) = callee else {
+            return out;
+        };
+        let summaries = keys
+            .iter()
+            .filter_map(|k| Some((k, self.cx.index.summary(k)?)));
+        for (k, summary) in summaries {
+            let produced = summary.is_lru_cache
+                || (self.returns.producers)
+                    .protecting(&k.fqn(), &k.qualname)
+                    .is_some();
+            if let Some(items) = summary.returned_items.as_deref().filter(|_| !produced) {
+                let call = std::rc::Rc::new(self.call_hop(k, span));
+                out.add(TupleOrigin {
+                    items,
+                    at: ItemPath::ROOT,
+                    call,
+                });
+            }
+        }
+        out
+    }
+
+    /// The position a subscript reads of a tuple (`t[1]`, an item of target unpacking).
+    fn position(&self, index: VarId, is_slice: bool) -> Option<usize> {
+        let index = self.ix.shape.int_const(index).filter(|_| !is_slice)?;
+        usize::try_from(index).ok()
+    }
+
+    /// The tuples each value may be, from the project calls and property reads returning them,
+    /// through copies, phis and reads of their positions: a fixpoint over the function's values
+    /// ([`fixpoint`]) whose facts only grow, each value's to a bounded number. Past the budget the
+    /// tuples are unknown: no value's positions are known.
+    fn tuple_facts(&self) -> Answer<FxHashMap<VarId, TupleOrigins<'a>>> {
+        let shape = &self.ix.shape;
+        let f = self.f;
+        let sites: Vec<(VarId, TupleSite)> = (f.blocks.iter())
+            .flat_map(|b| {
+                let phis = b.phis.iter().map(|p| (p.dst, TupleSite::Phi(p)));
+                phis.chain(
+                    b.insts
+                        .iter()
+                        .filter_map(|i| Some((i.kind.dst()?, TupleSite::Inst(i)))),
+                )
+            })
+            .collect();
+        let vars: Vec<VarId> = sites.iter().map(|(v, _)| *v).collect();
+        let index: FxHashMap<VarId, usize> =
+            vars.iter().enumerate().map(|(i, v)| (*v, i)).collect();
+        let readers = |i: usize, out: &mut Vec<usize>| {
+            for u in shape.readers(vars[i]) {
+                let dst = match *u {
+                    Use::Inst(b, k) => f.block(b).insts[k as usize].kind.dst(),
+                    Use::Phi(b, k) => Some(f.block(b).phis[k as usize].dst),
+                    Use::Terminator(_) => None,
+                };
+                out.extend(dst.and_then(|d| index.get(&d).copied()));
+            }
+        };
+        let spec = Sparse {
+            nodes: vars.len(),
+            readers: &readers,
+            // Each visit that changes a value's tuples adds one or opens them.
+            max_visits: u32::try_from(readonly::MAX_ITEM_ENTRIES + 2).unwrap_or(u32::MAX),
+        };
+        let transfer = |i: usize, known: &walk::Facts<TupleOrigins<'a>>| {
+            let of = |w: VarId| index.get(&w).and_then(|j| known.get(*j));
+            let found = match sites[i].1 {
+                TupleSite::Phi(phi) => {
+                    let mut joined = TupleOrigins::default();
+                    for (_, v) in &phi.incoming {
+                        if let Some(t) = of(*v) {
+                            joined.join(t);
+                        }
+                    }
+                    joined
+                }
+                TupleSite::Inst(inst) => self.inst_tuples(inst, of)?,
+            };
+            (!found.is_empty()).then_some(found)
+        };
+        let budget = Budget::of_function("heki_rules::mut_rules::Mut202Fn::tuple_facts", f);
+        fixpoint(&budget, spec, transfer).map(|found| {
+            (found.into_vec().into_iter().enumerate())
+                .filter_map(|(i, fact)| Some((vars[i], fact?)))
+                .collect()
+        })
+    }
+
+    /// The tuples the value `inst` defines may be, given those of its operands (`of`).
+    fn inst_tuples<'k>(
+        &self,
+        inst: &Inst,
+        of: impl Fn(VarId) -> Option<&'k TupleOrigins<'a>>,
+    ) -> Option<TupleOrigins<'a>>
+    where
+        'a: 'k,
+    {
+        match &inst.kind {
+            InstKind::Copy { src, .. } => of(*src).cloned(),
+            InstKind::SubscriptLoad {
+                obj,
+                index,
+                is_slice,
+                ..
+            } => (self.position(*index, *is_slice)).and_then(|i| Some(of(*obj)?.at(i))),
+            InstKind::AttrLoad { obj, attr, .. }
+                if self.returns.getters.contains(attr.as_str()) =>
+            {
+                (self.tcx.resolve_attr_load(self.types.get(obj), attr))
+                    .map(|getter| self.returned_tuples(&getter, inst.span))
+            }
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => self
+                .call_of(inst)
+                .map(|call| self.returned_tuples(&call.callee, inst.span)),
+            _ => None,
+        }
+    }
+
+    /// The origin of what position `index` of a value that may be the tuples `tuples` holds, as
+    /// the tuples hold it (what the value is where it is no such tuple is read apart, as
+    /// [`readonly::position_reads_other_values`] says).
+    fn read_position(&self, tuples: &TupleOrigins<'a>, index: usize) -> Option<Ro> {
+        if tuples.open {
+            return None;
+        }
+        (tuples.of.iter())
+            .filter_map(|o| {
+                let fact = o.items.at(o.at.child(index)?)?;
+                Self::returned_ro((*o.call).clone(), fact)
+            })
+            .reduce(|a, b| a.join(&b))
+    }
+
     /// Value produced by one instruction from read-only operands (the derivations of
     /// `heki_effect::readonly`, which the return flow applies backward).
     fn transfer(&self, inst: &Inst) -> Option<Ro> {
         match &inst.kind {
             InstKind::Copy { src, .. } => self.ro.get(src).cloned(),
-            InstKind::SubscriptLoad { obj, .. } => {
+            InstKind::SubscriptLoad {
+                obj,
+                index,
+                is_slice,
+                ..
+            } => {
                 let class = match self.types.get(obj) {
                     Some(Val::Inst(class, _)) => Some(class.as_str()),
                     _ => None,
                 };
                 let step = readonly::subscript_step(&self.ix.shape, inst, class);
-                self.ro.get(obj)?.derive(step)
+                let derived = || self.ro.get(obj)?.derive(step);
+                let Some(index) = self.position(*index, *is_slice) else {
+                    return derived();
+                };
+                // A value that may be a tuple: the tuple's position, and what the value is
+                // elsewhere as the read reaches it; unknown tuples hold nothing known.
+                let at = match &self.tuples {
+                    Answer::Known(tuples) => match tuples.get(obj) {
+                        Some(t) => self.read_position(t, index),
+                        None => return derived(),
+                    },
+                    Answer::Open => None,
+                };
+                let other = derived().filter(|_| readonly::position_reads_other_values(step));
+                match (at, other) {
+                    (Some(at), Some(other)) => Some(at.join(&other)),
+                    (at, other) => at.or(other),
+                }
             }
             InstKind::AttrLoad { obj, attr, .. } => {
                 if let Some(r) = self.ro.get(obj) {
@@ -4853,23 +5108,21 @@ impl<'a> Mut202Fn<'a> {
                 if let Some(r) = self.producer(&call.callee, inst.span) {
                     return Some(r);
                 }
-                let (operand, method) = match call.recv {
+                let (operand, method, own_items) = match call.recv {
                     Some((recv, method)) if self.ro.contains_key(&recv) => {
-                        (Some(recv), Some(method))
+                        let own_items = call.args.len() > 1 || !call.kwargs.is_empty();
+                        (recv, Some(method), own_items)
                     }
-                    _ => (
-                        call.args
-                            .first()
-                            .copied()
-                            .filter(|a| self.ro.contains_key(a)),
-                        None,
-                    ),
+                    _ => {
+                        let (first, own_items) =
+                            readonly::first_operand(&call.callee, call.args, call.kwargs)?;
+                        (first, None, own_items)
+                    }
                 };
-                let r = self.ro.get(&operand?)?;
+                let r = self.ro.get(&operand)?;
                 let deep = readonly::deep_copy_requested(call.kwargs, |v| {
                     self.ix.shape.bool_const(v) == Some(true)
                 });
-                let own_items = call.args.len() > 1 || !call.kwargs.is_empty();
                 match readonly::call_derivation(method, &call.callee, self.cx.kb, deep, own_items)?
                 {
                     Derivation::DeepCopy => None,
@@ -4882,39 +5135,49 @@ impl<'a> Mut202Fn<'a> {
     /// The read-only origins of the function's values, to a fixpoint: a phi joins the origins
     /// of every incoming value (a shallow copy on one branch and the shared object on the other
     /// is the shared object), and a value is derived again when its operand's origin grows. An
-    /// origin only grows (`Ro::join`), so the loop ends.
+    /// origin only grows (`Ro::join`), so the loop ends. The tuples the values may be go to their
+    /// fixpoint first.
     fn propagate(&mut self) {
         // A copy: the passes change `self`.
         let rpo = self.ix.shape.rpo().to_vec();
+        // The tuples first, so a read at a position finds every tuple the value may be.
+        self.tuples = self.tuple_facts();
         loop {
             let mut changed = false;
             for &bb in &rpo {
-                let block = self.f.block(bb);
-                for phi in &block.phis {
-                    let joined = phi
-                        .incoming
-                        .iter()
-                        .filter_map(|(_, v)| self.ro.get(v))
-                        .fold(None::<Ro>, |acc, r| {
-                            Some(acc.map_or_else(|| r.clone(), |a| a.join(r)))
-                        });
-                    if let Some(r) = joined {
-                        changed |= self.grow(phi.dst, r);
-                    }
-                }
-                for inst in &block.insts {
-                    let Some(dst) = inst.kind.dst() else {
-                        continue;
-                    };
-                    if let Some(r) = self.transfer(inst) {
-                        changed |= self.grow(dst, r);
-                    }
-                }
+                changed |= self.origin_pass(bb);
             }
             if !changed {
                 break;
             }
         }
+    }
+
+    /// One pass of the read-only origins over the block `bb`; whether any grew.
+    fn origin_pass(&mut self, bb: BlockId) -> bool {
+        let mut changed = false;
+        let block = self.f.block(bb);
+        for phi in &block.phis {
+            let joined = phi
+                .incoming
+                .iter()
+                .filter_map(|(_, v)| self.ro.get(v))
+                .fold(None::<Ro>, |acc, r| {
+                    Some(acc.map_or_else(|| r.clone(), |a| a.join(r)))
+                });
+            if let Some(r) = joined {
+                changed |= self.grow(phi.dst, r);
+            }
+        }
+        for inst in &block.insts {
+            let Some(dst) = inst.kind.dst() else {
+                continue;
+            };
+            if let Some(r) = self.transfer(inst) {
+                changed |= self.grow(dst, r);
+            }
+        }
+        changed
     }
 
     /// Join `r` into the origin of `var`; whether it grew.
