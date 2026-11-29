@@ -551,8 +551,8 @@ pub struct FieldValues {
     /// What the module's calls pass for the parameters of project functions whose calls the
     /// join reads ([`ProjectDecls::bound_params`]), by the function's fqn, then the position;
     /// [`ANY_PARAM`] `Open` for a function the module may call where heki does not see it (a
-    /// reference other than a call's callee, a call through a receiver of unknown class,
-    /// `getattr` with a computed name).
+    /// reference other than a call's callee, a public name of a public module bound to it, a
+    /// call through a receiver of unknown class, `getattr` with a computed name).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub passed: BTreeMap<String, BTreeMap<u8, BoundObjects>>,
 }
@@ -921,19 +921,22 @@ fn may_make_instances(
         })
 }
 
-/// Whether `f` may call or name a project function whose calls the join reads
+/// Whether `f` may call, name or bind to a global a project function whose calls the join reads
 /// ([`ProjectDecls::bound_params`]), or `getattr`: a name read by its last name
-/// ([`ProjectDecls::may_bind_params`]) or by the object it resolves to at module scope (an
-/// import under another name, a re-export, `builtins.getattr`), and a call of a callee the
-/// module does not bind (a local alias, a parameter), which may be either.
+/// ([`ProjectDecls::may_bind_params`]) or by the objects it resolves to at module scope (an
+/// import under another name, a re-export, a module alias, `builtins.getattr`), and a call of
+/// a callee the module does not bind (a local alias, a parameter), which may be either.
 fn may_pass_params(f: &IrFunction, ir: &heki_ir::ModuleIr, cx: &TypeCtx<'_>) -> bool {
     let project = cx.project;
     let defs: FxHashMap<VarId, &InstKind> = (f.blocks.iter().flat_map(|b| &b.insts))
         .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
         .collect();
     let binds = |fqn: &str| {
-        let fqn = project.canonical(fqn);
-        fqn == GETATTR || project.bound_params(&fqn).is_some()
+        let objects = match project.named_on_paths(fqn) {
+            Some(t) => named_objects(&t).to_vec(),
+            None => vec![project.object_named(fqn)],
+        };
+        (objects.iter()).any(|fqn| fqn == GETATTR || project.bound_params(fqn).is_some())
     };
     let resolves = |text: &str| cx.module.resolve_dotted(text, false);
     let names = |text: &str| {
@@ -956,11 +959,22 @@ fn may_pass_params(f: &IrFunction, ir: &heki_ir::ModuleIr, cx: &TypeCtx<'_>) -> 
             project.may_bind_params(name)
                 || dotted_text(&defs, *obj).is_some_and(|text| names(&format!("{text}.{name}")))
         }
+        // An import binds a module global to the function without loading it.
         InstKind::LoadGlobal { name, .. }
         | InstKind::LoadName { name, .. }
-        | InstKind::LoadDeref { name, .. } => names(name),
+        | InstKind::LoadDeref { name, .. }
+        | InstKind::StoreGlobal { name, .. } => names(name),
         _ => false,
     })
+}
+
+/// The named objects a value of type `t` may be: the one of `Ty::Ref`, each of `Ty::OneOf`.
+fn named_objects(t: &Ty) -> &[String] {
+    match t {
+        Ty::Ref(fqn) => std::slice::from_ref(fqn),
+        Ty::OneOf(fqns) => fqns,
+        _ => &[],
+    }
 }
 
 /// The builtin whose call with a computed name may load any method (`getattr(obj, name)`).
@@ -1387,7 +1401,7 @@ impl Values<'_, '_> {
                 continue;
             }
             let held = match value {
-                Some(v) if !named.is_empty() => self.stored_value(shape, v),
+                Some(v) if !named.is_empty() => self.held(v),
                 _ => BoundObjects::Open,
             };
             for class in classes {
@@ -1434,28 +1448,10 @@ impl Values<'_, '_> {
         }
     }
 
-    /// What a store of `v` binds for a call of the attribute: `None` itself adds nothing (a call
-    /// of it raises), else as a construction's argument ([`Self::held`]).
-    fn stored_value(&self, shape: &FnShape<'_>, v: VarId) -> BoundObjects {
-        let none = shape.inst(shape.copy_root(v)).is_some_and(|i| {
-            matches!(
-                i.kind,
-                InstKind::Const {
-                    literal: ConstLiteral::None,
-                    ..
-                }
-            )
-        });
-        if none {
-            BoundObjects::nothing()
-        } else {
-            self.held(v)
-        }
-    }
-
     /// What the value `v` holds for a call of it: the named objects its type gives, or the
     /// parameter of the function it is (what every call passes there, which the join reads),
-    /// through copies and one choice; else nothing heki can name.
+    /// through copies and one choice, a literal `None` adding nothing (a call of it raises);
+    /// else nothing heki can name.
     fn held(&self, v: VarId) -> BoundObjects {
         let root = self.shape.copy_root(v);
         let heki_ir::walk::Def::Phi(block, i) = self.shape.def(root) else {
@@ -1471,6 +1467,13 @@ impl Values<'_, '_> {
 
     /// [`Self::held`] of a value no copy or choice defines.
     fn held_as_itself(&self, v: VarId) -> BoundObjects {
+        if let Some(InstKind::Const {
+            literal: ConstLiteral::None,
+            ..
+        }) = self.shape.inst(v).map(|i| &i.kind)
+        {
+            return BoundObjects::nothing();
+        }
         let names: Vec<&String> = match self.types.ty(v) {
             Some(Ty::Ref(fqn)) => vec![fqn],
             Some(Ty::OneOf(fqns)) => fqns.iter().collect(),
@@ -1507,8 +1510,9 @@ impl Values<'_, '_> {
     /// ([`ProjectDecls::bound_params`]): by name, on a module, on a class object (the receiver
     /// passed first), or on an instance, `self` or `super()` (every project implementation the
     /// receiver's classes and their subclasses may run); and the functions it may call where
-    /// heki does not see the call ([`ANY_PARAM`]): one named other than as a call's callee, a
-    /// method called or named through a receiver of unknown class, or `getattr`.
+    /// heki does not see the call ([`ANY_PARAM`]): one named other than as a call's callee
+    /// (bound to a public name of a public module among them), a method called or named through
+    /// a receiver of unknown class, or `getattr`.
     fn passed(&self, out: &mut FieldValues) {
         let project = self.cx.project;
         for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
@@ -1520,23 +1524,30 @@ impl Values<'_, '_> {
                     star_from,
                     ..
                 } => match self.types.ty(*callee) {
-                    Some(Ty::Ref(fqn)) if fqn == GETATTR => self.got(args, out),
-                    Some(Ty::Ref(fqn)) => {
+                    Some(Ty::Ref(fqn)) if fqn == GETATTR => self.got(args, *star_from, out),
+                    // A name bound to different functions on different paths calls one of them.
+                    Some(t @ (Ty::Ref(_) | Ty::OneOf(_))) => {
                         let call = Passing {
                             receiver_bound: false,
                             args,
                             kwargs,
                             star_from: *star_from,
                         };
-                        self.pass_to(&project.canonical(fqn), &call, out);
+                        for fqn in named_objects(t) {
+                            self.pass_to(&project.canonical(fqn), &call, out);
+                        }
                     }
                     _ => {}
                 },
                 // `builtins.getattr(obj, name)` calls the builtin through its module.
                 InstKind::MethodCall {
-                    recv, method, args, ..
+                    recv,
+                    method,
+                    args,
+                    star_from,
+                    ..
                 } if self.module_function(*recv, method).as_deref() == Some(GETATTR) => {
-                    self.got(args, out);
+                    self.got(args, *star_from, out);
                 }
                 InstKind::MethodCall {
                     recv,
@@ -1564,8 +1575,8 @@ impl Values<'_, '_> {
                 }
                 _ => {}
             }
-            // A function defined, or loaded by name or on its module, that is no call's callee
-            // hands it on (`register(_handler)`, `HANDLERS = [_handler]`).
+            // A function defined, imported, or loaded by name or on its module, that is no
+            // call's callee hands it on (`register(_handler)`, `HANDLERS = [_handler]`).
             let loads = matches!(
                 inst.kind,
                 InstKind::LoadGlobal { .. }
@@ -1573,40 +1584,45 @@ impl Values<'_, '_> {
                     | InstKind::LoadDeref { .. }
                     | InstKind::AttrLoad { .. }
                     | InstKind::MakeClosure { .. }
+                    | InstKind::Import { .. }
             );
-            if let Some(dst) = inst.kind.dst().filter(|_| loads)
-                && let Some(Ty::Ref(fqn)) = self.types.ty(dst)
-                && project.bound_params(fqn).is_some()
-                && !self.called_only(dst)
-            {
-                out.pass(&project.canonical(fqn), ANY_PARAM, BoundObjects::Open);
+            let Some(dst) = inst.kind.dst().filter(|_| loads) else {
+                continue;
+            };
+            let binding: Vec<&String> = (self.types.ty(dst).map(named_objects).into_iter())
+                .flatten()
+                .filter(|fqn| project.bound_params(fqn).is_some())
+                .collect();
+            if !binding.is_empty() && !self.called_only(dst) {
+                for fqn in binding {
+                    out.pass(&project.canonical(fqn), ANY_PARAM, BoundObjects::Open);
+                }
             }
         }
     }
 
     /// The project functions `recv.method(...)` may run, and whether the call binds the
     /// receiver itself (a method of an instance, `self`, `super()`) rather than passing it (a
-    /// class object, whose method takes it as its first argument; a module's function). `None`
-    /// for a receiver of unknown class, or typed with a protocol, whose implementations need
-    /// not be its subclasses.
+    /// class object, whose method takes it as its first argument; a module's function). The
+    /// class itself runs the definition its MRO finds; a class object that may be a subclass
+    /// (`cls`) or an instance also a subclass's override. `None` for a receiver of unknown
+    /// class, or typed with a protocol, whose implementations need not be its subclasses.
     fn implementations(&self, recv: VarId, method: &str) -> Option<(Vec<String>, bool)> {
         let project = self.cx.project;
-        let along = |class: &str, skip_self: bool| -> Vec<String> {
+        let fqns = |keys: Vec<super::FuncKey>| -> Vec<String> {
+            keys.into_iter().map(|k| k.fqn()).collect()
+        };
+        let along = |class: &str, overrides: bool| -> Vec<String> {
             let class = project.canonical(class);
-            (project
-                .definitions(&class, method, skip_self, true, |_| true)
-                .into_iter())
-            .map(|k| k.fqn())
-            .collect()
+            fqns(project.definitions(&class, method, false, overrides, |_| true))
         };
         match self.types.ty(recv)? {
             Ty::Ref(m) if project.module(m).is_some() => {
                 Some((vec![project.canonical(&format!("{m}.{method}"))], false))
             }
-            Ty::Ref(c) | Ty::Class(c) if project.is_project_class(c) => {
-                Some((along(c, false), false))
-            }
-            Ty::Super(c) => Some((along(c, true), true)),
+            Ty::Ref(c) if project.is_project_class(c) => Some((along(c, false), false)),
+            Ty::Class(c) if project.is_project_class(c) => Some((along(c, true), false)),
+            Ty::Super(c) => Some((fqns(project.super_definitions(c, method)), true)),
             t @ (Ty::Inst(_) | Ty::Union(_)) => {
                 let mut found = Vec::new();
                 for o in t.members() {
@@ -1617,7 +1633,7 @@ impl Values<'_, '_> {
                     if any || project.protocol(&o.class).is_some() {
                         return None;
                     }
-                    found.extend(along(&o.class, false));
+                    found.extend(along(&o.class, true));
                 }
                 Some((found, true))
             }
@@ -1660,9 +1676,14 @@ impl Values<'_, '_> {
         }
     }
 
-    /// `getattr(obj, name, ...)`: with a constant name, as `obj.name`; with a computed one, any
-    /// function may be handed on.
-    fn got(&self, args: &[VarId], out: &mut FieldValues) {
+    /// `getattr(obj, name, ...)`: with a constant name, as `obj.name`; with a computed one, or
+    /// where a `*` unpacking gives the object or the name (`getattr(*pair)`), any function may
+    /// be handed on.
+    fn got(&self, args: &[VarId], star_from: Option<u8>, out: &mut FieldValues) {
+        if star_from.is_some_and(|at| at < 2) {
+            out.pass(&any_named(ANY_FIELD), ANY_PARAM, BoundObjects::Open);
+            return;
+        }
         let name = args.get(1).map(|name| self.shape.str_const(*name));
         match (args.first(), name) {
             (Some(obj), Some(Some(name))) if self.may_bind(*obj, name) => {
@@ -1676,7 +1697,8 @@ impl Values<'_, '_> {
     }
 
     /// Whether every read of `v`, through copies, is as the callee of a call that does not
-    /// also pass it, or binds a name (whose loads are read in turn).
+    /// also pass it, or binds a name whose loads are read in turn: a cell, or a module global
+    /// no code outside the project reads ([`Self::read_outside`]).
     fn called_only(&self, v: VarId) -> bool {
         let reader = |u: &heki_ir::walk::Use| match u {
             heki_ir::walk::Use::Inst(block, i) => {
@@ -1703,11 +1725,8 @@ impl Values<'_, '_> {
                         kwargs,
                         ..
                     }) => *c != x || args.contains(&x) || kwargs.iter().any(|(_, a)| *a == x),
-                    Some(
-                        InstKind::Copy { .. }
-                        | InstKind::StoreGlobal { .. }
-                        | InstKind::StoreDeref { .. },
-                    ) => false,
+                    Some(InstKind::StoreGlobal { name, .. }) => self.read_outside(name),
+                    Some(InstKind::Copy { .. } | InstKind::StoreDeref { .. }) => false,
                     _ => true,
                 });
                 if handed_on {
@@ -1718,6 +1737,16 @@ impl Values<'_, '_> {
             },
         );
         matches!(walked, Answer::Known(None))
+    }
+
+    /// Whether code outside the project may read the module global `name` of the function's
+    /// module (R5): a public name of a module whose dotted name has no private part. A private
+    /// function bound to one (`from ._impl import _make as make`, `make = _make`) may be called
+    /// with anything.
+    fn read_outside(&self, name: &str) -> bool {
+        let module = self.cx.module_name();
+        !crate::callgraph::is_private_name(name)
+            && !module.split('.').any(crate::callgraph::is_private_name)
     }
 
     /// What `call` passes for the parameters of `fqn` whose calls the join reads: the value of
@@ -2022,7 +2051,12 @@ impl ProjectDecls {
             .sum();
         let budget = Budget::of_graph(OWNER, passed.len() + edges);
         let unseen = |function: &str, param: u8| {
-            let last = function.rsplit('.').next().unwrap_or(function);
+            // A call through a receiver of unknown class names the member as its class holds it
+            // (`_Store__wire` of `def __wire`).
+            let last = match self.split_module(function) {
+                Some((_, qualname)) => super::mangling::member_name(qualname),
+                None => Cow::Borrowed(function.rsplit('.').next().unwrap_or(function)),
+            };
             let open = |f: &str| {
                 matches!(
                     passed.get(&(Box::from(f), ANY_PARAM)),
@@ -2032,7 +2066,7 @@ impl ProjectDecls {
             let recorded = self
                 .bound_params(function)
                 .is_some_and(|(mask, _)| param < 64 && mask & (1u64 << param) != 0);
-            !recorded || open(function) || open(&any_named(last)) || open(&any_named(ANY_FIELD))
+            !recorded || open(function) || open(&any_named(&last)) || open(&any_named(ANY_FIELD))
         };
         // Attributes the same parameters bind share their answer.
         let mut kept: FxHashMap<Params, Option<BTreeSet<Box<str>>>> = FxHashMap::default();
@@ -2079,6 +2113,10 @@ impl ProjectDecls {
             kept.insert(params, answer.clone());
             answer
         };
+        // The walks share the budget: which attribute turns open past it must not depend on
+        // the order the map was filled in.
+        let mut held: Vec<_> = held.into_iter().collect();
+        held.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
         held.into_iter()
             .map(|(key, value)| {
                 let BoundObjects::Named { mut names, params } = value else {

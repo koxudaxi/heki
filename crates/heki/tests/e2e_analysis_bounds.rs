@@ -9518,6 +9518,66 @@ fn a_parameter_stored_at_the_end_of_a_long_chain_is_resolved_in_linear_time() {
     assert_eq!(blocking_callers(&found), ["run"]);
 }
 
+/// A private class storing its method's parameter, `n` subclasses deriving one from another,
+/// each overriding the method with `super().put(fn)`, and a call of the last one's method passing
+/// a function that waits.
+fn super_chain(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_super_chain_{n}"));
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def blocking():".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def quiet():".to_owned(),
+        "    pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class _C0:".to_owned(),
+        "    def __init__(self, hook):".to_owned(),
+        "        self.hook = hook".to_owned(),
+        String::new(),
+        "    def put(self, fn):".to_owned(),
+        "        self.hook = fn".to_owned(),
+    ];
+    for k in 1..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("class _C{k}(_C{}):", k - 1),
+            "    def put(self, fn):".to_owned(),
+            "        super().put(fn)".to_owned(),
+        ]);
+    }
+    let last = format!("_C{}", n - 1);
+    lines.extend([
+        String::new(),
+        String::new(),
+        format!("QUIET = {last}(quiet)"),
+        String::new(),
+        String::new(),
+        format!("def wire(c: {last}):"),
+        "    c.put(blocking)".to_owned(),
+        String::new(),
+        String::new(),
+        format!("async def run(c: {last}):"),
+        "    c.hook()".to_owned(),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The methods `super()` may run are looked up along the MRO of the class it is written in and
+/// of each subclass with more than one base only: a chain of single-base subclasses is read in
+/// time linear in each call site's subclasses.
+#[test]
+fn a_parameter_stored_through_a_long_chain_of_super_calls_is_resolved() {
+    let found = check_linear(400, super_chain);
+    assert_eq!(blocking_callers(&found), ["run"]);
+}
+
 /// `a(fn)` handing `fn` to `branches` functions `g{i}`, each handing it to `h`, which calls it:
 /// `a` is read again each time one of them grows.
 fn handing_fan_out(branches: usize) -> Project {
