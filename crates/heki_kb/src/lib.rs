@@ -1495,13 +1495,15 @@ pub struct Patch {
     /// The position of the attribute name or of the item key.
     #[serde(default)]
     pub name: Option<usize>,
-    /// The position of the value it stores.
+    /// The position of the value it stores (of the mapping `patch.dict` updates the container
+    /// from). Without a value the call stores an object of a class heki cannot name (a
+    /// `MagicMock`, a spy).
     #[serde(default)]
     pub value: Option<usize>,
-    /// The keyword passing the value (`new`). Without a value the call stores an object of a
-    /// class heki cannot name (a `MagicMock`, a spy).
+    /// The names of its positional parameters, in order, so that an argument passed by keyword
+    /// takes its position (`mock.patch(target="pkg.api.run", new=f)`).
     #[serde(default)]
-    pub value_keyword: Option<String>,
+    pub parameters: Vec<String>,
     /// The spelling naming the target by a dotted string, used when the argument at its
     /// `target` is a string (`monkeypatch.setattr("pkg.api.run", f)`).
     #[serde(default)]

@@ -9534,6 +9534,7 @@ class = "_pytest.mark.structures.MarkGenerator"
 [[patches]]
 symbol = "pytest.MonkeyPatch.setattr"
 writes = "attribute"
+parameters = ["target", "name", "value"]
 object = 0
 name = 1
 value = 2
@@ -9542,6 +9543,7 @@ dotted = { target = 0, value = 1 }
 [[patches]]
 symbol = "pytest.MonkeyPatch.delattr"
 writes = "attribute"
+parameters = ["target", "name"]
 deletes = true
 object = 0
 name = 1
@@ -9550,6 +9552,7 @@ dotted = { target = 0 }
 [[patches]]
 symbol = "pytest.MonkeyPatch.setitem"
 writes = "item"
+parameters = ["dic", "name", "value"]
 object = 0
 name = 1
 value = 2
@@ -9557,6 +9560,7 @@ value = 2
 [[patches]]
 symbol = "pytest.MonkeyPatch.delitem"
 writes = "item"
+parameters = ["dic", "name"]
 deletes = true
 object = 0
 name = 1
@@ -9567,6 +9571,7 @@ name = 1
 [[patches]]
 symbol = "pytest.MonkeyPatch.setenv"
 writes = "item"
+parameters = ["name", "value"]
 container = "os.environ"
 name = 0
 value = 1
@@ -9574,6 +9579,7 @@ value = 1
 [[patches]]
 symbol = "pytest.MonkeyPatch.delenv"
 writes = "item"
+parameters = ["name"]
 deletes = true
 container = "os.environ"
 name = 0
@@ -9581,26 +9587,29 @@ name = 0
 [[patches]]
 symbol = "pytest_mock.MockerFixture.patch"
 writes = "attribute"
-value-keyword = "new"
+parameters = ["target", "new"]
 dotted = { target = 0, value = 1 }
 
 [[patches]]
 symbol = "pytest_mock.MockerFixture._Patcher.object"
 writes = "attribute"
+parameters = ["target", "attribute", "new"]
 object = 0
 name = 1
 value = 2
-value-keyword = "new"
 
 [[patches]]
 symbol = "pytest_mock.MockerFixture._Patcher.dict"
 writes = "items"
+parameters = ["in_dict", "values", "clear"]
 object = 0
-dotted = { target = 0 }
+value = 1
+dotted = { target = 0, value = 1 }
 
 [[patches]]
 symbol = "pytest_mock.MockerFixture._Patcher.multiple"
 writes = "attributes"
+parameters = ["target"]
 object = 0
 dotted = { target = 0 }
 options = ["spec", "spec_set", "create", "autospec", "new_callable"]
@@ -9608,6 +9617,7 @@ options = ["spec", "spec_set", "create", "autospec", "new_callable"]
 [[patches]]
 symbol = "pytest_mock.MockerFixture.spy"
 writes = "attribute"
+parameters = ["obj", "name"]
 object = 0
 name = 1
 

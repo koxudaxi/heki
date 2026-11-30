@@ -1811,6 +1811,26 @@ impl<'i> Iterated<'_, 'i> {
             })
     }
 
+    /// Whether one instruction alone, besides copies, takes the display `display` or a copy of
+    /// it, so that no other one can store into it.
+    fn taken_once(&self, display: VarId) -> bool {
+        let held = aliases_of(self.f, [display]);
+        let in_phis = (self.f.blocks.iter().flat_map(|b| &b.phis))
+            .any(|phi| phi.incoming.iter().any(|(_, v)| held.contains(v)));
+        let takers = insts(self.f)
+            .filter(|inst| !matches!(inst.kind, InstKind::Copy { .. }))
+            .filter(|inst| {
+                let captured = inst.kind.comprehension_operands().map(|(_, c)| c);
+                (inst
+                    .kind
+                    .operands()
+                    .iter()
+                    .chain(captured.into_iter().flatten()))
+                .any(|v| held.contains(v))
+            });
+        !in_phis && takers.count() <= 1
+    }
+
     /// What a loop over `iterable` takes: the items of a display of string constants or of a
     /// module's tuple constant ([`TypeCtx::global_read_str_tuple`]), the keys or the pairs of a
     /// namespace (`vars(src)`, `src.__dict__`), the fields a class declares
@@ -1863,6 +1883,19 @@ impl<'i> Iterated<'_, 'i> {
                             .flatten()
                     });
                     let inner = Items::Constants(names.collect::<Option<_>>()?);
+                    return wrapped(&wrappers, inner);
+                }
+                // A dict display gives its constant keys when nothing else can add one: what
+                // holds it only iterates or wraps it, or takes it once (`ns.update({"a": f})`).
+                InstKind::DictLiteral { dst, entries } => {
+                    if !self.holds_its_items(*dst, WRAPPERS) && !self.taken_once(*dst) {
+                        return None;
+                    }
+                    let keys = entries.iter().map(|e| match e {
+                        heki_ir::DictEntry::KeyValue { key, .. } => (self.constant)(*key),
+                        heki_ir::DictEntry::Unpack { .. } => None,
+                    });
+                    let inner = Items::Named(keys.collect::<Option<_>>()?);
                     return wrapped(&wrappers, inner);
                 }
                 InstKind::MakeGenExpr {
