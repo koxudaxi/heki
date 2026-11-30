@@ -5506,22 +5506,26 @@ impl ProjectDecls {
     }
 
     /// The instance the library module variable `fqn` holds for a read or a call of its member
-    /// `member` (`sys.stdout.write`): one of the class its stub annotation declares
-    /// (`typing.TextIO`), followed once. The one rule of a member of a module variable outside
-    /// the project, for result types and call targets alike. `None`, the variable staying the
-    /// object it names, under a project module; when the catalog names `fqn.member` in any of
-    /// its tables (`os.environ.copy`, `unittest.mock.patch.dict`), which answers first as for
+    /// `member` (`sys.stdout.write`), or, with no member, as the value passed on
+    /// (`logger.add(sys.stderr)`): one of the class its stub annotation declares
+    /// (`typing.TextIO`), followed once. The one rule of a module variable outside the project,
+    /// for result types, call targets, and argument classes alike. `None`, the variable staying
+    /// the object it names, under a project module; when the catalog names `fqn.member` in any
+    /// of its tables (`os.environ.copy`, `unittest.mock.patch.dict`), which answers first as for
     /// any name; and when a project module stores
     /// the variable's name through a receiver of no class heki knows (`sys.stdout = Tee()`),
     /// which may bind it to an object of another class.
     pub(crate) fn followed_module_variable(
         &self,
         fqn: &str,
-        member: &str,
+        member: Option<&str>,
         kb: &EffectiveEcosystemKb,
     ) -> Option<crate::types::Obj> {
-        let name = format!("{fqn}.{member}");
-        if self.in_project_module(fqn) || (!self.under_unread(&name) && kb.names_symbol(&name)) {
+        let named = member.is_some_and(|member| {
+            let name = format!("{fqn}.{member}");
+            !self.under_unread(&name) && kb.names_symbol(&name)
+        });
+        if self.in_project_module(fqn) || named {
             return None;
         }
         let declared = crate::stub_types::module_variable(kb.stubs(), fqn)?;
@@ -12193,11 +12197,13 @@ pub(crate) fn literal_value(literal: &ConstLiteral) -> Option<LiteralValue> {
 /// `globals` gives, [`TypeCtx::module_constant`]), the class `class_of` gives it, the flags it
 /// sets through the named objects `name_of` gives its operands, and whether it names a file
 /// ([`names_a_file`], `files` giving the module constants that do,
-/// [`TypeCtx::names_file_constant`]).
+/// [`TypeCtx::names_file_constant`]). A library module variable passed as it is has the class
+/// `variable_class` gives its name ([`ProjectDecls::followed_module_variable`]).
 pub(crate) fn arg_fact<'i>(
     def: impl Fn(VarId) -> Option<&'i Inst>,
     class_of: impl Fn(VarId) -> Option<String>,
     name_of: impl Fn(VarId) -> Option<String>,
+    variable_class: &dyn Fn(&str) -> Option<String>,
     globals: &dyn Fn(&Inst) -> Option<LiteralValue>,
     files: &dyn Fn(&Inst) -> bool,
     var: VarId,
@@ -12205,7 +12211,7 @@ pub(crate) fn arg_fact<'i>(
     ArgFact {
         literal: literal(&def, globals, var),
         names_file: names_a_file(&def, &name_of, globals, files, var),
-        class: class_of(var),
+        class: class_of(var).or_else(|| variable_class(&name_of(var)?)),
         flags: set_flags(&def, &name_of, var),
         ..ArgFact::default()
     }
@@ -13615,7 +13621,7 @@ impl<'a> TypeCtx<'a> {
     fn followed_class(&self, fqn: &str, method: &str) -> Option<String> {
         let declared = self
             .project
-            .followed_module_variable(fqn, method, self.kb)?;
+            .followed_module_variable(fqn, Some(method), self.kb)?;
         Some(declared.class)
     }
 

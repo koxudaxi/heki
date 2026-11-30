@@ -9,6 +9,7 @@ opaque_packages = [
     "itertools", "collections", "threading", "multiprocessing", "concurrent", "dataclasses",
     "queue", "contextlib", "importlib", "platform", "sys", "sysconfig", "html", "json", "re",
     "pprint", "atexit", "signal", "weakref", "typing", "contextvars", "tempfile", "glob", "ftplib", "unittest",
+    "zipfile",
 ]
 
 # --- Sleep ---
@@ -976,6 +977,98 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "pathlib.Path.__rtruediv__"
 return_type = "Self"
+opaque_to_layer3 = true
+
+# --- Zip archives (EFF105, opt-in) ---
+# `zipfile.ZipFile(file, mode)` opens a path and reads its directory there (or, to write, creates
+# the file), and a read of a member reads the archive. An archive over an `io.BytesIO` buffer is
+# in memory: neither its construction nor a read or a write of a member touches the file system,
+# a class of its own here (`zipfile.ZipFile(io.BytesIO)`). Extracting members writes files, and
+# `write(filename)` reads one, over any archive. A file object heki cannot type is one that may be
+# a file on disk (R6).
+
+[[entries]]
+symbol = "zipfile.ZipFile"
+effects = ["blocking_fs"]
+cases = [
+    { arg = 0, param = "file", instance_of = ["io.BytesIO"], effects = [], return_type = "zipfile.ZipFile(io.BytesIO)" },
+]
+exit_suppresses = false
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile.read"
+effects = ["blocking_fs"]
+return_type = "builtins.bytes"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile.open"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile.writestr"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile.testzip"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile.extract"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile.extractall"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile.write"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(io.BytesIO).read"
+api = "zipfile.ZipFile.read"
+return_type = "builtins.bytes"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(io.BytesIO).open"
+api = "zipfile.ZipFile.open"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(io.BytesIO).writestr"
+api = "zipfile.ZipFile.writestr"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(io.BytesIO).testzip"
+api = "zipfile.ZipFile.testzip"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(io.BytesIO).extract"
+api = "zipfile.ZipFile.extract"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(io.BytesIO).extractall"
+api = "zipfile.ZipFile.extractall"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(io.BytesIO).write"
+api = "zipfile.ZipFile.write"
+effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
 # --- File system, by module (EFF105, opt-in; `blocking-fs` boundaries) ---

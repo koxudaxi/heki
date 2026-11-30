@@ -1075,7 +1075,7 @@ The knowledge base names the calls that wait. Besides `requests` and `httpx.Clie
 
 A call through a module object resolves as the same call through an import of the module: `importlib.import_module("time")` and `__import__("time")` with a constant name (a relative one anchored at a constant package or at `__package__`), `sys.modules["time"]` with a constant key, and `getattr(m, "sleep")` on such a module. `__import__("a.b")` gives the package `a`, and the module `a.b` when it takes names: a tuple, or a list nothing changes before the call, fixes that. So `importlib.import_module("time").sleep(1)` in an `async def` is reported as `time.sleep(1)` is. A name, a package, or names to take that heki cannot fix leave the call unresolved, and `sys.modules["m"]` is taken to hold the module `m`. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
-A module variable of the standard library is an instance of the class its stub annotation declares, so a call through it resolves: `sys.stdout.write(...)`, `logging.root.getChild(...)`, `sys.modules[name].__name__`, and the names `from sys import stderr` binds. A catalog row for the variable's own member answers first (`os.environ.copy`, `unittest.mock.patch.dict`), a project module that stores the variable's name (`sys.stdout = Tee()`) keeps it unresolved, and the stubs give types only, never an effect: a method of the declared class gets one from a catalog row under its exact name, or from a `[[tool.heki.ecosystem]]` entry for it (`typing.TextIO.write`). An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
+A module variable of the standard library is an instance of the class its stub annotation declares, so a call through it resolves: `sys.stdout.write(...)`, `logging.root.getChild(...)`, `sys.modules[name].__name__`, and the names `from sys import stderr` binds. Passed on as it is, the variable has that class where a catalog row tests an argument's class: `logger.add(sys.stderr)` adds a stream sink, which opens no file. A catalog row for the variable's own member answers first (`os.environ.copy`, `unittest.mock.patch.dict`), a project module that stores the variable's name (`sys.stdout = Tee()`) keeps it unresolved, and the stubs give types only, never an effect: a method of the declared class gets one from a catalog row under its exact name, or from a `[[tool.heki.ecosystem]]` entry for it (`typing.TextIO.write`). An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
 The typeshed stubs of `dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six` and `tensorflow` are bundled, so a call on what these libraries return resolves with no stubs installed: `parser.isoparse(text).isoformat()`, `six.ensure_str(value).upper()`, `load_workbook(path).copy_worksheet(sheet).title`, and an attribute of a value annotated with a library class (`ValidationError.message`). The types are those of the release range the stubs describe (assumption R10 in `ARCHITECTURE.md`). They give types and signatures only, never an effect: a catalog row or a `[[tool.heki.ecosystem]]` entry answers first, a project module of the same name is the project's, and a library class with a lowercase name (`pexpect.spawn(...)`) stays untyped. An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
@@ -7316,8 +7316,11 @@ Exact claims hold in every run consistent with eight assumptions
 - **R6**: a library call's argument is a value it waits on (a nonzero sleep, a host name to look
   up) unless heki establishes otherwise, and so are the arguments that opened the connection it
   runs on (a SQLAlchemy engine or another DB-API connection opened from a URL heki does not
-  know waits). `sqlite3.connect` is the one exception, as its in-memory form is common: a SQLite
-  connection waits only when heki establishes that it was opened on a file. In the same way, an
+  know waits). `sqlite3.connect` is an exception, as its in-memory form is common: a SQLite
+  connection waits only when heki establishes that it was opened on a file. So is loguru's
+  `logger.add`: a sink opens a file on every call only when heki establishes a path (a string or
+  a path object), as a function, a lambda, or a stream of a class heki does not know opens none.
+  In the same way, an
   argument selects none of the cases of its call's catalog entry unless heki establishes
   otherwise, so the call has the entry's own effects: `open(name)` opens a path, not a file
   descriptor, and `openai.OpenAI(http_client=client)` makes a client of its own.
@@ -7764,7 +7767,8 @@ heki infers:
 - a module variable of the standard library as an instance of the class its stub annotation
   declares, followed once to that class's members (`sys.stdout.write(...)` calls
   `typing.TextIO.write`, `logging.root.getChild(...)` gives a `Logger`, `sys.modules[name]` a
-  module), unless the catalog lists the member under the variable's own name
+  module) and, passed on as it is, to the catalog's tests of an argument's class
+  (`logger.add(sys.stderr)`), unless the catalog lists the member under the variable's own name
   (`os.environ.copy`), which answers first, or a project module stores the variable's name
   through a receiver of no class heki knows (`sys.stdout = Tee()`); a variable of either of two
   classes, or annotated with no class (`Final` alone), stays the object it names;
@@ -9423,8 +9427,10 @@ A call in `async def` that always runs a network, database, subprocess, or sleep
 
 ## What it does
 Checks `async def` functions that reach a blocking call on the event loop, directly or through
-synchronous helpers: network I/O (`requests`, `httpx.Client`, `urllib`, the synchronous `xinference_client.RESTfulClient`
-and its model handles, the `execute()` of a supabase-py / postgrest query), host name lookups
+synchronous helpers: network I/O (`requests`, `httpx.Client`, `urllib`, `curl_cffi.requests` and its
+`Session`, the synchronous `xinference_client.RESTfulClient`
+and its model handles, the `execute()` of a supabase-py / postgrest query), the synchronous
+Playwright API, which waits for its driver process (`sync_playwright()`, `Page.goto(...)`), host name lookups
 (`socket.getaddrinfo` / `gethostbyname` / `getfqdn`; the event loop has `loop.getaddrinfo()`;
 `getaddrinfo` with the `AI_NUMERICHOST` flag only parses an address and is not reported),
 database drivers
@@ -9521,7 +9527,8 @@ It does not report:
   analyzed);
 - `async` APIs, also where they are not awaited directly (`async with`, `asyncio.gather`,
   `asyncio.wait_for`): `httpx.AsyncClient`, `aiohttp`, `redis.asyncio`, SQLAlchemy's
-  `AsyncSession`, psycopg's `AsyncConnection`, pymongo's `AsyncMongoClient`, ...;
+  `AsyncSession`, psycopg's `AsyncConnection`, pymongo's `AsyncMongoClient`, curl_cffi's
+  `AsyncSession`, the asynchronous Playwright API, ...;
 - clients that connect on first use (`redis.Redis(...)`, `pymongo.MongoClient(...)`, except
   that a `mongodb+srv://` URI literal is resolved in the constructor unless `connect=False`,
   `pymysql.connect(..., defer_connect=True)`, `sqlalchemy.create_engine(...)`) and calls that
@@ -9746,9 +9753,13 @@ Checks `async def` functions that reach blocking local filesystem I/O: `open(...
 `pathlib.Path.read_text` / `write_text` / `read_bytes` / `write_bytes` / `open`, `os.listdir`,
 `os.scandir`, iterating `os.walk(...)`, `shutil` copies and removals, file metadata (`os.stat`,
 `os.path.exists` / `isfile` / `isdir` / `realpath`, `pathlib.Path.exists` / `stat` / `is_file` /
-`is_dir` / `resolve`, Starlette's `StaticFiles.lookup_path`), and the pandas file readers
+`is_dir` / `resolve`, Starlette's `StaticFiles.lookup_path`), the pandas file readers
 (`pd.read_csv(path)`; one given a URL literal downloads it and is `EFF101`, one given an
-`io.StringIO` / `io.BytesIO` buffer does no I/O). It follows the same boundary,
+`io.StringIO` / `io.BytesIO` buffer does no I/O), zip archives (`zipfile.ZipFile(path)` and the
+reads of its members; over an `io.BytesIO` buffer only extracting a member touches the file
+system), a loguru sink naming a file (`logger.add("out.log")`; a stream such as `sys.stderr`, a
+buffer, or a `logging` handler opens nothing, and emitting a record is logging, which the
+rules leave out), and a rich console saving its recording (`Console.save_html(path)`). It follows the same boundary,
 offload, and guard rules as `EFF101`, generators, offloading decorators, and calls that cannot
 run (in a loop over an empty iterable, say) included: `await
 in_thread(self.open) if isinstance(self._input, PathLike) else self.open()` is not reported

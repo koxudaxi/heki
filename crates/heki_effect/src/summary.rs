@@ -1775,6 +1775,11 @@ impl<'a> Extractor<'a> {
             |d| self.defs.get(&d).copied(),
             |c| self.instance_of(c),
             name_of,
+            &|fqn| {
+                (self.cx.project)
+                    .followed_module_variable(fqn, None, self.cx.kb)
+                    .map(|o| o.class)
+            },
             &|inst| self.cx.module_constant(inst, &name_of),
             &|inst| self.cx.names_file_constant(inst, &name_of),
             var,
