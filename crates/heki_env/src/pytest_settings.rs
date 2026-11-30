@@ -113,6 +113,11 @@ fn entries_of<'a>(section: impl Iterator<Item = (&'a String, &'a toml::Value)>) 
 /// double quotes only `"` and `\`), and quotes group. A string it cannot split (an open quote)
 /// is split at whitespace.
 fn shell_words(text: &str) -> Vec<String> {
+    split_posix(text).unwrap_or_else(|| text.split_whitespace().map(str::to_owned).collect())
+}
+
+/// The words of `text`, or `None` when a quote or a backslash is left open.
+fn split_posix(text: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word = None::<String>;
     let mut chars = text.chars();
@@ -121,41 +126,30 @@ fn shell_words(text: &str) -> Vec<String> {
             c if c.is_whitespace() => words.extend(word.take()),
             '\'' => {
                 let current = word.get_or_insert_default();
-                loop {
-                    match chars.next() {
-                        Some('\'') => break,
-                        Some(c) => current.push(c),
-                        None => return text.split_whitespace().map(str::to_owned).collect(),
-                    }
+                while let Some(c) = Some(chars.next()?).filter(|c| *c != '\'') {
+                    current.push(c);
                 }
             }
             '"' => {
                 let current = word.get_or_insert_default();
-                loop {
-                    match chars.next() {
-                        Some('"') => break,
-                        Some('\\') => match chars.next() {
-                            Some(q @ ('"' | '\\')) => current.push(q),
-                            Some(other) => {
-                                current.push('\\');
-                                current.push(other);
-                            }
-                            None => return text.split_whitespace().map(str::to_owned).collect(),
-                        },
-                        Some(c) => current.push(c),
-                        None => return text.split_whitespace().map(str::to_owned).collect(),
+                while let Some(c) = Some(chars.next()?).filter(|c| *c != '"') {
+                    if c != '\\' {
+                        current.push(c);
+                        continue;
                     }
+                    let escaped = chars.next()?;
+                    if !matches!(escaped, '"' | '\\') {
+                        current.push(c);
+                    }
+                    current.push(escaped);
                 }
             }
-            '\\' => match chars.next() {
-                Some(q) => word.get_or_insert_default().push(q),
-                None => return text.split_whitespace().map(str::to_owned).collect(),
-            },
+            '\\' => word.get_or_insert_default().push(chars.next()?),
             c => word.get_or_insert_default().push(c),
         }
     }
     words.extend(word);
-    words
+    Some(words)
 }
 
 /// The section `section` of an ini file, each value as iniconfig reads it (its continuation
@@ -390,6 +384,10 @@ mod tests {
             [("testpaths".into(), vec!["[ab]".into()])]
         );
         assert_eq!(ini_section(" [pytest]\n", "pytest"), None);
+        assert_eq!(
+            words(ini_section("[pytest]\ntestpaths = a\n[open\n", "pytest")),
+            [("testpaths".into(), vec!["a".into(), "[open".into()])]
+        );
         assert_eq!(ini_section("[ pytest ]\n", "pytest"), None);
         assert_eq!(
             words(pyproject_section(
@@ -409,6 +407,8 @@ mod tests {
             ("a'b c'd", &["ab cd"]),
             ("\"open x", &["\"open", "x"]),
             ("a\\", &["a\\"]),
+            ("'open", &["'open"]),
+            ("\"open\\", &["\"open\\"]),
         ];
         for (text, expected) in cases {
             assert_eq!(shell_words(text), *expected, "{text}");
