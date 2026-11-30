@@ -235,3 +235,82 @@ fn lambda_parameters_configuration_errors() {
         assert!(stderr.contains(error), "{stderr}");
     }
 }
+
+const SUBSCRIPTED: &str = "\
+from collections.abc import Callable
+from typing import Generic, TypeVar
+
+from pkg.host import Parser
+
+T = TypeVar(\"T\")
+
+
+class Other:
+    def __init__(self, name: str, when: Callable[[Parser], bool]) -> None:
+        self.when = when
+
+
+class Swapped(Generic[T]):
+    def __init__(self, name: str, when: Callable[[T], bool]) -> None:
+        self.when = when
+
+    def __class_getitem__(cls, item: object) -> type:
+        return Other
+
+
+class Meta(type):
+    def __getitem__(cls, item: object) -> type:
+        return Other
+
+
+class Indexed(metaclass=Meta):
+    def __init__(self, name: str, when: Callable[[object], bool]) -> None:
+        self.when = when
+
+
+GATES = (
+    Swapped(\"plain\", when=lambda self: bool(self.results)),
+    Swapped[Parser](\"swapped\", when=lambda self: bool(self.results)),
+    Indexed(\"plain\", when=lambda self: bool(self.results)),
+    Indexed[Parser](\"indexed\", when=lambda self: bool(self.results)),
+)
+";
+
+/// A subscript of a class whose `__class_getitem__` or metaclass `__getitem__` is code of the
+/// project may be another class, so a call through it passes its lambdas to no known
+/// constructor: only the two plain calls are selected, two sites of one report.
+#[test]
+fn a_subscript_the_project_defines_selects_nothing() {
+    let p = project("lambda_parameter_classes_subscript_override", "");
+    let scopes = "[\"pkg.odd:Swapped(when)<lambda>\", \"pkg.odd:Indexed(when)<lambda>\"]";
+    let config = config("lambda-parameters = [\"Parser\"]\n")
+        .replace("[\"pkg.tables:PassSpec(when)<lambda>\"]", scopes);
+    p.write("pyproject.toml", &config)
+        .write("pkg/odd.py", SUBSCRIPTED);
+    assert_eq!(reports(&p), vec![read(33, "pkg.host.Parser.results", 2)]);
+}
+
+const HELD: &str = "\
+from collections.abc import Callable
+from typing import Optional
+
+from pkg.host import Parser
+
+
+LISTS: tuple[Callable[[list[Parser]], bool], ...] = (lambda xs: bool(xs[0].results),)
+OPTIONAL: tuple[Callable[[Optional[Parser]], bool], ...] = (lambda p: bool(p.results),)
+DICTS: tuple[Callable[[dict[str, Parser]], bool], ...] = (lambda d: bool(d[\"k\"].results),)
+";
+
+/// The annotation of the value holding the lambdas types their first parameter as an
+/// annotation, its subscripts included, not as a pattern of `lambda-parameters`: the three
+/// gates read `Parser.results`, three sites of one report.
+#[test]
+fn a_holder_annotation_with_subscripts_types_the_parameter() {
+    let p = project("lambda_parameter_classes_held_annotation", "");
+    let scopes = "[\"pkg.gates:LISTS:<lambda>\", \"pkg.gates:OPTIONAL:<lambda>\", \"pkg.gates:DICTS:<lambda>\"]";
+    let config = config("").replace("[\"pkg.tables:PassSpec(when)<lambda>\"]", scopes);
+    p.write("pyproject.toml", &config)
+        .write("pkg/gates.py", HELD);
+    assert_eq!(reports(&p), vec![read(7, "pkg.host.Parser.results", 3)]);
+}

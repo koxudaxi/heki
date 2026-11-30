@@ -1779,8 +1779,9 @@ EXPLICIT = (PassSpec[Parser, State]("explicit", run_pass, when=lambda self, _: b
 ```
 
 A call through a subscripted project class (`PassSpec[Parser, State](...)`) passes its lambdas to
-the class as `PassSpec(...)` does; a subscript of anything else (`HANDLERS[kind](...)`) calls an
-item, which names no callable.
+the class as `PassSpec(...)` does, unless the project defines the subscript (a `__class_getitem__`
+of the class, or a metaclass), which may return another class; a subscript of anything else
+(`HANDLERS[kind](...)`) calls an item, which names no callable.
 
 ### `readonly-returns`
 

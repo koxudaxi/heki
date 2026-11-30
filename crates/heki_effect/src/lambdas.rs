@@ -290,6 +290,10 @@ fn passed_lambdas(
 /// The project class a call through a subscript of it constructs (`PassSpec[Parser, State](...)`
 /// constructs `PassSpec`): a class's subscript is its generic alias, while a subscript of
 /// anything else (`HANDLERS[kind](...)`) calls an item of it.
+///
+/// Python looks a class's subscript up on its metaclass first, then as `__class_getitem__`;
+/// either may return another class, so the alias is taken only when neither is code of the
+/// project (`Generic`'s `__class_getitem__` keeps the class).
 fn subscripted_class(
     shape: &FnShape<'_>,
     module_body: bool,
@@ -306,7 +310,9 @@ fn subscripted_class(
     };
     let name = module.resolve_dotted(&dotted_name(shape, module_body, *obj)?, true)?;
     let class = project.canonical(&name);
-    project.class_decl(&class).is_some().then_some(class)
+    let alias = project.class_decl(&class).is_some()
+        && project.method_not_overridden(&class, "__class_getitem__", false);
+    alias.then_some(class)
 }
 
 /// The most names a callee is read through (`pkg.sub.module.Class`): a longer chain of
@@ -348,7 +354,8 @@ fn dotted_name(shape: &FnShape<'_>, module_body: bool, v: VarId) -> Option<Strin
 /// The types of the parameters of each lambda of the module that a lambda scope of `scopes`
 /// selects, by position: the first selecting scope's classes ([`parameter_type`]), and for the
 /// first parameter that they leave as it is, the parameter the annotation of the holding value
-/// gives the lambda's place (`GATES: tuple[Callable[[Parser], bool], ...]`).
+/// gives the lambda's place (`GATES: tuple[Callable[[Parser], bool], ...]`), read as an
+/// annotation ([`named_class`]): its `[` subscripts a type, where an entry's starts a glob.
 pub(crate) fn lambda_param_types(
     cx: &TypeCtx<'_>,
     held: &[HeldLambda],
@@ -382,7 +389,7 @@ pub(crate) fn lambda_param_types(
         let held_type = (lambda.holder.as_ref())
             .and_then(|(holder, path)| cx.module.callable_params(annotation(holder)?, path))
             .and_then(|params| params.first().copied())
-            .and_then(|t| parameter_type(cx.project, cx.module, t));
+            .and_then(|t| named_class(cx.project, cx.module, t));
         if let Some(ty) = held_type {
             out.insert((lambda.func, 0), ty);
         }
@@ -414,9 +421,7 @@ pub fn parameter_classes(project: &ProjectDecls, module: &ModuleDecls, text: &st
     }
     let names: Vec<&str> = text.split('.').collect();
     let Some(glob_at) = names.iter().position(|n| n.contains(['*', '?', '[', '{'])) else {
-        let named = (module.resolve_annotation_ty(text)).and_then(|t| declared_class(project, &t));
-        let named = named.or_else(|| project.class_decl(text).map(|_| Ty::inst(text)));
-        return named.into_iter().collect();
+        return named_class(project, module, text).into_iter().collect();
     };
     let (module_name, pattern) = (names[..glob_at].join("."), names[glob_at..].join("."));
     let (Some(declaring), Ok(glob)) = (
@@ -429,6 +434,13 @@ pub fn parameter_classes(project: &ProjectDecls, module: &ModuleDecls, text: &st
         .filter(|name| glob.is_match(name))
         .map(|name| Ty::inst(format!("{module_name}.{name}")))
         .collect()
+}
+
+/// The instance type `text` declares in `module`: an annotation as the module reads it
+/// (`Parser`, `list[Parser]`), or a project class by its full dotted name.
+fn named_class(project: &ProjectDecls, module: &ModuleDecls, text: &str) -> Option<Ty> {
+    let named = (module.resolve_annotation_ty(text)).and_then(|t| declared_class(project, &t));
+    named.or_else(|| project.class_decl(text).map(|_| Ty::inst(text)))
 }
 
 /// The instance type the annotation type `ty` declares, when it is one.
