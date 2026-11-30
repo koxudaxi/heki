@@ -994,13 +994,33 @@ fn report(
         }
         _ => None,
     };
+    // A contract with `baseline = "never"` lists every allowed site itself: no entry may hold only
+    // its reports.
+    if let (Some(bp), Some(recorded)) = (&baseline_path, &recorded) {
+        let never = recorded.never_entries(&diags, &key_path);
+        if !never.is_empty() {
+            let entries: Vec<String> = never
+                .iter()
+                .map(|k| format!("baseline entry {k}"))
+                .collect();
+            return Err(Problem::new(format!(
+                "baseline `{}` holds only reports of contracts with `baseline = \"never\"`: {}",
+                bp.display(),
+                entries.join("; ")
+            ))
+            .help("remove the entries: such a contract allows a site in its own allowance lists, and a baseline never holds its reports")
+            .docs(Docs::Baselines)
+            .into());
+        }
+    }
     let current = baseline_counts(&diags, &key_path, BaselineVersion::V3);
     // The entries the rewrite takes groups from, known before the check keeps only regressions.
     let entries_of = (recorded.as_ref())
         .filter(|_| args.update_baseline)
         .map(|b| b.entries_of(&diags, &key_path))
         .unwrap_or_default();
-    let found = diags.len();
+    let left_out = diags.iter().filter(|d| d.baseline_never).count();
+    let found = diags.len() - left_out;
     let mut regressions = 0;
     // The update the run was asked for did not happen: it fails whatever the reports' severity.
     let mut refused_update = false;
@@ -1163,6 +1183,12 @@ fn report(
                 bp.display(),
                 baseline.counts.len(),
             );
+            if left_out > 0 {
+                log!(
+                    fmt,
+                    "Left out {left_out} finding(s) of contracts with `baseline = \"never\"`: a baseline never holds them."
+                );
+            }
             return finish(fmt, &failure::of_files(&project.errors), ExitCode::SUCCESS);
         }
     }
@@ -1662,6 +1688,7 @@ mod tests {
             key_target: None,
             key_module: None,
             fails_run_by_config: false,
+            baseline_never: false,
         }
     }
 

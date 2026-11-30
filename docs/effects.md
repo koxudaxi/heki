@@ -265,6 +265,8 @@ message = "render from data the caller already loaded"
 fail = true
 ```
 
+A `effect-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](configuration.md#keeping-a-contract-out-of-the-baseline).
+
 `render_page` in `app/render.py` calls `load_title`, which calls `requests.get`:
 
 ```console

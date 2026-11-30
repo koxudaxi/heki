@@ -577,6 +577,7 @@ mod tests {
             key_target: None,
             key_module: None,
             fails_run_by_config: false,
+            baseline_never: false,
         };
         let selection = RuleSelection {
             enabled: BTreeSet::from(["OPT110", "OPT111"]),
