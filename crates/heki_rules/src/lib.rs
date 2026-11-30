@@ -1420,6 +1420,61 @@ pub fn fixes_unconditionally(d: &Diagnostic) -> bool {
         || find_rule(&d.rule_code).is_some_and(|m| m.auto_fix_default)
 }
 
+/// A rule over the whole project, which reports into the list it is given.
+type ProjectRule = fn(&CheckContext<'_>, &mut Vec<Diagnostic>) -> Result<(), RuleConfigError>;
+
+/// The rules over the whole project, in the order their reports are joined. They only read the
+/// check's shared state, so they run in parallel.
+const PROJECT_RULES: &[ProjectRule] = &[
+    |cx, out| {
+        mut_rules::mut101_mut111(cx, out);
+        Ok(())
+    },
+    |cx, out| {
+        mut_rules::mut107(cx, out);
+        Ok(())
+    },
+    |cx, out| {
+        mut_rules::mut113(cx, out);
+        Ok(())
+    },
+    |cx, out| {
+        mut_rules::readonly_rules(cx, out);
+        Ok(())
+    },
+    |cx, out| {
+        mut_rules::mut112(cx, out);
+        Ok(())
+    },
+    |cx, out| {
+        mut_rules::mut118(cx, out);
+        Ok(())
+    },
+    mut_rules::mut208,
+    mut_rules::mut201,
+    mut_rules::mut203,
+    mut_rules::mut204,
+    imp_rules::imp101,
+    |cx, out| {
+        imp_rules::imp102(cx, out);
+        Ok(())
+    },
+    |cx, out| {
+        imp_rules::imp104(cx, out);
+        Ok(())
+    },
+    |cx, out| {
+        imp_rules::imp301_imp302(cx, out);
+        Ok(())
+    },
+    imp_rules::imp201_imp202,
+    |cx, out| {
+        eff_rules::eff101_105(cx, out);
+        Ok(())
+    },
+    eff_rules::eff201,
+];
+
 /// Run every enabled rule over an analyzed project.
 /// Inline suppressions and baselines are applied by the caller (`heki check`).
 pub fn check_project(
@@ -1460,24 +1515,20 @@ pub fn check_project(
         runtime: extras.runtime,
         allowance_uses: extras.allowance_uses,
     };
+    // Each rule reports into a list of its own, and the lists are joined in the table's order:
+    // the reports, and the configuration error returned, are those of the rules run one after
+    // another.
+    let reported: Vec<Result<Vec<Diagnostic>, RuleConfigError>> = PROJECT_RULES
+        .par_iter()
+        .map(|rule| {
+            let mut d = Vec::new();
+            rule(&cx, &mut d).map(|()| d)
+        })
+        .collect();
     let mut out = Vec::new();
-    mut_rules::mut101_mut111(&cx, &mut out);
-    mut_rules::mut107(&cx, &mut out);
-    mut_rules::mut113(&cx, &mut out);
-    mut_rules::readonly_rules(&cx, &mut out);
-    mut_rules::mut112(&cx, &mut out);
-    mut_rules::mut118(&cx, &mut out);
-    mut_rules::mut208(&cx, &mut out)?;
-    mut_rules::mut201(&cx, &mut out)?;
-    mut_rules::mut203(&cx, &mut out)?;
-    mut_rules::mut204(&cx, &mut out)?;
-    imp_rules::imp101(&cx, &mut out)?;
-    imp_rules::imp102(&cx, &mut out);
-    imp_rules::imp104(&cx, &mut out);
-    imp_rules::imp301_imp302(&cx, &mut out);
-    imp_rules::imp201_imp202(&cx, &mut out)?;
-    eff_rules::eff101_105(&cx, &mut out);
-    eff_rules::eff201(&cx, &mut out)?;
+    for d in reported {
+        out.extend(d?);
+    }
     if let Some(snap) = extras.snapshot {
         snapshot::mut103(&cx, snap, &mut out);
     }

@@ -6089,6 +6089,57 @@ impl<K: Eq + std::hash::Hash> AccessGroups<K> {
     }
 }
 
+/// The targets of every `read-owners` contract, `(contract, target)`, by the classes of their
+/// families: a typed read looks up the targets of its class instead of trying each.
+struct ReadTargets {
+    by_class: FxHashMap<String, Vec<(usize, usize)>>,
+    count: usize,
+}
+
+impl ReadTargets {
+    fn new(rules: &[ReadOwnerRule<'_>]) -> Self {
+        let mut by_class: FxHashMap<String, Vec<(usize, usize)>> = FxHashMap::default();
+        let mut count = 0;
+        for (c, rule) in rules.iter().enumerate() {
+            for (k, target) in rule.targets.iter().enumerate() {
+                for class in &target.classes {
+                    by_class.entry(class.clone()).or_default().push((c, k));
+                }
+            }
+            count += rule.targets.len();
+        }
+        Self { by_class, count }
+    }
+
+    /// The targets `read` reads ([`ContractTarget::matches_read`]), ascending.
+    fn read_by(
+        &self,
+        rules: &[ReadOwnerRule<'_>],
+        decls: &ProjectDecls,
+        read: &TypedFieldReadSite,
+    ) -> Vec<(usize, usize)> {
+        let (class, attr) = (read.class_qualname.as_str(), read.attr.as_str());
+        let named: Vec<(usize, usize)> = (self.by_class.get(class).into_iter().flatten())
+            .copied()
+            .filter(|&(c, k)| rules[c].targets[k].matches(class, attr))
+            .collect();
+        // A read through a protocol reads the targets whose families hold every class
+        // implementing it, so each target is tried. The protocol test is a declarations' read
+        // the language server records, made as `matches_read` makes it: only when a target is
+        // not named by the class.
+        let through_protocol = named.len() < self.count
+            && (!read.class_object || read.implementer_class)
+            && decls.protocol_declares(class, attr);
+        if !through_protocol {
+            return named;
+        }
+        (rules.iter().enumerate())
+            .flat_map(|(c, rule)| (0..rule.targets.len()).map(move |k| (c, k)))
+            .filter(|&(c, k)| rules[c].targets[k].matches_read(decls, read))
+            .collect()
+    }
+}
+
 /// `MUT203`: reads of `read-owners` targets outside their allowed readers. Read sites are
 /// local facts; a read in a private helper with project callers is reported at the call sites
 /// of its outermost non-private callers, found by walking the reverse call graph.
@@ -6163,6 +6214,7 @@ pub(crate) fn mut203<'c>(
         return Ok(());
     }
     let sites = cx.sites_by_caller();
+    let read_targets = ReadTargets::new(&rules);
     let mut reports = MergedReports::default();
     let mut inside: Vec<Vec<InsideAllowed<'_>>> = rules
         .iter()
@@ -6176,43 +6228,35 @@ pub(crate) fn mut203<'c>(
             .iter()
             .filter(|r| r.counts_for_contracts())
         {
-            for (contract, (rule, inside)) in rules.iter().zip(&mut inside).enumerate() {
-                for (k, (t, inside)) in rule
-                    .targets
-                    .iter()
-                    .zip(inside.iter_mut())
-                    .enumerate()
-                    .filter(|(_, (t, _))| t.matches_read(cx.decls, read))
-                {
-                    // Asked for a read target only: it marks the protocol's entries.
-                    if (rule.allowance).allows_protocol(cx.decls, &read.class_qualname, &read.attr)
-                    {
-                        continue;
-                    }
-                    let named = read_member(t, read);
-                    let walk = || {
-                        delegated_reports(
-                            cx,
-                            &sites,
-                            (&rule.allowance, &t.classes),
-                            (key, read.obj_params, read.obj_params),
-                            inside,
-                        )
-                    };
-                    let add =
-                        |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
-                            let made = ReadMade {
-                                reader: key,
-                                span: read.span,
-                                kind: read.kind.describe(),
-                                target: (contract, k, &t.text),
-                                named: &named,
-                            };
-                            add_read_report(cx, reports, rule, &made, r, sites);
-                        };
-                    let group = (read.obj_params, contract, k, named.clone());
-                    groups.report(&mut reports, group, (reader.clone(), read.span), walk, add);
+            for (contract, k) in read_targets.read_by(&rules, cx.decls, read) {
+                let rule = &rules[contract];
+                let (t, inside) = (&rule.targets[k], &mut inside[contract][k]);
+                // Asked for a read target only: it marks the protocol's entries.
+                if (rule.allowance).allows_protocol(cx.decls, &read.class_qualname, &read.attr) {
+                    continue;
                 }
+                let named = read_member(t, read);
+                let walk = || {
+                    delegated_reports(
+                        cx,
+                        &sites,
+                        (&rule.allowance, &t.classes),
+                        (key, read.obj_params, read.obj_params),
+                        inside,
+                    )
+                };
+                let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
+                    let made = ReadMade {
+                        reader: key,
+                        span: read.span,
+                        kind: read.kind.describe(),
+                        target: (contract, k, &t.text),
+                        named: &named,
+                    };
+                    add_read_report(cx, reports, rule, &made, r, sites);
+                };
+                let group = (read.obj_params, contract, k, named.clone());
+                groups.report(&mut reports, group, (reader.clone(), read.span), walk, add);
             }
         }
         // A read of a symbol outside the project or of a module's name, judged where it is made
