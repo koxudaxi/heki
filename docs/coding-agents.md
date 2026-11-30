@@ -212,7 +212,7 @@ standard to every change on every run, whatever the model or person making the c
 ## Architecture rules with agents
 
 Do not describe the architecture in the project's `AGENTS.md` or `CLAUDE.md`. Declare it as
-[contracts](configuration.md#contracts) and let `heki check` enforce it. An agent can miss a
+[contracts](contracts/index.md) and let `heki check` enforce it. An agent can miss a
 rule written in its instructions, but not one that `heki check` enforces. Three lines are enough:
 
 > After editing Python, run `heki check`.
