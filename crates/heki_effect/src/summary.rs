@@ -7370,56 +7370,52 @@ impl<'a> Extractor<'a> {
 
     /// The project protocol `var`'s object is typed with although heki cannot tie it to a class
     /// ([`UnresolvedAccessSite::protocol`]): an instance of a protocol whose implementations
-    /// heki cannot list, or a class object typed `type[P]` ([`Self::class_object_protocol`]).
+    /// heki cannot list, or a class object typed `type[P]`: `type(v)` of an instance of `P`
+    /// ([`Self::protocol_type_of`]), or a place annotated so ([`ProjectDecls::protocol_class`]).
     fn unknown_protocol(&self, var: VarId) -> Option<String> {
         match self.val(var) {
             Some(Val::Inst(c, _)) if self.cx.project.protocol(c) == Some(None) => Some(c.clone()),
             Some(_) => None,
-            None => self.class_object_protocol(var),
+            None => (self.protocol_type_of(var))
+                .or_else(|| self.cx.project.protocol_class(&self.declared_type(var)?)),
         }
     }
 
     /// The project protocol `var`'s object is typed with: an instance of the protocol, or a
-    /// class object typed `type[P]` ([`Self::class_object_protocol`]). `allowed-protocols`
+    /// class object of classes implementing it ([`Self::protocol_type_of`]). `allowed-protocols`
     /// judges an access through the object by it.
     fn typed_protocol(&self, var: VarId) -> Option<String> {
         match self.val(var) {
             Some(Val::Inst(c, _)) => self.cx.project.is_protocol(c).then(|| c.clone()),
-            Some(Val::Class(_) | Val::OneOf(_)) | None => self.class_object_protocol(var),
-            Some(_) => None,
+            Some(Val::Class(_) | Val::OneOf(_)) => self.protocol_type_of(var),
+            _ => None,
         }
     }
 
-    /// The project protocol `P` a class object is typed `type[P]` with, whatever classes heki
-    /// ties it to: `type(v)` of an instance of `P` (one of the classes implementing it), along
-    /// the copies the value went through, or what the annotation of its place declares
-    /// ([`ProjectDecls::protocol_class`]).
-    fn class_object_protocol(&self, var: VarId) -> Option<String> {
-        let mut cur = var;
-        while let Some(kind) = self.shape.inst(cur).map(|i| &i.kind) {
-            match kind {
-                InstKind::Copy { src, .. } => cur = *src,
-                InstKind::Call {
-                    callee_var: Some(f),
-                    args,
-                    kwargs,
-                    star_from: None,
-                    ..
-                } if args.len() == 1
-                    && kwargs.is_empty()
-                    && matches!(self.val(*f), Some(Val::Ref(s)) if s == "builtins.type") =>
-                {
-                    if let Some(Val::Inst(c, _)) = self.val(args[0])
-                        && self.cx.project.is_protocol(c)
-                    {
-                        return Some(c.clone());
-                    }
-                    break;
-                }
-                _ => break,
-            }
+    /// The project protocol `P` when the value `var` copies is `type(v)` of an instance of `P`: a
+    /// class object typed `type[P]`, whatever classes implementing `P` heki ties it to.
+    fn protocol_type_of(&self, var: VarId) -> Option<String> {
+        let InstKind::Call {
+            callee_var: Some(f),
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } = &self.shape.inst(self.shape.copy_root(var))?.kind
+        else {
+            return None;
+        };
+        let [arg] = args[..] else {
+            return None;
+        };
+        let calls_type = matches!(self.val(*f), Some(Val::Ref(s)) if s == "builtins.type");
+        if !calls_type || !kwargs.is_empty() {
+            return None;
         }
-        self.cx.project.protocol_class(&self.declared_type(var)?)
+        match self.val(arg) {
+            Some(Val::Inst(c, _)) if self.cx.project.is_protocol(c) => Some(c.clone()),
+            _ => None,
+        }
     }
 
     /// What the annotation of the place `var`'s value comes from declares, as its module
