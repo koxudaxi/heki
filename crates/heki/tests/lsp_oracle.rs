@@ -12936,6 +12936,60 @@ fn lsp_diagnostics_equal_a_full_check_for_pytest_fixtures() {
     s.lsp.stop(true);
 }
 
+const FIXTURE_SCOPE_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT115"]
+"#;
+
+const FIXTURE_SCOPE_FRAME: &str = "from numpy import zeros\n\n\nclass Frame:\n    @property\n    def values(self):\n        return zeros(3)\n";
+const FIXTURE_SCOPE_CONFTEST: &str = "import pytest\n\nfrom pkg.frame import Frame\n\n\n@pytest.fixture\ndef frame() -> Frame:\n    return Frame()\n";
+const FIXTURE_SCOPE_TEST: &str = "from pkg.helpers import change_part\n\n\ndef test_a(frame):\n    values = frame.values.copy()\n    change_part(values)\n";
+
+/// A test's copy of a value read from a fixture follows the scope of the fixture another file
+/// defines: a conftest fixture widened to the session and made function-scoped again.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_fixture_scopes() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/frame.py", FIXTURE_SCOPE_FRAME.to_owned()),
+        (
+            "pkg/helpers.py",
+            "def change_part(x):\n    x.part[0] = 1\n".to_owned(),
+        ),
+        ("tests/conftest.py", FIXTURE_SCOPE_CONFTEST.to_owned()),
+        ("tests/test_a.py", FIXTURE_SCOPE_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with(
+        "lsp_oracle_fixture_scopes",
+        FIXTURE_SCOPE_CONFIG,
+        files,
+        false,
+    );
+    let session =
+        FIXTURE_SCOPE_CONFTEST.replace("@pytest.fixture\n", "@pytest.fixture(scope=\"session\")\n");
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(&[("tests/test_a.py", "MUT115")]),
+        Step::new(
+            "the conftest fixture serves the session",
+            vec![save("tests/conftest.py", &session)],
+        )
+        .present(&[("tests/test_a.py", "MUT115")]),
+        Step::new(
+            "the conftest fixture is function-scoped again",
+            vec![save("tests/conftest.py", FIXTURE_SCOPE_CONFTEST)],
+        )
+        .absent(&[("tests/test_a.py", "MUT115")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
 const PYTEST_BOUND_FIXTURES: &str = "import pytest\n\nfrom pkg.db import Db, Other\n\n\n@pytest.fixture\ndef made() -> Other:\n    return Other()\n\n\n@pytest.fixture\ndef mp() -> Db:\n    return Db()\n";
 const PYTEST_BOUND_CONFTEST: &str = "import pytest\n\nfrom pkg.db import Db\n\npytest_plugins = [\"pkg.fixtures\"]\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(db):\n    db.save()\n    return db\n";
 const PYTEST_BOUND_TEST: &str =

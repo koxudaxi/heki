@@ -466,7 +466,8 @@ impl<'a> Mut202Fn<'a> {
         let shape = &self.ix.shape;
         let own = |w: VarId| {
             let (outlives, plain) = match shape.def(w) {
-                Def::Param => (true, true),
+                // A fixture value every test builds itself is no state that outlives the call.
+                Def::Param => (!self.is_new_fixture_value(w), true),
                 Def::Phi(..) => (false, true),
                 _ => shape
                     .inst(w)
@@ -488,6 +489,13 @@ impl<'a> Mut202Fn<'a> {
             .map(|fact| *fact)
             .open_means((false, true));
         (any, any && !other)
+    }
+
+    /// Whether the parameter `v` is the value of a fixture each test gets anew
+    /// ([`heki_effect::TypeCtx::fixture_value_is_new`]).
+    fn is_new_fixture_value(&self, v: VarId) -> bool {
+        (self.f.params.iter().enumerate())
+            .any(|(i, p)| p.var == v && self.tcx.fixture_value_is_new(self.f, i))
     }
 
     /// The value whose part the instruction `kind` reads, for [`Self::borrowed`]: the object of

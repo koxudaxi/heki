@@ -1348,3 +1348,146 @@ fn mut115_reads_every_form_of_copy_load_use_and_change() {
         "{nested:#}"
     );
 }
+
+/// A fixture of function scope hands each test a value of its own, so a copy of a value read
+/// from it is no copy of state that outlives the test. A fixture that serves several tests, a
+/// scope heki cannot read or unpacked options, a fixture another definition of the name widens,
+/// a parameter no fixture binds, and a fixture's own parameter (pytest keeps that value for the
+/// rest of the test) keep the report.
+const FIXTURE_COPIES: &str = r#"import pytest
+
+from pkg.frame import Frame
+from pkg.helpers import change_part
+
+
+@pytest.fixture
+def frame() -> Frame:
+    return Frame()
+
+
+@pytest.fixture(scope="function")
+def explicit() -> Frame:
+    return Frame()
+
+
+@pytest.fixture(scope="session")
+def session_frame() -> Frame:
+    return Frame()
+
+
+@pytest.fixture(scope=SCOPE)
+def computed_scope() -> Frame:
+    return Frame()
+
+
+@pytest.fixture
+def widened() -> Frame:
+    return Frame()
+
+
+@pytest.fixture(**OPTIONS)
+def unpacked_options() -> Frame:
+    return Frame()
+
+
+@pytest.fixture
+def changed(frame):
+    values = frame.values.copy()
+    change_part(values)
+    return values
+
+
+def test_default_scope(frame):
+    values = frame.values.copy()
+    change_part(values)
+
+
+def test_explicit_function_scope(explicit):
+    values = explicit.values.copy()
+    change_part(values)
+
+
+def test_annotated_parameter(frame: Frame) -> None:
+    values = frame.values.copy()
+    change_part(values)
+
+
+class TestInClass:
+    def test_method(self, frame):
+        values = frame.values.copy()
+        change_part(values)
+
+
+def test_session_scope(session_frame):
+    values = session_frame.values.copy()
+    change_part(values)
+
+
+def test_computed_scope(computed_scope):
+    values = computed_scope.values.copy()
+    change_part(values)
+
+
+def test_unpacked_options(unpacked_options):
+    values = unpacked_options.values.copy()
+    change_part(values)
+
+
+def test_no_fixture_of_the_name(other):
+    values = other.values.copy()
+    change_part(values)
+
+
+def test_widened_elsewhere(widened):
+    values = widened.values.copy()
+    change_part(values)
+"#;
+
+#[test]
+fn a_copy_read_from_a_function_scoped_fixture_value_is_no_copy_of_shared_state() {
+    let p = Project::new("mut115_fixture_copy");
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/frame.py",
+            "from numpy import zeros\n\n\nclass Frame:\n    @property\n    def values(self):\n        return zeros(3)\n",
+        )
+        .write(
+            "pkg/helpers.py",
+            "def change_part(x):\n    x.part[0] = 1\n",
+        )
+        .write("tests/test_frame.py", FIXTURE_COPIES)
+        .write(
+            "tests/other/conftest.py",
+            "import pytest\n\nfrom pkg.frame import Frame\n\n\n@pytest.fixture(scope=\"module\")\ndef widened() -> Frame:\n    return Frame()\n",
+        )
+        .write("tests/other/__init__.py", "");
+    let diags = diagnostics(&p);
+    let reported: Vec<String> = claims(&diags, "tests/test_frame.py")
+        .iter()
+        .map(|(line, _)| {
+            FIXTURE_COPIES
+                .lines()
+                .nth(*line as usize - 1)
+                .unwrap()
+                .trim()
+                .to_owned()
+        })
+        .collect();
+    let functions: Vec<&str> = diags
+        .iter()
+        .filter(|d| d["path"] == "tests/test_frame.py")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        functions,
+        [
+            "changed",
+            "test_session_scope",
+            "test_computed_scope",
+            "test_unpacked_options",
+            "test_no_fixture_of_the_name",
+            "test_widened_elsewhere",
+        ],
+        "{reported:?} {diags:#?}"
+    );
+}
