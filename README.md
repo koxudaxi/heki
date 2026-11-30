@@ -17,10 +17,10 @@ your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code.
 
 - [Bugs found with no configuration](https://heki.koxudaxi.dev/rules/)
   - heki reports cached results changed in place, database queries and new clients in loops, blocking calls in `async` code, and locks taken again while held.
-- [Reports only what it proves](https://heki.koxudaxi.dev/precision/#certifications)
+- [Default rules report only what they prove](https://heki.koxudaxi.dev/precision/#certifications)
   - Every report of the default rules on 378 packages and a holdout of 100 more was checked by hand, and none was false.
 - [Fixes that keep behavior](https://heki.koxudaxi.dev/fixes/)
-  - `heki check --fix` rewrites code only when it proves that the program behaves the same under CPython's semantics.
+  - `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same.
 - [A single fast binary](https://heki.koxudaxi.dev/installation/)
   - It has no Python dependencies and checks a 100,000-line project in a few seconds.
 - [CI, editors, and coding agents](https://heki.koxudaxi.dev/coding-agents/)
