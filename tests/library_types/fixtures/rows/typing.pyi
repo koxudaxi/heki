@@ -1,0 +1,9 @@
+class _SpecialForm: ...
+Any: _SpecialForm
+Generic: _SpecialForm
+Literal: _SpecialForm
+Self: _SpecialForm
+TypeAlias: _SpecialForm
+Callable: _SpecialForm
+def TypeVar(name: str) -> object: ...
+def overload(f: object) -> object: ...

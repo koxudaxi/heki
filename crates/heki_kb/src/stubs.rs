@@ -9,7 +9,9 @@
 //! The rows keep their type text as written (the grammar is the script's docstring); the
 //! Advisory lane decodes it with the receiver's type arguments.
 
-use std::collections::HashMap;
+use std::borrow::Borrow;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::OnceLock;
 
 const TABLE: &str = include_str!("../../../kb/ecosystem/typeshed_stdlib.tsv");
@@ -20,7 +22,7 @@ const THIRD_PARTY: &str = include_str!("../../../kb/ecosystem/typeshed_thirdpart
 /// them pays nothing for their rows.
 #[derive(Debug, Default)]
 pub struct StubTable {
-    stdlib: Rows,
+    stdlib: Rows<&'static str>,
     third_party: ThirdParty,
 }
 
@@ -40,7 +42,7 @@ struct ThirdParty {
     sources: Vec<StubSource>,
     body: &'static str,
     sections: OnceLock<Vec<&'static str>>,
-    rows: Vec<OnceLock<Rows>>,
+    rows: Vec<OnceLock<Rows<&'static str>>>,
 }
 
 impl ThirdParty {
@@ -83,10 +85,10 @@ impl ThirdParty {
         self.sources.iter().position(|s| s.namespace == top)
     }
 
-    fn rows(&self, at: usize) -> &Rows {
+    fn rows(&self, at: usize) -> &Rows<&'static str> {
         self.rows[at].get_or_init(|| {
             let sections = self.sections.get_or_init(|| self.split_sections());
-            Rows::parse(sections[at])
+            Rows::parse(sections[at], |s| s)
         })
     }
 
@@ -113,22 +115,80 @@ impl ThirdParty {
     }
 }
 
-/// One table's rows by name, borrowing the embedded text.
-#[derive(Debug, Default)]
-struct Rows {
-    aliases: HashMap<&'static str, &'static str>,
-    bases: HashMap<&'static str, &'static str>,
-    calls: HashMap<&'static str, &'static str>,
-    reads: HashMap<&'static str, &'static str>,
-    signatures: HashMap<&'static str, &'static str>,
-    variables: HashMap<&'static str, &'static str>,
+/// One table's rows by name: `S` borrows the embedded text, or owns text read at run time.
+#[derive(Debug)]
+struct Rows<S> {
+    aliases: HashMap<S, S>,
+    bases: HashMap<S, S>,
+    calls: HashMap<S, S>,
+    reads: HashMap<S, S>,
+    signatures: HashMap<S, S>,
+    variables: HashMap<S, S>,
+}
+
+impl<S> Default for Rows<S> {
+    fn default() -> Self {
+        Rows {
+            aliases: HashMap::new(),
+            bases: HashMap::new(),
+            calls: HashMap::new(),
+            reads: HashMap::new(),
+            signatures: HashMap::new(),
+            variables: HashMap::new(),
+        }
+    }
+}
+
+/// A kind of row, by its tag.
+#[derive(Debug, Clone, Copy)]
+enum Tag {
+    Alias,
+    Base,
+    Call,
+    Read,
+    Signature,
+    Variable,
+}
+
+/// The rows of one layer of declarations: the embedded tables' or rows read at run time.
+#[derive(Debug, Clone, Copy)]
+pub struct StubRows<'t>(RowsOf<'t>);
+
+#[derive(Debug, Clone, Copy)]
+enum RowsOf<'t> {
+    Embedded(&'t Rows<&'static str>),
+    Owned(&'t Rows<Box<str>>),
+}
+
+impl<'t> StubRows<'t> {
+    fn get(self, tag: Tag, key: &str) -> Option<&'t str> {
+        match self.0 {
+            RowsOf::Embedded(rows) => rows.map(tag).get(key).copied(),
+            RowsOf::Owned(rows) => rows.map(tag).get(key).map(|v| &**v),
+        }
+    }
+
+    fn has(self, tag: Tag, key: &str) -> bool {
+        self.get(tag, key).is_some()
+    }
+}
+
+/// Where the rows answering for a name come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeOrigin<'t> {
+    /// typeshed's standard-library stubs, embedded.
+    Stdlib,
+    /// The stubs of a library heki bundles, embedded.
+    Bundled(&'t StubSource),
+    /// Declarations read at run time from an input the project names.
+    Configured,
 }
 
 /// What the stubs declare a call returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StubCall {
+pub struct StubCall<'t> {
     pub kind: StubKind,
-    results: &'static str,
+    results: &'t str,
 }
 
 /// What a call row declares.
@@ -145,15 +205,15 @@ pub enum StubKind {
 /// The positional parameters the stubs declare for a function or method, the receiver of an
 /// instance or class method left out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StubSignature {
+pub struct StubSignature<'t> {
     pub kind: StubKind,
     /// The names, tab separated, with `/` after the positional-only ones.
-    params: &'static str,
+    params: &'t str,
 }
 
-impl StubSignature {
+impl<'t> StubSignature<'t> {
     /// The positional parameter at `position`.
-    pub fn positional(&self, position: usize) -> Option<&'static str> {
+    pub fn positional(&self, position: usize) -> Option<&'t str> {
         self.names().nth(position)
     }
 
@@ -167,31 +227,33 @@ impl StubSignature {
     }
 
     /// The positional parameters, in order.
-    pub fn names(&self) -> impl Iterator<Item = &'static str> {
+    pub fn names(&self) -> impl Iterator<Item = &'t str> + use<'t> {
         self.params
             .split('\t')
             .filter(|t| !t.is_empty() && *t != "/")
     }
 }
 
-impl StubCall {
+impl<'t> StubCall<'t> {
     /// The declared results of the overloads, each with its subscript condition (`i:`, `s:`)
     /// if any; a call gives one of them.
-    pub fn results(&self) -> impl Iterator<Item = &'static str> {
+    pub fn results(&self) -> impl Iterator<Item = &'t str> + use<'t> {
         self.results.split('\t')
     }
 }
 
 /// A member found along a class's MRO: `base` is the MRO entry that declares it (in the type
-/// parameters of the class looked up), `None` for the class itself.
+/// parameters of the class looked up), `None` for the class itself; `origin` is where the row
+/// found comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StubMember<T> {
-    pub base: Option<&'static str>,
+pub struct StubMember<'t, T> {
+    pub base: Option<&'t str>,
     pub found: T,
+    pub origin: TypeOrigin<'t>,
 }
 
-impl Rows {
-    fn parse(text: &'static str) -> Rows {
+impl<S: Borrow<str> + Eq + Hash> Rows<S> {
+    fn parse<'a>(text: &'a str, own: impl Fn(&'a str) -> S) -> Rows<S> {
         let mut table = Rows::default();
         for line in text.lines().filter(|l| !l.starts_with('#')) {
             let Some((tag, rest)) = line.split_once('\t') else {
@@ -199,7 +261,7 @@ impl Rows {
             };
             if tag == "P" {
                 let (name, value) = rest.split_once('\t').unwrap_or((rest, ""));
-                table.signatures.insert(name, value);
+                table.signatures.insert(own(name), own(value));
                 continue;
             }
             let Some((name, value)) = rest.split_once('\t') else {
@@ -213,10 +275,189 @@ impl Rows {
                 "V" => &mut table.variables,
                 _ => continue,
             };
-            rows.insert(name, value);
+            rows.insert(own(name), own(value));
         }
         table
     }
+
+    fn map(&self, tag: Tag) -> &HashMap<S, S> {
+        match tag {
+            Tag::Alias => &self.aliases,
+            Tag::Base => &self.bases,
+            Tag::Call => &self.calls,
+            Tag::Read => &self.reads,
+            Tag::Signature => &self.signatures,
+            Tag::Variable => &self.variables,
+        }
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        [
+            &self.aliases,
+            &self.bases,
+            &self.calls,
+            &self.reads,
+            &self.signatures,
+            &self.variables,
+        ]
+        .into_iter()
+        .flat_map(|rows| rows.keys().map(Borrow::borrow))
+    }
+}
+
+/// Rows in the builder's grammar read at run time, owning their text, answering for the
+/// top-level namespaces their names start with.
+#[derive(Debug, Default)]
+pub struct OwnedStubTable {
+    namespaces: HashSet<Box<str>>,
+    rows: Rows<Box<str>>,
+}
+
+impl OwnedStubTable {
+    /// The rows of `text`, one per line, as [`StubTable`]'s embedded text holds them.
+    pub fn parse(text: &str) -> OwnedStubTable {
+        let rows = Rows::parse(text, Box::from);
+        let namespaces = (rows.keys())
+            .filter_map(|name| name.split('.').next())
+            .map(Box::from)
+            .collect();
+        OwnedStubTable { namespaces, rows }
+    }
+
+    /// Whether these rows answer for `name`: its top-level namespace is one they hold.
+    pub fn answers_for(&self, name: &str) -> bool {
+        name.split('.')
+            .next()
+            .is_some_and(|top| self.namespaces.contains(top))
+    }
+
+    pub fn rows(&self) -> StubRows<'_> {
+        StubRows(RowsOf::Owned(&self.rows))
+    }
+}
+
+/// Lookups over layers of rows: each name is answered by the one layer [`StubLayers::layer`]
+/// picks for it, and a class's MRO may cross into other layers (a configured class with a
+/// standard-library base).
+pub trait StubLayers {
+    /// The rows answering for `name`, and where they come from.
+    fn layer(&self, name: &str) -> (StubRows<'_>, TypeOrigin<'_>);
+
+    /// The spelling the rows use for the class or function `name` (a re-export, or a class's
+    /// definition in a private module, names it otherwise).
+    fn canonical<'a>(&'a self, name: &'a str) -> &'a str {
+        self.layer(name).0.get(Tag::Alias, name).unwrap_or(name)
+    }
+
+    /// What calling the module function `fqn` returns.
+    fn function(&self, fqn: &str) -> Option<StubCall<'_>> {
+        call_row(self, self.canonical(fqn))
+    }
+
+    /// What calling the method `name` on an instance (or the class object) of `class` returns,
+    /// from the first class along its MRO that declares it.
+    fn method(&self, class: &str, name: &str) -> Option<StubMember<'_, StubCall<'_>>> {
+        along_mro(self, class, name, |key| call_row(self, key))
+    }
+
+    /// What reading the attribute or property `name` on an instance of `class` gives.
+    fn attribute(&self, class: &str, name: &str) -> Option<StubMember<'_, &str>> {
+        along_mro(self, class, name, |key| {
+            self.layer(key).0.get(Tag::Read, key)
+        })
+    }
+
+    /// The type the module variable `fqn` (`sys.stdout`) is annotated with, under any spelling
+    /// that re-exports it.
+    fn variable(&self, fqn: &str) -> Option<&str> {
+        let fqn = self.canonical(fqn);
+        self.layer(fqn).0.get(Tag::Variable, fqn)
+    }
+
+    /// Whether the stubs declare a member `name` of any kind (a method, an attribute, a
+    /// property) on `class` or along its MRO.
+    fn declares(&self, class: &str, name: &str) -> bool {
+        let bound = |key: &str| {
+            let rows = self.layer(key).0;
+            (rows.has(Tag::Call, key) || rows.has(Tag::Read, key) || rows.has(Tag::Signature, key))
+                .then_some(())
+        };
+        along_mro(self, class, name, bound).is_some()
+    }
+
+    /// The positional parameters of the library function or method `symbol`: a module
+    /// function's, or the method's of the first class along the MRO declaring it.
+    fn signature(&self, symbol: &str) -> Option<StubSignature<'_>> {
+        let row = |key: &str| {
+            let value = self.layer(key).0.get(Tag::Signature, key)?;
+            let (kind, params) = value.split_once('\t').unwrap_or((value, ""));
+            Some(StubSignature {
+                kind: stub_kind(kind),
+                params,
+            })
+        };
+        if let Some(found) = row(self.canonical(symbol)) {
+            return Some(found);
+        }
+        let (class, name) = symbol.rsplit_once('.')?;
+        along_mro(self, class, name, row).map(|member| member.found)
+    }
+}
+
+fn call_row<'t, L: StubLayers + ?Sized>(layers: &'t L, key: &str) -> Option<StubCall<'t>> {
+    let (kind, results) = layers.layer(key).0.get(Tag::Call, key)?.split_once('\t')?;
+    Some(StubCall {
+        kind: stub_kind(kind),
+        results,
+    })
+}
+
+/// The first of `class` and its MRO entries declaring `name`, looked up with `row`. A class or
+/// a base that declares `name` as the other kind of member (a method where an attribute is
+/// asked for) ends the walk: the name is bound there.
+fn along_mro<'t, L: StubLayers + ?Sized, T>(
+    layers: &'t L,
+    class: &str,
+    name: &str,
+    row: impl Fn(&str) -> Option<T>,
+) -> Option<StubMember<'t, T>> {
+    let class = layers.canonical(class);
+    let declared = |owner: &str| {
+        let key = format!("{owner}.{name}");
+        let (rows, origin) = layers.layer(&key);
+        let bound = rows.has(Tag::Call, &key)
+            || rows.has(Tag::Read, &key)
+            || rows.has(Tag::Signature, &key);
+        (bound, row(&key), origin)
+    };
+    match declared(class) {
+        (_, Some(found), origin) => {
+            return Some(StubMember {
+                base: None,
+                found,
+                origin,
+            });
+        }
+        (true, None, _) => return None,
+        (false, None, _) => {}
+    }
+    let bases = layers.layer(class).0.get(Tag::Base, class)?;
+    for base in bases.split('\t') {
+        let owner = base.split_once('[').map_or(base, |(head, _)| head);
+        // A base is spelled by its definition module; its rows use the public name.
+        match declared(layers.canonical(owner)) {
+            (_, Some(found), origin) => {
+                return Some(StubMember {
+                    base: Some(base),
+                    found,
+                    origin,
+                });
+            }
+            (true, None, _) => return None,
+            (false, None, _) => {}
+        }
+    }
+    None
 }
 
 impl StubTable {
@@ -233,16 +474,8 @@ impl StubTable {
 
     fn parse(stdlib: &'static str, third_party: &'static str) -> StubTable {
         StubTable {
-            stdlib: Rows::parse(stdlib),
+            stdlib: Rows::parse(stdlib, |s| s),
             third_party: ThirdParty::parse(third_party),
-        }
-    }
-
-    /// The rows answering for `name`: its bundled namespace's, else the standard library's.
-    fn rows(&self, name: &str) -> &Rows {
-        match self.third_party.position(name) {
-            Some(at) => self.third_party.rows(at),
-            None => &self.stdlib,
         }
     }
 
@@ -254,113 +487,22 @@ impl StubTable {
             .map(|at| &self.third_party.sources[at])
     }
 
-    /// The spelling the table uses for the class or function `name` (a re-export, or a class's
-    /// definition in a private module, names it otherwise).
-    pub fn canonical<'a>(&self, name: &'a str) -> &'a str {
-        self.rows(name).aliases.get(name).copied().unwrap_or(name)
+    /// The bundled namespaces, in the order of their rows.
+    pub fn bundled(&self) -> &[StubSource] {
+        &self.third_party.sources
     }
+}
 
-    /// What calling the module function `fqn` returns.
-    pub fn function(&self, fqn: &str) -> Option<StubCall> {
-        self.call_row(self.canonical(fqn))
-    }
-
-    /// What calling the method `name` on an instance (or the class object) of `class` returns,
-    /// from the first class along its MRO that declares it.
-    pub fn method(&self, class: &str, name: &str) -> Option<StubMember<StubCall>> {
-        self.along_mro(class, name, |key| self.call_row(key))
-    }
-
-    /// What reading the attribute or property `name` on an instance of `class` gives.
-    pub fn attribute(&self, class: &str, name: &str) -> Option<StubMember<&'static str>> {
-        self.along_mro(class, name, |key| self.rows(key).reads.get(key).copied())
-    }
-
-    /// The type the module variable `fqn` (`sys.stdout`) is annotated with, under any spelling
-    /// that re-exports it.
-    pub fn variable(&self, fqn: &str) -> Option<&'static str> {
-        let fqn = self.canonical(fqn);
-        self.rows(fqn).variables.get(fqn).copied()
-    }
-
-    /// The positional parameters of the library function or method `symbol`: a module
-    /// function's, or the method's of the first class along the MRO declaring it.
-    pub fn signature(&self, symbol: &str) -> Option<StubSignature> {
-        let row = |key: &str| {
-            let value = *self.rows(key).signatures.get(key)?;
-            let (kind, params) = value.split_once('\t').unwrap_or((value, ""));
-            Some(StubSignature {
-                kind: stub_kind(kind),
-                params,
-            })
-        };
-        if let Some(found) = row(self.canonical(symbol)) {
-            return Some(found);
+impl StubLayers for StubTable {
+    /// Its bundled namespace's rows, else the standard library's.
+    fn layer(&self, name: &str) -> (StubRows<'_>, TypeOrigin<'_>) {
+        match self.third_party.position(name) {
+            Some(at) => (
+                StubRows(RowsOf::Embedded(self.third_party.rows(at))),
+                TypeOrigin::Bundled(&self.third_party.sources[at]),
+            ),
+            None => (StubRows(RowsOf::Embedded(&self.stdlib)), TypeOrigin::Stdlib),
         }
-        let (class, name) = symbol.rsplit_once('.')?;
-        self.along_mro(class, name, row).map(|member| member.found)
-    }
-
-    /// Whether the stubs declare a member `name` of any kind (a method, an attribute, a
-    /// property) on `class` or along its MRO.
-    pub fn declares(&self, class: &str, name: &str) -> bool {
-        let bound = |key: &str| {
-            let rows = self.rows(key);
-            (rows.calls.contains_key(key)
-                || rows.reads.contains_key(key)
-                || rows.signatures.contains_key(key))
-            .then_some(())
-        };
-        self.along_mro(class, name, bound).is_some()
-    }
-
-    fn call_row(&self, key: &str) -> Option<StubCall> {
-        let (kind, results) = self.rows(key).calls.get(key)?.split_once('\t')?;
-        Some(StubCall {
-            kind: stub_kind(kind),
-            results,
-        })
-    }
-
-    /// The first of `class` and its MRO entries declaring `name`, looked up with `row`. A
-    /// class or a base that declares `name` as the other kind of member (a method where an
-    /// attribute is asked for) ends the walk: the name is bound there.
-    fn along_mro<T>(
-        &self,
-        class: &str,
-        name: &str,
-        row: impl Fn(&str) -> Option<T>,
-    ) -> Option<StubMember<T>> {
-        let class = self.canonical(class);
-        let declared = |owner: &str| {
-            let key = format!("{owner}.{name}");
-            let rows = self.rows(&key);
-            let bound = rows.calls.contains_key(key.as_str())
-                || rows.reads.contains_key(key.as_str())
-                || rows.signatures.contains_key(key.as_str());
-            (bound, row(&key))
-        };
-        match declared(class) {
-            (_, Some(found)) => return Some(StubMember { base: None, found }),
-            (true, None) => return None,
-            (false, None) => {}
-        }
-        let bases = self.rows(class).bases.get(class)?;
-        for base in bases.split('\t') {
-            let owner = base.split_once('[').map_or(base, |(head, _)| head);
-            // A base is spelled by its definition module; its rows use the public name.
-            match declared(self.canonical(owner)) {
-                (_, Some(found)) => {
-                    return Some(StubMember {
-                        base: Some(base),
-                        found,
-                    });
-                }
-                (true, None) => return None,
-                (false, None) => {}
-            }
-        }
-        None
     }
 }
 
@@ -488,6 +630,52 @@ mod tests {
         assert!(t.function("other.make").is_some());
         assert!(t.function("unused.anything").is_none());
         assert!(t.function("lib.missing").is_none());
+    }
+
+    /// Rows read at run time answer for their namespaces before the embedded ones, and find
+    /// members along a base the standard library declares, each row with its origin.
+    #[test]
+    fn owned_rows_answer_for_their_namespaces() {
+        struct Layers(OwnedStubTable, StubTable);
+        impl StubLayers for Layers {
+            fn layer(&self, name: &str) -> (StubRows<'_>, TypeOrigin<'_>) {
+                if self.0.answers_for(name) {
+                    return (self.0.rows(), TypeOrigin::Configured);
+                }
+                self.1.layer(name)
+            }
+        }
+        let owned = OwnedStubTable::parse(concat!(
+            "C\tcfg.Box\tm.Child\n",
+            "A\tcfg.Alias\tcfg.Box\n",
+            "F\tcfg.Box.open\tm\tcfg.Box\n",
+            "F\tlib.parse\tf\tcfg.Box\n",
+            "V\tcfg.default\tcfg.Box\n",
+            "P\tcfg.load\tf\tpath\n",
+        ));
+        assert!(owned.answers_for("cfg.anything") && owned.answers_for("lib.parse"));
+        assert!(!owned.answers_for("m.Child"));
+        let t = Layers(owned, table());
+        let open = t.method("cfg.Alias", "open").unwrap();
+        assert_eq!((open.base, open.origin), (None, TypeOrigin::Configured));
+        let items = t.method("cfg.Box", "items").unwrap();
+        assert_eq!(
+            (items.base, items.origin),
+            (Some("m.Child"), TypeOrigin::Stdlib)
+        );
+        assert_eq!(
+            t.function("lib.parse")
+                .unwrap()
+                .results()
+                .collect::<Vec<_>>(),
+            ["cfg.Box"]
+        );
+        assert_eq!(t.variable("cfg.default"), Some("cfg.Box"));
+        assert_eq!(t.signature("cfg.load").unwrap().positional(0), Some("path"));
+        assert!(matches!(t.layer("lib.Error").1, TypeOrigin::Configured));
+        assert!(t.method("lib.Error", "items").is_none());
+        assert!(matches!(t.1.layer("lib.Error").1, TypeOrigin::Bundled(s) if s.namespace == "lib"));
+        assert_eq!(t.1.bundled().len(), 3);
     }
 
     #[test]

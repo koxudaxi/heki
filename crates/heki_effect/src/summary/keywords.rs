@@ -6,11 +6,12 @@
 //! bind.
 
 use super::{Bindings, Call, Extractor};
+use crate::library_types::view::LibraryTypes;
 use crate::resolver::{self, Callee, FunctionDecl, Val};
 use crate::{ArgValue, ArgumentValues, FuncKey};
 use heki_ir::walk::{Answer, Def, Facts, Join, Sparse, Use, Visit, fixpoint, reach};
 use heki_ir::{BinOpKind, DictEntry, InstKind, VarId};
-use heki_kb::FieldValues;
+use heki_kb::{FieldValues, StubLayers};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -241,7 +242,7 @@ impl<'a> Extractor<'a> {
     }
 
     /// [`CallSite::arguments`] of a call of the library function or method `symbol`, bound to
-    /// its parameters as the stubs declare them ([`heki_kb::StubTable::signature`]); a method
+    /// its parameters as the stubs declare them ([`heki_kb::StubLayers::signature`]); a method
     /// called through its class (`str.split(text, "#")`) takes its receiver first. Without a
     /// signature, or where heki cannot tell whether the receiver is bound, as
     /// [`Self::keyword_marks`]. A keyword naming a positional-only parameter binds none, and a
@@ -252,7 +253,8 @@ impl<'a> Extractor<'a> {
         symbol: &str,
     ) -> Option<Box<ArgumentValues>> {
         let marked = self.marked_params(call)?;
-        let Some(signature) = self.cx.kb.stubs().signature(symbol) else {
+        let types = LibraryTypes::of(self.cx.kb);
+        let Some(signature) = types.signature(symbol) else {
             return self.keyword_marks(call);
         };
         let receiver_written = match signature.kind {

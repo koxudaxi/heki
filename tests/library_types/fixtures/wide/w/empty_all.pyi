@@ -1,0 +1,3 @@
+__all__ = []
+class Listed: ...
+_private: int

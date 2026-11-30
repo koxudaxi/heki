@@ -207,7 +207,11 @@ def read_versions(stdlib: Path) -> dict[str, str]:
 
 
 def module_files(root: Path, keep: Callable[[str], bool]) -> list[tuple[str, Path, bool]]:
-    """The stub modules under `root` (typeshed's `@tests` left out) whose names `keep` takes."""
+    """The stub modules under `root` (typeshed's `@tests` left out) whose names `keep` takes.
+
+    A package shadows a module file of its name (`pkg/__init__.pyi` over `pkg.pyi`), as Python's
+    import system and type checkers find the module.
+    """
     found = []
     for path in sorted(root.rglob("*.pyi")):
         rel = path.relative_to(root)
@@ -220,7 +224,8 @@ def module_files(root: Path, keep: Callable[[str], bool]) -> list[tuple[str, Pat
         name = ".".join(parts)
         if keep(name):
             found.append((name, path, is_package))
-    return found
+    packages = {name for name, _, is_package in found if is_package}
+    return [(name, path, is_package) for name, path, is_package in found if is_package or name not in packages]
 
 
 def absolute(module: Module, level: int, target: str | None) -> str:

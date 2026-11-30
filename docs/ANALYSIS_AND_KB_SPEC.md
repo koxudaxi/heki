@@ -3843,6 +3843,28 @@ answers before them as before the standard library's. A name under a project mod
 project's, whatever the stubs declare. `tests/sentinel/verify_typeshed_thirdparty.py` checks the
 layout in CI and, against a release in each range, that the names the rows declare are there.
 
+heki reads the same grammar from stub files itself: the declaration reader
+(`heki_effect::library_types::reader`) parses each `.pyi` module through `heki_ast` and gives the
+script's rows for the same files, which `tests/library_types/differential.py` checks on typeshed
+at the pinned revision (both tables, their comment and `D` rows left out) and on
+`tests/library_types/fixtures/`. A module that does not parse gives no rows and a note; a package
+shadows a module file of its name, as Python imports it, and a bundled module replaces the
+standard-library module of its name also when it does not parse. It follows a name through at
+most `MAX_REEXPORT_DEPTH` (32) re-exports, past which it names no definition; converts an
+annotation in at most `MAX_TYPE_STEPS` (16,384) steps (an alias is expanded where it is used),
+past which it has no type; and writes a `C` row only for a class with at most `MAX_MRO_ENTRIES`
+(64) classes past it, found by one walk over the bases (`heki_ir::walk::reach`), whose entries
+kept have arguments of at most `MAX_MRO_ARGUMENT_NODES` (256) nodes. Typeshed stays far within
+these bounds, so the tables are unchanged. The hidden
+`heki dump-library-types <stubs-dir>` prints the bundled namespaces' rows read from typeshed's
+layout, and `heki dump-library-types <dir> --stdlib` the standard library's. Rows read at run time
+are held by `heki_kb::OwnedStubTable`, beside the embedded tables, and the receiver typing reads
+every layer through one view (`heki_effect::library_types::view::LibraryTypes`, over
+`heki_kb::StubLayers`): rows read at run time answer for the namespaces they hold, a bundled
+namespace's rows for theirs, the standard library's for the rest, and each member found is
+answered with its origin (`TypeOrigin`). No input is read at run time yet, so the embedded tables
+answer alone.
+
 The Advisory lane reads the table (`heki_kb::StubTable`, reached only through
 `EffectiveEcosystemKb::stubs`; `heki_soundness` never sees it) after the hand catalog, whose
 `return_type`, argument cases and `[[attributes]]` rows answer first. `Self` binds the receiver

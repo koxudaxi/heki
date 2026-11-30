@@ -1,0 +1,11 @@
+# A wide tree: every kind of declaration the reader handles.
+builtins: 3.0-
+typing: 3.0-
+_typeshed: 3.0-
+enum: 3.0-
+collections: 3.0-
+w: 3.0-
+w.sub: 3.0-
+w.star_src: 3.0-
+w.empty_all: 3.0-
+use: 3.0-

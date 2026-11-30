@@ -45,6 +45,7 @@ mod invalidation;
 mod invokes;
 pub mod iterations;
 pub mod lambdas;
+pub mod library_types;
 pub mod locks;
 pub mod one_at_a_time;
 mod only_read;

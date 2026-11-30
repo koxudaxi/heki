@@ -592,6 +592,10 @@ jobs:
       - name: Declared results generated from typeshed
         if: matrix.python == '3.15'
         run: python scripts/build_typeshed_kb.py --check
+      # The declaration reader gives the script's rows on typeshed at the pinned revision.
+      - name: Declaration reader vs build_typeshed_kb.py
+        if: matrix.python == '3.15'
+        run: python tests/library_types/differential.py --heki target/debug/heki
       - name: Bundled library stubs layout
         run: python tests/sentinel/verify_typeshed_thirdparty.py --layout-only
       - name: Container family table sentinels

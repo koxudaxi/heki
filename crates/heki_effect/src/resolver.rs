@@ -15,6 +15,7 @@
 
 use crate::capacity::CapacityOf;
 use crate::decorators;
+use crate::library_types::view::LibraryTypes;
 use crate::only_read::{LiteralAnnotation, ParamAnnotation};
 use crate::ownership;
 use crate::readonly::{ContainerFamily, ContainerKind, FamilyLevel, FamilyRole};
@@ -27,6 +28,7 @@ use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, ConstLiteral, FnIndex, FunctionId, FunctionKind, GlobalStores,
     Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator, VarId,
 };
+use heki_kb::StubLayers;
 use heki_kb::{
     ArgFact, CopyDepth, EcosystemEntry, EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind,
     FieldItems, LiteralValue,
@@ -5665,7 +5667,7 @@ impl ProjectDecls {
         if self.in_project_module(fqn) || named {
             return None;
         }
-        let declared = crate::stub_types::module_variable(kb.stubs(), fqn)?;
+        let declared = crate::stub_types::module_variable(&LibraryTypes::of(kb), fqn)?;
         let (_, name) = fqn.rsplit_once('.')?;
         (!self.attr_stored_untyped(name)).then_some(declared)
     }
@@ -10372,7 +10374,7 @@ fn external_defines(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> bool {
     };
     // The MRO entry of `base` its stubs find the member at (`builtins.dict[~0, ~1]`).
     let inherited_from_builtin = || {
-        let stubs = kb.stubs();
+        let stubs = LibraryTypes::of(kb);
         let found = (stubs.method(base, name).and_then(|m| m.base))
             .or_else(|| stubs.attribute(base, name).and_then(|m| m.base));
         found.is_some_and(|entry| builtin_member(entry.split_once('[').map_or(entry, |(c, _)| c)))
@@ -13505,7 +13507,7 @@ impl<'a> TypeCtx<'a> {
         }
         // Layer 2 factory or constructor registered with a lowercase name (`sqlite3.connect`,
         // `boto3.client`, `open`), else what the standard library's stubs declare.
-        let declared = || crate::stub_types::function_result(self.kb.stubs(), fqn);
+        let declared = || crate::stub_types::function_result(&LibraryTypes::of(self.kb), fqn);
         let Some(entry) = self.catalog(fqn) else {
             return declared();
         };

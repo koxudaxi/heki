@@ -23,7 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 pub mod stubs;
-pub use stubs::{StubCall, StubKind, StubMember, StubSignature, StubSource, StubTable};
+pub use stubs::{
+    OwnedStubTable, StubCall, StubKind, StubLayers, StubMember, StubRows, StubSignature,
+    StubSource, StubTable, TypeOrigin,
+};
 
 /// Embedded Layer 1 files (`kb/soundness/*.toml`): `(path relative to the repository, contents)`.
 const SOUNDNESS_KB_FILES: &[(&str, &str)] = &[(
