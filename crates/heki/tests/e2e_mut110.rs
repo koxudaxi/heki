@@ -1304,3 +1304,48 @@ def through_replaced(xs: Sequence[int]):
         assert_eq!(found(&diagnostics(&p, &[])), expected, "{other}");
     }
 }
+
+#[test]
+fn mut110_sees_a_method_called_on_the_class_and_not_a_new_keywords_dict() {
+    let p = Project::new("mut110_unbound_and_keywords");
+    p.write(
+        "m.py",
+        r#"from collections.abc import Mapping, Sequence
+
+
+def add(target, v):
+    list.append(target, v)
+
+
+def merge(target, other):
+    dict.update(target, other)
+
+
+def take(**options):
+    options.pop("a", None)
+    options["b"] = 1
+    return options
+
+
+def use_add(items: Sequence[int]) -> None:
+    add(items, 1)
+
+
+def use_merge(table: Mapping[str, int]) -> None:
+    merge(table, {})
+
+
+def use_take(table: Mapping[str, int]) -> None:
+    take(**table)
+"#,
+    );
+    // `list.append(target, v)` changes `target`, as `target.append(v)` does; the dict
+    // `**options` binds is a new one.
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d("m.py", 19, "use_add", "items"),
+            d("m.py", 23, "use_merge", "table"),
+        ]
+    );
+}

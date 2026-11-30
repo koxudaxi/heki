@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""Write `kb/ecosystem/typeshed_stdlib.tsv` from typeshed's standard-library stubs.
+"""Write `kb/ecosystem/typeshed_stdlib.tsv` and `typeshed_thirdparty.tsv` from typeshed's stubs.
 
 The table gives the Advisory lane the types the stubs declare for the results of calls and for
 attribute reads on builtin and standard-library values (docs/ANALYSIS_AND_KB_SPEC.md, "Declared
 results of library calls"). It is generated at a pinned typeshed revision and checked in, so heki
 has no run-time dependency on typeshed; `--check` regenerates it and fails when it differs.
+
+`typeshed_thirdparty.tsv` holds the same rows for the libraries of `THIRD_PARTY`, read from
+typeshed's `stubs/<distribution>/` beside the standard library: types and signatures only, never
+effects, which come from the catalog alone. A `D <namespace> <distribution> <range> <revision>` row
+per namespace opens the file, the range being the release the stubs describe (their
+`METADATA.toml`); the namespaces' rows follow in that order, each namespace's together, so heki
+decodes a namespace's rows only when a lookup first reaches it.
 
 Rows, one per line, tab separated:
 - `C <class> <base>...`: the class's method resolution order past itself, each base a type in the
@@ -15,6 +22,8 @@ Rows, one per line, tab separated:
   `c` (a class or static method). A result of `__getitem__` may start with `i:` (the subscript is
   no slice) or `s:` (a slice); the results of one row are joined.
 - `R <fqn> <type>`: what reading an attribute or a property gives.
+- `V <fqn> <type>`: what a module variable holds, by its annotation (`sys.stdout`,
+  `os.environ`); a read of the variable is followed once, to the members of that type.
 - `P <fqn> <kind> <name>...`: the positional parameters of a function or method, the receiver of
   an instance or class method left out, in order, with `/` after the positional-only ones; kind as
   for `F`. Definitions (overloads, version branches) taking fewer positions than another take the
@@ -30,11 +39,14 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import io
 import sys
 import tarfile
 import tempfile
 import urllib.request
+import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -42,6 +54,20 @@ TYPESHED_COMMIT = "2e4d4dcf657f82305709bbe3e86bca4d27d4dd46"
 TARBALL = f"https://codeload.github.com/python/typeshed/tar.gz/{TYPESHED_COMMIT}"
 REPO = Path(__file__).resolve().parent.parent
 OUTPUT = REPO / "kb" / "ecosystem" / "typeshed_stdlib.tsv"
+THIRD_PARTY_OUTPUT = REPO / "kb" / "ecosystem" / "typeshed_thirdparty.tsv"
+# Each bundled namespace, by the directory under typeshed's `stubs/` holding its stubs. A
+# distribution's other top-level modules (`distutils` beside `setuptools`) are not bundled.
+THIRD_PARTY = {
+    "dateutil": "python-dateutil",
+    "docutils": "docutils",
+    "jsonschema": "jsonschema",
+    "openpyxl": "openpyxl",
+    "pexpect": "pexpect",
+    "reportlab": "reportlab",
+    "setuptools": "setuptools",
+    "six": "six",
+    "tensorflow": "tensorflow",
+}
 OLDEST_PYTHON = (3, 11)
 
 UNKNOWN = ("?",)
@@ -56,6 +82,10 @@ NEVER_NAMES = {
     "typing_extensions.NoReturn",
     "typing_extensions.Never",
 }
+# `X | MaybeNone`: typeshed's `Any` for a value that may be `None` where checking it would burden
+# every caller. A call or a read on `None` raises before any code of the member runs, so the
+# member found on `X` is the one that runs.
+MAYBE_NONE_NAMES = {"_typeshed.MaybeNone"}
 SELF_NAMES = {"typing.Self", "typing_extensions.Self"}
 STR_NAMES = {"typing.LiteralString", "typing_extensions.LiteralString"}
 BOOL_FORMS = {
@@ -69,6 +99,9 @@ WRAPPERS = {
     for m in ("typing", "typing_extensions")
     for n in ("Annotated", "ClassVar", "Final", "Required", "NotRequired", "ReadOnly")
 }
+# The typing modules' variables are the special forms of annotations, which `Converter` reads
+# by name; no program calls a method of one.
+TYPING_MODULES = {"typing", "typing_extensions"}
 TYPE_FORMS = {"builtins.type", "typing.Type", "typing_extensions.Type"}
 CALLABLE_FORMS = {
     "typing.Callable",
@@ -134,6 +167,7 @@ class Module:
     functions: dict[str, list[FuncDef]] = field(default_factory=dict)
     aliases: dict[str, ast.expr] = field(default_factory=dict)
     typevars: set[str] = field(default_factory=set)
+    variables: dict[str, list[ast.expr]] = field(default_factory=dict)
 
     def defines(self, name: str) -> bool:
         return (
@@ -141,6 +175,7 @@ class Module:
             or name in self.functions
             or name in self.aliases
             or name in self.typevars
+            or name in self.variables
         )
 
 
@@ -168,11 +203,11 @@ def read_versions(stdlib: Path) -> dict[str, str]:
     return versions
 
 
-def module_files(stdlib: Path) -> list[tuple[str, Path, bool]]:
-    versions = read_versions(stdlib)
+def module_files(root: Path, keep: Callable[[str], bool]) -> list[tuple[str, Path, bool]]:
+    """The stub modules under `root` (typeshed's `@tests` left out) whose names `keep` takes."""
     found = []
-    for path in sorted(stdlib.rglob("*.pyi")):
-        rel = path.relative_to(stdlib)
+    for path in sorted(root.rglob("*.pyi")):
+        rel = path.relative_to(root)
         if any(p.startswith("@") for p in rel.parts):
             continue
         parts = list(rel.with_suffix("").parts)
@@ -180,7 +215,7 @@ def module_files(stdlib: Path) -> list[tuple[str, Path, bool]]:
         if is_package:
             parts.pop()
         name = ".".join(parts)
-        if supported(versions, name):
+        if keep(name):
             found.append((name, path, is_package))
     return found
 
@@ -274,8 +309,11 @@ def collect(module: Module, body: list[ast.stmt], cls: ClassInfo | None) -> None
             if stmt.target.id == "__all__":
                 module.all_names = names_in(stmt.value) | (module.all_names or set())
         elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            if is_type_alias_annotation(stmt.annotation) and stmt.value is not None:
-                module.aliases.setdefault(stmt.target.id, stmt.value)
+            if is_type_alias_annotation(stmt.annotation):
+                if stmt.value is not None:
+                    module.aliases.setdefault(stmt.target.id, stmt.value)
+            elif module.name not in TYPING_MODULES:
+                module.variables.setdefault(stmt.target.id, []).append(stmt.annotation)
 
 
 def names_in(value: ast.expr) -> set[str]:
@@ -321,6 +359,11 @@ class Stubs:
         self.classes = {c.fqn: c for m in modules.values() for c in m.classes.values()}
         self.functions = {
             f"{m.name}.{n}": defs for m in modules.values() for n, defs in m.functions.items()
+        }
+        self.variables = {
+            f"{m.name}.{n}": annotations
+            for m in modules.values()
+            for n, annotations in m.variables.items()
         }
         self._definitions: dict[str, str] = {}
 
@@ -428,6 +471,8 @@ class Converter:
     def name(self, fqn: str | None, scope: Scope) -> tuple:
         if fqn is None or fqn in ANY_NAMES:
             return UNKNOWN
+        if fqn in MAYBE_NONE_NAMES:
+            return NONE
         if fqn in self.stubs.typevars:
             return ("param", scope.params.index(fqn)) if fqn in scope.params else UNKNOWN
         if fqn in SELF_NAMES:
@@ -636,7 +681,7 @@ class Table:
         for spelling, target in self.canonical.items():
             if spelling != target:
                 out.add(f"A\t{spelling}\t{target}")
-        for alias, target in aliases_of_functions(self.stubs).items():
+        for alias, target in aliases_of_functions_and_variables(self.stubs).items():
             out.add(f"A\t{alias}\t{target}")
         for fqn, info in self.stubs.classes.items():
             name = self.canonical.get(fqn, fqn)
@@ -672,6 +717,11 @@ class Table:
             alts = self.result(defs, Scope(module, ()), False)
             if alts:
                 out.add("\t".join(["F", fqn, "f", *alts]))
+        for fqn, annotations in self.stubs.variables.items():
+            scope = Scope(self.stubs.modules[fqn.rpartition(".")[0]], ())
+            t = union([self.convert.convert(a, scope) for a in annotations])
+            if t not in (UNKNOWN, NONE, NEVER):
+                out.add(f"V\t{fqn}\t{serialize(t)}")
         return sorted(out)
 
 
@@ -738,7 +788,7 @@ def public(fqn: str) -> bool:
 
 
 def spellings(stubs: Stubs) -> dict[str, set[str]]:
-    """Every exported spelling of each class and function, by its definition."""
+    """Every exported spelling of each class, function and module variable, by its definition."""
     found: dict[str, set[str]] = {}
     for module in stubs.modules.values():
         names = set(module.exported) | (module.all_names or set())
@@ -746,17 +796,17 @@ def spellings(stubs: Stubs) -> dict[str, set[str]]:
             if module.defines(name) or name not in module.bindings:
                 continue
             target = stubs.definition(module.bindings[name])
-            if target in stubs.classes or target in stubs.functions:
+            if target in stubs.classes or target in stubs.functions or target in stubs.variables:
                 found.setdefault(target, set()).add(f"{module.name}.{name}")
         for source in module.star_from:
             star = stubs.modules.get(source)
             if star is None:
                 continue
-            for name in star.all_names or {n for n in star.classes} | set(star.functions):
+            for name in star.all_names or set(star.classes) | set(star.functions) | set(star.variables):
                 if name.startswith("_") and star.all_names is None:
                     continue
                 target = stubs.definition(f"{source}.{name}")
-                if target in stubs.classes or target in stubs.functions:
+                if target in stubs.classes or target in stubs.functions or target in stubs.variables:
                     found.setdefault(target, set()).add(f"{module.name}.{name}")
     return found
 
@@ -782,24 +832,42 @@ def canonical_names(stubs: Stubs) -> dict[str, str]:
     return canonical
 
 
-def aliases_of_functions(stubs: Stubs) -> dict[str, str]:
+def aliases_of_functions_and_variables(stubs: Stubs) -> dict[str, str]:
     found = {}
     for definition, names in spellings(stubs).items():
-        if definition in stubs.functions:
+        if definition in stubs.functions or definition in stubs.variables:
             for name in names - {definition}:
                 found[name] = definition
     return found
 
 
-def load(stdlib: Path) -> Stubs:
+def read_stdlib(stdlib: Path) -> dict[str, Module]:
+    versions = read_versions(stdlib)
+    found = module_files(stdlib, lambda name: supported(versions, name))
+    return {name: read_module(name, path, is_package) for name, path, is_package in found}
+
+
+def read_third_party(stubs: Path) -> dict[str, Module]:
     modules = {}
-    for name, path, is_package in module_files(stdlib):
-        modules[name] = read_module(name, path, is_package)
-    return Stubs(modules)
+    for namespace, dist in THIRD_PARTY.items():
+        for name, path, is_package in module_files(stubs / dist, lambda n: top_level(n) == namespace):
+            modules[name] = read_module(name, path, is_package)
+    return modules
+
+
+def top_level(name: str) -> str:
+    return name.partition(".")[0]
+
+
+def version_range(dist: Path) -> str:
+    """The releases the stubs of `dist` describe, as a version specifier (`==2.9.*`)."""
+    version = tomllib.loads((dist / "METADATA.toml").read_text(encoding="utf-8"))["version"]
+    spec = "".join(version.split())
+    return spec if not spec[0].isdigit() else f"=={spec}"
 
 
 def render(stdlib: Path) -> str:
-    rows = Table(load(stdlib)).rows()
+    rows = Table(Stubs(read_stdlib(stdlib))).rows()
     header = [
         f"# Generated by scripts/build_typeshed_kb.py from typeshed {TYPESHED_COMMIT} (stdlib); do not edit.",
         "# Rows and types: the script's docstring and docs/ANALYSIS_AND_KB_SPEC.md.",
@@ -807,13 +875,48 @@ def render(stdlib: Path) -> str:
     return "\n".join(header + rows) + "\n"
 
 
+def render_third_party(typeshed: Path) -> str:
+    """The rows keyed under each namespace of `THIRD_PARTY`, read beside the standard library.
+
+    A standard-library class keeps the spelling the standard-library table uses, also where a
+    library re-exports it (`six.moves`), so that table answers for its members.
+    """
+    stdlib = Stubs(read_stdlib(typeshed / "stdlib"))
+    stdlib_names = canonical_names(stdlib)
+    stubs = Stubs(stdlib.modules | read_third_party(typeshed / "stubs"))
+    table = Table(stubs)
+    for spelling in list(table.canonical):
+        definition = stubs.definition(spelling)
+        if definition in stdlib_names:
+            table.canonical[spelling] = stdlib_names[definition]
+    grouped: dict[str, list[str]] = {namespace: [] for namespace in sorted(THIRD_PARTY)}
+    for row in table.rows():
+        key = row.split("\t")[1]
+        if top_level(key) in grouped:
+            grouped[top_level(key)].append(row)
+    header = [
+        f"# Generated by scripts/build_typeshed_kb.py from typeshed {TYPESHED_COMMIT} (stubs); do not edit.",
+        "# Rows and types: the script's docstring and docs/ANALYSIS_AND_KB_SPEC.md.",
+    ]
+    sources = [
+        f"D\t{namespace}\t{THIRD_PARTY[namespace]}\t"
+        f"{version_range(typeshed / 'stubs' / THIRD_PARTY[namespace])}\t{TYPESHED_COMMIT}"
+        for namespace in grouped
+    ]
+    rows = [row for namespace_rows in grouped.values() for row in namespace_rows]
+    digest = hashlib.sha256("\n".join(sources + rows).encode()).hexdigest()
+    header.append(f"# Rows sha256 {digest}: heki keys its caches by this header, not the rows.")
+    return "\n".join(header + sources + rows) + "\n"
+
+
 def download(into: Path) -> Path:
+    wanted = ["/stdlib/", *(f"/stubs/{dist}/" for dist in THIRD_PARTY.values())]
     with urllib.request.urlopen(TARBALL, timeout=120) as response:
         data = response.read()
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
-        members = [m for m in archive.getmembers() if "/stdlib/" in m.name or m.name.endswith("/stdlib")]
+        members = [m for m in archive.getmembers() if any(w in f"{m.name}/" for w in wanted)]
         archive.extractall(into, members=members, filter="data")
-    return next(into.iterdir()) / "stdlib"
+    return next(into.iterdir())
 
 
 def main() -> int:
@@ -822,15 +925,18 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="fail if the table differs")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        stdlib = args.typeshed / "stdlib" if args.typeshed else download(Path(tmp))
-        text = render(stdlib)
-    if args.check:
-        if OUTPUT.read_text(encoding="utf-8") != text:
-            print(f"{OUTPUT.relative_to(REPO)} is out of date: run scripts/build_typeshed_kb.py", file=sys.stderr)
-            return 1
-        return 0
-    OUTPUT.write_text(text, encoding="utf-8")
-    return 0
+        typeshed = args.typeshed or download(Path(tmp))
+        tables = {
+            OUTPUT: render(typeshed / "stdlib"),
+            THIRD_PARTY_OUTPUT: render_third_party(typeshed),
+        }
+    stale = [path for path, text in tables.items() if path.read_text(encoding="utf-8") != text] if args.check else []
+    for path in stale:
+        print(f"{path.relative_to(REPO)} is out of date: run scripts/build_typeshed_kb.py", file=sys.stderr)
+    if not args.check:
+        for path, text in tables.items():
+            path.write_text(text, encoding="utf-8")
+    return 1 if stale else 0
 
 
 if __name__ == "__main__":

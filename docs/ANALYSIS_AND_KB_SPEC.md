@@ -715,7 +715,15 @@ paths is typed again where it is read); `cls` in a class method may be any subcl
 `cls()` and `cls.method()` dispatch like a call on an instance, and so do `type(obj)` of an
 instance of a project class that is not a protocol (`obj.__class__` is not: a class or a
 subclass may rebind it) and a value annotated `type[C]` or `typing.Type[C]` (`Ty::Class`; the
-class object of a protocol, of `Any`, or of one of several classes is of no known class). A call
+class object of a protocol or of `Any` is of no known class). `type(obj)` of an instance of one
+of several classes (a union a `match` narrows to, `case A() | B():`) or of a project protocol
+(the classes implementing it, `ProjectDecls::protocol_implementers`) is one of their class
+objects, each class or a project subclass of it named one by one (`Ty::OneOf`); a protocol
+nothing implements leaves it unknown. `getattr(obj, "name")` with a constant name on an instance
+is typed as `obj.name`, and `getattr(obj, "name", default)` as either of them, or the default
+alone where no class the value may be binds the name and no hook may supply it
+(`ProjectDecls::lacks_attribute`); a name whose read may run code (a property, a method, a
+hook) stays unknown, as the call runs no getter. A call
 of a property's value (`obj.prop(...)`, the getter found first along the MRO, with or without a
 setter) runs the getter as reading `obj.prop` does and calls the value it gives, typed by the
 getter's return annotation (`self.data_type(is_dict=True)` of a property returning
@@ -729,7 +737,17 @@ on one parameter reaching another subclass's override on a second needs both; at
 an instance of exactly a class runs a way only when the class has the subclass on its MRO
 (inheriting the override counts), a call on a receiver of known class only when that class and
 the receiver's derive one from the other, and a call passing its own parameter as itself leaves
-that need to its callers under that parameter (any other argument meets it). An async client sharing a command mixin with a sync one runs the async implementation.
+that need to its callers under that parameter (any other argument meets it). A call on an
+attribute of a parameter (`self.loader.load()`) records the need on that attribute
+(`Need::field`): a call passing an instance whose construction is in view decides it by the
+classes the construction bound there (`ArgOrigin::held`, a way needing an unrelated class does not
+run), a call passing its own parameter as itself leaves it to its callers under that parameter
+and attribute, and any other argument, an attribute of an attribute among them, meets it. A
+construction carries what a hand-written `__init__` stores as passed (`self.loader = loader`)
+when that store is the only one of the name (`ClassDecl::init_alone`,
+`ProjectDecls::injected_params`): an instance of project classes there is kept as its classes
+alone (`Args::Fields`), so a local or a global holding the construction reads the attribute as
+that class. An async client sharing a command mixin with a sync one runs the async implementation.
 Calling an `async def` that no decorator replaces gives a coroutine (`Ty::Coroutine`): its return
 annotation is what awaiting it gives (`await`, and the target of `async with`), and awaiting a
 future or a task gives an untracked result. The catalog types an external awaitable by what
@@ -1192,7 +1210,10 @@ EffectSummary(f) = {
     mutated_param_paths:      Map<ParamIdx, Set<AttrPath>>,// attributes / containers changed through parameter i;
                                                            // "[]": an object it holds as an item or an element
                                                            // (p["k"].append(x), for x in p: x.clear()), also
-                                                           // through a shallow copy of it (ELEMENTS_PATH)
+                                                           // through a shallow copy of it (ELEMENTS_PATH);
+                                                           // "*": an attribute named at run time
+                                                           // (setattr(p, k, v)); `**kwargs` is a shallow
+                                                           // copy of the caller's values
     entry_change_params:      Bitset,                      // the "[]" changes that change an entry as part of
                                                            // the container: in place, or an attribute heki ties
                                                            // to no project class (an attribute of an entry of a
@@ -3768,12 +3789,31 @@ The type a builtin or standard-library call returns, and the type of an attribut
 a standard-library instance, come from typeshed's stubs. `scripts/build_typeshed_kb.py` reads the
 `stdlib/` stubs at the revision it pins and writes the table, which is checked in: heki has no
 run-time dependency on typeshed, and CI runs the script with `--check`. The rows (`C` MRO, `A`
-spelling, `F` call result, `R` read, `P` positional parameters) and their type text are
-described in the script's docstring. The `P` rows bind the arguments of a library call to the
+spelling, `F` call result, `R` read, `P` positional parameters, `V` module variable) and their
+type text are described in the script's docstring. A `V` row is the annotation of a module
+variable (`sys.stdout: TextIO`); the variables of `typing` and `typing_extensions`, the special
+forms of annotations, have none. `X | MaybeNone`, typeshed's `Any` for a value that may be
+`None`, is read as `X`: a call or a read on `None` raises before any code of the member runs. The `P` rows bind the arguments of a library call to the
 parameters a call target's argument list names (`builtins.str.split("#")`, by position or by
 keyword: `StubTable::signature`). Every `sys.version_info` and `sys.platform` branch is read and joined, so a row holds
 on every Python and platform; a class defined in a private module is spelled by its public
 re-export (`io.TextIOWrapper`).
+
+`kb/ecosystem/typeshed_thirdparty.tsv` holds the same rows for the libraries whose stubs heki
+bundles: `dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`, `setuptools`,
+`six` and `tensorflow`, read from typeshed's `stubs/<distribution>/` at the same revision, beside
+the standard library's stubs (a standard-library class keeps the table's spelling of it, also
+where a library re-exports it). A `D <namespace> <distribution> <range> <revision>` row per
+namespace opens the table: the stubs describe the releases in `range` (their `METADATA.toml`)
+at typeshed revision `revision`, which is the provenance of every type the namespace's rows give
+(assumption R10, ARCHITECTURE section 3.4; `StubTable::source`). Each namespace's rows follow as
+one run, and `StubTable` decodes them on the first lookup of a name under the namespace: a
+project that imports none of these libraries pays nothing for their rows (the header carries a
+digest of the rows, which keys heki's caches in their place). The rows are types and
+signatures only; a library's effects come from the catalog alone (ADR-005), and a catalog row
+answers before them as before the standard library's. A name under a project module is the
+project's, whatever the stubs declare. `tests/sentinel/verify_typeshed_thirdparty.py` checks the
+layout in CI and, against a release in each range, that the names the rows declare are there.
 
 The Advisory lane reads the table (`heki_kb::StubTable`, reached only through
 `EffectiveEcosystemKb::stubs`; `heki_soundness` never sees it) after the hand catalog, whose

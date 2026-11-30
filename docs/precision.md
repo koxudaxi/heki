@@ -239,6 +239,12 @@ Exact claims hold in every run consistent with eight assumptions
   imported under any name), async tests and fixtures, a
   test with a decorator other than pytest's marks, a fixture whose declaration gives no class,
   and a name heki does not find.
+- **R10**: a library stub heki bundles (typeshed's stubs of `dateutil`, `docutils`, `jsonschema`,
+  `openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six` and `tensorflow`) describes the release
+  the project runs, within the version range its `D` row declares. The stubs type the results of
+  calls into the library and the reads of its attributes, as the standard library's stubs do;
+  they give no effect, a catalog row answers before them, and a project module of the same name
+  is the project's.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an
@@ -281,7 +287,7 @@ A rule is certified exact when all four hold:
    by hand by two reviewers. A false claim needs a minimal reproduction, and is fixed as a
    defect of a premise's fact, never by a list of exclusions.
 3. **Holdout**: one run on a frozen holdout corpus of 100 packages, never looked at while the
-   rule was designed or fixed, finds no false claim outside a violation of R1-R9.
+   rule was designed or fixed, finds no false claim outside a violation of R1-R10.
 4. **Run-time oracle**: the claimed events (the call that runs, the statement executed on each
    iteration) happen where the code ran, checked with `sys.monitoring` on the differential test
    suite and on datamodel-code-generator and, for a rule whose sites those do not have, on

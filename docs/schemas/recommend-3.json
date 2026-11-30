@@ -2206,6 +2206,13 @@
           },
           "type": "array"
         },
+        "declared_on": {
+          "description": "The classes that declare the attribute the entry names where the class it names does not\n(`lint.inherited-contract-entries`): its project bases. Empty for every other entry.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "entry": {
           "description": "The entry as configured.",
           "type": "string"
