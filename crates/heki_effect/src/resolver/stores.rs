@@ -188,6 +188,10 @@ fn on_classes_key(name: &str) -> String {
 /// ([`StoredName::Built`]).
 const ON_CLASSES_BUILT_KEY: &str = "::";
 
+/// The key an answer of [`ProjectDecls::private_bound_on_classes`] notes: it changes when a
+/// store under a constant name starting with an underscore appears or goes.
+const ON_CLASSES_PRIVATE_KEY: &str = ":_*";
+
 /// Most visits of one storing function in the fixpoint of [`record`]: the first finds the
 /// values of the stores reading nothing being decided, each next one a value a read gave since.
 const VISITS: u32 = 4;
@@ -3938,7 +3942,11 @@ impl Elsewhere {
         let deleted = (self.untyped_deleted).symmetric_difference(&after.untyped_deleted);
         out.extend(deleted.map(|attr| untyped_deleted_key(attr)));
         let on_classes = (self.on_classes).symmetric_difference(&after.on_classes);
-        out.extend(on_classes.map(|name| on_classes_key(name)));
+        let on_classes: Vec<_> = on_classes.collect();
+        out.extend(on_classes.iter().map(|name| on_classes_key(name)));
+        if on_classes.iter().any(|name| name.starts_with('_')) {
+            out.insert(ON_CLASSES_PRIVATE_KEY.to_owned());
+        }
         if self.on_classes_built != after.on_classes_built {
             out.insert(ON_CLASSES_BUILT_KEY.to_owned());
         }
@@ -4203,6 +4211,17 @@ impl ProjectDecls {
         };
         self.elsewhere.on_classes.contains(name)
             || self.elsewhere.on_classes_built.iter().any(built)
+    }
+
+    /// Whether some module may store a name starting with an underscore through a receiver that
+    /// may be a class object ([`Self::bound_on_classes`] for every such name): a store under a
+    /// constant name, or under one built at run time that may start with an underscore.
+    pub(super) fn private_bound_on_classes(&self) -> bool {
+        self.read(|k| note(&mut k.grown_globals, ON_CLASSES_PRIVATE_KEY));
+        self.read(|k| note(&mut k.grown_globals, ON_CLASSES_BUILT_KEY));
+        self.elsewhere.on_classes.iter().any(|n| n.starts_with('_'))
+            || (self.elsewhere.on_classes_built.iter())
+                .any(|(head, _)| head.is_empty() || head.starts_with('_'))
     }
 
     /// What the module's code stores in `attr` of the instances of the canonical class `class`

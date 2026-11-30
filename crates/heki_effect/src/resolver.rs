@@ -7700,7 +7700,10 @@ impl ProjectDecls {
             let own = (!TYPED_DICT_BASES.contains(&c.as_str())).then_some(c.as_str());
             for c in own.into_iter().chain(builtin) {
                 // An unknown base names no symbol, special methods included.
-                if !is_unknown_base(c) && external_defines(kb, c, name) {
+                if !is_unknown_base(c)
+                    && (external_defines(kb, c, name)
+                        || self.container_stub_member(mro, c, name, kb))
+                {
                     return Inherited::External(format!("{c}.{name}"));
                 }
                 // A base heki knows nothing of may define it, before any later base that does.
@@ -7714,6 +7717,44 @@ impl ProjectDecls {
             "__new__" => Inherited::External("builtins.object.__new__".to_owned()),
             _ => Inherited::Absent,
         }
+    }
+
+    /// Whether `base`, a standard-library class deriving from a builtin container
+    /// ([`FamilyLevel::Builtin`] of [`ContainerFamily`]: `OrderedDict`, `defaultdict`,
+    /// `Counter`), defines `name` for the project class with the MRO `mro` by its stubs: they
+    /// declare the member on it or along its MRO (`OrderedDict.move_to_end`), and no class an
+    /// instance may be ([`Self::value_classes`]) binds a member the stubs declare there or a
+    /// name starting with an underscore, in its body or after it. A member resolved from the
+    /// stubs carries no effects (ADR-005), so it stands only for code that runs no project
+    /// code: such a class calls the instance's own methods where the stubs declare them, and
+    /// its special methods and private helpers (`__missing__`, `StackSummary._should_show_carets`),
+    /// which the stubs may leave out and an override would replace. Another
+    /// library base may call any method of the instance (`Thread.start` runs `run`,
+    /// `NodeVisitor.visit` a `visit_*` method by its computed name); a bundled library's stubs
+    /// do not count.
+    fn container_stub_member(
+        &self,
+        mro: &[String],
+        base: &str,
+        name: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> bool {
+        let stubs = kb.stubs();
+        let derives_from_builtin =
+            ContainerFamily::of(base).is_some_and(|f| FamilyLevel::Builtin.admits(f.role));
+        if !derives_from_builtin || stubs.source(base).is_some() || !stubs.declares(base, name) {
+            return false;
+        }
+        let overrides = |c: &String| {
+            self.read(|k| note(&mut k.class_facts, c));
+            self.class(c).is_none_or(|d| {
+                (d.members.iter().chain(&d.rebound_attrs))
+                    .any(|m| m.starts_with('_') || stubs.declares(base, m))
+            })
+        };
+        mro.first().is_some_and(|class| {
+            !(self.value_classes(class).iter().any(overrides) || self.private_bound_on_classes())
+        })
     }
 
     /// The class the catalog gives reading `attr` on an instance of `class`
