@@ -622,6 +622,19 @@ fn fixture_data_folders_are_no_proposed_source_roots() {
 }
 
 #[test]
+fn a_data_subpackage_of_the_real_package_stays_in_src() {
+    let p = Project::new("init_data_subpackage_lib");
+    p.write("lib/app/__init__.py", "");
+    p.write("lib/app/data/__init__.py", "ROWS = []\n");
+    p.write("lib/app/main.py", "from app.data import ROWS\n");
+    p.write("tests/test_a.py", "import app.main\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let text = p.read("heki.toml");
+    assert!(text.contains("src = [\"lib\"]"), "{text}");
+}
+
+#[test]
 fn the_instruction_section_names_no_rule() {
     let p = Project::new("init_section_general");
     p.write("app.py", BLOCKING);
