@@ -3847,11 +3847,15 @@ heki reads the same grammar from stub files itself: the declaration reader
 (`heki_effect::library_types::reader`) parses each `.pyi` module through `heki_ast` and gives the
 script's rows for the same files, which `tests/library_types/differential.py` checks on typeshed
 at the pinned revision (both tables, their comment and `D` rows left out) and on
-`tests/library_types/fixtures/`. A module that does not parse gives no rows and a note. It follows
-a name through at most `MAX_REEXPORT_DEPTH` (32) re-exports, past which it names no
-definition, and writes a `C` row only for a class with at most `MAX_MRO_ENTRIES` (64) classes past
-it, found by one walk over the bases (`heki_ir::walk::reach`); typeshed's chains are far shorter,
-so the tables are unchanged. The hidden
+`tests/library_types/fixtures/`. A module that does not parse gives no rows and a note; a package
+shadows a module file of its name, as Python imports it, and a bundled module replaces the
+standard-library module of its name also when it does not parse. It follows a name through at
+most `MAX_REEXPORT_DEPTH` (32) re-exports, past which it names no definition; converts an
+annotation in at most `MAX_TYPE_STEPS` (16,384) steps (an alias is expanded where it is used),
+past which it has no type; and writes a `C` row only for a class with at most `MAX_MRO_ENTRIES`
+(64) classes past it, found by one walk over the bases (`heki_ir::walk::reach`), whose entries
+kept have arguments of at most `MAX_MRO_ARGUMENT_NODES` (256) nodes. Typeshed stays far within
+these bounds, so the tables are unchanged. The hidden
 `heki dump-library-types <stubs-dir>` prints the bundled namespaces' rows read from typeshed's
 layout, and `heki dump-library-types <dir> --stdlib` the standard library's. Rows read at run time
 are held by `heki_kb::OwnedStubTable`, beside the embedded tables, and the receiver typing reads

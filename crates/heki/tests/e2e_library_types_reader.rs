@@ -269,25 +269,27 @@ fn a_bundled_module_replaces_the_standard_library_module_of_its_name() {
     );
 }
 
-/// A class re-exported down a chain of 40 modules: the spellings within `MAX_REEXPORT_DEPTH`
-/// (32) name it, the ones past it name nothing.
+/// A class re-exported down a chain of 40 modules, the one `i` re-exports away from `m` named
+/// `r{100 - i}`: the far end sorts first, so the first walk meets no re-export already
+/// followed. The spellings within `MAX_REEXPORT_DEPTH` (32) name it, the ones past it name
+/// nothing.
 #[test]
 fn a_re_export_chain_past_the_limit_names_nothing() {
     let p = stdlib_tree("reader_chain", "class X: ...\n");
     let mut versions = String::from(VERSIONS);
     let mut previous = "m".to_owned();
     for i in 1..=40 {
-        versions.push_str(&format!("r{i}: 3.0-\n"));
+        let module = format!("r{}", 100 - i);
+        versions.push_str(&format!("{module}: 3.0-\n"));
         p.write(
-            &format!("stdlib/r{i}.pyi"),
+            &format!("stdlib/{module}.pyi"),
             &format!("from {previous} import X as X\n"),
         );
-        previous = format!("r{i}");
+        previous = module;
     }
-    p.write("stdlib/VERSIONS", &versions);
     p.write(
         "stdlib/user.pyi",
-        "from r40 import X\nfrom r10 import X as Near\ndef far() -> X: ...\ndef near() -> Near: ...\n",
+        "from r60 import X\nfrom r90 import X as Near\ndef far() -> X: ...\ndef near() -> Near: ...\n",
     );
     p.write("stdlib/VERSIONS", &format!("{versions}user: 3.0-\n"));
     let (rows, _) = dump_stdlib(&p);
@@ -299,4 +301,40 @@ fn a_re_export_chain_past_the_limit_names_nothing() {
         rows.iter().all(|r| !r.starts_with("F\tuser.far")),
         "{rows:?}"
     );
+}
+
+/// A bundled module that replaces a standard-library one but does not parse: a note, and no
+/// rows under its name, the standard library's included.
+#[test]
+fn a_bundled_module_that_does_not_parse_still_replaces_the_standard_library_one() {
+    let p = stdlib_tree("reader_bundled_unparsed", "class Thing: ...\n");
+    p.write("stdlib/dateutil.pyi", "def old() -> int: ...\n")
+        .write(
+            "stdlib/VERSIONS",
+            "builtins: 3.0-\ntyping: 3.0-\nm: 3.0-\ndateutil: 3.0-\n",
+        )
+        .write("stubs/python-dateutil/dateutil/__init__.pyi", "def new(:\n");
+    let (code, out, err) = p.heki(&["dump-library-types", "stubs"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("syntax error") && err.contains("`dateutil`"),
+        "{err}"
+    );
+    assert!(!out.contains("dateutil."), "{out}");
+}
+
+/// `pkg/__init__.pyi` beside `pkg.pyi`: the package is the module, as Python imports it, and
+/// the module file gives no rows.
+#[test]
+fn a_package_shadows_a_module_file_of_its_name() {
+    let p = stdlib_tree("reader_package_over_module", "class Thing: ...\n");
+    p.write("stdlib/pkg/__init__.pyi", "def old() -> int: ...\n")
+        .write("stdlib/pkg.pyi", "def new() -> int: ...\n")
+        .write("stdlib/VERSIONS", &format!("{VERSIONS}pkg: 3.0-\n"));
+    let (rows, _) = dump_stdlib(&p);
+    assert!(
+        rows.contains(&"F\tpkg.old\tf\tbuiltins.int".to_owned()),
+        "{rows:?}"
+    );
+    assert!(rows.iter().all(|r| !r.contains("pkg.new")), "{rows:?}");
 }

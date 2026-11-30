@@ -11817,6 +11817,80 @@ fn doubling_base_arguments_past_the_limit_give_no_mro_row() {
     assert!(rows.contains(&"F\tm.C30.f30\tm\tbuiltins.int".to_owned()));
 }
 
+/// Six aliases, each a tuple of 32 of the one before, which expanded where they are used would
+/// be 32^6 nodes: an annotation past `MAX_TYPE_STEPS` (16,384) steps has no type and a class
+/// with such a base no `C` row, the read ends at once, and the small alias keeps its rows.
+#[test]
+fn aliases_each_repeating_the_one_before_give_no_type_past_the_limit() {
+    let mut source = String::from(
+        "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass Base(Generic[T]): ...\n",
+    );
+    for i in 1..=6 {
+        let item = if i == 1 {
+            "int".to_owned()
+        } else {
+            format!("A{}", i - 1)
+        };
+        source.push_str(&format!("A{i} = tuple[{}]\n", vec![item; 32].join(", ")));
+    }
+    source.push_str("class Small(Base[A1]): ...\nclass Huge(Base[A6]): ...\n");
+    source.push_str("def small() -> A1: ...\ndef huge() -> A6: ...\n");
+    let started = std::time::Instant::now();
+    let typing =
+        "class _SpecialForm: ...\nGeneric: _SpecialForm\ndef TypeVar(name: str) -> object: ...\n";
+    let rows = library_rows(
+        "reader_alias_products",
+        &[
+            ("typing".to_owned(), typing.to_owned()),
+            ("m".to_owned(), source),
+        ],
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    let small = format!("builtins.tuple[{}]", vec!["builtins.int"; 32].join(", "));
+    assert!(
+        rows.contains(&format!("F\tm.small\tf\t{small}")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(&format!("C\tm.Small\tm.Base[{small}]")),
+        "{rows:?}"
+    );
+    assert!(
+        !(rows.iter()).any(|r| r.starts_with("F\tm.huge\t") || r.starts_with("C\tm.Huge\t")),
+        "{rows:?}"
+    );
+}
+
+/// `Both(Left, Right[X])` with `Left(Base[int])`, `Right(Base[tuple[T, T]])` and `X` of 150
+/// nodes: `Right` would place 301 nodes in `Base`, past `MAX_MRO_ARGUMENT_NODES` (256), but the
+/// walk keeps `Base` from `Left` (without arguments, as `Left` is written without them), so
+/// `Both` keeps its `C` row; `Only(Right[X])`, which keeps that entry, has none.
+#[test]
+fn an_entry_past_the_limit_the_walk_does_not_keep_leaves_the_mro() {
+    let x = format!("tuple[{}]", vec!["int"; 149].join(", "));
+    let source = format!(
+        "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass Base(Generic[T]): ...\n\
+         class Left(Base[int]): ...\nclass Right(Base[tuple[T, T]]): ...\n\
+         class Both(Left, Right[{x}]): ...\nclass Only(Right[{x}]): ...\n"
+    );
+    let typing =
+        "class _SpecialForm: ...\nGeneric: _SpecialForm\ndef TypeVar(name: str) -> object: ...\n";
+    let rows = library_rows(
+        "reader_mro_entry_again",
+        &[
+            ("typing".to_owned(), typing.to_owned()),
+            ("m".to_owned(), source),
+        ],
+    );
+    let placed_x = format!("builtins.tuple[{}]", vec!["builtins.int"; 149].join(", "));
+    let both = format!("C\tm.Both\tm.Left\tm.Base\tm.Right[{placed_x}]");
+    assert!(rows.contains(&both), "{rows:?}");
+    assert!(
+        !rows.iter().any(|r| r.starts_with("C\tm.Only\t")),
+        "{rows:?}"
+    );
+}
+
 /// A stub module of 10,000 classes, each with a method and an attribute: the rows grow
 /// linearly, and the read stays within a linear bound of the same module `SCALE` times smaller.
 #[test]

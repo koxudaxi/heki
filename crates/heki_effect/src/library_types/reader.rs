@@ -92,8 +92,13 @@ pub const MAX_REEXPORT_DEPTH: usize = 32;
 /// more has no `C` row.
 pub const MAX_MRO_ENTRIES: usize = 64;
 /// How many type nodes the arguments of one MRO entry have at most: a base that repeats a
-/// parameter in its arguments doubles them per class, so a class past it has no `C` row.
+/// parameter in its arguments doubles them per class, so a class with an entry past it has no
+/// `C` row.
 pub const MAX_MRO_ARGUMENT_NODES: usize = 256;
+/// How many steps converting one annotation takes at most: a type alias is expanded where it is
+/// used, so aliases that each repeat the one before multiply the size of a type. An annotation
+/// past it has no type, and a class with a base whose arguments are past it no `C` row.
+pub const MAX_TYPE_STEPS: usize = 16_384;
 
 /// The rows read, sorted, and a note per module that gave none (it did not parse or read).
 #[derive(Debug, Default)]
@@ -128,16 +133,19 @@ pub fn bundled_rows(stubs_dir: &Path, bundled: &[(&str, &str)]) -> Result<Read, 
     let mut notes = Vec::new();
     let stdlib_parsed = read_stdlib(&stdlib_dir, &mut notes)?;
     let mut third_parsed = Vec::new();
+    let mut third_names = HashSet::new();
     for (namespace, distribution) in bundled {
         let root = stubs_dir.join(distribution);
         let found = module_files(&root, |name| top_level(name) == *namespace);
+        third_names.extend(found.iter().map(|(name, ..)| name.clone()));
         third_parsed.extend(parse_all(found, &mut notes));
     }
     let stdlib_modules = collect_all(&stdlib_parsed);
     let third_modules = collect_all(&third_parsed);
     let stdlib = Stubs::new(stdlib_modules.iter().collect());
     let stdlib_names = canonical_names(&stdlib);
-    // A library module replaces a standard-library module of its name in its place.
+    // A library module replaces a standard-library module of its name in its place, also one
+    // that did not parse or read: the standard library's rows do not describe it.
     let mut combined: Vec<&Module<'_>> = stdlib_modules.iter().collect();
     for module in &third_modules {
         match combined.iter().position(|m| m.name == module.name) {
@@ -145,6 +153,8 @@ pub fn bundled_rows(stubs_dir: &Path, bundled: &[(&str, &str)]) -> Result<Read, 
             None => combined.push(module),
         }
     }
+    let read: HashSet<&str> = third_modules.iter().map(|m| m.name.as_str()).collect();
+    combined.retain(|m| read.contains(m.name.as_str()) || !third_names.contains(&m.name));
     let stubs = Stubs::new(combined);
     let mut table = Table::new(&stubs);
     let spellings: Vec<String> = table.canonical.keys().cloned().collect();
@@ -224,7 +234,7 @@ fn supported(versions: &HashMap<String, String>, name: &str) -> bool {
 }
 
 /// The stub modules under `root` (typeshed's `@tests` left out) whose names `keep` takes, in
-/// the order of their paths' components.
+/// the order of their paths' components, one file per module.
 fn module_files(root: &Path, keep: impl Fn(&str) -> bool) -> Vec<(String, PathBuf, bool)> {
     let mut paths = Vec::new();
     let mut pending = vec![root.to_path_buf()];
@@ -250,7 +260,7 @@ fn module_files(root: &Path, keep: impl Fn(&str) -> bool) -> Vec<(String, PathBu
         })
         .collect();
     found.sort();
-    found
+    let modules: Vec<(String, PathBuf, bool)> = found
         .into_iter()
         .filter_map(|(mut parts, path)| {
             let last = parts.pop()?;
@@ -262,6 +272,15 @@ fn module_files(root: &Path, keep: impl Fn(&str) -> bool) -> Vec<(String, PathBu
             let name = parts.join(".");
             keep(&name).then_some((name, path, is_package))
         })
+        .collect();
+    // A package shadows a module file of its name (`pkg/__init__.pyi` over `pkg.pyi`), as
+    // Python's import system and type checkers find the module.
+    let packages: HashSet<String> = (modules.iter())
+        .filter(|(_, _, is_package)| *is_package)
+        .map(|(name, ..)| name.clone())
+        .collect();
+    (modules.into_iter())
+        .filter(|(name, _, is_package)| *is_package || !packages.contains(name))
         .collect()
 }
 
@@ -798,9 +817,23 @@ struct Scope<'s, 'm, 'a> {
 struct Converter<'t, 'm, 'a> {
     stubs: &'t Stubs<'m, 'a>,
     canonical: &'t HashMap<String, String>,
+    /// The steps the annotation being converted has taken.
+    steps: Cell<usize>,
 }
 
 impl<'m, 'a> Converter<'_, 'm, 'a> {
+    /// `expr` as a type; `None` when converting it takes more than [`MAX_TYPE_STEPS`] steps.
+    fn bounded(&self, expr: Option<&Expr>, scope: Scope<'_, 'm, 'a>) -> Option<T> {
+        self.steps.set(0);
+        let t = self.convert(expr, scope);
+        (self.steps.get() <= MAX_TYPE_STEPS).then_some(t)
+    }
+
+    /// [`Converter::bounded`], unknown past the bound.
+    fn annotation(&self, expr: Option<&Expr>, scope: Scope<'_, 'm, 'a>) -> T {
+        self.bounded(expr, scope).unwrap_or(T::Unknown)
+    }
+
     fn cls(&self, fqn: &str, args: Vec<T>) -> T {
         let name = self.canonical.get(fqn).map_or(fqn, String::as_str);
         T::Cls(name.to_owned(), args)
@@ -860,6 +893,10 @@ impl<'m, 'a> Converter<'_, 'm, 'a> {
     }
 
     fn convert(&self, expr: Option<&Expr>, scope: Scope<'_, 'm, 'a>) -> T {
+        self.steps.set(self.steps.get() + 1);
+        if self.steps.get() > MAX_TYPE_STEPS {
+            return T::Unknown;
+        }
         match expr {
             None => T::Unknown,
             Some(Expr::NoneLiteral(_)) => T::None,
@@ -1043,16 +1080,39 @@ fn substitute(t: &T, env: &[T]) -> T {
     }
 }
 
-fn node_count(t: &T) -> usize {
+/// How many nodes `t` has, a parameter `n` counted as `sizes[n]` nodes where `sizes` has it:
+/// the size of [`substitute`]'s result, before unions drop repeated members.
+fn node_count(t: &T, sizes: &[usize]) -> usize {
     match t {
-        T::Type(inner) => 1 + node_count(inner),
-        T::Union(items) | T::Cls(_, items) => 1 + items.iter().map(node_count).sum::<usize>(),
+        T::Param(n) => sizes.get(*n).copied().unwrap_or(1),
+        T::Type(inner) => 1 + node_count(inner, sizes),
+        T::Union(items) | T::Cls(_, items) => {
+            1 + items.iter().map(|i| node_count(i, sizes)).sum::<usize>()
+        }
         _ => 1,
     }
 }
 
-/// A class's base, by its definition: `(fqn, type arguments)`.
-type Base = (String, Vec<T>);
+/// A base's arguments `written`, placed in the class that lists it, which the walk reached with
+/// `env` (`None` for the class asked about; a class reached without arguments gives none, as
+/// the script's does); `None` past [`MAX_MRO_ARGUMENT_NODES`], counted before they are built.
+fn placed(written: &[T], env: Option<&[T]>) -> Option<Vec<T>> {
+    let fits = |sizes: &[usize]| {
+        written.iter().map(|w| node_count(w, sizes)).sum::<usize>() <= MAX_MRO_ARGUMENT_NODES
+    };
+    match env {
+        None => fits(&[]).then(|| written.to_vec()),
+        Some([]) => Some(Vec::new()),
+        Some(env) => {
+            let sizes: Vec<usize> = env.iter().map(|e| node_count(e, &[])).collect();
+            fits(&sizes).then(|| written.iter().map(|w| substitute(w, env)).collect())
+        }
+    }
+}
+
+/// A class's base, by its definition: `(fqn, type arguments)`, the arguments `None` past
+/// [`MAX_TYPE_STEPS`].
+type Base = (String, Option<Vec<T>>);
 
 struct Table<'t, 'm, 'a> {
     stubs: &'t Stubs<'m, 'a>,
@@ -1087,6 +1147,7 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
         Converter {
             stubs: self.stubs,
             canonical: &self.canonical,
+            steps: Cell::new(0),
         }
     }
 
@@ -1128,10 +1189,14 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
             {
                 continue;
             }
-            if let T::Cls(name, args) = self.converter().convert(Some(expr), scope)
+            let Some(t) = self.converter().bounded(Some(expr), scope) else {
+                found.push((base, None));
+                continue;
+            };
+            if let T::Cls(name, args) = t
                 && name != fqn
             {
-                found.push((base, args));
+                found.push((base, Some(args)));
             }
         }
         self.bases.borrow_mut().insert(fqn, found.clone());
@@ -1139,7 +1204,8 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
     }
 
     /// The bases past `fqn` in method resolution order, in `fqn`'s type parameters; `None`
-    /// past [`MAX_MRO_ENTRIES`] or with arguments past [`MAX_MRO_ARGUMENT_NODES`].
+    /// past [`MAX_MRO_ENTRIES`], or with an entry whose arguments are past
+    /// [`MAX_MRO_ARGUMENT_NODES`] or [`MAX_TYPE_STEPS`].
     ///
     /// The script's order: each base, then the order past it, each class kept where it comes
     /// first, which is the classes in the order a walk depth first over the bases reaches them.
@@ -1147,24 +1213,17 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
     fn mro(&self, fqn: &str) -> Option<Vec<T>> {
         let start = *self.ids.get(fqn)?;
         // The arguments each class is reached with, by the base that lists it last before it
-        // is visited: the walk visits it from there.
-        let reached: RefCell<HashMap<usize, Vec<T>>> = RefCell::new(HashMap::new());
+        // is visited: the walk visits it from there. `None` past the bounds, which leaves no
+        // order only where the walk keeps that entry, not where it reaches a class again.
+        let reached: RefCell<HashMap<usize, Option<Vec<T>>>> = RefCell::new(HashMap::new());
         let mut linear = Vec::new();
-        let too_large = Cell::new(false);
         let next = |k: usize, out: &mut Vec<usize>| {
-            let args = reached.borrow().get(&k).cloned();
+            // A class visited is within the bounds; the class asked about has no entry.
+            let env = reached.borrow().get(&k).cloned().flatten();
             for (base, written) in self.bases(self.stubs.classes[self.class_ids[k]]) {
-                let placed = match &args {
-                    None => written,
-                    Some(env) if env.is_empty() => Vec::new(),
-                    Some(env) => written.iter().map(|w| substitute(w, env)).collect(),
-                };
-                if placed.iter().map(node_count).sum::<usize>() > MAX_MRO_ARGUMENT_NODES {
-                    too_large.set(true);
-                    continue;
-                }
+                let args = written.and_then(|written| placed(&written, env.as_deref()));
                 let id = self.ids[base.as_str()];
-                reached.borrow_mut().insert(id, placed);
+                reached.borrow_mut().insert(id, args);
                 out.push(id);
             }
         };
@@ -1172,7 +1231,9 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
             if k == start {
                 return Visit::Expand;
             }
-            let args = reached.borrow().get(&k).cloned().unwrap_or_default();
+            let Some(args) = reached.borrow().get(&k).cloned().flatten() else {
+                return Visit::Stop(());
+            };
             linear.push(T::Cls(self.class_ids[k].to_owned(), args));
             if linear.len() > MAX_MRO_ENTRIES {
                 Visit::Stop(())
@@ -1182,7 +1243,7 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
         };
         let budget = Budget::unmetered("library-types");
         match reach(&budget, [start], next, visit) {
-            Answer::Known(None) if !too_large.get() => Some(linear),
+            Answer::Known(None) => Some(linear),
             _ => None,
         }
     }
@@ -1197,7 +1258,7 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
         let convert = self.converter();
         let mut typed = Vec::new();
         for d in defs {
-            let t = convert.convert(d.node.returns.as_deref(), scope);
+            let t = convert.annotation(d.node.returns.as_deref(), scope);
             if t == T::None || t == T::Never {
                 continue;
             }
@@ -1278,7 +1339,7 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
                 let t = union(
                     annotations
                         .iter()
-                        .map(|a| convert.convert(Some(a), scope))
+                        .map(|a| convert.annotation(Some(a), scope))
                         .collect(),
                 );
                 if !matches!(t, T::Unknown | T::None | T::Never) {
@@ -1308,7 +1369,7 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
             let t = union(
                 annotations
                     .iter()
-                    .map(|a| convert.convert(Some(a), scope))
+                    .map(|a| convert.annotation(Some(a), scope))
                     .collect(),
             );
             if !matches!(t, T::Unknown | T::None | T::Never) {
@@ -1420,7 +1481,7 @@ fn subscript_condition<'m, 'a>(
     let Some(index) = params.get(1) else {
         return "";
     };
-    let t = convert.convert(index.parameter.annotation.as_deref(), scope);
+    let t = convert.annotation(index.parameter.annotation.as_deref(), scope);
     let members = match &t {
         T::Union(members) => members.iter().collect::<Vec<_>>(),
         other => vec![other],

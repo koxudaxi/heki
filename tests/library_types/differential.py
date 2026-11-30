@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import difflib
 import importlib.util
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,9 +39,11 @@ def typeshed_tree(builder, cache: Path | None) -> tuple[Path, tempfile.Temporary
         return builder.download(Path(tmp.name)), tmp
     tree = cache / builder.TYPESHED_COMMIT
     if not tree.is_dir():
-        with tempfile.TemporaryDirectory(dir=cache.parent if cache.exists() else None) as tmp:
-            cache.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(builder.download(Path(tmp))), str(tree))
+        cache.mkdir(parents=True, exist_ok=True)
+        # Downloaded beside the cache and renamed only when complete, so a cut download is
+        # never taken for the tree.
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            builder.download(Path(tmp)).rename(tree)
     return tree, None
 
 
