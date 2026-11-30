@@ -13781,19 +13781,24 @@ Use instead:
 ```python
 import sqlite3
 
+CHUNK = 500
+
 
 def names(cursor: sqlite3.Cursor, ids: list[int]) -> list[str]:
-    if not ids:
-        return []
-    marks = ",".join("?" * len(ids))
-    cursor.execute(f"SELECT id, name FROM users WHERE id IN ({marks})", ids)
-    name_of = dict(cursor.fetchall())
+    name_of: dict[int, str] = {}
+    for start in range(0, len(ids), CHUNK):
+        chunk = ids[start : start + CHUNK]
+        marks = ",".join("?" * len(chunk))
+        cursor.execute(f"SELECT id, name FROM users WHERE id IN ({marks})", chunk)
+        name_of.update(cursor.fetchall())
     return [name_of[i] for i in ids]  # `KeyError` for an unknown ID (the loop: `TypeError`)
 ```
 
-The query returns each matching row once and in no particular order, so the result is rebuilt
-from the IDs: in their order, with repeated IDs repeated. A database caps the number of
-parameters in one statement; split a long list of IDs into chunks.
+Fetch only the keys the loop asks for: not the whole table, also when the input is a single key.
+A database caps the number of parameters in one statement, so send the keys in
+chunks of a bounded size. A query returns each matching row once and in no particular order, so
+rebuild the result from the keys: in their order, with repeated keys repeated and missing keys
+handled as the loop handled them.
 
 ## Known limitations
 A call through a name the project binds to another object in a way `EFF101` lists among its
