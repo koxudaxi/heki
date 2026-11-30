@@ -172,6 +172,13 @@ pub struct ImportSite {
     /// it. `None` when every failure leaves the function.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handled: Option<ImportFailure>,
+    /// The first handler a missing module of the import reaches names `ImportError` or
+    /// `ModuleNotFoundError` and always raises, again or an install hint of its own
+    /// ([`ImportHandlers::raised_again_at`]): the project means the import to fail its module.
+    /// Established for a handler around the statement or call, not around a class statement
+    /// or the reads loading a lazy import.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raised_again: bool,
     /// The site runs on every path through its function's body to a normal return, outside
     /// loops; never established in a class body.
     pub unconditional: bool,
@@ -223,6 +230,13 @@ impl ImportSite {
             && self.unconditional
             && !self.lazy
             && !self.handles(failure)
+    }
+
+    /// Whether a missing module below the site fails its module unannounced: it imports
+    /// whenever its module loads, leaving a missing module ([`Self::always_imports_leaving`]),
+    /// and no handler raises the failure again as the project's own ([`Self::raised_again`]).
+    pub fn fails_unannounced(&self) -> bool {
+        self.always_imports_leaving(ImportFailure::MissingModule) && !self.raised_again
     }
 
     /// The site with its positions zeroed: what Early Cutoff compares.
@@ -377,6 +391,8 @@ struct Placed {
     runner: usize,
     in_class: bool,
     handled: Handled,
+    /// [`ImportSite::raised_again`], of one copy.
+    raised_again: bool,
     unconditional: bool,
 }
 
@@ -452,7 +468,10 @@ impl<'m> Placements<'m> {
                 for (index, inst) in bb.insts.iter().enumerate() {
                     match &inst.kind {
                         InstKind::Import { .. } => {
-                            let handled = outer.max(handlers.taken_at(bb.id));
+                            let handled = (
+                                outer.max(handlers.taken_at(bb.id)),
+                                handlers.raised_again_at(bb.id),
+                            );
                             let unconditional = !in_class && always(bb.id);
                             self.add(inst.span, runner, in_class, handled, unconditional);
                         }
@@ -473,19 +492,31 @@ impl<'m> Placements<'m> {
         }
         if f.is_module_body {
             for &(bb, span) in &ir.star_imports {
-                self.add(span, runner, false, own.taken_at(bb), always(bb));
+                let handled = (own.taken_at(bb), own.raised_again_at(bb));
+                self.add(span, runner, false, handled, always(bb));
             }
         }
     }
 
-    fn add(&mut self, span: Span, runner: usize, in_class: bool, handled: Handled, always: bool) {
+    /// A copy of a statement, with what the handlers around it take and whether one raises
+    /// its failure again ([`ImportSite::raised_again`]).
+    fn add(
+        &mut self,
+        span: Span,
+        runner: usize,
+        in_class: bool,
+        (handled, raised_again): (Handled, bool),
+        always: bool,
+    ) {
         let at = self.placed.entry(span).or_insert(Placed {
             runner,
             in_class,
             handled: None,
+            raised_again: false,
             unconditional: false,
         });
         at.handled = at.handled.max(handled);
+        at.raised_again |= raised_again;
         at.unconditional |= always;
     }
 }
@@ -988,6 +1019,7 @@ fn statement_site(
     };
     let mut unconditional = at.unconditional && !at.in_class;
     let mut handled = at.handled;
+    let mut raised_again = at.raised_again;
     let is_lazy = matches!(statement, Statement::Import(imp) if imp.is_lazy);
     let lazy_allowed = matches!(statement, Statement::Import(imp) if imp.lazy_allowed);
     let timing = match statement {
@@ -999,6 +1031,7 @@ fn statement_site(
             Some(load) if load.read => {
                 unconditional = load.unconditional;
                 handled = load.handled;
+                raised_again = false;
                 Answer::Known(Timing::Body)
             }
             Some(_) => Answer::Open,
@@ -1030,6 +1063,7 @@ fn statement_site(
         },
         timing,
         handled,
+        raised_again,
         unconditional,
         lazy: is_lazy,
         lazy_allowed,
@@ -1573,10 +1607,9 @@ impl<'i> ImportGraph<'i> {
 
     /// The project modules that loading any of the project modules `starts` loads while it
     /// loads, through imports a missing module below them fails along with their module
-    /// ([`ImportSite::always_imports_leaving`] a missing module) of the modules `enters` takes:
-    /// breadth first,
-    /// so that each module is reached by a shortest chain of [`Self::hops`] from the start
-    /// nearest to it. One walk from all the starts, linear in the modules and sites and
+    /// unannounced ([`ImportSite::fails_unannounced`]) of the modules `enters` takes: breadth
+    /// first, so that each module is reached by a shortest chain of [`Self::hops`] from the
+    /// start nearest to it. One walk from all the starts, linear in the modules and sites and
     /// unmetered: each module is visited once.
     pub fn loaded_from(
         &self,
@@ -1611,10 +1644,10 @@ impl<'i> ImportGraph<'i> {
     }
 
     /// The hops [`Self::loaded_from`] takes from the project module `m`: of its imports a missing
-    /// module below them fails along with `m`, into the modules `enters` takes.
+    /// module below them fails along with `m` unannounced, into the modules `enters` takes.
     fn loading_hops(&self, m: u32, enters: &impl Fn(u32) -> bool) -> Vec<ImportHop> {
         let sites = self.sites(m).into_iter().flatten().enumerate();
-        (sites.filter(|(_, (site, _))| site.always_imports_leaving(ImportFailure::MissingModule)))
+        (sites.filter(|(_, (site, _))| site.fails_unannounced()))
             .flat_map(|(j, _)| self.hops(m, j))
             .filter(|hop| enters(hop.to))
             .collect()

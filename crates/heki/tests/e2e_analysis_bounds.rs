@@ -8519,8 +8519,8 @@ fn dependency_chain(modules: usize) -> Project {
     p
 }
 
-/// What the package modules and the base module load is walked once from all of them: the
-/// import of the extra's distribution is reported with the whole chain from the package.
+/// What the base module loads is walked once for both rules: the import of the extra's
+/// distribution is reported with the whole chain from the package.
 #[test]
 fn what_a_long_chain_loads_from_the_package_is_walked_once() {
     let modules = 10_000;

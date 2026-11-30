@@ -107,7 +107,13 @@ fn package_tree(
         };
         return Some(layout.source_roots.iter().any(below));
     }
-    let top = normalize_distribution(module.split('.').next().unwrap_or(module));
+    names_import_package(cfg, module.split('.').next().unwrap_or(module)).then_some(true)
+}
+
+/// Whether the project names the top-level module `top` as its import package: named like the
+/// project, or a package the build backend's settings name.
+pub fn names_import_package(cfg: &HekiConfig, top: &str) -> bool {
+    let top = normalize_distribution(top);
     let named = cfg
         .project_name
         .as_deref()
@@ -115,7 +121,7 @@ fn package_tree(
     let built = (cfg.declared.iter())
         .flat_map(|d| &d.packages)
         .any(|package| normalize_distribution(package) == top);
-    (named || built).then_some(true)
+    named || built
 }
 
 /// Under a `test/` or `tests/` directory, or a `test_*.py` or `*_test.py` file.

@@ -44,6 +44,15 @@ pub struct EntryPoint {
     pub module: String,
 }
 
+impl EntryPoint {
+    /// Whether installing the distribution makes it a command: `scripts`, `gui-scripts`, or an
+    /// `entry-points` table named `console_scripts` or `gui_scripts`. Any other group names a
+    /// plugin, which the host that loads it imports, with what that host installs.
+    pub fn is_script(&self) -> bool {
+        ["scripts", "gui-scripts", "console_scripts", "gui_scripts"].contains(&self.group.as_str())
+    }
+}
+
 impl Declared {
     /// Every distribution the project declares: its dependencies, its extras', and its
     /// development groups'.
