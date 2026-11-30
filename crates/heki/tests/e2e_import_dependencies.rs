@@ -840,3 +840,22 @@ fn a_setup_script_leaves_the_shipped_files_unknown() {
     let with = setup_script_layout("import_dependencies_setup", true);
     assert_eq!(reports(&with), Vec::<String>::new());
 }
+
+/// A file the rule is ignored for gives no IMP104 report, while the same import in another file
+/// still does.
+#[test]
+fn a_per_file_ignore_silences_the_report_of_that_file_only() {
+    let p = project(
+        "import_dependencies_per_file_ignore",
+        "[project]\nname = \"acme\"\nversion = \"0\"\n\n[tool.heki.lint]\nper-file-ignores = { \
+         \"src/acme/quiet.py\" = [\"IMP104\"] }\n",
+        &[
+            ("src/acme/__init__.py", ""),
+            ("src/acme/quiet.py", "from tests.helpers import helper\n"),
+            ("src/acme/loud.py", "from tests.helpers import helper\n"),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "def helper():\n    return 1\n"),
+        ],
+    );
+    assert_eq!(reports(&p), ["src/acme/loud.py:1 IMP104 [tests.helpers]"]);
+}
