@@ -374,9 +374,10 @@ impl CommandPaths {
 fn glob_set(patterns: &[String], what: &'static str) -> Result<ExcludeSet, ProjectError> {
     let (mut any, mut anchored) = (GlobSetBuilder::new(), GlobSetBuilder::new());
     for p in patterns {
-        // A leading `/` anchors the pattern to the project root: it matches the whole
-        // project-relative path and not a single component.
-        let (builder, text) = match p.strip_prefix('/') {
+        // As in Ruff, a leading `./` anchors the pattern to the project root: it matches the
+        // whole project-relative path and not a single component. A leading `/` is an absolute
+        // path, which no project-relative path equals.
+        let (builder, text) = match p.strip_prefix("./") {
             Some(rest) => (&mut anchored, rest),
             None => (&mut any, p.as_str()),
         };
@@ -407,7 +408,7 @@ fn glob_set(patterns: &[String], what: &'static str) -> Result<ExcludeSet, Proje
 pub struct ExcludeSet {
     /// Patterns matched against the project-relative path and each of its components.
     any: GlobSet,
-    /// Patterns written with a leading `/`, matched against the whole path only.
+    /// Patterns written with a leading `./`, matched against the whole path only.
     anchored: GlobSet,
 }
 

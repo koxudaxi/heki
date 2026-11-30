@@ -231,7 +231,7 @@ fn unread(errors: &[FileError]) -> impl Iterator<Item = &FileError> {
 }
 
 /// The project-relative paths of the files that do not parse, sorted, as the glob patterns that
-/// name exactly them. The leading `/` anchors a pattern to the project root, so that `/app.py`
+/// name exactly them. The leading `./` anchors a pattern to the project root, so that `./app.py`
 /// does not also exclude `pkg/app.py`.
 fn unparsable(root: &Path, errors: &[FileError]) -> Vec<String> {
     let names: std::collections::BTreeSet<String> = errors
@@ -239,7 +239,7 @@ fn unparsable(root: &Path, errors: &[FileError]) -> Vec<String> {
         .filter(|e| e.kind == FileErrorKind::Syntax)
         .map(|e| {
             let rel = rel_posix(&e.path, root);
-            let mut pattern = String::from("/");
+            let mut pattern = String::from("./");
             for c in rel.chars() {
                 // A one-character class matches the character itself; unlike a backslash, it
                 // means the same on Windows, where a backslash separates path components.

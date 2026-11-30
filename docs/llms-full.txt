@@ -3065,7 +3065,8 @@ the installed release changed, and the changelog on GitHub lists every release.
 - Discovery skips hidden files and directories, the paths `exclude` and `extend-exclude` match,
   and the entries of `.gitignore` (inside a Git repository), `.ignore`, and `.hekiignore` files.
   A pattern of `exclude` matches the path or any of its components (`app.py` also leaves out
-  `pkg/app.py`); a leading `/` anchors it to the project root (`/app.py` leaves out the root file only).
+  `pkg/app.py`); a leading `./` anchors it to the project root (`./app.py` leaves out the root file only), and a
+  leading `/` is an absolute path (`/app.py` leaves out nothing), as in Ruff.
 - Ignore files apply from the top of the Git working tree that holds the project root down, as
   Git reads them: `.gitignore`, `.git/info/exclude`, and the global excludes file
   (`core.excludesFile`) only inside a working tree, and a nested working tree with its own.

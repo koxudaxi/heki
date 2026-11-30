@@ -583,14 +583,14 @@ fn files_that_cannot_be_analyzed_are_excluded_and_the_baseline_is_written() {
     let config = p.read("heki.toml");
     assert!(
         config.contains(
-            "baseline = \"heki-baseline.toml\"\n# files that do not parse\nextend-exclude = [\"/broken.py\", \"/data/a[[]1[]].py\"]\n"
+            "baseline = \"heki-baseline.toml\"\n# files that do not parse\nextend-exclude = [\"./broken.py\", \"./data/a[[]1[]].py\"]\n"
         ),
         "{config}"
     );
     assert!(p.dir.join("heki-baseline.toml").exists());
     assert!(
         stderr.contains(
-            "heki.toml excludes 2 file(s) that do not parse (`extend-exclude`): /broken.py, /data/a[[]1[]].py\n"
+            "heki.toml excludes 2 file(s) that do not parse (`extend-exclude`): ./broken.py, ./data/a[[]1[]].py\n"
         ),
         "{stderr}"
     );
@@ -610,13 +610,37 @@ fn a_root_file_that_does_not_parse_leaves_the_same_name_below_checked() {
     assert_eq!(code, 0, "{stderr}");
     assert!(
         p.read("heki.toml")
-            .contains("extend-exclude = [\"/app.py\"]")
+            .contains("extend-exclude = [\"./app.py\"]")
     );
     // `pkg/app.py` is still analyzed: its reports are in the baseline, and `app.py` is no error.
     assert!(p.read("heki-baseline.toml").contains("pkg/app.py"));
     let (code, _, stderr) = p.heki(&["check"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(!stderr.contains("syntax error"), "{stderr}");
+}
+
+/// As in Ruff: `./app.py` is anchored to the project root, `/app.py` is an absolute path that no
+/// project file has, and `app.py` matches at any depth.
+#[test]
+fn a_leading_dot_slash_anchors_an_exclude_pattern_and_a_leading_slash_is_absolute() {
+    for (pattern, checked) in [
+        ("./app.py", vec!["pkg/app.py"]),
+        ("/app.py", vec!["app.py", "pkg/app.py"]),
+        ("app.py", vec![]),
+    ] {
+        let p = Project::new("init_exclude_forms");
+        p.write("app.py", "def (:\n");
+        p.write("pkg/__init__.py", "");
+        p.write("pkg/app.py", "def (:\n");
+        p.write("heki.toml", &format!("extend-exclude = [\"{pattern}\"]\n"));
+        let (_, _, stderr) = p.heki(&["check"]);
+        for file in ["app.py", "pkg/app.py"] {
+            let seen = stderr
+                .lines()
+                .any(|l| l.starts_with(&format!("error: {file}:")));
+            assert_eq!(seen, checked.contains(&file), "{pattern} {file}: {stderr}");
+        }
+    }
 }
 
 #[test]
