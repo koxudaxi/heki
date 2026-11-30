@@ -963,6 +963,18 @@ pub(crate) fn module_name_entry<'t>(
     (binds && !names_class()).then_some(form)
 }
 
+/// The names of the classes of `all` that `holder` names, without their leading underscores.
+fn holder_names(holder: &DottedPattern, all: &[ContractClass]) -> FxHashSet<String> {
+    all.iter()
+        .filter(|c| holder.matches_class(c))
+        .map(|c| {
+            let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
+            let name = qualname.rsplit('.').next().unwrap_or(qualname);
+            name.trim_start_matches('_').to_owned()
+        })
+        .collect()
+}
+
 impl ContractTarget {
     pub fn matches(&self, class: &str, attr: &str) -> bool {
         self.classes.contains(class) && self.matches_attr(attr)
@@ -1007,10 +1019,11 @@ impl ContractTarget {
     /// protocol when all of them are of the target's class family ([`implemented_within`]).
     pub(crate) fn matches_read(&self, decls: &ProjectDecls, read: &TypedFieldReadSite) -> bool {
         let (class, attr) = (read.class_qualname.as_str(), read.attr.as_str());
+        // The protocol test first: it is a lookup, and the attribute pattern a glob.
         self.matches(class, attr)
             || (!read.class_object || read.implementer_class)
-                && self.matches_attr(attr)
                 && decls.protocol_declares(class, attr)
+                && self.matches_attr(attr)
                 && implemented_within(decls, class, &self.classes)
     }
 
@@ -1137,16 +1150,7 @@ impl MemberPattern {
         all: &[ContractClass],
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
-        let holders = holder.map(|holder| {
-            all.iter()
-                .filter(|c| holder.matches_class(c))
-                .map(|c| {
-                    let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
-                    let name = qualname.rsplit('.').next().unwrap_or(qualname);
-                    name.trim_start_matches('_').to_owned()
-                })
-                .collect()
-        });
+        let holders = holder.map(|holder| holder_names(holder, all));
         Ok(Self {
             pattern: DottedPattern::new(text, context)?,
             holders,
@@ -1439,6 +1443,12 @@ pub(crate) fn parse_targets(
     context: &'static str,
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {
     let mut out = Vec::new();
+    // The classes a class part names, and the names of their members' holders, are found once
+    // per text: the targets of a contract name the members of a few classes, each class many
+    // times.
+    let mut classes_named: FxHashMap<&str, (FxHashSet<String>, FxHashSet<String>)> =
+        FxHashMap::default();
+    let mut names_a_class: FxHashMap<String, bool> = FxHashMap::default();
     for t in targets {
         // A key is any text: only the name holding it may name a receiver.
         if !matches!(any_receiver_member(named_part(t), context), Ok(None)) {
@@ -1448,7 +1458,10 @@ pub(crate) fn parse_targets(
             });
         }
         let names_class = |base: &str| {
-            DottedPattern::new(base, context).is_ok_and(|p| all.iter().any(|c| p.matches_class(c)))
+            *names_a_class.entry(base.to_owned()).or_insert_with(|| {
+                DottedPattern::new(base, context)
+                    .is_ok_and(|p| all.iter().any(|c| p.matches_class(c)))
+            })
         };
         if let Some((class, key)) = items_target(t, names_class) {
             if class.is_empty() {
@@ -1488,12 +1501,20 @@ pub(crate) fn parse_targets(
                 target: t.clone(),
             });
         };
-        let class = DottedPattern::new(class, context)?;
+        let class_text = class;
+        let class = DottedPattern::new(class_text, context)?;
+        let (classes, holders) = classes_named.entry(class_text).or_insert_with(|| {
+            let classes = class_set(cx, &class, all, Subclasses::Covered);
+            (classes, holder_names(&class, all))
+        });
         out.push(ContractTarget {
             text: t.clone(),
-            attr: Some(MemberPattern::new(attr, Some(&class), all, context)?),
+            attr: Some(MemberPattern {
+                pattern: DottedPattern::new(attr, context)?,
+                holders: Some(holders.clone()),
+            }),
             key,
-            classes: class_set(cx, &class, all, Subclasses::Covered),
+            classes: classes.clone(),
             namespace: None,
         });
     }
