@@ -742,3 +742,111 @@ fn a_test_rebinding_of_a_manager_changes_it_for_test_code_alone() {
         );
     }
 }
+
+/// A project whose contract owns `target`, with `model` as `pkg/n.py`, `body` as `pkg/use.py`
+/// and, with `def ` renamed `def test_`, as `tests/test_use.py`, and `conftest` as
+/// `tests/conftest.py` after its import of `Rows`.
+fn reads_project(name: &str, target: &str, model: &str, body: &str, conftest: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\nrequires-python = \">=3.12\"\n\n[[tool.heki.write-owners]]\nname = \"owned\"\ntargets = ['{target}']\nallowed-writers = []\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/n.py", model)
+    .write("pkg/use.py", body)
+    .write("tests/__init__.py", "")
+    .write(
+        "tests/conftest.py",
+        &format!("from pkg.n import Rows\n\n\n{conftest}"),
+    )
+    .write("tests/test_use.py", &body.replace("def ", "def test_"));
+    p
+}
+
+/// The `(line, certainty)` of what `found` reports in `file` of `p`.
+fn lines_in(p: &Project, file: &str) -> Vec<(u64, String)> {
+    (found(p).into_iter())
+        .filter(|r| r.0 == file)
+        .map(|r| (r.1, r.3))
+        .collect()
+}
+
+/// A test's store or patch of how a library sequence base is iterated (`__iter__`) changes what
+/// the loop over a `Rows` steps over for test code: the same loop in a test steps over
+/// something else, so it writes no item of the declared class.
+#[test]
+fn a_test_rebinding_of_iteration_changes_the_items_for_test_code_alone() {
+    let model = "class Rows(list[list[int]]):\n    pass\n";
+    let body = "from pkg.n import Rows\n\n\ndef bump(rows: Rows) -> None:\n    for row in rows:\n        row.append(1)\n";
+    let iterate = "def _iterate(self):\n    return iter([])\n\n\n";
+    let target = "pkg.n.Rows[*]";
+    let kept = reads_project("iter_kept", target, model, body, "");
+    let production = lines_in(&kept, "pkg/use.py");
+    assert!(!production.is_empty());
+    assert!(!lines_in(&kept, "tests/test_use.py").is_empty());
+    for (name, conftest) in [
+        (
+            "iter_stored_in_tests",
+            format!("{iterate}Rows.__iter__ = _iterate\n"),
+        ),
+        (
+            "iter_patched_in_tests",
+            format!(
+                "{iterate}def swap(monkeypatch):\n    monkeypatch.setattr(Rows, \"__iter__\", _iterate)\n"
+            ),
+        ),
+    ] {
+        let p = reads_project(name, target, model, body, &conftest);
+        // A store of a special method on a class object is also one that some module binds
+        // on a class (`StoresElsewhere::on_classes`), which production code reads too.
+        assert!(!production.is_empty(), "{name}");
+        let in_tests = lines_in(&p, "tests/test_use.py");
+        assert!(in_tests.is_empty(), "{name}: {in_tests:?}");
+    }
+}
+
+/// A test's store or patch of `__class__` on a model makes `obj.__class__.model_fields` no
+/// longer the model's own fields for test code alone: a stale entry stays reported when
+/// production code reads the fields (and when a test does without the rebinding), and a test
+/// reading them after the rebinding may name any attribute.
+#[test]
+fn a_test_rebinding_of_class_changes_what_class_reads_give_for_test_code_alone() {
+    let model = "from pydantic import BaseModel\n\n\nclass Own(BaseModel):\n    kind: str = \"str\"\n\n\nclass Other(BaseModel):\n    other: str = \"str\"\n";
+    let copy = "from pkg.n import Own\n\n\ndef copy(new: Own, old: Own) -> None:\n    for name in old.__class__.model_fields:\n        setattr(new, name, None)\n";
+    let entry = "`targets` entry `pkg.n.Own.gone` of write-owners `owned` ";
+    let stale_in = |name: &str, conftest: &str, test_code: bool| {
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"owned\"\ntargets = [\"pkg.n.Own.gone\"]\nallowed-writers = [\"pkg.*\", \"tests.*\"]\n",
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/n.py", model)
+        .write("tests/__init__.py", "")
+        .write(
+            "tests/conftest.py",
+            &format!("from pkg.n import Other, Own\n\n\n{conftest}"),
+        );
+        match test_code {
+            true => p.write("tests/test_copy.py", &copy.replace("def ", "def test_")),
+            false => p.write("pkg/copies.py", copy),
+        };
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        stderr.lines().any(|l| l.contains(entry))
+    };
+    let store = "Own.__class__ = Other\n";
+    let patch = "def swap(monkeypatch):\n    monkeypatch.setattr(Own, \"__class__\", Other)\n";
+    assert!(stale_in("class_kept_production", "", false));
+    assert!(stale_in("class_kept_test", "", true));
+    for (name, conftest) in [("class_stored", store), ("class_patched", patch)] {
+        assert!(
+            stale_in(&format!("{name}_production"), conftest, false),
+            "{name}"
+        );
+        assert!(!stale_in(&format!("{name}_test"), conftest, true), "{name}");
+    }
+}
