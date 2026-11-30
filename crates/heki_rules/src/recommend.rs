@@ -377,14 +377,9 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         label: RunLabel::Discovery,
     }];
     // Every analysis of the project under its own catalog is summarized against these.
-    let declarations = project.declarations();
-    let mut discovery = Indexed::build_declared(
-        project,
-        selection,
-        snapshot,
-        Facts::Recommend,
-        &declarations,
-    )?;
+    let decls = project.declarations();
+    let mut discovery =
+        Indexed::build_declared(project, selection, snapshot, Facts::Recommend, &decls)?;
     // The heuristic reports of exact claims record what they leave open, and why.
     let (diags, _) = discovery.diagnose_units(&discovery.project.units(), true)?;
     let files_analyzed = &discovery.project.files;
@@ -465,7 +460,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         runs.push(Run {
             label: RunLabel::HypotheticalCatalog,
         });
-        blind_spots::hypothetical_catalog(project, tried, &declarations)?
+        blind_spots::hypothetical_catalog(project, tried, &decls)?
     };
     let src = roots.src.clone();
     let blind_spots = discovered.finish(&trial, roots, &project.files);
@@ -479,7 +474,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     } else {
         let trial = contracts::trial_config(&user, &generated);
         let rules_run = contracts::trial_rules(&generated);
-        let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run, &declarations)?;
+        let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run, &decls)?;
         project = analyzed;
         runs.push(Run {
             label: RunLabel::ContractTrial,
@@ -499,7 +494,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let mut section = section;
     if let Some(trial) = section.pattern_config(&user) {
         let rules_run = section.pattern_rules();
-        let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run, &declarations)?;
+        let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run, &decls)?;
         project = analyzed;
         runs.push(Run {
             label: RunLabel::PatternTrial,
@@ -526,7 +521,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         for rule in section.rules() {
             rules_run.push(rule);
         }
-        let (analyzed, kept, _) = analyze(project, applied, &rules_run, &declarations)?;
+        let (analyzed, kept, _) = analyze(project, applied, &rules_run, &decls)?;
         project = analyzed;
         rules::recount(
             &mut rules,
