@@ -619,6 +619,20 @@ fn a_root_file_that_does_not_parse_leaves_the_same_name_below_checked() {
     assert!(!stderr.contains("syntax error"), "{stderr}");
 }
 
+#[test]
+fn the_baseline_is_of_the_project_without_the_files_that_do_not_parse() {
+    let p = Project::new("init_baseline_after_exclusion");
+    // While `time.py` is analyzed, `time` is the project's module and `time.sleep` blocks nothing
+    // known; left out, it is the standard library's.
+    p.write("time.py", "def (:\n");
+    p.write("app.py", BLOCKING);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(p.read("heki-baseline.toml").contains("EFF101"));
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_backslash_in_the_name_of_a_file_that_does_not_parse_is_escaped() {

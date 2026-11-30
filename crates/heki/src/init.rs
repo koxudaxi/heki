@@ -149,6 +149,17 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         .as_ref()
         .map(|analysis| unparsable(&root, &analysis.project.errors))
         .unwrap_or_default();
+    // What the baseline and the advice record is what `heki check` finds with the exclusions
+    // written: a file left out no longer resolves its module name.
+    let analysis = if excluded.is_empty() {
+        analysis
+    } else {
+        let config = Config {
+            excluded: &excluded,
+            ..base.clone()
+        };
+        Some(analyze(&root, &config_path, &config.text())?)
+    };
     let mut problems = Vec::new();
     let baseline = match (&analysis, baseline_choice) {
         (_, Some(false)) | (None, _) => None,
@@ -588,6 +599,7 @@ fn config_file(
 }
 
 /// The configuration `heki init` writes.
+#[derive(Clone)]
 struct Config<'a> {
     layout: ConfigLayout,
     /// What the file holds before the settings: the rest of a `pyproject.toml`.
