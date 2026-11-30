@@ -134,8 +134,8 @@ fn diagnostics(p: &Project) -> Vec<Value> {
 }
 
 /// `(function, kind)` of every report: `write:<attr>` for a write of `Node.<attr>`,
-/// `unknown:Node` for a computed name on an instance of `Node`, and `unknown:<attr>` for a
-/// write of `<attr>` on an object of unknown class.
+/// `unknown:Node` for a computed name on an instance of `Node`, `unknown:<attr>` for a write
+/// of `<attr>` on an object of unknown class, and `unknown:*` for a computed name on one.
 fn reported(diags: &[Value]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = diags
         .iter()
@@ -146,6 +146,8 @@ fn reported(diags: &[Value]) -> Vec<(String, String)> {
                 format!("write:{}", rest.split('`').next().unwrap())
             } else if message.contains("named at run time on an instance of `pkg.model.Node`") {
                 "unknown:Node".to_owned()
+            } else if message.contains("named at run time on an object of unknown class") {
+                "unknown:*".to_owned()
             } else if let Some(rest) = message.split("writes `").nth(1) {
                 assert!(
                     message.contains("on an object of unknown class"),
@@ -163,11 +165,11 @@ fn reported(diags: &[Value]) -> Vec<(String, String)> {
     out
 }
 
-/// The `(function, kind)` each `# <kind> ...` comment of `USE` names, and none else.
-fn expected() -> Vec<(String, String)> {
+/// The `(function, kind)` each `# <kind> ...` comment of `source` names, and none else.
+fn expected(source: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut current = String::new();
-    for line in USE.lines() {
+    for line in source.lines() {
         if let Some(rest) = line.strip_prefix("def ") {
             current = rest.split('(').next().unwrap().to_owned();
         }
@@ -189,7 +191,80 @@ fn computed_names_take_the_constants_the_calls_pass_and_the_class_of_self() {
         .write("pkg/model.py", MODEL)
         .write("pkg/m.py", USE);
     let diags = diagnostics(&p);
-    assert_eq!(reported(&diags), expected(), "{diags:#?}");
+    assert_eq!(reported(&diags), expected(USE), "{diags:#?}");
+}
+
+/// Writes on modules taken from `sys.modules` under names heki reads: values of
+/// `sys.modules` are `ModuleType`, which no project class is.
+const MODULE_WRITES: &str = r#"import sys
+from typing import Literal
+
+
+def f01_constant_on_a_module_from_get(name: str) -> None:
+    if (module := sys.modules.get(name)) is not None:
+        setattr(module, "flag", None)
+
+
+def f02_literal_on_a_module_from_get(name: str, child: Literal["flag", "_seen"]) -> None:
+    if (module := sys.modules.get(name)) is not None:
+        setattr(module, child, None)
+
+
+def f03_store_on_an_indexed_module(name: str) -> None:
+    sys.modules[name].flag = None
+
+
+def f04_constant_on_an_object_of_unknown_class(thing: object) -> None:
+    setattr(thing, "flag", None)  # unknown:flag
+"#;
+
+/// A store under a name heki cannot read on a module from `sys.modules` (the issue's shape)
+/// may rebind any module variable, `sys.modules` included, so the modules read from it after
+/// such a store anywhere are of unknown class.
+const MODULE_WRITES_UNKNOWN_NAME: &str = r#"import sys
+
+
+def f01_constant_on_a_module_from_get(name: str) -> None:
+    if (module := sys.modules.get(name)) is not None:
+        setattr(module, "flag", None)  # unknown:flag
+
+
+def f03_name_unknown(name: str, child: str) -> None:
+    if (module := sys.modules.get(name)) is not None:
+        setattr(module, child, None)  # unknown:*
+"#;
+
+/// A store of `modules` on a module may rebind `sys.modules` itself.
+const MODULE_WRITES_OF_MODULES: &str = r#"import sys
+
+
+def f01_constant_on_a_module_from_get(name: str) -> None:
+    if (module := sys.modules.get(name)) is not None:
+        setattr(module, "flag", None)  # unknown:flag
+
+
+def f02_rebinds_modules(name: str, child: object) -> None:
+    setattr(sys.modules[name], "modules", child)
+"#;
+
+#[test]
+fn modules_from_sys_modules_hold_no_project_attribute() {
+    for (i, source) in [
+        MODULE_WRITES,
+        MODULE_WRITES_UNKNOWN_NAME,
+        MODULE_WRITES_OF_MODULES,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = Project::new(&format!("module_writes_{i}"));
+        p.write("pyproject.toml", CONFIG)
+            .write("pkg/__init__.py", "")
+            .write("pkg/model.py", "class Node:\n    flag: bool = False\n")
+            .write("pkg/m.py", source);
+        let diags = diagnostics(&p);
+        assert_eq!(reported(&diags), expected(source), "{i}: {diags:#?}");
+    }
 }
 
 const OWNERS: &str = r#"[project]
