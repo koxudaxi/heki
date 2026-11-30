@@ -27,7 +27,8 @@ others.
 📚 [Documentation](https://heki.koxudaxi.dev/) ·
 🚀 [Getting started](https://heki.koxudaxi.dev/getting-started/) ·
 📏 [Rules](https://heki.koxudaxi.dev/rules/) ·
-📜 [Contracts](https://heki.koxudaxi.dev/configuration/#contracts)
+📜 [Contracts](https://heki.koxudaxi.dev/configuration/#contracts) ·
+🤖 [Coding agents](https://heki.koxudaxi.dev/coding-agents/)
 
 [![PyPI](https://img.shields.io/pypi/v/heki)](https://pypi.org/project/heki/)
 [![Python versions](https://img.shields.io/pypi/pyversions/heki)](https://pypi.org/project/heki/)
@@ -36,6 +37,10 @@ others.
 
 ⚡ Try it in your project's root, without installing: `uvx heki check`. Then follow
 [Try it in 5 minutes](#-try-it-in-5-minutes).
+
+🤖 With coding agents: in our runs, an edit that passed the tests, Ruff and strict mypy still sent one
+SQL query per item through a helper in a file the agent did not edit. Every agent that wrote it that way
+rewrote it after heki's report. See [the measurements](https://heki.koxudaxi.dev/coding-agents/#what-agents-did-with-heki-measurements).
 
 ---
 
