@@ -8,7 +8,7 @@
 //! holds it while no code of the project stores it ([`ProjectDecls::field_holds_given`]).
 
 use super::binding::{self, Arguments, Bound};
-use super::sentinels::{init_left_on, named_value};
+use super::sentinels::{init_left_on, module_read, named_value};
 use super::stores::{AttrName, AttrOp, attr_op};
 use super::{
     CHA_CANDIDATE_LIMIT, ClassBinding, FunctionDecl, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES,
@@ -364,21 +364,35 @@ fn field_value(
     stores: &GlobalStores<'_>,
     by: Generated,
 ) -> Option<(FieldDefault, bool, Option<Box<Specifier>>)> {
-    let resolve = |name: &str| decls.resolve_dotted(name, true);
     let root = shape.inst(shape.copy_root(value)).map(|i| &i.kind);
-    let Some(InstKind::Call {
-        callee,
-        args,
-        kwargs,
-        star_from,
-        ..
-    }) = root
-    else {
-        let default = default_of(shape, value, decls, stores);
-        let read = by != Generated::Transform || default != FieldDefault::Other;
-        return read.then_some((default, false, None));
+    let (callee, args, kwargs, star_from) = match root {
+        Some(InstKind::Call {
+            callee,
+            args,
+            kwargs,
+            star_from,
+            ..
+        }) => (decls.resolve_dotted(callee, true), args, kwargs, star_from),
+        // `fields.model_field(...)`, `pkg.fields.model_field(...)`: a function of a module.
+        Some(InstKind::MethodCall {
+            recv,
+            method,
+            args,
+            kwargs,
+            star_from,
+            ..
+        }) => (
+            module_function(shape, *recv, method, decls),
+            args,
+            kwargs,
+            star_from,
+        ),
+        _ => {
+            let default = default_of(shape, value, decls, stores);
+            let read = by != Generated::Transform || default != FieldDefault::Other;
+            return read.then_some((default, false, None));
+        }
     };
-    let callee = resolve(callee);
     let transformed = by == Generated::Transform;
     let dataclass_field = callee.as_deref() == Some("dataclasses.field");
     if !transformed && !dataclass_field {
@@ -425,6 +439,31 @@ fn field_value(
         alias,
     };
     Some((default, false, Some(Box::new(specifier))))
+}
+
+/// The fqn of the function `method` of the module the global `recv` (a name or an attribute
+/// chain of one) an import binds names (`fields.model_field`, `pkg.fields.model_field`). Whether
+/// that is a module, and the function a project one, is for the readers of the fqn to say.
+fn module_function(
+    shape: &FnShape<'_>,
+    recv: VarId,
+    method: &str,
+    decls: &ModuleDecls,
+) -> Option<String> {
+    let mut attrs = Vec::new();
+    let mut at = recv;
+    while let Some(InstKind::AttrLoad { obj, attr, .. }) =
+        shape.inst(shape.copy_root(at)).map(|i| &i.kind)
+    {
+        attrs.push(attr.as_str());
+        at = *obj;
+    }
+    let mut fqn = decls.fixed_import(module_read(shape, at)?)?.clone();
+    for part in attrs.iter().rev().copied().chain([method]) {
+        fqn.push('.');
+        fqn.push_str(part);
+    }
+    Some(fqn)
 }
 
 /// What a field defaulting to `value` holds: `None`, a module-level name, a literal or a
@@ -559,8 +598,9 @@ impl ProjectDecls {
     /// `kw_only=`: the `True` / `False` literal default of its parameter of that name, as PEP 681
     /// lets a signature say (else the field is a parameter, keyword-only as the class says).
     /// `None` where heki does not read the signature: a project function with `typing.overload`
-    /// signatures (the one a call matches decides), definitions that differ, or a decorator that
-    /// may replace it; a class; and a callable outside the project other than
+    /// signatures (the one a call matches decides), definitions that differ or have other
+    /// literal `init` / `kw_only` defaults ([`FunctionDecl::flag_defaults_differ`]), a decorator
+    /// that may replace it, or a method (a specifier called through a class or an object); a class; and a callable outside the project other than
     /// `dataclasses.field`, whose `kw_only` default is no literal.
     fn specifier_defaults(&self, callee: &str) -> Option<OmittedFlags> {
         let decl = match self.symbol(callee) {
@@ -570,7 +610,12 @@ impl ProjectDecls {
             }
             _ => return None,
         };
-        if decl.overloaded || decl.definitions_differ || !decl.called_as_defined {
+        if decl.overloaded
+            || decl.definitions_differ
+            || decl.flag_defaults_differ
+            || decl.is_method
+            || !decl.called_as_defined
+        {
             return None;
         }
         let literal = |name: &str| {

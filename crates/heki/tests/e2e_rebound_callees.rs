@@ -1074,7 +1074,7 @@ async def rebound_on_a_branch(flag: bool) -> object:
     execute = conn.execute
     if flag:
         execute = other.execute
-    return execute("SELECT 1")
+    return execute("SELECT 1")  # EFF101 [heuristic]
 
 
 async def unknown_receiver(db) -> object:

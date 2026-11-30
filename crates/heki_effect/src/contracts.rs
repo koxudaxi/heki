@@ -194,7 +194,7 @@ pub trait Contracts: Debug + Send + Sync {
 
     /// Whether a contract names calling `symbol`, a function or class outside the project (a
     /// `call-owners` target or a boundary's `call-targets` entry names it, or a boundary forbids
-    /// `reads-environment` with the ecosystem catalog), or reading it (a call of a name a read
+    /// `reads-environment` or `writes-environment` with the ecosystem catalog), or reading it (a call of a name a read
     /// target names is no read of it, which the unmatched-entries check tells): its calls are
     /// kept (`FileSummary::external_accesses`).
     fn external_call(&self, symbol: &str) -> bool;
@@ -209,11 +209,12 @@ pub trait Contracts: Debug + Send + Sync {
 
     /// Whether a contract names writing `fqn`, an attribute of a module or class outside the
     /// project (`sys.stdin`, `pathlib.Path.home`) or a value there whose entries it writes
-    /// (`sys.modules`): a `write-owners` target names it.
+    /// (`sys.modules`): a `write-owners` target names it, or a boundary forbids
+    /// `writes-environment` and the ecosystem catalog tags it (`os.environ`).
     fn external_write(&self, fqn: &str) -> bool;
 
-    /// Whether some `write-owners` target names a name outside the project: without one, no
-    /// write is looked at for it.
+    /// Whether some `write-owners` target or `writes-environment` boundary names a name outside
+    /// the project: without one, no write is looked at for it.
     fn writes_external(&self) -> bool;
 
     /// Whether a `read-owners` or `write-owners` target has a module part naming a name of a

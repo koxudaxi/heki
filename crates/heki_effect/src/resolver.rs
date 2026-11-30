@@ -1189,6 +1189,12 @@ pub struct FunctionDecl {
     /// that bound the name, so the parameters listed here may not be those it binds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub definitions_differ: bool,
+    /// Another definition of the name (past the `typing.overload` signatures) has other literal
+    /// `True` / `False` defaults for `init` or `kw_only`: a call omitting one of them may take
+    /// either ([`ProjectDecls::specifier_defaults`] reads them; the parameters stay those of
+    /// the last definition for every other reader).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flag_defaults_differ: bool,
     /// The module has `typing.overload` signatures of the name: the parameters and defaults
     /// listed here are the implementation's, not those of the signature a call matches.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1571,8 +1577,9 @@ pub struct ModuleDecls {
     /// of the module (`stores::record`, [`kept_in_declarations`]).
     pub global_types: BTreeMap<String, Ty>,
     /// Module globals bound once, by the module body, to a dict display whose keys are string
-    /// literals and some of whose values are functions, classes, or instances whose fields hold
-    /// them, that nothing changes in
+    /// literals (or `**` of another table) and some of whose values are functions, classes, or
+    /// instances whose fields hold them, or to a `MappingProxyType` of such a display, that
+    /// nothing changes in
     /// place (`HANDLERS = {"create": create, "drop": drop}`): each key with its value's type
     /// (`None`: unknown), in order (`stores::record`). `HANDLERS["create"]` is that value
     /// ([`ProjectDecls::table`]).
@@ -5500,22 +5507,26 @@ impl ProjectDecls {
     }
 
     /// The instance the library module variable `fqn` holds for a read or a call of its member
-    /// `member` (`sys.stdout.write`): one of the class its stub annotation declares
-    /// (`typing.TextIO`), followed once. The one rule of a member of a module variable outside
-    /// the project, for result types and call targets alike. `None`, the variable staying the
-    /// object it names, under a project module; when the catalog names `fqn.member` in any of
-    /// its tables (`os.environ.copy`, `unittest.mock.patch.dict`), which answers first as for
+    /// `member` (`sys.stdout.write`), or, with no member, as the value passed on
+    /// (`logger.add(sys.stderr)`): one of the class its stub annotation declares
+    /// (`typing.TextIO`), followed once. The one rule of a module variable outside the project,
+    /// for result types, call targets, and argument classes alike. `None`, the variable staying
+    /// the object it names, under a project module; when the catalog names `fqn.member` in any
+    /// of its tables (`os.environ.copy`, `unittest.mock.patch.dict`), which answers first as for
     /// any name; and when a project module stores
     /// the variable's name through a receiver of no class heki knows (`sys.stdout = Tee()`),
     /// which may bind it to an object of another class.
     pub(crate) fn followed_module_variable(
         &self,
         fqn: &str,
-        member: &str,
+        member: Option<&str>,
         kb: &EffectiveEcosystemKb,
     ) -> Option<crate::types::Obj> {
-        let name = format!("{fqn}.{member}");
-        if self.in_project_module(fqn) || (!self.under_unread(&name) && kb.names_symbol(&name)) {
+        let named = member.is_some_and(|member| {
+            let name = format!("{fqn}.{member}");
+            !self.under_unread(&name) && kb.names_symbol(&name)
+        });
+        if self.in_project_module(fqn) || named {
             return None;
         }
         let declared = crate::stub_types::module_variable(kb.stubs(), fqn)?;
@@ -5798,7 +5809,8 @@ impl ProjectDecls {
     /// carries a transform or derives from a class carrying one, every class along M's MRO is a
     /// project class or `type`, `abc.ABCMeta`, `object`, and none defines or rebinds `__call__`
     /// (which runs instead of the generated constructor) or has a metaclass of its own (which may
-    /// add one).
+    /// add one), and no code binds `__call__` on a class object after its body
+    /// ([`Self::bound_after_body`]).
     pub(crate) fn metaclass_runs_code(&self, decl: &ClassDecl) -> bool {
         if !decl.custom_metaclass {
             return false;
@@ -5834,7 +5846,9 @@ impl ProjectDecls {
             }
             carries_transform |= d.transform.is_some();
         }
-        !carries_transform
+        // A store on a class object elsewhere (`cls.__call__ = hook` in a helper handed the
+        // metaclass) replaces the construction like a `__call__` the body defines.
+        !carries_transform || self.bound_after_body(&["__call__"])
     }
 
     /// Whether storing or deleting `attr` on an instance of the project class `class` may run
@@ -7541,7 +7555,16 @@ impl ProjectDecls {
         let (Some(i), Some(d)) = (t.obj(), declared.obj()) else {
             return declared.clone();
         };
-        if i.class != d.class {
+        // A mapping stored where a read-only `Mapping` is declared is the declared class, with
+        // the items the store says.
+        let read_only_view = matches!(
+            d.class.as_str(),
+            "typing.Mapping" | "collections.abc.Mapping"
+        ) && (matches!(
+            crate::types::generic(&i.class),
+            Some(crate::types::Generic::Map)
+        ) || i.class == "types.MappingProxyType");
+        if i.class != d.class && !read_only_view {
             return declared.clone();
         }
         let slot = |a: &Elem, b: &Elem| match (a, b) {
@@ -9342,6 +9365,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     }
     let captured_params = crate::infer::captured_params(input.ir);
     let differing = differing_definitions(input.ir, &decls);
+    let flags_differing = differing_flag_defaults(input.ir);
     let overloaded: FxHashSet<&str> = (input.ir.functions.iter())
         .filter(|f| is_summarized_function(f) && is_overload(f))
         .map(|f| f.qualname.as_str())
@@ -9396,6 +9420,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             is_generator: is_generator_function(f, &decls),
             called_as_defined: is_called_as_defined(f, &decls),
             definitions_differ: differing.contains(f.qualname.as_str()),
+            flag_defaults_differ: flags_differing.contains(f.qualname.as_str()),
             overloaded: overloaded.contains(f.qualname.as_str()),
             is_property: getters_only[f.qualname.as_str()],
             readonly_params,
@@ -11730,6 +11755,30 @@ fn differing_definitions<'i>(ir: &'i ModuleIr, decls: &ModuleDecls) -> FxHashSet
     out
 }
 
+/// The qualnames of `ir` with definitions whose literal `True` / `False` defaults of the
+/// parameters `init` and `kw_only` differ ([`FunctionDecl::flag_defaults_differ`]), past the
+/// `typing.overload` signatures. A parameter one definition lacks is no literal there.
+fn differing_flag_defaults(ir: &ModuleIr) -> FxHashSet<&str> {
+    let flags = |f: &IrFunction| {
+        ["init", "kw_only"].map(|name| {
+            let default = f.params.iter().find(|p| p.name == name)?.default.as_ref()?;
+            match crate::guards::literal_fact(default)?.literal {
+                Some(LiteralValue::Bool(flag)) => Some(flag),
+                _ => None,
+            }
+        })
+    };
+    let mut first: FxHashMap<&str, [Option<bool>; 2]> = FxHashMap::default();
+    let mut out = FxHashSet::default();
+    for f in (ir.functions.iter()).filter(|f| is_summarized_function(f) && !is_overload(f)) {
+        let seen = *first.entry(f.qualname.as_str()).or_insert_with(|| flags(f));
+        if seen != flags(f) {
+            out.insert(f.qualname.as_str());
+        }
+    }
+    out
+}
+
 /// Pass 2: Priority 3 class attribute types and module global instance types.
 fn complete_decls(
     input: &ModuleInput<'_>,
@@ -12204,11 +12253,13 @@ pub(crate) fn literal_value(literal: &ConstLiteral) -> Option<LiteralValue> {
 /// `globals` gives, [`TypeCtx::module_constant`]), the class `class_of` gives it, the flags it
 /// sets through the named objects `name_of` gives its operands, and whether it names a file
 /// ([`names_a_file`], `files` giving the module constants that do,
-/// [`TypeCtx::names_file_constant`]).
+/// [`TypeCtx::names_file_constant`]). A library module variable passed as it is has the class
+/// `variable_class` gives its name ([`ProjectDecls::followed_module_variable`]).
 pub(crate) fn arg_fact<'i>(
     def: impl Fn(VarId) -> Option<&'i Inst>,
     class_of: impl Fn(VarId) -> Option<String>,
     name_of: impl Fn(VarId) -> Option<String>,
+    variable_class: &dyn Fn(&str) -> Option<String>,
     globals: &dyn Fn(&Inst) -> Option<LiteralValue>,
     files: &dyn Fn(&Inst) -> bool,
     var: VarId,
@@ -12216,7 +12267,7 @@ pub(crate) fn arg_fact<'i>(
     ArgFact {
         literal: literal(&def, globals, var),
         names_file: names_a_file(&def, &name_of, globals, files, var),
-        class: class_of(var),
+        class: class_of(var).or_else(|| variable_class(&name_of(var)?)),
         flags: set_flags(&def, &name_of, var),
         ..ArgFact::default()
     }
@@ -13282,6 +13333,26 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// The callees a call of `value` runs one of, when it is one of several library functions or
+    /// classes (`{"a": len, "b": sorted}[key]`, `frozenset if a else set`): each of them. `None`
+    /// when it is not such a value, or one of them is a project function or is unresolved (a
+    /// value set heki cannot list stays one call heki does not resolve).
+    pub(crate) fn alternative_callees(&self, value: &Val) -> Option<Vec<Callee>> {
+        let Val::OneOf(fqns) = value else {
+            return None;
+        };
+        let mut out: Vec<Callee> = Vec::new();
+        for fqn in fqns.iter() {
+            let external @ Callee::External(_) = self.call_targets(Some(Recv::Ref(fqn))) else {
+                return None;
+            };
+            if !out.contains(&external) {
+                out.push(external);
+            }
+        }
+        (out.len() > 1).then_some(out)
+    }
+
     /// The classes a call or a property read on `value` dispatches on, class by class: the
     /// members of a union, the structural implementations of a protocol; `None` for a value of
     /// one class (or none) resolved as such.
@@ -13626,7 +13697,7 @@ impl<'a> TypeCtx<'a> {
     fn followed_class(&self, fqn: &str, method: &str) -> Option<String> {
         let declared = self
             .project
-            .followed_module_variable(fqn, method, self.kb)?;
+            .followed_module_variable(fqn, Some(method), self.kb)?;
         Some(declared.class)
     }
 

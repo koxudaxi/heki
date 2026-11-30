@@ -28,7 +28,7 @@ use crate::one_at_a_time;
 use crate::order_flow;
 use crate::ownership::{self, LocalOrigins, Origins, ParamRole, ReturnOrigins, Source};
 use crate::partial::Partial;
-use crate::patches::{self, Holder, Name, Named, PatchWrite};
+use crate::patches::{self, Holder, ItemContainer, Name, Named, PatchWrite};
 use crate::readonly::{
     self, ContainerKind, ContractSharing, Derivation, ItemFlow, ProtectedReturn, ResultCache,
     ReturnStep, ReturnedItems, container_mutator,
@@ -1053,6 +1053,9 @@ struct Extractor<'a> {
     /// calls, has as its targets every implementation it can run, by position
     /// ([`Self::targets_complete_at`]).
     held_calls_complete: FxHashMap<Position, bool>,
+    /// The calls of a value that is one of several callables (`step = keep if deep else
+    /// obj.method`): each alternative's site is one the call may not run, so none is complete.
+    alternative_calls: FxHashSet<Position>,
     /// The project calls (`Call` / `MethodCall`), for the sites of the objects they return.
     project_calls: Vec<ProjectCall>,
     contracts: Option<&'a dyn Contracts>,
@@ -1537,6 +1540,7 @@ impl<'a> Extractor<'a> {
             sites: Vec::new(),
             callees: FxHashMap::default(),
             held_calls_complete: FxHashMap::default(),
+            alternative_calls: FxHashSet::default(),
             project_calls: Vec::new(),
             own_line: OnceCell::new(),
             lambdas: OnceCell::new(),
@@ -1775,6 +1779,11 @@ impl<'a> Extractor<'a> {
             |d| self.defs.get(&d).copied(),
             |c| self.instance_of(c),
             name_of,
+            &|fqn| {
+                (self.cx.project)
+                    .followed_module_variable(fqn, None, self.cx.kb)
+                    .map(|o| o.class)
+            },
             &|inst| self.cx.module_constant(inst, &name_of),
             &|inst| self.cx.names_file_constant(inst, &name_of),
             var,
@@ -4768,6 +4777,13 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// The module or class outside the project `var` holds by name, whose entries a change of
+    /// the container it is changes ([`Self::named_holder`]).
+    fn outside_holder(&self, var: VarId) -> Option<&str> {
+        self.named_holder(var)
+            .and_then(|(holder, project)| (!project).then_some(holder))
+    }
+
     /// Record a write of `kind` of the name `attr` on `var`'s object, when it is a project
     /// module or a module or class outside the project and a contract names the name. A
     /// module's own body binding its names defines them: it writes through no module object.
@@ -6153,6 +6169,17 @@ impl<'a> Extractor<'a> {
                 // `self.items |= other` changes the container before storing it back.
                 self.container_change(*lhs, ContainerChange::Resizes, span);
             }
+            // `os.environ |= d`: the in-place operator of a container outside the project
+            // changes its entries; the store back binds the name again.
+            InstKind::BinOp {
+                op,
+                lhs,
+                in_place: true,
+                ..
+            } if self.outside_holder(*lhs).is_some() => {
+                let key = (None, EntryKey::Written);
+                self.container_mut(*lhs, op.in_place_method(), false, None, key, span);
+            }
             // A value stored in a module global or a closure variable outlives the call.
             InstKind::StoreGlobal { name, value } => {
                 self.note_escape(*value);
@@ -6317,126 +6344,28 @@ impl<'a> Extractor<'a> {
                 {
                     self.child_iteration(bb, FunctionId(id), *iterable, span);
                 }
-                // `make = functools.partial(f, ...); make(...)` calls `f` here.
-                let passed = Passed::written(args, kwargs, *star_from);
-                if let Some(v) = callee_var.filter(|v| self.val(*v).is_none())
-                    && let Some(partial) = self
-                        .partial(v)
-                        .and_then(|p| p.called_with(passed.args, passed.kwargs, passed.star_from))
-                {
-                    let (target, recv_var) = self.callable_callee(partial.callable);
-                    let complete = self.callable_targets_complete(partial.callable, &target);
-                    self.held_calls_complete.insert((bb, index), complete);
-                    let (recv, recv_is_self) = match recv_var {
-                        Some(r) => {
-                            let (origin, is_self) = self.receiver(r, bb);
-                            (Some(origin), is_self)
-                        }
-                        None => (None, false),
-                    };
-                    if self.references {
-                        // The callable the object holds is called here: its use there is a
-                        // call, not a reference.
-                        self.handed.extend(partial.calls.iter().copied());
-                    }
-                    let held = self.held_keywords(partial.callable);
-                    let call = Call {
-                        dst: Some(*dst),
-                        value: Some(partial.callable),
-                        recv,
-                        recv_var,
-                        args: &partial.args,
-                        kwargs: &partial.kwargs,
-                        star_from: partial.star_from,
-                        args_at: None,
-                        is_awaited: *is_awaited,
-                        recv_is_self,
-                        constructs: self.class_called(partial.callable),
-                        per_item: None,
-                        held: &held,
-                        span,
-                    };
-                    self.call_inst((bb, index), callee, target, &call);
-                    return;
-                }
-                let callee_val = callee_var.and_then(|v| self.val(v));
-                // `m = obj.method; m(...)` and `getattr(obj, "method")(...)` call a method of
-                // the receiver, as `obj.method(...)` does.
-                if callee_val.is_none()
-                    && let Some(held) = *callee_var
-                    && let Some((recv, method)) = self.bound_method(held)
-                {
-                    let target = self.method_callee(recv, &method);
-                    let complete = self.callable_targets_complete(held, &target);
-                    self.held_calls_complete.insert((bb, index), complete);
-                    self.unresolved_access(&method, Access::Call, recv, span);
-                    let (recv_origin, recv_is_self) = self.receiver(recv, bb);
-                    let held = self.cx.method_keywords(self.val(recv), &method);
-                    let call = Call {
-                        dst: Some(*dst),
-                        value: *callee_var,
-                        recv: Some(recv_origin),
-                        recv_var: Some(recv),
-                        args,
-                        kwargs,
-                        star_from: *star_from,
-                        args_at: Some(0),
-                        is_awaited: *is_awaited,
-                        recv_is_self,
-                        constructs: None,
-                        per_item: None,
-                        held: &held,
-                        span,
-                    };
-                    self.call_inst((bb, index), &method, target, &call);
-                    return;
-                }
-                // A partial object read here (`TABLE[kind](x)`) calls its callable.
-                let partial = match (callee_val, callee_var) {
-                    (None, Some(v)) => self.typed_partial(*v),
-                    _ => None,
-                };
-                let callable = callee_val.or(partial.as_ref().map(|p| &p.callable));
-                let held = match &partial {
-                    Some(p) => p.keywords.clone(),
-                    None => self.cx.called_keywords(callable),
-                };
-                let target = match (callee_var, &partial) {
-                    (Some(_), Some(p)) => {
-                        let named = |c: &str| self.cx.call_targets(Some(Recv::Ref(c)));
-                        (self.cx).partial_targets(&p.names, p.held, &p.keywords, named)
-                    }
-                    (Some(_), None) => self.cx.resolve_call(callable),
-                    // Non-inlined comprehension (Python 3.11, `__comp_<function id>`) runs
-                    // immediately.
-                    (None, _) => callee
-                        .strip_prefix("__comp_")
-                        .and_then(|n| n.parse::<u32>().ok())
-                        .map_or(Callee::Unresolved, |id| self.child_callee(FunctionId(id))),
-                };
-                if partial.is_some() {
-                    let complete = self.cx.call_targets_complete(callable, &target);
-                    self.held_calls_complete.insert((bb, index), complete);
-                }
-                let constructs = self.construction(kind);
-                let call = Call {
-                    dst: Some(*dst),
-                    value: *callee_var,
-                    recv: None,
-                    recv_var: None,
+                let parts = CallParts {
+                    kind,
+                    dst,
+                    callee,
                     args,
                     kwargs,
-                    star_from: *star_from,
-                    args_at: Some(0),
-                    is_awaited: *is_awaited,
-                    recv_is_self: false,
-                    constructs,
-                    per_item: None,
-                    held: &held,
+                    star_from,
+                    is_awaited,
                     span,
                 };
-                self.deep_copy(&target, call.passed(), span);
-                self.call_inst((bb, index), callee, target, &call);
+                match callee_var.and_then(|v| self.value_alternatives(v)) {
+                    Some(alternatives) => {
+                        self.alternative_calls.insert((bb, index));
+                        for alternative in alternatives {
+                            self.call_value((bb, index), &Some(alternative), &parts);
+                        }
+                        // Each alternative recorded its own targets: no one of them is the call's.
+                        self.callees.insert((bb, index), Callee::Unresolved);
+                        self.held_calls_complete.insert((bb, index), false);
+                    }
+                    None => self.call_value((bb, index), callee_var, &parts),
+                }
             }
             // A generator expression's body runs where it is consumed — almost always
             // immediately in the creating frame (`sum(f(x) for x in xs)`).
@@ -6494,6 +6423,162 @@ impl<'a> Extractor<'a> {
             }
             _ => {}
         }
+    }
+
+    /// A call of `callee_var` (a variable holding the value called, or none for a name no value
+    /// holds) at `(bb, index)`: a `functools.partial` object's callable, a bound method, or the
+    /// value's targets.
+    fn call_value(
+        &mut self,
+        (bb, index): Position,
+        callee_var: &Option<VarId>,
+        parts: &CallParts<'a>,
+    ) {
+        let CallParts {
+            kind,
+            dst,
+            callee,
+            args,
+            kwargs,
+            star_from,
+            is_awaited,
+            span,
+        } = *parts;
+        // `make = functools.partial(f, ...); make(...)` calls `f` here.
+        let passed = Passed::written(args, kwargs, *star_from);
+        if let Some(v) = callee_var.filter(|v| self.val(*v).is_none())
+            && let Some(partial) = self
+                .partial(v)
+                .and_then(|p| p.called_with(passed.args, passed.kwargs, passed.star_from))
+        {
+            let (target, recv_var) = self.callable_callee(partial.callable);
+            let complete = self.callable_targets_complete(partial.callable, &target);
+            self.held_calls_complete.insert((bb, index), complete);
+            let (recv, recv_is_self) = match recv_var {
+                Some(r) => {
+                    let (origin, is_self) = self.receiver(r, bb);
+                    (Some(origin), is_self)
+                }
+                None => (None, false),
+            };
+            if self.references {
+                // The callable the object holds is called here: its use there is a
+                // call, not a reference.
+                self.handed.extend(partial.calls.iter().copied());
+            }
+            let held = self.held_keywords(partial.callable);
+            let call = Call {
+                dst: Some(*dst),
+                value: Some(partial.callable),
+                recv,
+                recv_var,
+                args: &partial.args,
+                kwargs: &partial.kwargs,
+                star_from: partial.star_from,
+                args_at: None,
+                is_awaited: *is_awaited,
+                recv_is_self,
+                constructs: self.class_called(partial.callable),
+                per_item: None,
+                held: &held,
+                span,
+            };
+            self.call_inst((bb, index), callee, target, &call);
+            return;
+        }
+        let callee_val = callee_var.and_then(|v| self.val(v));
+        // `m = obj.method; m(...)` and `getattr(obj, "method")(...)` call a method of
+        // the receiver, as `obj.method(...)` does.
+        if callee_val.is_none()
+            && let Some(held) = *callee_var
+            && let Some((recv, method)) = self.bound_method(held)
+        {
+            let target = self.method_callee(recv, &method);
+            let complete = self.callable_targets_complete(held, &target);
+            self.held_calls_complete.insert((bb, index), complete);
+            self.unresolved_access(&method, Access::Call, recv, span);
+            let (recv_origin, recv_is_self) = self.receiver(recv, bb);
+            let held = self.cx.method_keywords(self.val(recv), &method);
+            let call = Call {
+                dst: Some(*dst),
+                value: *callee_var,
+                recv: Some(recv_origin),
+                recv_var: Some(recv),
+                args,
+                kwargs,
+                star_from: *star_from,
+                args_at: Some(0),
+                is_awaited: *is_awaited,
+                recv_is_self,
+                constructs: None,
+                per_item: None,
+                held: &held,
+                span,
+            };
+            self.call_inst((bb, index), &method, target, &call);
+            return;
+        }
+        // A partial object read here (`TABLE[kind](x)`) calls its callable.
+        let partial = match (callee_val, callee_var) {
+            (None, Some(v)) => self.typed_partial(*v),
+            _ => None,
+        };
+        let callable = callee_val.or(partial.as_ref().map(|p| &p.callable));
+        let held = match &partial {
+            Some(p) => p.keywords.clone(),
+            None => self.cx.called_keywords(callable),
+        };
+        let target = match (callee_var, &partial) {
+            (Some(_), Some(p)) => {
+                let named = |c: &str| self.cx.call_targets(Some(Recv::Ref(c)));
+                (self.cx).partial_targets(&p.names, p.held, &p.keywords, named)
+            }
+            (Some(_), None) => self.cx.resolve_call(callable),
+            // Non-inlined comprehension (Python 3.11, `__comp_<function id>`) runs
+            // immediately.
+            (None, _) => callee
+                .strip_prefix("__comp_")
+                .and_then(|n| n.parse::<u32>().ok())
+                .map_or(Callee::Unresolved, |id| self.child_callee(FunctionId(id))),
+        };
+        // One of several library functions or classes (`{"a": len, "b": sorted}[key](x)`) is
+        // each of them: a call of a join no single callee covers runs one of its alternatives.
+        let alternatives = match (&target, callable, &partial) {
+            (Callee::Unresolved, Some(value), None) => self.cx.alternative_callees(value),
+            _ => None,
+        };
+        if partial.is_some() {
+            let complete = self.cx.call_targets_complete(callable, &target);
+            self.held_calls_complete.insert((bb, index), complete);
+        }
+        let constructs = self.construction(kind);
+        let call = Call {
+            dst: Some(*dst),
+            value: *callee_var,
+            recv: None,
+            recv_var: None,
+            args,
+            kwargs,
+            star_from: *star_from,
+            args_at: Some(0),
+            is_awaited: *is_awaited,
+            recv_is_self: false,
+            constructs,
+            per_item: None,
+            held: &held,
+            span,
+        };
+        self.deep_copy(&target, call.passed(), span);
+        let Some(alternatives) = alternatives else {
+            self.call_inst((bb, index), callee, target, &call);
+            return;
+        };
+        self.alternative_calls.insert((bb, index));
+        for alternative in alternatives {
+            self.call_inst((bb, index), callee, alternative, &call);
+        }
+        self.callees.insert((bb, index), Callee::Unresolved);
+        self.held_calls_complete.insert((bb, index), false);
     }
 
     /// A non-reentrant lock `kind` takes (`LockFacts::acquires`), with the guards on the
@@ -7733,6 +7818,12 @@ impl<'a> Extractor<'a> {
         span: Span,
     ) {
         self.change_object(var, span);
+        // `os.environ.update(d)`, `sys.modules[name] = m`: the entries of a container outside
+        // the project, of the changed entry's key when the change names one.
+        if let Some(holder) = self.outside_holder(var) {
+            let holder = holder.to_owned();
+            self.external_write(holder, item_key.0.clone(), WriteKind::ContainerMut, span);
+        }
         if let Some(attr) = self.self_attr_alias.get(&var).cloned() {
             self.summary.mutates_self_attrs.insert(AttrKeyPath {
                 attr,
@@ -7859,10 +7950,12 @@ impl<'a> Extractor<'a> {
             return;
         }
         // The changed entry's key matters only for a typed attribute's container, the items of
-        // an instance, or a parameter, which a caller may hand either.
+        // an instance, a parameter, which a caller may hand either, or a container outside the
+        // project (`sys.modules["pkg.api"] = m`).
         let item_key = if self.obj_attr_alias.contains_key(&obj)
             || self.items_of(obj).is_some()
             || self.ownership && matches!(self.param_alias.get(&obj), Some((_, None)))
+            || self.outside_holder(obj).is_some()
         {
             self.entry_key(key_const, index)
         } else {
@@ -7873,16 +7966,6 @@ impl<'a> Extractor<'a> {
         } else {
             "__setitem__"
         };
-        // `sys.modules["pkg.api"] = m`: an entry of a constant key under a name outside the
-        // project.
-        if let Some((holder, false)) = self.named_holder(obj)
-            && let Some(key) = key_const
-                .map(str::to_owned)
-                .or_else(|| self.resolved_str(index))
-        {
-            let holder = holder.to_owned();
-            self.external_write(holder, Some(key), WriteKind::ContainerMut, span);
-        }
         if self.unknown_class(obj) {
             let key = self.key_of(key_const, index);
             self.unresolved(
@@ -7938,7 +8021,8 @@ impl<'a> Extractor<'a> {
                     && (self.obj_attr_alias.contains_key(&recv)
                         || self.items_of(recv).is_some()
                         || self.ownership
-                            && matches!(self.param_alias.get(&recv), Some((_, None)))) =>
+                            && matches!(self.param_alias.get(&recv), Some((_, None)))
+                        || self.outside_holder(recv).is_some()) =>
             {
                 self.entry_key(None, *a)
             }
@@ -9720,6 +9804,9 @@ impl<'a> Extractor<'a> {
     /// (those its callee was resolved with); for a call of a held callable, those of the call
     /// it was resolved to ([`Self::held_calls_complete`]).
     fn targets_complete_at(&self, (bb, index): Position) -> bool {
+        if self.alternative_calls.contains(&(bb, index)) {
+            return false;
+        }
         if let Some(&complete) = self.held_calls_complete.get(&(bb, index)) {
             return complete;
         }
@@ -9739,6 +9826,65 @@ impl<'a> Extractor<'a> {
                 true
             }
             None => false,
+        }
+    }
+
+    /// The values a call of `var` may call, when `var` joins several (an if-expression, `or`, or
+    /// an assignment expression of them: `step = keep if deep else obj.method`) and heki types the
+    /// join as none: every input, a join among them followed, when each is a function, class, or
+    /// bound method a call resolves. `None` when `var` is not such a join, an input is not
+    /// resolved, or there are more than [`MAX_ALTERNATIVES`].
+    fn value_alternatives(&self, var: VarId) -> Option<Vec<VarId>> {
+        use heki_ir::walk::{Answer, Budget, Visit, reach};
+        let joins = |v: VarId| self.val(v).is_none() && self.inferred.ty(v).is_none();
+        let resolved = |callee: Callee| !matches!(callee, Callee::Unresolved | Callee::TooMany(_));
+        let is_phi = |v: VarId| self.guard_inputs().phi(self.shape.copy_root(v)).is_some();
+        if !joins(var) || !is_phi(var) {
+            return None;
+        }
+        let budget = Budget::of_function(
+            "heki_effect::summary::Extractor::value_alternatives",
+            self.f,
+        );
+        let mut out = Vec::new();
+        let mut libraries: Option<bool> = None;
+        let failed = reach(
+            &budget,
+            [var],
+            |v, next| {
+                self.phi_inputs(self.shape.copy_root(v), next);
+            },
+            |v| {
+                if joins(v) && is_phi(v) {
+                    return Visit::Expand;
+                }
+                let callee = match self.bound_method(v) {
+                    Some((recv, method)) => self.method_callee(recv, &method),
+                    None if self.partial(v).is_some() => return Visit::Stop(()),
+                    None => self
+                        .val(v)
+                        .map_or(Callee::Unresolved, |val| self.cx.resolve_call(Some(val))),
+                };
+                // Project functions and library functions together are a value set heki does
+                // not list.
+                let external = matches!(callee, Callee::External(_));
+                if !resolved(callee) || out.len() == MAX_ALTERNATIVES {
+                    return Visit::Stop(());
+                }
+                if *libraries.get_or_insert(external) != external {
+                    return Visit::Stop(());
+                }
+                out.push(self.shape.copy_root(v));
+                Visit::Prune
+            },
+        );
+        match failed {
+            Answer::Known(None) => {
+                out.sort_by_key(|v| v.0);
+                out.dedup();
+                Some(out)
+            }
+            _ => None,
         }
     }
 
@@ -10238,18 +10384,30 @@ impl<'a> Extractor<'a> {
             let string = |a: &str| constant(a).map(Some);
             let writes = patches::patch_writes(patch, &args, &kwargs, string);
             for write in writes {
-                let (PatchWrite::Attr { holder, name, .. } | PatchWrite::Items { holder, name }) =
-                    write;
+                let items = matches!(write, PatchWrite::Items { .. });
+                let (PatchWrite::Attr { holder, name, .. }
+                | PatchWrite::Items { holder, name, .. }) = write;
                 let name = match name {
                     Name::Arg(a) => constant(a),
                     name => name.named(),
                 };
                 let holder = match holder {
+                    // A namespace (`vars(pkg.api)`, `pkg.api.__dict__`) whose names the
+                    // decorator's text does not give: an unresolved write.
+                    Holder::Arg(a) if items && namespace_text(a) => Holder::Unknown,
                     Holder::Arg(a) => module
                         .resolve_dotted(a, false)
                         .map_or(Holder::Unknown, Holder::Dotted),
                     Holder::Dotted(d) => Holder::Dotted(d),
                     Holder::Unknown => Holder::Unknown,
+                };
+                // The object `patch.dict(os.environ, ...)` is given is the container, which the
+                // string spelling names as its holder and its name.
+                let (holder, name) = match (&holder, items && name.is_none()) {
+                    (Holder::Dotted(d), true) if let Some((holder, name)) = d.rsplit_once('.') => {
+                        (Holder::Dotted(holder.to_owned()), Some(name.to_owned()))
+                    }
+                    _ => (holder, name),
                 };
                 let kind = if patch.writes == heki_kb::PatchWrites::Items {
                     WriteKind::ContainerMut
@@ -10305,14 +10463,39 @@ impl<'a> Extractor<'a> {
             PatchWrite::Attr { holder, name, .. } => {
                 self.named_patch(&holder, name.named().as_deref(), kind, span);
             }
+            // `patch.dict(d, values, k=v)` stores items into a container known to hold them, as
+            // subscript stores do: into a namespace, the names `values` and the keywords give;
+            // into a container of unknown class, items heki cannot tie.
             PatchWrite::Items {
                 holder: Holder::Arg(obj),
+                values,
+                keys,
                 ..
-            } => {
-                let key = (None, EntryKey::Written);
-                self.container_mut(obj, "update", true, None, key, span);
-            }
-            PatchWrite::Items { holder, name } => {
+            } => match self.dict_of.get(&obj).cloned() {
+                Some(owner) => {
+                    let keys = keys.into_iter().map(|key| match key {
+                        Name::Named(key) => AttrName::Named(key.into()),
+                        _ => AttrName::Unknown,
+                    });
+                    let names: Vec<AttrName<'_>> = values
+                        .map(|v| self.update_keys(v))
+                        .into_iter()
+                        .chain(keys)
+                        .collect();
+                    for name in names {
+                        self.write_named(owner.clone(), &name, false, WriteKind::DictDirect, span);
+                    }
+                }
+                None => {
+                    if self.unknown_class(obj) {
+                        let kind = WriteKind::ContainerMut;
+                        self.unresolved(Unresolved::Items(None), Some(obj), kind, span);
+                    }
+                    let key = (None, EntryKey::Written);
+                    self.container_mut(obj, "update", true, None, key, span);
+                }
+            },
+            PatchWrite::Items { holder, name, .. } => {
                 let kind = WriteKind::ContainerMut;
                 self.named_patch(&holder, name.named().as_deref(), kind, span);
             }
@@ -10382,9 +10565,23 @@ impl<'a> Extractor<'a> {
                 for write in writes {
                     self.patch_write(write, patch.deletes, span);
                 }
-                if let Some((container, key)) = patches::patch_item(patch, args) {
+                if let Some((container, key)) = patches::patch_item(patch, args, &kwargs) {
                     let key_const = self.resolved_str(key);
-                    self.subscript_write(container, key_const.as_deref(), key, patch.deletes, span);
+                    match container {
+                        ItemContainer::Arg(container) => {
+                            let deletes = patch.deletes;
+                            self.subscript_write(
+                                container,
+                                key_const.as_deref(),
+                                key,
+                                deletes,
+                                span,
+                            );
+                        }
+                        ItemContainer::Library(container) => {
+                            self.external_write(container, key_const, WriteKind::ContainerMut, span)
+                        }
+                    }
                 }
             }
         }
@@ -10928,6 +11125,9 @@ impl<'a> Extractor<'a> {
 /// The method calls [`Extractor::receiver_root`] follows back from a receiver, at most.
 const MAX_RECEIVER_CALLS: usize = 8;
 
+/// The most values a join of callables is followed to ([`Extractor::value_alternatives`]).
+const MAX_ALTERNATIVES: usize = 8;
+
 /// Whether a catalog call that does its effects as `emits` says has effect `e` on every call:
 /// a database effect only where it is done on every call, except that a SQLite connection that
 /// may be in memory sends its statements without waiting; file system I/O only where the call
@@ -11106,6 +11306,19 @@ struct RaisedClass {
     /// parameter).
     span: Span,
     statement: Span,
+}
+
+/// The written parts of a `Call` instruction ([`Extractor::call_value`]).
+#[derive(Clone, Copy)]
+struct CallParts<'a> {
+    kind: &'a InstKind,
+    dst: &'a VarId,
+    callee: &'a str,
+    args: &'a [VarId],
+    kwargs: &'a [(Option<String>, VarId)],
+    star_from: &'a Option<u8>,
+    is_awaited: &'a bool,
+    span: Span,
 }
 
 /// One call instruction as [`Extractor::call`] sees it.
@@ -11887,4 +12100,11 @@ struct HandedRun<'d> {
     value: VarId,
     called: Option<bool>,
     members: Vec<(&'d str, bool)>,
+}
+
+/// Whether the argument text `text` spells the namespace of an object (`vars(pkg.api)`,
+/// `pkg.api.__dict__`).
+fn namespace_text(text: &str) -> bool {
+    let text = text.trim();
+    text.ends_with(".__dict__") || text.starts_with("vars(") && text.ends_with(')')
 }

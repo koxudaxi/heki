@@ -1,8 +1,8 @@
 //! The writes of the library calls that replace an attribute or an item of another object
 //! (`[[patches]]`, [`Patch`]): `monkeypatch.setattr(obj, "run", f)` writes `obj.run` as
-//! `setattr(obj, "run", f)` does, and `mock.patch("pkg.api.run")` writes the global `run` of
-//! `pkg.api`. The one reading of the rows, for the write sites of the contracts and for the
-//! types of what the call stores.
+//! `setattr(obj, "run", f)` does, `mock.patch("pkg.api.run")` writes the global `run` of
+//! `pkg.api`, and `monkeypatch.setenv("K", v)` the entry `K` of `os.environ`. The one reading of
+//! the rows, for the write sites of the contracts and for the types of what the call stores.
 
 use crate::resolver::{ProjectDecls, Symbol};
 use heki_kb::{Patch, PatchWrites};
@@ -45,24 +45,66 @@ pub(crate) enum PatchWrite<A> {
         name: Name<A>,
         value: Option<A>,
     },
-    /// Items of the container `holder.name` holds or `holder` is, changed in place.
-    Items { holder: Holder<A>, name: Name<A> },
+    /// Items of the container `holder.name` holds or `holder` is, changed in place: updated from
+    /// the mapping `values`, then under the keys the call's other keywords give
+    /// (`patch.dict(d, a=1)`; `Name::Unknown` for a `**` argument).
+    Items {
+        holder: Holder<A>,
+        name: Name<A>,
+        values: Option<A>,
+        keys: Vec<Name<A>>,
+    },
 }
 
-fn argument<A: Copy>(args: &[A], at: Option<usize>) -> Option<A> {
-    at.and_then(|i| args.get(i).copied())
+fn argument<A: Copy>(slots: &[Option<A>], at: Option<usize>) -> Option<A> {
+    at.and_then(|i| slots.get(i).copied().flatten())
 }
 
-/// The container and the key of the item a call of an item row (`monkeypatch.setitem(d, k, v)`)
-/// replaces or deletes.
-pub(crate) fn patch_item<A: Copy>(patch: &Patch, args: &[A]) -> Option<(A, A)> {
+/// The arguments of a call of `patch`'s callable by position: the positional ones, then each
+/// keyword at the position of the parameter it names (`mock.patch(target="pkg.api.run")`,
+/// `monkeypatch.setenv(name="K", value="v")`), as Python binds them.
+fn slots<A: Copy>(patch: &Patch, args: &[A], kwargs: &[(Option<&str>, A)]) -> Vec<Option<A>> {
+    let mut slots: Vec<Option<A>> = args.iter().copied().map(Some).collect();
+    for (keyword, value) in kwargs {
+        let Some(at) = keyword.and_then(|k| patch.parameters.iter().position(|p| p == k)) else {
+            continue;
+        };
+        if slots.len() <= at {
+            slots.resize(at + 1, None);
+        }
+        slots[at].get_or_insert(*value);
+    }
+    slots
+}
+
+/// The container and the key of the item a call of an item row replaces or deletes: an argument
+/// (`monkeypatch.setitem(d, k, v)`), or the library container the row names
+/// (`monkeypatch.setenv(k, v)` changes `os.environ`).
+pub(crate) fn patch_item<A: Copy>(
+    patch: &Patch,
+    args: &[A],
+    kwargs: &[(Option<&str>, A)],
+) -> Option<(ItemContainer<A>, A)> {
     (patch.writes == PatchWrites::Item).then_some(())?;
-    argument(args, patch.object).zip(argument(args, patch.name))
+    let slots = slots(patch, args, kwargs);
+    let container = match &patch.container {
+        Some(dotted) => ItemContainer::Library(dotted.clone()),
+        None => ItemContainer::Arg(argument(&slots, patch.object)?),
+    };
+    Some((container, argument(&slots, patch.name)?))
+}
+
+/// The container whose item a call of an item row changes ([`patch_item`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ItemContainer<A> {
+    Arg(A),
+    /// A library container by its full dotted name (`os.environ`).
+    Library(String),
 }
 
 /// What the call of `patch`'s callable with `args` and `kwargs` replaces. `string` tells whether
-/// an argument is a string, with the constant it holds when heki can read it. A string target is the dotted spelling unless the object
-/// spelling is complete: pytest reads `monkeypatch.setattr("a.b", f)` as a dotted target and
+/// an argument is a string, with the constant it holds when heki can read it. A string target
+/// is the dotted spelling unless the object spelling is complete: pytest reads `monkeypatch.setattr("a.b", f)` as a dotted target and
 /// `monkeypatch.setattr("text", "upper", f)` as an attribute of a string.
 pub(crate) fn patch_writes<A: Copy>(
     patch: &Patch,
@@ -70,26 +112,20 @@ pub(crate) fn patch_writes<A: Copy>(
     kwargs: &[(Option<&str>, A)],
     string: impl Fn(A) -> Option<Option<String>>,
 ) -> Vec<PatchWrite<A>> {
-    let keyword = |name: Option<&str>| {
-        let name = name?;
-        (kwargs.iter()).find_map(|(k, v)| (*k == Some(name)).then_some(*v))
-    };
-    let at = |i: Option<usize>| argument(args, i);
-    let value_of = |i: Option<usize>| at(i).or_else(|| keyword(patch.value_keyword.as_deref()));
-    let object_spelling_complete = (patch.name.is_some() || patch.value.is_some())
-        && patch.name.is_none_or(|i| i < args.len())
-        && (patch.value.is_none_or(|i| i < args.len())
-            || keyword(patch.value_keyword.as_deref()).is_some());
+    let slots = slots(patch, args, kwargs);
+    let at = |i: Option<usize>| argument(&slots, i);
+    let object_spelling_complete = patch.name.is_some_and(|i| at(Some(i)).is_some())
+        && patch.value.is_none_or(|i| at(Some(i)).is_some());
     let dotted = (patch.dotted.as_ref())
         .filter(|_| patch.object.is_none() || !object_spelling_complete)
-        .and_then(|d| Some((d, *args.get(d.target)?)))
+        .and_then(|d| Some((d, at(Some(d.target))?)))
         .and_then(|(d, target)| match string(target) {
             Some(text) => Some((d, text)),
             // A value other than a string is the object of the other spelling.
             None => patch.object.is_none().then_some((d, None)),
         });
     let (holder, name, value) = if let Some((d, text)) = dotted {
-        let value = value_of(d.value);
+        let value = at(d.value);
         match text {
             // `patch.multiple("pkg.api", run=f)` names the object holding the keywords' names.
             Some(text) if patch.writes == PatchWrites::Attributes => {
@@ -105,11 +141,10 @@ pub(crate) fn patch_writes<A: Copy>(
             },
         }
     } else {
-        // A target given by keyword (`mock.patch(target="pkg.api.run")`) is not tied either.
         (
             at(patch.object).map_or(Holder::Unknown, Holder::Arg),
             at(patch.name).map_or(Name::Unknown, Name::Arg),
-            value_of(patch.value),
+            at(patch.value),
         )
     };
     match patch.writes {
@@ -119,7 +154,7 @@ pub(crate) fn patch_writes<A: Copy>(
             value,
         }],
         PatchWrites::Attributes => (kwargs.iter())
-            .filter(|(k, _)| k.is_none_or(|k| !patch.options.iter().any(|o| o == k)))
+            .filter(|(k, _)| k.is_none_or(|k| !configures(patch, k)))
             .map(|(k, v)| PatchWrite::Attr {
                 holder: holder.clone(),
                 name: k.map_or(Name::Unknown, |k| Name::Named(k.to_owned())),
@@ -127,8 +162,24 @@ pub(crate) fn patch_writes<A: Copy>(
             })
             .collect(),
         PatchWrites::Item => Vec::new(),
-        PatchWrites::Items => vec![PatchWrite::Items { holder, name }],
+        PatchWrites::Items => vec![PatchWrite::Items {
+            holder,
+            name,
+            values: value,
+            keys: (kwargs.iter())
+                .filter(|(k, _)| k.is_none_or(|k| !configures(patch, k)))
+                .map(|(k, _)| k.map_or(Name::Unknown, |k| Name::Named(k.to_owned())))
+                .collect(),
+        }],
     }
+}
+
+/// Whether the keyword `name` passes a parameter or an option of `patch`'s callable rather than
+/// an attribute or an item it sets (`patch.multiple(target="pkg.api", run=f)`).
+fn configures(patch: &Patch, name: &str) -> bool {
+    (patch.options.iter())
+        .chain(&patch.parameters)
+        .any(|o| o == name)
 }
 
 /// What a dotted string's object part names, resolved as `unittest.mock` and pytest resolve

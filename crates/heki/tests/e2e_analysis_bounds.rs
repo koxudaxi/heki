@@ -11684,3 +11684,59 @@ fn members_inherited_from_a_stdlib_container_through_a_deep_hierarchy() {
         "{found:?}"
     );
 }
+
+/// One function making `lambdas` lambdas, each passed to `sorted` and given a default, and
+/// calling a value joined from `lambdas` conditionals.
+fn many_lambdas(lambdas: usize) -> String {
+    let mut text =
+        String::from("class Node:\n    def poke(self) -> bool:\n        return True\n\n\n");
+    text.push_str("def keep(node: Node) -> None:\n    return None\n\n\n");
+    text.push_str("def many(nodes: list[Node], c: bool) -> None:\n    step = keep\n");
+    for _ in 0..lambdas {
+        text.push_str(
+            "    nodes = sorted(nodes, key=lambda n, d=Node(): n.poke())\n    step = keep if c else step\n",
+        );
+    }
+    text.push_str("    step(nodes[0])\n");
+    text
+}
+
+/// The context of a lambda is found from the function making it, which is walked once for each
+/// lambda it makes: a function with thousands of them finishes.
+#[test]
+fn many_lambdas_in_one_function_are_typed_from_their_context() {
+    check_linear(2000, |lambdas| {
+        let p = Project::new(&format!("bounds_lambdas_{lambdas}"));
+        p.write("m.py", &many_lambdas(lambdas));
+        p
+    });
+}
+
+/// The lambdas of [`the_uses_of_many_lambdas_in_one_function_are_found_in_one_pass`]: well
+/// below the size past which the function's budgets leave it unanalyzed.
+const LAMBDA_USES: usize = 6000;
+
+/// A coroutine making `lambdas` lambdas, each passed to `sorted` with a default, whose key
+/// blocks.
+fn many_lambdas_in_a_coroutine(lambdas: usize) -> String {
+    let mut text = String::from(
+        "import time\n\n\nclass Node:\n    def poke(self) -> bool:\n        time.sleep(1)\n        return True\n\n\n",
+    );
+    text.push_str("async def many(nodes: list[Node]) -> None:\n");
+    for _ in 0..lambdas {
+        text.push_str("    nodes = sorted(nodes, key=lambda n, d=Node(): n.poke())\n");
+    }
+    text
+}
+
+/// The uses of the lambdas a function makes are found in one pass over the function and kept
+/// for each lambda: a pass over the function for each lambda it makes, or a lookup of the
+/// called function among the module's for each call of it, grows faster than the function.
+#[test]
+fn the_uses_of_many_lambdas_in_one_function_are_found_in_one_pass() {
+    check_linear(LAMBDA_USES, |lambdas| {
+        let p = Project::new(&format!("bounds_lambda_uses_{lambdas}"));
+        p.write("m.py", &many_lambdas_in_a_coroutine(lambdas));
+        p
+    });
+}

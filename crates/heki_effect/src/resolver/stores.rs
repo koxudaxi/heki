@@ -938,8 +938,8 @@ pub(super) fn record(
 const TABLE_ENTRIES: usize = crate::types::MAX_NAMED;
 
 /// [`ModuleDecls::tables`]: the module body's stores of a global it binds once (`body`, typed
-/// by `types`), outside a loop, to a dict display with string-literal keys and no `**`
-/// entry, one of whose values is a function, a class, a `functools.partial` object, or an
+/// by `types`), outside a loop, to a dict display with string-literal keys (and `**` entries of
+/// tables of the module), or a `types.MappingProxyType` of one ([`table_entries`]), one of whose values is a function, a class, a `functools.partial` object, or an
 /// instance whose fields hold such objects (`crate::types::Args::Fields`), when
 /// no function of the module changes the global's object in place (`changed`,
 /// [`Classifier::changed_globals`], and the module body's changes of the display it holds) and
@@ -952,6 +952,7 @@ fn tables(
     changed: &FxHashSet<&str>,
 ) -> BTreeMap<String, Table> {
     let mut out = BTreeMap::new();
+    let mut known = Known::default();
     let stores = heki_ir::GlobalStores::of(std::slice::from_ref(body.f));
     let shape = &body.shape;
     for bb in body.f.blocks.iter().filter(|b| shape.loop_depth(b.id) == 0) {
@@ -966,33 +967,11 @@ fn tables(
             {
                 continue;
             }
-            let display = shape.copy_root(*value);
-            let Some(InstKind::DictLiteral { entries, .. }) = shape.inst(display).map(|i| &i.kind)
-            else {
+            let Some(table) = table_entries(shape, body, types, &known, *value) else {
                 continue;
             };
-            // The module body holds the display in a value: an item it stores there, or a
-            // method it calls on it, changes it after the store (`HANDLERS["b"] = other`).
-            let changed_here = (body.changes.as_ref())
-                .map(|c| c.aliased_by.contains_key(&display))
-                .open_means(true);
-            if entries.len() > TABLE_ENTRIES || changed_here {
+            if table.len() > TABLE_ENTRIES {
                 continue;
-            }
-            let mut table: Vec<(Box<str>, Option<Ty>)> = Vec::with_capacity(entries.len());
-            let mut keyed = true;
-            for entry in entries {
-                let heki_ir::DictEntry::KeyValue { key, value } = entry else {
-                    keyed = false;
-                    break;
-                };
-                let Some(key) = shape.str_const(*key) else {
-                    keyed = false;
-                    break;
-                };
-                // A later entry of the same key replaces the earlier one.
-                table.retain(|(k, _)| **k != *key);
-                table.push((Box::from(key), types.ty(*value).cloned()));
             }
             let callable = |t: &Option<Ty>| match t {
                 Some(Ty::Ref(_) | Ty::OneOf(_) | Ty::Class(_) | Ty::Partial(..)) => true,
@@ -1002,12 +981,105 @@ fn tables(
                     .is_some_and(|o| matches!(o.args, crate::types::Args::Fields(_))),
                 None => false,
             };
-            if keyed && table.iter().any(|(_, t)| callable(t)) {
-                out.insert(name.clone(), table.into_boxed_slice());
+            if table.iter().any(|(_, t)| callable(t)) {
+                let table: Table = table.into_boxed_slice();
+                known.by_name.insert(name.clone(), table.clone());
+                known
+                    .by_display
+                    .insert(unwrapped(shape, types, *value), table.clone());
+                out.insert(name.clone(), table);
             }
         }
     }
     out
+}
+
+/// The entries of the mapping the value `value` is, in the module body (`body`, typed by
+/// `types`), when it is a dict display with string-literal keys, which holds the entries of a
+/// table of the module (`known`) it unpacks with `**`, or a table of the module, either of them
+/// wrapped in `types.MappingProxyType` calls. `None` when a key is not a string literal, the
+/// mapping is not one of these, or the body changes the display after it is built
+/// (`HANDLERS["b"] = other`, a method it calls on it): a proxy shows such a change.
+fn table_entries(
+    shape: &FnShape<'_>,
+    body: &StoringFn<'_>,
+    types: &Inferred,
+    known: &Known,
+    value: VarId,
+) -> Option<Vec<(Box<str>, Option<Ty>)>> {
+    let display = unwrapped(shape, types, value);
+    match &shape.inst(display)?.kind {
+        InstKind::DictLiteral { entries, .. } => {
+            // The module body holds the display in a value: an item it stores there, or a
+            // method it calls on it, changes it after the store.
+            let changed = (body.changes.as_ref())
+                .map(|c| c.aliased_by.contains_key(&display))
+                .open_means(true);
+            if changed {
+                return None;
+            }
+            let mut table: Vec<(Box<str>, Option<Ty>)> = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let items = match entry {
+                    heki_ir::DictEntry::KeyValue { key, value } => {
+                        let key = shape.str_const(*key)?;
+                        vec![(Box::from(key), types.ty(*value).cloned())]
+                    }
+                    heki_ir::DictEntry::Unpack { dict } => known_table(shape, types, known, *dict)?,
+                };
+                for (key, ty) in items {
+                    // A later entry of the same key replaces the earlier one.
+                    table.retain(|(k, _)| *k != key);
+                    table.push((key, ty));
+                }
+            }
+            Some(table)
+        }
+        _ => known_table(shape, types, known, display),
+    }
+}
+
+/// The tables the module body has stored so far ([`tables`]), by the global holding each and by the
+/// display it was built from.
+#[derive(Default)]
+struct Known {
+    by_name: BTreeMap<String, Table>,
+    by_display: FxHashMap<VarId, Table>,
+}
+
+/// The entries of the table of the module `value` is, through `types.MappingProxyType` calls.
+fn known_table(
+    shape: &FnShape<'_>,
+    types: &Inferred,
+    known: &Known,
+    value: VarId,
+) -> Option<Vec<(Box<str>, Option<Ty>)>> {
+    let at = unwrapped(shape, types, value);
+    match &shape.inst(at)?.kind {
+        InstKind::LoadGlobal { name, .. } => known.by_name.get(name).map(|t| t.to_vec()),
+        // A global's value is read through the display it was stored from.
+        InstKind::DictLiteral { .. } => known.by_display.get(&at).map(|t| t.to_vec()),
+        _ => None,
+    }
+}
+
+/// The value `value` is, past the `types.MappingProxyType` calls wrapping it.
+fn unwrapped(shape: &FnShape<'_>, types: &Inferred, value: VarId) -> VarId {
+    let mut at = shape.copy_root(value);
+    while let Some(InstKind::Call {
+        callee_var: Some(callee),
+        args,
+        kwargs,
+        star_from: None,
+        ..
+    }) = shape.inst(at).map(|i| &i.kind)
+        && kwargs.is_empty()
+        && let [wrapped] = args.as_slice()
+        && matches!(types.ty(*callee), Some(Ty::Ref(f)) if f == "types.MappingProxyType")
+    {
+        at = shape.copy_root(*wrapped);
+    }
+    at
 }
 
 /// What the first round gives for one storing function.
@@ -1815,6 +1887,26 @@ impl<'i> Iterated<'_, 'i> {
             })
     }
 
+    /// Whether one instruction alone, besides copies, takes the display `display` or a copy of
+    /// it, so that no other one can store into it.
+    fn taken_once(&self, display: VarId) -> bool {
+        let held = aliases_of(self.f, [display]);
+        let in_phis = (self.f.blocks.iter().flat_map(|b| &b.phis))
+            .any(|phi| phi.incoming.iter().any(|(_, v)| held.contains(v)));
+        let takers = insts(self.f)
+            .filter(|inst| !matches!(inst.kind, InstKind::Copy { .. }))
+            .filter(|inst| {
+                let captured = inst.kind.comprehension_operands().map(|(_, c)| c);
+                (inst
+                    .kind
+                    .operands()
+                    .iter()
+                    .chain(captured.into_iter().flatten()))
+                .any(|v| held.contains(v))
+            });
+        !in_phis && takers.count() <= 1
+    }
+
     /// What a loop over `iterable` takes: the items of a display of string constants or of a
     /// module's tuple constant ([`TypeCtx::global_read_str_tuple`]), the keys or the pairs of a
     /// namespace (`vars(src)`, `src.__dict__`), the fields a class declares
@@ -1835,8 +1927,10 @@ impl<'i> Iterated<'_, 'i> {
             (wrappers.iter().rev()).try_fold(inner, |items, w| w.apply(items))
         };
         let mut wrappers: Vec<Wrapper> = Vec::new();
+        let mut chain: Vec<VarId> = Vec::new();
         let mut cur = iterable;
         for _ in 0..=Self::MAX_WRAPPERS {
+            chain.push(cur);
             // A parameter has no defining instruction; its annotation types it.
             if let Some(keys) = self.declared_keys(cur) {
                 return wrapped(&wrappers, Items::Named(keys));
@@ -1867,6 +1961,23 @@ impl<'i> Iterated<'_, 'i> {
                             .flatten()
                     });
                     let inner = Items::Constants(names.collect::<Option<_>>()?);
+                    return wrapped(&wrappers, inner);
+                }
+                // A dict display gives its constant keys when nothing else can add or remove
+                // one, in it or in a copy a wrapper made of it (`values = dict({"a": f});
+                // values.clear()`): each of them is only iterated or wrapped, or taken once
+                // (`ns.update({"a": f})`).
+                InstKind::DictLiteral { dst, entries } => {
+                    let unchanged =
+                        |v: VarId| self.holds_its_items(v, WRAPPERS) || self.taken_once(v);
+                    if !unchanged(*dst) || !chain.iter().all(|v| unchanged(*v)) {
+                        return None;
+                    }
+                    let keys = entries.iter().map(|e| match e {
+                        heki_ir::DictEntry::KeyValue { key, .. } => (self.constant)(*key),
+                        heki_ir::DictEntry::Unpack { .. } => None,
+                    });
+                    let inner = Items::Named(keys.collect::<Option<_>>()?);
                     return wrapped(&wrappers, inner);
                 }
                 InstKind::MakeGenExpr {
