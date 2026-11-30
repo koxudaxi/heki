@@ -164,6 +164,21 @@ pub struct StarImport {
     pub in_type_checking: bool,
 }
 
+/// What a [`Guard`] clause is guarded by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardKind {
+    TypeChecking,
+    MainGuard,
+}
+
+/// A clause of an `if` statement that a guard decides, by where its code stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guard {
+    pub kind: GuardKind,
+    pub span: Span,
+}
+
 /// Per-module semantic analysis result (JSON-serializable for `symtable` differential verification).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticModel {
@@ -173,17 +188,15 @@ pub struct SemanticModel {
     pub classes: Vec<ClassInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub star_imports: Vec<StarImport>,
-    /// The outermost clauses of `if` statements that no run takes, in source order: the body of
-    /// `if TYPE_CHECKING:`, and the clauses after `if not TYPE_CHECKING:`, as
-    /// [`ModuleImport::in_type_checking`] decides them for the imports there
-    /// ([`Self::in_type_checking`]).
+    /// The outermost clauses of `if` statements that no run takes ([`GuardKind::TypeChecking`]:
+    /// the body of `if TYPE_CHECKING:`, and the clauses after `if not TYPE_CHECKING:`, as
+    /// [`ModuleImport::in_type_checking`] decides them for the imports there) and the outermost
+    /// bodies of `if __name__ == "__main__":` clauses ([`GuardKind::MainGuard`]): code that runs
+    /// only when the module runs as a script (`python -m`), never when it is imported. Sorted by
+    /// kind, then by position ([`Self::in_type_checking`], [`Self::in_main_guard`]); one list, so
+    /// that a module without a guard keeps no second one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub type_checking: Vec<Span>,
-    /// The outermost bodies of `if __name__ == "__main__":` clauses, in source order: code
-    /// that runs only when the module runs as a script (`python -m`), never when it is
-    /// imported ([`Self::in_main_guard`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub main_guard: Vec<Span>,
+    pub guards: Vec<Guard>,
 }
 
 /// The function scopes of a module by where the names of their parameters end, sorted
@@ -200,17 +213,23 @@ impl Parameters {
 }
 
 impl SemanticModel {
-    /// Whether the code at offset `at` stands under `if TYPE_CHECKING:` ([`Self::type_checking`]).
+    /// Whether the code at offset `at` stands under `if TYPE_CHECKING:` ([`GuardKind::TypeChecking`]).
     pub fn in_type_checking(&self, at: u32) -> bool {
-        let i = self.type_checking.partition_point(|s| s.end <= at);
-        self.type_checking.get(i).is_some_and(|s| s.start <= at)
+        self.in_guard(GuardKind::TypeChecking, at)
     }
 
     /// Whether the code at offset `at` stands under `if __name__ == "__main__":`
-    /// ([`Self::main_guard`]).
+    /// ([`GuardKind::MainGuard`]).
     pub fn in_main_guard(&self, at: u32) -> bool {
-        let i = self.main_guard.partition_point(|s| s.end <= at);
-        self.main_guard.get(i).is_some_and(|s| s.start <= at)
+        self.in_guard(GuardKind::MainGuard, at)
+    }
+
+    fn in_guard(&self, kind: GuardKind, at: u32) -> bool {
+        let from = self.guards.partition_point(|g| g.kind < kind);
+        let to = self.guards.partition_point(|g| g.kind <= kind);
+        let run = &self.guards[from..to];
+        let i = run.partition_point(|g| g.span.end <= at);
+        run.get(i).is_some_and(|g| g.span.start <= at)
     }
 
     fn scope(&self, id: ScopeId) -> Option<&Scope> {
@@ -460,8 +479,7 @@ struct Analyzer<'a> {
     /// `from m import *` (only allowed at module level).
     has_star_import: bool,
     star_imports: Vec<StarImport>,
-    type_checking: Vec<Span>,
-    main_guard: Vec<Span>,
+    guards: Vec<Guard>,
     /// Target names of every PEP 709 inlined comprehension, by region index.
     comp_regions: Vec<FxHashSet<String>>,
     /// The parts of the `try` statements around the statement being visited.
@@ -519,8 +537,7 @@ impl<'a> Analyzer<'a> {
             imported_names: FxHashSet::default(),
             has_star_import: false,
             star_imports: Vec::new(),
-            type_checking: Vec::new(),
-            main_guard: Vec::new(),
+            guards: Vec::new(),
             comp_regions: Vec::new(),
             try_parts: Vec::new(),
             lazy_listing: Vec::new(),
@@ -956,22 +973,32 @@ impl<'a> Analyzer<'a> {
                         self.runtime_guard_value(t)
                     });
                     self.in_type_checking = prev_tc || !reached_at_runtime || value == Some(false);
-                    let nested = |s: &Span| s.end > body_start(body);
-                    if test.is_some_and(is_main_guard)
-                        && !self.main_guard.last().is_some_and(nested)
-                        && let (Some(first), Some(last)) = (body.first(), body.last())
-                    {
-                        let (start, end) = (first.range().start(), last.range().end());
-                        self.main_guard
-                            .push(Span::from(heki_ast::TextRange::new(start, end)));
-                    }
-                    if self.in_type_checking
-                        && !prev_tc
-                        && let (Some(first), Some(last)) = (body.first(), body.last())
-                    {
-                        let (start, end) = (first.range().start(), last.range().end());
-                        self.type_checking
-                            .push(Span::from(heki_ast::TextRange::new(start, end)));
+                    let body_span = body.first().zip(body.last()).map(|(first, last)| {
+                        Span::from(heki_ast::TextRange::new(
+                            first.range().start(),
+                            last.range().end(),
+                        ))
+                    });
+                    if let Some(span) = body_span {
+                        // A guard inside another of its kind adds nothing.
+                        let inside_main_guard = self
+                            .guards
+                            .iter()
+                            .rev()
+                            .find(|g| g.kind == GuardKind::MainGuard)
+                            .is_some_and(|g| g.span.end > span.start);
+                        if test.is_some_and(is_main_guard) && !inside_main_guard {
+                            self.guards.push(Guard {
+                                kind: GuardKind::MainGuard,
+                                span,
+                            });
+                        }
+                        if self.in_type_checking && !prev_tc {
+                            self.guards.push(Guard {
+                                kind: GuardKind::TypeChecking,
+                                span,
+                            });
+                        }
                     }
                     self.visit_suite(body);
                     if value == Some(true) {
@@ -1690,15 +1717,15 @@ impl<'a> Analyzer<'a> {
             imports: self.imports,
             classes: self.classes,
             star_imports: self.star_imports,
-            type_checking: self.type_checking,
-            main_guard: self.main_guard,
+            guards: sorted_guards(self.guards),
         }
     }
 }
 
-/// The start of the first statement of `body` (0 when it is empty).
-fn body_start(body: &[Stmt]) -> u32 {
-    body.first().map_or(0, |stmt| stmt.range().start().to_u32())
+/// `guards` ordered by kind, then by position ([`SemanticModel::guards`]).
+fn sorted_guards(mut guards: Vec<Guard>) -> Vec<Guard> {
+    guards.sort_by_key(|g| (g.kind, g.span.start));
+    guards
 }
 
 /// `__name__ == "__main__"`, either way round: true only when the module runs as a script.
