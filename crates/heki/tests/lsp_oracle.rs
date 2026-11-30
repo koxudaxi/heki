@@ -12861,8 +12861,9 @@ const LOOKUP_ALIAS_TEST: &str =
 
 /// The lookup across files in the shapes pytest decides by its own rules: a `conftest.py` of
 /// `src/` that reaches no test below `tests/`, a test module's `pytest_plugins` reaching
-/// another test module, the later of two plugins of one list winning, and a fixture bound
-/// through a module-level alias.
+/// another test module, the later of two plugins of one list winning, a fixture bound through
+/// a module-level alias, and the project root's `conftest.py` beside the one of `src/`, each
+/// edited while the other's tests keep their fixture.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_for_fixture_lookup_rules() {
     let files = vec![
@@ -12920,6 +12921,31 @@ fn lsp_diagnostics_equal_a_full_check_for_fixture_lookup_rules() {
             ],
         )
         .present(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "the root conftest and a src conftest give db, each to its own tests",
+            vec![
+                Action::Delete("tests/conftest.py"),
+                Action::Create("conftest.py", LOOKUP_DB.to_owned()),
+                Action::Create("src/conftest.py", LOOKUP_OTHER.to_owned()),
+                Action::Create("src/app/test_inside.py", LOOKUP_TEST.to_owned()),
+            ],
+        )
+        .present(&[("tests/test_a.py", "MUT204")])
+        .absent(&[("src/app/test_inside.py", "MUT204")]),
+        Step::new(
+            "the src conftest changes its db",
+            vec![save("src/conftest.py", LOOKUP_DB)],
+        )
+        .present(&[
+            ("tests/test_a.py", "MUT204"),
+            ("src/app/test_inside.py", "MUT204"),
+        ]),
+        Step::new(
+            "the root conftest changes its db",
+            vec![save("conftest.py", LOOKUP_OTHER)],
+        )
+        .present(&[("src/app/test_inside.py", "MUT204")])
+        .absent(&[("tests/test_a.py", "MUT204")]),
     ];
     let mut failures = Vec::new();
     for step in &steps {

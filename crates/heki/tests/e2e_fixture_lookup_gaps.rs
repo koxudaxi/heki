@@ -344,8 +344,8 @@ fn src_project(name: &str) -> Project {
 
 #[test]
 fn conftest_scope_follows_the_files_directory_in_a_src_layout() {
-    // `src/conftest.py` is the module `conftest`, but only the tests below `src/` see it: no
-    // fixture `db` reaches the test below `tests/`.
+    // Only the tests below `src/` see `src/conftest.py`: no fixture `db` reaches the test
+    // below `tests/`.
     let inside = calls(
         "src/app/test_inside.py",
         PLUGIN_TEST,
@@ -368,6 +368,38 @@ fn conftest_scope_follows_the_files_directory_in_a_src_layout() {
         "pkg.db.Db.save",
     );
     assert_eq!(reports(&p), [inside, outside]);
+}
+
+#[test]
+fn the_root_conftest_and_a_source_roots_conftest_are_two_modules() {
+    // pytest imports both as `conftest`; each gives `db` to the tests below its directory.
+    let p = src_project("fixture_gaps_root_and_src_conftest");
+    p.write("conftest.py", DB_FIXTURE);
+    let inside = calls(
+        "src/app/test_inside.py",
+        PLUGIN_TEST,
+        "db.save",
+        "test_a",
+        "pkg.db.Other.save",
+    );
+    let outside = calls(
+        "tests/sub/test_outside.py",
+        PLUGIN_TEST,
+        "db.save",
+        "test_a",
+        "pkg.db.Db.save",
+    );
+    assert_eq!(reports(&p), [inside.clone(), outside.clone()]);
+    // Without its own `db`, the conftest below `src/` leaves the root's to its tests.
+    p.write("src/conftest.py", "");
+    let inherited = calls(
+        "src/app/test_inside.py",
+        PLUGIN_TEST,
+        "db.save",
+        "test_a",
+        "pkg.db.Db.save",
+    );
+    assert_eq!(reports(&p), [inherited, outside]);
 }
 
 const LOADER_TEST: &str = "pytest_plugins = [\"pkg.loader\"]\n\n\ndef test_loader():\n    pass\n";

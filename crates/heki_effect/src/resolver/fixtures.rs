@@ -516,7 +516,31 @@ fn collected_file(m: &ModuleDecls) -> bool {
 /// A test file or a `conftest.py`: pytest runs its hooks for the tests in it or below it only.
 /// Any other module pytest reads is a plugin, whose hooks see every test.
 fn scoped(m: &ModuleDecls) -> bool {
-    collected_file(m) || m.module_name.rsplit('.').next() == Some("conftest")
+    collected_file(m) || is_conftest(m)
+}
+
+fn is_conftest(m: &ModuleDecls) -> bool {
+    m.module_name.rsplit('.').next() == Some("conftest")
+}
+
+/// The key of the project index listing the `conftest.py` of the project-relative directory
+/// of `m` when `m` is one ([`PytestDecls::dir`]); the space keeps it apart from every name a
+/// parameter has.
+pub(super) fn conftest_key(m: &ModuleDecls) -> Option<String> {
+    let pytest = m.pytest.as_deref().filter(|_| is_conftest(m))?;
+    Some(conftest_in(&pytest.dir))
+}
+
+fn conftest_in(dir: &str) -> String {
+    format!("conftest in {dir}")
+}
+
+/// `dir` (project-relative POSIX, `""` at the root) and the directories above it, nearest
+/// first, the root last.
+fn directories_up(dir: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(dir), |d| {
+        (!d.is_empty()).then(|| d.rsplit_once('/').map_or("", |(up, _)| up))
+    })
 }
 
 /// The string literals `var` is: one, or the items of a list or tuple display of them.
@@ -1062,39 +1086,35 @@ impl TypeCtx<'_> {
             .chain(self.project.pytest_modules(&parametrized_key(ANY_NAME)))
     }
 
-    /// The `conftest.py` modules of the directories holding `module`, nearest first
-    /// (`a.b.conftest`, `a.conftest`, `conftest`): heki names a module by its path below its
-    /// source root, so each is one when its file's directory holds the module's file
-    /// ([`PytestDecls::dir`]): `src/conftest.py` is `conftest` of no test below `tests/`.
+    /// The `conftest.py` modules of the directories holding `module`'s file, nearest first:
+    /// pytest collects a conftest by its directory ([`PytestDecls::dir`]), whatever name the
+    /// layout gives its module, so `src/conftest.py` is one of the tests below `src/` only. A
+    /// module without pytest declarations has no directory heki keeps: its conftests are the
+    /// ones its package names (`a.b.conftest`, `a.conftest`, `conftest`).
     fn conftests(&self, module: &str) -> Vec<String> {
         let decls = self.project.module(module);
-        let own_dir = decls.and_then(|m| Some(m.pytest.as_deref()?.dir.as_str()));
-        let holds = |conftest: &str| {
-            let dir = (self.project.module(conftest))
-                .and_then(|m| Some(m.pytest.as_deref()?.dir.as_str()));
-            match (own_dir, dir) {
-                (Some(own), Some(dir)) => {
-                    dir.is_empty()
-                        || own == dir
-                        || own.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
-                }
-                _ => true,
+        let found: Vec<String> = match decls.and_then(|m| m.pytest.as_deref()) {
+            Some(pytest) => directories_up(&pytest.dir)
+                .flat_map(|dir| self.project.pytest_modules(&conftest_in(dir)))
+                .cloned()
+                .collect(),
+            None => {
+                let parts: Vec<&str> = module.split('.').collect();
+                let package = if decls.is_some_and(|d| d.is_package) {
+                    &parts[..]
+                } else {
+                    &parts[..parts.len() - 1]
+                };
+                (0..=package.len())
+                    .rev()
+                    .map(|n| match n {
+                        0 => "conftest".to_owned(),
+                        n => format!("{}.conftest", package[..n].join(".")),
+                    })
+                    .collect()
             }
         };
-        let parts: Vec<&str> = module.split('.').collect();
-        let package = if decls.is_some_and(|d| d.is_package) {
-            &parts[..]
-        } else {
-            &parts[..parts.len() - 1]
-        };
-        (0..=package.len())
-            .rev()
-            .map(|n| match n {
-                0 => "conftest".to_owned(),
-                n => format!("{}.conftest", package[..n].join(".")),
-            })
-            .filter(|c| c != module && holds(c))
-            .collect()
+        found.into_iter().filter(|c| c != module).collect()
     }
 
     /// The type of the fixture `name` the lookup from `requester` finds.

@@ -364,7 +364,11 @@ impl ModuleLayout {
             .and_then(|r| rel.strip_prefix(r).ok())
             .into_iter()
             .chain(below_member)
-            .min_by_key(|rest| rest.components().count());
+            .min_by_key(|rest| rest.components().count())
+            // pytest imports a `conftest.py` outside a package by the bare name `conftest`,
+            // which the project root's and the one directly in each source root share: such a
+            // file keeps its path below the project root (`src.conftest`), one module each.
+            .filter(|rest| *rest != Path::new("conftest.py"));
         module_name_for_path(below_root.unwrap_or(rel))
     }
 
@@ -3892,6 +3896,9 @@ impl ProjectDecls {
         for m in out.modules.values() {
             for name in fixtures::indexed_names(m, plugins.as_ref()) {
                 (pytest_modules.entry(name.to_owned()).or_default()).push(m.module_name.clone());
+            }
+            if let Some(key) = fixtures::conftest_key(m) {
+                (pytest_modules.entry(key).or_default()).push(m.module_name.clone());
             }
             for (qualname, class) in &m.classes {
                 let fqn = format!("{}.{qualname}", m.module_name);

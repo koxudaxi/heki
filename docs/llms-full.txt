@@ -7379,7 +7379,8 @@ Exact claims hold in every run consistent with eight assumptions
   its name: its return annotation or what its body gives, for a generator fixture what it
   yields. pytest's lookup decides the fixture: the test's class, its module, the nearest
   `conftest.py` up to the project root (by the file's directory: in a `src` layout
-  `src/conftest.py` covers only the tests below `src/`), the plugins any `pytest_plugins` of
+  `src/conftest.py`, the module `src.conftest`, covers only the tests below `src/`, and the
+  project root's `conftest.py` the others), the plugins any `pytest_plugins` of
   the project loads, also those a plugin loads (pytest registers a plugin for the whole
   session, so one only another module loads may also come after the test: its fixture is
   joined with what follows; of two plugins of one list that no other list names, the later

@@ -3566,10 +3566,10 @@ fn fixtures_joined_for_a_small_module_stop_at_its_budget() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
-/// Six hundred test modules eight directories deep, each importing a fixture `client(fx)` of a
-/// small module defining `fx` (which they do not import): the lookup from each module
-/// registering the fixture walks its `conftest.py` places as steps of the small module's
-/// budget, past which `fx` stays open.
+/// Six hundred test modules eight directories deep, below a `conftest.py` in each directory,
+/// each importing a fixture `client(fx)` of a small module defining `fx` (which they do not
+/// import): the lookup from each module registering the fixture walks its conftests as steps of
+/// the small module's budget, past which `fx` stays open.
 #[test]
 fn modules_binding_a_fixture_stop_at_the_budget_of_its_module() {
     let found = check_past_budgets(600, &["fixture binders"], |modules| {
@@ -3580,6 +3580,12 @@ fn modules_binding_a_fixture_stop_at_the_budget_of_its_module() {
                 "pkg/helpers.py",
                 "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(fx):\n    fx.save()\n    return fx\n",
             );
+        p.write("conftest.py", "");
+        let mut dir = String::new();
+        for part in ["tests", "a", "b", "c", "d", "e", "f", "g", "h"] {
+            dir = format!("{dir}{part}/");
+            p.write(&format!("{dir}conftest.py"), "");
+        }
         for i in 0..modules {
             p.write(
                 &format!("tests/a/b/c/d/e/f/g/h/test_{i}.py"),
