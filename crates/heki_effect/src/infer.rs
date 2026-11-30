@@ -36,7 +36,7 @@ use crate::resolver::{
     self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, LocalNames, ProjectDecls, TypeCtx,
     Val,
 };
-use crate::stub_types::{self, Index};
+use crate::stub_types::{self, Index, Overloads};
 use crate::types::{Added, Args, Change, Container, Elem, Held, HeldKeywords, Obj, Operands, Ty};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
@@ -61,7 +61,7 @@ pub(crate) struct Passed<'c> {
     unknown: bool,
 }
 
-impl Passed<'_> {
+impl<'c> Passed<'c> {
     /// A call whose arguments cannot be followed: the catalog's argument cases read each as
     /// an unknown one.
     fn unknown() -> Self {
@@ -69,6 +69,22 @@ impl Passed<'_> {
             unknown: true,
             ..Self::default()
         }
+    }
+
+    /// A call passing `args` by position and nothing else.
+    fn positional(args: &'c [VarId]) -> Self {
+        Self {
+            args,
+            ..Self::default()
+        }
+    }
+
+    /// The overloads of a library function the call may run.
+    fn overloads(&self) -> Overloads {
+        if self.unknown || self.star_from.is_some() || !self.kwargs.is_empty() {
+            return Overloads::Every;
+        }
+        Overloads::Positions(self.args.len())
     }
 
     /// What the call binds to the parameter at position `index` that `keyword` also names
@@ -2296,7 +2312,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         if o.args != Args::None {
             return o.args.item();
         }
-        self.dunder(o, "__iter__", None)
+        self.dunder(o, "__iter__", Overloads::Positions(0))
             .and_then(|t| t.obj().map(|r| r.args.item()))
             .unwrap_or(Elem::Unknown)
     }
@@ -2308,7 +2324,7 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// What calling special method `name` on an instance returns. The syntax calling it (`x[k]`,
     /// `for v in x`) hands no argument facts to the catalog's argument cases.
-    fn dunder(&self, o: &Obj, name: &str, index: Option<Index>) -> Option<Ty> {
+    fn dunder(&self, o: &Obj, name: &str, chosen: Overloads) -> Option<Ty> {
         let cx = self.cx;
         let targets = cx.project.method_targets(&o.class, name, false, cx.kb);
         cx.callee_result(&targets, |_, _| None).or_else(|| {
@@ -2317,7 +2333,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             };
             let recv = Ty::Inst(o.clone());
             let view = cx.project.library_view(&o.class, name);
-            stub_types::method_result(cx.kb.stubs(), symbol, &recv, view.as_ref(), true, index)
+            stub_types::method_result(cx.kb.stubs(), symbol, &recv, view.as_ref(), true, chosen)
         })
     }
 
@@ -2441,7 +2457,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     // is not known.
                     Some(Ty::Inst(o)) if self.defines_in_place(o, *op) => None,
                     // Without an in-place method (`path /= "a"`) the plain operator runs.
-                    other => return self.operator(*op, other, *rhs),
+                    other => return self.operator(*op, (*lhs, other), *rhs),
                 },
             },
             InstKind::BinOp {
@@ -2450,7 +2466,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 rhs,
                 in_place: false,
                 ..
-            } => return self.operator(*op, self.need(*lhs)?, *rhs),
+            } => return self.operator(*op, (*lhs, self.need(*lhs)?), *rhs),
             InstKind::Await { value, .. } => match self.need(*value)? {
                 Some(t) => return awaited(t),
                 None => None,
@@ -2676,6 +2692,10 @@ impl<'e, 'a> Engine<'e, 'a> {
         let Some(o) = followed.as_ref().or(container).and_then(Ty::obj) else {
             return Ok(None);
         };
+        let key = || (self.cx).str_constant_in(self.shape, index, &FxHashMap::default());
+        if !is_slice && let Some(item) = self.cx.project.typed_dict_item(&o.class, key) {
+            return Ok(Some(item));
+        }
         let item = match (&o.args, is_slice) {
             (
                 Args::None
@@ -2685,7 +2705,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 | Args::TypeArgs(_),
                 false,
             ) => {
-                return Ok(self.dunder(o, "__getitem__", Some(Index::Item)));
+                return Ok(self.dunder(o, "__getitem__", Overloads::Index(Index::Item)));
             }
             // A slice of a builtin sequence is one of its class, whatever its items.
             (
@@ -2699,7 +2719,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 if SLICED_SEQUENCES.contains(&o.class.as_str()) {
                     return Ok(Some(Ty::inst(o.class.as_str())));
                 }
-                return Ok(self.dunder(o, "__getitem__", Some(Index::Slice)));
+                return Ok(self.dunder(o, "__getitem__", Overloads::Index(Index::Slice)));
             }
             (Args::Map(_, v), _) => (**v).clone(),
             // A slice keeps the container type (a tuple's length is lost).
@@ -2916,11 +2936,10 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// position binds, a field without a default left unbound), and when the name `fqn` may
     /// hold another object than the class ([`ProjectDecls::holds_definition`]).
     fn constructed_fields(&self, fqn: &str, call: Passed<'_>) -> Option<Args> {
-        let fields = self.cx.project.constructor_fields(fqn)?;
-        if !self.cx.project.holds_definition(fqn) {
-            return None;
-        }
-        if call.star_from.is_some() || call.kwargs.iter().any(|(k, _)| k.is_none()) {
+        let Some(fields) = self.cx.project.constructor_fields(fqn) else {
+            return self.injected_fields(fqn, call);
+        };
+        if !self.cx.project.holds_definition(fqn) || unpacks(&call) {
             return None;
         }
         let positional: Vec<&str> = fields
@@ -2950,16 +2969,71 @@ impl<'e, 'a> Engine<'e, 'a> {
                     resolver::FieldDefault::Value | resolver::FieldDefault::Other => Elem::Unknown,
                 },
             };
-            let tracked = match &held {
-                Elem::Empty => true,
-                Elem::Of(t) => !t.named().is_empty(),
-                Elem::Unknown => false,
-            };
-            if tracked {
+            if let Some(held) = self.held_elem(held) {
                 out.push((field.name.clone(), held));
             }
         }
         Some(Args::fields(out.into_boxed_slice()))
+    }
+
+    /// What a construction's type carries of a value bound to a field ([`Args::Fields`]): a
+    /// named object or `None`, or an instance of project classes, as its classes alone (what its
+    /// own construction holds is left out, so the type stays one construction deep). `None` for
+    /// a value heki tracks no further.
+    fn held_elem(&self, held: Elem) -> Option<Elem> {
+        let project = self.cx.project;
+        match held {
+            Elem::Empty => Some(Elem::Empty),
+            Elem::Of(t) if !t.named().is_empty() => Some(Elem::Of(t)),
+            Elem::Of(t @ (Ty::Inst(_) | Ty::Union(_)))
+                if t.members()
+                    .iter()
+                    .all(|o| project.is_project_class(&o.class)) =>
+            {
+                let classes = t.map_members(|o| {
+                    Some(Obj {
+                        class: o.class.clone(),
+                        args: Args::None,
+                    })
+                });
+                Some(Elem::Of(classes?))
+            }
+            Elem::Of(_) | Elem::Unknown => None,
+        }
+    }
+
+    /// What the instance a call of exactly the class `fqn`, whose constructor `__init__` is
+    /// written by hand, holds in the attributes `__init__` stores a parameter in as passed and
+    /// no other code stores ([`ProjectDecls::injected_params`]): the argument bound to the
+    /// parameter, by its position or keyword. An attribute the call binds nothing to holds the
+    /// parameter's default, which is not tracked. `None` when the call tracks no attribute.
+    fn injected_fields(&self, fqn: &str, call: Passed<'_>) -> Option<Args> {
+        let params = self.cx.project.injected_params(fqn);
+        if params.is_empty()
+            || call.unknown
+            || !self.cx.project.holds_definition(fqn)
+            || unpacks(&call)
+        {
+            return None;
+        }
+        let mut out: Vec<(Box<str>, Elem)> = Vec::new();
+        for param in params {
+            let by_position = param.position.and_then(|i| call.args.get(i));
+            let by_keyword = (call.kwargs.iter()).find_map(|(k, v)| {
+                (k.is_some() && k.as_deref() == param.keyword.as_deref()).then_some(v)
+            });
+            let held = match (by_position, by_keyword) {
+                // Binding the parameter twice raises `TypeError`: no instance is made.
+                (Some(_), Some(_)) => return None,
+                (Some(v), None) | (None, Some(v)) => self.fact(*v).elem(),
+                (None, None) => continue,
+            };
+            if let Some(held) = self.held_elem(held) {
+                out.push((param.attr, held));
+            }
+        }
+        // A call tracking nothing is typed as any other call of the callee.
+        (!out.is_empty()).then(|| Args::fields(out.into_boxed_slice()))
     }
 
     /// The [`crate::partial::parts`] of the call making `object`, when it calls
@@ -3467,45 +3541,55 @@ impl<'e, 'a> Engine<'e, 'a> {
         matches!(targets, Callee::Project(..) | Callee::TooMany(_))
     }
 
-    /// What the operator `op` gives on the operands `lhs` and `rhs`, when the catalog types the
-    /// special method that runs: the left operand's (`path / "a"`), else, the left operand
-    /// being a `str`, which has none of them, the right operand's reflected one (`"a" / path`).
-    /// The left operand's method gives `NotImplemented` for an operand it does not handle, and
-    /// the right operand's reflected method then runs: the left's result is typed only when the
-    /// right operand is a `str` or has the catalogued reflected method itself. A method a
-    /// project class defines is not followed, and an operand of no known class leaves the result
-    /// untyped, whatever the other operand is.
-    fn operator(&self, op: BinOpKind, lhs: Option<&Ty>, rhs: VarId) -> Step {
-        let Some(Ty::Inst(left)) = lhs else {
+    /// What the operator `op` gives on the operands `lhs` and `rhs`, when the library types the
+    /// special method that runs: the left operand's (`path / "a"`), else, the left operand being
+    /// a `str`, which has none of the reflected ones, the right operand's reflected one (`"a" /
+    /// path`). The left operand's method gives `NotImplemented` for an operand it does not
+    /// handle, and the right operand's reflected method then runs: the left's result is typed
+    /// only when the right operand is a `str` or has the catalogued reflected method itself.
+    /// Past the catalog, the standard library's stubs type the left operand's method when the
+    /// right operand is of the left operand's class (`n + 1`, `"A" + s`), which a builtin's
+    /// method handles, or a `str`. A method a project class defines is not followed, and an
+    /// operand of no known class leaves the result untyped, whatever the other operand is.
+    fn operator(&self, op: BinOpKind, lhs: (VarId, Option<&Ty>), rhs: VarId) -> Step {
+        let (lhs_var, Some(Ty::Inst(left))) = lhs else {
             return Ok(None);
         };
         let cx = self.cx;
-        let catalogued = |o: &Obj, method: &str| {
-            let targets = cx.project.method_targets(&o.class, method, false, cx.kb);
-            matches!(&targets, Callee::External(symbol) if cx.catalog(symbol).is_some())
+        let library =
+            |o: &Obj, method: &str| match cx.project.method_targets(&o.class, method, false, cx.kb)
+            {
+                Callee::External(symbol) => Some(symbol),
+                _ => None,
+            };
+        let catalogued =
+            |o: &Obj, method: &str| library(o, method).is_some_and(|s| cx.catalog(&s).is_some());
+        let right = self.need(rhs)?;
+        let right_class = right.and_then(|r| match r {
+            Ty::Inst(o) => Some(o),
+            _ => None,
+        });
+        let left_result = || {
+            let call = Passed::positional(std::slice::from_ref(&rhs));
+            self.member_call(&Ty::Inst(left.clone()), op.method(), call)
         };
         if catalogued(left, op.method()) {
-            let handled = match self.need(rhs)? {
-                Some(Ty::Inst(o)) => {
-                    o.class == "builtins.str" || catalogued(o, op.reflected_method())
-                }
-                _ => false,
-            };
-            return Ok(if handled {
-                self.member_call(&Ty::Inst(left.clone()), op.method(), Passed::default())
-            } else {
-                None
-            });
+            let handled = right_class
+                .is_some_and(|o| o.class == "builtins.str" || catalogued(o, op.reflected_method()));
+            return Ok(handled.then(left_result).flatten());
         }
-        if left.class != "builtins.str" {
-            return Ok(None);
+        if left.class == "builtins.str"
+            && let Some(o) = right_class
+            && catalogued(o, op.reflected_method())
+        {
+            let call = Passed::positional(std::slice::from_ref(&lhs_var));
+            return Ok(self.member_call(&Ty::Inst(o.clone()), op.reflected_method(), call));
         }
-        match self.need(rhs)? {
-            Some(right @ Ty::Inst(o)) if catalogued(o, op.reflected_method()) => {
-                Ok(self.member_call(right, op.reflected_method(), Passed::default()))
-            }
-            _ => Ok(None),
-        }
+        let declared =
+            library(left, op.method()).is_some_and(|s| stub_types::types_call(cx.kb.stubs(), &s));
+        let handled =
+            right_class.is_some_and(|o| o.class == "builtins.str" || o.class == left.class);
+        Ok((declared && handled).then(left_result).flatten())
     }
 
     /// What calling method `method` on a value of type `recv` returns: on an instance, what the
@@ -3648,7 +3732,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         &self_ty,
                         view.as_ref(),
                         on_instance,
-                        None,
+                        call.overloads(),
                     )
                 }),
         }
@@ -3731,6 +3815,12 @@ impl<'e, 'a> Engine<'e, 'a> {
             _ => return None,
         })
     }
+}
+
+/// Whether `call` unpacks arguments (`*args`, `**kwargs`), which may bind parameters heki does not
+/// see.
+fn unpacks(call: &Passed<'_>) -> bool {
+    call.star_from.is_some() || call.kwargs.iter().any(|(k, _)| k.is_none())
 }
 
 #[cfg(test)]

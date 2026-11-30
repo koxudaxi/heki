@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 pub mod stubs;
-pub use stubs::{StubCall, StubKind, StubMember, StubSignature, StubTable};
+pub use stubs::{StubCall, StubKind, StubMember, StubSignature, StubSource, StubTable};
 
 /// Embedded Layer 1 files (`kb/soundness/*.toml`): `(path relative to the repository, contents)`.
 const SOUNDNESS_KB_FILES: &[(&str, &str)] = &[(
@@ -1874,7 +1874,11 @@ impl EffectiveEcosystemKb {
         let served = serde_json::to_string(&getattr_objects).unwrap_or_default();
         let patched = serde_json::to_string(&patches).unwrap_or_default();
         let provided = serde_json::to_string(&provides).unwrap_or_default();
-        let stubs = blake3::hash(StubTable::text().as_bytes()).to_hex();
+        let mut stub_digest = blake3::Hasher::new();
+        for text in StubTable::texts() {
+            stub_digest.update(text.as_bytes());
+        }
+        let stubs = stub_digest.finalize().to_hex();
         kb.digest = blake3::hash(
             format!(
                 "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{held}|{fixtures}|{served}|{patched}|{provided}|{stubs}",
@@ -2102,8 +2106,8 @@ impl EffectiveEcosystemKb {
         })
     }
 
-    /// The types the standard library's stubs declare for call results and attribute reads
-    /// (Layer 2 only: the Soundness lane never reaches this table).
+    /// The types the stubs of the standard library and of the bundled libraries declare for call
+    /// results and attribute reads (Layer 2 only: the Soundness lane never reaches this table).
     pub fn stubs(&self) -> &'static StubTable {
         StubTable::embedded()
     }

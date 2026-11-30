@@ -2231,6 +2231,43 @@ fn a_way_through_two_subclasses_names_both() {
     assert!(out.contains(line), "`{line}` not in:\n{out}");
 }
 
+/// A subclass's method on an attribute of a parameter (`Slow.load` on `loader` of `env`) names
+/// the attribute with the parameter.
+const FIELD_NEEDS: &str = r#"import time
+
+
+class Loader:
+    def load(self):
+        return None
+
+
+class Slow(Loader):
+    def load(self):
+        time.sleep(1)
+
+
+class Env:
+    def __init__(self, loader: Loader):
+        self.loader = loader
+
+    def get(self):
+        return self.loader.load()
+
+
+def forward(env: Env):
+    return env.get()
+"#;
+
+#[test]
+fn a_way_through_a_subclass_held_by_a_parameter_names_the_attribute() {
+    let p = Project::new("inspect_field_needs");
+    p.write("m.py", FIELD_NEEDS);
+    let forward = report(&p, "forward");
+    let way = &effect(&forward, "sleep")["via_subclasses"][0];
+    assert_eq!(way["param"], "env.loader");
+    assert_eq!(way["class"], "m.Slow");
+}
+
 #[test]
 fn the_text_form_shows_every_kind_of_fact() {
     let p = Project::new("inspect_text_kinds");
