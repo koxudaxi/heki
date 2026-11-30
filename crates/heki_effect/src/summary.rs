@@ -10175,6 +10175,7 @@ impl<'a> Extractor<'a> {
             let string = |a: &str| constant(a).map(Some);
             let writes = patches::patch_writes(patch, &args, &kwargs, string);
             for write in writes {
+                let items = matches!(write, PatchWrite::Items { .. });
                 let (PatchWrite::Attr { holder, name, .. } | PatchWrite::Items { holder, name }) =
                     write;
                 let name = match name {
@@ -10187,6 +10188,14 @@ impl<'a> Extractor<'a> {
                         .map_or(Holder::Unknown, Holder::Dotted),
                     Holder::Dotted(d) => Holder::Dotted(d),
                     Holder::Unknown => Holder::Unknown,
+                };
+                // The object `patch.dict(os.environ, ...)` is given is the container, which the
+                // string spelling names as its holder and its name.
+                let (holder, name) = match (&holder, items && name.is_none()) {
+                    (Holder::Dotted(d), true) if let Some((holder, name)) = d.rsplit_once('.') => {
+                        (Holder::Dotted(holder.to_owned()), Some(name.to_owned()))
+                    }
+                    _ => (holder, name),
                 };
                 let kind = if patch.writes == heki_kb::PatchWrites::Items {
                     WriteKind::ContainerMut

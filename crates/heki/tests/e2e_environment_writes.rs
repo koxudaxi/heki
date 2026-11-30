@@ -313,6 +313,16 @@ def test_patch_dict_by_name():
 def test_reads(monkeypatch):
     monkeypatch.setattr("os.getcwd", lambda: "/")
     assert os.environ.get("A") is None
+
+
+@mock.patch.dict(os.environ, {"A": "1"})
+def test_decorated_object():
+    pass
+
+
+@mock.patch.dict("os.environ", {"A": "1"})
+def test_decorated_by_name():
+    pass
 "#;
 
 const CLI: &str = r#"import os
@@ -369,6 +379,8 @@ fn write_owners_on_os_environ_count_in_place_methods_and_test_patches() {
             ("tests/test_env.py", 18, "test_setitem"),
             ("tests/test_env.py", 22, "test_patch_dict"),
             ("tests/test_env.py", 27, "test_patch_dict_by_name"),
+            ("tests/test_env.py", 36, "test_decorated_object"),
+            ("tests/test_env.py", 41, "test_decorated_by_name"),
         ]
     );
     // Tests allowed: only the code writes.
@@ -419,6 +431,8 @@ fn writes_environment_in_test_scopes_sees_monkeypatch() {
         (18, says("test_setitem", "os.environ[\"A\"]")),
         (22, says("test_patch_dict", "os.environ")),
         (27, says("test_patch_dict_by_name", "os.environ")),
+        (36, says("test_decorated_object", "os.environ")),
+        (41, says("test_decorated_by_name", "os.environ")),
     ];
     let expected: Vec<(u64, &str)> = expected.iter().map(|(l, m)| (*l, m.as_str())).collect();
     assert_eq!(messages, expected);
