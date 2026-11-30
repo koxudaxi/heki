@@ -772,7 +772,8 @@ fn union(members: Vec<T>) -> T {
 
 fn serialize(t: &T) -> String {
     match t {
-        T::Unknown => "?".to_owned(),
+        // `None` and `Never` never reach row text: rows leave out their results.
+        T::Unknown | T::None | T::Never => "?".to_owned(),
         T::SelfType => "Self".to_owned(),
         T::Param(n) => format!("~{n}"),
         T::Lit(text) => (*text).to_owned(),
@@ -783,9 +784,6 @@ fn serialize(t: &T) -> String {
             let args: Vec<String> = args.iter().map(serialize).collect();
             format!("{fqn}[{}]", args.join(", "))
         }
-        // Never reaches row text: rows leave out `None` and `Never` results.
-        T::None => "none".to_owned(),
-        T::Never => "never".to_owned(),
     }
 }
 

@@ -268,3 +268,35 @@ fn a_bundled_module_replaces_the_standard_library_module_of_its_name() {
         "{out}"
     );
 }
+
+/// A class re-exported down a chain of 40 modules: the spellings within `MAX_REEXPORT_DEPTH`
+/// (32) name it, the ones past it name nothing.
+#[test]
+fn a_re_export_chain_past_the_limit_names_nothing() {
+    let p = stdlib_tree("reader_chain", "class X: ...\n");
+    let mut versions = String::from(VERSIONS);
+    let mut previous = "m".to_owned();
+    for i in 1..=40 {
+        versions.push_str(&format!("r{i}: 3.0-\n"));
+        p.write(
+            &format!("stdlib/r{i}.pyi"),
+            &format!("from {previous} import X as X\n"),
+        );
+        previous = format!("r{i}");
+    }
+    p.write("stdlib/VERSIONS", &versions);
+    p.write(
+        "stdlib/user.pyi",
+        "from r40 import X\nfrom r10 import X as Near\ndef far() -> X: ...\ndef near() -> Near: ...\n",
+    );
+    p.write("stdlib/VERSIONS", &format!("{versions}user: 3.0-\n"));
+    let (rows, _) = dump_stdlib(&p);
+    assert!(
+        rows.contains(&"F\tuser.near\tf\tm.X".to_owned()),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().all(|r| !r.starts_with("F\tuser.far")),
+        "{rows:?}"
+    );
+}
