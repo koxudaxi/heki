@@ -369,7 +369,8 @@ pub(super) fn callee<'p>(
     let Ty::Ref(fqn) = project.named_ty(&call.callee) else {
         return None;
     };
-    if project.call_rebound(&fqn) {
+    // Built once for every reader of the declarations: asks as production code.
+    if project.call_rebound(&fqn, super::Asker::Production) {
         return None;
     }
     match project.symbol(&fqn) {

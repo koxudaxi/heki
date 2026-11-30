@@ -516,6 +516,7 @@ impl<'h> Hook<'h> {
         }
         let d = self.decider;
         let global = self.global_loaded(v)?;
+        // Built once for every reader of the declarations: asks as production code.
         Some((
             (d.project).table(&format!("{}.{global}", d.module), Asker::Production)?,
             false,

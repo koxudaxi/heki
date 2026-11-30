@@ -350,6 +350,7 @@ impl TypeCtx<'_> {
         let decls: Vec<&FunctionDecl> = (keys.iter())
             .map(|k| project.function_decl(k))
             .collect::<Option<_>>()?;
+        // Built once for every reader of the declarations: asks as production code.
         if !project.instance_targets_complete(class, method, &callee, self.kb, Asker::Production) {
             return None;
         }

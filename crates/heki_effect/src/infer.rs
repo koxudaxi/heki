@@ -197,7 +197,8 @@ fn exact_instances(
         _ => None,
     };
     let named_class = |read: &str, made: &str| {
-        project.canonical_value(read).as_deref() == Some(made) && project.constructs_exactly(made)
+        project.canonical_value(read).as_deref() == Some(made)
+            && project.constructs_exactly(made, cx.asker())
     };
     let module_named = |v: VarId| match fact(v) {
         Fact::Known(Ty::Ref(m)) if project.module(m).is_some() => Some(m.as_str()),
@@ -2406,7 +2407,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 return None;
             };
             let recv = Ty::Inst(o.clone());
-            let view = cx.project.library_view(&o.class, name);
+            let view = cx.project.library_view(&o.class, name, cx.asker());
             stub_types::method_result(
                 &LibraryTypes::of(cx.kb),
                 symbol,
@@ -3373,7 +3374,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
         match cx
             .project
-            .class_object_attribute(fqn, attr, subclasses, cx.kb)
+            .class_object_attribute(fqn, attr, subclasses, cx.kb, cx.asker())
         {
             Some(class) => Ty::inst(class),
             None => cx.named(&format!("{fqn}.{attr}")),
@@ -3808,7 +3809,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     // An instance of a project class deriving from a library container: the
                     // library method gives what it gives on the instance the class is.
                     let view = (on_instance)
-                        .then(|| cx.project.library_view(class, method))
+                        .then(|| cx.project.library_view(class, method, cx.asker()))
                         .flatten();
                     if let Some(item) = view
                         .as_ref()

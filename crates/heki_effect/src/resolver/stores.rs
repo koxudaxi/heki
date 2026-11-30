@@ -2149,7 +2149,11 @@ impl<'i> Iterated<'_, 'i> {
             Some(InstKind::AttrLoad { obj, attr, .. }) if attr == "__class__" => {
                 let classes = self.instances(*obj)?;
                 let kb = self.cx.kb;
-                (classes.iter().all(|c| project.reads_own_class(c, kb))).then_some(classes)
+                let asker = self.cx.asker();
+                (classes
+                    .iter()
+                    .all(|c| project.reads_own_class(c, kb, asker)))
+                .then_some(classes)
             }
             _ => self.instances(var),
         }

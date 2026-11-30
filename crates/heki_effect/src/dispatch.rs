@@ -23,7 +23,7 @@ use heki_ir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
-use crate::resolver::{ProjectDecls, TypeCtx};
+use crate::resolver::{Asker, ProjectDecls, TypeCtx};
 use crate::{EffectSummary, FuncKey, ProjectIndex};
 
 /// Most instructions a function's [`Program`] keeps: longer functions are not followed.
@@ -1326,7 +1326,9 @@ pub fn contexts(index: &ProjectIndex, decls: &ProjectDecls) -> Vec<Context> {
 
 /// The methods of `class` (canonical) named `name`, as a project function key.
 fn method_key(decls: &ProjectDecls, class: &str, name: &str) -> Option<FuncKey> {
-    decls.function_taken(class, name)
+    // The contexts are built once for the whole project, for every reader: they ask as
+    // production code.
+    decls.function_taken(class, name, Asker::Production)
 }
 
 /// The class `key` is a method of (`None` for a function).
@@ -1814,7 +1816,10 @@ impl<'i> Run<'_, 'i> {
     /// hook, to a method or to any other object: its definitions decide what a read gives.
     fn plain_reads(&self, class: &str) -> Res<()> {
         for hook in ["__getattr__", "__getattribute__"] {
-            let bound = self.decls.binds_along(class, hook).ok_or(Open)?;
+            let bound = self
+                .decls
+                .binds_along(class, hook, Asker::Production)
+                .ok_or(Open)?;
             (!bound).then_some(()).ok_or(Open)?;
         }
         Ok(())

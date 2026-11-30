@@ -5974,7 +5974,8 @@ impl<'a> Extractor<'a> {
         if let Some(known) = self.constructors.borrow().get(class) {
             return *known;
         }
-        let found = (self.cx.project).constructor(class, |base| self.catalog_stores(base));
+        let found =
+            (self.cx.project).constructor(class, |base| self.catalog_stores(base), self.cx.asker());
         self.constructors.borrow_mut().insert(class.into(), found);
         found
     }
@@ -8753,7 +8754,7 @@ impl<'a> Extractor<'a> {
                 let new_recv = call
                     .constructs
                     .as_ref()
-                    .map(|c| !self.cx.project.may_reuse_instances(c));
+                    .map(|c| !self.cx.project.may_reuse_instances(c, self.cx.asker()));
                 for key in keys {
                     let cx = self.cx;
                     let decl = cx.project.function_decl(key).unwrap_or(&unknown);

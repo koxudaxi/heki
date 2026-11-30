@@ -3703,9 +3703,17 @@ production summary. The values a module's code reads take the same `Asker`
 string, a number, a file, a path), a small display, or a table that a test module rebinds is no
 constant for test code and stays one for production code. So is a class's string constant
 (`ProjectDecls::class_str_constant`, kept per asker): for test code a class a test module stores
-the name on defines it, and a constant a test module rebinds is none. Facts the declarations keep
-for every reader at once (class aliases, field values, stored capacities) count production
-rebindings only. The receivers are typed there before inference: by an import, as the class of
+the name on defines it, and a constant a test module rebinds is none. Every `ProjectDecls` query
+of a rebound, grown, or changed name takes the `Asker`, with no form without one, and a check
+passes the asker of the module it checks (`TypeCtx::asker`): the targets of a call
+(`call_rebound`, `lookup_rebound`), what constructing a class runs (`constructor`, `__init__`;
+`may_reuse_instances`, `__new__`), the function a getter or a method read takes
+(`function_taken`), a value's `__class__` (`reads_own_class`), the library view of a container
+subclass (`library_view`), and the manager a catalog row gives a class object
+(`class_object_attribute`, kept per asker). Facts the declarations build once for every reader
+(class aliases, field values, stored capacities, sentinels, inferred returns, getattr tables,
+forwarded calls, import cycles, the dispatch contexts) ask as production code and say so where
+they ask. The receivers are typed there before inference: by an import, as the class of
 the fixture a parameter of that name receives (`monkeypatch`, `mocker`), through the
 `[[attributes]]` rows on the way (`mocker.patch.object`), and a receiver of a class heki cannot
 name yet (`swap(mp)`, `MonkeyPatch.context() as mp`) by every row of the method's name, which

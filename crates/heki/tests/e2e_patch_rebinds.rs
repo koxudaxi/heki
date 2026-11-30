@@ -14,7 +14,12 @@ use serde_json::Value;
 /// `(file, line, code, certainty)` of every diagnostic, the file by its last two path parts,
 /// sorted.
 fn found(p: &Project) -> Vec<(String, u64, String, String)> {
-    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    found_with(p, &[])
+}
+
+/// [`found`] of a check run with the arguments `extra` too.
+fn found_with(p: &Project, extra: &[&str]) -> Vec<(String, u64, String, String)> {
+    let (code, stdout, stderr) = p.check(&[&["--output-format", "json"], extra].concat());
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     let mut out: Vec<_> = (diags.iter())
@@ -609,4 +614,128 @@ fn a_test_rebinding_changes_a_class_constant_for_test_code_alone() {
     let production = "def rebind():\n    Keys.KEY = \"other\"\n";
     let p = class_constant_project("class_constant_assigned", "", production);
     assert_eq!(found(&p), expect(unknown, unknown));
+}
+
+/// `pkg.model.Node()` makes a new object, so a write of its `flag` outside the owners right after
+/// the construction is allowed (`fresh-objects`): in production on line 6 of `pkg/build.py`, in a
+/// test on line 6 of `tests/test_build.py`.
+fn fresh_project(name: &str, conftest: &str, production: &str) -> Project {
+    let make = "from pkg.model import Node\n\n\ndef make() -> Node:\n    n = Node()\n    n.flag = True\n    return n\n";
+    let head = "from pkg.model import REGISTRY, Node\n\n\n";
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\nrequires-python = \">=3.12\"\n\n[[tool.heki.write-owners]]\nname = \"flags\"\ntargets = [\"Node.flag\"]\nallowed-writers = [\"pkg.model.*\"]\nfresh-objects = \"allow\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "REGISTRY: list[object] = []\n\n\nclass Node:\n    def __init__(self) -> None:\n        self.flag = False\n",
+    )
+    .write("pkg/build.py", make)
+    .write("pkg/patching.py", &format!("{head}{production}"))
+    .write("tests/__init__.py", "")
+    .write("tests/conftest.py", &format!("{head}{conftest}"))
+    .write("tests/test_build.py", &make.replace("def make", "def test_make"));
+    p
+}
+
+const PUBLISHING_INIT: &str = "def _publishing(self) -> None:\n    REGISTRY.append(self)\n\n\n";
+const REUSING_NEW: &str = "def _reuse(cls):\n    return REGISTRY[0]\n\n\n";
+
+/// A test's store or patch of a class's `__init__` or `__new__` makes what calling the class
+/// gives unknown for test code alone: the test's construction is no new object any more, the
+/// production one still is. A production store makes it unknown for both.
+#[test]
+fn a_test_rebinding_of_init_or_new_leaves_test_constructions_unknown() {
+    assert_eq!(found(&fresh_project("fresh_kept", "", "")), []);
+    for (dunder, define, value) in [
+        ("__init__", PUBLISHING_INIT, "_publishing"),
+        ("__new__", REUSING_NEW, "staticmethod(_reuse)"),
+    ] {
+        let stored = format!("{define}Node.{dunder} = {value}\n");
+        let everywhere = found(&fresh_project("fresh_production", "", &stored));
+        let at: Vec<(&str, u64)> = (everywhere.iter()).map(|r| (r.0.as_str(), r.1)).collect();
+        assert_eq!(
+            at,
+            [("pkg/build.py", 6), ("tests/test_build.py", 6)],
+            "{dunder}"
+        );
+        let in_tests: Vec<_> = (everywhere.iter())
+            .filter(|r| r.0 == "tests/test_build.py")
+            .cloned()
+            .collect();
+        let patched = format!(
+            "{define}def swap(monkeypatch):\n    monkeypatch.setattr(Node, \"{dunder}\", {value})\n"
+        );
+        for (name, conftest) in [
+            ("fresh_stored_in_tests", stored.as_str()),
+            ("fresh_patched_in_tests", &patched),
+        ] {
+            assert_eq!(
+                found(&fresh_project(name, conftest, "")),
+                in_tests,
+                "{dunder} {name}"
+            );
+        }
+    }
+}
+
+/// A test's store or patch of another object as a model's `objects` replaces the manager the
+/// catalog row gives for test code alone: the query per item in production (line 6 of
+/// `app/use.py`) stays exact, the same loop in a test (line 6 of `tests/test_use.py`) is no
+/// longer known.
+#[test]
+fn a_test_rebinding_of_a_manager_changes_it_for_test_code_alone() {
+    let per_item = "from app.models import Stream\n\n\ndef per_item(ids: list[int]) -> None:\n    for i in ids:\n        Stream.objects.count()\n";
+    let counted = "from app.models import Stream\n\n\nclass Counted:\n    def count(self) -> int:\n        return 0\n\n\n";
+    let check = |name: &str, conftest: &str| {
+        let p = Project::new(name);
+        p.write("app/__init__.py", "")
+            .write(
+                "app/models.py",
+                "from django.db import models\n\n\nclass Stream(models.Model):\n    pass\n",
+            )
+            .write("app/use.py", per_item)
+            .write("tests/__init__.py", "")
+            .write("tests/conftest.py", &format!("{counted}{conftest}"))
+            .write(
+                "tests/test_use.py",
+                &per_item.replace("def per_item", "def test_per_item"),
+            );
+        found_with(&p, &["--select", "EFF103"])
+    };
+    let production = (
+        "app/use.py".to_owned(),
+        6,
+        "EFF103".to_owned(),
+        "exact".to_owned(),
+    );
+    let mut both = vec![
+        production.clone(),
+        (
+            "tests/test_use.py".to_owned(),
+            6,
+            "EFF103".to_owned(),
+            "exact".to_owned(),
+        ),
+    ];
+    both.sort();
+    assert_eq!(check("manager_kept", ""), both);
+    for (name, conftest) in [
+        ("manager_stored_in_tests", "Stream.objects = Counted()\n"),
+        (
+            "manager_patched_in_tests",
+            "def swap(monkeypatch):\n    monkeypatch.setattr(Stream, \"objects\", Counted())\n",
+        ),
+    ] {
+        let found = check(name, conftest);
+        assert!(found.contains(&production), "{name}: {found:?}");
+        assert!(
+            !found
+                .iter()
+                .any(|r| r.0 == "tests/test_use.py" && r.3 == "exact"),
+            "{name}: {found:?}"
+        );
+    }
 }

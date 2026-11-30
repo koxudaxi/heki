@@ -914,7 +914,11 @@ fn local_premises(
             Some((path.clone(), *span)),
         );
     }
-    if cx.decls.call_rebound(&c.key.fqn()) {
+    // A candidate is production code (test code is left out).
+    if cx
+        .decls
+        .call_rebound(&c.key.fqn(), heki_effect::Asker::Production)
+    {
         push(
             "Not replaced",
             false,
