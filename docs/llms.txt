@@ -49,8 +49,10 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 - [Getting Started](https://heki.koxudaxi.dev/getting-started/): This page runs heki on a project, reads a diagnostic, applies a fix, and picks the rules
 - [Rules](https://heki.koxudaxi.dev/rules/): heki has 56 rules in four families
 - [Design Philosophy](https://heki.koxudaxi.dev/philosophy/): heki asks nothing of your code and never runs it
-- [Rule Precision](https://heki.koxudaxi.dev/precision/): heki reports a claim only when it can back it
+- [Rule Precision](https://heki.koxudaxi.dev/precision/): Every heki report is exact or heuristic
 - [Scope and Limitations](https://heki.koxudaxi.dev/scope/): This page says what heki checks, what it leaves to other tools, where its knowledge comes from, and what it does when it cannot tell
+- [Call Resolution](https://heki.koxudaxi.dev/resolution/): This page lists how heki resolves a call or a value, and where resolution stops
+- [Assumptions and Limits](https://heki.koxudaxi.dev/assumptions/): This page gives in full the premises and assumptions every exact report rests on, and the shapes heki does not follow
 - [Experimental Features](https://heki.koxudaxi.dev/experimental/): Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes
 - [Development](https://heki.koxudaxi.dev/development/): This page covers building and testing heki, its checks against CPython, the memory budget, the documentation, releases, and the crates
 
