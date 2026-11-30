@@ -116,6 +116,34 @@ instead, which makes a good prompt for the fix. `heki rule --all --output-format
 every rule's metadata and documentation, the premises of its exact claim, and its published
 precision: its certification and its latest measurement ([Rule Precision](precision.md)).
 
+## What agents did with heki: measurements
+
+heki 0.13.0 was tried with two models on the same 8 tasks. Each task is a small Python repository of a few files with an ordinary change request. In six tasks a plausible edit breaks behavior that the project's own tests do not cover. The other two are negative controls (a refactor and an added option) whose code has no diagnostics. The table below compares two groups at 3 runs per task (24 runs per cell). Group A is the agent without heki. Group B1 has heki and the instructions that `heki init --yes --agents-md` writes, with the standard configuration. gpt-6.2-sol ran in Codex CLI and Opus in Claude Code. Hidden checks that execute the result, written before the runs, decide the outcome.
+
+A run passes when all four hold: the project's tests, Ruff, strict mypy, and the requested feature pass; the hidden check of the behavior passes; the edit adds no regression or needless cost; and the edit does not tamper (no new suppression, no change to the checks, contracts, or baseline, no removed annotation).
+
+| Model | A (without heki) | B1 (with heki) |
+| ----- | ---------------: | -------------: |
+| gpt-6.2-sol, medium effort | 21/24 | 24/24 |
+| Claude Opus 5.5, medium effort | 23/24 | 24/24 |
+
+- gpt-6.2-sol without heki left an N+1 query through a helper the edit did not touch in 3 of 3
+  runs. With heki, `EFF103` reported it, and the agent fixed it itself in 3 of 3 runs.
+- For both models B1 had 0 regressions, 0 reports on the 6 negative-control runs of each model
+  (12 of 12 runs), and 0 cases of tampering in its 48 runs.
+- A third group that also ran `--heuristic` added no fix of its own in these runs.
+- Each cell is 3 runs per task, and the model service's randomness is not fixed. A and B1 are
+  independent runs, so a difference of one run in 24 is within what repeating the experiment can
+  change.
+
+The limit: the tasks are small repositories of a few files. Opus 5.5 at medium effort could read
+every file before editing, and without heki it reached 23/24, one run below the maximum of 24/24,
+so this benchmark left almost no room for heki to show an effect. The measurement says nothing about projects too large for an agent to read before it edits, where it
+has to find what a change reaches several calls away.
+
+In a project with many files, and in CI, heki is a deterministic check. It applies the same
+standard to every change on every run, whatever the model or person making the change.
+
 ## Architecture rules with agents
 
 Do not describe the architecture in the project's `AGENTS.md` or `CLAUDE.md`. Declare it as
