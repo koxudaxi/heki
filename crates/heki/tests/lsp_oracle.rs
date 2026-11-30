@@ -10331,6 +10331,18 @@ impl Session {
     }
 }
 
+/// The steps of `all` before index `at`, or from it on: a test of its own for each part of a long
+/// group of steps, which are independent where the group has put its files back to their initial
+/// text.
+fn steps_before(mut all: Vec<Step>, at: usize) -> Vec<Step> {
+    all.truncate(at);
+    all
+}
+
+fn steps_from(mut all: Vec<Step>, at: usize) -> Vec<Step> {
+    all.split_off(at)
+}
+
 /// Runs `steps` in `s`, then fails with the disagreements of every step.
 fn run_steps(mut s: Session, steps: &[Step]) {
     let mut failures = Vec::new();
@@ -10359,6 +10371,28 @@ macro_rules! sessions {
     };
 }
 
+/// The steps of `held_functions` from the one that constructs a dataclass and a built class, and
+/// of `mut110` from the one that re-exports a function: the files of the steps before are back
+/// to their initial text there.
+const HELD_FUNCTIONS_SPLIT: usize = 37;
+const MUT110_SPLIT: usize = 18;
+
+fn steps_held_functions_stores() -> Vec<Step> {
+    steps_before(steps_held_functions(), HELD_FUNCTIONS_SPLIT)
+}
+
+fn steps_held_functions_transforms() -> Vec<Step> {
+    steps_from(steps_held_functions(), HELD_FUNCTIONS_SPLIT)
+}
+
+fn steps_mut110_chains() -> Vec<Step> {
+    steps_before(steps_mut110(), MUT110_SPLIT)
+}
+
+fn steps_mut110_reexports() -> Vec<Step> {
+    steps_from(steps_mut110(), MUT110_SPLIT)
+}
+
 sessions!(editing, Session::start, {
     initial_index: steps_initial_index,
     blocking_chain: steps_blocking_chain,
@@ -10366,7 +10400,8 @@ sessions!(editing, Session::start, {
     kept_values: steps_kept_values,
     guarded_effects: steps_guarded_effects,
     mut108: steps_mut108,
-    mut110: steps_mut110,
+    mut110_chains: steps_mut110_chains,
+    mut110_reexports: steps_mut110_reexports,
     only_read: steps_only_read,
     registrations: steps_registrations,
     mut120: steps_mut120,
@@ -10410,7 +10445,8 @@ sessions!(editing, Session::start, {
     returned_rows: steps_returned_rows,
     returned_types: steps_returned_types,
     declared_types: steps_declared_types,
-    held_functions: steps_held_functions,
+    held_functions_stores: steps_held_functions_stores,
+    held_functions_transforms: steps_held_functions_transforms,
     handed_callables: steps_handed_callables,
     handed_paths: steps_handed_paths,
     handed_members: steps_handed_members,
