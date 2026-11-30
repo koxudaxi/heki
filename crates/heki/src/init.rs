@@ -8,15 +8,14 @@
 //! `--dry-run`), 2 refused, or a file that cannot be read, analyzed, or written.
 
 use crate::check::{
-    finish, not_written, print_diff, selection, shown_dir, shown_errors, shown_path, shown_text,
-    stdout_styles,
+    print_diff, selection, shown_dir, shown_errors, shown_path, shown_text, stdout_styles,
 };
-use crate::{ColorChoice, InitArgs, OutputFormat, SkillAgent, failure, on_off, skill};
+use crate::{ColorChoice, InitArgs, SkillAgent, failure, on_off, skill};
 use anyhow::Result;
 use heki_diagnostics::{BaselineVersion, Diagnostic, RatchetBaseline, baseline_counts};
 use heki_env::{ConfigLayout, Docs, HekiConfig, Problem, PythonVersion};
 use heki_rules::project::{
-    Facts, FileError, Indexed, Project, ProjectOptions, baseline_key, find_root,
+    Facts, FileError, Indexed, Project, ProjectOptions, baseline_key, find_root, rel_posix,
 };
 use heki_rules::recommend::{Advice, Request, block::Block, recommend};
 use heki_rules::{RuleSelection, Selectors};
@@ -51,7 +50,7 @@ const SECTION: &str = "<!-- heki:begin -->
 - For each diagnostic, read its `help` and `heki rule <rule_code>`, and fix the root cause its
   `related` entries lead to. A `heuristic` one can be wrong about the code: confirm it first.
 - Warnings are in the JSON at exit code 0: read a non-empty JSON even then.
-- Then write a test that keeps the fixed behaviour (batching: one sparse key, and past the bind limit).
+- Then write a test that keeps the fixed behaviour.
 - When what a function does is in question, `heki inspect <function> --callers` shows who calls
   it, what it changes, and the effects it reaches.
 - A report that names a contract means the code crossed a wall the maintainers declared: change
@@ -71,7 +70,7 @@ pub(crate) fn run(args: &InitArgs) -> Result<ExitCode> {
     let plan = plan(args)?;
     write(&plan, args.dry_run)?;
     summarize(&plan, args.dry_run);
-    finish(OutputFormat::Full, &plan.problems, ExitCode::SUCCESS)
+    Ok(ExitCode::SUCCESS)
 }
 
 /// What `heki init` writes, decided before it writes anything.
@@ -89,8 +88,8 @@ struct Plan {
     advice: Option<Advice>,
     /// The instruction files that keep the section they have.
     kept: Vec<PathBuf>,
-    /// What makes the run exit with 2 though it writes the rest: files that cannot be analyzed.
-    problems: Vec<Problem>,
+    /// The files that cannot be analyzed, which the configuration excludes (`extend-exclude`).
+    excluded: Vec<String>,
 }
 
 /// The answers, the analysis, and the files to write, in the order of the questions; every file
@@ -133,6 +132,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         before: &before,
         target_version,
         baseline: false,
+        excluded: &[],
         proposed: None,
     };
     let baseline_choice = on_off(args.baseline, args.no_baseline);
@@ -141,10 +141,13 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     } else {
         None
     };
-    let mut problems = Vec::new();
+    let excluded = analysis
+        .as_ref()
+        .map(|analysis| unparsable(&root, &analysis.project.errors))
+        .unwrap_or_default();
     let baseline = match (&analysis, baseline_choice) {
         (_, Some(false)) | (None, _) => None,
-        (Some(analysis), choice) => baseline(&root, analysis, choice, &asker, &mut problems)?,
+        (Some(analysis), choice) => baseline(&root, analysis, choice, &asker)?,
     };
     if let Some(baseline) = &baseline {
         refuse_replacing(&baseline.path, args.force)?;
@@ -160,18 +163,12 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         sections(&root, args.force, &mut texts, &mut kept)?;
     }
     let advice = match analysis {
-        Some(analysis) => {
-            problems.extend(failure::of_files(&analysis.project.errors));
-            if run_recommend {
-                Some(advise(&root, analysis)?)
-            } else {
-                None
-            }
-        }
-        None => None,
+        Some(analysis) if run_recommend => Some(advise(&root, analysis)?),
+        _ => None,
     };
     let text = Config {
         baseline: baseline.is_some(),
+        excluded: &excluded,
         proposed: advice.as_ref().map(|a| &a.block),
         ..base
     }
@@ -199,28 +196,42 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         skills,
         advice,
         kept,
-        problems,
+        excluded,
     })
 }
 
+/// The project-relative paths of the files that cannot be analyzed, sorted, as the glob patterns
+/// that name exactly them.
+fn unparsable(root: &Path, errors: &[FileError]) -> Vec<String> {
+    let names: std::collections::BTreeSet<String> = errors
+        .iter()
+        .map(|e| {
+            let rel = rel_posix(&e.path, root);
+            let mut pattern = String::new();
+            for c in rel.chars() {
+                if "\\*?[]{}".contains(c) {
+                    pattern.push('\\');
+                }
+                pattern.push(c);
+            }
+            pattern
+        })
+        .collect();
+    names.into_iter().collect()
+}
+
 /// The baseline of the reports of `analysis`, when it has some: as `choice` says, else the
-/// answer to the third question. Files that cannot be analyzed leave the baseline out, with a
-/// problem, as `heki check --update-baseline` does.
+/// answer to the third question. The files that cannot be analyzed are excluded by the
+/// configuration, so they leave no entry out.
 fn baseline(
     root: &Path,
     analysis: &Analysis,
     choice: Option<bool>,
     asker: &Asker,
-    problems: &mut Vec<Problem>,
 ) -> Result<Option<NewBaseline>> {
     let path = root.join(BASELINE_FILE);
     let reports = analysis.diags.len();
     if reports == 0 {
-        return Ok(None);
-    }
-    let errors = analysis.project.errors.len();
-    if errors > 0 {
-        problems.push(not_written("baseline", &shown_path(&path), errors));
         return Ok(None);
     }
     let wanted = match choice {
@@ -297,6 +308,13 @@ fn summarize(plan: &Plan, dry_run: bool) {
         ));
     }
     let shown_config = shown_text(&plan.root.join(plan.file));
+    if !plan.excluded.is_empty() {
+        lines.push(format!(
+            "{shown_config} excludes {} file(s) that do not parse (`extend-exclude`): {}",
+            plan.excluded.len(),
+            plan.excluded.join(", ")
+        ));
+    }
     for other in plan.existing.iter().filter(|name| **name != plan.file) {
         let shown = shown_text(&plan.root.join(other));
         let other = if *other == PYPROJECT {
@@ -543,6 +561,8 @@ struct Config<'a> {
     before: &'a str,
     target_version: Option<PythonVersion>,
     baseline: bool,
+    /// The files that cannot be analyzed, as glob patterns.
+    excluded: &'a [String],
     /// The keys `heki recommend` proposes, written commented out.
     proposed: Option<&'a Block>,
 }
@@ -566,6 +586,16 @@ impl Config<'_> {
         }
         if self.baseline {
             let _ = writeln!(out, "baseline = \"{BASELINE_FILE}\"");
+        }
+        if !self.excluded.is_empty() {
+            let names: Vec<String> = (self.excluded.iter())
+                .map(|name| toml_edit::Value::from(name.as_str()).to_string())
+                .collect();
+            let _ = writeln!(
+                out,
+                "# files that do not parse\nextend-exclude = [{}]",
+                names.join(", ")
+            );
         }
         if let Some(block) = self.proposed.filter(|b| !b.toml.is_empty()) {
             // The keys of the settings table itself go below this file's header of it.

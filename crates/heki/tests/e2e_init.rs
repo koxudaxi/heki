@@ -573,22 +573,66 @@ fn the_skill_is_installed_for_each_agent_named() {
 }
 
 #[test]
-fn files_that_cannot_be_analyzed_leave_the_baseline_out() {
+fn files_that_cannot_be_analyzed_are_excluded_and_the_baseline_is_written() {
     let p = Project::new("init_syntax_error");
     p.write("app.py", BLOCKING);
     p.write("broken.py", "def (:\n");
-    let (code, _, stderr) = p.heki(&["init", "--yes"]);
-    assert_eq!(code, 2, "{stderr}");
-    assert!(p.read("heki.toml").starts_with(HEADER));
-    assert!(!p.read("heki.toml").contains("baseline"));
-    assert!(!p.dir.join("heki-baseline.toml").exists());
+    p.write("data/a[1].py", "class A:\n    def f(self\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(
+        config.contains(
+            "baseline = \"heki-baseline.toml\"\n# files that do not parse\nextend-exclude = [\"broken.py\", 'data/a\\[1\\].py']\n"
+        ),
+        "{config}"
+    );
+    assert!(p.dir.join("heki-baseline.toml").exists());
     assert!(
         stderr.contains(
-            "error: baseline `heki-baseline.toml` not written: 1 file(s) could not be analyzed\n"
+            "heki.toml excludes 2 file(s) that do not parse (`extend-exclude`): broken.py, data/a\\[1\\].py\n"
         ),
         "{stderr}"
     );
-    assert!(stderr.contains("broken.py"), "{stderr}");
+    // The configuration holds: `heki check` finds the baseline's reports and no file error.
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("syntax error"), "{stderr}");
+}
+
+#[test]
+fn fixture_data_folders_are_no_proposed_source_roots() {
+    let p = Project::new("init_fixture_data_src");
+    p.write("pkg/__init__.py", "");
+    p.write("tests/test_a.py", "import pkg\n");
+    p.write("tests/data/expected/main/__init__.py", "x = 1\n");
+    p.write("tests/data/expected/main/x.py", "x = 1\n");
+    p.write(
+        "tests/data/input/proj/app.py",
+        "import sub.mod\nimport main.x\n",
+    );
+    p.write("tests/data/input/proj/sub/mod.py", "v = 1\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        !p.read("heki.toml").contains("src"),
+        "{}",
+        p.read("heki.toml")
+    );
+}
+
+#[test]
+fn the_instruction_section_names_no_rule() {
+    let p = Project::new("init_section_general");
+    p.write("app.py", BLOCKING);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--agents-md"]);
+    assert_eq!(code, 0, "{stderr}");
+    let text = p.read("AGENTS.md");
+    assert!(
+        text.contains("- Then write a test that keeps the fixed behaviour.\n"),
+        "{text}"
+    );
+    assert!(!text.contains("batching"), "{text}");
 }
 
 #[test]

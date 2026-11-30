@@ -868,6 +868,16 @@ impl Target<'_> {
     }
 }
 
+/// Directory names that hold sample files a test reads (`tests/data/expected`), whose own
+/// layout is no source root of the project.
+const FIXTURE_DATA_DIRS: [&str; 4] = ["data", "fixtures", "testdata", "test_data"];
+
+/// Whether a directory (a path below the project root with `/`) is, or is inside, a folder of
+/// fixture data.
+fn holds_fixture_data(dir: &str) -> bool {
+    dir.split('/').any(|part| FIXTURE_DATA_DIRS.contains(&part))
+}
+
 /// One import of a file that names no project module now.
 struct Unresolved {
     file: usize,
@@ -915,6 +925,7 @@ pub(super) fn source_roots(
         for i in 1..parts.len() {
             let dir = parts[..i].join("/");
             let is_source_dir = !roots.contains(&dir)
+                && !holds_fixture_data(&dir)
                 && *source_dirs
                     .entry(dir.clone())
                     .or_insert_with(|| is_source_dir(&env.root.join(&dir), &Path::is_file));

@@ -1709,9 +1709,11 @@ writes, and changes of their parameters) counts for none. An entry whose module 
 whose value holds none, matches nothing ([Entries that match
 nothing](#entries-that-match-nothing)).
 
-`pkg.passes:PassSpec(when)<lambda>` names the lambdas of the module `pkg.passes` passed to the
-parameter `when` of the callable `PassSpec`, by keyword or at the position the callable's
-signature gives `when`, wherever the call is (in a display, a module constant, a function).
+`pkg.passes:PassSpec(when)<lambda>` names the lambdas written in the module `pkg.passes`, the
+module whose code holds the lambdas and the calls, passed to the parameter `when` of the callable
+`PassSpec`, by keyword or at the position the callable's signature gives `when`, wherever in that
+module the call is (in a display, a module constant, a function). `PassSpec` itself may be
+defined in another module.
 `PassSpec` is named as the module names it (`PassSpec`, `specs.PassSpec`) or by its full dotted
 name, and the call names it directly; a lambda bound to a local first counts when the call passes
 that local. The parentheses tell this form from `MODULE:VALUE:<lambda>`, so no entry of that

@@ -278,7 +278,8 @@ questions, analyzes the project as `heki check` and `heki recommend` do, and wri
   from `requires-python` and the keys `heki recommend` proposes (experimental), commented
   out: `heki check` reports what it reported before until you remove the `#` of a key.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
-  only new reports fail.
+  only new reports fail. A file that does not parse is named in `extend-exclude`, so that the
+  baseline is written and `heki check` passes over it; the summary lists these files.
 - When you set up the coding agents, the [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental)
   (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
   `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
@@ -4562,9 +4563,11 @@ writes, and changes of their parameters) counts for none. An entry whose module 
 whose value holds none, matches nothing ([Entries that match
 nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing)).
 
-`pkg.passes:PassSpec(when)<lambda>` names the lambdas of the module `pkg.passes` passed to the
-parameter `when` of the callable `PassSpec`, by keyword or at the position the callable's
-signature gives `when`, wherever the call is (in a display, a module constant, a function).
+`pkg.passes:PassSpec(when)<lambda>` names the lambdas written in the module `pkg.passes`, the
+module whose code holds the lambdas and the calls, passed to the parameter `when` of the callable
+`PassSpec`, by keyword or at the position the callable's signature gives `when`, wherever in that
+module the call is (in a display, a module constant, a function). `PassSpec` itself may be
+defined in another module.
 `PassSpec` is named as the module names it (`PassSpec`, `specs.PassSpec`) or by its full dotted
 name, and the call names it directly; a lambda bound to a local first counts when the call passes
 that local. The parentheses tell this form from `MODULE:VALUE:<lambda>`, so no entry of that
@@ -6778,7 +6781,7 @@ Documentation:
 
 Exit codes:
   0  the files are written, or with `--dry-run` shown
-  2  a heki configuration, a baseline, or a skill is there already (pass `--force`), a question is left open while the standard input is not a terminal (pass `--yes`), or a file cannot be read, analyzed, or written
+  2  a heki configuration, a baseline, or a skill is there already (pass `--force`), a question is left open while the standard input is not a terminal (pass `--yes`), or a file cannot be read or written
 
 Examples:
   heki init

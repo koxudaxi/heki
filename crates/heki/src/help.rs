@@ -234,7 +234,7 @@ pub(crate) const INIT: LongHelp = LongHelp {
         (0, "the files are written, or with `--dry-run` shown"),
         (
             2,
-            "a heki configuration, a baseline, or a skill is there already (pass `--force`), a question is left open while the standard input is not a terminal (pass `--yes`), or a file cannot be read, analyzed, or written",
+            "a heki configuration, a baseline, or a skill is there already (pass `--force`), a question is left open while the standard input is not a terminal (pass `--yes`), or a file cannot be read or written",
         ),
     ],
     examples: &[
