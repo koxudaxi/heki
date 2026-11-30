@@ -430,6 +430,45 @@ fn a_patch_of_the_modules_own_name_binds_it_again() {
     }
 }
 
+/// `pkg.props.Gauge.level` is a property whose getter waits on the event loop, `Gauge.wait` a
+/// method that does; a test reads the property on line 5 of `tests/test_gauge.py` and calls the
+/// method on line 9.
+const GAUGE: &str = "import time\n\n\nclass Gauge:\n    @property\n    def level(self):\n        time.sleep(1)\n        return 1\n\n    def wait(self):\n        time.sleep(1)\n";
+const GAUGE_TEST: &str = "from pkg.props import Gauge\n\n\nasync def test_level():\n    return Gauge().level\n\n\nasync def test_wait():\n    Gauge().wait()\n";
+
+/// A test's patch of a property or a method of a project class, as its assignment does, leaves
+/// a read of the property and a call of the method in test code without a single target.
+#[test]
+fn a_test_patch_of_a_member_binds_it_again_for_test_code() {
+    let gauge = |name: &str, test: &str| {
+        let p = project(
+            name,
+            "",
+            &format!("from pkg.props import Gauge\n\n\n{test}"),
+        );
+        p.write("pkg/props.py", GAUGE)
+            .write("tests/test_gauge.py", GAUGE_TEST);
+        found(&p)
+    };
+    let none = gauge("member_none", "");
+    let mut all = ALL.to_vec();
+    all.extend([
+        ("tests/test_gauge.py", 5, "exact"),
+        ("tests/test_gauge.py", 9, "exact"),
+    ]);
+    assert_eq!(none, eff101(&all));
+    let assigned = gauge(
+        "member_assigned",
+        "def test_it():\n    Gauge.level = property(fake)\n    Gauge.wait = fake\n",
+    );
+    assert_ne!(assigned, none);
+    let patched = gauge(
+        "member_patched",
+        "def test_it(monkeypatch):\n    monkeypatch.setattr(Gauge, \"level\", property(fake))\n    monkeypatch.setattr(Gauge, \"wait\", fake)\n",
+    );
+    assert_eq!(patched, assigned);
+}
+
 /// `pkg.settings.QUIET` is `0`, a sleep of no time, until some module binds it again; the
 /// production coroutine reads it on line 7 of `pkg/use.py`, the test on line 7 of
 /// `tests/test_use.py`.

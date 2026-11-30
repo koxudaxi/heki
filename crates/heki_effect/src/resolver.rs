@@ -8279,7 +8279,17 @@ impl ProjectDecls {
     /// class on the way stores the name outside its body, a base outside the project comes
     /// first (heki does not know what it binds), or none binds it.
     pub fn function_taken(&self, class: &str, name: &str) -> Option<FuncKey> {
-        self.function_taken_along(&self.mro(class), name)
+        self.function_taken_for(class, name, Asker::Production)
+    }
+
+    /// [`Self::function_taken`] for a read or a call in the code `asker` names.
+    pub(crate) fn function_taken_for(
+        &self,
+        class: &str,
+        name: &str,
+        asker: Asker,
+    ) -> Option<FuncKey> {
+        self.function_taken_along(&self.mro(class), name, asker)
     }
 
     /// Whether a class along the MRO of the project class `class` binds `name`, to whatever
@@ -8448,10 +8458,10 @@ impl ProjectDecls {
 
     /// [`Self::function_taken`] along `mro`: an MRO, or the part of one after a class (what
     /// `super()` in that class looks up).
-    fn function_taken_along(&self, mro: &[String], name: &str) -> Option<FuncKey> {
+    fn function_taken_along(&self, mro: &[String], name: &str, asker: Asker) -> Option<FuncKey> {
         // Bound again on a class along the MRO (`Child.view = []`), the name holds that object
         // from then on.
-        if self.lookup_rebound(mro, name) {
+        if self.lookup_rebound_for(mro, name, asker) {
             return None;
         }
         for c in mro.iter() {
@@ -8560,13 +8570,15 @@ impl ProjectDecls {
     /// `keys`: what each such class takes the name from is one of them
     /// ([`Self::function_taken`]: not a plain attribute, a method, or a value stored on the class
     /// outside its body, and no base outside the project before it), and no class is a protocol,
-    /// defines `__getattribute__`, or has a metaclass heki does not know.
+    /// defines `__getattribute__`, or has a metaclass heki does not know; for a read in the code
+    /// `asker` names.
     pub(crate) fn getters_complete(
         &self,
         class: &str,
         attr: &str,
         keys: &[FuncKey],
         exact: bool,
+        asker: Asker,
     ) -> bool {
         let class = self.canonical(class);
         let read = self.attr_read(&class, attr);
@@ -8576,7 +8588,7 @@ impl ProjectDecls {
         let taken = |c: &str| {
             self.protocol(c)
                 .is_none()
-                .then(|| self.function_taken(c, attr))
+                .then(|| self.function_taken_for(c, attr, asker))
                 .flatten()
         };
         if exact {
@@ -8588,12 +8600,20 @@ impl ProjectDecls {
     /// Whether reading `attr` through `super()` in the project class `owner` runs one of the
     /// getters `keys` on every instance (R2): for the owner and each project subclass, what its
     /// MRO takes the name from after the owner ([`Self::function_taken`] from there) is one of
-    /// them, also when a subclass's MRO puts another class there.
-    pub(crate) fn super_getters_complete(&self, owner: &str, attr: &str, keys: &[FuncKey]) -> bool {
+    /// them, also when a subclass's MRO puts another class there; for a read in the code `asker`
+    /// names.
+    pub(crate) fn super_getters_complete(
+        &self,
+        owner: &str,
+        attr: &str,
+        keys: &[FuncKey],
+        asker: Asker,
+    ) -> bool {
         let owner = self.canonical(owner);
         self.every_class_finds(&owner, keys, |c| {
             let mro = self.mro(c);
-            after_owner(&mro, &owner).and_then(|at| self.function_taken_along(&mro[at..], attr))
+            after_owner(&mro, &owner)
+                .and_then(|at| self.function_taken_along(&mro[at..], attr, asker))
         })
     }
 
@@ -13959,14 +13979,17 @@ impl<'a> TypeCtx<'a> {
         keys: &[FuncKey],
     ) -> bool {
         match recv {
-            Some(Val::Union(classes)) => classes
-                .iter()
-                .all(|c| self.project.getters_complete(c, attr, keys, false)),
-            Some(Val::Super(owner)) => self.project.super_getters_complete(owner, attr, keys),
+            Some(Val::Union(classes)) => classes.iter().all(|c| {
+                self.project
+                    .getters_complete(c, attr, keys, false, self.asker())
+            }),
+            Some(Val::Super(owner)) => {
+                (self.project).super_getters_complete(owner, attr, keys, self.asker())
+            }
             // A read on a class or module object runs no getter (`resolve_attr_load` resolves
             // none).
             _ => {
-                matches!(recv, Some(Val::Inst(class, exact)) if self.project.getters_complete(class, attr, keys, *exact))
+                matches!(recv, Some(Val::Inst(class, exact)) if self.project.getters_complete(class, attr, keys, *exact, self.asker()))
             }
         }
     }
@@ -14558,7 +14581,7 @@ impl<'a> TypeCtx<'a> {
             let key = (class.clone(), name.to_owned());
             let known = self.taken.borrow().get(&key).cloned();
             let taken = known.unwrap_or_else(|| {
-                let taken = self.project.function_taken(class, name);
+                let taken = self.project.function_taken_for(class, name, self.asker());
                 self.taken.borrow_mut().insert(key, taken.clone());
                 taken
             });
