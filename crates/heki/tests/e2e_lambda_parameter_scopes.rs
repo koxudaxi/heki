@@ -145,6 +145,32 @@ def both():
 def extra():
     pkg.specs.Swapped(\"t\", print, lambda state, _: bool(state.models))
     return plain(\"z\", None, lambda self, _: bool(self.results))
+
+
+def local_callee(spec):
+    return spec(\"w\", print, lambda self, _: bool(self.results))
+
+
+def deep():
+    a0 = specs.PassSpec
+    a1 = a0.x
+    a2 = a1.x
+    a3 = a2.x
+    a4 = a3.x
+    a5 = a4.x
+    a6 = a5.x
+    a7 = a6.x
+    a8 = a7.x
+    a9 = a8.x
+    a10 = a9.x
+    a11 = a10.x
+    a12 = a11.x
+    a13 = a12.x
+    a14 = a13.x
+    a15 = a14.x
+    a16 = a15.x
+    a17 = a16.x
+    return a17(\"v\", print, lambda self, _: bool(self.results))
 ";
 
 const SCOPES: &str = "[\"pkg.m:PassSpec(when)<lambda>\", \"pkg.m:specs.PassSpec(when)<lambda>\", \"pkg.m:Step(when)<lambda>\", \"pkg.m:register(when)<lambda>\", \"pkg.m:Hook(when)<lambda>\", \"pkg.m:plain(when)<lambda>\", \"pkg.m:loose(when)<lambda>\", \"pkg.m:pkg.specs.Swapped(when)<lambda>\", \"pkg.m:register_both(first)<lambda>\"]";
@@ -212,7 +238,8 @@ fn the_lambdas_passed_to_one_keyword_are_judged_with_every_parameter_typed() {
 /// nor does one passed twice to a call whose parameters are annotated with different classes
 /// (`register_both(gate, gate)`, by keyword, or through the module), a subclass field annotated
 /// with the classes swapped types them swapped, and a lambda passed to two parameters is
-/// selected by either (`both`).
+/// selected by either (`both`). A callee that is a parameter, or read through more than 16
+/// names, names nothing.
 #[test]
 fn callables_of_another_module_by_position_and_keyword() {
     let p = project(
