@@ -90,7 +90,7 @@ docs_pages! {
     CliSkillInstall => "cli-reference/#heki-skill-install",
     CliVersion => "cli-reference/#heki-version",
     Inspect => "coding-agents/#what-a-function-does-heki-inspect-experimental",
-    Init => "getting-started/#set-up-a-repository-heki-init-experimental",
+    Init => "getting-started/#set-up-a-repository-heki-init",
 }
 
 impl Docs {

@@ -152,9 +152,9 @@ enum Commands {
     /// the keys to add (it writes no file).
     #[command(after_long_help = help::RECOMMEND.render())]
     Recommend(RecommendArgs),
-    /// Experimental: set up heki in a repository: a configuration file with the keys `heki
-    /// recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and
-    /// instructions, from a few questions or the options.
+    /// Set up heki in a repository: a configuration file with the keys `heki recommend`
+    /// proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions,
+    /// from a few questions or the options.
     #[command(after_long_help = help::INIT.render())]
     Init(InitArgs),
     /// Experimental: install heki's Agent Skill where a coding agent reads skills.

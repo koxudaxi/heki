@@ -1,4 +1,4 @@
-//! `heki init` (experimental): sets heki up in the project `heki check` finds from the working
+//! `heki init`: sets heki up in the project `heki check` finds from the working
 //! directory, from a few questions or the options: the configuration (`heki.toml`, or the
 //! `[tool.heki]` table of `pyproject.toml`) with `target-version` from `requires-python` and the
 //! keys `heki recommend` proposes commented out, a Ratchet baseline of what `heki check` reports
@@ -395,7 +395,7 @@ impl Asker {
             yes,
             terminal: std::io::stdin().is_terminal() || std::env::var_os(TERMINAL_ENV).is_some(),
             intro: Cell::new(Some(format!(
-                "heki init (experimental) in {}: Enter takes the answer in capitals.",
+                "heki init in {}: Enter takes the answer in capitals.",
                 shown_dir(root)
             ))),
         }
