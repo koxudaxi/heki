@@ -212,3 +212,59 @@ fn a_directory_without_versions_is_an_error() {
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(err.contains("VERSIONS"), "{err}");
 }
+
+/// A tree with every kind of declaration the reader handles: the rows are the ones the script
+/// gives for it (`tests/library_types/expected/wide.rows`, which `differential.py` also holds
+/// the reader to).
+#[test]
+fn the_wide_tree_gives_the_scripts_rows() {
+    let p = Project::new("reader_wide");
+    let tree = common::repo_root().join("tests/library_types/fixtures/wide");
+    let (code, out, err) = p.heki(&[
+        "dump-library-types",
+        tree.to_str().expect("utf-8"),
+        "--stdlib",
+    ]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let expected = common::repo_file("tests/library_types/expected/wide.rows");
+    let sorted = |text: &str| {
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        lines.sort();
+        lines
+    };
+    assert_eq!(sorted(&out), sorted(&expected));
+}
+
+#[test]
+fn a_file_that_is_not_text_gives_no_rows_and_a_note() {
+    let p = stdlib_tree("reader_not_text", "class Thing: ...\n");
+    let bytes = p.dir.join("stdlib").join("bad.pyi");
+    std::fs::write(&bytes, [0xff, 0xfe, 0x00]).expect("write");
+    p.write(
+        "stdlib/VERSIONS",
+        "builtins: 3.0-\ntyping: 3.0-\nm: 3.0-\nbad: 3.0-\n",
+    );
+    let (rows, notes) = dump_stdlib(&p);
+    assert!(rows.iter().all(|r| !r.contains("bad.")), "{rows:?}");
+    assert!(notes.contains("no rows for `bad`"), "{notes}");
+}
+
+#[test]
+fn a_bundled_module_replaces_the_standard_library_module_of_its_name() {
+    let p = stdlib_tree("reader_bundled_replaces", "class Thing: ...\n");
+    p.write("stdlib/dateutil.pyi", "def old() -> int: ...\n")
+        .write(
+            "stdlib/VERSIONS",
+            "builtins: 3.0-\ntyping: 3.0-\nm: 3.0-\ndateutil: 3.0-\n",
+        )
+        .write(
+            "stubs/python-dateutil/dateutil/__init__.pyi",
+            "def new() -> int: ...\n",
+        );
+    let (code, out, err) = p.heki(&["dump-library-types", "stubs"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(
+        out.contains("dateutil.new") && !out.contains("dateutil.old"),
+        "{out}"
+    );
+}
