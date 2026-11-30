@@ -17,7 +17,7 @@ use heki_rules::project::{
 };
 use heki_rules::{
     CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, MemberName, ProjectLayout,
-    ProjectReports, RuleSelection, SNAPSHOT_FILE, SelectionError, SentinelTestKey, SnapshotError,
+    ProjectShared, RuleSelection, SNAPSHOT_FILE, SelectionError, SentinelTestKey, SnapshotError,
     StaleWriteKey, SummarySnapshot, chain_facts, check_project, circular_failure_files,
     class_member_names, deep_copy_files, dependency_report_files, example_digest, family_readers,
     import_cycle_files, kept_removals_in, lazy_setup_files, sentinel_tests_in,
@@ -285,9 +285,9 @@ pub struct Workspace {
     index: ProjectIndex,
     /// Declarations of every indexed module (both passes), updated in place by edits.
     decls: DeclPasses,
-    /// The reports of the rules judged over the whole index, for the current index and
-    /// declarations: replaced by every change of either.
-    project_reports: ProjectReports,
+    /// What the checks of the current index and declarations share (the reports of the rules
+    /// judged over the whole index, the parsed contracts): replaced by every change of either.
+    project_shared: ProjectShared,
     /// The other files the latest diagnostics of each file point into (related locations):
     /// when an edit moves call sites of one of them, those diagnostics change.
     shown: FxHashMap<PathBuf, FxHashSet<PathBuf>>,
@@ -636,7 +636,7 @@ impl Workspace {
             },
             runtime: env.runtime,
             allowance_uses: None,
-            project_reports: None,
+            project_shared: None,
         };
         check_project(&[], &env.cfg, &env.kb, &index, &selection, &extras)
             .map_err(EngineError::Rules)?;
@@ -692,7 +692,7 @@ impl Workspace {
                 files,
                 index,
                 decls,
-                project_reports: ProjectReports::default(),
+                project_shared: ProjectShared::default(),
                 shown: FxHashMap::default(),
                 chain_reports: FxHashSet::default(),
                 example_owners,
@@ -775,7 +775,7 @@ impl Workspace {
             },
             runtime: self.env.runtime,
             allowance_uses: None,
-            project_reports: Some(&self.project_reports),
+            project_shared: Some(&self.project_shared),
         };
         let (mut diags, reads) = self.decls.completed().record(|| {
             let mut diags = check_project(
@@ -1188,7 +1188,7 @@ impl Workspace {
             || self.index.files.get(&parsed.path) != summary_before.as_ref();
         // Moved lines move the positions the reports of other files show in this one.
         if index_changed || moved {
-            self.project_reports = ProjectReports::default();
+            self.project_shared = ProjectShared::default();
         }
         (out.0, out.1, moved, examples_moved)
     }
@@ -1536,7 +1536,7 @@ impl Workspace {
             Some(m) => self.index.update_file(FileSummary::unread(m)),
             None => self.index.remove_file(path),
         };
-        self.project_reports = ProjectReports::default();
+        self.project_shared = ProjectShared::default();
         let change = match self.index.module_decls(&module_name) {
             Some(owner) => self.decls.replace(owner),
             None => self.decls.remove(&module_name),

@@ -1127,10 +1127,10 @@ static FORBID_EXPECTED: LazyLock<String> = LazyLock::new(|| {
 
 /// The parts of one parsed `[[tool.heki.effect-boundaries]]` contract that its allowing keys
 /// leave as they are: shared by the contract and its bare form ([`Boundary::bare`]).
-struct BoundaryContract<'r> {
+pub(crate) struct BoundaryContract {
     /// The contract's place among the effect boundaries ([`Diagnostic::contracts`]).
     index: usize,
-    name: &'r str,
+    name: String,
     /// How a report names the contract ([`heki_env::contract_label`]).
     label: String,
     scopes: Vec<FunctionMatcher>,
@@ -1154,15 +1154,11 @@ struct BoundaryContract<'r> {
     external_reads: FunctionMatchers,
     /// Reads reported unless `allow_reads` names them (with or without `reads-targets`).
     read_universe: Vec<ContractTarget>,
-    /// The names the class families of the glob read entries have, for reads on objects of
-    /// unknown class (`unresolved = "report"`), found once per entry, by boundary and entry
-    /// ([`Self::read_entries`]): one table for every boundary of the run.
-    globs: Rc<RefCell<GlobFamilies<'r>>>,
     calls: bool,
     call_targets: CallTargets,
     /// The references that count for `calls` (`references`).
     references: References,
-    note: Option<&'r str>,
+    note: Option<String>,
     /// `fresh-objects = "allow"`: writes constructing the object they write are allowed.
     allow_fresh: bool,
     /// The place in `forbid` of `reads-environment`.
@@ -1175,19 +1171,40 @@ struct BoundaryContract<'r> {
     report_unresolved: bool,
 }
 
-/// One parsed `[[tool.heki.effect-boundaries]]` contract: its allowances over the parts they
-/// leave as they are.
-struct Boundary<'r> {
-    contract: Rc<BoundaryContract<'r>>,
+/// The allowing keys of one parsed `[[tool.heki.effect-boundaries]]` contract; empty in its bare
+/// form ([`Boundary::bare`]).
+#[derive(Default)]
+pub(crate) struct BoundaryAllowances {
     allow_writes: Vec<ContractTarget>,
     allow_reads: Vec<ContractTarget>,
-    /// Whether the allowances name the member (`None`: any member) for every class of an
-    /// entry's family, by allowance list, entry text, and member ([`Self::allows_unresolved`]).
-    covered: RefCell<FxHashMap<CoverKey, bool>>,
     allowed_callees: Vec<FunctionMatcher>,
     /// `exempt-decorators`: a function carrying one is an allowed callee, and a scope function
     /// carrying one (or nested in one that does) is not searched.
     exempt: crate::exempt_scopes::ExemptScopes,
+}
+
+/// One `[[tool.heki.effect-boundaries]]` contract as parsed once per state of the index and the
+/// declarations ([`crate::ProjectShared`]).
+pub(crate) struct ParsedBoundary {
+    contract: Arc<BoundaryContract>,
+    allowances: Arc<BoundaryAllowances>,
+}
+
+/// The parsed `effect-boundaries` contracts, or the first configuration error.
+pub(crate) type ParsedBoundaries = Result<Arc<[ParsedBoundary]>, RuleConfigError>;
+
+/// One `[[tool.heki.effect-boundaries]]` contract in a check: its allowances over the parts they
+/// leave as they are, with what the check keeps of its searches.
+struct Boundary<'r> {
+    contract: Arc<BoundaryContract>,
+    allowances: Arc<BoundaryAllowances>,
+    /// The names the class families of the glob read entries have, for reads on objects of
+    /// unknown class (`unresolved = "report"`), found once per entry, by boundary and entry
+    /// ([`Self::read_entries`]): one table for every boundary of the check.
+    globs: Rc<RefCell<GlobFamilies<'r>>>,
+    /// Whether the allowances name the member (`None`: any member) for every class of an
+    /// entry's family, by allowance list, entry text, and member ([`Self::allows_unresolved`]).
+    covered: RefCell<FxHashMap<CoverKey, bool>>,
     /// Where the entries that stop a forbidden effect are marked (`unused-allowances`).
     marks: EffectMarks,
     /// With marks on, the contract with its allowing keys empty: what a search past an allowed
@@ -1203,7 +1220,7 @@ struct Boundary<'r> {
 }
 
 impl<'r> std::ops::Deref for Boundary<'r> {
-    type Target = BoundaryContract<'r>;
+    type Target = BoundaryContract;
 
     fn deref(&self) -> &Self::Target {
         &self.contract
@@ -1269,12 +1286,13 @@ impl<'r> Boundary<'r> {
     /// Whether `allowed-callees` names the project function `key`, or an `exempt-decorators`
     /// entry exempts it.
     fn allows_callee(&self, key: &FuncKey) -> bool {
-        names_function(&self.allowed_callees, key) || self.exempt.exempts(key)
+        names_function(&self.allowances.allowed_callees, key) || self.allowances.exempt.exempts(key)
     }
 
     /// A Layer 2 symbol (or one of its modules / classes) that `allowed-callees` names.
     fn allows_symbol(&self, symbol: &str) -> bool {
-        self.allowed_callees
+        self.allowances
+            .allowed_callees
             .iter()
             .any(|p| p.whole().names_within(symbol, symbol))
     }
@@ -1293,7 +1311,8 @@ impl<'r> Boundary<'r> {
         match &site.constructs {
             Some(class) => {
                 let qualname = cx.decls.class_qualname(class).unwrap_or(class);
-                self.allowed_callees
+                self.allowances
+                    .allowed_callees
                     .iter()
                     .any(|p| p.whole().names_within(class, qualname))
             }
@@ -1302,14 +1321,12 @@ impl<'r> Boundary<'r> {
     }
 
     /// The contract with its allowing keys empty, marking nothing.
-    fn new(contract: Rc<BoundaryContract<'r>>) -> Self {
+    fn new(contract: Arc<BoundaryContract>, globs: Rc<RefCell<GlobFamilies<'r>>>) -> Self {
         Self {
             contract,
-            allow_writes: Vec::new(),
-            allow_reads: Vec::new(),
+            allowances: Arc::default(),
+            globs,
             covered: RefCell::default(),
-            allowed_callees: Vec::new(),
-            exempt: crate::exempt_scopes::ExemptScopes::default(),
             marks: EffectMarks::default(),
             bare: None,
             bare_finds: RefCell::default(),
@@ -1320,16 +1337,17 @@ impl<'r> Boundary<'r> {
     /// Mark the `allowed-callees` entries naming the project function `key` and the
     /// `exempt-decorators` entries exempting it ([`Self::allows_callee`]).
     fn mark_callee(&self, key: &FuncKey) {
-        let named = (self.allowed_callees.iter().enumerate()).filter(|(_, p)| p.encloses(key));
+        let named =
+            (self.allowances.allowed_callees.iter().enumerate()).filter(|(_, p)| p.encloses(key));
         named.for_each(|(position, _)| self.marks.callees.set(position));
-        let exempting = self.exempt.exempting(key).into_iter();
+        let exempting = self.allowances.exempt.exempting(key).into_iter();
         exempting.for_each(|position| self.marks.decorators.set(position));
     }
 
     /// Mark the `allowed-callees` entries naming `name` within `qualname`: a Layer 2 symbol
     /// ([`Self::allows_symbol`]), or a constructed class ([`Self::allows_call`]).
     fn mark_named(&self, name: &str, qualname: &str) {
-        let named = (self.allowed_callees.iter().enumerate())
+        let named = (self.allowances.allowed_callees.iter().enumerate())
             .filter(|(_, p)| p.whole().names_within(name, qualname));
         named.for_each(|(position, _)| self.marks.callees.set(position));
     }
@@ -1424,7 +1442,7 @@ impl<'r> Boundary<'r> {
         if self.bare_search(cx, bare, |bare| {
             Reach::search(cx, sites, bare, root, root_spans)
         }) {
-            let exempting = self.exempt.exempting(root.0).into_iter();
+            let exempting = self.allowances.exempt.exempting(root.0).into_iter();
             exempting.for_each(|position| self.marks.decorators.set(position));
         }
     }
@@ -1569,8 +1587,8 @@ impl<'r> Boundary<'r> {
         attr: Option<&str>,
     ) -> bool {
         let (allowances, marks) = match list {
-            AllowList::Writes => (&self.allow_writes, &self.marks.writes),
-            AllowList::Reads => (&self.allow_reads, &self.marks.reads),
+            AllowList::Writes => (&self.allowances.allow_writes, &self.marks.writes),
+            AllowList::Reads => (&self.allowances.allow_reads, &self.marks.reads),
         };
         if allowances.is_empty() {
             return false;
@@ -1703,11 +1721,9 @@ fn project_call_edges(cx: &CheckContext<'_>) -> usize {
     sites.map(|site| site.project_callees().len()).sum()
 }
 
-fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfigError> {
+fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleConfigError> {
     let all_classes = project_classes(cx);
-    let globs = Rc::default();
     let decorated = std::cell::OnceCell::new();
-    let call_edges = std::cell::OnceCell::new();
     let mut out = Vec::new();
     for (index, b) in cx.config.effect_boundaries.iter().enumerate() {
         let effects = forbidden_effects(b)?;
@@ -1810,9 +1826,9 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
             "effect-boundaries.allowed-callees",
             overrides,
         )?;
-        let contract = Rc::new(BoundaryContract {
+        let contract = Arc::new(BoundaryContract {
             index,
-            name: &b.name,
+            name: b.name.clone(),
             label: boundary_label(index, &b.name),
             scopes,
             lambda_scopes,
@@ -1826,11 +1842,10 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
             read_targets: read_targets_of,
             external_reads,
             read_universe,
-            globs: Rc::clone(&globs),
             calls: forbids("calls"),
             call_targets,
             references,
-            note: b.message.as_deref(),
+            note: b.message.clone(),
             allow_fresh: allows_fresh(b.fresh_objects.as_deref(), "effect-boundaries", &b.name)?,
             reads_environment: position("reads-environment"),
             import_probes,
@@ -1841,8 +1856,42 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
                 &b.name,
             )?,
         });
-        let marks = EffectMarks::of(cx.allowance_uses, index);
-        let bare = (marks.is_on()).then(|| Box::new(Boundary::new(Rc::clone(&contract))));
+        out.push(ParsedBoundary {
+            contract,
+            allowances: Arc::new(BoundaryAllowances {
+                allow_writes,
+                allow_reads,
+                allowed_callees,
+                exempt: crate::exempt_scopes::ExemptScopes::new(
+                    &b.exempt_decorators,
+                    decorated_for(cx, &b.exempt_decorators, &decorated),
+                ),
+            }),
+        });
+    }
+    Ok(out)
+}
+
+/// The `effect-boundaries` contracts, parsed once per state of the index and the declarations
+/// ([`crate::ProjectShared`]): their targets and scopes name project classes and functions.
+fn parsed_boundaries(cx: &CheckContext<'_>) -> ParsedBoundaries {
+    let parse = || parse_boundaries(cx).map(Into::into);
+    match cx.shared {
+        Some(shared) => shared.boundaries.ask(cx.decls, (), parse),
+        None => parse(),
+    }
+}
+
+/// The boundaries of one check: each parsed contract with the tables and the budget of the
+/// check's searches.
+fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfigError> {
+    let parsed = parsed_boundaries(cx)?;
+    let globs = Rc::default();
+    let call_edges = std::cell::OnceCell::new();
+    let boundary = |p: &ParsedBoundary| {
+        let marks = EffectMarks::of(cx.allowance_uses, p.contract.index);
+        let bare = (marks.is_on())
+            .then(|| Box::new(Boundary::new(Arc::clone(&p.contract), Rc::clone(&globs))));
         let bare_budget = match bare {
             Some(_) => Budget::of_graph(
                 "effect_boundaries_unused_allowances",
@@ -1850,21 +1899,15 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
             ),
             None => Budget::unmetered("effect_boundaries_unused_allowances"),
         };
-        out.push(Boundary {
-            bare_budget,
-            allow_writes,
-            allow_reads,
-            allowed_callees,
-            exempt: crate::exempt_scopes::ExemptScopes::new(
-                &b.exempt_decorators,
-                decorated_for(cx, &b.exempt_decorators, &decorated),
-            ),
+        Boundary {
+            allowances: Arc::clone(&p.allowances),
             marks,
             bare,
-            ..Boundary::new(contract)
-        });
-    }
-    Ok(out)
+            bare_budget,
+            ..Boundary::new(Arc::clone(&p.contract), Rc::clone(&globs))
+        }
+    };
+    Ok(parsed.iter().map(boundary).collect())
 }
 
 /// `EFF201`: functions of `effect-boundaries` scopes must not reach a forbidden effect,
@@ -1901,7 +1944,7 @@ pub(crate) fn eff201(
                 if !b.in_scope(&key) {
                     continue;
                 }
-                if b.exempt.exempts(&key) {
+                if b.allowances.exempt.exempts(&key) {
                     b.judge_exempt(cx, (&sites, &references), (&key, f.span), None);
                 } else if done.insert((key.clone(), bi)) {
                     let reach = Reach::search(cx, (&sites, &references), b, (&key, f.span), None);
@@ -1933,7 +1976,7 @@ pub(crate) fn eff201(
                 if done.contains(&(key.clone(), bi)) {
                     continue;
                 }
-                if b.exempt.exempts(&key) {
+                if b.allowances.exempt.exempts(&key) {
                     let root = (&key, f.span);
                     b.judge_exempt(cx, (&sites, &references), root, Some(vec![lambda.span]));
                 } else {
@@ -2920,13 +2963,13 @@ impl<'a> Reach<'a> {
         w: &TypedFieldWriteSite,
         chain: &dyn Fn(&Nodes) -> Vec<CallHop>,
     ) {
-        if b.allow_writes.iter().any(|a| a.matches_write(w)) {
+        if b.allowances.allow_writes.iter().any(|a| a.matches_write(w)) {
             if b.marks.writes.is_on()
                 && !(b.allow_fresh && w.construction == Construction::Yes)
                 && !self.write_buckets(cx, b, i, w, &[]).is_empty()
             {
-                let allowing =
-                    (b.allow_writes.iter().enumerate()).filter(|(_, a)| a.matches_write(w));
+                let allowing = (b.allowances.allow_writes.iter().enumerate())
+                    .filter(|(_, a)| a.matches_write(w));
                 allowing.for_each(|(position, _)| b.marks.writes.set(position));
             }
             return;
@@ -2934,7 +2977,7 @@ impl<'a> Reach<'a> {
         if b.allow_fresh && w.construction == Construction::Yes {
             return;
         }
-        let buckets = self.write_buckets(cx, b, i, w, &b.allow_writes);
+        let buckets = self.write_buckets(cx, b, i, w, &b.allowances.allow_writes);
         let nodes = &self.nodes;
         for (bucket, entry) in buckets {
             let found = note(&mut self.writes, bucket, (nodes[i].0.fqn(), w.span), || {
@@ -3203,7 +3246,11 @@ impl<'a> Reach<'a> {
             if self.outside_root(i, r.span) {
                 continue;
             }
-            let allowed = b.allow_reads.iter().any(|a| a.matches_read(cx.decls, r));
+            let allowed = b
+                .allowances
+                .allow_reads
+                .iter()
+                .any(|a| a.matches_read(cx.decls, r));
             if allowed && !b.marks.reads.is_on() {
                 continue;
             }
@@ -3229,7 +3276,7 @@ impl<'a> Reach<'a> {
             }
             if allowed {
                 if !buckets.is_empty() {
-                    let allowing = (b.allow_reads.iter().enumerate())
+                    let allowing = (b.allowances.allow_reads.iter().enumerate())
                         .filter(|(_, a)| a.matches_read(cx.decls, r));
                     allowing.for_each(|(position, _)| b.marks.reads.set(position));
                 }
@@ -3262,7 +3309,7 @@ impl<'a> Reach<'a> {
                 .map(|(k, _)| k)
                 .collect()
         };
-        let allowing = hits(&b.allow_reads);
+        let allowing = hits(&b.allowances.allow_reads);
         if !allowing.is_empty() && !b.marks.reads.is_on() {
             return;
         }
@@ -3932,7 +3979,7 @@ impl<'a> Reach<'a> {
         out: &mut Vec<Diagnostic>,
     ) {
         let forbids = |what: String| format!("{what}, which {} forbids", b.label);
-        let help = || b.note.map(str::to_owned);
+        let help = || b.note.clone();
         // The contract of a report, and the entry of it the access matched.
         let of_boundary = |d: &mut Diagnostic, entry: Option<(&'static str, usize)>| {
             d.contracts = contract_places([b.index]);

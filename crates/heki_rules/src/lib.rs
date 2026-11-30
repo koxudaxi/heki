@@ -1316,9 +1316,10 @@ pub struct CheckExtras<'a> {
     /// Where the rules mark the allowance entries that allow an access (`unused-allowances`);
     /// `None` when no contract judges its allowances.
     pub allowance_uses: Option<&'a AllowanceUses>,
-    /// The reports of the rules judged over the whole index, kept by a caller that checks one
-    /// file at a time against the same index (the LSP engine); `None`: judged for this check.
-    pub project_reports: Option<&'a ProjectReports>,
+    /// What the checks of one state of the index share (the reports of the rules judged over the
+    /// whole index, the parsed contracts), kept by a caller that checks one file at a time
+    /// against the same index (the LSP engine); `None`: computed for this check.
+    pub project_shared: Option<&'a ProjectShared>,
 }
 
 /// The project root and how module names derive from the paths below it.
@@ -1409,6 +1410,9 @@ pub(crate) struct CheckContext<'a> {
     pub runtime: RuntimeProfile,
     /// [`CheckExtras::allowance_uses`].
     pub allowance_uses: Option<&'a AllowanceUses>,
+    /// [`CheckExtras::project_shared`], or this check's own; `None` in a context over the
+    /// declarations alone, which keeps nothing.
+    pub shared: Option<&'a ProjectShared>,
 }
 
 /// Whether [`check_project`] runs the rule `code` on the file at the project-relative `rel_path`:
@@ -1435,23 +1439,34 @@ enum ProjectRun {
     PerCheck(ProjectRule),
     /// Over the index alone, reporting in every file it finds: the reports of one state of the
     /// index and the declarations are judged once, and the check of each file takes its own
-    /// ([`ProjectReports`]). The rule reads no checked file.
+    /// ([`ProjectShared`]). The rule reads no checked file.
     Shared(ProjectRule),
 }
 
 /// The reports of the [`ProjectRun::Shared`] rules (in the table's order) by file.
 type SharedReports = Vec<Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigError>>;
 
-/// The reports of the rules judged over the whole index ([`ProjectRun::Shared`]), kept across
-/// the checks of one state of the index and the declarations: a caller checking one file at a
-/// time (the LSP engine) keeps one and replaces it whenever an edit changes either. They are
-/// kept with what judging them read of the declarations, which every check taking them records.
-#[derive(Debug, Default)]
-pub struct ProjectReports {
+/// What the checks of one state of the index and the declarations share: the reports of the
+/// rules judged over the whole index ([`ProjectRun::Shared`]) and the contracts parsed against
+/// the project's classes and functions. A caller checking one file at a time (the LSP engine)
+/// keeps one and replaces it whenever an edit changes either. Each is kept with what computing
+/// it read of the declarations, which every check taking it records.
+#[derive(Default)]
+pub struct ProjectShared {
     kept: heki_ir::walk::SharedMemo<(), Arc<SharedReports>, heki_effect::DeclKeys>,
+    pub(crate) owner_rules:
+        heki_ir::walk::SharedMemo<(), mut_rules::OwnerRules, heki_effect::DeclKeys>,
+    pub(crate) boundaries:
+        heki_ir::walk::SharedMemo<(), eff_rules::ParsedBoundaries, heki_effect::DeclKeys>,
 }
 
-impl ProjectReports {
+impl std::fmt::Debug for ProjectShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectShared").finish_non_exhaustive()
+    }
+}
+
+impl ProjectShared {
     fn of(&self, cx: &CheckContext<'_>) -> Arc<SharedReports> {
         self.kept.ask(cx.decls, (), || {
             let judge = |run: &ProjectRun| match run {
@@ -1524,6 +1539,7 @@ const PROJECT_RULES: &[ProjectRun] = &[
         Ok(())
     }),
     ProjectRun::PerCheck(mut_rules::mut208),
+    ProjectRun::Shared(mut_rules::mut205),
     ProjectRun::PerCheck(mut_rules::mut201),
     ProjectRun::Shared(mut_rules::mut203),
     ProjectRun::Shared(mut_rules::mut204),
@@ -1566,6 +1582,14 @@ pub fn check_project(
             &owned_decls
         }
     };
+    let judged_here;
+    let shared = match extras.project_shared {
+        Some(kept) => kept,
+        None => {
+            judged_here = ProjectShared::default();
+            &judged_here
+        }
+    };
     let cx = CheckContext {
         config,
         kb,
@@ -1587,14 +1611,7 @@ pub fn check_project(
         layout: Some(extras.layout),
         runtime: extras.runtime,
         allowance_uses: extras.allowance_uses,
-    };
-    let judged_here;
-    let shared = match extras.project_reports {
-        Some(kept) => kept,
-        None => {
-            judged_here = ProjectReports::default();
-            &judged_here
-        }
+        shared: Some(shared),
     };
     let shared = shared.of(&cx);
     // Each rule reports into a list of its own, and the lists are joined in the table's order:
@@ -1773,6 +1790,7 @@ impl<'a> CheckContext<'a> {
             // No rule runs over the declarations alone.
             runtime: config.runtime_profile(),
             allowance_uses: None,
+            shared: None,
         }
     }
 

@@ -3571,7 +3571,7 @@ pub(crate) fn mode(
         })
 }
 
-struct OwnerRule<'r> {
+pub(crate) struct OwnerRule {
     /// How a report names the contract ([`heki_env::contract_label`]).
     label: String,
     targets: Vec<ContractTarget>,
@@ -3579,7 +3579,7 @@ struct OwnerRule<'r> {
     external: FunctionMatchers,
     allowance: Allowance,
     forbid_cached: FxHashSet<String>,
-    note: Option<&'r str>,
+    note: Option<String>,
     /// `fresh-objects = "allow"`: writes constructing the object they write are allowed.
     allow_fresh: bool,
     /// `unresolved = "report"`: writes heki cannot tie to a class are reported (`MUT205`).
@@ -3595,7 +3595,7 @@ struct OwnerRule<'r> {
     inventory_attrs: bool,
 }
 
-impl OwnerRule<'_> {
+impl OwnerRule {
     /// Whether the contract reports a write of `kind` of a member of its targets' classes that
     /// no target names: a key written through the namespace (`dict_direct`) with
     /// `unlisted-dict-keys`, an attribute written any other way with `unlisted-attributes`.
@@ -3660,7 +3660,7 @@ struct NamedMembers<'r> {
 }
 
 impl<'r> NamedMembers<'r> {
-    fn new(rules: &'r [OwnerRule<'_>]) -> Self {
+    fn new(rules: &'r [OwnerRule]) -> Self {
         let mut by_class: FxHashMap<&str, Vec<&ContractTarget>> = FxHashMap::default();
         if rules
             .iter()
@@ -3716,7 +3716,7 @@ fn class_body_names(f: &IrFunction) -> BTreeMap<&str, Span> {
 /// statement) and reported at the declaration.
 fn inventory_declarations<'c>(
     cx: &CheckContext<'c>,
-    rules: &[OwnerRule<'_>],
+    rules: &[OwnerRule],
     named: &NamedMembers<'_>,
     reports: &mut MergedReports<'c, usize>,
 ) {
@@ -3759,7 +3759,7 @@ fn inventory_declarations<'c>(
                             span,
                             (r, name),
                             (key.fqn(), span),
-                            rule.note,
+                            rule.note.as_deref(),
                             || {
                                 format!(
                                     "`{}` declares `{member}` (in the class body), an attribute no target names, {place}",
@@ -3810,7 +3810,7 @@ fn unlisted_member(kind: WriteKind) -> &'static str {
 fn named_writes<'c>(
     cx: &CheckContext<'c>,
     sites: &SitesByCaller<'_>,
-    (rules, inside): (&[OwnerRule<'_>], &mut [Vec<InsideAllowed<'c>>]),
+    (rules, inside): (&[OwnerRule], &mut [Vec<InsideAllowed<'c>>]),
     key: &'c FuncKey,
     reports: &mut MergedReports<'c, usize>,
 ) {
@@ -3851,7 +3851,7 @@ fn named_writes<'c>(
                     };
                     let span = r.span(a.span);
                     let chain = || r.chain.clone();
-                    let (n, note) = ((contract, name), rule.note);
+                    let (n, note) = ((contract, name), rule.note.as_deref());
                     reports.add(
                         &unit.input.path,
                         &r.func,
@@ -3886,17 +3886,20 @@ enum Written<'r> {
     Unlisted(&'r FxHashSet<String>),
 }
 
-pub(crate) fn mut201(
-    cx: &CheckContext<'_>,
-    out: &mut Vec<Diagnostic>,
-) -> Result<(), RuleConfigError> {
-    let (writes, unresolved) = (
-        cx.selection.is_enabled("MUT201"),
-        cx.selection.is_enabled("MUT205"),
-    );
-    if !writes && !unresolved || cx.config.write_owners.is_empty() {
-        return Ok(());
+/// The `write-owners` contracts parsed (`MUT201`, `MUT205`), or the first configuration error.
+pub(crate) type OwnerRules = Result<std::sync::Arc<[OwnerRule]>, RuleConfigError>;
+
+/// The `write-owners` contracts, parsed once per state of the index and the declarations
+/// ([`crate::ProjectShared`]): their targets name project classes and their subclasses.
+fn owner_rules(cx: &CheckContext<'_>) -> OwnerRules {
+    let parse = || parse_owner_rules(cx).map(Into::into);
+    match cx.shared {
+        Some(shared) => shared.owner_rules.ask(cx.decls, (), parse),
+        None => parse(),
     }
+}
+
+fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfigError> {
     debug_assert!(
         cx.index.propagates_typed_writes(),
         "`typed_writes` decides for MUT201"
@@ -3969,7 +3972,7 @@ pub(crate) fn mut201(
             external: FunctionMatchers::new(external, "write-owners.targets")?,
             allowance,
             forbid_cached,
-            note: rule.message.as_deref(),
+            note: rule.message.clone(),
             allow_fresh: allows_fresh(rule.fresh_objects.as_deref(), "write-owners", &rule.name)?,
             report_unresolved,
             report_unlisted_keys: mode(
@@ -3984,12 +3987,32 @@ pub(crate) fn mut201(
             inventory_attrs: unlisted_attributes == "inventory",
         });
     }
+    Ok(rules)
+}
 
-    let named_members = NamedMembers::new(&rules);
-    unresolved::mut205(cx, &rules, &named_members, out);
-    if !writes {
+/// `MUT205`: the writes of a `write-owners` contract with `unresolved = "report"` that heki
+/// cannot tie to a class ([`unresolved::mut205`]).
+pub(crate) fn mut205(
+    cx: &CheckContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
+    if !cx.selection.is_enabled("MUT205") || cx.config.write_owners.is_empty() {
         return Ok(());
     }
+    let rules = owner_rules(cx)?;
+    unresolved::mut205(cx, &rules, &NamedMembers::new(&rules), out);
+    Ok(())
+}
+
+pub(crate) fn mut201(
+    cx: &CheckContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
+    if !cx.selection.is_enabled("MUT201") || cx.config.write_owners.is_empty() {
+        return Ok(());
+    }
+    let rules = owner_rules(cx)?;
+    let named_members = NamedMembers::new(&rules);
 
     let mut keys_by_fqn: FxHashMap<String, FuncKey> = FxHashMap::default();
     for file in cx.index.files.values() {
@@ -4168,7 +4191,7 @@ pub(crate) fn mut201(
                             span,
                             (r, name),
                             (writer, site.span),
-                            rule.note,
+                            rule.note.as_deref(),
                             || {
                                 let via = site
                                     .via_chain
@@ -4272,7 +4295,7 @@ pub(crate) fn mut201(
                         "`@cached_property` `{}` is defined on `{owner}`, which {} forbids caching on",
                         f.name, rule.label
                     ),
-                    rule.note.map(str::to_owned),
+                    rule.note.clone(),
                     &[],
                 ) {
                     d.contracts = contract_places([r]);

@@ -26,7 +26,7 @@ use std::path::Path;
 
 pub(super) fn mut205(
     cx: &CheckContext<'_>,
-    rules: &[OwnerRule<'_>],
+    rules: &[OwnerRule],
     named: &NamedMembers<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -162,7 +162,7 @@ pub(super) fn mut205(
                     contract,
                     (&judged, w.span),
                     &target,
-                    rule.note,
+                    rule.note.as_deref(),
                     || {
                         format!(
                             "`{}` {what} {}: heki cannot tell whether it writes {guarded}",
@@ -204,7 +204,7 @@ pub(super) fn mut205(
 /// `unlisted-dict-keys`): those no `write-owners` target covering them names it for (`named`),
 /// as `MUT201` judges a typed object. `None` when every class has a target naming the key.
 fn unlisted_key_classes(
-    rule: &OwnerRule<'_>,
+    rule: &OwnerRule,
     named: &NamedMembers<'_>,
     key: &str,
 ) -> Option<FxHashSet<String>> {
