@@ -952,8 +952,8 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
 /// Code of the package, or of a module it may import, that may change what imports find leaves
 /// "No dynamic loading" open, written in any module and in any form: a table of the import
 /// system changed, or handed to code heki does not follow (an argument, an alias the module
-/// binds, a default, a class attribute, `sys` itself), the import function replaced, or a
-/// loader called or handed on. Reads of the tables, a copy of one changed, by-name imports heki
+/// binds, a default, a class attribute, `sys` itself), the import function replaced, a loader
+/// called or handed on, or code run by `exec`. Reads of the tables, a copy of one changed, by-name imports heki
 /// follows, and such code in a test module the package never imports, or imports only for type
 /// checking, leave the claim exact.
 #[test]
@@ -1257,10 +1257,26 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             OPEN,
         ),
         (
+            "the import function replaced through the module `sys.modules` holds",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef replace(importer):\n    sys.modules[\"builtins\"].__import__ = importer\n",
+            )],
+            OPEN,
+        ),
+        (
+            "code run by `exec`",
+            &[(
+                "pkg/registry.py",
+                "def install(source):\n    exec(source)\n",
+            )],
+            OPEN,
+        ),
+        (
             "reads of every table, an alias read, and attributes of `sys`",
             &[(
                 "pkg/registry.py",
-                "import sys\n\n\ndef loaded(prefix):\n    modules = sys.modules\n    names = [name for name in sys.modules if name.startswith(prefix)]\n    first = sys.path[0] if sys.path else None\n    finders = len(sys.meta_path) + len(sys.path_hooks)\n    frozen = getattr(sys, \"frozen\", False) or hasattr(sys, \"ps1\")\n    sys.argv = []\n    return modules.get(prefix), names, first, finders, frozen, \"pkg\" not in sys.modules\n",
+                "import sys\n\n\ndef loaded(prefix):\n    modules = sys.modules\n    names = [name for name in sys.modules if name.startswith(prefix)]\n    first = sys.path[0] if sys.path else None\n    finders = len(sys.meta_path) + len(sys.path_hooks)\n    frozen = getattr(sys, \"frozen\", False) or hasattr(sys, \"ps1\")\n    kind = type(sys), sys.modules[\"os\"]\n    sys.argv = []\n    return modules.get(prefix), names, first, finders, frozen, kind, \"pkg\" not in sys.modules\n",
             )],
             EXACT,
         ),

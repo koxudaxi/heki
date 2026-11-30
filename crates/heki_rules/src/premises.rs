@@ -1014,14 +1014,14 @@ pub const NOT_INSTALLED_NAMES: OpenCause = OpenCause {
 
 pub const NO_DYNAMIC_LOADING: Premise = Premise {
     name: "No dynamic loading",
-    states: "no code of the package, nor of a project module it may import, uses the import system's tables (`sys.modules`, `sys.meta_path`, `sys.path_hooks`, `sys.path`, `sys.path_importer_cache`) but to read them, replaces or hands on its import functions, calls or hands on `importlib`'s loaders (`importlib.reload`, `importlib.util`, `importlib.machinery`, an entry point's `load`), `runpy` or `pkgutil`'s importers, or `site.addsitedir`, or gives an object another class: an import then finds the module heki names",
+    states: "no code of the package, nor of a project module it may import, uses the import system's tables (`sys.modules`, `sys.meta_path`, `sys.path_hooks`, `sys.path`, `sys.path_importer_cache`) but to read them, replaces or hands on its import functions, calls or hands on `importlib`'s loaders (`importlib.reload`, `importlib.util`, `importlib.machinery`, an entry point's `load`), `runpy` or `pkgutil`'s importers, or `site.addsitedir`, runs code by `exec` or `eval`, or gives an object another class: an import then finds the module heki names",
     decided_in: &["heki_effect::imports::ImportGraph::may_load_dynamically"],
 };
 
 pub const MAY_LOAD_DYNAMICALLY: OpenCause = OpenCause {
     id: "dynamic-loading",
     premise: &NO_DYNAMIC_LOADING,
-    states: "code of the package, or of a project module it may import, changes a table of the import system or hands it on, replaces or hands on an import function, calls or hands on a loader of `importlib`, `runpy`, `pkgutil` or `site`, or stores an object's `__class__`",
+    states: "code of the package, or of a project module it may import, changes a table of the import system or hands it on, replaces or hands on an import function, calls or hands on a loader of `importlib`, `runpy`, `pkgutil` or `site`, runs code by `exec` or `eval`, or stores an object's `__class__`",
     closer: Closer::Code,
 };
 
