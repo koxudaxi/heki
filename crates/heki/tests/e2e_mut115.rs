@@ -1351,8 +1351,9 @@ fn mut115_reads_every_form_of_copy_load_use_and_change() {
 
 /// A fixture of function scope hands each test a value of its own, so a copy of a value read
 /// from it is no copy of state that outlives the test. A fixture that serves several tests, a
-/// scope heki cannot read, a fixture another definition of the name widens, and a parameter no
-/// fixture binds keep the report.
+/// scope heki cannot read or unpacked options, a fixture another definition of the name widens,
+/// a parameter no fixture binds, and a fixture's own parameter (pytest keeps that value for the
+/// rest of the test) keep the report.
 const FIXTURE_COPIES: &str = r#"import pytest
 
 from pkg.frame import Frame
@@ -1384,6 +1385,18 @@ def widened() -> Frame:
     return Frame()
 
 
+@pytest.fixture(**OPTIONS)
+def unpacked_options() -> Frame:
+    return Frame()
+
+
+@pytest.fixture
+def changed(frame):
+    values = frame.values.copy()
+    change_part(values)
+    return values
+
+
 def test_default_scope(frame):
     values = frame.values.copy()
     change_part(values)
@@ -1412,6 +1425,11 @@ def test_session_scope(session_frame):
 
 def test_computed_scope(computed_scope):
     values = computed_scope.values.copy()
+    change_part(values)
+
+
+def test_unpacked_options(unpacked_options):
+    values = unpacked_options.values.copy()
     change_part(values)
 
 
@@ -1463,8 +1481,10 @@ fn a_copy_read_from_a_function_scoped_fixture_value_is_no_copy_of_shared_state()
     assert_eq!(
         functions,
         [
+            "changed",
             "test_session_scope",
             "test_computed_scope",
+            "test_unpacked_options",
             "test_no_fixture_of_the_name",
             "test_widened_elsewhere",
         ],

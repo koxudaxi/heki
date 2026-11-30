@@ -706,15 +706,20 @@ fn fixture_of(f: &IrFunction, decls: &ModuleDecls) -> Option<Fixture> {
             split_top_level(args, ',')
                 .into_iter()
                 .filter_map(|arg| {
-                    let (key, value) = arg.split_once('=')?;
+                    let (key, value) = match arg.trim().strip_prefix("**") {
+                        Some(unpacked) => ("**", unpacked),
+                        None => arg.split_once('=')?,
+                    };
                     Some((key.trim().to_owned(), value.trim().to_owned()))
                 })
                 .collect()
         });
     let argument = |key: &str| (arguments.iter()).find_map(|(k, v)| (k == key).then_some(v));
     let renamed = argument("name").and_then(|value| string_literal(value));
-    let shared_scope = argument("scope")
-        .is_some_and(|value| string_literal(value).is_none_or(|scope| scope != "function"));
+    // An unpacked `**options` may give any scope.
+    let shared_scope = argument("**").is_some()
+        || argument("scope")
+            .is_some_and(|value| string_literal(value).is_none_or(|scope| scope != "function"));
     Some(Fixture {
         name: renamed.clone().unwrap_or_else(|| f.name.clone()),
         function: f.qualname.clone(),
@@ -925,13 +930,15 @@ impl TypeCtx<'_> {
         Some((own, requester))
     }
 
-    /// Whether pytest gives parameter `i` of `f` a fixture value each test builds itself: a
-    /// project fixture of that name exists, and every project fixture of the name, and every
-    /// one a module binds to it, has function scope. The parameter may carry an annotation.
-    /// What such a fixture returns is not read: one that hands out a global is still a new
-    /// value to this answer.
+    /// Whether pytest gives parameter `i` of the collected test `f` a fixture value each test
+    /// builds itself: a project fixture of that name exists, and every project fixture of the
+    /// name, and every one a module binds to it, has function scope. The parameter may carry an
+    /// annotation. What such a fixture returns is not read: one that hands out a global is still
+    /// a new value to this answer.
     pub fn fixture_value_is_new(&self, f: &IrFunction, i: usize) -> bool {
-        self.fixture_request(f, i).is_some()
+        // A fixture's own dependency stays cached for the rest of the test, which gets the same
+        // value: it outlives the fixture's call.
+        matches!(self.fixture_request(f, i), Some((None, _)))
             && self.fixtures_named_all(&f.params[i].name, |fixture| !fixture.shared_scope)
                 == Some(true)
     }
