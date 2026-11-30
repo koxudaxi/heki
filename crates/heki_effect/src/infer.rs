@@ -446,6 +446,10 @@ pub(crate) struct Scopes {
     /// Each lambda of the module with the function making it, the variable holding it there,
     /// and the values it captures and keeps as defaults ([`crate::lambdas::context_params`]).
     lambda_sites: OnceCell<FxHashMap<FunctionId, LambdaSite>>,
+    /// The uses of the lambdas each function makes, from its final types.
+    lambda_uses: RefCell<FxHashMap<FunctionId, Rc<crate::lambdas::LambdaUses>>>,
+    /// The functions outside classes by qualified name, the first of a name defined twice.
+    module_functions: OnceCell<FxHashMap<String, FunctionId>>,
     /// The types of functions whose types nested scopes read.
     enclosing: RefCell<FxHashMap<FunctionId, Rc<Inferred>>>,
     /// What a child scope produces in each run.
@@ -457,6 +461,7 @@ impl Scopes {
     pub(crate) fn forget(&self) {
         self.enclosing.borrow_mut().clear();
         self.outputs.borrow_mut().clear();
+        self.lambda_uses.borrow_mut().clear();
     }
 }
 
@@ -1094,6 +1099,33 @@ impl<'a> TypeCtx<'a> {
         })
     }
 
+    /// The uses of the lambdas `creator` makes, whose types are `types`.
+    fn lambda_uses(
+        &self,
+        creator: &IrFunction,
+        types: &Inferred,
+    ) -> Rc<crate::lambdas::LambdaUses> {
+        if let Some(uses) = self.scopes.lambda_uses.borrow().get(&creator.id) {
+            return Rc::clone(uses);
+        }
+        let uses = Rc::new(crate::lambdas::lambda_uses(self, creator, types));
+        (self.scopes.lambda_uses.borrow_mut()).insert(creator.id, Rc::clone(&uses));
+        uses
+    }
+
+    /// The function of the module outside any class whose qualified name is `qualname`.
+    pub(crate) fn module_function(&self, qualname: &str) -> Option<&'a IrFunction> {
+        let ir = self.ir();
+        let by_name = self.scopes.module_functions.get_or_init(|| {
+            let mut by_name = FxHashMap::default();
+            for g in ir.functions.iter().filter(|g| g.owner_class.is_none()) {
+                (by_name.entry(crate::resolver::func_qualname(g).to_owned())).or_insert(g.id);
+            }
+            by_name
+        });
+        by_name.get(qualname).map(|id| ir.function(*id))
+    }
+
     /// The types of `f`'s variables.
     pub(crate) fn infer_types(&self, f: &IrFunction) -> Rc<Inferred> {
         if let Some(done) = self.scopes.enclosing.borrow().get(&f.id) {
@@ -1150,12 +1182,13 @@ impl<'a> TypeCtx<'a> {
         // The function making a lambda is inferred first, and kept for the lambdas it makes.
         let params = match self.lambda_sites().get(&f.id) {
             Some(site) if is_plain_lambda(f) => {
-                let creator = site.0;
-                let inferred = self.infer_types(self.ir().function(creator));
+                let creator = self.ir().function(site.0);
+                let inferred = self.infer_types(creator);
                 (self.scopes.enclosing.borrow_mut())
-                    .entry(creator)
+                    .entry(creator.id)
                     .or_insert_with(|| Rc::clone(&inferred));
-                crate::lambdas::context_params(self, f, site, &inferred)
+                let uses = self.lambda_uses(creator, &inferred);
+                crate::lambdas::context_params(f, site, &uses, &inferred)
             }
             _ => Vec::new(),
         };
