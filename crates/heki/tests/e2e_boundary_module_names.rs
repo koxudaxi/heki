@@ -252,3 +252,27 @@ fn a_module_part_glob_reports_each_modules_name_separately() {
     );
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+/// With `unused-allowances` on, the `allow-reads` entries a read used are marked, and one no
+/// read used is reported.
+#[test]
+fn allow_reads_naming_module_names_are_marked_when_used() {
+    let used = project(
+        "boundary_module_names_marks_used",
+        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables:*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\"]\nunused-allowances = \"error\"",
+        "",
+    );
+    assert_eq!(reports(&used), (Vec::new(), Vec::new()));
+
+    let unused = project(
+        "boundary_module_names_marks_unused",
+        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables:*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\", \"pkg.other.REGISTRY\"]\nunused-allowances = \"warning\"",
+        "",
+    );
+    let (found, warnings) = reports(&unused);
+    assert!(found.is_empty(), "{found:?}");
+    assert!(
+        warnings.iter().any(|w| w.contains("pkg.other")),
+        "{warnings:?}"
+    );
+}
