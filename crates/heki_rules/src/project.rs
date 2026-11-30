@@ -1164,15 +1164,16 @@ impl Project {
                     Some(text) => Ok(text.clone()),
                     None => heki_ast::read_source(p).map_err(|e| FileError::unreadable(p, &e)),
                 };
-                source
-                    .and_then(|source| parse_source(
+                source.and_then(|source| {
+                    parse_source(
                         p,
                         &env.root,
                         source,
                         &env.layout,
                         env.runtime,
                         &env.cfg.test_files,
-                    ))
+                    )
+                })
             })
             .collect();
         let mut files = Vec::new();

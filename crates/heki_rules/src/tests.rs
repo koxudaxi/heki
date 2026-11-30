@@ -50,7 +50,10 @@ fn check_with(files: &[(&str, &str)], config: &HekiConfig, select: &[&str]) -> V
                 module_name: b.module_name.clone(),
                 is_package: b.is_package,
                 root_is_package: false,
-                test_module: heki_effect::code_kind::is_test_module(&b.rel, &heki_env::TestFiles::default()),
+                test_module: heki_effect::code_kind::is_test_module(
+                    &b.rel,
+                    &heki_env::TestFiles::default(),
+                ),
                 content_hash: String::new(),
                 semantic: &b.semantic,
                 ir: &b.ir,
@@ -925,7 +928,10 @@ fn unit_of(b: &Built) -> ModuleUnit<'_> {
             module_name: b.module_name.clone(),
             is_package: b.is_package,
             root_is_package: false,
-            test_module: heki_effect::code_kind::is_test_module(&b.rel, &heki_env::TestFiles::default()),
+            test_module: heki_effect::code_kind::is_test_module(
+                &b.rel,
+                &heki_env::TestFiles::default(),
+            ),
             content_hash: String::new(),
             semantic: &b.semantic,
             ir: &b.ir,
