@@ -9280,6 +9280,43 @@ const MEMBER_HELPER: &str = "import time\n\n\ndef wait():\n    time.sleep(1)\n";
 const MEMBER_CALLER: &str = "from acme_core.io import wait\n\n\nasync def go():\n    wait()\n";
 const MEMBER_CALL: &[(&str, &str)] = &[("packages/api/acme_api/server.py", "EFF101")];
 
+const TEST_FILE_BLOCKING: &str = "import time\n\n\nasync def poll():\n    time.sleep(1)\n";
+const TEST_FILE_CHECK: &[(&str, &str)] = &[("shop/check_io.py", "EFF101")];
+
+/// Test code by name: an app's `tests.py`, and the files the `python_files` setting of the pytest
+/// settings file names, below its `testpaths`, as the settings file changes while the server
+/// runs.
+fn steps_test_files() -> Vec<Step> {
+    vec![
+        Step::new(
+            "an app's tests.py is test code, a check module is not yet",
+            vec![
+                Action::Create("shop/__init__.py", String::new()),
+                Action::Create("shop/tests.py", TEST_FILE_BLOCKING.to_owned()),
+                Action::Create("shop/check_io.py", TEST_FILE_BLOCKING.to_owned()),
+            ],
+        )
+        .present(TEST_FILE_CHECK)
+        .absent(&[("shop/tests.py", "EFF101")]),
+        Step::new(
+            "pytest.ini names check modules",
+            vec![Action::Write(
+                "pytest.ini",
+                "[pytest]\npython_files = check_*.py\n".to_owned(),
+            )],
+        )
+        .absent(TEST_FILE_CHECK),
+        Step::new(
+            "testpaths leave the app out",
+            vec![Action::Write(
+                "pytest.ini",
+                "[pytest]\npython_files = check_*.py\ntestpaths = suite\n".to_owned(),
+            )],
+        )
+        .present(TEST_FILE_CHECK),
+    ]
+}
+
 /// The members of a workspace are source roots: the workspace tables, a member's
 /// `pyproject.toml`, and a `hatch.toml` change while the server runs.
 fn steps_workspace_members() -> Vec<Step> {
@@ -10423,6 +10460,7 @@ sessions!(editing, Session::start, {
     files: steps_files,
     configuration: steps_configuration,
     workspace_members: steps_workspace_members,
+    test_files: steps_test_files,
     project_assumptions: steps_project_assumptions,
     declarations: steps_declarations,
     re_exports: steps_re_exports,

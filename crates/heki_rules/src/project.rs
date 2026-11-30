@@ -975,6 +975,10 @@ impl ProjectEnv {
             (Some(path), None) => HekiConfig::load_from_file(path, &root)?,
             (None, _) => HekiConfig::default(),
         };
+        let cfg = HekiConfig {
+            test_files: heki_env::TestFiles::read(&root),
+            ..cfg
+        };
         let runtime = match opts.target_version.or(cfg.target_version.as_deref()) {
             Some(t) => PythonVersion::parse_tag(t)
                 .map(RuntimeProfile::from)

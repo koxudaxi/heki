@@ -3235,7 +3235,9 @@ an import itself.
   distributes when it is below a source root of the project's own src layout, or when its
   top-level package is named like `[project] name` (normalized) or by the build backend's
   settings (`heki_env::Declared::packages`). There it is the package's code, and a test module
-  (under `tests/` or `test/`, `test_*.py`, `*_test.py`, `conftest.py`) is package test code,
+  (under `tests/` or `test/`, `test_*.py`, `*_test.py`, `conftest.py`, `tests.py`, or a file
+  the `python_files` setting of the project's pytest settings names, below its `testpaths`) is
+  package test code,
   which installs with the package. A test module outside the package's tree, and in a src
   layout the code outside every root (`scripts/`, `tools/`), is development code, which no
   installed distribution holds; anything else is open.

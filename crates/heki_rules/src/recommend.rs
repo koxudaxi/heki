@@ -380,7 +380,12 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let (diags, _) = discovery.diagnose_units(&discovery.project.units(), true)?;
     let files_analyzed = &discovery.project.files;
     let open_premises = premises::open_premises(&diags, shown);
-    let discovered = blind_spots::Discovered::of(&discovery.index, files_analyzed, shown);
+    let discovered = blind_spots::Discovered::of(
+        &discovery.index,
+        files_analyzed,
+        &discovery.project.env.cfg.test_files,
+        shown,
+    );
     let mut rules = rules::advise(&rules::Inputs {
         current: &current,
         baseline: baseline.as_ref(),
@@ -400,20 +405,20 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let declared = crate::declared_contracts(env, &discovery.index, &current)?;
     let unmatched_entries = crate::unmatched_entries(env, &discovery.index, &current)?;
     // Test code as `relax-async-in-tests` finds it: a test file, or a `test_*` function in any
-    // file (a test class's method in Django's `tests.py`, for one).
+    // file.
     let tests: FxHashSet<&Path> = (discovery.project.files.iter())
         .filter(|f| {
             let qualnames = f.ir.functions.iter().map(|g| g.qualname.as_str());
             std::iter::once("")
                 .chain(qualnames)
-                .any(|q| heki_effect::code_kind::is_test_code(q, &f.rel))
+                .any(|q| heki_effect::code_kind::is_test_code(q, &f.rel, &env.cfg.test_files))
         })
         .map(|f| f.path.as_path())
         .collect();
     let apart: FxHashSet<&Path> = (discovery.project.files.iter())
         .filter(|f| {
             tests.contains(f.path.as_path())
-                || blind_spots::Code::of(&f.rel, "") != blind_spots::Code::Own
+                || blind_spots::Code::of(&f.rel, "", &env.cfg.test_files) != blind_spots::Code::Own
         })
         .map(|f| f.path.as_path())
         .collect();

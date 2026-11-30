@@ -20,6 +20,7 @@ use heki_effect::{
     module_name_for_path, module_precedence, module_prefix, resolve_relative_module,
 };
 use heki_env::EcosystemOverride;
+use heki_env::TestFiles;
 use heki_semantic::ModuleImport;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -214,8 +215,8 @@ pub enum Code {
 
 impl Code {
     /// Where the function `qualname` in the project file `rel` is.
-    pub(super) fn of(rel: &str, qualname: &str) -> Self {
-        if is_test_code(qualname, rel) {
+    pub(super) fn of(rel: &str, qualname: &str, tests: &TestFiles) -> Self {
+        if is_test_code(qualname, rel, tests) {
             Self::Test
         } else if is_vendored(rel) {
             Self::Vendored
@@ -329,13 +330,18 @@ pub(super) struct Discovered {
 impl Discovered {
     /// The blind calls `index` records ([`crate::recommend_facts`]) in `files`, with paths
     /// written by `shown`.
-    pub fn of(index: &ProjectIndex, files: &[ParsedFile], shown: &dyn Fn(&Path) -> String) -> Self {
+    pub fn of(
+        index: &ProjectIndex,
+        files: &[ParsedFile],
+        tests: &TestFiles,
+        shown: &dyn Fn(&Path) -> String,
+    ) -> Self {
         let rels: FxHashMap<&Path, &str> = (files.iter())
             .map(|f| (f.path.as_path(), f.rel.as_str()))
             .collect();
         let code = |path: &Path, function: &FuncKey| {
             let rel = rels.get(path).copied().unwrap_or_default();
-            Code::of(rel, &function.qualname)
+            Code::of(rel, &function.qualname, tests)
         };
         let reaches_blocking = |function: &FuncKey| {
             index.summary(function).is_some_and(|s| {
