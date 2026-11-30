@@ -3409,7 +3409,11 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   `unresolved = "report"`); an `ignored-imports` pair, an import it accepts, or a step of a
   walk it stops (`reach`), whatever lies past it; an `exempt-importers` entry, a module the
   contract would report an import of, with its allowing keys empty, if the module were not
-  exempt. A walk that runs out of its budget counts every entry of its contract as used.
+  exempt. A walk that runs out of its budget counts every `allowed-imports` and
+  `ignored-imports` entry of its contract as used. The `exempt-importers` entries are judged by
+  their own probe of each exempt importer, with a budget of its own, so a walk that ran out does
+  not mark them: an entry is used when its probe finds something to report or runs out of its
+  own budget, and an entry that matched nothing is still reported.
 - An `exempt-writers` entry allowed a write that a function it names leaves unannounced on some
   path, or the call of an exempt writer that announces a write for a function it calls. A
   private helper counts whether or not its callers announce the change.

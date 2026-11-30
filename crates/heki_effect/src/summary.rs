@@ -3,7 +3,6 @@
 //! Produces the function's local `EffectSummary` plus the `CallSite`s the interprocedural
 //! fixpoint (`callgraph`) maps callee facts through. No IR survives this module.
 
-use crate::UnboundCall;
 use crate::blind_spots::{self, Blind, BlindCall, UnresolvedReason};
 use crate::cache_flow::{self, KeptRemovalKind};
 use crate::cancellation;
@@ -51,6 +50,7 @@ use crate::{
     TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite,
     WriteKind,
 };
+use crate::{ArgumentValues, UnboundCall};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
 use heki_ir::{
@@ -961,6 +961,14 @@ struct PendingSite {
     rebinds: bool,
 }
 
+/// What one [`Extractor::library_marks`] answer was asked for (call span, receiver variable and
+/// held-keywords identity), its library symbol, and the marks.
+type LibraryMarks = (
+    (Span, Option<VarId>, *const HeldKeywords),
+    String,
+    Option<Box<ArgumentValues>>,
+);
+
 struct Extractor<'a> {
     f: &'a IrFunction,
     shape: &'a FnShape<'a>,
@@ -1100,6 +1108,8 @@ struct Extractor<'a> {
     /// [`Self::mapping`], [`Self::element_paths`], [`Self::entry_params`]) and of the mapping
     /// entries calls bind ([`Self::keyword_ways`]).
     walk_budget: Budget,
+    /// The call, library symbol and marks of the last [`Self::library_marks`].
+    last_library_marks: RefCell<Option<LibraryMarks>>,
     /// What the function may rebind (set by `build_aliases`).
     rebound: OnceCell<Rebound<'a>>,
     /// The parameter and copy aliases of the values whose items the function stores, deletes,
@@ -1565,6 +1575,7 @@ impl<'a> Extractor<'a> {
             roots: Closure::new(),
             mappings: RefCell::default(),
             walk_budget: Budget::of_function("summary::walks", f),
+            last_library_marks: RefCell::default(),
             rebound: OnceCell::new(),
             items_changed: OnceCell::new(),
             elements: ElementWalks::new(scopes),

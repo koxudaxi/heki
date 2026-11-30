@@ -247,11 +247,29 @@ impl<'a> Extractor<'a> {
     /// signature, or where heki cannot tell whether the receiver is bound, as
     /// [`Self::keyword_marks`]. A keyword naming a positional-only parameter binds none, and a
     /// call binding a parameter both by position and by keyword passes nothing.
+    ///
+    /// The marks of the last call asked are kept, keyed by its span, receiver binding and held
+    /// keywords (the alternatives of one call span differ in them): the call's external access
+    /// and its unbound record read the same marks, and a second extraction would take the mappings' entries
+    /// from the walk budget again.
     pub(super) fn library_marks(
         &self,
         call: &Call<'_>,
         symbol: &str,
     ) -> Option<Box<ArgumentValues>> {
+        let key = (call.span, call.recv_var, std::ptr::from_ref(call.held));
+        if let Some((kept_key, kept, marks)) = &*self.last_library_marks.borrow()
+            && *kept_key == key
+            && kept == symbol
+        {
+            return marks.clone();
+        }
+        let marks = self.extract_library_marks(call, symbol);
+        *self.last_library_marks.borrow_mut() = Some((key, symbol.to_owned(), marks.clone()));
+        marks
+    }
+
+    fn extract_library_marks(&self, call: &Call<'_>, symbol: &str) -> Option<Box<ArgumentValues>> {
         let marked = self.marked_params(call)?;
         let types = LibraryTypes::of(self.cx.kb);
         let Some(signature) = types.signature(symbol) else {
