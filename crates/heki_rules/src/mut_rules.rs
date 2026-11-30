@@ -28,6 +28,7 @@ use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -917,9 +918,60 @@ pub(crate) fn names_namespace(text: &str) -> bool {
         && (text.split_once(':')).is_some_and(|(_, name)| !name.contains('.'))
 }
 
+/// The keys of an effect boundary whose entries may name names of a module's namespace
+/// ([`module_name_entry`]).
+pub(crate) const BOUNDARY_READ_KEYS: [&str; 3] = [
+    "effect-boundaries.read-targets",
+    "effect-boundaries.read-universe",
+    "effect-boundaries.allow-reads",
+];
+
+/// The `module:name` form of an effect boundary's read entry that may name a name of a
+/// module's namespace: a namespace target as written (`pkg.tables:REGISTRY`, `pkg.tables:*`),
+/// or a dotted name without a module part or a glob (`pkg.tables.REGISTRY`), which names one
+/// when its part before the last dot is a project module ([`module_name_entry`]).
+pub(crate) fn module_name_form(text: &str) -> Option<Cow<'_, str>> {
+    if names_namespace(text) {
+        return Some(Cow::Borrowed(text));
+    }
+    if text.contains(':') || has_glob_syntax(text) || split_item(text).is_some() {
+        return None;
+    }
+    let (module, name) = split_last_dot(text)?;
+    Some(Cow::Owned(format!("{module}:{name}")))
+}
+
+/// The `module:name` an effect boundary's read entry names ([`module_name_form`]): a dotted
+/// name names the name of a project module that binds it when no project class of `classes`
+/// matches its part before the last dot, which then names a class as in any `Class.attr`
+/// target.
+pub(crate) fn module_name_entry<'t>(
+    cx: &CheckContext<'_>,
+    classes: &[ContractClass],
+    text: &'t str,
+) -> Option<Cow<'t, str>> {
+    let form = module_name_form(text)?;
+    if matches!(form, Cow::Borrowed(_)) {
+        return Some(form);
+    }
+    let (module, name) = split_last_dot(text)?;
+    let binds = cx.decls.module(module).is_some_and(|m| m.binds(name));
+    let names_class = || {
+        DottedPattern::new(module, "effect-boundaries.read-universe")
+            .is_ok_and(|p| classes.iter().any(|c| p.matches_class(c)))
+    };
+    (binds && !names_class()).then_some(form)
+}
+
 impl ContractTarget {
     pub fn matches(&self, class: &str, attr: &str) -> bool {
         self.classes.contains(class) && self.matches_attr(attr)
+    }
+
+    /// Whether a namespace target names `access`, the `module:name` of an access of a name of a
+    /// module's namespace ([`AccessKind::NamespaceRead`], [`AccessKind::OwnGlobalRead`]).
+    pub(crate) fn names_module_name(&self, access: &str) -> bool {
+        (self.namespace.as_ref()).is_some_and(|p| namespace_matches(p, access))
     }
 
     /// Whether the target names the items of its classes' instances (`Class[*]`).
@@ -1013,11 +1065,7 @@ pub(crate) fn access_hits(
 ) -> Vec<usize> {
     let namespace = |targets: &[ContractTarget]| -> Vec<usize> {
         (targets.iter().enumerate())
-            .filter(|(_, t)| {
-                t.namespace
-                    .as_ref()
-                    .is_some_and(|p| namespace_matches(p, &a.name))
-            })
+            .filter(|(_, t)| t.names_module_name(&a.name))
             .map(|(k, _)| k)
             .collect()
     };

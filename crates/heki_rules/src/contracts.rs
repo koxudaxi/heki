@@ -12,9 +12,9 @@ use crate::exempt_scopes::ExemptScopes;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractTarget, EXTERNAL, FunctionMatcher, FunctionMatchers,
-    MemberPattern, Overrides, ReadOnlyProducers, References, any_receiver_member, named_part,
-    names_every_callee, names_namespace, overrides_in, parse_read_targets, parse_targets, patterns,
-    places, project_classes, split_arguments, split_item,
+    MemberPattern, Overrides, ReadOnlyProducers, References, any_receiver_member, module_name_form,
+    named_part, names_every_callee, names_namespace, overrides_in, parse_read_targets,
+    parse_targets, patterns, places, project_classes, split_arguments, split_item,
 };
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,
@@ -160,6 +160,10 @@ pub(crate) struct ConfigContracts {
     /// The `read-owners` and `write-owners` targets naming module namespace names
     /// ([`Contracts::names_namespace`]).
     namespaces: Vec<DottedPattern>,
+    /// The `module:name` forms of the effect boundaries' read entries
+    /// ([`Contracts::names_own_global`]): a dotted entry may name a module's name, which only
+    /// the project's modules tell, and naming a class's attribute it names no module's.
+    boundary_reads: Vec<DottedPattern>,
     external: ExternalNames,
     /// [`Contracts::own_receiver_calls`].
     own_receiver_calls: bool,
@@ -428,6 +432,16 @@ impl ConfigContracts {
                 .filter(|t| names_namespace(t))
                 .filter_map(|t| DottedPattern::new(t, "write-owners.targets").ok())
                 .collect(),
+            boundary_reads: (config.effect_boundaries.iter())
+                .flat_map(|b| {
+                    b.read_targets
+                        .iter()
+                        .chain(&b.read_universe)
+                        .chain(&b.allow_reads)
+                })
+                .filter_map(|t| module_name_form(t))
+                .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.read-universe").ok())
+                .collect(),
             external: ExternalNames::new(config, kb),
             own_receiver_calls: config
                 .call_owners
@@ -663,12 +677,19 @@ impl Contracts for ConfigContracts {
     }
 
     fn names_namespaces(&self) -> bool {
-        !self.namespaces.is_empty()
+        !self.namespaces.is_empty() || !self.boundary_reads.is_empty()
     }
 
     fn names_namespace(&self, module: &str, name: &str) -> bool {
         let fqn = format!("{module}.{name}");
-        self.namespaces.iter().any(|p| p.matches_def(&fqn, name))
+        (self.namespaces.iter().chain(&self.boundary_reads)).any(|p| p.matches_def(&fqn, name))
+    }
+
+    fn names_own_global(&self, module: &str, name: &str) -> bool {
+        let fqn = format!("{module}.{name}");
+        self.boundary_reads
+            .iter()
+            .any(|p| p.matches_def(&fqn, name))
     }
 
     fn import_probes(&self) -> bool {

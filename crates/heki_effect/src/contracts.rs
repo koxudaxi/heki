@@ -222,14 +222,18 @@ pub trait Contracts: Debug + Send + Sync {
     /// the project: without one, no write is looked at for it.
     fn writes_external(&self) -> bool;
 
-    /// Whether a `read-owners` or `write-owners` target has a module part naming a name of a
-    /// module's namespace (`pkg.api:LIMIT`, `pkg.api:*`): without one, no import is looked at
+    /// Whether a `read-owners` or `write-owners` target, or an effect boundary's read entry,
+    /// has a module part naming a name of a module's namespace (`pkg.api:LIMIT`, `pkg.api:*`): without one, no import is looked at
     /// for its names.
     fn names_namespaces(&self) -> bool;
 
     /// Whether such a target names `name` of the project module `module`: its reads and writes
     /// are kept (`AccessKind::NamespaceRead`, `AccessKind::NamespaceWrite`).
     fn names_namespace(&self, module: &str, name: &str) -> bool;
+
+    /// Whether an effect boundary's read entry names `name` of the project module `module`:
+    /// its loads in the module's own functions are kept too (`AccessKind::OwnGlobalRead`).
+    fn names_own_global(&self, module: &str, name: &str) -> bool;
 
     /// Whether an effect boundary reports the imports that probe whether a module is installed
     /// (`import-probes = "report"`).

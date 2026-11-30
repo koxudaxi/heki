@@ -1541,12 +1541,12 @@ import-probes = "report"
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `self-type` | none | The class of the first parameter of the lambdas the lambda scopes select, as their module names it (`Parser`) or by its full dotted name ([Lambda scopes](#lambda-scopes)). |
 | `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, and `Class[*]` / `Class["key"]` the items of a container class, as in `write-owners`. |
-| `read-targets` | `[]` | `Class.attr` targets of `reads-targets`, required with it: reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below). |
+| `read-targets` | `[]` | `Class.attr` targets of `reads-targets`, required with it: reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below), or a name of a project module ([below](#names-of-a-project-module-in-read-entries)). |
 | `call-targets` | `[]` | Functions, methods, or classes of `calls`, required with it, matched as the `targets` of `call-owners` (also with an argument list). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
 | `write-universe` | `[]` | `Class.attr` entries (and `Class[*]` items): a reached write of one that `allow-writes` does not name is reported, once per written `Class.attr`. An attribute pattern (`Class.*`) does not name the items. |
 | `allow-writes` | `[]` | `Class.attr` writes (and `Class[*]` items) the boundary allows, exempt from `write-targets` too. Needs `write-universe`. |
-| `read-universe` | `[]` | `Class.attr` entries: a reached read of one that `allow-reads` does not name is reported, once per read `Class.attr`, in every form `reads-targets` follows. |
-| `allow-reads` | `[]` | `Class.attr` reads the boundary allows, exempt from `read-targets` too. Needs `read-universe`. |
+| `read-universe` | `[]` | `Class.attr` entries, or names of a project module ([below](#names-of-a-project-module-in-read-entries)): a reached read of one that `allow-reads` does not name is reported, once per read `Class.attr` or name, in every form `reads-targets` follows. |
+| `allow-reads` | `[]` | `Class.attr` reads, or names of a project module, the boundary allows, exempt from `read-targets` too. Needs `read-universe`. |
 | `allowed-callees` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `calls` violation. |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: they are allowed callees, and a scope function carrying one is not searched; see [Exempting decorators](#exempting-decorators). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary. |
@@ -1570,6 +1570,44 @@ import-probes = "report"
 | `calls` | calling a `call-targets` function or class |
 | `reads-environment` | reading the environment the program runs in: calling or reading what the ecosystem catalog tags `environment` (below), and import probes with `import-probes = "report"` |
 | `writes-environment` | changing the environment variables of the process: calling `os.putenv` or `os.unsetenv`, and changing an entry of `os.environ` or `os.environb` (below) |
+
+#### Names of a project module in read entries
+
+A `read-targets`, `read-universe`, or `allow-reads` entry can name a name a project module binds,
+such as a registry or a `ContextVar` that holds run state, as a `read-owners` target does
+([Names of a module's namespace](#names-of-a-modules-namespace)): `pkg.tables:REGISTRY`, and
+`pkg.tables:*` for every name of `pkg.tables`. A dotted entry without a glob
+(`pkg.tables.REGISTRY`) names the same when `pkg.tables` is a project module that binds the name
+and no project class matches `pkg.tables`; otherwise it is a `Class.attr` entry, and one naming
+no class is an [entry that matches nothing](#entries-that-match-nothing) as before.
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["pkg.tables:GATES:<lambda>"]
+read-universe = ["pkg.tables:*"]
+allow-reads = ["pkg.tables.LIMIT"]
+```
+
+```python
+# pkg/tables.py
+REGISTRY: dict[str, int] = {}
+LIMIT = 3
+
+GATES = (
+    ("registry", lambda self, _: bool(REGISTRY)),  # EFF201
+    ("limit", lambda self, _: LIMIT > 1),
+)
+```
+
+- A read is one `read-owners` counts: `pkg.tables.REGISTRY` or `getattr(tables, "REGISTRY")`
+  through the module object, and an import of the name with each load of what it binds. A load
+  of the name in a function or lambda of the module binding it reads it too, which
+  `read-owners` does not count: the boundary keeps its scope from the module's state wherever
+  the scope is. A name loaded only to be called there (`run_pass(name)`) is a call, and a local
+  of the same name is no read.
+- A report names the entry as configured, or for a glob the name read
+  (`gate:reads:pkg.tables.REGISTRY` for `pkg.tables:*`).
 
 Outside the project, `call-targets` and `read-targets` entries name symbols by their full dotted
 name, starting with the top-level module: `os.getenv` matches a call of `os.getenv` (also

@@ -1,0 +1,212 @@
+//! Effect-boundary read entries naming names of a project module's namespace end to end
+//! through the real binary: a dotted name (`pkg.tables.REGISTRY`) or `module:name`, and
+//! `module:*`, read by a lambda or a function of the module binding the name, through an import,
+//! or through the module object, judged by `read-universe` and `allow-reads` or by
+//! `read-targets`; the reads that are none (a local of the same name, a name only called, the
+//! same name of another module), `read-owners` leaving the module's own reads alone, and an
+//! entry naming nothing.
+
+mod common;
+
+use common::Project;
+use serde_json::Value;
+
+const TABLES: &str = "\
+REGISTRY: dict[str, int] = {}
+LIMIT = 3
+
+
+def run_pass(name):
+    REGISTRY[name] = 1
+
+
+GATES = (
+    (\"registry\", lambda self, _: bool(REGISTRY)),
+    (\"limit\", lambda self, _: LIMIT > 1),
+)
+
+
+def fill(name):
+    run_pass(name)
+    return len(REGISTRY)
+
+
+def shadowed():
+    REGISTRY = {}
+    return REGISTRY
+";
+
+const RUN: &str = "\
+from pkg import other, tables
+from pkg.tables import REGISTRY
+
+
+def gate(name):
+    if name in REGISTRY:
+        return tables.LIMIT
+    return helper() + len(other.REGISTRY)
+
+
+def helper():
+    return len(tables.REGISTRY)
+
+
+def outside():
+    return tables.REGISTRY
+";
+
+fn project(name: &str, boundary: &str, extra: &str) -> Project {
+    let config = format!(
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\", \"MUT203\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\n{boundary}\n{extra}"
+    );
+    let p = Project::new(name);
+    p.write("pyproject.toml", &config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/tables.py", TABLES)
+        .write("pkg/other.py", "REGISTRY = {}\n")
+        .write("pkg/run.py", RUN);
+    p
+}
+
+/// `(rule, file, line, target, sites)` of a report.
+type Report = (String, String, u64, String, u64);
+
+/// Every report, and the warnings.
+fn reports(p: &Project) -> (Vec<Report>, Vec<String>) {
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let found = (diags.iter())
+        .map(|d| {
+            let file = d["path"].as_str().unwrap().replace('\\', "/");
+            let file = file
+                .rsplit_once("pkg/")
+                .map_or(file.clone(), |(_, f)| f.to_owned());
+            (
+                d["rule_code"].as_str().unwrap().to_owned(),
+                file,
+                d["line"].as_u64().unwrap(),
+                d["target"].as_str().unwrap_or_default().to_owned(),
+                d["sites"].as_u64().unwrap_or(1),
+            )
+        })
+        .collect();
+    let warnings = (stderr.lines())
+        .filter_map(|l| l.strip_prefix("warning: "))
+        .map(str::to_owned)
+        .collect();
+    (found, warnings)
+}
+
+fn eff(file: &str, line: u64, target: &str, sites: u64) -> Report {
+    let target = format!("gate:{target}");
+    ("EFF201".to_owned(), file.to_owned(), line, target, sites)
+}
+
+/// A lambda gate of the module binding `REGISTRY` reads it: the dotted entry names the module's
+/// name, and `allow-reads` lets the other gate read `LIMIT`.
+#[test]
+fn a_lambda_reading_its_modules_variable_is_reported_unless_allowed() {
+    let p = project(
+        "boundary_module_names_lambda",
+        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
+        "",
+    );
+    let (found, warnings) = reports(&p);
+    assert_eq!(
+        found,
+        [eff("tables.py", 10, "reads:pkg.tables.REGISTRY", 1)]
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // The configuration of docs/configuration.md.
+    let documented = project(
+        "boundary_module_names_lambda_documented",
+        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables:*\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
+        "",
+    );
+    let (found, warnings) = reports(&documented);
+    assert_eq!(
+        found,
+        [eff("tables.py", 10, "reads:pkg.tables.REGISTRY", 1)]
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let allowed = project(
+        "boundary_module_names_lambda_allowed",
+        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables:*\"]\nallow-reads = [\"pkg.tables:REGISTRY\", \"pkg.tables.LIMIT\"]",
+        "",
+    );
+    assert_eq!(reports(&allowed), (Vec::new(), Vec::new()));
+}
+
+/// A function scope reads `REGISTRY` through an import and, in the helper it calls, through the
+/// module object: `pkg.tables:*` reports them under the name read, `LIMIT` is allowed, and
+/// `other.REGISTRY` is another module's. A function of the module itself reads `REGISTRY` in
+/// `fill` and in `run_pass`, which it calls (loading the name to store an item reads it; a
+/// name only called is no read), and none in `shadowed`, whose `REGISTRY` is a local.
+#[test]
+fn a_module_wildcard_judges_function_scopes_through_imports_and_the_module() {
+    let p = project(
+        "boundary_module_names_functions",
+        "scopes = [\"pkg.run:gate\", \"pkg.tables:fill\", \"pkg.tables:shadowed\"]\nread-universe = [\"pkg.tables:*\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
+        "",
+    );
+    let (found, warnings) = reports(&p);
+    assert_eq!(
+        found,
+        [
+            eff("run.py", 6, "reads:pkg.tables.REGISTRY", 2),
+            eff("tables.py", 17, "reads:pkg.tables.REGISTRY", 2),
+        ]
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// `read-targets` with `reads-targets` takes a dotted module name too; `read-owners` keeps
+/// judging only reads from other modules, also where a boundary keeps the module's own reads.
+#[test]
+fn read_targets_name_module_names_and_read_owners_skip_the_modules_own_reads() {
+    let p = project(
+        "boundary_module_names_targets",
+        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"pkg.tables.REGISTRY\"]",
+        "[[tool.heki.read-owners]]\nname = \"registry\"\ntargets = [\"pkg.tables:REGISTRY\"]\nforbidden-readers = [\"pkg.*\"]\n",
+    );
+    let (found, warnings) = reports(&p);
+    let rules: Vec<(&str, &str, u64)> = (found.iter())
+        .map(|(rule, file, line, _, _)| (rule.as_str(), file.as_str(), *line))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            ("MUT203", "run.py", 2),
+            ("MUT203", "run.py", 6),
+            ("MUT203", "run.py", 12),
+            ("MUT203", "run.py", 16),
+            ("EFF201", "tables.py", 10),
+        ],
+        "{found:?}"
+    );
+    assert!(found[4].3.ends_with("pkg.tables.REGISTRY"), "{found:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// A dotted entry whose module binds no such name names a class's attribute, which no class has:
+/// the warning is the one of any `Class.attr` entry, and nothing is judged by it.
+#[test]
+fn a_dotted_entry_naming_no_module_name_stays_an_unmatched_class_entry() {
+    let p = project(
+        "boundary_module_names_unmatched",
+        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables.MISSING\", \"pkg.gone.REGISTRY\"]",
+        "",
+    );
+    let (found, warnings) = reports(&p);
+    assert_eq!(found, []);
+    assert_eq!(
+        warnings,
+        [
+            "`read-universe` entry `pkg.tables.MISSING` of effect-boundaries `gate` (from pyproject.toml:10; contract at pyproject.toml:7) names no class in the analyzed files",
+            "`read-universe` entry `pkg.gone.REGISTRY` of effect-boundaries `gate` (from pyproject.toml:10; contract at pyproject.toml:7) names no class in the analyzed files",
+        ]
+    );
+}
