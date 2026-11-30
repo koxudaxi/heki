@@ -127,6 +127,11 @@ enum ShownAt {
 
 /// The files the selected import rules that read every module's imports report in: `IMP101`'s,
 /// `IMP102`'s, `IMP301`'s, and `IMP302`'s, sorted.
+/// The text of a project file as the checks read the files they do not check.
+fn read_text(path: &Path) -> Option<String> {
+    heki_ast::read_source(path).ok()
+}
+
 fn import_report_files(
     env: &ProjectEnv,
     selection: &RuleSelection,
@@ -762,21 +767,8 @@ impl Workspace {
     /// the check read of the declarations.
     fn check(&mut self, parsed: &ParsedFile) -> Vec<Diagnostic> {
         let unit = parsed.unit();
-        let extras = CheckExtras {
-            soundness_kb: &self.env.soundness_kb,
-            snapshot: self.snapshot.as_ref(),
-            decls: Some(self.decls.completed()),
-            project_patches_builtins: Some(!self.patching_builtins.is_empty()),
-            text_of: Some(&|p: &Path| heki_ast::read_source(p).ok()),
-            open_premises: false,
-            layout: ProjectLayout {
-                root: &self.env.root,
-                modules: &self.env.layout,
-            },
-            runtime: self.env.runtime,
-            allowance_uses: None,
-            project_shared: Some(&self.project_shared),
-        };
+        self.judge_shared();
+        let extras = self.check_extras();
         let (mut diags, reads) = self.decls.completed().record(|| {
             let mut diags = check_project(
                 std::slice::from_ref(&unit),
@@ -827,6 +819,41 @@ impl Workspace {
             baseline.keep_regressions(&mut diags, &|_| parsed.rel.clone());
         }
         diags
+    }
+
+    /// What the checks of files against the current index are given besides it.
+    fn check_extras(&self) -> CheckExtras<'_> {
+        CheckExtras {
+            soundness_kb: &self.env.soundness_kb,
+            snapshot: self.snapshot.as_ref(),
+            decls: Some(self.decls.completed()),
+            project_patches_builtins: Some(!self.patching_builtins.is_empty()),
+            text_of: Some(&read_text),
+            open_premises: false,
+            layout: ProjectLayout {
+                root: &self.env.root,
+                modules: &self.env.layout,
+            },
+            runtime: self.env.runtime,
+            allowance_uses: None,
+            project_shared: Some(&self.project_shared),
+        }
+    }
+
+    /// Judge the rules over the whole index for its current state, once, before the checks take
+    /// their reports: the checks then record only what they read themselves.
+    fn judge_shared(&self) {
+        let extras = self.check_extras();
+        let env = &self.env;
+        (self.project_shared).judge(&env.cfg, &env.kb, &self.index, &self.selection, &extras);
+    }
+
+    /// Replace the judgments over the whole index after a change of the index, the declarations,
+    /// or the places the reports show: the files whose reports from them changed.
+    fn rejudge_shared(&mut self) -> Vec<PathBuf> {
+        let before = std::mem::take(&mut self.project_shared);
+        self.judge_shared();
+        self.project_shared.files_changed_from(&before)
     }
 
     /// Diagnostics of `text` as `path` against the current index (the summaries are unchanged).
@@ -1150,7 +1177,13 @@ impl Workspace {
     fn summarize(
         &mut self,
         parsed: &ParsedFile,
-    ) -> (heki_effect::IncrementalUpdate, DeclKeys, bool, bool) {
+    ) -> (
+        heki_effect::IncrementalUpdate,
+        DeclKeys,
+        bool,
+        bool,
+        Vec<PathBuf>,
+    ) {
         let summary_before = self.index.files.get(&parsed.path).cloned();
         let out = self.index.reanalyze_module_cached(
             &parsed.input(),
@@ -1187,10 +1220,12 @@ impl Workspace {
             || !out.1.is_empty()
             || self.index.files.get(&parsed.path) != summary_before.as_ref();
         // Moved lines move the positions the reports of other files show in this one.
-        if index_changed || moved {
-            self.project_shared = ProjectShared::default();
-        }
-        (out.0, out.1, moved, examples_moved)
+        let shared_changed = if index_changed || moved {
+            self.rejudge_shared()
+        } else {
+            Vec::new()
+        };
+        (out.0, out.1, moved, examples_moved, shared_changed)
     }
 
     /// Files of the generators handed to the `changed` functions (`SiteRole::Through`): whether
@@ -1417,7 +1452,8 @@ impl Workspace {
         let callers_before = self.caller_view(&parsed.path);
         let chains_before = chain_facts(&self.index, &parsed.path);
         let ecosystem_before = self.ecosystem_view(&parsed.path);
-        let (update, change, places_moved, examples_moved) = self.summarize(&parsed);
+        let (update, change, places_moved, examples_moved, shared_changed) =
+            self.summarize(&parsed);
         let callers_after = self.caller_view(&parsed.path);
         let chains_after = chain_facts(&self.index, &parsed.path);
         let ecosystem_after = self.ecosystem_view(&parsed.path);
@@ -1428,6 +1464,7 @@ impl Workspace {
             (&chains_before, &chains_after),
             (&ecosystem_before, &ecosystem_after),
         );
+        affected.extend(shared_changed);
         affected.extend(self.note_builtins(&parsed.path, parsed.patches_builtins()));
         affected.extend(self.note_class_members());
         affected.extend(self.note_stale_writes(&parsed.path));
@@ -1536,11 +1573,11 @@ impl Workspace {
             Some(m) => self.index.update_file(FileSummary::unread(m)),
             None => self.index.remove_file(path),
         };
-        self.project_shared = ProjectShared::default();
         let change = match self.index.module_decls(&module_name) {
             Some(owner) => self.decls.replace(owner),
             None => self.decls.remove(&module_name),
         };
+        let shared_changed = self.rejudge_shared();
         self.stats.indexed_files = self.index.files.len();
         let mut affected = self.affected_by(
             &update,
@@ -1549,6 +1586,7 @@ impl Workspace {
             (&chains_before, &ChainFacts::new()),
             (&ecosystem_before, &EcosystemView::new()),
         );
+        affected.extend(shared_changed);
         affected.extend(self.note_builtins(path, false));
         affected.extend(self.note_class_members());
         affected.extend(self.note_stale_writes(path));

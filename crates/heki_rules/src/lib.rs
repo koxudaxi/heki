@@ -77,7 +77,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::OnceLock;
 use thiserror::Error;
 
 /// The family a rule belongs to, which its code starts with.
@@ -1449,11 +1449,14 @@ type SharedReports = Vec<Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigE
 /// What the checks of one state of the index and the declarations share: the reports of the
 /// rules judged over the whole index ([`ProjectRun::Shared`]) and the contracts parsed against
 /// the project's classes and functions. A caller checking one file at a time (the LSP engine)
-/// keeps one and replaces it whenever an edit changes either. Each is kept with what computing
-/// it read of the declarations, which every check taking it records.
+/// keeps one and replaces it whenever an edit changes either. The parsed contracts are kept with
+/// what parsing them read of the declarations, which every check taking them records. The
+/// reports are not: what judging them read is the whole index, so the keeper judges them apart
+/// from its checks ([`Self::judge`]) and, when it replaces them, checks again only the files
+/// whose reports changed ([`Self::files_changed_from`]).
 #[derive(Default)]
 pub struct ProjectShared {
-    kept: heki_ir::walk::SharedMemo<(), Arc<SharedReports>, heki_effect::DeclKeys>,
+    kept: OnceLock<SharedReports>,
     pub(crate) owner_rules:
         heki_ir::walk::SharedMemo<(), mut_rules::OwnerRules, heki_effect::DeclKeys>,
     pub(crate) boundaries:
@@ -1467,8 +1470,52 @@ impl std::fmt::Debug for ProjectShared {
 }
 
 impl ProjectShared {
-    fn of(&self, cx: &CheckContext<'_>) -> Arc<SharedReports> {
-        self.kept.ask(cx.decls, (), || {
+    /// Judge the rules over the whole index of this state now, outside any check.
+    pub fn judge(
+        &self,
+        config: &HekiConfig,
+        kb: &EffectiveEcosystemKb,
+        index: &ProjectIndex,
+        selection: &RuleSelection,
+        extras: &CheckExtras<'_>,
+    ) {
+        let owned_decls;
+        let decls = match extras.decls {
+            Some(d) => d,
+            None => {
+                owned_decls = index.project_decls();
+                &owned_decls
+            }
+        };
+        self.of(&check_context(
+            &[],
+            config,
+            kb,
+            index,
+            selection,
+            extras,
+            (decls, self),
+        ));
+    }
+
+    /// The files whose reports from the rules over the whole index differ between `before` and
+    /// this state (none when either was never judged: no check took its reports).
+    pub fn files_changed_from(&self, before: &Self) -> Vec<PathBuf> {
+        let mut changed: std::collections::BTreeSet<&PathBuf> = Default::default();
+        for (now, then) in self.report_lists().zip(before.report_lists()) {
+            let differs = |path: &&PathBuf| now.get(*path) != then.get(*path);
+            changed.extend(now.keys().chain(then.keys()).filter(differs));
+        }
+        changed.into_iter().cloned().collect()
+    }
+
+    /// The reports of each shared rule by file, when judged.
+    fn report_lists(&self) -> impl Iterator<Item = &FxHashMap<PathBuf, Vec<Diagnostic>>> {
+        self.kept.get().into_iter().flatten().flatten()
+    }
+
+    fn of(&self, cx: &CheckContext<'_>) -> &SharedReports {
+        self.kept.get_or_init(|| {
             let judge = |run: &ProjectRun| match run {
                 ProjectRun::Shared(rule) => {
                     let mut d = Vec::new();
@@ -1477,12 +1524,11 @@ impl ProjectShared {
                 ProjectRun::PerCheck(_) => None,
             };
             // As the rules of a check: a recording keeps one log of reads.
-            let reports = if cx.decls.recording() {
+            if cx.decls.recording() {
                 PROJECT_RULES.iter().filter_map(judge).collect()
             } else {
                 PROJECT_RULES.par_iter().filter_map(judge).collect()
-            };
-            Arc::new(reports)
+            }
         })
     }
 }
@@ -1564,6 +1610,41 @@ const PROJECT_RULES: &[ProjectRun] = &[
     ProjectRun::PerCheck(eff_rules::eff201),
 ];
 
+/// The context of a check of `units`, over `decls` and with `shared` ([`ProjectShared`]).
+fn check_context<'a>(
+    units: &'a [ModuleUnit<'a>],
+    config: &'a HekiConfig,
+    kb: &'a EffectiveEcosystemKb,
+    index: &'a ProjectIndex,
+    selection: &'a RuleSelection,
+    extras: &CheckExtras<'a>,
+    (decls, shared): (&'a ProjectDecls, &'a ProjectShared),
+) -> CheckContext<'a> {
+    CheckContext {
+        config,
+        kb,
+        soundness: extras.soundness_kb,
+        index,
+        decls,
+        units,
+        selection,
+        unit_by_path: units
+            .iter()
+            .enumerate()
+            .map(|(i, u)| (u.input.path.as_path(), i))
+            .collect(),
+        text_of: extras.text_of,
+        open_premises: extras.open_premises,
+        must_explainer: extras
+            .open_premises
+            .then(|| heki_effect::MustExplainer::new(index)),
+        layout: Some(extras.layout),
+        runtime: extras.runtime,
+        allowance_uses: extras.allowance_uses,
+        shared: Some(shared),
+    }
+}
+
 /// Run every enabled rule over an analyzed project.
 /// Inline suppressions and baselines are applied by the caller (`heki check`).
 pub fn check_project(
@@ -1590,29 +1671,7 @@ pub fn check_project(
             &judged_here
         }
     };
-    let cx = CheckContext {
-        config,
-        kb,
-        soundness: extras.soundness_kb,
-        index,
-        decls,
-        units,
-        selection,
-        unit_by_path: units
-            .iter()
-            .enumerate()
-            .map(|(i, u)| (u.input.path.as_path(), i))
-            .collect(),
-        text_of: extras.text_of,
-        open_premises: extras.open_premises,
-        must_explainer: extras
-            .open_premises
-            .then(|| heki_effect::MustExplainer::new(index)),
-        layout: Some(extras.layout),
-        runtime: extras.runtime,
-        allowance_uses: extras.allowance_uses,
-        shared: Some(shared),
-    };
+    let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
     let shared = shared.of(&cx);
     // Each rule reports into a list of its own, and the lists are joined in the table's order:
     // the reports, and the configuration error returned, are those of the rules run one after
