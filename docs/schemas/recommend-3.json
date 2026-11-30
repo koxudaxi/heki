@@ -142,7 +142,7 @@
           "type": "array"
         },
         "unresolved": {
-          "description": "The calls heki resolves to no function, by function and reason, the most reach first: at\nmost 50.",
+          "description": "The calls heki resolves to no function, by function and reason, the most reach first: at\nmost 50 of the project's own code, then at most 50 of the code listed apart.",
           "items": {
             "$ref": "#/$defs/UnresolvedCalls"
           },
@@ -288,6 +288,31 @@
         {
           "const": "none",
           "description": "Nothing the user can apply to every case: heki cannot establish the premise today, the\ncode states the opposite, or the cause stands for cases with different closers that the\nfacts do not tell apart yet.",
+          "type": "string"
+        }
+      ]
+    },
+    "Code": {
+      "description": "Where a blind call is: in the project's own code, or in code beside it that the section lists\napart, after the project's own.",
+      "oneOf": [
+        {
+          "const": "own",
+          "description": "The project's own code: none of the others.",
+          "type": "string"
+        },
+        {
+          "const": "test",
+          "description": "Test code, as `relax-async-in-tests` finds it.",
+          "type": "string"
+        },
+        {
+          "const": "sample",
+          "description": "Examples and documentation code (`examples/`, `docs/`).",
+          "type": "string"
+        },
+        {
+          "const": "vendored",
+          "description": "Code copied in from another project (`_vendor/`, `third_party/`).",
           "type": "string"
         }
       ]
@@ -1903,6 +1928,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "code": {
+          "$ref": "#/$defs/Code",
+          "description": "`own` when a call of the name is in the project's own code; otherwise where its first\ncall is."
+        },
         "examples": {
           "description": "The first 50 calls.",
           "items": {
@@ -1951,6 +1980,7 @@
       },
       "required": [
         "symbol",
+        "code",
         "calls",
         "awaited",
         "on_event_loop",
@@ -2252,6 +2282,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "code": {
+          "$ref": "#/$defs/Code",
+          "description": "Where the function is."
+        },
         "examples": {
           "description": "The first 50 calls.",
           "items": {
@@ -2291,6 +2325,10 @@
         "path": {
           "type": "string"
         },
+        "reaches_blocking": {
+          "description": "Whether the function reaches a blocking effect heki sees: the calls are at an I/O\nboundary.",
+          "type": "boolean"
+        },
         "reason": {
           "description": "Why: `unannotated-parameter`, `unresolved-annotation`, `any-value`, `callable-value`,\n`unbound-name`, `unlisted-protocol`, `call-result`, `attribute`, `computed-name`,\n`too-many-implementations`, `unknown-member`, or `untyped-value`.",
           "type": "string"
@@ -2301,6 +2339,8 @@
         "path",
         "reason",
         "names",
+        "code",
+        "reaches_blocking",
         "calls",
         "awaited",
         "on_event_loop",
