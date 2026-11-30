@@ -211,6 +211,7 @@ in its instructions, but not a contract that `heki check` enforces:
   cannot come back unnoticed ([Exact baselines](adoption.md#exact-baselines)).
 - With `baseline-reasons = "required"`, every baseline entry is in a group that says why it is
   still there ([Reasons for entries](adoption.md#reasons-for-entries)).
+- With `baseline = "never"` in a contract, a baseline holds none of its reports: its allowance lists stay the only way to allow a site ([Keeping a contract out of the baseline](configuration.md#keeping-a-contract-out-of-the-baseline)).
 - With `unused-allowances = "error"`, an exception in an owner, `import-boundaries`,
   `invalidation`, or `effect-boundaries` contract that no longer allows any access fails the run, so it cannot hide a later break ([Unused allowances](configuration.md#unused-allowances)).
 - Run `heki check --report-suppressed <PATH>` in CI: it lists every inline `# heki: ignore` and `# noqa`

@@ -754,6 +754,7 @@ unresolved = "report"
 | `forbid-cached-property-on` | `[]` | Classes on which defining a `@cached_property` is itself reported. |
 | `message` | none | The help of every report of the contract: where to write instead. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-writers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no write; see [Unused allowances](#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason; see [Exempting decorators](#exempting-decorators). |
@@ -1027,6 +1028,7 @@ report](#how-contracts-report)).
 | `exempt-methods` | `[]` | Methods allowed to read the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-readers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no read; see [Unused allowances](#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason; see [Exempting decorators](#exempting-decorators). |
@@ -1065,6 +1067,7 @@ The call side of `write-owners`.
 | `exempt-methods` | `[]` | Methods allowed to call the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-callers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no call; see [Unused allowances](#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason; see [Exempting decorators](#exempting-decorators). |
@@ -1523,6 +1526,7 @@ import-probes = "report"
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain; the JSON output lists every site of a call or write report ([Output Formats](output-formats.md#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callees`, `allow-writes`, `allow-reads`, and `exempt-decorators` that allowed no effect the boundary forbids; see [Unused allowances](#unused-allowances). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allow-writes` and `allowed-callees` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 
@@ -1690,6 +1694,7 @@ deep = true
 | `producers` | `[]` | Functions, methods, external symbols, or attributes (`Class.attr`) whose result every caller shares. |
 | `deep` | `false` | Protect the values below the result too: its attributes, items, and elements. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 
 - Functions decorated with `@lru_cache` / `@cache` are protected without configuration, also
   through an import alias, but not a `cache` decorator the module defines itself.
@@ -1716,6 +1721,7 @@ message = "tell the store which models changed"
 | `include-overrides` | `false` | `true`: an `invalidators` or `exempt-writers` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-writers` and `exempt-decorators` that let no write go unannounced; see [Unused allowances](#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: they are exempt writers; see [Exempting decorators](#exempting-decorators). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-writers` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
@@ -1780,6 +1786,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `module-reads` | `"ignore"` | `"ignore"` or `"report"`: whether a module an importer reaches by value, without importing it, counts as an import of it ([Modules reached by value](#modules-reached-by-value)). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-importers`, `allowed-imports`, `ignored-imports`, and `exempt-decorators` that allowed no import; see [Unused allowances](#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: the contract accepts the imports (and the reads of `module-reads`) in their bodies; see [Exempting decorators](#exempting-decorators). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
@@ -1927,6 +1934,7 @@ or below a root: `__file__`, module constants (also imported ones), locals, `/`,
 | `unresolved` | `"ignore"` | `"report"`: also report a call on a path heki cannot place (a parameter, another call's result, a path relative to the working directory) |
 | `message` | none | the help of every report |
 | `fail` | `false` | as for the other contracts ([below](#failing-on-a-contract)) |
+| `baseline` | `"allow"` | as for the other contracts ([below](#keeping-a-contract-out-of-the-baseline)) |
 
 ### Failing on a contract
 
@@ -1963,6 +1971,36 @@ fail = true
 - `fail-on = "warning"` is still there for a project that wants every warning and heuristic
   report to fail the run. To fail the run on the reports of single rules that belong to no
   contract (`IMP101`), list them in [`lint.fail`](#rule-selection-toolhekilint).
+
+### Keeping a contract out of the baseline
+
+`baseline = "never"` in a contract table keeps the reports of that contract out of a
+[baseline](adoption.md#ratchet-baselines), for a contract that lists every allowed site in its
+own allowance lists. A contract without the key, or with `baseline = "allow"`, keeps the default:
+a baseline records its reports like any other. Every kind of contract has the key.
+
+```toml
+[[tool.heki.write-owners]]
+name = "generation-store"
+targets = ["pkg.model.DataModel.fields"]
+allowed-writers = ["Store.*"]
+baseline = "never"
+```
+
+- `heki check --update-baseline` writes no entry for the reports of the contract, and says how
+  many it left out. Without an entry, the pooled count of a baseline entry cannot let a removed,
+  unrelated site pay for a new report of the contract.
+- A baseline entry that holds only reports of the contract is a configuration error: `heki check`
+  (and `--update-baseline`) exits with code 2 and names the entry, and the file is not changed.
+  An entry that also holds reports of another contract is fine, and counts only those.
+- The reports are reported, and fail the run as they do without a baseline, whatever the baseline
+  holds. `--watch`, the language server, and `heki check --generate-prompt` read the baseline the
+  same way.
+- A report that several contracts find stays out of the baseline when one of them has
+  `baseline = "never"`.
+- `baseline = "never"` in a [`<kind>-defaults` table](#defaults-for-the-tables-of-a-kind) applies
+  to every table of the kind that does not set `baseline` itself. Any other value is a
+  configuration error.
 
 ### How contracts report
 

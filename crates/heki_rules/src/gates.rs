@@ -1,11 +1,12 @@
 //! What the contracts of a report add to it once the reports of a project are final: whether it
 //! fails the run whatever its tier and severity ([`Diagnostic::fails_run`]: a contract with
-//! `fail = true`, or a rule `lint.fail` names), and where the configuration defines its
+//! `fail = true`, or a rule `lint.fail` names), whether a baseline may hold it
+//! ([`Diagnostic::baseline_never`]), and where the configuration defines its
 //! contracts ([`Diagnostic::contract_locations`]).
 
 use crate::selection::RuleSelection;
 use heki_diagnostics::{ContractLocation, Diagnostic};
-use heki_env::{DefinedAt, HekiConfig};
+use heki_env::{BaselineMode, DefinedAt, HekiConfig};
 
 /// The kind of the contracts the reports of `code` are of ([`Diagnostic::contracts`]).
 fn contract_kind(code: &str) -> Option<&'static str> {
@@ -22,26 +23,37 @@ fn contract_kind(code: &str) -> Option<&'static str> {
     })
 }
 
-/// `fail` of each contract of `kind`, by place in the kind's array.
-fn fails_of(config: &HekiConfig, kind: &str) -> Vec<bool> {
-    let fails = |fail: &Option<bool>| fail.unwrap_or(false);
+/// What a contract says about its reports besides what they are: `fail = true`, and
+/// `baseline = "never"`.
+#[derive(Clone, Copy)]
+struct Stance {
+    fails: bool,
+    never_baselined: bool,
+}
+
+/// The [`Stance`] of each contract of `kind`, by place in the kind's array.
+fn stances_of(config: &HekiConfig, kind: &str) -> Vec<Stance> {
+    fn of<R>(
+        rules: &[R],
+        fail: impl Fn(&R) -> Option<bool>,
+        baseline: impl Fn(&R) -> Option<BaselineMode>,
+    ) -> Vec<Stance> {
+        (rules.iter())
+            .map(|r| Stance {
+                fails: fail(r).unwrap_or(false),
+                never_baselined: baseline(r) == Some(BaselineMode::Never),
+            })
+            .collect()
+    }
     match kind {
-        "write-owners" => config.write_owners.iter().map(|r| fails(&r.fail)).collect(),
-        "read-owners" => config.read_owners.iter().map(|r| fails(&r.fail)).collect(),
-        "call-owners" => config.call_owners.iter().map(|r| fails(&r.fail)).collect(),
-        "effect-boundaries" => (config.effect_boundaries.iter())
-            .map(|r| fails(&r.fail))
-            .collect(),
-        "invalidation" => config.invalidation.iter().map(|r| fails(&r.fail)).collect(),
-        "import-boundaries" => (config.import_boundaries.iter())
-            .map(|r| fails(&r.fail))
-            .collect(),
-        "path-boundaries" => (config.path_boundaries.iter())
-            .map(|r| fails(&r.fail))
-            .collect(),
-        _ => (config.readonly_returns.iter())
-            .map(|r| fails(&r.fail))
-            .collect(),
+        "write-owners" => of(&config.write_owners, |r| r.fail, |r| r.baseline),
+        "read-owners" => of(&config.read_owners, |r| r.fail, |r| r.baseline),
+        "call-owners" => of(&config.call_owners, |r| r.fail, |r| r.baseline),
+        "effect-boundaries" => of(&config.effect_boundaries, |r| r.fail, |r| r.baseline),
+        "invalidation" => of(&config.invalidation, |r| r.fail, |r| r.baseline),
+        "import-boundaries" => of(&config.import_boundaries, |r| r.fail, |r| r.baseline),
+        "path-boundaries" => of(&config.path_boundaries, |r| r.fail, |r| r.baseline),
+        _ => of(&config.readonly_returns, |r| r.fail, |r| r.baseline),
     }
 }
 
@@ -60,18 +72,23 @@ fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c s
     Some(name)
 }
 
-/// Mark the reports that fail the run by the configuration, and give each contract report the
-/// places of its contracts. Run once the reports of a project are final: a report standing for
-/// several contracts fails the run when one of them says so, and points at each.
+/// Mark the reports that fail the run by the configuration or that a baseline never holds, and
+/// give each contract report the places of its contracts. Run once the reports of a project are
+/// final: a report standing for several contracts fails the run, or stays out of a baseline,
+/// when one of them says so, and points at each.
 pub(crate) fn add_contract_facts(
     config: &HekiConfig,
     selection: &RuleSelection,
     diags: &mut [Diagnostic],
 ) {
     let kinds = HekiConfig::CONTRACT_KEYS;
-    // `fail` per contract of each kind, by place in the kind's array; none without one.
-    let fails: Vec<Option<Vec<bool>>> = (kinds.iter())
-        .map(|kind| Some(fails_of(config, kind)).filter(|f| f.contains(&true)))
+    // The stance of each contract of each kind, by place in the kind's array; none for a kind
+    // whose contracts all keep the defaults.
+    let stances: Vec<Option<Vec<Stance>>> = (kinds.iter())
+        .map(|kind| {
+            Some(stances_of(config, kind))
+                .filter(|s| s.iter().any(|s| s.fails || s.never_baselined))
+        })
         .collect();
     for d in diags {
         d.fails_run_by_config = selection.fails_run(&d.rule_code);
@@ -82,11 +99,10 @@ pub(crate) fn add_contract_facts(
             .iter()
             .position(|c| *c == kind)
             .expect("a contract kind");
-        if let Some(fails) = &fails[k] {
-            d.fails_run_by_config |= d
-                .contracts
-                .iter()
-                .any(|&c| fails.get(c as usize).copied().unwrap_or(false));
+        if let Some(stances) = &stances[k] {
+            let of = |c: &u32| stances.get(*c as usize).copied();
+            d.fails_run_by_config |= d.contracts.iter().filter_map(of).any(|s| s.fails);
+            d.baseline_never = d.contracts.iter().filter_map(of).any(|s| s.never_baselined);
         }
         d.contract_locations = contract_locations(config, kind, d);
     }
