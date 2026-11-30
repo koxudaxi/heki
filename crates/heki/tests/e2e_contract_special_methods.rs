@@ -1,9 +1,9 @@
-//! The special methods an operation runs on an instance of a project class (`bool(x)`,
-//! `len(x)`, comparisons, `in`, iteration, subscripts, `with`) are calls of them for the
-//! contracts that follow calls, end to end through the real binary. Python looks the method up
-//! on the class, so a value stored on the instance, a class object, and a value of unknown class
-//! add no call, and a fallback (`__len__` for a truth test, `__iter__` for `in`) runs only when
-//! the class has no earlier method.
+//! The special methods an operation runs with one lookup on the class of its operand, an
+//! instance of a project class (`bool(x)`, `len(x)`, comparisons, `in`, subscripts, `with`), are
+//! calls of them for the contracts that follow calls, end to end through the real binary. Python
+//! looks the method up on the class, so a value stored on the instance, a class object, and a
+//! value of unknown class add no call, and `__len__` runs for a truth test only when the class
+//! has no `__bool__`. Iteration and reflected methods are not followed.
 
 mod common;
 
@@ -67,14 +67,6 @@ class Box(Base):
 class Rows(Base):
     def __iter__(self):
         yield from self.records
-
-
-class Cursor(Base):
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        return self.records.pop()
 
 
 class Opened(Base):
@@ -142,27 +134,6 @@ class Guarded(Base):
         return False
 
 
-class Fresh(Base):
-    def __iter__(self):
-        return Fresh(list(self.other))
-
-    def __next__(self):
-        return self.other.pop()
-
-
-class Ticker(Base):
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        raise StopIteration
-
-
-class Counted(Ticker):
-    def __next__(self):
-        return self.records.pop()
-
-
 class Logged(Base):
     def __setitem__(self, key, value):
         return None
@@ -185,8 +156,6 @@ const SITE: &str = r#"from pkg.core import (
     Base,
     Box,
     Closed,
-    Cursor,
-    Fresh,
     Guarded,
     Held,
     Key,
@@ -199,7 +168,6 @@ const SITE: &str = r#"from pkg.core import (
     Resolver,
     Rows,
     Stored,
-    Ticker,
     Truthy,
 )
 
@@ -277,11 +245,8 @@ def consumed(rows: Rows) -> list:
     return list(rows)
 
 
-def stepped(cursor: Cursor) -> list:
-    out = []
-    for r in cursor:
-        out.append(r)
-    return out
+def indexed_rows(rows: Rows):
+    return rows[0]
 
 
 def entered(o: Opened) -> None:
@@ -348,18 +313,6 @@ def listed(values: Listed, item) -> bool:
     return item in values
 
 
-def ticked() -> None:
-    for _ in Ticker([]):
-        pass
-
-
-def renewed(fresh: Fresh) -> list:
-    out = []
-    for r in fresh:
-        out.append(r)
-    return out
-
-
 def put(x: Logged | Stored, m: Base) -> None:
     x[0] = m
 
@@ -423,30 +376,16 @@ fn an_effect_boundary_follows_the_special_methods_operations_run() {
         "special_methods_boundary",
         "[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.site\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"Base.records\"]\n",
     );
+    // Not followed: iteration (`looped`, `comprehended`, `consumed`, `in` on a class without
+    // `__contains__`, and `rows[0]` on a class with only `__iter__`, which raises) and the
+    // reflected `__gt__` that `5 < k` runs after `int.__lt__` returns `NotImplemented`.
     assert_eq!(
         reported(&p),
         expected(
             "EFF201",
             &[
-                "gate",
-                "sized",
-                "tested",
-                "negated",
-                "equal",
-                "unequal",
-                "reflected",
-                "contains",
-                "contains_by_iteration",
-                "item",
-                "deleted",
-                "looped",
-                "comprehended",
-                "consumed",
-                "stepped",
-                "entered",
-                "exited",
-                "either",
-                "guarded",
+                "gate", "sized", "tested", "negated", "equal", "unequal", "contains", "item",
+                "deleted", "entered", "exited", "either", "guarded",
             ]
         )
     );
@@ -459,14 +398,13 @@ fn a_call_owners_contract_counts_a_special_method_an_operation_runs() {
         "[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"sizes\"\ntargets = [\"pkg.core.Resolver.__len__\"]\nallowed-callers = [\"pkg.core:*\"]\nsubclasses = false\n",
     );
     // `len(q)` counts as `q.__len__()` does: `call-owners` matches a call of a subclass's
-    // override of the target as a call of the target. A value that may be either of two
-    // classes runs the method each class has.
+    // override of the target as a call of the target. `bool(v)` with `v: Truthy | Resolver`
+    // is one call that may run `Truthy.__bool__` instead of the target, so it is not reported.
     assert_eq!(
         reported(&p),
         expected(
             "MUT204",
             &[
-                "either",
                 "gate",
                 "negated",
                 "overridden",
@@ -482,14 +420,9 @@ fn a_call_owners_contract_counts_a_special_method_an_operation_runs() {
 fn a_special_method_binds_the_receiver_its_class_gives_it() {
     let p = project(
         "special_methods_receivers",
-        "[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"keeps\"\nscopes = [\"pkg.site.stepped\", \"pkg.site.renewed\", \"pkg.site.put\", \"pkg.site.put_reversed\"]\nforbid = [\"mutates-params\"]\n",
+        "[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"keeps\"\nscopes = [\"pkg.site.put\", \"pkg.site.put_reversed\"]\nforbid = [\"mutates-params\"]\n",
     );
-    // `Cursor.__iter__` returns `self`, so its `__next__` changes the parameter; the iterator
-    // `Fresh.__iter__` returns is a new object, so its `__next__` changes no parameter.
     // `x[0] = m` stores `m` through `store`, which `Stored` assigns as a `staticmethod` taking
     // no receiver, whichever class of the union comes first.
-    assert_eq!(
-        reported(&p),
-        expected("EFF201", &["put", "put_reversed", "stepped"])
-    );
+    assert_eq!(reported(&p), expected("EFF201", &["put", "put_reversed"]));
 }

@@ -23,11 +23,6 @@ pub struct SpecialMethods {
 }
 
 impl SpecialMethods {
-    /// What iterating `value` looks up (a `for` loop, a comprehension, `list(value)`).
-    pub fn iteration(value: VarId) -> Self {
-        Self::on(value, ITERATED)
-    }
-
     /// What a truth test of `value` looks up (`bool(value)`).
     pub fn truth_test(value: VarId) -> Self {
         Self::on(value, TRUTH)
@@ -124,11 +119,6 @@ const OPERATORS: [[&str; 3]; 13] = [
 ];
 
 impl BinOpKind {
-    /// The in-place method, the method, and the reflected one, each passed the other operand.
-    pub fn operator_methods(self) -> &'static [&'static str; 3] {
-        &OPERATORS[self as usize]
-    }
-
     /// The methods the left operand's class runs: `__iadd__` then `__add__` for `x += y`,
     /// `__add__` for `x + y`; a sequence repeated by the left operand converts it to an index.
     fn left_methods(self, in_place: bool) -> &'static [&'static str] {
