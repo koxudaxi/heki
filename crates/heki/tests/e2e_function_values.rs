@@ -1005,17 +1005,6 @@ class LayeredMeta(ModelMeta, metaclass=LayerMeta):
     pass
 
 
-class RebindMeta(ModelMeta):
-    pass
-
-
-def _call(cls: Any, *args: Any, **kwargs: Any) -> Any:
-    return None
-
-
-RebindMeta.__call__ = _call
-
-
 def make_base() -> type:
     return object
 
@@ -1045,10 +1034,6 @@ class _Unpacked(ModelBase, **OPTIONS):
 
 
 class _Layered(metaclass=LayeredMeta):
-    run: Callable[[Field], bool]
-
-
-class _Rebound(metaclass=RebindMeta):
     run: Callable[[Field], bool]
 
 
@@ -1159,7 +1144,6 @@ ITEMS = (
     _Foreign(require),
     _Unpacked(run=require),
     _Layered(run=require),
-    _Rebound(run=require),
     _Made(run=require),
     _Watched(run=require),
     _Calling(run=require),
@@ -1203,7 +1187,6 @@ from pkg.defs import (
     _Made,
     _Ordered,
     _Overloaded,
-    _Rebound,
     _Renamed,
     _Standard,
     _Unlisted,
@@ -1239,10 +1222,6 @@ def unpacked_keywords(item: _Unpacked, field: Field) -> None:
 
 
 def layered_metaclass(item: _Layered, field: Field) -> None:
-    item.run(field)  # unresolved
-
-
-def rebound_call(item: _Rebound, field: Field) -> None:
     item.run(field)  # unresolved
 
 
@@ -1337,6 +1316,52 @@ def standard_specifier(item: _Standard, field: Field) -> None:
 #[test]
 fn a_metaclass_transform_or_a_listed_field_specifier_builds_constructor_fields() {
     check_marks("function_values_built", BUILT_DEFS, BUILT_CALLS);
+}
+
+const REBOUND_CALL_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, dataclass_transform
+
+from pkg.model import Field
+
+
+@dataclass_transform()
+class RebindMeta(type):
+    pass
+
+
+def _call(cls: Any, *args: Any, **kwargs: Any) -> Any:
+    return None
+
+
+RebindMeta.__call__ = _call
+
+
+class _Rebound(metaclass=RebindMeta):
+    run: Callable[[Field], bool]
+"#;
+
+const REBOUND_CALL_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Rebound
+from pkg.model import Field, require
+
+ITEM = _Rebound(run=require)
+
+
+def rebound_call(item: _Rebound, field: Field) -> None:
+    item.run(field)  # unresolved
+"#;
+
+/// A `__call__` bound on the metaclass after its body replaces the generated constructor.
+#[test]
+fn a_metaclass_call_rebound_after_its_body_leaves_the_fields_unknown() {
+    check_marks(
+        "function_values_rebound_call",
+        REBOUND_CALL_DEFS,
+        REBOUND_CALL_CALLS,
+    );
 }
 
 const KEYWORD_ONLY_DEFS: &str = r#"from __future__ import annotations
