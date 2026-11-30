@@ -68,6 +68,7 @@ use heki_effect::{
 };
 use heki_env::glob::AnyGlob;
 use heki_env::{Docs, Explain, HekiConfig, Problem, RuntimeProfile, Setting, Severity};
+use heki_ir::walk::ReadLog;
 use heki_ir::{IrFunction, ModuleConstants};
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb};
 use heki_semantic::mangling;
@@ -1518,13 +1519,18 @@ pub fn check_project(
     // Each rule reports into a list of its own, and the lists are joined in the table's order:
     // the reports, and the configuration error returned, are those of the rules run one after
     // another.
-    let reported: Vec<Result<Vec<Diagnostic>, RuleConfigError>> = PROJECT_RULES
-        .par_iter()
-        .map(|rule| {
-            let mut d = Vec::new();
-            rule(&cx, &mut d).map(|()| d)
-        })
-        .collect();
+    let report = |rule: &ProjectRule| {
+        let mut d = Vec::new();
+        rule(&cx, &mut d).map(|()| d)
+    };
+    // A recording (the language server's check of a file) keeps the declarations' reads in one
+    // log, which a lookup swaps for its own while it computes an answer to keep with its reads:
+    // rules running at once would take each other's reads, so they run one after another.
+    let reported: Vec<Result<Vec<Diagnostic>, RuleConfigError>> = if decls.recording() {
+        PROJECT_RULES.iter().map(&report).collect()
+    } else {
+        PROJECT_RULES.par_iter().map(&report).collect()
+    };
     let mut out = Vec::new();
     for d in reported {
         out.extend(d?);
