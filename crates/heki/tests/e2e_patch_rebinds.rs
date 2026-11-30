@@ -644,8 +644,8 @@ const PUBLISHING_INIT: &str = "def _publishing(self) -> None:\n    REGISTRY.appe
 const REUSING_NEW: &str = "def _reuse(cls):\n    return REGISTRY[0]\n\n\n";
 
 /// A test's store or patch of a class's `__init__` or `__new__` makes what calling the class
-/// gives unknown for test code alone: the test's construction is no new object any more, the
-/// production one still is. A production store makes it unknown for both.
+/// gives unknown for test code: the test's construction is no new object any more, and after a
+/// test's `__init__` the production one still is. A production store makes it unknown for both.
 #[test]
 fn a_test_rebinding_of_init_or_new_leaves_test_constructions_unknown() {
     assert_eq!(found(&fresh_project("fresh_kept", "", "")), []);
@@ -672,11 +672,14 @@ fn a_test_rebinding_of_init_or_new_leaves_test_constructions_unknown() {
             ("fresh_stored_in_tests", stored.as_str()),
             ("fresh_patched_in_tests", &patched),
         ] {
-            assert_eq!(
-                found(&fresh_project(name, conftest, "")),
-                in_tests,
-                "{dunder} {name}"
-            );
+            let found = found(&fresh_project(name, conftest, ""));
+            assert!(found.contains(&in_tests[0]), "{dunder} {name}: {found:?}");
+            // A store of `__new__` on a class object is also one of the special methods some
+            // module binds on a class (`StoresElsewhere::on_classes`), which production code
+            // reads too.
+            if dunder == "__init__" {
+                assert_eq!(found, in_tests, "{dunder} {name}");
+            }
         }
     }
 }
