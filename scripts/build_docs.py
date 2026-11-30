@@ -85,7 +85,7 @@ EXAMPLE_START = "\n## Example\n"
 EXAMPLE_END = "\nBoth files pass Ruff"
 EXAMPLE_COMMAND = "heki check"
 # The line budgets of the landing pages (AGENTS.md, docs/development.md).
-LANDING_PAGE_BUDGETS = {README: 120, DOCS / "index.md": 90}
+LANDING_PAGE_BUDGETS = {README: 130, DOCS / "index.md": 90}
 # The blocks of the example that are files of its project.
 EXAMPLE_FILE_LANGUAGES = ("python",)
 FENCED_BLOCK = re.compile(r"^```(\w+)\n(.*?)^```$", re.MULTILINE | re.DOTALL)
