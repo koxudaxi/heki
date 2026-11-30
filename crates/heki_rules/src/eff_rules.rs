@@ -1875,11 +1875,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
 /// The `effect-boundaries` contracts, parsed once per state of the index and the declarations
 /// ([`crate::ProjectShared`]): their targets and scopes name project classes and functions.
 fn parsed_boundaries(cx: &CheckContext<'_>) -> ParsedBoundaries {
-    let parse = || parse_boundaries(cx).map(Into::into);
-    match cx.shared {
-        Some(shared) => shared.boundaries.ask(cx.decls, (), parse),
-        None => parse(),
-    }
+    (cx.shared_tables().boundaries).ask(cx.decls, (), || parse_boundaries(cx).map(Into::into))
 }
 
 /// The boundaries of one check: each parsed contract with the tables and the budget of the

@@ -1411,8 +1411,8 @@ pub(crate) struct CheckContext<'a> {
     /// [`CheckExtras::allowance_uses`].
     pub allowance_uses: Option<&'a AllowanceUses>,
     /// [`CheckExtras::project_shared`], or this check's own; `None` in a context over the
-    /// declarations alone, which keeps nothing.
-    pub shared: Option<&'a ProjectShared>,
+    /// declarations alone, which runs no rule.
+    shared: Option<&'a ProjectShared>,
 }
 
 /// Whether [`check_project`] runs the rule `code` on the file at the project-relative `rel_path`:
@@ -1757,6 +1757,12 @@ pub(crate) fn declared_contracts(
 }
 
 impl<'a> CheckContext<'a> {
+    /// What the checks of this state of the index share ([`ProjectShared`]).
+    pub(crate) fn shared_tables(&self) -> &'a ProjectShared {
+        self.shared
+            .expect("a context over the declarations alone runs no rule")
+    }
+
     /// The project's test files when `relax-async-in-tests` (on by default) leaves test code alone.
     pub fn relax_tests(&self) -> Option<&'a heki_env::TestFiles> {
         (self.config.lint.relax_async_in_tests)

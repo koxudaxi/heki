@@ -3892,11 +3892,7 @@ pub(crate) type OwnerRules = Result<std::sync::Arc<[OwnerRule]>, RuleConfigError
 /// The `write-owners` contracts, parsed once per state of the index and the declarations
 /// ([`crate::ProjectShared`]): their targets name project classes and their subclasses.
 fn owner_rules(cx: &CheckContext<'_>) -> OwnerRules {
-    let parse = || parse_owner_rules(cx).map(Into::into);
-    match cx.shared {
-        Some(shared) => shared.owner_rules.ask(cx.decls, (), parse),
-        None => parse(),
-    }
+    (cx.shared_tables().owner_rules).ask(cx.decls, (), || parse_owner_rules(cx).map(Into::into))
 }
 
 fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfigError> {
