@@ -4303,8 +4303,10 @@ impl ProjectDecls {
                     || decl.attr_stores.iter().any(|(n, _)| &**n == name)
                     || decl.rebound_attrs.contains(name)
             };
-            let stored_elsewhere =
-                |name: &str| (self.elsewhere.attrs.get(c)).is_some_and(|a| a.contains_key(name));
+            let stored_elsewhere = |name: &str| {
+                self.read(|k| note(&mut k.grown_globals, c));
+                (self.elsewhere.attrs.get(c)).is_some_and(|a| a.contains_key(name))
+            };
             declares(attr)
                 || stored_elsewhere(attr)
                 || (UNLISTED_NAMES.iter()).any(|hook| declares(hook) || stored_elsewhere(hook))

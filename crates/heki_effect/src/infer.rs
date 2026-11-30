@@ -287,7 +287,7 @@ pub(crate) struct Inferred {
     exact: FxHashSet<VarId>,
     /// The variables holding the type heki guessed for a parameter (a `lambda-parameters`
     /// pattern's classes, a registration context's), and the copies keeping that type: no
-    /// declaration states their classes.
+    /// declaration states their classes. Sorted.
     guessed: Box<[VarId]>,
 }
 
@@ -385,7 +385,7 @@ impl Inferred {
 
     /// Whether heki guessed the classes `var` holds ([`Inferred::guessed`]).
     pub(crate) fn holds_guess(&self, var: VarId) -> bool {
-        self.guessed.contains(&var)
+        self.guessed.binary_search(&var).is_ok()
     }
 
     /// The values consumers see, by variable: an instance of exactly its class says so.

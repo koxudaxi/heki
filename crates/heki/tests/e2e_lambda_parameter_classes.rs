@@ -398,11 +398,15 @@ fn models_reads(name: &str, classes: &str, universe: &[&str]) -> Vec<String> {
     );
     p.write("pyproject.toml", &config)
         .write("pkg/bases.py", BASES)
-        .write("pkg/fill.py", FILL)
         .write(
             "pkg/state.py",
             &format!("from pkg.bases import Base\n\n\n{STATE}{classes}"),
         );
+    // Without `Stored` the store in `fill` is one through a receiver of no class heki knows,
+    // which may bind `models` on any class.
+    if classes.contains("class Stored") {
+        p.write("pkg/fill.py", FILL);
+    }
     (reports(&p).into_iter())
         .filter(|(line, _, _)| *line == 15)
         .map(|(_, target, _)| target)
