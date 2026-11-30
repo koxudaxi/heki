@@ -2471,7 +2471,8 @@ mod docs_links {
         }
     }
 
-    /// Every page and section heki prints a link to is a page of `docs/` with that heading.
+    /// Every page and section heki prints a link to is a page of `docs/` with that heading, or with
+    /// that `<a id>` where a section moved to another page and its old anchor stays.
     #[test]
     fn every_printed_link_names_a_page_and_a_heading() {
         let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
@@ -2484,14 +2485,20 @@ mod docs_links {
             let text = std::fs::read_to_string(&file)
                 .unwrap_or_else(|e| panic!("{url}: no page {}: {e}", file.display()));
             if !fragment.is_empty() {
+                let ids = text
+                    .split("<a id=\"")
+                    .skip(1)
+                    .filter_map(|rest| rest.split_once('"'))
+                    .map(|(id, _)| id.to_owned());
                 let anchors: Vec<String> = text
                     .lines()
                     .filter_map(|l| l.strip_prefix('#'))
                     .map(|h| anchor(h.trim_start_matches('#')))
+                    .chain(ids)
                     .collect();
                 assert!(
                     anchors.iter().any(|a| a == fragment),
-                    "{url}: no heading of `{path}` has the anchor `{fragment}`"
+                    "{url}: no heading or `<a id>` of `{path}` has the anchor `{fragment}`"
                 );
             }
         }

@@ -12,7 +12,7 @@ $ heki check --heuristic
 ```
 
 The first command runs the exact rules that are not opt-in, and the rules of the
-[contracts](configuration.md#contracts) you declare. An exact rule is certified: every report it
+[contracts](contracts/index.md) you declare. An exact rule is certified: every report it
 made on the development corpus and on a frozen holdout corpus was checked by hand, and none was
 false ([Rule Precision](precision.md#certifications)). Without configuration, it runs:
 
