@@ -137,8 +137,8 @@ A run passes when all four hold: the project's tests, Ruff, strict mypy, and the
   change.
 
 The limit: the tasks are small repositories of a few files. Opus 5.5 at medium effort could read
-every file before editing, and without heki it reached 23/24, the ceiling of this benchmark. The
-measurement says nothing about projects too large for an agent to read before it edits, where it
+every file before editing, and without heki it reached 23/24, one run below the maximum of 24/24,
+so this benchmark left almost no room for heki to show an effect. The measurement says nothing about projects too large for an agent to read before it edits, where it
 has to find what a change reaches several calls away.
 
 In a project with many files, and in CI, heki is a deterministic check. It applies the same
