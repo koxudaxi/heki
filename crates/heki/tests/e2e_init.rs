@@ -583,14 +583,14 @@ fn files_that_cannot_be_analyzed_are_excluded_and_the_baseline_is_written() {
     let config = p.read("heki.toml");
     assert!(
         config.contains(
-            "baseline = \"heki-baseline.toml\"\n# files that do not parse\nextend-exclude = [\"broken.py\", \"data/a[[]1[]].py\"]\n"
+            "baseline = \"heki-baseline.toml\"\n# files that do not parse\nextend-exclude = [\"/broken.py\", \"/data/a[[]1[]].py\"]\n"
         ),
         "{config}"
     );
     assert!(p.dir.join("heki-baseline.toml").exists());
     assert!(
         stderr.contains(
-            "heki.toml excludes 2 file(s) that do not parse (`extend-exclude`): broken.py, data/a[[]1[]].py\n"
+            "heki.toml excludes 2 file(s) that do not parse (`extend-exclude`): /broken.py, /data/a[[]1[]].py\n"
         ),
         "{stderr}"
     );
@@ -598,6 +598,43 @@ fn files_that_cannot_be_analyzed_are_excluded_and_the_baseline_is_written() {
     let (code, _, stderr) = p.heki(&["check"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(!stderr.contains("syntax error"), "{stderr}");
+}
+
+#[test]
+fn a_root_file_that_does_not_parse_leaves_the_same_name_below_checked() {
+    let p = Project::new("init_root_exclude");
+    p.write("app.py", "def (:\n");
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/app.py", BLOCKING);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        p.read("heki.toml")
+            .contains("extend-exclude = [\"/app.py\"]")
+    );
+    // `pkg/app.py` is still analyzed: its reports are in the baseline, and `app.py` is no error.
+    assert!(p.read("heki-baseline.toml").contains("pkg/app.py"));
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("syntax error"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_is_not_excluded_and_keeps_the_exit_code() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let p = Project::new("init_unreadable");
+    p.write("app.py", BLOCKING);
+    p.write("latin.py", "");
+    std::fs::write(p.dir.join("latin.py"), b"x = '\xe9'\n").unwrap();
+    p.write("locked.py", "x = 1\n");
+    let locked = p.dir.join("locked.py");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--baseline"]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(code, 2, "{stderr}");
+    assert!(!p.read("heki.toml").contains("extend-exclude"));
+    assert!(stderr.contains("baseline"), "{stderr}");
 }
 
 #[test]
