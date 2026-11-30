@@ -3998,7 +3998,11 @@ impl ProjectDecls {
                     }
                 };
             }
-            for (fqn, t) in &stores.globals {
+            // A test module's stores into the globals of another module run only under the test
+            // runner, never in production: the code of test modules alone sees them, as
+            // rebindings (`ProjectDecls::rebound_in_tests`).
+            let globals = (!m.test_module).then_some(&stores.globals);
+            for (fqn, t) in globals.into_iter().flatten() {
                 let fqn = self.canonical(fqn);
                 let Some((module, rest)) = owner(&fqn, m) else {
                     continue;
@@ -4024,6 +4028,9 @@ impl ProjectDecls {
             for fqn in &stores.unnamed {
                 let fqn = self.canonical(fqn);
                 for (module, rest) in owner(&fqn, m).into_iter() {
+                    if rest == 0 && m.test_module {
+                        continue;
+                    }
                     let into = touched.entry(module).or_default();
                     if rest == 0 {
                         into.any_global = true;

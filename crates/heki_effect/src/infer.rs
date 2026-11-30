@@ -3027,7 +3027,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let Some(fields) = self.cx.project.constructor_fields(fqn) else {
             return self.injected_fields(fqn, call);
         };
-        if !self.cx.project.holds_definition(fqn) || unpacks(&call) {
+        if !self.cx.project.holds_definition(fqn, self.cx.asker()) || unpacks(&call) {
             return None;
         }
         let positional: Vec<&str> = fields
@@ -3099,7 +3099,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let params = self.cx.project.injected_params(fqn);
         if params.is_empty()
             || call.unknown
-            || !self.cx.project.holds_definition(fqn)
+            || !self.cx.project.holds_definition(fqn, self.cx.asker())
             || unpacks(&call)
         {
             return None;
@@ -3716,7 +3716,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         // A name of a class, or of its member, that may hold another object: the call may run
         // that object (R1, `ProjectDecls::name_holds`).
         let on_name = matches!(recv, Ty::Ref(_));
-        if on_name && !cx.project.holds_definition(class) {
+        if on_name && !cx.project.holds_definition(class, cx.asker()) {
             return None;
         }
         // A class body binding `method` to a name (`factory = Scope`): the call calls what it
@@ -3738,7 +3738,11 @@ impl<'e, 'a> Engine<'e, 'a> {
                 _ => None,
             };
         }
-        if on_name && !cx.project.holds_definition(&format!("{class}.{method}")) {
+        if on_name
+            && !cx
+                .project
+                .holds_definition(&format!("{class}.{method}"), cx.asker())
+        {
             return None;
         }
         if let Some(key) = cx.project.mro_definition(class, method, skip_self) {

@@ -1,23 +1,28 @@
 //! Patch calls (`[[patches]]`) bind the name they replace again, as an assignment of the same
-//! target does, end to end through the real binary: a call through a name some test patches
-//! (`monkeypatch.setattr`, `mock.patch` in a `with`, as a decorator or started, `mocker.patch`)
-//! may run the double, so it has no single target, in production code too; a patch of another
-//! name, of an attribute of a local object, or of a name outside the project keeps it.
+//! target does, end to end through the real binary. A test's patch or assignment
+//! (`monkeypatch.setattr`, `mock.patch` in a `with`, as a decorator or started, `mocker.patch`,
+//! `api.run = f`) runs only under the test runner: a call through the name in test code may run
+//! the double, so it has no single target, while production code keeps its reports. A patch or
+//! an assignment in production code binds the name again for every caller. A patch of another
+//! name, of an attribute of a local object, or of a name outside the project changes nothing.
 
 mod common;
 
 use common::Project;
 use serde_json::Value;
 
-/// `(line, code, certainty)` of every diagnostic of `pkg/`, sorted.
-fn found(p: &Project) -> Vec<(u64, String, String)> {
+/// `(file, line, code, certainty)` of every diagnostic, the file by its last two path parts,
+/// sorted.
+fn found(p: &Project) -> Vec<(String, u64, String, String)> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     let mut out: Vec<_> = (diags.iter())
-        .filter(|d| d["path"].as_str().unwrap().contains("pkg"))
         .map(|d| {
+            let path = d["path"].as_str().unwrap().replace('\\', "/");
+            let parts: Vec<&str> = path.rsplit('/').take(2).collect();
             (
+                format!("{}/{}", parts[1], parts[0]),
                 d["line"].as_u64().unwrap(),
                 d["rule_code"].as_str().unwrap().to_owned(),
                 d["certainty"].as_str().unwrap().to_owned(),
@@ -61,6 +66,18 @@ async def relay():
     fetch()
 "#;
 
+/// Test code calling through both names: `fetch` (line 5) and `Fetcher` (line 9).
+const CALLS: &str = r#"from pkg import adapter
+
+
+async def test_fetch():
+    adapter.fetch()
+
+
+async def test_build():
+    adapter.Fetcher().get()
+"#;
+
 const HEAD: &str = r#"from unittest import mock
 from unittest.mock import patch
 
@@ -79,57 +96,76 @@ class Holder:
 
 "#;
 
-fn project(name: &str, conftest: &str, test: &str) -> Project {
+/// A project whose tests report `EFF101` too; `test` goes into a test module, `production`
+/// into `pkg/patching.py`.
+fn project_with(name: &str, conftest: &str, test: &str, production: &str) -> Project {
     let p = Project::new(name);
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"rebinds\"\nversion = \"0\"\ndependencies = [\"pytest\", \"pytest-mock\"]\n",
+        "[project]\nname = \"rebinds\"\nversion = \"0\"\ndependencies = [\"pytest\", \"pytest-mock\"]\n\n[tool.heki.lint]\nrelax-async-in-tests = false\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/adapter.py", ADAPTER)
     .write("pkg/service.py", SERVICE)
+    .write("pkg/patching.py", &format!("{HEAD}{production}"))
     .write("tests/__init__.py", "")
     .write("tests/conftest.py", &format!("{HEAD}{conftest}"))
-    .write("tests/test_adapter.py", &format!("{HEAD}{test}"));
+    .write("tests/test_adapter.py", &format!("{HEAD}{test}"))
+    .write("tests/test_calls.py", CALLS);
     p
 }
 
-fn eff101(lines: &[(u64, &str)]) -> Vec<(u64, String, String)> {
+fn project(name: &str, conftest: &str, test: &str) -> Project {
+    project_with(name, conftest, test, "")
+}
+
+fn eff101(lines: &[(&str, u64, &str)]) -> Vec<(String, u64, String, String)> {
     let mut out: Vec<_> = (lines.iter())
-        .map(|(l, certainty)| (*l, "EFF101".to_owned(), (*certainty).to_owned()))
+        .map(|(file, l, certainty)| {
+            let file = (*file).to_owned();
+            (file, *l, "EFF101".to_owned(), (*certainty).to_owned())
+        })
         .collect();
     out.sort();
     out
 }
 
-/// The reports with no patch: `relay` in `pkg/service.py` (5), and `handler`, `build` and
-/// `stay` in `pkg/adapter.py` (14, 18, 22).
-const ALL: &[(u64, &str)] = &[(5, "exact"), (14, "exact"), (18, "exact"), (22, "exact")];
+const SERVICE_RELAY: (&str, u64, &str) = ("pkg/service.py", 5, "exact");
+const HANDLER: (&str, u64, &str) = ("pkg/adapter.py", 14, "exact");
+const BUILD: (&str, u64, &str) = ("pkg/adapter.py", 18, "exact");
+const STAY: (&str, u64, &str) = ("pkg/adapter.py", 22, "exact");
+const TEST_FETCH: (&str, u64, &str) = ("tests/test_calls.py", 5, "exact");
+const TEST_BUILD: (&str, u64, &str) = ("tests/test_calls.py", 9, "exact");
+
+/// The reports with no patch: `relay` in `pkg/service.py`, `handler`, `build` and `stay` in
+/// `pkg/adapter.py`, and the two calls of `tests/test_calls.py`.
+const ALL: &[(&str, u64, &str)] = &[SERVICE_RELAY, HANDLER, BUILD, STAY, TEST_FETCH, TEST_BUILD];
 
 #[test]
-fn a_patched_name_is_bound_again_as_an_assignment_binds_it() {
+fn a_test_patch_binds_the_name_again_for_test_code_alone() {
     let fetch_assigned = found(&project(
         "assigned_fetch",
         "",
         "def test_it():\n    adapter.fetch = fake\n",
     ));
-    // Both callers of `fetch` may run the double: `relay` reads the object `fetch` held when
-    // its module ran, which a test assigning earlier replaced too.
-    let both_open = [
-        (5, "heuristic"),
-        (14, "heuristic"),
-        (18, "exact"),
-        (22, "exact"),
+    // Production code keeps every report; the test calling `adapter.fetch` may run the double.
+    let test_fetch_open = [
+        SERVICE_RELAY,
+        HANDLER,
+        BUILD,
+        STAY,
+        ("tests/test_calls.py", 5, "heuristic"),
+        TEST_BUILD,
     ];
-    assert_eq!(fetch_assigned, eff101(&both_open));
+    assert_eq!(fetch_assigned, eff101(&test_fetch_open));
     let class_assigned = found(&project(
         "assigned_class",
         "",
         "def test_it():\n    adapter.Fetcher = Holder\n",
     ));
-    // `Fetcher()` may build the double, whose class heki cannot name: no report.
-    let build_open = [(5, "exact"), (14, "exact"), (22, "exact")];
-    assert_eq!(class_assigned, eff101(&build_open));
+    // `adapter.Fetcher()` in test code may build the double, whose class heki cannot name.
+    let test_build_open = [SERVICE_RELAY, HANDLER, BUILD, STAY, TEST_FETCH];
+    assert_eq!(class_assigned, eff101(&test_build_open));
     let fetch_patched: &[(&str, &str, &str)] = &[
         (
             "monkeypatch_object",
@@ -229,6 +265,35 @@ fn a_patched_name_is_bound_again_as_an_assignment_binds_it() {
         let got = found(&project(name, "", test));
         assert_eq!(got, class_assigned, "{name}");
     }
+}
+
+#[test]
+fn a_production_patch_binds_the_name_again_for_every_caller() {
+    let assigned = found(&project_with(
+        "production_assigned",
+        "",
+        "",
+        "def swap():\n    adapter.fetch = fake\n",
+    ));
+    // Both production callers of `fetch` may run the double: `relay` reads the object `fetch`
+    // held when its module ran, which an earlier assignment replaced too.
+    let fetch_open = [
+        ("pkg/service.py", 5, "heuristic"),
+        ("pkg/adapter.py", 14, "heuristic"),
+        BUILD,
+        STAY,
+        ("tests/test_calls.py", 5, "heuristic"),
+        TEST_BUILD,
+    ];
+    assert_eq!(assigned, eff101(&fetch_open));
+    // A pytest plugin the package ships is production code: its patch is an assignment there.
+    let patched = found(&project_with(
+        "production_patched",
+        "",
+        "",
+        "@pytest.fixture\ndef no_fetch(monkeypatch):\n    monkeypatch.setattr(adapter, \"fetch\", fake)\n",
+    ));
+    assert_eq!(patched, assigned);
 }
 
 #[test]

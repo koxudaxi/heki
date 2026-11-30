@@ -3508,6 +3508,9 @@ pub struct ModuleInput<'a> {
     pub is_package: bool,
     /// [`ModuleLayout::root_is_package`] of the project.
     pub root_is_package: bool,
+    /// [`code_kind::is_test_module`] of the module's file: pytest runs it, production code
+    /// never imports it.
+    pub test_module: bool,
     pub content_hash: String,
     pub semantic: &'a SemanticModel,
     pub ir: &'a ModuleIr,

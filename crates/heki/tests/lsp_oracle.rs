@@ -1919,9 +1919,10 @@ fn steps_exact_effects() -> Vec<Step> {
         )
         .present(&[("pkg/exact_fetch_use.py", "EFF101")])
         .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),
-        // A patch call in a test binds the name again as an assignment does
-        // (`ModuleDecls::rebound_globals` through `attr_calls`): the production call may run the
-        // double.
+        // A patch call binds the name again as an assignment does (`ModuleDecls::rebound_globals`
+        // through `attr_calls`), for the code of test modules alone when a test module patches
+        // it (`ModuleDecls::test_module`): the production call keeps its report until a
+        // production module patches the name.
         Step::new(
             "a test patches the function's name",
             vec![Action::Create(
@@ -1929,11 +1930,20 @@ fn steps_exact_effects() -> Vec<Step> {
                 EXACT_FETCH_PATCHED.to_owned(),
             )],
         )
+        .present(&[("pkg/exact_fetch_use.py", "EFF101")])
+        .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a production module patches it too",
+            vec![Action::Create(
+                "pkg/exact_fetch_patch.py",
+                EXACT_FETCH_PATCHED.to_owned(),
+            )],
+        )
         .present(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")])
         .absent(&[("pkg/exact_fetch_use.py", "EFF101")]),
         Step::new(
-            "the test stops patching it",
-            vec![save("tests/test_exact_fetch.py", EXACT_FETCH_UNPATCHED)],
+            "the production module stops patching it",
+            vec![save("pkg/exact_fetch_patch.py", EXACT_FETCH_UNPATCHED)],
         )
         .present(&[("pkg/exact_fetch_use.py", "EFF101")])
         .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),

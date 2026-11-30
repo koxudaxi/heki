@@ -86,6 +86,7 @@ struct Indexes {
     protocols: FxHashMap<String, Option<Vec<String>>>,
     grown_elsewhere: FxHashSet<String>,
     rebound_elsewhere: FxHashSet<String>,
+    rebound_in_tests: FxHashSet<String>,
     getattr_called: FxHashSet<String>,
     getattr_open: FxHashSet<String>,
     changed_paths: BTreeMap<String, PathChange>,
@@ -1649,6 +1650,11 @@ pub struct ModuleDecls {
     /// ([`ProjectDecls::rebound_elsewhere`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub rebound_globals: BTreeSet<String>,
+    /// Whether the module is a test module ([`crate::code_kind::is_test_module`]): its
+    /// `rebound_globals` rebind the names for test code alone, since production code never runs
+    /// a test's store or patch (`ProjectDecls::rebound_in_tests`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test_module: bool,
     /// The `__getattr__` of other modules this module loads, by the fqn its imports give it
     /// (`keys.__getattr__`, `from keys import __getattr__`): it may call the hook for a name
     /// the hook's module binds ([`ProjectDecls::rebound_by_getattr`]).
@@ -1959,6 +1965,17 @@ impl StrValue {
 }
 
 impl ModuleDecls {
+    /// [`Self::rebound_globals`] when the module is a test module as `test_module` says, and
+    /// none otherwise.
+    fn rebound_globals_if(&self, test_module: bool) -> &BTreeSet<String> {
+        static NONE: BTreeSet<String> = BTreeSet::new();
+        if self.test_module == test_module {
+            &self.rebound_globals
+        } else {
+            &NONE
+        }
+    }
+
     /// `path`, a qualname in this module, as the qualname of the class or function it names: a
     /// class member reached by the mangled name its class holds it under (`Parser._Parser__run`)
     /// is the definition written with the private name (`def __run`, qualname `Parser.__run`).
@@ -3333,8 +3350,12 @@ pub struct ProjectDecls {
     /// Canonical fqns of module globals another project module may grow or rebinds
     /// (`ModuleDecls::grown_globals`).
     grown_elsewhere: FxHashSet<String>,
-    /// Those another project module rebinds or deletes (`ModuleDecls::rebound_globals`).
+    /// Those another project module rebinds or deletes (`ModuleDecls::rebound_globals`), a
+    /// test module excluded.
     rebound_elsewhere: FxHashSet<String>,
+    /// Those a test module rebinds, deletes, or patches ([`ModuleDecls::test_module`]): bound
+    /// again for the code of test modules alone ([`Asker::Tests`]).
+    rebound_in_tests: FxHashSet<String>,
     /// The modules whose `__getattr__` binds the global its argument names
     /// (`ModuleDecls::getattr_rebinds`) and another project module loads
     /// (`ModuleDecls::getattr_loads`).
@@ -3344,7 +3365,7 @@ pub struct ProjectDecls {
     /// cannot read, or rebinds or stores into a global the hook reads
     /// ([`GetattrExports::globals`]).
     getattr_open: FxHashSet<String>,
-    /// The dotted prefixes of the names in `rebound_elsewhere` (`pkg.mod.C` of
+    /// The dotted prefixes of the names in `rebound_elsewhere` and `rebound_in_tests` (`pkg.mod.C` of
     /// `pkg.mod.C.run.__code__`): another module rebinds no attribute of a class not among them.
     rebound_owners: FxHashSet<String>,
     /// What project modules store into the globals of other modules and into the instances of
@@ -3516,6 +3537,17 @@ pub(crate) enum StarBinding {
     /// objects (`try: from ._speedups import *` with a fallback), which one of a module outside
     /// the project may do for any name, and which of them ran last is not known.
     Open,
+}
+
+/// The code that asks what a project name holds (R1). A test module's stores and patches
+/// ([`ModuleDecls::test_module`]) run only while the test runner runs the tests, never in
+/// production, so they bind the name again for the code of test modules alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asker {
+    /// The code of a module that is no test module, and every fact of the declarations.
+    Production,
+    /// The code of a test module.
+    Tests,
 }
 
 /// What a project name of a definition holds where code reads it ([`ProjectDecls::name_holds`]).
@@ -3767,6 +3799,8 @@ impl ProjectDecls {
         out.grown_globals
             .extend(differ(&before.rebound_elsewhere, &self.rebound_elsewhere));
         out.grown_globals
+            .extend(differ(&before.rebound_in_tests, &self.rebound_in_tests));
+        out.grown_globals
             .extend(differ(&before.getattr_called, &self.getattr_called));
         out.grown_globals.extend(
             differ(&before.getattr_open, &self.getattr_open)
@@ -3825,6 +3859,7 @@ impl ProjectDecls {
             protocols: self.protocols.clone(),
             grown_elsewhere: self.grown_elsewhere.clone(),
             rebound_elsewhere: self.rebound_elsewhere.clone(),
+            rebound_in_tests: self.rebound_in_tests.clone(),
             getattr_called: self.getattr_called.clone(),
             getattr_open: self.getattr_open.clone(),
             changed_paths: self.changed_paths.clone(),
@@ -3860,6 +3895,7 @@ impl ProjectDecls {
         // (`Self::getattr_open`) while the indexes are built: as for new declarations, nothing
         // until each is built again.
         self.rebound_elsewhere.clear();
+        self.rebound_in_tests.clear();
         self.getattr_called.clear();
         self.elsewhere = stores::Elsewhere::default();
         self.getattr_open.clear();
@@ -3951,7 +3987,8 @@ impl ProjectDecls {
         self.protocol_classes = self.declared_protocols();
         self.protocols = self.protocol_implementations();
         self.grown_elsewhere = self.globals_changed_elsewhere(|m| &m.grown_globals);
-        self.rebound_elsewhere = self.globals_changed_elsewhere(|m| &m.rebound_globals);
+        self.rebound_elsewhere = self.globals_changed_elsewhere(|m| m.rebound_globals_if(false));
+        self.rebound_in_tests = self.globals_changed_elsewhere(|m| m.rebound_globals_if(true));
         self.forget_class_reads();
         self.getattr_called = (self
             .globals_changed_elsewhere(|m| &m.getattr_loads)
@@ -3963,7 +4000,7 @@ impl ProjectDecls {
         })
         .collect();
         self.forget_class_reads();
-        self.rebound_owners = (self.rebound_elsewhere.iter())
+        self.rebound_owners = (self.rebound_elsewhere.iter().chain(&self.rebound_in_tests))
             .flat_map(|fqn| fqn.match_indices('.').map(|(dot, _)| fqn[..dot].to_owned()))
             .collect();
         self.setstate_called = self.modules.values().any(|m| m.calls_setstate);
@@ -4083,9 +4120,12 @@ impl ProjectDecls {
 
     /// [`Self::rebound_elsewhere`] of `fqn`, canonical as it is (an attribute of a class along
     /// an MRO, of a module's function).
-    fn rebound_elsewhere_canonical(&self, fqn: &str) -> bool {
+    /// A test module's rebinding counts only when test code asks.
+    fn rebound_elsewhere_canonical(&self, fqn: &str, asker: Asker) -> bool {
         self.read(|k| note(&mut k.grown_globals, fqn));
-        self.rebound_elsewhere.contains(fqn) || self.rebound_by_getattr(fqn)
+        self.rebound_elsewhere.contains(fqn)
+            || (asker == Asker::Tests && self.rebound_in_tests.contains(fqn))
+            || self.rebound_by_getattr(fqn)
     }
 
     /// Whether calling the object the project name `fqn` names (a module's function or class,
@@ -4093,12 +4133,18 @@ impl ProjectDecls {
     /// the name may hold another object ([`Self::name_holds`]), or the `__init__` constructing
     /// a class runs may be another than its MRO finds ([`Self::lookup_rebound`]).
     pub fn call_rebound(&self, fqn: &str) -> bool {
+        self.call_rebound_for(fqn, Asker::Production)
+    }
+
+    /// [`Self::call_rebound`] for a call in the code `asker` names.
+    pub(crate) fn call_rebound_for(&self, fqn: &str, asker: Asker) -> bool {
         let fqn = self.canonical(fqn);
-        if self.rebinding(&fqn) != Rebinding::None {
+        if self.rebinding(&fqn, asker) != Rebinding::None {
             return true;
         }
         self.split_module(&fqn).is_some_and(|(m, rest)| {
-            m.classes.contains_key(rest) && self.lookup_rebound(&self.mro(&fqn), "__init__")
+            m.classes.contains_key(rest)
+                && self.lookup_rebound_for(&self.mro(&fqn), "__init__", asker)
         })
     }
 
@@ -4107,11 +4153,11 @@ impl ProjectDecls {
     /// [`Self::rebinding`] binds it again; a star import after the definition binds it to the
     /// object another module's name holds, which is that module's definition while its own
     /// name holds nothing else.
-    pub(crate) fn name_holds(&self, fqn: &str) -> NameHolds {
+    pub(crate) fn name_holds(&self, fqn: &str, asker: Asker) -> NameHolds {
         let fqn = self.canonical(fqn);
-        match self.rebinding(&fqn) {
+        match self.rebinding(&fqn, asker) {
             Rebinding::None => NameHolds::Definition,
-            Rebinding::To(other) if self.rebinding(&other) == Rebinding::None => {
+            Rebinding::To(other) if self.rebinding(&other, asker) == Rebinding::None => {
                 NameHolds::Also(other)
             }
             Rebinding::To(_) | Rebinding::Unknown => NameHolds::Unknown,
@@ -4120,8 +4166,8 @@ impl ProjectDecls {
 
     /// Whether the project name `fqn` holds the object its statement made, and no other
     /// ([`Self::name_holds`]).
-    pub(crate) fn holds_definition(&self, fqn: &str) -> bool {
-        self.rebinding(&self.canonical(fqn)) == Rebinding::None
+    pub(crate) fn holds_definition(&self, fqn: &str, asker: Asker) -> bool {
+        self.rebinding(&self.canonical(fqn), asker) == Rebinding::None
     }
 
     /// What binds the project name `fqn` (canonical) again, past its definition
@@ -4129,25 +4175,26 @@ impl ProjectDecls {
     /// `Outer.Inner.m`) is another object when the module global its qualname starts with is,
     /// or when the lookup of a name along the MRO of a class on the way may find another
     /// object than the class bodies bind ([`Self::lookup_rebound`]).
-    fn rebinding(&self, fqn: &str) -> Rebinding {
+    fn rebinding(&self, fqn: &str, asker: Asker) -> Rebinding {
         let Some((m, rest)) = self.split_module(fqn).filter(|(_, rest)| !rest.is_empty()) else {
             return Rebinding::None;
         };
         let Some((owner, _)) = rest.rsplit_once('.') else {
-            return self.global_rebinding(m, fqn, rest);
+            return self.global_rebinding(m, fqn, rest, asker);
         };
         let class_of = |qualname: &str| format!("{}.{qualname}", m.module_name);
         let member_rebound = || {
             rest.match_indices('.').any(|(at, _)| {
                 let class = class_of(&rest[..at]);
                 let name = rest[at + 1..].split('.').next().unwrap_or_default();
-                self.is_project_class(&class) && self.lookup_rebound(&self.mro(&class), name)
+                self.is_project_class(&class)
+                    && self.lookup_rebound_for(&self.mro(&class), name, asker)
             })
         };
         let top = rest.split('.').next().unwrap_or(rest);
         let rebound = self.is_project_class(&class_of(owner))
             && (member_rebound()
-                || self.global_rebinding(m, &class_of(top), top) != Rebinding::None);
+                || self.global_rebinding(m, &class_of(top), top, asker) != Rebinding::None);
         if rebound {
             Rebinding::Unknown
         } else {
@@ -4163,10 +4210,10 @@ impl ProjectDecls {
     /// or replaces its code (`lib.f.__code__ = ...`), or a star import after its statement
     /// binds it ([`Self::late_star_binding`]: to the object it names, or to one heki cannot
     /// name).
-    fn global_rebinding(&self, m: &ModuleDecls, fqn: &str, name: &str) -> Rebinding {
+    fn global_rebinding(&self, m: &ModuleDecls, fqn: &str, name: &str, asker: Asker) -> Rebinding {
         if m.rebound_definitions.contains(name)
-            || self.rebound_elsewhere_canonical(fqn)
-            || self.rebound_elsewhere_canonical(&format!("{fqn}.__code__"))
+            || self.rebound_elsewhere_canonical(fqn, asker)
+            || self.rebound_elsewhere_canonical(&format!("{fqn}.__code__"), asker)
             || self.global_rebound_by_store(m, fqn)
         {
             return Rebinding::Unknown;
@@ -4193,6 +4240,11 @@ impl ProjectDecls {
     /// another class (`__class__`); or the lookup reaches a base that names only the class a
     /// type checker reads ([`Self::declared_only_base`]) before a class binding the name.
     pub(crate) fn lookup_rebound(&self, mro: &[String], name: &str) -> bool {
+        self.lookup_rebound_for(mro, name, Asker::Production)
+    }
+
+    /// [`Self::lookup_rebound`] for a call in the code `asker` names.
+    pub(crate) fn lookup_rebound_for(&self, mro: &[String], name: &str, asker: Asker) -> bool {
         // Only an analysis whose reads are recorded asks for keys no module stores yet. Every
         // call whose targets are checked asks for each class it may run on, along its MRO.
         let recording = self.recording();
@@ -4210,7 +4262,8 @@ impl ProjectDecls {
             let elsewhere = recording || self.rebound_owners.contains(c);
             let stored = |attr: &str| {
                 decl.rebound_attrs.contains(attr)
-                    || (elsewhere && self.rebound_elsewhere_canonical(&format!("{c}.{attr}")))
+                    || (elsewhere
+                        && self.rebound_elsewhere_canonical(&format!("{c}.{attr}"), asker))
             };
             let rebinds_name = || {
                 stored(name)
@@ -4218,7 +4271,7 @@ impl ProjectDecls {
                         && m.rebound_definitions
                             .contains(format!("{qualname}.{name}").as_str()))
                     || (elsewhere
-                        && self.rebound_elsewhere_canonical(&format!("{c}.{name}.__code__")))
+                        && self.rebound_elsewhere_canonical(&format!("{c}.{name}.__code__"), asker))
             };
             if (!found && rebinds_name()) || stored("__bases__") || stored("__class__") {
                 return true;
@@ -8218,13 +8271,14 @@ impl ProjectDecls {
     /// its project subclasses runs the definition its MRO finds, which must be a target (a
     /// library one only as the call's single target). A protocol is implemented by classes
     /// that do not name it, so its implementations are never complete; neither are more than
-    /// [`DISPATCH_CLASS_LIMIT`] classes.
+    /// [`DISPATCH_CLASS_LIMIT`] classes. `asker` is the code of the call ([`Asker`]).
     pub(crate) fn instance_targets_complete(
         &self,
         class: &str,
         method: &str,
         callee: &Callee,
         kb: &EffectiveEcosystemKb,
+        asker: Asker,
     ) -> bool {
         let class = self.canonical(class);
         let budget =
@@ -8236,7 +8290,9 @@ impl ProjectDecls {
             |c, out| out.extend(self.direct_subclasses(c).iter().map(String::as_str)),
             |c| {
                 visited += 1;
-                if visited > DISPATCH_CLASS_LIMIT || !self.runs_a_target(c, method, callee, kb) {
+                if visited > DISPATCH_CLASS_LIMIT
+                    || !self.runs_a_target(c, method, callee, kb, asker)
+                {
                     Visit::Stop(())
                 } else {
                     Visit::Expand
@@ -8254,8 +8310,9 @@ impl ProjectDecls {
         method: &str,
         callee: &Callee,
         kb: &EffectiveEcosystemKb,
+        asker: Asker,
     ) -> bool {
-        self.runs_a_target(&self.canonical(class), method, callee, kb)
+        self.runs_a_target(&self.canonical(class), method, callee, kb, asker)
     }
 
     /// Whether calling the project class `class` by name makes an instance of exactly that class
@@ -8390,12 +8447,13 @@ impl ProjectDecls {
         method: &str,
         callee: &Callee,
         kb: &EffectiveEcosystemKb,
+        asker: Asker,
     ) -> bool {
         if self.protocol(class).is_some() {
             return false;
         }
         let mro = self.mro(class);
-        if self.lookup_rebound(&mro, method) {
+        if self.lookup_rebound_for(&mro, method, asker) {
             return false;
         }
         match self.first_definition(class, method, false, Chase::Reexports) {
@@ -8972,6 +9030,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let mut decls = ModuleDecls {
         module_name: input.module_name.clone(),
         is_package: input.is_package,
+        test_module: input.test_module,
         ..ModuleDecls::default()
     };
     // Imports a later statement rebinds: `(name, target, end of the import, the rebinding)`.
@@ -9456,7 +9515,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
 /// `QUEUE` after `from cfg import QUEUE`) whose object a function may grow, and the globals
 /// it stores into or deletes on an imported module (`cfg.QUEUE = []`, also through a call:
 /// [`attr_calls`]), decided by the shared `heki_ir` facts ([`FnIndex::grown_vars`]); those
-/// stores and deletes alone (`ModuleDecls::rebound_globals`); and the loads of an imported
+/// stores and deletes alone (`ModuleDecls::rebound_globals`, which a test module's leave out of
+/// the first); and the loads of an imported
 /// module's `__getattr__` (`ModuleDecls::getattr_loads`).
 fn foreign_grown_globals(
     input: &ModuleInput<'_>,
@@ -9524,7 +9584,10 @@ fn foreign_grown_globals(
                 .map(|(_, fqn)| fqn),
         );
     }
-    out.extend(rebound.iter().cloned());
+    // A test's store or patch never runs in production: the display stays fixed there.
+    if !input.test_module {
+        out.extend(rebound.iter().cloned());
+    }
     (out, rebound, getattr_loads)
 }
 
@@ -12999,6 +13062,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     small_globals: BTreeMap::new(),
     grown_globals: BTreeSet::new(),
     rebound_globals: BTreeSet::new(),
+    test_module: false,
     getattr_loads: BTreeSet::new(),
     getattr_rebinds: false,
     rebound_definitions: BTreeSet::new(),
@@ -13026,6 +13090,15 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
 };
 
 impl<'a> TypeCtx<'a> {
+    /// The code the module's calls are in, for R1 ([`Asker`]).
+    pub(crate) fn asker(&self) -> Asker {
+        if self.module.test_module {
+            Asker::Tests
+        } else {
+            Asker::Production
+        }
+    }
+
     /// Whether nested functions of the module's function `qualname` capture its variable
     /// `name` (a closure cell of it).
     pub(crate) fn captures(&self, qualname: &str, name: &str) -> bool {
@@ -13329,7 +13402,7 @@ impl<'a> TypeCtx<'a> {
         {
             let unknown: fn(Option<u8>, Option<&str>) -> Option<ArgFact> = |_, _| None;
             let mut results = Ty::named(&callable).iter().map(|c| {
-                (self.project.name_holds(c) == NameHolds::Definition)
+                (self.project.name_holds(c, self.asker()) == NameHolds::Definition)
                     .then(|| self.symbol_result(c, self.called_symbol(c), unknown))
                     .flatten()
             });
@@ -13339,7 +13412,7 @@ impl<'a> TypeCtx<'a> {
         if through == CalledThrough::Name
             && matches!(symbol, Symbol::Class(_) | Symbol::Function(..))
         {
-            match self.project.name_holds(fqn) {
+            match self.project.name_holds(fqn, self.asker()) {
                 NameHolds::Definition => {}
                 NameHolds::Also(other) => {
                     let other = self.symbol_result(&other, self.called_symbol(&other), &mut arg)?;
@@ -13617,25 +13690,38 @@ impl<'a> TypeCtx<'a> {
             return false;
         }
         match recv {
-            Recv::Inst(class) => self
-                .project
-                .instance_targets_complete(class, method, callee, self.kb),
-            Recv::Exact(class) => self
-                .project
-                .exact_targets_complete(class, method, callee, self.kb),
+            Recv::Inst(class) => {
+                self.project
+                    .instance_targets_complete(class, method, callee, self.kb, self.asker())
+            }
+            Recv::Exact(class) => {
+                self.project
+                    .exact_targets_complete(class, method, callee, self.kb, self.asker())
+            }
             Recv::Class(class) => {
                 self.project.is_project_class(class)
-                    && self
-                        .project
-                        .instance_targets_complete(class, method, callee, self.kb)
+                    && self.project.instance_targets_complete(
+                        class,
+                        method,
+                        callee,
+                        self.kb,
+                        self.asker(),
+                    )
             }
-            Recv::Ref(owner) if self.project.is_project_class(owner) => !self
-                .project
-                .call_rebound(&format!("{}.{method}", self.project.canonical(owner))),
+            Recv::Ref(owner) if self.project.is_project_class(owner) => {
+                !self.project.call_rebound_for(
+                    &format!("{}.{method}", self.project.canonical(owner)),
+                    self.asker(),
+                )
+            }
             Recv::Ref(owner) => match self.followed_class(owner, method) {
-                Some(declared) => {
-                    (self.project).instance_targets_complete(&declared, method, callee, self.kb)
-                }
+                Some(declared) => (self.project).instance_targets_complete(
+                    &declared,
+                    method,
+                    callee,
+                    self.kb,
+                    self.asker(),
+                ),
                 None => {
                     let named = self.project.object_named(&format!("{owner}.{method}"));
                     self.name_targets_complete(&self.outside_object(named))
@@ -13656,7 +13742,9 @@ impl<'a> TypeCtx<'a> {
                             self.project.replaces_delegate(&mro, symbol, self.kb)
                         })
                 };
-                !self.project.lookup_rebound(&mro[after..], method)
+                !self
+                    .project
+                    .lookup_rebound_for(&mro[after..], method, self.asker())
                     && !matches!(callee, Callee::External(symbol) if replaced(symbol))
             }
         }
@@ -13702,7 +13790,7 @@ impl<'a> TypeCtx<'a> {
             // A subscript of an object the code names (`numpy.r_[...]`) runs the library's
             // `__getitem__`, unless the project binds the name to another object.
             InstKind::SubscriptLoad { obj, .. } => {
-                matches!(val(*obj), Some(Val::Ref(fqn)) if !self.project.call_rebound(fqn))
+                matches!(val(*obj), Some(Val::Ref(fqn)) if !self.project.call_rebound_for(fqn, self.asker()))
             }
             _ => false,
         }
@@ -13713,9 +13801,9 @@ impl<'a> TypeCtx<'a> {
     /// when it holds a `functools.partial` object ([`Self::global_partial`]), its callable is
     /// one name the project does not bind again either.
     fn name_targets_complete(&self, fqn: &str) -> bool {
-        !self.project.call_rebound(fqn)
+        !self.project.call_rebound_for(fqn, self.asker())
             && self.global_partial(fqn).is_none_or(
-                |(callable, ..)| matches!(callable, Ty::Ref(c) if !self.project.call_rebound(&c)),
+                |(callable, ..)| matches!(callable, Ty::Ref(c) if !self.project.call_rebound_for(&c, self.asker())),
             )
     }
 
@@ -13726,12 +13814,20 @@ impl<'a> TypeCtx<'a> {
     pub fn call_targets_complete(&self, value: Option<&Val>, callee: &Callee) -> bool {
         match value {
             Some(Val::Ref(fqn)) => self.name_targets_complete(fqn),
-            Some(Val::Inst(class, false)) => self
-                .project
-                .instance_targets_complete(class, "__call__", callee, self.kb),
-            Some(Val::Inst(class, true)) => self
-                .project
-                .exact_targets_complete(class, "__call__", callee, self.kb),
+            Some(Val::Inst(class, false)) => self.project.instance_targets_complete(
+                class,
+                "__call__",
+                callee,
+                self.kb,
+                self.asker(),
+            ),
+            Some(Val::Inst(class, true)) => self.project.exact_targets_complete(
+                class,
+                "__call__",
+                callee,
+                self.kb,
+                self.asker(),
+            ),
             Some(Val::Union(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_)) | None => false,
         }
     }

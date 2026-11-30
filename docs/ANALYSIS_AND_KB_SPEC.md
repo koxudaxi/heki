@@ -3677,9 +3677,15 @@ names its object by the longest prefix that is a project module, then a project 
 (`summary.rs`, `Extractor::patch_write`; a decorator's at the function it decorates,
 `patches::decorator_writes`). R1 reads the rows in the declaration pass, as it reads `setattr`
 (`attr_calls`): a patch of a global of an imported module or of a dotted name binds it again as
-an assignment does (`ModuleDecls::rebound_globals`), for every caller in the project, whether a
-`with`, `start()`, or a decorator applies it, since pytest runs the tests and the code they call
-in one process. The receivers are typed there before inference: by an import, as the class of
+an assignment does (`ModuleDecls::rebound_globals`), whether a `with`, `start()`, or a decorator
+applies it. Who sees a rebinding depends on the module that makes it, for patches and
+assignments alike: one of a production module binds the name again for every caller; one of a
+test module (`code_kind::is_test_module`: under `tests/` or `test/`, `test_*.py`, `*_test.py`,
+`conftest.py`) only for the code of test modules (`ModuleDecls::test_module`,
+`resolver::Asker`), because a test's store or patch never runs in production. Its stores into
+another module's globals stay out of the production facts too (`StoresElsewhere`, the grown
+globals). A test calling a production function that calls the patched name gets that function's
+production summary. The receivers are typed there before inference: by an import, as the class of
 the fixture a parameter of that name receives (`monkeypatch`, `mocker`), through the
 `[[attributes]]` rows on the way (`mocker.patch.object`), and a receiver of a class heki cannot
 name yet (`swap(mp)`, `MonkeyPatch.context() as mp`) by every row of the method's name, which

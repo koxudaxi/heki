@@ -762,6 +762,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 path: args.file.clone(),
                 is_package: false,
                 root_is_package: false,
+                test_module: false,
                 content_hash: String::new(),
                 semantic: &model,
                 ir: &ir,

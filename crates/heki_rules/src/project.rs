@@ -150,6 +150,7 @@ impl ParsedFile {
             module_name: self.module_name.clone(),
             is_package: self.is_package,
             root_is_package: self.root_is_package,
+            test_module: heki_effect::code_kind::is_test_module(&self.rel),
             content_hash: String::new(),
             semantic: &self.semantic,
             ir: &self.ir,

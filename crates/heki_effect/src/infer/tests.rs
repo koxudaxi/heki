@@ -34,6 +34,7 @@ fn input(b: &Built) -> ModuleInput<'_> {
         module_name: b.module_name.clone(),
         is_package: false,
         root_is_package: false,
+        test_module: false,
         content_hash: String::new(),
         semantic: &b.semantic,
         ir: &b.ir,

@@ -10,7 +10,7 @@
 //! a function returning one gets no fact.
 
 use super::{
-    Callee, ClassBinding, FunctionDecl, ModuleDecls, ProjectDecls, Ty, TypeCtx, Val,
+    Asker, Callee, ClassBinding, FunctionDecl, ModuleDecls, ProjectDecls, Ty, TypeCtx, Val,
     complete_decls, is_generator_function, is_summarized_function, keeps_body_result, note,
 };
 use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
@@ -350,7 +350,7 @@ impl TypeCtx<'_> {
         let decls: Vec<&FunctionDecl> = (keys.iter())
             .map(|k| project.function_decl(k))
             .collect::<Option<_>>()?;
-        if !project.instance_targets_complete(class, method, &callee, self.kb) {
+        if !project.instance_targets_complete(class, method, &callee, self.kb, Asker::Production) {
             return None;
         }
         let mut each: Vec<Ty> = Vec::with_capacity(decls.len());
