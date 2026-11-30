@@ -4,7 +4,7 @@
 
 Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity `error` (a bug) · No automatic fix
 
-Opt-in: importing a top-level package or an entry point's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them.
+Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them.
 
 !!! note "Heuristic"
 
@@ -35,7 +35,7 @@ the extra `redis`, is not reported.
 
 A report states that importing the base module it names runs the reported import whenever it
 loads, and that the project declares every distribution that may provide the imported module only
-in extras: importing the base module needs them. Unless something else installs them, the import
+in extras: importing the base module needs one of them. Unless something else installs them, the import
 raises `ImportError` in an installation without the extras.
 
 Its premises, each established or no report:
@@ -129,8 +129,6 @@ No automatic fix.
 - Its reports are errors: `lint.severity = { IMP302 = "warning" }` makes them warnings.
 
 ## Known limitations
-- A handler around the statement of a class whose body holds the import, or around the reads
-  that load a lazy import, is not read for an install hint: such a report stays.
 - A distribution a dependency installs is still reported: the report is about what the project
   declares.
 - Imports inside functions, lazy imports, and imports on a branch of the module body are not

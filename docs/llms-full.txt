@@ -7116,8 +7116,8 @@ Imports a contract does not allow, modules importing each other, and code or dep
 | IMP104 | [development-code-import](https://heki.koxudaxi.dev/rules/development-code-import/) | Opt-in: a module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs. | ≈ 🔌 🧪 |
 | IMP201 | [import-boundary-violation](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | An import that an `import-boundaries` contract does not allow: a forbidden module, or one outside the allowed imports. | ≈ 📜 🧪 |
 | IMP202 | [unresolved-guarded-import](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | Strict mode of an `import-boundaries` contract (`unresolved = "report"`): an import whose module heki cannot name, which may be one the contract does not allow. | ≈ 📜 🧪 |
-| IMP301 | [development-dependency-at-import-time](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/) | Opt-in: a package module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras. | ≈ 🔌 🧪 |
-| IMP302 | [optional-dependency-at-import-time](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | Opt-in: importing a top-level package or an entry point's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them. | ≈ 🔌 🧪 |
+| IMP301 | [development-dependency-at-import-time](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/) | Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras. | ≈ 🔌 🧪 |
+| IMP302 | [optional-dependency-at-import-time](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them. | ≈ 🔌 🧪 |
 
 
 ---

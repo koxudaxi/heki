@@ -4,7 +4,7 @@
 
 Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity `error` (a bug) · No automatic fix
 
-Opt-in: a package module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras.
+Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras.
 
 !!! note "Heuristic"
 
@@ -38,7 +38,7 @@ with the imports leading there as related locations.
 
 A report states that importing the base module it names runs the reported import whenever it
 loads, and that the project declares every distribution that may provide the imported module only
-for development: importing the base module needs them.
+for development: importing the base module needs one of them.
 
 Its premises, each established or no report:
 
@@ -84,6 +84,11 @@ dependencies = ["httpx"]
 
 [dependency-groups]
 test = ["pytest", "freezegun"]
+```
+
+```python
+# acme/__init__.py
+from acme.clock import frozen
 ```
 
 ```python
