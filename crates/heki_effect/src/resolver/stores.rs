@@ -4292,6 +4292,10 @@ impl ProjectDecls {
         let Some(decl) = self.class(class) else {
             return true;
         };
+        // A store through a receiver of no class heki knows may bind the name on any class.
+        if self.attr_stored_untyped(attr) {
+            return true;
+        }
         let gives = |c: &str, decl: &ClassDecl| {
             let declares = |name: &str| {
                 decl.members.contains(name)
@@ -4305,6 +4309,8 @@ impl ProjectDecls {
                 || stored_elsewhere(attr)
                 || (UNLISTED_NAMES.iter()).any(|hook| declares(hook) || stored_elsewhere(hook))
                 || decl.metaclass.is_some()
+                || decl.custom_metaclass
+                || decl.unpacks_keywords
                 || self.stores_any_attr(c, decl)
                 || decl.restores_state && !self.restores_held_state(c)
         };
