@@ -22,7 +22,7 @@ When a document and the implementation disagree, update the document in the same
      (Layer 1) and `RuntimeProfile`.
 2. **Parser isolation (ADR-009 / ADR-016)**:
    - Only `crates/heki_ast` depends on `ruff_python_parser` / `ruff_python_ast` /
-     `ruff_text_size` (pinned to `tag = "0.17.5"`, which parses Python 3.15 PEP 810
+     `ruff_text_size` (pinned to `tag = "0.17.6"`, which parses Python 3.15 PEP 810
      `lazy import`).
 3. **A pure Layer 1 and no dives into known packages (ADR-005)**:
    - `kb/soundness/` never holds advisory effects.
