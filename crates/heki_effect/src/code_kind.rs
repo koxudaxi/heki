@@ -116,6 +116,41 @@ fn in_test_location(rel_path: &str) -> bool {
     in_tests || stem.starts_with("test_") || stem.ends_with("_test")
 }
 
+/// The directories that hold another project's code copied in (`pkg/_vendor/`,
+/// `third_party/`): the project does not write it.
+const VENDORED_DIRECTORIES: [&str; 7] = [
+    "_vendor",
+    "vendor",
+    "_vendored",
+    "vendored",
+    "third_party",
+    "_third_party",
+    "thirdparty",
+];
+
+/// The directories that hold examples and documentation code (`examples/`, `docs/conf.py`):
+/// code shown to the package's users, not code they run through it.
+const SAMPLE_DIRECTORIES: [&str; 8] = [
+    "examples", "example", "samples", "sample", "demos", "demo", "docs", "doc",
+];
+
+/// Below a directory of vendored code ([`VENDORED_DIRECTORIES`]).
+pub fn is_vendored(rel_path: &str) -> bool {
+    in_directory(rel_path, &VENDORED_DIRECTORIES)
+}
+
+/// Below a directory of examples or documentation code ([`SAMPLE_DIRECTORIES`]).
+pub fn is_sample(rel_path: &str) -> bool {
+    in_directory(rel_path, &SAMPLE_DIRECTORIES)
+}
+
+/// Whether a directory of `rel_path` is named one of `names`.
+fn in_directory(rel_path: &str, names: &[&str]) -> bool {
+    rel_path
+        .rsplit_once('/')
+        .is_some_and(|(dirs, _)| dirs.split('/').any(|c| names.contains(&c)))
+}
+
 /// The file name of `rel_path` without `.py`.
 fn file_stem(rel_path: &str) -> &str {
     let file = rel_path.rsplit('/').next().unwrap_or(rel_path);
@@ -221,5 +256,21 @@ mod tests {
         );
         assert_eq!(CodeKind::Development.as_str(), "development");
         assert_eq!(CodeKind::PackageTest.as_str(), "package test");
+    }
+
+    #[test]
+    fn vendored_and_sample_directories() {
+        for (path, vendored, sample) in [
+            ("pkg/_vendor/dbf/header.py", true, false),
+            ("third_party/lib.py", true, false),
+            ("vendor.py", false, false),
+            ("examples/basic.py", false, true),
+            ("docs/conf.py", false, true),
+            ("pkg/docs.py", false, false),
+            ("pkg/core.py", false, false),
+        ] {
+            assert_eq!(is_vendored(path), vendored, "{path}");
+            assert_eq!(is_sample(path), sample, "{path}");
+        }
     }
 }

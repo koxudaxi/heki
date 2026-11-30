@@ -1278,17 +1278,27 @@ def test_run(monkeypatch, mocker):
     monkeypatch.setattr("pkg.api.run", fake)        # the same
     mocker.patch.object(api.Client, "send")         # writes pkg.api.Client.send
     monkeypatch.setitem(sys.modules, "pkg.api", m)  # writes sys.modules["pkg.api"]
+    monkeypatch.setenv("DEBUG", "1")                # writes os.environ["DEBUG"]
 
 
 @mock.patch("pkg.api.run")                          # writes pkg.api:run in test_other
 def test_other(run): ...
 ```
 
-- The calls are pytest's `monkeypatch.setattr`, `delattr`, `setitem`, and `delitem`,
-  `unittest.mock.patch`, `patch.object`, `patch.dict`, and `patch.multiple`, and pytest-mock's
-  `mocker.patch`, `mocker.patch.object`, `mocker.patch.dict`, `mocker.patch.multiple`, and
-  `mocker.spy`. `delattr` and `delitem` are deletions, `patch.dict` changes the container's
-  items in place.
+- The calls are pytest's `monkeypatch.setattr`, `delattr`, `setitem`, `delitem`, `setenv`, and
+  `delenv`, `unittest.mock.patch`, `patch.object`, `patch.dict`, and `patch.multiple`, and
+  pytest-mock's `mocker.patch`, `mocker.patch.object`, `mocker.patch.dict`,
+  `mocker.patch.multiple`, and `mocker.spy`. `delattr`, `delitem`, and `delenv` are deletions,
+  `patch.dict` changes the container's items in place, and `setenv` and `delenv` write the
+  entry of `os.environ` they name, as `setitem(os.environ, ...)` and `delitem(os.environ, ...)`
+  do.
+- An argument passed by keyword counts as the one in its position
+  (`mock.patch(target="pkg.api.run")`, `monkeypatch.setattr(pkg.api, name="run", value=f)`,
+  `monkeypatch.setenv(name="DEBUG", value="1")`).
+- `patch.dict(d, values)` stores items into `d` as a subscript store does: into a namespace
+  (`vars(obj)`, `obj.__dict__`, `vars(module)`), the names the keys of `values` and the
+  keywords give; into a container of unknown class, items heki cannot tie (an unresolved
+  write).
 - A dotted string names its object by the longest prefix that is a module of the project, then
   attributes, as pytest and `mock` resolve it: `"pkg.api.run"` is the `run` of `pkg.api`, and
   `"pkg.api.Client.send"` the class attribute `send` of `pkg.api.Client`. A string whose
@@ -1341,10 +1351,15 @@ forbidden-readers = ["pkg.parser.*"]
 - A `write-owners` target counts an assignment, `del`, `setattr`, and `delattr` of the
   attribute through the module or class object (`sys.stdin = f`, `pathlib.Path.home = g`;
   `pathlib.Path.*` names every attribute of the class), not through an instance of the class.
-  An entry target (`sys.modules["pkg.*"]`) counts a store or deletion of an entry under a
-  constant key its key glob matches (`sys.modules["pkg.api"] = m`, `del sys.modules[KEY]`); a
-  target without a key (`sys.modules`) counts these too, as a `Class.attr` target counts the
-  changes of the container the attribute holds.
+  An entry target (`sys.modules["pkg.*"]`, `os.environ["DEBUG"]`) counts a change of an entry
+  under a constant key its key glob matches: a store or deletion (`sys.modules["pkg.api"] = m`,
+  `del sys.modules[KEY]`), and `pop`, `setdefault`, and the patch calls naming the key
+  (`monkeypatch.setenv("DEBUG", "1")`). A target without a key (`sys.modules`, `os.environ`)
+  counts every change of the container in place, as a `Class.attr` target counts the changes of
+  the container the attribute holds: these, a store under a computed key, and the container's
+  in-place methods (`os.environ.update(...)`, `pop`, `setdefault`, `clear`, `popitem`, `|=`,
+  `sys.path.append(d)`), through the module attribute, an alias of it, or a name imported from
+  it (`from os import environ`). A copy (`os.environ.copy()`) is another container.
 - A `call-owners` target counts the calls of the symbol, a `read-owners` target every other load
   of it: `return sys._getframe`, `getframe = sys._getframe`, and an import binding it (`from sys
   import _getframe`, at the import, in the function or the module body running it). A name
@@ -1527,6 +1542,7 @@ import-probes = "report"
 | `reads-targets` | reading a `read-targets` attribute |
 | `calls` | calling a `call-targets` function or class |
 | `reads-environment` | reading the environment the program runs in: calling or reading what the ecosystem catalog tags `environment` (below), and import probes with `import-probes = "report"` |
+| `writes-environment` | changing the environment variables of the process: calling `os.putenv` or `os.unsetenv`, and changing an entry of `os.environ` or `os.environb` (below) |
 
 Outside the project, `call-targets` and `read-targets` entries name symbols by their full dotted
 name, starting with the top-level module: `os.getenv` matches a call of `os.getenv` (also
@@ -1593,14 +1609,39 @@ A name heki cannot tell (a parameter, `"pkg" + name`, a namespace package withou
 `__init__.py`) stays a read of the environment, and so does an import of a module the project
 does not have. A `call-targets` entry naming `importlib.import_module` matches every call of it.
 
+`writes-environment` needs no targets either. A variable the process sets for itself is
+inherited by every child process it starts later, and a change through `os.environ` is also
+what every later `os.getenv` reads (`os.putenv` changes the process environment only, not
+`os.environ`), so a library function that sets one changes what code far from it does,
+depending on the order the calls ran in. Binding another mapping to the name
+(`os.environ = {}`) changes no variable and is not reported. The
+ecosystem catalog tags the calls `os.putenv` and `os.unsetenv`, and the mappings `os.environ`
+and `os.environb`, whose entries a function changes by an item store or `del`, by an in-place
+method (`update`, `pop`, `setdefault`, `clear`, `popitem`, `|=`), or by a patch call of a test
+(`monkeypatch.setenv`, `monkeypatch.delenv`, `monkeypatch.setitem(os.environ, ...)`,
+`mock.patch.dict(os.environ, ...)`). A copy (`os.environ.copy()`, `{**os.environ, "K": v}`)
+passed to a child process as `env=` writes nothing. `allowed-callees` names the callees that
+may set the environment (a project function outside the scopes, or `os.putenv` itself); a
+function the scopes select is checked itself, whatever `allowed-callees` says. One report per
+scope function names the first write it reaches and counts every one.
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "library-sets-no-env"
+scopes = ["app.core.*"]
+forbid = ["writes-environment"]
+allowed-callees = ["app.proc:run_child"]
+```
+
 - Each scope function is checked through any number of calls.
 - A module body, what runs when the module is imported, is checked only where a scope names
   `<module>` itself: `pkg.gen:<module>` (the body of `pkg.gen`), `pkg.*:<module>` (of every
   module under `pkg`), `pkg.gen.<module>`, or `<module>` (of every module). `pkg.*` and
   `pkg.gen:*` keep naming the functions only. The body is checked as a scope function is (its
   module-level reads, calls, import probes, and writes), and the bodies of its classes, which
-  run with it, count for what they take from outside the project (environment reads, import
-  probes, and the external `call-targets` and `read-targets`), not for their other effects.
+  run with it, count for what they take from outside the project (environment reads and
+  writes, import probes, and the external `call-targets` and `read-targets`), not for their
+  other effects.
   Reports name it `<module>`.
 - A violation inside another scope function is reported there only, once.
 - One report per scope function and forbidden kind (or target) stands for every distinct site of

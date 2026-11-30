@@ -331,10 +331,11 @@ def test_calls(target, options, module):
     sys.modules["pkg.api"] = module
 "#;
 
-/// A target that is no constant string (a name, a keyword), the attribute of a global
+/// A target that is no constant string (a name), the attribute of a global
 /// instance, a module or an instance with keywords `**options` spells, are unresolved. A
 /// `patch.dict` of a container variable changes it in place as its `update` does (line 20 and
-/// 21 report alike), while the item store reports.
+/// 21 report alike), while the item store reports. A target passed by keyword is read as one by
+/// position (line 14).
 #[test]
 fn patch_calls_name_what_they_hold_in_every_spelling() {
     let api = format!("{API}\n\nclient = Client()\nREGISTRY = {{}}\n");
@@ -344,6 +345,7 @@ fn patch_calls_name_what_they_hold_in_every_spelling() {
     assert_eq!(
         found(&p),
         vec![
+            at(14, "MUT201", "test_calls"),
             at(18, "MUT201", "test_calls"),
             at(22, "MUT201", "test_calls")
         ]
@@ -358,7 +360,7 @@ fn patch_calls_name_what_they_hold_in_every_spelling() {
         found(&p),
         vec![
             at(13, "MUT205", "test_calls"),
-            at(14, "MUT205", "test_calls"),
+            at(14, "MUT201", "test_calls"),
             at(15, "MUT205", "test_calls"),
             at(16, "MUT205", "test_calls"),
             at(18, "MUT201", "test_calls"),

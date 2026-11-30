@@ -26,7 +26,8 @@ count for a read.
   `pkg.*:<module>`, `pkg.gen.<module>`, or `<module>` for every module. A pattern naming the
   module (`pkg.*`, `pkg.gen:*`) does not cover its body. The body is searched as a function
   is, and the bodies of its classes, which run with it, count for what they take from outside
-  the project (`reads-environment`, and the external `call-targets` and `read-targets`); their
+  the project (`reads-environment`, `writes-environment`, and the external `call-targets` and
+  `read-targets`); their
   other effects (calls of project functions, blocking calls, writes and reads of target
   attributes) do not count.
 - `forbid` lists the forbidden effects:
@@ -82,6 +83,19 @@ count for a read.
     `__init__` heki cannot read, may lead it to an installed module. A relative name is
     anchored at `package` (a text, or the module's own `__package__` or `__name__`). Inside a
     `try` that takes an `ImportError`, such a call still counts;
+  - `writes-environment`: changing the environment variables of the process: a call the
+    ecosystem catalog tags `environment_write = "call"` (`os.putenv`, `os.unsetenv`), and a
+    change of an entry of a mapping it tags `environment_write = "items"` (`os.environ`,
+    `os.environb`): an item store or `del` (`os.environ["K"] = v`, also through an alias or
+    `from os import environ`), the mapping's in-place methods (`update`, `pop`, `setdefault`,
+    `clear`, `popitem`, `|=`), and the patch calls of tests (`monkeypatch.setenv`,
+    `monkeypatch.delenv`, `monkeypatch.setitem(os.environ, ...)`, `mock.patch.dict(os.environ,
+    ...)`). A copy (`os.environ.copy()`, `{**os.environ, "K": v}`) is a new mapping: changing
+    it writes nothing, and neither does binding another mapping to the name (`os.environ =
+    {}`). Code that sets a variable for the whole process makes every child process started
+    later, and, through `os.environ`, every later `os.getenv` (`os.putenv` leaves
+    `os.environ` as it was), depend on the order the code ran in; a function that builds an
+    environment for a child process passes a copy (`env=`) instead;
   - `mutates-params`: mutating a parameter, its attributes, or its contents, also an object it
     holds as an item or an element (`p["k"].append(x)`, `for row in p: row.clear()`), directly
     or through a shallow copy of it (`dict(p)["k"].append(x)`), unless the function gave that
@@ -150,8 +164,9 @@ count whatever its arguments are, so `__repr__` calling `save(text, io.StringIO(
 
 A violation is reported once per scope function and forbidden effect (or write, read, or call
 target; a `write-universe` write once per written `Class.attr`; every environment read of
-`reads-environment` together), at the call in the scope function that starts the shortest chain
-(or at the blocking call, write, read, call, or import itself),
+`reads-environment` together, and every environment write of `writes-environment`), at the
+call in the scope function that starts the shortest chain (or at the blocking call, write,
+read, call, or import itself),
 with the chain as related information; `mutates-params` is reported at the function's
 definition. The report counts every distinct site of that kind the scope function reaches
 (`sites` in JSON; for `mutates-params`, every change of a parameter, in the body making it), so
@@ -285,12 +300,13 @@ No automatic fix.
   - `name`: the boundary name, used in messages and in the diagnostic target
     (`pure-render:blocking_net`, `pure-render:DataModel.fields` for a write,
     `pure-render:reads:DataModel.fields`, `pure-render:calls:GenerationStore.*`,
-    `pure-render:reads-environment`, `pure-render:mutates-params`), so a read and a write of one
+    `pure-render:reads-environment`, `pure-render:writes-environment`,
+    `pure-render:mutates-params`), so a read and a write of one
     field are two reports.
   - `scopes`: modules, classes, or functions (dotted names or globs).
   - `forbid`: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     `blocking-sync`, `sleep`, `blocking`, `mutates-params`, `writes-targets`, `reads-targets`,
-    `calls`, `reads-environment`.
+    `calls`, `reads-environment`, `writes-environment`.
   - `write-targets`: `Class.attr` entries for `writes-targets` (required with it).
   - `read-targets`: `Class.attr` entries for `reads-targets` (required with it), or attributes of
     modules outside the project by their full name.

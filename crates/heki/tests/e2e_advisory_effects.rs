@@ -8,6 +8,11 @@ mod common;
 use common::Project;
 use serde_json::Value;
 
+/// The advice of an `EFF103` report where a data-sized loop repeats the query.
+const QUERY_HELP_LOOP: &str = "before the loop, fetch only the keys it asks for, in batches below the driver's \
+     bound-variable limit, and look the rows up in input order, keeping duplicates and \
+     missing keys (never load the whole table for a few keys)";
+
 fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
     let mut all = vec!["--output-format", "json"];
     all.extend_from_slice(args);
@@ -901,7 +906,7 @@ fn each_effect_has_its_own_help() {
     let offload = "offload it with `asyncio.to_thread`, or";
     let client = "create one client or session before the loop and reuse it (a reused client \
                   keeps state such as cookies from call to call)";
-    let query = "batch the queries, or load the data once before the loop";
+    let query = QUERY_HELP_LOOP;
     assert_eq!(
         reports,
         vec![
@@ -1390,9 +1395,7 @@ fn exact_claims_establish_each_premise() {
             && query_helps
                 .iter()
                 .any(|(code, _)| *code == "EFF103 [heuristic]")
-            && query_helps.iter().all(
-                |(_, help)| *help == "batch the queries, or load the data once before the loop"
-            ),
+            && query_helps.iter().all(|(_, help)| *help == QUERY_HELP_LOOP),
         "{query_helps:?}"
     );
     // Each implementation's waiting call is named, and related, where it is: `Child.get` reaches

@@ -144,23 +144,26 @@ fn recommend_lists_a_conftest_with_the_test_code() {
         );
     }
     let (_, out, err) = p.heki(&["recommend"]);
-    // Each function has more calls heki does not resolve than `app.poll`, so only test code
-    // comes after it.
+    // The project's own functions are table rows; every conftest, at any depth, is test code on
+    // the line after them.
     let rows: Vec<&str> = (out.lines())
         .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
         .skip(2)
         .take_while(|l| l.starts_with("    "))
-        .map(|l| l.split_whitespace().next().unwrap())
         .collect();
+    assert_eq!(rows.len(), 3, "{out}{err}");
     assert_eq!(
-        rows,
-        [
-            "conftest_utils.fixture",
-            "app.poll",
-            "conftest.fixture",
-            "pkg.conftest.fixture",
-            "tests.conftest.fixture",
-        ],
+        rows[..2]
+            .iter()
+            .map(|l| l.split_whitespace().next().unwrap())
+            .collect::<Vec<_>>(),
+        ["conftest_utils.fixture", "app.poll"],
+        "{out}{err}"
+    );
+    assert_eq!(
+        rows[2],
+        "    3 row(s) in tests, samples or vendored code \
+         (conftest.fixture, pkg.conftest.fixture, tests.conftest.fixture)",
         "{out}{err}"
     );
 }

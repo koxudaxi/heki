@@ -1780,17 +1780,15 @@ fn library_names_without_a_catalog_entry_are_listed_with_what_heki_would_report(
         (&blind["totals"]["tried"], &blind["totals"]["not_tried"]),
         (&json!(4), &json!(0))
     );
-    // The module also keeps an effect boundary (contract candidates), tried after the catalog,
-    // and a parameter it only reads (a suggestion), tried first.
+    // A parameter the module only reads (a suggestion) is tried first. Every function of the
+    // module reaches code heki does not see, so no effect boundary is drawn around it.
     assert_eq!(
         report["runs"],
         json!([{"label": "discovery"}, {"label": "annotation-trial"},
-               {"label": "hypothetical-catalog"}, {"label": "contract-trial"},
-               {"label": "verification"}])
+               {"label": "hypothetical-catalog"}])
     );
     // No catalog entry enters the block, and no count of reports takes the trial's.
-    let keys: Vec<&String> = report["config"].as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["effect-boundaries"]);
+    assert_eq!(report["config"], json!({}), "{report:#}");
     assert_eq!(report["reports_now"]["shown"], json!(0));
     // `EFF101` withholds no report here, so it is not listed.
     assert!(
@@ -1813,9 +1811,9 @@ fn library_names_without_a_catalog_entry_are_listed_with_what_heki_would_report(
     for line in [
         "  calls of packages heki's catalog does not cover: 3 call(s) of 3 name(s) in 1 \
          package(s)",
-        "    name                   calls  async  loops  if it waits     if it sends a query",
-        "    stripe.Charge.create       1      1      0  EFF101 1 exact  -",
-        "    stripe.Charge.capture      1      0      1  -               EFF103 1 exact",
+        // The two methods of one class are one row.
+        "    name                     calls  async  loops  if it waits     if it sends a query",
+        "    stripe.Charge (2 names)      2      1      1  EFF101 1 exact  EFF103 1 exact",
         "    and 1 more name(s) whose trial changes no report (stripe.Refund.create_async)",
         "    requests.utils.quote      1      1      0  EFF101 1 exact  -",
         "  if it waits, if it sends a query: what heki check would print if the call waited on \
@@ -1845,8 +1843,7 @@ fn library_names_without_a_catalog_entry_are_listed_with_what_heki_would_report(
     let (_, out, _) = p.heki(&["recommend"]);
     assert!(
         out.contains(
-            "\n    stripe.Charge.create       1      1      0  EFF101 1 exact  -\n    \
-             stripe.Charge.capture      1      0      1  -               EFF103 1 exact\n    \
+            "\n    stripe.Charge (2 names)      2      1      1  EFF101 1 exact  EFF103 1 exact\n    \
              and 1 more name(s) whose trial changes no report (stripe.Refund.create_async)\n"
         ),
         "{out}"
@@ -1887,7 +1884,7 @@ fn calls_heki_does_not_resolve_are_listed_with_why() {
         blind["unresolved"],
         json!([{"function": "app.pay.sync_job", "path": "app/pay.py",
                 "reason": "unannotated-parameter", "parameter": "client", "names": ["get"],
-                "calls": 1, "awaited": 0, "on_event_loop": 1, "in_loops": 0,
+                "code": "own", "reaches_blocking": false, "calls": 1, "awaited": 0, "on_event_loop": 1, "in_loops": 0,
                 "examples": [{"path": "app/pay.py", "line": 23, "column": 12,
                               "function": "app.pay.sync_job"}]}])
     );
@@ -1905,8 +1902,8 @@ fn calls_heki_does_not_resolve_are_listed_with_why() {
     assert!(
         out.contains(
             "\n  calls heki does not resolve: 1 call(s) in 1 function(s)\n    function          \
-             calls  async  loops  why\n    app.pay.sync_job      1      1      0  parameter \
-             `client` has no annotation (get)\n"
+             calls  async  loops  blocking  why\n    app.pay.sync_job      1      1      0  -  \
+             \x20      parameter `client` has no annotation (get)\n"
         ),
         "{out}"
     );
@@ -2472,13 +2469,19 @@ fn the_text_lists_the_unresolved_calls_with_the_most_reach_first() {
     // The call on the event loop first, then by function.
     assert_eq!(blind["unresolved"][0]["function"], json!("app.job_11"));
     assert_eq!(blind["unresolved"][1]["function"], json!("app.job_00"));
+    // The functions of one file heki misses the same calls in for the same reason are one row,
+    // named after the first.
     let (_, out, _) = p.heki(&["recommend"]);
     assert!(
-        out.contains("\n    app.job_08      1      0      0  parameter `client` has no annotation (run)\n    and 2 more\n"),
+        out.contains(
+            "\n    app.job_11 and 11 more     12      1      0  -         parameter `client` has \
+             no annotation (run)\n"
+        ),
         "{out}"
     );
     // Test code comes after the rest whatever its reach, as `relax-async-in-tests` judges it: a
-    // package directory named `test_*` is no test location.
+    // package directory named `test_*` is no test location. Among the project's own code, the
+    // functions with calls on an event loop come first.
     p.write(
         "tests/test_jobs.py",
         "async def test_poll(client):\n    client.run()\n    client.stop()\n",
@@ -2492,16 +2495,14 @@ fn the_text_lists_the_unresolved_calls_with_the_most_reach_first() {
         .as_array()
         .unwrap()
         .iter())
-    .take(3)
     .map(|u| u["function"].as_str().unwrap())
     .collect();
     assert_eq!(
-        listed,
-        [
-            "test_utils.helpers.help_poll",
-            "tests.test_jobs.test_poll",
-            "app.job_11"
-        ]
+        (listed[..3].to_vec(), listed.last()),
+        (
+            vec!["test_utils.helpers.help_poll", "app.job_11", "app.job_00"],
+            Some(&"tests.test_jobs.test_poll")
+        )
     );
     let (_, out, _) = p.heki(&["recommend"]);
     let rows: Vec<&str> = (out.lines())
@@ -2510,12 +2511,15 @@ fn the_text_lists_the_unresolved_calls_with_the_most_reach_first() {
         .take_while(|l| l.starts_with("    "))
         .map(|l| l.split_whitespace().next().unwrap())
         .collect();
-    let mut jobs: Vec<String> = vec!["test_utils.helpers.help_poll".into(), "app.job_11".into()];
-    jobs.extend((0..8).map(|i| format!("app.job_{i:02}")));
-    jobs.push("and".into());
-    assert_eq!(rows, jobs, "{out}");
+    assert_eq!(
+        rows,
+        ["test_utils.helpers.help_poll", "app.job_11", "1"],
+        "{out}"
+    );
     assert!(
-        out.contains("\n    and 4 more, 1 of them in test code\n"),
+        out.contains(
+            "\n    1 row(s) in tests, samples or vendored code (tests.test_jobs.test_poll)\n"
+        ),
         "{out}"
     );
 }
@@ -2569,13 +2573,100 @@ fn long_lists_fold_into_counts_in_the_text() {
         "    54 name(s) whose trial changes no report (alpha.f00, alpha.f01, alpha.f02, ...)",
         "    6 name(s) not tried, past the first 64 by reach",
         "    and 10 more name(s), not listed",
-        // The test function is listed first by reach and printed after the rest; the groups
-        // past the list are not known.
-        "    and 43 more, at least 1 of them in test code",
+        // The project's own functions come first: the 50 listed are one row. The test function
+        // is past them, and listed apart all the same: the code listed apart has a list of its own.
+        "    app.jobs.j00 and 49 more     50      0      0  -         parameter `client` has no \
+         annotation (run)",
+        "    1 row(s) in tests, samples or vendored code (tests.test_jobs.test_job)",
+        "    and 2 more group(s), not listed",
     ] {
         assert!(out.lines().any(|l| l == line), "{line}\n{out}");
     }
     assert!(!out.contains("a trial, not a fact"), "{out}");
+}
+
+/// Receivers whose trial changes a report and unresolved rows past the ten the text lists are
+/// counted, and a function missed for two reasons is one row.
+#[test]
+fn rows_past_the_text_limit_are_counted() {
+    let p = Project::new("recommend_rows_past_the_limit");
+    let imports: String = (0..11).map(|i| format!("import lib{i}\n")).collect();
+    let calls: String = (0..11).map(|i| format!("    lib{i}.go()\n")).collect();
+    p.write("pyproject.toml", "[project]\nname = \"proj\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "app/main.py",
+            &format!("{imports}\n\nasync def main():\n{calls}"),
+        );
+    for i in 0..11 {
+        p.write(
+            &format!("app/m{i:02}.py"),
+            "def f(a, b):\n    a.run()\n    b.walk()\n",
+        );
+    }
+    let (_, out, _) = p.heki(&["recommend"]);
+    for line in [
+        "    and 1 more receiver(s) whose trial changes a report",
+        "    and 1 more row(s)",
+    ] {
+        assert!(out.lines().any(|l| l == line), "{line}\n{out}");
+    }
+    // Functions missed in test code only are listed apart, with no row of the project's own.
+    let tests = Project::new("recommend_unresolved_in_tests_only");
+    tests
+        .write("pyproject.toml", "[project]\nname = \"proj\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "tests/test_app.py",
+            "def test_job(client):\n    client.run()\n",
+        );
+    let (_, out, _) = tests.heki(&["recommend"]);
+    assert!(out.contains("in tests, samples or vendored code"), "{out}");
+}
+
+/// Among the functions of the project's own code off the event loop, the one with the most calls
+/// in loops comes first, then the one with the most groups.
+#[test]
+fn unresolved_calls_in_loops_come_before_more_groups() {
+    let p = Project::new("recommend_unresolved_in_loops");
+    p.write("pyproject.toml", "[project]\nname = \"proj\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "app/parse.py",
+            "def spread(a, b, c):\n    a.run()\n    b.walk()\n    c.stop()\n\n\n\
+             def looped(rows):\n    for row in rows:\n        row.read()\n\n\n\
+             def once(cell):\n    cell.read()\n",
+        );
+    let (_, report, _) = recommend_json(&p, &[]);
+    let listed: Vec<&str> = (report["blind_spots"]["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter())
+    .map(|u| u["function"].as_str().unwrap())
+    .collect();
+    assert_eq!(
+        listed,
+        [
+            "app.parse.looped",
+            "app.parse.spread",
+            "app.parse.spread",
+            "app.parse.spread",
+            "app.parse.once"
+        ],
+        "{report:#}"
+    );
+    let (_, out, _) = p.heki(&["recommend"]);
+    let rows: Vec<&str> = (out.lines())
+        .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
+        .skip(2)
+        .take_while(|l| l.starts_with("    "))
+        .map(|l| l.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(
+        rows,
+        ["app.parse.looped", "app.parse.spread", "app.parse.once"],
+        "{out}"
+    );
 }
 
 #[test]
@@ -2772,4 +2863,165 @@ fn the_report_lists_the_contract_entries_that_match_nothing() {
         text.contains("\nContract entries that match nothing\n  - `targets` entry `pkg.model.Field.knd` of write-owners `fields` (from pyproject.toml:9; contract at pyproject.toml:7) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files; `pkg.model.Field.kind` exists\n"),
         "{text}"
     );
+}
+
+#[test]
+fn blind_spots_list_tests_samples_and_vendored_code_apart() {
+    let p = Project::new("recommend_blind_code_apart");
+    p.write("pyproject.toml", "[project]\nname = \"proj\"\n")
+        .write("proj/__init__.py", "")
+        .write(
+            "proj/jobs.py",
+            "def poll(client):\n    client.run()\n    client.stop()\n\n\n\
+             def ping(client):\n    client.run()\n    client.stop()\n\n\n\
+             async def serve(conn):\n    conn.send()\n\n\n\
+             def save(path, rows):\n    with open(path, \"w\") as f:\n        f.write(rows.dump())\n",
+        )
+        .write(
+            "proj/_vendor/lib.py",
+            "def read(stream):\n    stream.read()\n    stream.seek()\n    stream.close()\n",
+        )
+        .write(
+            "examples/demo.py",
+            "def show(x):\n    x.render()\n    x.render_more()\n    x.flush()\n",
+        )
+        .write(
+            "tests/test_jobs.py",
+            "async def test_poll(client):\n    client.run()\n    client.stop()\n",
+        );
+    let (_, report, _) = recommend_json(&p, &[]);
+    let listed: Vec<(&str, &str, bool)> = (report["blind_spots"]["unresolved"].as_array())
+        .unwrap()
+        .iter()
+        .map(|u| {
+            (
+                u["function"].as_str().unwrap(),
+                u["code"].as_str().unwrap(),
+                u["reaches_blocking"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    // The project's own code first: the call on an event loop, then the functions with the
+    // most calls; the rest after it, whatever its reach.
+    assert_eq!(
+        listed,
+        [
+            ("proj.jobs.serve", "own", false),
+            ("proj.jobs.ping", "own", false),
+            ("proj.jobs.poll", "own", false),
+            ("proj.jobs.save", "own", true),
+            ("tests.test_jobs.test_poll", "test", false),
+            ("examples.demo.show", "sample", false),
+            ("proj._vendor.lib.read", "vendored", false),
+        ],
+        "{report}"
+    );
+    let (_, out, _) = p.heki(&["recommend"]);
+    let rows: Vec<&str> = (out.lines())
+        .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
+        .skip(1)
+        .take_while(|l| l.starts_with("    "))
+        .collect();
+    // `ping` and `poll` call the same methods of a parameter of one name: one row.
+    let expected = [
+        "    function                   calls  async  loops  blocking  why",
+        "    proj.jobs.serve                1      1      0  -         parameter `conn` has no \
+         annotation (send)",
+        "    proj.jobs.ping and 1 more      4      0      0  -         parameter `client` has no \
+         annotation (run, stop)",
+        "    proj.jobs.save                 1      0      0  yes       parameter `rows` has no \
+         annotation (dump)",
+        "    3 row(s) in tests, samples or vendored code (tests.test_jobs.test_poll, \
+         examples.demo.show, proj._vendor.lib.read)",
+    ];
+    assert_eq!(rows, expected, "{out}");
+    // No contract is drawn from vendored code or samples.
+    let contracts = report["contracts"].to_string();
+    assert!(
+        !contracts.contains("_vendor") && !contracts.contains("examples"),
+        "{contracts}"
+    );
+}
+
+#[test]
+fn library_names_are_one_row_per_receiver_and_test_only_names_apart() {
+    let p = Project::new("recommend_blind_receivers");
+    p.write("pyproject.toml", "[project]\nname = \"app\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "app/ui.py",
+            "import widgets\n\n\nasync def draw(item):\n    panel = widgets.Panel(item)\n    \
+             widgets.Panel.draw(panel)\n    widgets.Panel.draw(panel)\n\n\n\
+             async def show(item):\n    widgets.render(item)\n",
+        )
+        .write(
+            "tests/test_ui.py",
+            "import widgets\n\n\nasync def test_reset():\n    widgets.reset()\n",
+        )
+        .write(
+            "examples/demo.py",
+            "import widgets\n\n\nasync def demo():\n    widgets.demo()\n",
+        );
+    let (_, report, _) = recommend_json(&p, &[]);
+    let codes: BTreeMap<&str, &str> = (report["blind_spots"]["uncatalogued"][0]["symbols"]
+        .as_array())
+    .unwrap()
+    .iter()
+    .map(|s| (s["symbol"].as_str().unwrap(), s["code"].as_str().unwrap()))
+    .collect();
+    assert_eq!(
+        codes,
+        BTreeMap::from([
+            ("widgets.Panel", "own"),
+            ("widgets.Panel.draw", "own"),
+            ("widgets.demo", "sample"),
+            ("widgets.render", "own"),
+            ("widgets.reset", "test"),
+        ]),
+        "{report}"
+    );
+    let (_, out, _) = p.heki(&["recommend"]);
+    let rows: Vec<&str> = (out.lines())
+        .skip_while(|l| !l.starts_with("  calls of packages heki's catalog does not cover: "))
+        .skip(2)
+        .take_while(|l| l.starts_with("    "))
+        .map(|l| l.trim_start().split("  ").next().unwrap())
+        .collect();
+    // The class and its method are one row, the constructor counted with it. A name only a
+    // sample calls is apart; a test's call to one waits on nothing `relax-async-in-tests` reports.
+    assert_eq!(
+        rows,
+        [
+            "widgets.Panel (2 names)",
+            "widgets.render",
+            "1 name(s) whose trial changes a report, called only in tests, samples or vendored \
+             code (widgets.demo)",
+            "and 1 more name(s) whose trial changes no report (widgets.reset)",
+        ],
+        "{out}"
+    );
+}
+
+#[test]
+fn a_module_heki_sees_none_of_gets_no_wall() {
+    let p = Project::new("recommend_wall_basis");
+    let three = |call: &str| -> String {
+        ["a", "b", "c"]
+            .iter()
+            .map(|f| format!("def {f}(x):\n    return {call}\n\n\n"))
+            .collect()
+    };
+    p.write("pyproject.toml", "[project]\nname = \"app\"\n")
+        .write("app/__init__.py", "")
+        .write("app/pure.py", &three("x + 1"))
+        .write(
+            "app/facade.py",
+            &format!("import fastnative\n\n\n{}", three("fastnative.run(x)")),
+        );
+    let (_, report, _) = recommend_json(&p, &[]);
+    let contracts = report["contracts"].to_string();
+    // Each function of `app.facade` calls a library name heki has no catalog entry for: nothing
+    // it saw backs a wall around it.
+    assert!(contracts.contains("app.pure"), "{contracts}");
+    assert!(!contracts.contains("app.facade"), "{contracts}");
 }

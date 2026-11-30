@@ -410,8 +410,21 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         })
         .map(|f| f.path.as_path())
         .collect();
-    let generated = contracts::generate(&discovery.index, &env.cfg, &declared, &current, &tests);
-    drop(tests);
+    let apart: FxHashSet<&Path> = (discovery.project.files.iter())
+        .filter(|f| {
+            tests.contains(f.path.as_path())
+                || blind_spots::Code::of(&f.rel, "") != blind_spots::Code::Own
+        })
+        .map(|f| f.path.as_path())
+        .collect();
+    let generated = contracts::generate(
+        &discovery.index,
+        &env.cfg,
+        &declared,
+        &current,
+        (&tests, &apart),
+    );
+    drop((tests, apart));
     // The annotation trial builds its index from the discovery index's files: the discovery
     // index is gone afterwards.
     let suggestions = types::suggest(&mut discovery, &current, diags, shown)?;
@@ -908,7 +921,7 @@ pub fn render_text(report: &RecommendReport, text: TextOptions) -> String {
         &report.analyzed,
         text,
     );
-    blind_spots::render(&mut out, &report.blind_spots, &report.root);
+    blind_spots::render(&mut out, &report.blind_spots);
     contracts::render(
         &mut out,
         &report.contracts,

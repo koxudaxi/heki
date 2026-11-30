@@ -1883,6 +1883,26 @@ impl<'i> Iterated<'_, 'i> {
             })
     }
 
+    /// Whether one instruction alone, besides copies, takes the display `display` or a copy of
+    /// it, so that no other one can store into it.
+    fn taken_once(&self, display: VarId) -> bool {
+        let held = aliases_of(self.f, [display]);
+        let in_phis = (self.f.blocks.iter().flat_map(|b| &b.phis))
+            .any(|phi| phi.incoming.iter().any(|(_, v)| held.contains(v)));
+        let takers = insts(self.f)
+            .filter(|inst| !matches!(inst.kind, InstKind::Copy { .. }))
+            .filter(|inst| {
+                let captured = inst.kind.comprehension_operands().map(|(_, c)| c);
+                (inst
+                    .kind
+                    .operands()
+                    .iter()
+                    .chain(captured.into_iter().flatten()))
+                .any(|v| held.contains(v))
+            });
+        !in_phis && takers.count() <= 1
+    }
+
     /// What a loop over `iterable` takes: the items of a display of string constants or of a
     /// module's tuple constant ([`TypeCtx::global_read_str_tuple`]), the keys or the pairs of a
     /// namespace (`vars(src)`, `src.__dict__`), the fields a class declares
@@ -1903,8 +1923,10 @@ impl<'i> Iterated<'_, 'i> {
             (wrappers.iter().rev()).try_fold(inner, |items, w| w.apply(items))
         };
         let mut wrappers: Vec<Wrapper> = Vec::new();
+        let mut chain: Vec<VarId> = Vec::new();
         let mut cur = iterable;
         for _ in 0..=Self::MAX_WRAPPERS {
+            chain.push(cur);
             // A parameter has no defining instruction; its annotation types it.
             if let Some(keys) = self.declared_keys(cur) {
                 return wrapped(&wrappers, Items::Named(keys));
@@ -1935,6 +1957,23 @@ impl<'i> Iterated<'_, 'i> {
                             .flatten()
                     });
                     let inner = Items::Constants(names.collect::<Option<_>>()?);
+                    return wrapped(&wrappers, inner);
+                }
+                // A dict display gives its constant keys when nothing else can add or remove
+                // one, in it or in a copy a wrapper made of it (`values = dict({"a": f});
+                // values.clear()`): each of them is only iterated or wrapped, or taken once
+                // (`ns.update({"a": f})`).
+                InstKind::DictLiteral { dst, entries } => {
+                    let unchanged =
+                        |v: VarId| self.holds_its_items(v, WRAPPERS) || self.taken_once(v);
+                    if !unchanged(*dst) || !chain.iter().all(|v| unchanged(*v)) {
+                        return None;
+                    }
+                    let keys = entries.iter().map(|e| match e {
+                        heki_ir::DictEntry::KeyValue { key, .. } => (self.constant)(*key),
+                        heki_ir::DictEntry::Unpack { .. } => None,
+                    });
+                    let inner = Items::Named(keys.collect::<Option<_>>()?);
                     return wrapped(&wrappers, inner);
                 }
                 InstKind::MakeGenExpr {

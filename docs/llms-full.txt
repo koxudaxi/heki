@@ -203,6 +203,7 @@ Contract reports are heuristic, so they are warnings until the table sets `fail 
 | Every change of `Order.items` is followed by `order_changed()` | `invalidation` | `targets = ["Order.items"]`, `invalidators = ["app.cache.order_changed"]` |
 | Code in `app.render` makes no blocking call | `effect-boundaries` | `scopes = ["app.render.*"]`, `forbid = ["blocking"]` |
 | Code in `app.render` reads no `Config` attribute except the ones listed | `effect-boundaries` | `scopes = ["app.render.*"]`, `read-universe = ["Config.*"]`, `allow-reads = ["Config.debug"]` |
+| Code in `app.core` sets no environment variable (`os.environ`, `os.putenv`), even through a callee | `effect-boundaries` | `scopes = ["app.core.*"]`, `forbid = ["writes-environment"]` |
 | `app.domain` imports nothing from `app.web`, even lazily or inside a function | `import-boundaries` (experimental) | `importers = ["app.domain.*"]`, `forbidden-imports = ["app.web", "app.web.*"]` |
 | Tests read the expected outputs under `tests/data/expected` only through the helper that stores them | `path-boundaries` (experimental) | `roots = ["tests/data/expected"]`, `scopes = ["tests.*"]`, `forbid = ["read", "copy", "list"]`, `sanitizers = ["tests.conftest.stored_expected"]` |
 
@@ -737,7 +738,7 @@ A `call-owners` target can end in an argument list and then names only the calls
 
 A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method or in-place operator the class inherits (`imports |= other`), and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](https://heki.koxudaxi.dev/configuration/#items-of-a-container-class); `MUT201`, heuristic, contract). With `unlisted-attributes = "report"`, the contract also reports a write of an attribute that no `write-owners` target names on an object of a class its targets cover, under the same allowed writers, and with `unresolved = "report"` such an attribute written on an object of unknown class, and an item stored or deleted on one (`box["k"] = v`), which may be one of the items (`MUT205`, heuristic, contract). With `unlisted-attributes = "inventory"` it also reports the attributes the class body declares and the class's own initializers set, so a table of every attribute of the contract classes can be checked for completeness. `allowed-writers-marked-by` and `allowed-writers-decorated-by` restrict the functions `allowed-writers` may name to the ones a list or a decorator marks, and `lint.inherited-contract-entries` reports a `Class.attr` entry declared only on a base class ([Entries that match nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing)).
 
-A `write-owners` or `read-owners` target can also name a name of a module's namespace: `app.api:run` is the `run` that `app.api` binds, and `app.api:*` every name it binds. An assignment, `del`, `setattr`, or `delattr` through the module object, and a store in a function that declares the name `global`, write it; `app.api.LIMIT`, `getattr(api, "LIMIT")`, and an import of the name with each use of what it binds read it ([Names of a module's namespace](https://heki.koxudaxi.dev/configuration/#names-of-a-modules-namespace); `MUT201`, `MUT203`, heuristic, contract). A `write-owners` target also names an attribute of a module or class outside the project by its full name, such as `sys.stdin`, `pathlib.Path.*`, or the entries `sys.modules["app.*"]`, so one contract keeps tests from patching them ([Symbols outside the project](https://heki.koxudaxi.dev/configuration/#symbols-outside-the-project)). A patch call writes what it replaces, as the assignment it stands for: `monkeypatch.setattr(api, "run", f)`, `monkeypatch.setattr("pkg.api.run", f)`, `mock.patch("pkg.api.run")` in a `with` or as a decorator, `mocker.patch.object(api.Client, "send")`, `monkeypatch.setitem(sys.modules, "pkg.api", m)` ([Patch calls](https://heki.koxudaxi.dev/configuration/#patch-calls); `MUT201`, heuristic, contract). A store or deletion through a project class object writes the class attribute the same way: `Client.send = f`, `setattr(Client, "send", f)`, `del Client.send`, and `delattr(Client, "send")`, through an import or a local (`MUT201`, heuristic, contract).
+A `write-owners` or `read-owners` target can also name a name of a module's namespace: `app.api:run` is the `run` that `app.api` binds, and `app.api:*` every name it binds. An assignment, `del`, `setattr`, or `delattr` through the module object, and a store in a function that declares the name `global`, write it; `app.api.LIMIT`, `getattr(api, "LIMIT")`, and an import of the name with each use of what it binds read it ([Names of a module's namespace](https://heki.koxudaxi.dev/configuration/#names-of-a-modules-namespace); `MUT201`, `MUT203`, heuristic, contract). A `write-owners` target also names an attribute of a module or class outside the project by its full name, such as `sys.stdin`, `pathlib.Path.*`, or the entries `sys.modules["app.*"]`, so one contract keeps tests from patching them ([Symbols outside the project](https://heki.koxudaxi.dev/configuration/#symbols-outside-the-project)). A target without a key, such as `os.environ`, counts every change of the mapping in place: item stores and `del`, `os.environ.update(...)`, `pop`, `setdefault`, `clear`, and `popitem`, so `targets = ["os.environ"]` with `allowed-writers = ["app.cli:main"]` names the one function that sets environment variables. A patch call writes what it replaces, as the assignment it stands for: `monkeypatch.setattr(api, "run", f)`, `monkeypatch.setattr("pkg.api.run", f)`, `mock.patch("pkg.api.run")` in a `with` or as a decorator, `mocker.patch.object(api.Client, "send")`, `monkeypatch.setitem(sys.modules, "pkg.api", m)`, `monkeypatch.setenv("DEBUG", "1")` (writes `os.environ["DEBUG"]`) ([Patch calls](https://heki.koxudaxi.dev/configuration/#patch-calls); `MUT201`, heuristic, contract). A store or deletion through a project class object writes the class attribute the same way: `Client.send = f`, `setattr(Client, "send", f)`, `del Client.send`, and `delattr(Client, "send")`, through an import or a local (`MUT201`, heuristic, contract).
 
 A `read-owners` target names an attribute outside the project the same way (`sys._getframe`): every load of it heki resolves reads it, and a name loaded only to be called there is a call (`MUT204`). Where a library object serves its attributes through `__getattr__` (heki's catalog lists them: `pytest.mark`, whose `MarkGenerator` makes a mark for any name not starting with an underscore), a name is read wherever it is loaded, also where it is called: `@pytest.mark.skip(reason="x")`, and `@mark.skipif(...)` after `from pytest import mark`, read `pytest.mark.skip` and `pytest.mark.skipif`, and the decorator call is a call of them too. A target without a glob that the analyzed files only call (`pytest.skip`) can never match a read: with `unmatched-contract-entries = "error"` it is reported, and the message says it names no read outside the project, only calls of it, and no library `__getattr__` heki knows serves it. Tier: heuristic, contract ([Symbols outside the project](https://heki.koxudaxi.dev/configuration/#symbols-outside-the-project); [`MUT203`](https://heki.koxudaxi.dev/rules/read-owner-violation/)).
 
@@ -1075,7 +1076,7 @@ The knowledge base names the calls that wait. Besides `requests` and `httpx.Clie
 
 A call through a module object resolves as the same call through an import of the module: `importlib.import_module("time")` and `__import__("time")` with a constant name (a relative one anchored at a constant package or at `__package__`), `sys.modules["time"]` with a constant key, and `getattr(m, "sleep")` on such a module. `__import__("a.b")` gives the package `a`, and the module `a.b` when it takes names: a tuple, or a list nothing changes before the call, fixes that. So `importlib.import_module("time").sleep(1)` in an `async def` is reported as `time.sleep(1)` is. A name, a package, or names to take that heki cannot fix leave the call unresolved, and `sys.modules["m"]` is taken to hold the module `m`. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
-A module variable of the standard library is an instance of the class its stub annotation declares, so a call through it resolves: `sys.stdout.write(...)`, `logging.root.getChild(...)`, `sys.modules[name].__name__`, and the names `from sys import stderr` binds. A catalog row for the variable's own member answers first (`os.environ.copy`, `unittest.mock.patch.dict`), a project module that stores the variable's name (`sys.stdout = Tee()`) keeps it unresolved, and the stubs give types only, never an effect: a method of the declared class gets one from a catalog row under its exact name, or from a `[[tool.heki.ecosystem]]` entry for it (`typing.TextIO.write`). An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
+A module variable of the standard library is an instance of the class its stub annotation declares, so a call through it resolves: `sys.stdout.write(...)`, `logging.root.getChild(...)`, `sys.modules[name].__name__`, and the names `from sys import stderr` binds. Passed on as it is, the variable has that class where a catalog row tests an argument's class: `logger.add(sys.stderr)` adds a stream sink, which opens no file. A catalog row for the variable's own member answers first (`os.environ.copy`, `unittest.mock.patch.dict`), a project module that stores the variable's name (`sys.stdout = Tee()`) keeps it unresolved, and the stubs give types only, never an effect: a method of the declared class gets one from a catalog row under its exact name, or from a `[[tool.heki.ecosystem]]` entry for it (`typing.TextIO.write`). An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
 The typeshed stubs of `dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six` and `tensorflow` are bundled, so a call on what these libraries return resolves with no stubs installed: `parser.isoparse(text).isoformat()`, `six.ensure_str(value).upper()`, `load_workbook(path).copy_worksheet(sheet).title`, and an attribute of a value annotated with a library class (`ValidationError.message`). The types are those of the release range the stubs describe (assumption R10 in `ARCHITECTURE.md`). They give types and signatures only, never an effect: a catalog row or a `[[tool.heki.ecosystem]]` entry answers first, a project module of the same name is the project's, and a library class with a lowercase name (`pexpect.spawn(...)`) stays untyped. An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
@@ -1324,7 +1325,7 @@ app/render.py:5:19: EFF201 (effect-boundary-violation) [error, heuristic] `rende
 Found 1 diagnostic(s) in 3 file(s).
 ```
 
-The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `writes-targets`, `reads-targets`, `calls`, and `reads-environment`. [`effect-boundaries`](https://heki.koxudaxi.dev/configuration/#effect-boundaries) lists them all with their extra keys.
+The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `writes-targets`, `reads-targets`, `calls`, `reads-environment`, and `writes-environment` (calling `os.putenv`, or changing an entry of `os.environ`, directly, through a callee, or with `monkeypatch.setenv`). [`effect-boundaries`](https://heki.koxudaxi.dev/configuration/#effect-boundaries) lists them all with their extra keys.
 
 `write-targets`, `write-universe`, and `allow-writes` take the targets `write-owners` takes, also the items of a project class that derives from a builtin `dict`, `list`, or `set` (`Imports[*]`, `Imports["typing"]`). An attribute pattern such as `Model.*` never names the items, so a boundary that guards them lists them on their own.
 
@@ -1781,8 +1782,8 @@ every exact group, and `--focus types --diff` prints them as a patch
 ## What it prints
 
 - **The project**: the root, and the files and functions analyzed.
-- **The takeaways**: at most three numbered lines, one of each kind: the quickest safety win,
-  the smallest wall for a coding agent, and the biggest blind spot. Each repeats what a part
+- **The takeaways**: at most four numbered lines, one of each kind: the quickest safety win,
+  the smallest wall for a coding agent, the types to apply, and the biggest blind spot. Each repeats what a part
   further down says, names that part, and ends with the command or the setting that acts on it.
   A kind with nothing behind it has no line ([below](https://heki.koxudaxi.dev/recommend/#the-takeaways)).
 - **Reports now**: what `heki check` prints with the configuration, as exact and heuristic
@@ -1872,10 +1873,16 @@ with the same lines:
   into its scopes (`effect-boundaries`), then the one with the fewest targets. With
   `fail-on = "warning"`, its reports fail `heki check` without `fail = true`. Without a
   candidate (when the block sets `src`, for one), there is no line.
+- **Types to apply**: the exact groups of "Types the code already keeps", with
+  `heki recommend --focus types --diff | git apply`, the command that adds their annotations:
+  an annotation is an edit of the program, so it is never in the block, and this line is the way
+  to it.
 - **Biggest blind spot**: a source root the block adds, with its `src` key. Otherwise the part
   of "What heki cannot see" with the most calls among those something you can write removes:
   the calls of library names without a catalog entry (an `[[tool.heki.ecosystem]]` entry, for a
-  name whose effects you know), the calls of names heki's catalog lacks in packages it covers
+  name whose effects you know; the name it gives is one whose trial changes a report, of the
+  project's own code, called on an event loop, with the most calls, each key in turn), the calls
+  of names heki's catalog lacks in packages it covers
   (an entry in heki's catalog, asked for at its issue tracker), and the calls heki does not
   resolve through a parameter without annotation or a value annotated `Any` or `object` (an
   annotation naming the class). The other calls heki does not resolve, and the functions with
@@ -1891,6 +1898,17 @@ For each call it says how many are awaited, how many may hold up an event loop (
 an `async def` or in a function one runs on its thread), and how many run in a loop or below
 one.
 
+Calls in test code (as `relax-async-in-tests` finds it), in examples and documentation code (below
+an `examples/`, `example/`, `samples/`, `sample/`, `demos/`, `demo/`, `docs/`, or `doc/`
+directory), and in vendored code (below a `_vendor/`, `vendor/`, `_vendored/`, `vendored/`,
+`third_party/`, `_third_party/`, or `thirdparty/` directory) are listed apart, after the
+project's own code, and never dropped: the JSON gives each name and group its `code` (`own`,
+`test`, `sample`, `vendored`), and the text counts them on a line with the first few. The rows
+are ranked by keys that are counts or facts, each only breaking the ties of the one before,
+never by a weight: an execution boundary first (calls on an event loop), then the most
+receivers, then the most calls. A loop is no key for library names: a library call in a loop is
+as often in-memory work as a query.
+
 - **Calls of packages heki's catalog does not cover**, by the name an entry of
   `[[tool.heki.ecosystem]]` needs (entries are looked up by that exact name, without
   inheritance or aliases). heki takes such a call to have no effect. For the 64 names with the
@@ -1898,10 +1916,15 @@ one.
   database query (`effects = ["blocking_net", "db_query"]`) and says what `heki check` would
   then print through it, exact and heuristic: "if it waits" (`EFF101`) and "if it sends a query"
   (`EFF103`). heki cannot know what a library call does, so no entry enters the block, and the
-  trial's counts are kept out of every count of reports: add an entry if you know what the call
-  does. The text lists the names whose trial changes a report, the most exact reports first,
-  then the most heuristic ones, then by reach, and counts the others on a line each: the names
-  whose trial changes no report, with the first few by reach, and the names not tried.
+  trial's counts are kept out of every count of reports, and of the ranking: what heki would
+  report if the call waited says nothing of whether it does. Add an entry if you know what the
+  call does. The names the project's own code calls are tried first. The text lists the names
+  whose trial changes a report, one row per receiver (a class with the methods of it called, a
+  name another listed name extends being a class, or a module with the functions of it called;
+  a row of several names says how many, and the JSON lists them), those called on an event loop
+  first, then the most calls; the names only code listed apart calls are counted on a line. It
+  counts the others on a line each: the names whose trial changes no report, with the first few
+  by reach, and the names not tried.
 - **Names heki's catalog lacks in packages it covers**: the same, for the names the trial shows
   heki would report through. If such a call waits or sends a query, report it at heki's issue
   tracker: the catalog should list it.
@@ -1910,8 +1933,18 @@ one.
   name nothing heki sees binds, a protocol whose implementations heki cannot list, a call's
   result or an attribute heki gives no class, a method named at run time, more implementations
   than heki follows, or a member heki does not find. An annotation would resolve most of them;
-  an annotation is an edit of the program, so none enters the block. The text lists the calls in
-  test code, as `relax-async-in-tests` finds it, after the others, and counts those it leaves out.
+  an annotation is an edit of the program, so none enters the block. The list (the JSON's
+  `unresolved`, the first 50 of the project's own code, then the first 50 of the code listed
+  apart) holds the project's own code first, then by function: a function with calls on an
+  event loop first, then the one with the most calls in loops (heki resolves no function there,
+  so the loop rules cannot see what the call repeats per item), then the one with the most
+  groups (values heki gives no class, one per reason and parameter), then the most calls; a
+  function's groups stay together.
+  `reaches_blocking` says whether the function reaches a blocking effect heki sees. The text
+  prints one row per function, its reasons joined, and one row for the functions of one file
+  whose groups say the same (the same receiver, as far as heki can tell: `f and 2 more`), with a
+  `blocking` column for `reaches_blocking`; the rows of code listed apart are counted on a line,
+  and the groups past the list on another.
 - **Source roots**: a directory below the project root, neither a source root nor a regular
   package (a directory with `__init__.py` is imported by its own name, so heki never takes one
   for a source root), below which the dotted path of an import that names no project module is a
@@ -1974,11 +2007,15 @@ Candidates are drawn from what the code does, never from names:
   `forbid = ["blocking"]`; a package whose every module qualifies is one scope, which names the
   package's own module and the modules below it (`["pkg:*", "pkg.*:*"]`), also when it has no
   `__init__.py` yet. A scope has at least three functions. A package holding test code names its
-  other modules one by one, not by a wildcard.
+  other modules one by one, not by a wildcard. A module each function of which reaches code heki
+  does not see (a facade over a native extension, for one) does not qualify: nothing heki saw
+  would back the wall.
 
 No candidate is drawn from a module holding test code, as `relax-async-in-tests` finds it: a
 test file, or a file defining a `test_*` function or method (a test class in Django's
-`tests.py`, for one). Its classes get no ownership contract and its functions no boundary. Nor
+`tests.py`, for one), nor from examples and documentation code or vendored code (as "What heki
+cannot see" finds them): none of them is the program's code. Its classes get no ownership
+contract and its functions no boundary. Nor
 is one drawn from a module whose name, taken from its path, has a character a pattern cannot
 spell literally: a `:`, or glob syntax (`routes/[id].py`).
 
@@ -2141,7 +2178,8 @@ heki recommend (experimental) on .: 4 file(s), 13 function(s)
 
 1. Quickest safety win: fix EFF101 at app/api.py:5 (get_user), the one exact report of a bug shown now, through 4 place(s): heki check app (Reports now)
 2. Smallest wall for a coding agent: the effect-boundaries table "app.report without blocking calls" (medium): 3 function(s) of app.report reach no blocking call heki sees; with fail = true, heki check fails on an edit that makes one reach a blocking call (Contract candidates; the table is in the keys at the end)
-3. Biggest blind spot: 1 call(s) of 1 library name(s) without a catalog entry, which heki takes to have no effect, such as stripe.Charge.create; an [[tool.heki.ecosystem]] entry for a name whose effects you know removes it (What heki cannot see)
+3. Types to apply: 2 exact group(s) of read-only parameters whose annotation can say so; heki recommend app --focus types --diff | git apply adds them (Types the code already keeps)
+4. Biggest blind spot: 1 call(s) of 1 library name(s) without a catalog entry, which heki takes to have no effect, such as stripe.Charge.create; an [[tool.heki.ecosystem]] entry for a name whose effects you know removes it (What heki cannot see)
 
 Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld, 4 heuristic rule(s) off
 
@@ -2307,7 +2345,7 @@ changes meaning.
 | `runs` | the analyses the report was computed from: `discovery`, then `annotation-trial` (the files of the suggestions analyzed again with their edits) when there was a suggestion to try, `source-roots` (the source-root trial) and `hypothetical-catalog` (the trial of library names) when they ran, `contract-trial` when it tried a contract candidate (none when the block sets `src`, or when every candidate is past the places of its kind), `pattern-trial` when a block shown has a class pattern to try, and `verification` when the block adds rules or contracts and does not set `src` |
 | `reports_now` | the counts of "Reports now", and `failing`: the reports shown (with a baseline, the regressions) that make `heki check` fail at the configuration's `fail-on` |
 | `open_premises` | the counts of "What keeps reports heuristic": by code; by premise or condition and cause, with what the cause states, what closes it, the reports, the reports it is the only open cause of, and the first 50 reports; the sets of causes that reports leave open together |
-| `blind_spots` | the counts of "What heki cannot see": the calls of library names without a catalog entry, by package and name, with what the trial run found; the names heki's catalog lacks in packages it covers; the calls heki does not resolve, by function and reason; the source-root candidates and their trials; the functions with an A1 hazard; the totals |
+| `blind_spots` | the counts of "What heki cannot see": the calls of library names without a catalog entry, by package and name, with what the trial run found; the names heki's catalog lacks in packages it covers; the calls heki does not resolve, by function and reason; each name and group with its `code` (`own`, `test`, `sample`, `vendored`), and each group with `reaches_blocking`; the source-root candidates and their trials; the functions with an A1 hazard; the totals |
 | `rules` | each rule of "Rules worth enabling here": its metadata, the reports it would add, its published measurement, whether the block enables it, and why |
 | `contracts` | each block the configuration block declares, the first 3 of each kind (`--all`: every one): its kind, its targets (or the packages and modules of its scopes), the candidates it stands for, its entry, confidence, evidence, what the trial reported for its candidates, the class patterns tried with what the pattern trial reported and whether the block names them, and caveats |
 | `contracts_not_shown` | per kind, the blocks past the first 3 and the candidates they stand for |
@@ -4148,17 +4186,27 @@ def test_run(monkeypatch, mocker):
     monkeypatch.setattr("pkg.api.run", fake)        # the same
     mocker.patch.object(api.Client, "send")         # writes pkg.api.Client.send
     monkeypatch.setitem(sys.modules, "pkg.api", m)  # writes sys.modules["pkg.api"]
+    monkeypatch.setenv("DEBUG", "1")                # writes os.environ["DEBUG"]
 
 
 @mock.patch("pkg.api.run")                          # writes pkg.api:run in test_other
 def test_other(run): ...
 ```
 
-- The calls are pytest's `monkeypatch.setattr`, `delattr`, `setitem`, and `delitem`,
-  `unittest.mock.patch`, `patch.object`, `patch.dict`, and `patch.multiple`, and pytest-mock's
-  `mocker.patch`, `mocker.patch.object`, `mocker.patch.dict`, `mocker.patch.multiple`, and
-  `mocker.spy`. `delattr` and `delitem` are deletions, `patch.dict` changes the container's
-  items in place.
+- The calls are pytest's `monkeypatch.setattr`, `delattr`, `setitem`, `delitem`, `setenv`, and
+  `delenv`, `unittest.mock.patch`, `patch.object`, `patch.dict`, and `patch.multiple`, and
+  pytest-mock's `mocker.patch`, `mocker.patch.object`, `mocker.patch.dict`,
+  `mocker.patch.multiple`, and `mocker.spy`. `delattr`, `delitem`, and `delenv` are deletions,
+  `patch.dict` changes the container's items in place, and `setenv` and `delenv` write the
+  entry of `os.environ` they name, as `setitem(os.environ, ...)` and `delitem(os.environ, ...)`
+  do.
+- An argument passed by keyword counts as the one in its position
+  (`mock.patch(target="pkg.api.run")`, `monkeypatch.setattr(pkg.api, name="run", value=f)`,
+  `monkeypatch.setenv(name="DEBUG", value="1")`).
+- `patch.dict(d, values)` stores items into `d` as a subscript store does: into a namespace
+  (`vars(obj)`, `obj.__dict__`, `vars(module)`), the names the keys of `values` and the
+  keywords give; into a container of unknown class, items heki cannot tie (an unresolved
+  write).
 - A dotted string names its object by the longest prefix that is a module of the project, then
   attributes, as pytest and `mock` resolve it: `"pkg.api.run"` is the `run` of `pkg.api`, and
   `"pkg.api.Client.send"` the class attribute `send` of `pkg.api.Client`. A string whose
@@ -4211,10 +4259,15 @@ forbidden-readers = ["pkg.parser.*"]
 - A `write-owners` target counts an assignment, `del`, `setattr`, and `delattr` of the
   attribute through the module or class object (`sys.stdin = f`, `pathlib.Path.home = g`;
   `pathlib.Path.*` names every attribute of the class), not through an instance of the class.
-  An entry target (`sys.modules["pkg.*"]`) counts a store or deletion of an entry under a
-  constant key its key glob matches (`sys.modules["pkg.api"] = m`, `del sys.modules[KEY]`); a
-  target without a key (`sys.modules`) counts these too, as a `Class.attr` target counts the
-  changes of the container the attribute holds.
+  An entry target (`sys.modules["pkg.*"]`, `os.environ["DEBUG"]`) counts a change of an entry
+  under a constant key its key glob matches: a store or deletion (`sys.modules["pkg.api"] = m`,
+  `del sys.modules[KEY]`), and `pop`, `setdefault`, and the patch calls naming the key
+  (`monkeypatch.setenv("DEBUG", "1")`). A target without a key (`sys.modules`, `os.environ`)
+  counts every change of the container in place, as a `Class.attr` target counts the changes of
+  the container the attribute holds: these, a store under a computed key, and the container's
+  in-place methods (`os.environ.update(...)`, `pop`, `setdefault`, `clear`, `popitem`, `|=`,
+  `sys.path.append(d)`), through the module attribute, an alias of it, or a name imported from
+  it (`from os import environ`). A copy (`os.environ.copy()`) is another container.
 - A `call-owners` target counts the calls of the symbol, a `read-owners` target every other load
   of it: `return sys._getframe`, `getframe = sys._getframe`, and an import binding it (`from sys
   import _getframe`, at the import, in the function or the module body running it). A name
@@ -4397,6 +4450,7 @@ import-probes = "report"
 | `reads-targets` | reading a `read-targets` attribute |
 | `calls` | calling a `call-targets` function or class |
 | `reads-environment` | reading the environment the program runs in: calling or reading what the ecosystem catalog tags `environment` (below), and import probes with `import-probes = "report"` |
+| `writes-environment` | changing the environment variables of the process: calling `os.putenv` or `os.unsetenv`, and changing an entry of `os.environ` or `os.environb` (below) |
 
 Outside the project, `call-targets` and `read-targets` entries name symbols by their full dotted
 name, starting with the top-level module: `os.getenv` matches a call of `os.getenv` (also
@@ -4463,14 +4517,39 @@ A name heki cannot tell (a parameter, `"pkg" + name`, a namespace package withou
 `__init__.py`) stays a read of the environment, and so does an import of a module the project
 does not have. A `call-targets` entry naming `importlib.import_module` matches every call of it.
 
+`writes-environment` needs no targets either. A variable the process sets for itself is
+inherited by every child process it starts later, and a change through `os.environ` is also
+what every later `os.getenv` reads (`os.putenv` changes the process environment only, not
+`os.environ`), so a library function that sets one changes what code far from it does,
+depending on the order the calls ran in. Binding another mapping to the name
+(`os.environ = {}`) changes no variable and is not reported. The
+ecosystem catalog tags the calls `os.putenv` and `os.unsetenv`, and the mappings `os.environ`
+and `os.environb`, whose entries a function changes by an item store or `del`, by an in-place
+method (`update`, `pop`, `setdefault`, `clear`, `popitem`, `|=`), or by a patch call of a test
+(`monkeypatch.setenv`, `monkeypatch.delenv`, `monkeypatch.setitem(os.environ, ...)`,
+`mock.patch.dict(os.environ, ...)`). A copy (`os.environ.copy()`, `{**os.environ, "K": v}`)
+passed to a child process as `env=` writes nothing. `allowed-callees` names the callees that
+may set the environment (a project function outside the scopes, or `os.putenv` itself); a
+function the scopes select is checked itself, whatever `allowed-callees` says. One report per
+scope function names the first write it reaches and counts every one.
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "library-sets-no-env"
+scopes = ["app.core.*"]
+forbid = ["writes-environment"]
+allowed-callees = ["app.proc:run_child"]
+```
+
 - Each scope function is checked through any number of calls.
 - A module body, what runs when the module is imported, is checked only where a scope names
   `<module>` itself: `pkg.gen:<module>` (the body of `pkg.gen`), `pkg.*:<module>` (of every
   module under `pkg`), `pkg.gen.<module>`, or `<module>` (of every module). `pkg.*` and
   `pkg.gen:*` keep naming the functions only. The body is checked as a scope function is (its
   module-level reads, calls, import probes, and writes), and the bodies of its classes, which
-  run with it, count for what they take from outside the project (environment reads, import
-  probes, and the external `call-targets` and `read-targets`), not for their other effects.
+  run with it, count for what they take from outside the project (environment reads and
+  writes, import probes, and the external `call-targets` and `read-targets`), not for their
+  other effects.
   Reports name it `<module>`.
 - A violation inside another scope function is reported there only, once.
 - One report per scope function and forbidden kind (or target) stands for every distinct site of
@@ -7318,8 +7397,11 @@ Exact claims hold in every run consistent with eight assumptions
 - **R6**: a library call's argument is a value it waits on (a nonzero sleep, a host name to look
   up) unless heki establishes otherwise, and so are the arguments that opened the connection it
   runs on (a SQLAlchemy engine or another DB-API connection opened from a URL heki does not
-  know waits). `sqlite3.connect` is the one exception, as its in-memory form is common: a SQLite
-  connection waits only when heki establishes that it was opened on a file. In the same way, an
+  know waits). `sqlite3.connect` is an exception, as its in-memory form is common: a SQLite
+  connection waits only when heki establishes that it was opened on a file. So is loguru's
+  `logger.add`: a sink opens a file on every call only when heki establishes a path (a string or
+  a path object), as a function, a lambda, or a stream of a class heki does not know opens none.
+  In the same way, an
   argument selects none of the cases of its call's catalog entry unless heki establishes
   otherwise, so the call has the entry's own effects: `open(name)` opens a path, not a file
   descriptor, and `openai.OpenAI(http_client=client)` makes a client of its own.
@@ -7766,7 +7848,8 @@ heki infers:
 - a module variable of the standard library as an instance of the class its stub annotation
   declares, followed once to that class's members (`sys.stdout.write(...)` calls
   `typing.TextIO.write`, `logging.root.getChild(...)` gives a `Logger`, `sys.modules[name]` a
-  module), unless the catalog lists the member under the variable's own name
+  module) and, passed on as it is, to the catalog's tests of an argument's class
+  (`logger.add(sys.stderr)`), unless the catalog lists the member under the variable's own name
   (`os.environ.copy`), which answers first, or a project module stores the variable's name
   through a receiver of no class heki knows (`sys.stdout = Tee()`); a variable of either of two
   classes, or annotated with no class (`Final` alone), stays the object it names;
@@ -9436,8 +9519,10 @@ A call in `async def` that always runs a network, database, subprocess, or sleep
 
 ## What it does
 Checks `async def` functions that reach a blocking call on the event loop, directly or through
-synchronous helpers: network I/O (`requests`, `httpx.Client`, `urllib`, the synchronous `xinference_client.RESTfulClient`
-and its model handles, the `execute()` of a supabase-py / postgrest query), host name lookups
+synchronous helpers: network I/O (`requests`, `httpx.Client`, `urllib`, `curl_cffi.requests` and its
+`Session`, the synchronous `xinference_client.RESTfulClient`
+and its model handles, the `execute()` of a supabase-py / postgrest query), the synchronous
+Playwright API, which waits for its driver process (`sync_playwright()`, `Page.goto(...)`), host name lookups
 (`socket.getaddrinfo` / `gethostbyname` / `getfqdn`; the event loop has `loop.getaddrinfo()`;
 `getaddrinfo` with the `AI_NUMERICHOST` flag only parses an address and is not reported),
 database drivers
@@ -9534,7 +9619,8 @@ It does not report:
   analyzed);
 - `async` APIs, also where they are not awaited directly (`async with`, `asyncio.gather`,
   `asyncio.wait_for`): `httpx.AsyncClient`, `aiohttp`, `redis.asyncio`, SQLAlchemy's
-  `AsyncSession`, psycopg's `AsyncConnection`, pymongo's `AsyncMongoClient`, ...;
+  `AsyncSession`, psycopg's `AsyncConnection`, pymongo's `AsyncMongoClient`, curl_cffi's
+  `AsyncSession`, the asynchronous Playwright API, ...;
 - clients that connect on first use (`redis.Redis(...)`, `pymongo.MongoClient(...)`, except
   that a `mongodb+srv://` URI literal is resolved in the constructor unless `connect=False`,
   `pymysql.connect(..., defer_connect=True)`, `sqlalchemy.create_engine(...)`) and calls that
@@ -9759,9 +9845,13 @@ Checks `async def` functions that reach blocking local filesystem I/O: `open(...
 `pathlib.Path.read_text` / `write_text` / `read_bytes` / `write_bytes` / `open`, `os.listdir`,
 `os.scandir`, iterating `os.walk(...)`, `shutil` copies and removals, file metadata (`os.stat`,
 `os.path.exists` / `isfile` / `isdir` / `realpath`, `pathlib.Path.exists` / `stat` / `is_file` /
-`is_dir` / `resolve`, Starlette's `StaticFiles.lookup_path`), and the pandas file readers
+`is_dir` / `resolve`, Starlette's `StaticFiles.lookup_path`), the pandas file readers
 (`pd.read_csv(path)`; one given a URL literal downloads it and is `EFF101`, one given an
-`io.StringIO` / `io.BytesIO` buffer does no I/O). It follows the same boundary,
+`io.StringIO` / `io.BytesIO` buffer does no I/O), zip archives (`zipfile.ZipFile(path)` and the
+reads of its members; over an `io.BytesIO` buffer only extracting a member touches the file
+system), a loguru sink naming a file (`logger.add("out.log")`; a stream such as `sys.stderr`, a
+buffer, or a `logging` handler opens nothing, and emitting a record is logging, which the
+rules leave out), and a rich console saving its recording (`Console.save_html(path)`). It follows the same boundary,
 offload, and guard rules as `EFF101`, generators, offloading decorators, and calls that cannot
 run (in a loop over an empty iterable, say) included: `await
 in_thread(self.open) if isinstance(self._input, PathLike) else self.open()` is not reported
@@ -11573,7 +11663,8 @@ count for a read.
   `pkg.*:<module>`, `pkg.gen.<module>`, or `<module>` for every module. A pattern naming the
   module (`pkg.*`, `pkg.gen:*`) does not cover its body. The body is searched as a function
   is, and the bodies of its classes, which run with it, count for what they take from outside
-  the project (`reads-environment`, and the external `call-targets` and `read-targets`); their
+  the project (`reads-environment`, `writes-environment`, and the external `call-targets` and
+  `read-targets`); their
   other effects (calls of project functions, blocking calls, writes and reads of target
   attributes) do not count.
 - `forbid` lists the forbidden effects:
@@ -11629,6 +11720,19 @@ count for a read.
     `__init__` heki cannot read, may lead it to an installed module. A relative name is
     anchored at `package` (a text, or the module's own `__package__` or `__name__`). Inside a
     `try` that takes an `ImportError`, such a call still counts;
+  - `writes-environment`: changing the environment variables of the process: a call the
+    ecosystem catalog tags `environment_write = "call"` (`os.putenv`, `os.unsetenv`), and a
+    change of an entry of a mapping it tags `environment_write = "items"` (`os.environ`,
+    `os.environb`): an item store or `del` (`os.environ["K"] = v`, also through an alias or
+    `from os import environ`), the mapping's in-place methods (`update`, `pop`, `setdefault`,
+    `clear`, `popitem`, `|=`), and the patch calls of tests (`monkeypatch.setenv`,
+    `monkeypatch.delenv`, `monkeypatch.setitem(os.environ, ...)`, `mock.patch.dict(os.environ,
+    ...)`). A copy (`os.environ.copy()`, `{**os.environ, "K": v}`) is a new mapping: changing
+    it writes nothing, and neither does binding another mapping to the name (`os.environ =
+    {}`). Code that sets a variable for the whole process makes every child process started
+    later, and, through `os.environ`, every later `os.getenv` (`os.putenv` leaves
+    `os.environ` as it was), depend on the order the code ran in; a function that builds an
+    environment for a child process passes a copy (`env=`) instead;
   - `mutates-params`: mutating a parameter, its attributes, or its contents, also an object it
     holds as an item or an element (`p["k"].append(x)`, `for row in p: row.clear()`), directly
     or through a shallow copy of it (`dict(p)["k"].append(x)`), unless the function gave that
@@ -11697,8 +11801,9 @@ count whatever its arguments are, so `__repr__` calling `save(text, io.StringIO(
 
 A violation is reported once per scope function and forbidden effect (or write, read, or call
 target; a `write-universe` write once per written `Class.attr`; every environment read of
-`reads-environment` together), at the call in the scope function that starts the shortest chain
-(or at the blocking call, write, read, call, or import itself),
+`reads-environment` together, and every environment write of `writes-environment`), at the
+call in the scope function that starts the shortest chain (or at the blocking call, write,
+read, call, or import itself),
 with the chain as related information; `mutates-params` is reported at the function's
 definition. The report counts every distinct site of that kind the scope function reaches
 (`sites` in JSON; for `mutates-params`, every change of a parameter, in the body making it), so
@@ -11832,12 +11937,13 @@ No automatic fix.
   - `name`: the boundary name, used in messages and in the diagnostic target
     (`pure-render:blocking_net`, `pure-render:DataModel.fields` for a write,
     `pure-render:reads:DataModel.fields`, `pure-render:calls:GenerationStore.*`,
-    `pure-render:reads-environment`, `pure-render:mutates-params`), so a read and a write of one
+    `pure-render:reads-environment`, `pure-render:writes-environment`,
+    `pure-render:mutates-params`), so a read and a write of one
     field are two reports.
   - `scopes`: modules, classes, or functions (dotted names or globs).
   - `forbid`: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     `blocking-sync`, `sleep`, `blocking`, `mutates-params`, `writes-targets`, `reads-targets`,
-    `calls`, `reads-environment`.
+    `calls`, `reads-environment`, `writes-environment`.
   - `write-targets`: `Class.attr` entries for `writes-targets` (required with it).
   - `read-targets`: `Class.attr` entries for `reads-targets` (required with it), or attributes of
     modules outside the project by their full name.
@@ -13704,19 +13810,24 @@ Use instead:
 ```python
 import sqlite3
 
+CHUNK = 500
+
 
 def names(cursor: sqlite3.Cursor, ids: list[int]) -> list[str]:
-    if not ids:
-        return []
-    marks = ",".join("?" * len(ids))
-    cursor.execute(f"SELECT id, name FROM users WHERE id IN ({marks})", ids)
-    name_of = dict(cursor.fetchall())
+    name_of: dict[int, str] = {}
+    for start in range(0, len(ids), CHUNK):
+        chunk = ids[start : start + CHUNK]
+        marks = ",".join("?" * len(chunk))
+        cursor.execute(f"SELECT id, name FROM users WHERE id IN ({marks})", chunk)
+        name_of.update(cursor.fetchall())
     return [name_of[i] for i in ids]  # `KeyError` for an unknown ID (the loop: `TypeError`)
 ```
 
-The query returns each matching row once and in no particular order, so the result is rebuilt
-from the IDs: in their order, with repeated IDs repeated. A database caps the number of
-parameters in one statement; split a long list of IDs into chunks.
+Fetch only the keys the loop asks for: not the whole table, also when the input is a single key.
+A database caps the number of parameters in one statement, so send the keys in
+chunks of a bounded size. A query returns each matching row once and in no particular order, so
+rebuild the result from the keys: in their order, with repeated keys repeated and missing keys
+handled as the loop handled them.
 
 ## Known limitations
 A call through a name the project binds to another object in a way `EFF101` lists among its
