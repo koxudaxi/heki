@@ -2231,9 +2231,8 @@ A directory below the project root is analyzed as given and misses what its call
 root.
 
 A diagnostic sits where the problem shows, which is often not the file that was edited. In the
-[first example](https://heki.koxudaxi.dev/#a-bug-found-with-no-configuration) of the overview, adding
-`requests.get` to `app/users.py` makes `EFF101` report at `app/api.py`, in the `async def` that
-reaches it through two helpers. To see the diagnostics an edit can have caused, pass the edited
+[example](https://heki.koxudaxi.dev/#example) of the overview, adding `@lru_cache` to `base_headers` in
+`app/config.py` makes `MUT114` report at `app/api.py`, where the dict it returns is changed. To see the diagnostics an edit can have caused, pass the edited
 files to `--touched`, or name them as paths: heki still analyzes the project, and shows only the
 diagnostics whose `path` or any `related[].path` is one of them, so the report in `app/api.py`
 stays while `app/users.py` is the only edited file. The summary, the exit code, and every output
