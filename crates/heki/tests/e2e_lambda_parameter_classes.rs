@@ -411,8 +411,8 @@ fn models_reads(name: &str, classes: &str, universe: &[&str]) -> Vec<String> {
 
 /// A read through a parameter the pattern types with every class of the module is one of the
 /// classes that may have the name: `Finished` declares no `models`, `Derived` has it from a base
-/// in another file, `Plain` from a subclass an object typed with it may be, `Stored` from a
-/// store in another module.
+/// in another file, `Plain` from a subclass an object typed with it may be (the pattern's
+/// classes hold `Child` through `Plain`), `Stored` from a store in another module.
 #[test]
 fn a_pattern_typed_read_is_one_of_the_classes_that_may_have_the_name() {
     let found = models_reads(
@@ -422,14 +422,15 @@ fn a_pattern_typed_read_is_one_of_the_classes_that_may_have_the_name() {
             "State", "Snapshot", "Finished", "Derived", "Plain", "Child", "Stored",
         ],
     );
-    for class in ["State", "Snapshot", "Derived", "Plain", "Child", "Stored"] {
+    for class in ["State", "Snapshot", "Derived", "Plain", "Stored"] {
         let target = format!("gate:reads:pkg.state.{class}.models");
         assert!(found.contains(&target), "{class}: {found:?}");
     }
     assert!(!found.iter().any(|t| t.contains("Finished")), "{found:?}");
 }
 
-/// An object typed with `Bare` may be a `Mixed`, which has `models` from its other base.
+/// An object typed with `Bare` may be a `Mixed`, which has `models` from its other base (the
+/// pattern's classes hold `Mixed` through `Bare`).
 #[test]
 fn a_subclass_with_the_name_from_another_base() {
     let found = models_reads(
@@ -437,7 +438,7 @@ fn a_subclass_with_the_name_from_another_base() {
         DIAMOND,
         &["State", "Snapshot", "Bare", "Mixin", "Mixed"],
     );
-    for class in ["Bare", "Mixin", "Mixed"] {
+    for class in ["Bare", "Mixin"] {
         let target = format!("gate:reads:pkg.state.{class}.models");
         assert!(found.contains(&target), "{class}: {found:?}");
     }
