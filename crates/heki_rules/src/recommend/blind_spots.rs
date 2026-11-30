@@ -14,6 +14,7 @@ use crate::contracts::{ConfiguredName, configured_names};
 use crate::project::{ParsedFile, Project, display_path, module_of, parse_source, rel_posix};
 use heki_ast::LineIndex;
 use heki_diagnostics::{Certainty, RatchetBaseline};
+use heki_effect::ProjectDeclarations;
 use heki_effect::code_kind::{is_sample, is_test_code, is_vendored};
 use heki_effect::{
     BLOCKING_EFFECTS, FuncKey, ModuleLayout, ProjectIndex, is_source_dir, is_stub,
@@ -478,6 +479,7 @@ pub(super) struct Trial {
 pub(super) fn hypothetical_catalog(
     project: Project,
     tried: Vec<String>,
+    declarations: &ProjectDeclarations,
 ) -> Result<(Project, Trial), RecommendError> {
     let mut cfg = project.env.cfg.clone();
     cfg.ecosystem
@@ -486,7 +488,7 @@ pub(super) fn hypothetical_catalog(
             effects: Some(HYPOTHETICAL_EFFECTS.map(str::to_owned).to_vec()),
             ..EcosystemOverride::default()
         }));
-    let (project, diags, _) = analyze(project, cfg, &HYPOTHETICAL_RULES)?;
+    let (project, diags, _) = analyze(project, cfg, &HYPOTHETICAL_RULES, declarations)?;
     let mut trial = Trial {
         tried: tried.into_iter().collect(),
         ..Trial::default()
