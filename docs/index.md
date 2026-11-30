@@ -37,6 +37,10 @@ allowed. The `async` checks are one use of that analysis among the others.
 ⚡ Try it in your project's root, without installing: `uvx heki check`. Then follow
 [Try it in 5 minutes](#try-it-in-5-minutes).
 
+🤖 With coding agents: in our runs, an edit that passed the tests, Ruff and strict mypy still sent one
+SQL query per item through a helper in a file the agent did not edit. Every agent that wrote it that way
+rewrote it after heki's report. See [the measurements](coding-agents.md#what-agents-did-with-heki-measurements).
+
 ---
 
 ### A bug found with no configuration
