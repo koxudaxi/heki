@@ -7674,10 +7674,12 @@ impl ProjectDecls {
     /// ([`FamilyLevel::Builtin`] of [`ContainerFamily`]: `OrderedDict`, `defaultdict`,
     /// `Counter`), defines `name` for the project class with the MRO `mro` by its stubs: they
     /// declare the member on it or along its MRO (`OrderedDict.move_to_end`), and no class an
-    /// instance may be ([`Self::value_classes`]) binds a member the stubs declare there or one
-    /// of [`CALLED_BACK`]. A member resolved from the stubs carries no effects (ADR-005), so it
-    /// stands only for code that runs no project code: such a class calls the instance's own
-    /// methods only where the stubs declare them, which an override would replace. Another
+    /// instance may be ([`Self::value_classes`]) binds a member the stubs declare there or a
+    /// name starting with an underscore, in its body or after it. A member resolved from the
+    /// stubs carries no effects (ADR-005), so it stands only for code that runs no project
+    /// code: such a class calls the instance's own methods where the stubs declare them, and
+    /// its special methods and private helpers (`__missing__`, `StackSummary._should_show_carets`),
+    /// which the stubs may leave out and an override would replace. Another
     /// library base may call any method of the instance (`Thread.start` runs `run`,
     /// `NodeVisitor.visit` a `visit_*` method by its computed name); a bundled library's stubs
     /// do not count.
@@ -7705,10 +7707,10 @@ impl ProjectDecls {
             self.read(|k| note(&mut k.class_facts, c));
             self.class(c).is_none_or(|d| {
                 (d.members.iter().chain(&d.rebound_attrs))
-                    .any(|m| CALLED_BACK.contains(&m.as_str()) || stubs.declares(base, m))
+                    .any(|m| m.starts_with('_') || stubs.declares(base, m))
             })
         };
-        !(self.value_classes(class).iter().any(overrides) || self.bound_after_body(CALLED_BACK))
+        !(self.value_classes(class).iter().any(overrides) || self.private_bound_on_classes())
     }
 
     /// The class the catalog gives reading `attr` on an instance of `class`
@@ -10151,23 +10153,6 @@ fn literal_constants(
 /// (`pydantic.BaseModel.model_copy`), a method or an attribute it types
 /// (`typing.NamedTuple._fields`). Any other member (`abc.ABC._copy_model_type`,
 /// `typing.Generic.result_type`) is not known to be there.
-/// The special methods a builtin container's code may call on an instance of a class deriving
-/// from it ([`ProjectDecls::container_stub_member`]), whether its stubs declare them or not
-/// (`__missing__`).
-const CALLED_BACK: &[&str] = &[
-    "__missing__",
-    "__setitem__",
-    "__getitem__",
-    "__delitem__",
-    "__iter__",
-    "__len__",
-    "__contains__",
-    "__hash__",
-    "__eq__",
-    "__init__",
-    "__new__",
-];
-
 fn external_defines(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> bool {
     let special = name.len() > 4 && name.starts_with("__") && name.ends_with("__");
     let builtin_member = |class: &str| {

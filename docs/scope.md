@@ -229,10 +229,10 @@ lists as deriving from `dict`, `list` or `set`) that the class declares itself
 method, through `self`, on an instance, and through `super()`. Because a method the stubs resolve
 has no known effect, this holds only while the library method cannot run project code: no class
 an instance may be (the class, the project classes along its MRO, and its project subclasses)
-binds a member the library class's stubs declare, or `__missing__`, `__setitem__`,
-`__getitem__`, `__delitem__`, `__iter__`, `__len__`, `__contains__`, `__hash__`, `__eq__`,
-`__init__` or `__new__`. A class overriding one of them keeps every such member unresolved, also
-one that would not call the override. Other standard-library bases keep their own members
+binds a member the library class's stubs declare, or any name starting with an underscore
+(`__missing__`, `__setitem__`, `__init__`, a private helper the library calls such as
+`StackSummary._should_show_carets`), in its body or after it. A class binding one of them keeps
+every such member unresolved, also one that would not call it. Other standard-library bases keep their own members
 unresolved on a project subclass: their code may call any method of the instance, the project's
 overrides included (`Thread.start` runs `run`, `JSONEncoder.encode` runs `default`,
 `Handler.handle` runs `emit`, `UserDict.update` runs `__setitem__`, `NodeVisitor.visit` runs a

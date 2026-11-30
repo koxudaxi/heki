@@ -2,7 +2,8 @@
 //! real binary, under an effect boundary that reports what it cannot judge (`unresolved =
 //! "report"`): a base whose stubs root it at a builtin container (`OrderedDict`, `Counter`)
 //! gives its own members (`move_to_end`, `popitem`, `most_common`) when no class an instance may
-//! be overrides a member the base declares or a special method a builtin calls back. Any other
+//! be overrides a member the base declares or binds a name starting with an underscore (a
+//! special method a builtin calls back, a private helper the library calls). Any other
 //! base keeps them unknown: a library method resolved from the stubs carries no effects, so a
 //! base whose code may call the project's overrides (`Thread.start` runs `run`,
 //! `NodeVisitor.visit` a `visit_*` method), a base the stubs do not root at a builtin, a
@@ -90,7 +91,8 @@ def tally(t: Tally) -> None:
     t.most_common(2)
 "#;
 
-const OVERRIDES: &str = r#"from collections import OrderedDict
+const OVERRIDES: &str = r#"import traceback
+from collections import OrderedDict
 
 
 class Fallback(OrderedDict[str, int]):
@@ -115,9 +117,31 @@ class Sub(Base):
 class Own(OrderedDict[str, int]):
     def popitem(self, last: bool = True) -> tuple[str, int]:
         return ("a", 1)
+
+
+class Frames(traceback.StackSummary):
+    def _should_show_carets(self, start: int, end: int, lines: list[str]) -> bool:
+        return True
+
+
+class Hooked(OrderedDict[str, int]):
+    _hook = None
+
+
+class Patched(OrderedDict[str, int]):
+    pass
+
+
+def hook(self: Patched) -> None:
+    pass
+
+
+Patched._finish = hook
 "#;
 
-const KEPT_UNKNOWN: &str = r#"from pkg.passes.overrides import Base, Fallback, Logged, Own
+const KEPT_UNKNOWN: &str = r#"import traceback
+
+from pkg.passes.overrides import Base, Fallback, Frames, Hooked, Logged, Own, Patched
 
 
 def fallback(f: Fallback) -> None:
@@ -130,6 +154,18 @@ def logged(l: Logged) -> None:
 
 def a_subclass_overrides(b: Base) -> None:
     b.move_to_end("a")  # unresolved
+
+
+def private_helper_override(f: Frames, frame: traceback.FrameSummary) -> None:
+    f.format_frame_summary(frame)  # unresolved
+
+
+def private_attribute(h: Hooked) -> None:
+    h.move_to_end("a")  # unresolved
+
+
+def private_name_stored_on_the_class(p: Patched) -> None:
+    p.popitem()  # unresolved
 
 
 def own_override_wins(o: Own) -> int:
