@@ -11,10 +11,10 @@ use crate::eff_rules::{forbidden_effects, names_function, scope_entries};
 use crate::exempt_scopes::ExemptScopes;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
-    ANY_RECEIVER, Allowance, AllowanceKeys, ContractTarget, EXTERNAL, FunctionMatcher,
-    FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, any_receiver_member,
-    named_part, names_every_callee, names_namespace, overrides_in, parse_read_targets,
-    parse_targets, patterns, places, project_classes, split_arguments, split_item,
+    Allowance, AllowanceKeys, ContractTarget, EXTERNAL, FunctionMatcher, FunctionMatchers,
+    MemberPattern, Overrides, ReadOnlyProducers, References, any_receiver_member, named_part,
+    names_every_callee, names_namespace, overrides_in, parse_read_targets, parse_targets, patterns,
+    places, project_classes, split_arguments, split_item,
 };
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,
@@ -466,7 +466,9 @@ fn call_last_names<'t>(
         .filter(|t| !names_every_callee(t))
         .map(|t| Ok(split_arguments(t, context)?.0))
         .collect::<Result<_, RuleConfigError>>()?;
-    last_names(names.into_iter(), context)
+    // An attribute on any receiver is named at its call sites, never left unresolved.
+    let named = (names.into_iter()).filter(|n| matches!(any_receiver_member(n, context), Ok(None)));
+    last_names(named, context)
 }
 
 /// [`Contracts::any_receiver_call`] of `config`: the attribute of each call target naming one on
@@ -511,7 +513,7 @@ fn last_names(
     context: &'static str,
 ) -> Result<Vec<MemberPattern>, RuleConfigError> {
     targets
-        .filter(|t| !t.as_ref().starts_with(EXTERNAL) && !t.as_ref().starts_with(ANY_RECEIVER))
+        .filter(|t| !t.as_ref().starts_with(EXTERNAL))
         .map(|t| MemberPattern::new(last_name(t.as_ref()), None, &[], context))
         .collect()
 }

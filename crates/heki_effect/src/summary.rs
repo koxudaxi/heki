@@ -8215,12 +8215,12 @@ impl<'a> Extractor<'a> {
             self.unbound_call(&callee, call);
         } else if let Some(member) = call.member {
             // A target naming the attribute on any receiver judges the call by the constants
-            // its sites bind, which every site must agree on.
-            let mut bound = self.sites[sites_before..]
-                .iter()
-                .map(|s| s.arguments.as_deref());
-            let first = bound.next().flatten();
-            let arguments = (first.filter(|_| bound.all(|other| other == first)))
+            // the call's own site binds, agreed by its callees; the sites of the workers and
+            // callables it runs follow it and bind their own arguments.
+            let own = (made.as_ref().map(|(site, _)| *site)).or_else(|| {
+                (sites_before..self.sites.len()).find(|&i| self.sites[i].constructs.is_some())
+            });
+            let arguments = (own.and_then(|i| self.sites[i].arguments.as_deref()))
                 .cloned()
                 .unwrap_or_default();
             self.unbound.push(UnboundCall {

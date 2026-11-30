@@ -110,7 +110,7 @@ fn project(name: &str, contract: &str) -> Project {
     let p = Project::new(name);
     p.write(
         "pyproject.toml",
-        &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT204\", \"MUT207\", \"EFF201\"]\n\n{contract}"),
+        &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT203\", \"MUT204\", \"MUT207\", \"EFF201\"]\n\n{contract}"),
     )
     .write("pkg/__init__.py", "")
     .write("pkg/tools.py", TOOLS)
@@ -200,6 +200,11 @@ fn any_receiver_other_than_before_one_attribute_of_a_call_target_is_a_configurat
             "[[tool.heki.read-owners]]\nname = \"r\"\ntargets = ['<any>.split']\nallowed-readers = [\"pkg.tools.*\"]\n"
                 .to_owned(),
         ),
+        (
+            "write-owners",
+            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = ['<any>.cache[\"k\"]']\n"
+                .to_owned(),
+        ),
     ];
     for (i, (case, contract)) in cases.into_iter().enumerate() {
         let p = project(&format!("method_name_targets_invalid_{i}"), &contract);
@@ -254,4 +259,80 @@ fn a_comprehension_element_is_no_call_of_the_attribute_it_is_lowered_to() {
     .write("pkg/refs.py", COMPREHENSIONS);
     let lines: Vec<u64> = reports(&p).into_iter().map(|(line, _)| line).collect();
     assert_eq!(lines, vec![19, 25], "{:?}", reports(&p));
+}
+
+const HANDED: &str = r##"class Walker:
+    def split(self, sep, visit):
+        visit(sep)
+        return [sep]
+
+
+def visit(part):
+    return part
+
+
+def handed(w: Walker):
+    return w.split("#", visit)
+
+
+def handed_other(w: Walker):
+    return w.split("/", visit)
+"##;
+
+#[test]
+fn a_call_handing_a_callable_to_the_method_keeps_the_constants_it_passes() {
+    let split = r##"<any>.split("#")"##;
+    let p = project(
+        "method_name_targets_handed",
+        &owners(&format!("['{split}']")),
+    );
+    p.write("pkg/refs.py", HANDED);
+    // The call of `visit` the method makes is no site of the call of `split`.
+    assert_eq!(reports(&p), vec![calls(12, "handed", split)]);
+}
+
+const BOX: &str = r##"class Box:
+    def __init__(self):
+        self.cache = {}
+
+
+def put(b: Box):
+    b.cache["<any>"] = 1
+
+
+def other_key(b: Box):
+    b.cache["k"] = 1
+"##;
+
+#[test]
+fn any_receiver_in_the_key_of_a_write_target_is_text_of_the_key() {
+    let p = Project::new("method_name_targets_key");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"box\"\ntargets = ['Box.cache[\"<any>\"]']\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/refs.py", BOX);
+    let lines: Vec<u64> = reports(&p).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(lines, vec![7], "{:?}", reports(&p));
+}
+
+#[test]
+fn any_receiver_outside_a_call_target_is_judged_as_any_other_entry() {
+    let p = project(
+        "method_name_targets_unmatched",
+        "[[tool.heki.call-owners]]\nname = \"hash\"\ntargets = ['<any>.split(\"#\")']\nallowed-callers = [\"<any>.split\"]\n",
+    );
+    let (code, stdout, stderr) = p.check(&[]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let warned: Vec<&str> = (stderr.lines())
+        .filter(|l| l.starts_with("warning: ") && l.contains("<any>"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{stderr}");
+    assert!(
+        warned[0]
+            .starts_with("warning: `allowed-callers` entry `<any>.split` of call-owners `hash`")
+            && warned[0].ends_with("names no function or method in the analyzed files"),
+        "{stderr}"
+    );
 }

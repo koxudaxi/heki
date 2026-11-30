@@ -1391,7 +1391,8 @@ pub(crate) fn parse_targets(
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {
     let mut out = Vec::new();
     for t in targets {
-        if t.contains(ANY_RECEIVER) {
+        // A key is any text: only the name holding it may name a receiver.
+        if !matches!(any_receiver_member(named_part(t), context), Ok(None)) {
             return Err(RuleConfigError::AnyReceiver {
                 target: t.clone(),
                 context,
