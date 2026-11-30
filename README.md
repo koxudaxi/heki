@@ -203,6 +203,7 @@ Contract reports are heuristic, so they are warnings until the table sets `fail 
 | Every change of `Order.items` is followed by `order_changed()` | `invalidation` | `targets = ["Order.items"]`, `invalidators = ["app.cache.order_changed"]` |
 | Code in `app.render` makes no blocking call | `effect-boundaries` | `scopes = ["app.render.*"]`, `forbid = ["blocking"]` |
 | Code in `app.render` reads no `Config` attribute except the ones listed | `effect-boundaries` | `scopes = ["app.render.*"]`, `read-universe = ["Config.*"]`, `allow-reads = ["Config.debug"]` |
+| Lambdas passed as the `when` argument of `PassSpec(...)` read no `State` attribute except the ones listed | `effect-boundaries` | `scopes = ["app.passes:PassSpec(when)<lambda>"]`, `read-universe = ["State.*"]`, `allow-reads = ["State.flag"]` |
 | Code in `app.core` sets no environment variable (`os.environ`, `os.putenv`), even through a callee | `effect-boundaries` | `scopes = ["app.core.*"]`, `forbid = ["writes-environment"]` |
 | `app.domain` imports nothing from `app.web`, even lazily or inside a function | `import-boundaries` (experimental) | `importers = ["app.domain.*"]`, `forbidden-imports = ["app.web", "app.web.*"]` |
 | Tests read the expected outputs under `tests/data/expected` only through the helper that stores them | `path-boundaries` (experimental) | `roots = ["tests/data/expected"]`, `scopes = ["tests.*"]`, `forbid = ["read", "copy", "list"]`, `sanitizers = ["tests.conftest.stored_expected"]` |

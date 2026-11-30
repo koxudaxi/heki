@@ -448,8 +448,6 @@ pub(crate) struct Scopes {
     lambda_sites: OnceCell<FxHashMap<FunctionId, LambdaSite>>,
     /// The uses of the lambdas each function makes, from its final types.
     lambda_uses: RefCell<FxHashMap<FunctionId, Rc<crate::lambdas::LambdaUses>>>,
-    /// The functions outside classes by qualified name, the first of a name defined twice.
-    module_functions: OnceCell<FxHashMap<String, FunctionId>>,
     /// The types of functions whose types nested scopes read.
     enclosing: RefCell<FxHashMap<FunctionId, Rc<Inferred>>>,
     /// What a child scope produces in each run.
@@ -1111,19 +1109,6 @@ impl<'a> TypeCtx<'a> {
         let uses = Rc::new(crate::lambdas::lambda_uses(self, creator, types));
         (self.scopes.lambda_uses.borrow_mut()).insert(creator.id, Rc::clone(&uses));
         uses
-    }
-
-    /// The function of the module outside any class whose qualified name is `qualname`.
-    pub(crate) fn module_function(&self, qualname: &str) -> Option<&'a IrFunction> {
-        let ir = self.ir();
-        let by_name = self.scopes.module_functions.get_or_init(|| {
-            let mut by_name = FxHashMap::default();
-            for g in ir.functions.iter().filter(|g| g.owner_class.is_none()) {
-                (by_name.entry(crate::resolver::func_qualname(g).to_owned())).or_insert(g.id);
-            }
-            by_name
-        });
-        by_name.get(qualname).map(|id| ir.function(*id))
     }
 
     /// The types of `f`'s variables.
