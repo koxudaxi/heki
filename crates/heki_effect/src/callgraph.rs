@@ -475,15 +475,19 @@ fn param_calls_through_hand_ons(
     if calls.values().all(|c| c.handed_on.is_none()) {
         return;
     }
-    let sites: Vec<&CallSite> = (sites.iter())
+    // Looked up by span once per call handing a parameter on: one pass over the sites.
+    let mut by_span: FxHashMap<Span, Vec<&CallSite>> = FxHashMap::default();
+    for site in (sites.iter())
         .map(|(path, i)| &index.files[path].call_sites[*i])
         .filter(|site| site.role == SiteRole::Call && site.runner == Runner::Caller)
-        .collect();
+    {
+        by_span.entry(site.span).or_default().push(site);
+    }
     calls.retain(|&p, call| match call.handed_on.take() {
         None => true,
         Some(on) => match through_hand_ons(
             index,
-            &sites,
+            &by_span,
             in_scc,
             p,
             (on.own).then(|| call.clone()),
@@ -502,10 +506,10 @@ fn param_calls_through_hand_ons(
 }
 
 /// The facts of parameter `p` of [`param_calls_through_hand_ons`] from its own calls' `own` and
-/// the calls handing it on at `spans`; `None` when they are not known.
+/// the calls handing it on at `spans`, whose sites `by_span` holds; `None` when they are not known.
 fn through_hand_ons(
     index: &ProjectIndex,
-    sites: &[&CallSite],
+    by_span: &FxHashMap<Span, Vec<&CallSite>>,
     in_scc: &dyn Fn(&FuncKey) -> bool,
     p: u8,
     own: Option<ParamCall>,
@@ -513,7 +517,7 @@ fn through_hand_ons(
 ) -> Option<ParamCall> {
     let mut joined = own;
     for &(span, returned) in spans {
-        for site in sites.iter().filter(|site| site.span == span) {
+        for site in by_span.get(&span).into_iter().flatten() {
             let callees = site.project_callees();
             for bc in callees {
                 let bound = (bc.params.iter().take(64).enumerate())

@@ -480,14 +480,16 @@ impl Values<'_> {
     }
 }
 
-/// [`FunctionDecl::calls_params`], [`FunctionDecl::awaits_params`], and
-/// [`FunctionDecl::calls_members`] of the module's functions that hand parameters on
-/// ([`FunctionDecl::handing`]), against pass 1 `project`: a callee whose body runs at the call on
-/// its thread ([`FunctionDecl::runs_body_at_call`]) calls the caller's parameter the call binds
-/// to one it calls, and its members it calls. A union fixpoint from the own facts,
-/// along the calls through any number of functions and modules; each evaluation of a function is
-/// charged its calls and the members of its callees it reads, and past the module's budget the
-/// facts stay what they are.
+/// [`FunctionDecl::calls_params`], [`FunctionDecl::awaits_params`],
+/// [`FunctionDecl::calls_members`], and [`SparseDecls::called_items`] of the module's functions
+/// that hand parameters on ([`FunctionDecl::handing`]), against pass 1 `project`: a callee whose
+/// body runs at the call on its thread ([`FunctionDecl::runs_body_at_call`]) calls the caller's
+/// parameter the call binds to one it calls, and its members and items it calls. A caller
+/// handing a tuple display to the function so creates a site for every element a helper further
+/// down calls, before it takes the parameter as known along those calls. A union fixpoint from
+/// the own facts, along the calls through any number of functions and modules; each evaluation
+/// of a function is charged its calls and the members and items of its callees it reads, and
+/// past the module's budget the facts stay what they are.
 pub(super) fn complete(
     input: &ModuleInput<'_>,
     decls: &mut ModuleDecls,
@@ -495,6 +497,20 @@ pub(super) fn complete(
     kb: &EffectiveEcosystemKb,
 ) {
     let decided = decided(input, decls, project, kb);
+    let mut items: BTreeMap<Box<str>, BTreeSet<CalledItem>> = (decls.sparse.as_deref())
+        .map_or(&[][..], |s| &s.called_items)
+        .iter()
+        .map(|f| (f.qualname.clone(), f.items.iter().cloned().collect()))
+        .collect();
+    for (qualname, (_, (_, found))) in &decided {
+        if !found.is_empty() {
+            (items.entry(qualname.as_str().into()).or_default()).extend(found.iter().cloned());
+        }
+    }
+    decls.set_called_items((items.into_iter()).map(|(qualname, items)| FunctionItems {
+        qualname,
+        items: items.into_iter().collect(),
+    }));
     // A member is kept of a parameter that may hold a module ([`module_params`]); the facts of
     // the other functions of the fixpoint are about what they run, whatever their annotations.
     let mut may_be_module: FxHashMap<&str, u64> = FxHashMap::default();
@@ -510,7 +526,7 @@ pub(super) fn complete(
             .and_then(|d| d.captured_params.as_deref());
         *may_be_module.entry(&f.qualname).or_default() |= module_params(f, decls, captured);
     }
-    for (qualname, ((Or(calls), Or(awaits)), members)) in decided {
+    for (qualname, ((Or(calls), Or(awaits)), (members, _))) in decided {
         let mask = may_be_module.get(qualname.as_str()).copied().unwrap_or(0);
         let members: KeySet<CalledMember> = (members.iter())
             .filter(|m| mask & bit(m.param) != 0)
@@ -525,8 +541,8 @@ pub(super) fn complete(
 }
 
 /// The parameters a function of [`complete`]'s fixpoint calls, those it awaits, and the members
-/// of parameters it calls.
-type Called = ((Or, Or), KeySet<CalledMember>);
+/// and items of parameters it calls.
+type Called = ((Or, Or), (KeySet<CalledMember>, KeySet<CalledItem>));
 
 /// What [`complete`] decides of the module's functions, by qualname: nothing past the budget.
 fn decided(
@@ -549,6 +565,13 @@ fn decided(
         return Vec::new();
     }
     let roots = keys.len();
+    let items_of = |key: &FuncKey| {
+        if key.module == decls.module_name {
+            decls.calls_items(&key.qualname)
+        } else {
+            project.function_calls_items(key)
+        }
+    };
     let budget = Budget::of_functions(OWNER, &input.ir.functions);
     let mut index: FxHashMap<FuncKey, usize> = (keys.iter().enumerate())
         .map(|(i, (key, _))| (key.clone(), i))
@@ -564,7 +587,7 @@ fn decided(
         }
         for h in handing {
             let run = run_callees(decls, project, kb, &caller, h).into_iter();
-            for (key, callee) in run.filter(|(_, d)| hands_on(d)) {
+            for (key, callee) in run.filter(|(key, d)| hands_on(d) || !items_of(key).is_empty()) {
                 let j = *index.entry(key.clone()).or_insert_with(|| {
                     keys.push((key, callee));
                     calls.push(Vec::new());
@@ -585,19 +608,25 @@ fn decided(
         }
     }
     let owns: Vec<Called> = (keys.iter())
-        .map(|(_, d)| {
+        .map(|(key, d)| {
             let members = d.calls_members.iter().flatten().cloned().collect();
-            ((Or(d.calls_params), Or(d.awaits_params)), members)
+            let items = items_of(key).iter().cloned().collect();
+            ((Or(d.calls_params), Or(d.awaits_params)), (members, items))
         })
         .collect();
-    // A fact holds one bit per parameter and one member per parameter, name, and await: a node
-    // is read again at most once per bit or member a callee gains.
+    // A fact holds one bit per parameter and one member or item per parameter, name or
+    // position, and await: a node is read again at most once per bit, member, or item a callee
+    // gains.
     let names: KeySet<&str> = (owns.iter())
-        .flat_map(|(_, m)| m.iter())
+        .flat_map(|(_, (m, _))| m.iter())
         .map(|m| &*m.name)
         .collect();
+    let positions: KeySet<u8> = (owns.iter())
+        .flat_map(|(_, (_, items))| items.iter())
+        .map(|i| i.item)
+        .collect();
     let most_calls = calls.iter().map(Vec::len).max().unwrap_or(0);
-    let gains = 128 * (1 + names.len());
+    let gains = 128 * (1 + names.len() + positions.len());
     let spec = Sparse {
         nodes: keys.len(),
         readers: &|i, out| out.extend_from_slice(&readers[i]),
@@ -605,14 +634,16 @@ fn decided(
     };
     let walked = fixpoint(&budget, spec, |i, facts: &Facts<Called>| {
         let fact_of = |j: usize| facts.get(j).unwrap_or(&owns[j]);
-        // Each visit inspects every call of the node and the members each callee calls, so it
-        // is charged them all.
-        let read: usize = calls[i].iter().map(|&(j, _)| 1 + fact_of(j).1.len()).sum();
+        // Each visit inspects every call of the node and the members and items each callee
+        // calls, so it is charged them all.
+        let read: usize = (calls[i].iter())
+            .map(|&(j, _)| 1 + fact_of(j).1.0.len() + fact_of(j).1.1.len())
+            .sum();
         budget.take(read).then(|| {
-            let ((mut called, mut awaited), mut members) = owns[i].clone();
+            let ((mut called, mut awaited), (mut members, mut items)) = owns[i].clone();
             let caller = (keys[i].0.qualname.as_str(), keys[i].1);
             for &(j, h) in &calls[i] {
-                let ((c, a), m) = fact_of(j);
+                let ((c, a), (m, its)) = fact_of(j);
                 let callee = keys[j].1;
                 called.0 |= handed_up(h, caller, callee, c.0);
                 awaited.0 |= handed_up(h, caller, callee, a.0);
@@ -624,8 +655,16 @@ fn decided(
                         });
                     }
                 }
+                for item in its.iter() {
+                    if let Some(param) = handed_param(h, caller, callee, item.param) {
+                        items.insert(CalledItem {
+                            param,
+                            ..item.clone()
+                        });
+                    }
+                }
             }
-            ((called, awaited), members)
+            ((called, awaited), (members, items))
         })
     });
     let Answer::Known(facts) = walked else {

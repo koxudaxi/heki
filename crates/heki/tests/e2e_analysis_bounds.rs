@@ -4972,6 +4972,47 @@ fn facts_of_calls_of_a_parameter_down_a_long_hand_on_chain_take_linear_steps() {
     );
 }
 
+/// One function handing the function it is handed on to a helper at each of `calls` calls, the
+/// helper calling it on every path that returns.
+fn many_hand_ons(calls: usize) -> String {
+    let mut lines: Vec<String> = [
+        "import time",
+        "",
+        "",
+        "def fetch() -> None:",
+        "    time.sleep(1)",
+        "",
+        "",
+        "def call(fn):",
+        "    return fn()",
+        "",
+        "",
+        "def hands(fn):",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    lines.extend((0..calls).map(|_| "    call(fn)".to_owned()));
+    lines.extend(["", "", "async def entry() -> None:", "    hands(fetch)"].map(str::to_owned));
+    lines.join("\n") + "\n"
+}
+
+/// The facts of a parameter one function hands on at many calls take linear steps: each call
+/// finds its sites by its span, and the handed function runs on every path at the top.
+#[test]
+fn facts_of_many_calls_handing_one_parameter_on_take_linear_steps() {
+    let found = check_linear(3000, |calls| {
+        let p = Project::new(&format!("bounds_many_hand_ons_{calls}"));
+        p.write("m.py", &many_hand_ons(calls));
+        p
+    });
+    assert!(
+        found
+            .iter()
+            .any(|d| common::tiered_code(d) == "EFF101" && d["qualname"] == "entry"),
+        "{found:#?}"
+    );
+}
+
 /// A class whose annotated queue attributes each store the one before, with a method putting on
 /// each: the capacity of every attribute names the one before it.
 fn queue_attribute_chain(attrs: usize) -> String {

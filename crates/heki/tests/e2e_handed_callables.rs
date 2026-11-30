@@ -979,10 +979,15 @@ def chosen(field: Field, checks, other) -> None:
 
 def nested_item(field: Field, checks) -> None:
     checks[0][0](field)
+
+
+def handed_on(field: Field, checks) -> None:
+    checks[0](field)
+    indexed(field, checks)
 "#;
 
 const TUPLE_PASSES: &str = r#"from pkg.model import Field
-from pkg.tuple_helpers import chosen, indexed, nested_item, unpacked
+from pkg.tuple_helpers import chosen, handed_on, indexed, nested_item, unpacked
 
 
 def keep(field: Field) -> None:
@@ -1024,6 +1029,10 @@ def run_chosen(field: Field) -> None:
 
 def run_nested_item(field: Field) -> None:
     nested_item(field, ((keep,), mark))
+
+
+def run_handed_on(field: Field) -> None:
+    handed_on(field, (keep, mark))
 "#;
 
 /// A tuple display handed to a helper that calls an item of its parameter: the element at the
@@ -1055,6 +1064,8 @@ unresolved = "report"
         // The call may be of the item or of `other`: `mark` runs, the item is not followed.
         r("run_chosen", "unresolved run"),
         r("run_chosen", "write"),
+        // The helper the tuple is handed on to calls the second element, `mark`.
+        r("run_handed_on", "write"),
         r("run_indexed", "write"),
         // A list may be changed before the call: its elements are not followed.
         r("run_list", "unresolved first"),
