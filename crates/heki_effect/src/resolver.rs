@@ -13083,9 +13083,9 @@ pub struct TypeCtx<'a> {
     /// The plugins pytest loads before it collects the module's tests, built on first use
     /// (`fixtures::TypeCtx::loaded_plugins`).
     loaded_plugins: OnceCell<FxHashSet<String>>,
-    /// The type of the first parameter of the module's lambdas that a lambda scope selects
-    /// ([`crate::lambdas::lambda_param_types`]).
-    pub(crate) lambda_params: FxHashMap<heki_ir::FunctionId, Ty>,
+    /// The types of the parameters of the module's lambdas that a lambda scope selects, by
+    /// lambda and position ([`crate::lambdas::lambda_param_types`]).
+    pub(crate) lambda_params: FxHashMap<(heki_ir::FunctionId, usize), Ty>,
 }
 
 /// The parameter types one registration context assumes, by function qualname and position.
@@ -13215,12 +13215,10 @@ impl<'a> TypeCtx<'a> {
         Self { seeded, ..self }
     }
 
-    /// The type a registration context gives parameter `i` of `f`, or a lambda scope the first
+    /// The type a registration context gives parameter `i` of `f`, or a lambda scope a
     /// parameter of a lambda.
     pub(crate) fn seeded_param(&self, f: &IrFunction, i: usize) -> Option<Ty> {
-        if i == 0
-            && let Some(t) = self.lambda_params.get(&f.id)
-        {
+        if let Some(t) = self.lambda_params.get(&(f.id, i)) {
             return Some(t.clone());
         }
         self.seeded?.get(&(f.qualname.clone(), i)).cloned()

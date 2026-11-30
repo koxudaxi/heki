@@ -177,10 +177,11 @@ pub trait Contracts: Debug + Send + Sync {
     /// `invalidation` contracts whose `exempt-decorators` exempts it.
     fn decorated_roles(&self, marks: &[crate::exempt_marks::ExemptMark]) -> OverrideRoles;
 
-    /// The effect boundaries' lambda scopes, each with its boundary's `self-type`, in
-    /// configuration order: the summaries type the first parameter of the lambdas they select
+    /// The effect boundaries' lambda scopes, each with its boundary's classes of the lambdas'
+    /// parameters ([`heki_env::EffectBoundaryRule::lambda_parameter_entries`]), in configuration
+    /// order: the summaries type the parameters of the lambdas they select
     /// ([`crate::lambdas::lambda_param_types`]).
-    fn lambda_scopes(&self) -> &[(heki_env::LambdaScope, Option<String>)];
+    fn lambda_scopes(&self) -> &[(heki_env::LambdaScope, Vec<String>)];
 
     /// Whether a call target with an argument list names every callee (`*(module="pkg.*")`):
     /// the calls heki binds to no project function or class then keep the constants they pass

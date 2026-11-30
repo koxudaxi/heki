@@ -1155,7 +1155,7 @@ message = "render from data the caller already loaded"
 fail = true
 ```
 
-A scope can name only the lambdas passed to one parameter of a callable, `scopes = ["app.passes:PassSpec(when)<lambda>"]`: the `when=` gates of a table of `PassSpec(...)` calls are judged and the `run` lambdas beside them are not (heuristic, contract). Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. See [Configuration: effect-boundaries](https://heki.koxudaxi.dev/configuration/#effect-boundaries).
+A scope can name only the lambdas passed to one parameter of a callable, `scopes = ["app.passes:PassSpec(when)<lambda>"]`: the `when=` gates of a table of `PassSpec(...)` calls are judged and the `run` lambdas beside them are not (heuristic, contract). Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. Where the annotation gives a position no class (the type variables of a generic class, `Callable[[P, S], bool]`), the boundary's `lambda-parameters` gives the classes by position, `lambda-parameters = ["app.host.Parser", "app.state.*"]` (a class, a protocol, or the classes of a module by a pattern), and the read, call, and write rules see through them as through an annotation. A call through a subscripted class, `PassSpec[Parser, State](https://heki.koxudaxi.dev/...)`, is selected like `PassSpec(...)`. See [Configuration: effect-boundaries](https://heki.koxudaxi.dev/configuration/#effect-boundaries).
 
 A `effect-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline).
 
@@ -4393,6 +4393,7 @@ import-probes = "report"
 | `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary; nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). Lambdas are named with `<lambda>` ([Lambda scopes](https://heki.koxudaxi.dev/configuration/#lambda-scopes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `self-type` | none | The class of the first parameter of the lambdas the lambda scopes select, as their module names it (`Parser`) or by its full dotted name ([Lambda scopes](https://heki.koxudaxi.dev/configuration/#lambda-scopes)). |
+| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`); `_` or `""` leaves a position as it is ([Lambda scopes](https://heki.koxudaxi.dev/configuration/#lambda-scopes)). |
 | `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, and `Class[*]` / `Class["key"]` the items of a container class, as in `write-owners`. |
 | `read-targets` | `[]` | `Class.attr` targets of `reads-targets`, required with it: reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below). |
 | `call-targets` | `[]` | Functions, methods, or classes of `calls`, required with it, matched as the `targets` of `call-owners` (also with an argument list). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
@@ -4600,6 +4601,39 @@ of a field winning), and an `__init__` parameter; `X | None` and `Optional[X]` c
 `Callable[..., R]` types nothing. A lambda that its function also calls, returns, or passes on
 elsewhere keeps a class only where every use gives it the same one. `self-type`, when set, types
 the first parameter instead.
+
+`lambda-parameters` gives the classes of the selected lambdas' parameters by position, for an
+annotation that gives them none, such as the type variables of a generic class
+(`Callable[[P, S], bool]` in a `PassSpec(Generic[P, S])`). Each entry is a class or protocol, as
+the lambdas' module names it or by its full dotted name, or `MODULE.GLOB`, every class the module
+`MODULE` declares whose name the glob matches (`pkg.state.*`, `pkg.state.*State`); `_` or `""`
+leaves its position as it is. A parameter is typed as an annotation of that class, or of the union
+of the classes a pattern matches, would type it, so the read, call, and write rules see through it;
+a pattern of more than eight classes types nothing, as such a union does. The entries win over the
+annotation, and `self-type = "Parser"` is the same as `lambda-parameters = ["Parser"]` (setting
+both is a configuration error, as is the key on a boundary without a lambda scope, or an entry
+naming no class of the lambdas' module):
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["pkg.tables:PassSpec(when)<lambda>"]
+lambda-parameters = ["Parser", "pkg.state.*"]
+read-universe = ["Parser.*", "pkg.state.State.*"]
+allow-reads = ["Parser.config", "pkg.state.State.with_import"]
+```
+
+```python
+PASSES: tuple[PassSpec[Parser, State], ...] = (
+    PassSpec("option", run_pass, when=lambda self, _: self.config.flag),
+    PassSpec("fact", run_pass, when=lambda self, _: bool(self.results)),  # EFF201
+)
+EXPLICIT = (PassSpec[Parser, State]("explicit", run_pass, when=lambda self, _: bool(self.results)),)  # EFF201
+```
+
+A call through a subscripted project class (`PassSpec[Parser, State](https://heki.koxudaxi.dev/...)`) passes its lambdas to
+the class as `PassSpec(...)` does; a subscript of anything else (`HANDLERS[kind](https://heki.koxudaxi.dev/...)`) calls an
+item, which names no callable.
 
 ### `readonly-returns`
 

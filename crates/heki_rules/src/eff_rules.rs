@@ -1127,8 +1127,9 @@ struct BoundaryContract<'r> {
     scopes: Vec<FunctionMatcher>,
     /// The lambdas of the scopes ([`LambdaScope`]).
     lambda_scopes: Vec<LambdaScope>,
-    /// `self-type`: the class of the first parameter of the lambdas of the scopes.
-    self_type: Option<&'r str>,
+    /// The classes of the parameters of the lambdas of the scopes, by position, and the key
+    /// giving them ([`heki_env::EffectBoundaryRule::lambda_parameter_entries`]).
+    lambda_parameters: (Vec<String>, &'static str),
     /// The forbidden execution effects, with the place in `forbid` of the token forbidding each
     /// ([`forbidden_effects`]).
     effects: BTreeMap<ExecEffectKind, usize>,
@@ -1750,8 +1751,19 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if b.self_type.is_some() && lambda_scopes.is_empty() {
-            return Err(RuleConfigError::SelfTypeWithoutLambdas(b.name.clone()));
+        if b.self_type.is_some() && !b.lambda_parameters.is_empty() {
+            return Err(RuleConfigError::SelfTypeAndLambdaParameters(b.name.clone()));
+        }
+        let lambda_parameters = b.lambda_parameter_entries();
+        let types_key = match b.self_type {
+            Some(_) => "self-type",
+            None => "lambda-parameters",
+        };
+        if !lambda_parameters.is_empty() && lambda_scopes.is_empty() {
+            return Err(RuleConfigError::LambdaTypesWithoutLambdas {
+                boundary: b.name.clone(),
+                key: types_key,
+            });
         }
         // Parsed in the order of the keys, so the first bad entry is the one reported.
         let scopes = scope_entries(&scope_texts, "effect-boundaries.scopes", overrides)?;
@@ -1783,7 +1795,7 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
             label: boundary_label(index, &b.name),
             scopes,
             lambda_scopes,
-            self_type: b.self_type.as_deref(),
+            lambda_parameters: (lambda_parameters, types_key),
             effects,
             mutates_params: position("mutates-params"),
             writes_targets: forbids("writes-targets"),
@@ -1910,13 +1922,17 @@ pub(crate) fn eff201(
             if selected.is_empty() {
                 continue;
             }
-            if let Some(class) = b.self_type {
-                let typed = module_decls
-                    .and_then(|m| heki_effect::lambdas::self_type_class(cx.decls, m, class));
-                if typed.is_none() {
-                    return Err(RuleConfigError::SelfTypeNamesNoClass {
+            let (classes, key) = &b.lambda_parameters;
+            for class in classes {
+                let names_class = heki_effect::lambdas::leaves_parameter(class)
+                    || module_decls.is_some_and(|m| {
+                        !heki_effect::lambdas::parameter_classes(cx.decls, m, class).is_empty()
+                    });
+                if !names_class {
+                    return Err(RuleConfigError::LambdaTypeNamesNoClass {
                         boundary: b.name.to_owned(),
-                        class: class.to_owned(),
+                        key,
+                        class: class.clone(),
                         module: module.clone(),
                     });
                 }

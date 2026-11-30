@@ -1540,6 +1540,7 @@ import-probes = "report"
 | `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary; nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). Lambdas are named with `<lambda>` ([Lambda scopes](#lambda-scopes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `self-type` | none | The class of the first parameter of the lambdas the lambda scopes select, as their module names it (`Parser`) or by its full dotted name ([Lambda scopes](#lambda-scopes)). |
+| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`); `_` or `""` leaves a position as it is ([Lambda scopes](#lambda-scopes)). |
 | `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, and `Class[*]` / `Class["key"]` the items of a container class, as in `write-owners`. |
 | `read-targets` | `[]` | `Class.attr` targets of `reads-targets`, required with it: reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below). |
 | `call-targets` | `[]` | Functions, methods, or classes of `calls`, required with it, matched as the `targets` of `call-owners` (also with an argument list). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
@@ -1747,6 +1748,39 @@ of a field winning), and an `__init__` parameter; `X | None` and `Optional[X]` c
 `Callable[..., R]` types nothing. A lambda that its function also calls, returns, or passes on
 elsewhere keeps a class only where every use gives it the same one. `self-type`, when set, types
 the first parameter instead.
+
+`lambda-parameters` gives the classes of the selected lambdas' parameters by position, for an
+annotation that gives them none, such as the type variables of a generic class
+(`Callable[[P, S], bool]` in a `PassSpec(Generic[P, S])`). Each entry is a class or protocol, as
+the lambdas' module names it or by its full dotted name, or `MODULE.GLOB`, every class the module
+`MODULE` declares whose name the glob matches (`pkg.state.*`, `pkg.state.*State`); `_` or `""`
+leaves its position as it is. A parameter is typed as an annotation of that class, or of the union
+of the classes a pattern matches, would type it, so the read, call, and write rules see through it;
+a pattern of more than eight classes types nothing, as such a union does. The entries win over the
+annotation, and `self-type = "Parser"` is the same as `lambda-parameters = ["Parser"]` (setting
+both is a configuration error, as is the key on a boundary without a lambda scope, or an entry
+naming no class of the lambdas' module):
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["pkg.tables:PassSpec(when)<lambda>"]
+lambda-parameters = ["Parser", "pkg.state.*"]
+read-universe = ["Parser.*", "pkg.state.State.*"]
+allow-reads = ["Parser.config", "pkg.state.State.with_import"]
+```
+
+```python
+PASSES: tuple[PassSpec[Parser, State], ...] = (
+    PassSpec("option", run_pass, when=lambda self, _: self.config.flag),
+    PassSpec("fact", run_pass, when=lambda self, _: bool(self.results)),  # EFF201
+)
+EXPLICIT = (PassSpec[Parser, State]("explicit", run_pass, when=lambda self, _: bool(self.results)),)  # EFF201
+```
+
+A call through a subscripted project class (`PassSpec[Parser, State](...)`) passes its lambdas to
+the class as `PassSpec(...)` does; a subscript of anything else (`HANDLERS[kind](...)`) calls an
+item, which names no callable.
 
 ### `readonly-returns`
 

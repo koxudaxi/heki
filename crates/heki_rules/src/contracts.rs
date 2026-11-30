@@ -168,7 +168,7 @@ pub(crate) struct ConfigContracts {
     /// [`Contracts::judges_handed_objects`].
     judges_handed_objects: bool,
     /// [`Contracts::lambda_scopes`].
-    lambda_scopes: Vec<(LambdaScope, Option<String>)>,
+    lambda_scopes: Vec<(LambdaScope, Vec<String>)>,
 }
 
 /// What the contracts name outside the project ([`Contracts::external_call`],
@@ -446,9 +446,10 @@ impl ConfigContracts {
             // reports.
             lambda_scopes: (config.effect_boundaries.iter())
                 .flat_map(|b| {
+                    let classes = b.lambda_parameter_entries();
                     (b.scopes.iter())
                         .filter_map(|t| LambdaScope::parse(t)?)
-                        .map(|scope| (scope, b.self_type.clone()))
+                        .map(move |scope| (scope, classes.clone()))
                 })
                 .collect(),
         })
@@ -699,7 +700,7 @@ impl Contracts for ConfigContracts {
         &self.marked_params
     }
 
-    fn lambda_scopes(&self) -> &[(LambdaScope, Option<String>)] {
+    fn lambda_scopes(&self) -> &[(LambdaScope, Vec<String>)] {
         &self.lambda_scopes
     }
 

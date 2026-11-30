@@ -1,6 +1,6 @@
 //! Lambdas as effect-boundary scopes ([`heki_env::LambdaScope`]): the module-level value whose
-//! displays hold each lambda, the parameter of a callable each is passed to, and the type of the
-//! first parameter of the lambdas a lambda scope selects. Every lambda of one function shares
+//! displays hold each lambda, the parameter of a callable each is passed to, and the types of the
+//! parameters of the lambdas a lambda scope selects. Every lambda of one function shares
 //! one key (`<module>.<locals>.<lambda>`), so a lambda is told apart by its definition's span.
 
 use crate::resolver::{ArgSlot, ModuleDecls, ProjectDecls, TypeCtx};
@@ -187,7 +187,8 @@ pub fn held_lambdas<'m>(
 /// The parameter each lambda of the module is passed to where it is made, as the callee's fqn
 /// and the parameter's name: the lambda, or a copy of it, is an argument of a call naming the
 /// callee by a module-level name or an attribute of one (`PassSpec(...)`,
-/// `specs.PassSpec(...)`), by keyword, or at a position the callee's signature binds
+/// `specs.PassSpec(...)`), or a subscript of a class naming it ([`subscripted_class`]), by
+/// keyword, or at a position the callee's signature binds
 /// ([`ProjectDecls::callable_parameter`]). A keyword binding no parameter heki knows names
 /// itself (a callable outside the project, `**kwargs`). Every parameter the lambda is passed to
 /// counts, in this call or another.
@@ -252,14 +253,20 @@ fn passed_lambdas(
             if lambdas.peek().is_none() {
                 continue;
             }
-            let callee = dotted_name(&shape, module_body, callee).map(|name| match method {
-                Some(method) => format!("{name}.{method}"),
-                None => name,
-            });
-            let Some(callee) = callee.and_then(|c| module.resolve_dotted(&c, true)) else {
+            let subscripted = method
+                .is_none()
+                .then(|| subscripted_class(&shape, module_body, callee, (project, module)));
+            let named = || {
+                let name = dotted_name(&shape, module_body, callee)?;
+                let name = match method {
+                    Some(method) => format!("{name}.{method}"),
+                    None => name,
+                };
+                Some(project.canonical(&module.resolve_dotted(&name, true)?))
+            };
+            let Some(callee) = subscripted.flatten().or_else(named) else {
                 continue;
             };
-            let callee = project.canonical(&callee);
             for (slot, lambda) in lambdas {
                 let keyword = match slot {
                     ArgSlot::Keyword(name) => Some(name.to_owned()),
@@ -278,6 +285,28 @@ fn passed_lambdas(
         }
     }
     out
+}
+
+/// The project class a call through a subscript of it constructs (`PassSpec[Parser, State](...)`
+/// constructs `PassSpec`): a class's subscript is its generic alias, while a subscript of
+/// anything else (`HANDLERS[kind](...)`) calls an item of it.
+fn subscripted_class(
+    shape: &FnShape<'_>,
+    module_body: bool,
+    v: VarId,
+    (project, module): (&ProjectDecls, &ModuleDecls),
+) -> Option<String> {
+    let Some(InstKind::SubscriptLoad {
+        obj,
+        is_slice: false,
+        ..
+    }) = shape.inst(shape.copy_root(v)).map(|i| &i.kind)
+    else {
+        return None;
+    };
+    let name = module.resolve_dotted(&dotted_name(shape, module_body, *obj)?, true)?;
+    let class = project.canonical(&name);
+    project.class_decl(&class).is_some().then_some(class)
 }
 
 /// The most names a callee is read through (`pkg.sub.module.Class`): a longer chain of
@@ -316,14 +345,15 @@ fn dotted_name(shape: &FnShape<'_>, module_body: bool, v: VarId) -> Option<Strin
     Some(attrs.join("."))
 }
 
-/// The type of the first parameter of each lambda of the module that a lambda scope of
-/// `scopes` selects: the first selecting scope's `self-type`, else the parameter the annotation
-/// of the holding value gives the lambda's place (`GATES: tuple[Callable[[Parser], bool], ...]`).
+/// The types of the parameters of each lambda of the module that a lambda scope of `scopes`
+/// selects, by position: the first selecting scope's classes ([`parameter_type`]), and for the
+/// first parameter that they leave as it is, the parameter the annotation of the holding value
+/// gives the lambda's place (`GATES: tuple[Callable[[Parser], bool], ...]`).
 pub(crate) fn lambda_param_types(
     cx: &TypeCtx<'_>,
     held: &[HeldLambda],
-    scopes: &[(LambdaScope, Option<String>)],
-) -> FxHashMap<FunctionId, Ty> {
+    scopes: &[(LambdaScope, Vec<String>)],
+) -> FxHashMap<(FunctionId, usize), Ty> {
     let module_name = cx.module_name();
     if !scopes.iter().any(|(s, _)| s.module == module_name) {
         return FxHashMap::default();
@@ -336,30 +366,69 @@ pub(crate) fn lambda_param_types(
     };
     let mut out = FxHashMap::default();
     for lambda in held {
-        let Some((scope, self_type)) = (scopes.iter())
+        let Some((scope, classes)) = (scopes.iter())
             .find(|(s, _)| lambda.selected_by(s, cx.project, (module_name, Some(cx.module))))
         else {
             continue;
         };
-        let text = match (self_type, &lambda.holder) {
-            (Some(class), _) => Some(class.as_str()),
-            (None, Some((holder, path))) if scope.passed_to.is_none() => annotation(holder)
-                .and_then(|a| cx.module.callable_params(a, path))
-                .and_then(|params| params.first().copied()),
-            (None, _) => None,
-        };
-        if let Some(ty) = text.and_then(|t| self_type_class(cx.project, cx.module, t)) {
-            out.insert(lambda.func, ty);
+        for (i, entry) in classes.iter().enumerate() {
+            if let Some(ty) = parameter_type(cx.project, cx.module, entry) {
+                out.insert((lambda.func, i), ty);
+            }
+        }
+        if out.contains_key(&(lambda.func, 0)) || scope.passed_to.is_some() {
+            continue;
+        }
+        let held_type = (lambda.holder.as_ref())
+            .and_then(|(holder, path)| cx.module.callable_params(annotation(holder)?, path))
+            .and_then(|params| params.first().copied())
+            .and_then(|t| parameter_type(cx.project, cx.module, t));
+        if let Some(ty) = held_type {
+            out.insert((lambda.func, 0), ty);
         }
     }
     out
 }
 
-/// The instance type `text` names in the lambda's module: a class as the module names it, or a
-/// project class by its full dotted name.
-pub fn self_type_class(project: &ProjectDecls, module: &ModuleDecls, text: &str) -> Option<Ty> {
-    let named = (module.resolve_annotation_ty(text)).and_then(|t| declared_class(project, &t));
-    named.or_else(|| project.class_decl(text).map(|_| Ty::inst(text)))
+/// Whether an entry of `lambda-parameters` leaves its position as it is.
+pub fn leaves_parameter(entry: &str) -> bool {
+    matches!(entry, "" | "_")
+}
+
+/// The type the entry `text` gives a lambda's parameter in the lambda's module: an instance of
+/// one of [`parameter_classes`], as an annotation of their union declares it (none past the
+/// classes such a union holds).
+pub fn parameter_type(project: &ProjectDecls, module: &ModuleDecls, text: &str) -> Option<Ty> {
+    let classes = parameter_classes(project, module, text);
+    Ty::of_declared(classes.into_iter().filter_map(|t| t.obj().cloned()))
+}
+
+/// The instance types the entry `text` names in the lambda's module: a class as the module names
+/// it, or a project class by its full dotted name, or for `MODULE.GLOB` (a glob from the first
+/// name with a glob character on) every class `MODULE` declares whose name the glob matches.
+/// The module is read whole, so a class it starts or stops declaring re-checks the lambdas
+/// typed by it. None for an entry leaving its position as it is ([`leaves_parameter`]).
+pub fn parameter_classes(project: &ProjectDecls, module: &ModuleDecls, text: &str) -> Vec<Ty> {
+    if leaves_parameter(text) {
+        return Vec::new();
+    }
+    let names: Vec<&str> = text.split('.').collect();
+    let Some(glob_at) = names.iter().position(|n| n.contains(['*', '?', '[', '{'])) else {
+        let named = (module.resolve_annotation_ty(text)).and_then(|t| declared_class(project, &t));
+        let named = named.or_else(|| project.class_decl(text).map(|_| Ty::inst(text)));
+        return named.into_iter().collect();
+    };
+    let (module_name, pattern) = (names[..glob_at].join("."), names[glob_at..].join("."));
+    let (Some(declaring), Ok(glob)) = (
+        project.module(&module_name),
+        heki_env::glob::AnyGlob::new(&pattern),
+    ) else {
+        return Vec::new();
+    };
+    (declaring.classes.keys())
+        .filter(|name| glob.is_match(name))
+        .map(|name| Ty::inst(format!("{module_name}.{name}")))
+        .collect()
 }
 
 /// The instance type the annotation type `ty` declares, when it is one.

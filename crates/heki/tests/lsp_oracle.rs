@@ -3968,6 +3968,53 @@ fn steps_lambda_parameter_scopes() -> Vec<Step> {
     ]
 }
 
+fn gate_states(extra: &str) -> String {
+    format!("class State:\n    with_import = True\n    models: list[int] = []\n{extra}")
+}
+
+/// A boundary whose `lambda-parameters` types the second parameter of its lambdas by a pattern
+/// of the classes of another file: a class that file starts declaring joins the parameter's
+/// classes, so its read is reported in the lambda's file, and removing it takes the report away.
+fn steps_lambda_parameter_classes() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nlambda-parameters = [\"_\", \"pkg.gate_states.*\"]\nread-universe = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n"
+    );
+    let spec = "from collections.abc import Callable\nfrom dataclasses import dataclass\nfrom typing import Generic, TypeVar\n\nP = TypeVar(\"P\")\nS = TypeVar(\"S\")\n\n\n@dataclass(frozen=True)\nclass PassSpec(Generic[P, S]):\n    name: str\n    when: Callable[[P, S], bool] | None = None\n";
+    let passes = "from pkg.pass_spec import PassSpec\n\nPASSES = (PassSpec(\"fact\", when=lambda _, state: bool(state.models)),)\n";
+    let draft = "\n\nclass Draft:\n    models: list[int] = []\n";
+    vec![
+        Step::new(
+            "a boundary typing a lambda parameter by the classes of another file",
+            vec![
+                Action::Create("pkg/gate_states.py", gate_states("")),
+                Action::Create("pkg/pass_spec.py", spec.to_owned()),
+                Action::Create("pkg/passes.py", passes.to_owned()),
+                Action::Configure(config),
+            ],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the other file declares another class the pattern matches",
+            vec![save("pkg/gate_states.py", &gate_states(draft))],
+        )
+        .present(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the class is removed again",
+            vec![save("pkg/gate_states.py", &gate_states(""))],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the boundary and the files are removed",
+            vec![
+                Action::Configure(CONFIG.to_owned()),
+                Action::Delete("pkg/passes.py"),
+                Action::Delete("pkg/pass_spec.py"),
+                Action::Delete("pkg/gate_states.py"),
+            ],
+        ),
+    ]
+}
+
 const GATE_MODEL: &str = "class Options:\n    flag = True\n\n\nclass Parser:\n    config = Options()\n    results: list[int] = []\n";
 
 fn gates(body: &str) -> String {
@@ -10399,6 +10446,7 @@ sessions!(editing, Session::start, {
     class_bodies: steps_class_bodies,
     lambda_scopes: steps_lambda_scopes,
     lambda_parameter_scopes: steps_lambda_parameter_scopes,
+    lambda_parameter_classes: steps_lambda_parameter_classes,
     bases_and_attribution: steps_bases_and_attribution,
     argument_lists: steps_argument_lists,
     callee_globs: steps_callee_globs,
