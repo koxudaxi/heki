@@ -15,9 +15,13 @@ Opt-in: a package module loads, while it loads, a module whose distribution the 
     It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which distributions provide a module can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and only off by default. See [Experimental Features](../experimental.md).
 
 ## What it does
-Reports an import, run while a module of the package the project distributes loads, of a module
-whose distribution the project declares only for development. The import is in the package
-module's body, or in the body of a project module it loads while it loads. The project declares
+Reports an import, run while a base module of the project loads, of a module whose distribution
+the project declares only for development. Base modules are the ones of
+[`IMP302`](optional-dependency-at-import-time.md): the top-level packages of the package the
+project distributes, and the modules script entry points name, with the packages holding them.
+The import is in the base module's body, or in the body of a project module it loads while it
+loads. A package module only a user imports (an integration, a helper for the user's tests, a
+plugin a host program loads) is not judged. The project declares
 the distribution in a development group and in none of `[project] dependencies` and
 `[project.optional-dependencies]`, so installing the package does not ask for it.
 
@@ -27,18 +31,19 @@ in), `[tool.uv] dev-dependencies`, `[tool.poetry.group.<name>.dependencies]`,
 the package the project distributes, as [`IMP104`](development-code-import.md) decides it.
 
 One report is given per module and module imported, at its first import (the names of one `from`
-statement are one import), naming the package module whose load runs it when that is another module,
+statement are one import), naming the base module whose import fails when that is another module,
 with the imports leading there as related locations.
 
 ## What a report states
 
-A report states that loading the package module it names runs the reported import whenever it
+A report states that importing the base module it names runs the reported import whenever it
 loads, and that the project declares every distribution that may provide the imported module only
-for development.
+for development: importing the base module needs them.
 
 Its premises, each established or no report:
 
-- **Package code**: the module whose load runs the import is package code.
+- **Base module**: the module whose load runs the import is a base module, as
+  [`IMP302`](optional-dependency-at-import-time.md) says.
 - **Chain**: the reported import, and each import leading to it from that module, is in a module
   body (or a class body it runs, or a constant by-name import there), runs on every path through
   the body, is no lazy import, and loads the module shown, its parent packages first.
@@ -46,9 +51,11 @@ Its premises, each established or no report:
   that is not installed raises: no `except` clause naming `ModuleNotFoundError`, `ImportError`,
   `Exception`, `BaseException`, a type heki cannot tell is another builtin exception, or a bare
   `except`, whose body may end without raising, no `with` block around one, and no `finally`
-  body that may leave without raising the error again. A clause whose body raises on every path
-  (`raise`, `raise RuntimeError(...) from e`) takes nothing, and a clause that certainly matches
-  hides the clauses after it.
+  body that may leave without raising the error again. A clause that certainly matches hides the
+  clauses after it. A clause whose body raises on every path takes nothing, but when the first
+  clause that may match certainly matches, names `ImportError` or `ModuleNotFoundError`, and
+  raises (`raise`, `raise ImportError("pip install acme[redis]") from e`, another error), the
+  project means the failure, and there is no report.
 - **Distribution**: the distributions that may provide the imported module are, when
   `[tool.heki.imports] module-distributions` names the module or a package holding it, the ones it
   lists; otherwise the ones the catalog lists for it (`PyYAML` provides `yaml`, `pytest` provides
@@ -103,10 +110,10 @@ then judges), or give the import a fallback under `except ModuleNotFoundError:`.
 ## How to fix
 Declare the distribution in `[project] dependencies`, import the module only inside the
 functions that use it, or give it a fallback under `except ModuleNotFoundError:`. When the
-import is in a module a package module loads, not a package module itself, and one import carries
-every chain from a package module to it, the help names that import instead, the one nearest the
+import is in a module a base module loads, not a base module itself, and one import carries
+every chain from a base module to it, the help names that import instead, the one nearest the
 reported import: moved into the functions that use it, or made `lazy` on Python 3.15 and later,
-it takes the report away. heki names it only after one search of what the package modules load
+it takes the report away. heki names it only after one search of what the base modules load
 without it no longer reaches the module, and names no import whose name code running while its
 module loads may read, or another module takes while that module loads, as `IMP101` says; a
 read of another module in a function rules out the move into functions only, leaving `lazy`.
@@ -131,5 +138,6 @@ No automatic fix.
   build backend reads) are not known, and neither are Hatch environments' dependencies.
 - A distribution a dependency installs is still reported: the report is about what the project
   declares, and relying on another distribution's dependencies breaks when that one changes.
-- A module only a host program loads (a mypy, pytest, Sphinx, or MkDocs plugin of the package)
-  is judged like any package module: the host installs what it needs.
+- A package module no base module loads is not judged, though a user who imports it needs the
+  development dependency too: a helper for the user's tests, or a plugin a host program loads,
+  installs with what the host or the test environment installs.

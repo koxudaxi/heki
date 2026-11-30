@@ -1329,6 +1329,11 @@ from tests.helpers import fake
 ```
 
 ```python
+# pkg/__init__.py
+from pkg import fixtures
+```
+
+```python
 # pkg/fixtures.py
 from faker import Faker
 ```
@@ -1338,7 +1343,7 @@ With `faker` declared only in the `dev` dependency group:
 ```console
 $ heki check --output-format concise
 pkg/core.py:1:27: IMP104 [heuristic] `<module>` imports `tests.helpers` while `pkg.core` loads, test code outside the package (`tests/helpers.py`) that the installed package does not include
-pkg/fixtures.py:1:19: IMP301 [heuristic] `<module>` imports `faker` while `pkg.fixtures` loads, and the project declares `faker`, which provides it, only in the development group `dev`
+pkg/fixtures.py:1:19: IMP301 [heuristic] `<module>` imports `faker` while `pkg.fixtures` loads, which importing `pkg` loads, and the project declares `faker`, which provides it, only in the development group `dev`: `import pkg` needs it
 Found 2 diagnostic(s) in 5 file(s).
 ```
 
@@ -1408,8 +1413,8 @@ The import is in `total`, so it runs when `total` runs, and loading `app.domain.
 | [`IMP101`](https://heki.koxudaxi.dev/rules/import-cycle/) | project modules that import each other while they load, once per group | heuristic, experimental, opt-in |
 | [`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) | a `from M import name` that raises `ImportError` when a module of its cycle is imported first | heuristic, experimental, opt-in |
 | [`IMP104`](https://heki.koxudaxi.dev/rules/development-code-import/) | a module of the distributed package that imports test code, or a module outside the source roots of a `src` layout | heuristic, experimental, opt-in |
-| [`IMP301`](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/) | a package module that loads, while it loads, a module provided only by a development dependency | heuristic, experimental, opt-in |
-| [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | an import of a top-level package or an entry point's module that loads a module provided only by an extra | heuristic, experimental, opt-in |
+| [`IMP301`](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/) | an import of a top-level package or a script's module that loads a module provided only by a development dependency | heuristic, experimental, opt-in |
+| [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | an import of a top-level package or a script's module that loads a module provided only by an extra | heuristic, experimental, opt-in |
 | [`IMP201`](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | an import that an `import-boundaries` contract forbids or does not allow | heuristic, experimental, contract |
 | [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | strict mode of `import-boundaries`: an import whose module heki cannot name | heuristic, experimental, contract |
 
@@ -8824,7 +8829,7 @@ Contracts reach further when a function changes its calls:
 | an `import-boundaries` contract with `reach`, when a file's imports change | every module the contract judges | an importer's report follows the imports of every module its walk reaches, and the walks share one budget |
 | `IMP101` selected, when a file's imports change | the files reporting a cycle before and after the change | which modules import each other, and which import closes a group's cycle, depend on the imports of every module |
 | `IMP102` selected, when a file's imports, or what its body binds and runs between them, change | the files reporting a failing import before and after the change | which import fails, and for which modules imported first, depends on the imports and the order of the module bodies of every module of the cycle |
-| `IMP301` or `IMP302` selected, when a file's imports change | the files reporting an import of such a distribution before and after the change | whether a package or base module loads the import depends on the imports of every module on the way |
+| `IMP301` or `IMP302` selected, when a file's imports change | the files reporting an import of such a distribution before and after the change | whether a base module loads the import depends on the imports of every module on the way |
 
 Edits that change none of these, such as most comments, stop at the edited file.
 

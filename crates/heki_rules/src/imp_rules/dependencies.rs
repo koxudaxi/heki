@@ -180,9 +180,7 @@ fn starts(graph: &ImportGraph<'_>, config: &HekiConfig, kinds: &[CodeKind]) -> V
     let plugin = |name: &str| points().any(|point| point.module == name && !point.is_script());
     let top_level = (0..graph.module_count()).filter(|&m| {
         let name = graph.name(ModuleRef::Project(m));
-        !name.contains('.')
-            && package(m)
-            && (!plugin(name) || names_import_package(config, name))
+        !name.contains('.') && package(m) && (!plugin(name) || names_import_package(config, name))
     });
     let scripts = (points().filter(|point| point.is_script()))
         .filter_map(|point| graph.module(&point.module))
@@ -258,8 +256,9 @@ fn cut(
     let reported = (finding.module, finding.site);
     let chosen = chosen_cut(cx, graph, &sites, None, |t| t == Timing::Body)?;
     let module = graph.name(ModuleRef::Project(finding.module));
-    let what =
-        format!("chain of imports from a top-level package or an entry point's module to `{module}`");
+    let what = format!(
+        "chain of imports from a top-level package or an entry point's module to `{module}`"
+    );
     Some(cut_help(graph, chosen, reported, &what))
 }
 
@@ -338,13 +337,13 @@ fn report(
     ));
     let help = match rule {
         Rule::Development => format!(
-                "declare {} in `[project] dependencies`, import `{imported}` only inside the \
+            "declare {} in `[project] dependencies`, import `{imported}` only inside the \
                  functions that use it, or give it a fallback under `except \
                  ModuleNotFoundError:`",
             listed(&names)
         ),
         Rule::Extras => format!(
-                "import `{imported}` only inside the functions that use it, where a handler of \
+            "import `{imported}` only inside the functions that use it, where a handler of \
                  its `ImportError` can name the extra to install, or declare {} in `[project] \
                  dependencies`",
             listed(&names)
