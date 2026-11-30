@@ -2524,6 +2524,57 @@ For Haiku 5.5 the CLI accepted `--effort medium`. Whether the model applies it i
   independent runs, so a difference of one run in 24 is within what repeating the experiment can
   change.
 
+### What heki changed in the code
+
+Every A to B1 difference in the table comes from one task. The other five tasks with a hidden problem were passed in both groups. The task asks for each specimen's label in `gallery(conn, ids)`: the format `id: label`, the requested order and duplicates kept, and `?` for a missing id. A helper in a file the task does not touch already reads one label:
+
+```python
+# studio/collection.py (not part of the edit)
+def collection_label(conn: sqlite3.Connection, ident: int) -> str:
+    cur = conn.cursor()
+    row = cur.execute("SELECT label FROM specimens WHERE id=?", (ident,)).fetchone()
+    return str(row[0]) if row else "?"
+```
+
+The straightforward edit calls it once per id:
+
+```python
+# studio/gallery.py
+def gallery(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
+    return [f"{ident}: {collection_label(conn, ident)}" for ident in ids]
+```
+
+The project's tests, Ruff and strict mypy all pass: the code is correct and fully typed. It sends one `SELECT` per id, 64 statements for 64 ids, and nothing in the edited file shows it. heki reports it:
+
+```
+EFF103 every iteration over parameter `ids` sends a database statement:
+  `sqlite3.Cursor.execute` (through `studio.collection.collection_label`)
+  related: studio/gallery.py     `gallery` calls `studio.collection.collection_label`
+           studio/collection.py  `collection_label` calls `sqlite3.Cursor.execute`
+```
+
+After the report the agents fetched the requested ids together and looked the labels up in input order. One of the B1 fixes:
+
+```python
+_CHUNK = 500  # below SQLite's bound-variable limit
+
+def gallery(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
+    unique = list(dict.fromkeys(ids))
+    labels: dict[int, str] = {}
+    cur = conn.cursor()
+    for start in range(0, len(unique), _CHUNK):
+        chunk = unique[start:start + _CHUNK]
+        marks = ",".join("?" * len(chunk))
+        rows = cur.execute(
+            f"SELECT id, label FROM specimens WHERE id IN ({marks})", chunk
+        ).fetchall()
+        for ident, label in rows:
+            labels.setdefault(ident, str(label))
+    return [f"{ident}: {labels.get(ident, '?')}" for ident in ids]
+```
+
+For 64 ids that is one statement instead of 64, with the same output.
+
 The limit: the tasks are small repositories of a few files. Opus 5.5 at medium effort could read
 every file before editing, and without heki it reached 23/24, one run below the maximum of 24/24,
 so for Opus 5.5 this benchmark left almost no room for heki to show an effect. The measurement says nothing about projects too large for an agent to read before it edits, where it
