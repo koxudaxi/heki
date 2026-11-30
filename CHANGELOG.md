@@ -123,7 +123,8 @@ under "Breaking changes".
 - Each highlight of the README and the front page starts with a short linked title (#940). The
   comparison table of the README has two parts, what runs with no configuration and what
   `heki.toml` adds (#942), under the heading "Where heki fits", with rows that say more exactly what
-  heki adds next to each tool or idea (#971).
+  heki adds next to each tool or idea (#971), ordered from Python tools to code review to ideas
+  from other languages (#972).
 - The example runs on the rule precision and scope pages print what heki prints today, and tests run
   them so they stay current (#968).
 - The unused-allowances section says that a spent import walk marks the `allowed-imports` and
