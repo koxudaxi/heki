@@ -3552,6 +3552,9 @@ impl<'a> Extractor<'a> {
         if self.contracts.is_some() || self.opt_in.imports {
             self.decorator_patches();
         }
+        if self.opt_in.imports {
+            self.loads_dynamically |= self.reaches_import_system();
+        }
         if self.contracts.is_some_and(|c| c.import_probes()) {
             self.import_probes();
         }
@@ -7315,11 +7318,8 @@ impl<'a> Extractor<'a> {
             self.named_write(var, attr, kind, span);
         }
         // A module object given another class may answer an import of a name its namespace
-        // lacks (`sys.modules[__name__].__class__ = Lazy`); another modules' table forgets the
-        // modules loaded (`sys.modules = {}`).
-        self.loads_dynamically |= self.opt_in.imports
-            && ((attr == "__class__" && !owner.is_self)
-                || self.may_replace_sys_modules(owner.var, attr));
+        // lacks (`sys.modules[__name__].__class__ = Lazy`).
+        self.loads_dynamically |= self.opt_in.imports && attr == "__class__" && !owner.is_self;
         let written = owner.written();
         if owner.is_self {
             self.summary.mutates_self_attrs.insert(AttrKeyPath {
@@ -7949,7 +7949,6 @@ impl<'a> Extractor<'a> {
         span: Span,
     ) {
         self.change_object(var, span);
-        self.loads_dynamically |= self.opt_in.imports && self.holds_sys_modules(var);
         // `os.environ.update(d)`, `sys.modules[name] = m`: the entries of a container outside
         // the project, of the changed entry's key when the change names one.
         if let Some(holder) = self.outside_holder(var) {
@@ -10575,7 +10574,7 @@ impl<'a> Extractor<'a> {
                     && let Named::Outside(outside) = patches::named(self.cx.project, text)
                 {
                     // Without contracts only the imports' facts read a decorator's patches.
-                    self.loads_dynamically |= imports::names_sys_modules(&outside, name);
+                    self.loads_dynamically |= imports::patch_reaches_imports(&outside, name);
                 }
             }
         }
@@ -10698,7 +10697,7 @@ impl<'a> Extractor<'a> {
             }
             Named::Outside(holder) => {
                 self.loads_dynamically |=
-                    self.opt_in.imports && imports::names_sys_modules(&holder, name);
+                    self.opt_in.imports && imports::patch_reaches_imports(&holder, name);
                 self.external_write(format!("{holder}.{name}"), None, kind, span)
             }
             Named::Unknown => {
@@ -10749,8 +10748,6 @@ impl<'a> Extractor<'a> {
                             );
                         }
                         ItemContainer::Library(container) => {
-                            self.loads_dynamically |=
-                                self.opt_in.imports && container == imports::SYS_MODULES;
                             self.external_write(container, key_const, WriteKind::ContainerMut, span)
                         }
                     }

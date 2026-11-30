@@ -949,9 +949,11 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
     assert!(open_premises(&suppressed).is_empty());
 }
 
-/// Code of the package, or of a module it may import, that changes `sys.modules` or loads
-/// modules through `importlib`'s loaders leaves "No dynamic loading" open, written in any
-/// module and in any form; reads of `sys.modules`, a copy of it changed, by-name imports heki
+/// Code of the package, or of a module it may import, that may change what imports find leaves
+/// "No dynamic loading" open, written in any module and in any form: a table of the import
+/// system changed, or handed to code heki does not follow (an argument, an alias the module
+/// binds, a default, a class attribute, `sys` itself), the import function replaced, or a
+/// loader called or handed on. Reads of the tables, a copy of one changed, by-name imports heki
 /// follows, and such code in a test module the package never imports, or imports only for type
 /// checking, leave the claim exact.
 #[test]
@@ -1180,6 +1182,86 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
                     "import sys\n\nsys.modules[\"pkg.a\"] = None\n",
                 ),
             ],
+            EXACT,
+        ),
+        (
+            "an entry stored by a helper the table is handed to",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef _store(table, name, module):\n    table[name] = module\n\n\ndef register(name, module):\n    _store(sys.modules, name, module)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "an entry stored through an alias the module binds",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\nMODULES = sys.modules\n\n\ndef register(name, module):\n    MODULES[name] = module\n",
+            )],
+            OPEN,
+        ),
+        (
+            "an entry stored through a default argument",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef register(name, module, table=sys.modules):\n    table[name] = module\n",
+            )],
+            OPEN,
+        ),
+        (
+            "an entry stored through a class attribute",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\nclass Registry:\n    table = sys.modules\n\n    def add(self, name, module):\n        self.table[name] = module\n",
+            )],
+            OPEN,
+        ),
+        (
+            "`sys` handed to a helper storing an entry",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef _install(system, name, module):\n    system.modules[name] = module\n\n\ndef register(name, module):\n    _install(sys, name, module)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a finder put first on the meta path",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\nclass Finder:\n    pass\n\n\nsys.meta_path.insert(0, Finder())\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a directory put first on the path",
+            &[(
+                "pkg/registry.py",
+                "import os\nimport sys\n\nsys.path.insert(0, os.path.dirname(__file__))\n",
+            )],
+            OPEN,
+        ),
+        (
+            "the import function replaced",
+            &[(
+                "pkg/registry.py",
+                "import builtins\n\n_original = builtins.__import__\n\n\ndef _traced(*args, **kwargs):\n    return _original(*args, **kwargs)\n\n\nbuiltins.__import__ = _traced\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a loader handed on",
+            &[(
+                "pkg/registry.py",
+                "import importlib\n\n\ndef reload_all(modules):\n    return list(map(importlib.reload, modules))\n",
+            )],
+            OPEN,
+        ),
+        (
+            "reads of every table, an alias read, and attributes of `sys`",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef loaded(prefix):\n    modules = sys.modules\n    names = [name for name in sys.modules if name.startswith(prefix)]\n    first = sys.path[0] if sys.path else None\n    finders = len(sys.meta_path) + len(sys.path_hooks)\n    frozen = getattr(sys, \"frozen\", False) or hasattr(sys, \"ps1\")\n    sys.argv = []\n    return modules.get(prefix), names, first, finders, frozen, \"pkg\" not in sys.modules\n",
+            )],
             EXACT,
         ),
         (

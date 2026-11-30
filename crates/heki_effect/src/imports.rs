@@ -267,11 +267,12 @@ pub struct ModuleImports {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names_read: BTreeMap<String, ReadTime>,
     /// Whether code of the module, anywhere in it, may load or replace modules in ways the
-    /// import graph does not follow: a change of `sys.modules` (an entry stored or deleted, a
-    /// method that changes it, a patch of it), a call of `importlib`'s loaders
-    /// (`importlib.reload`, `importlib.util`, `importlib.machinery`, an entry point's `load`),
-    /// or a store of an object's `__class__`, which gives a module object another class. An
-    /// import may then find another module object than the one heki names, or a name it binds.
+    /// import graph does not follow: a use of a table of the import system (`sys.modules`,
+    /// `sys.path`, ...) that is not a read, which includes handing it to any code heki does not
+    /// know only reads it; the import function replaced or handed on; a loader of `importlib`
+    /// called or handed on; a patch of any of them; or a store of an object's `__class__`, which
+    /// gives a module object another class. An import may then find another module object than
+    /// the one heki names, or a name it binds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loads_dynamically: bool,
 }
