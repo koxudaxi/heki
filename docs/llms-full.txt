@@ -6349,16 +6349,34 @@ place.
 | <a id="defaults-for-the-tables-of-a-kind"></a>[Defaults for the tables of a kind](https://heki.koxudaxi.dev/contracts/#defaults-for-the-tables-of-a-kind) | [Contracts](https://heki.koxudaxi.dev/contracts/) |
 | <a id="named-groups"></a>[Named groups](https://heki.koxudaxi.dev/contracts/governance/#named-groups) | [Governance and baselines](https://heki.koxudaxi.dev/contracts/governance/) |
 | <a id="reasons-for-allowances"></a>[Reasons for allowances](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances) | [Governance and baselines](https://heki.koxudaxi.dev/contracts/governance/) |
+| <a id="unused-allowances"></a>[Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances) | [Governance and baselines](https://heki.koxudaxi.dev/contracts/governance/) |
+| <a id="exempting-decorators"></a>[Exempting decorators](https://heki.koxudaxi.dev/contracts/governance/#exempting-decorators) | [Governance and baselines](https://heki.koxudaxi.dev/contracts/governance/) |
 | <a id="several-configuration-files"></a>[Several configuration files](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files) | [Governance and baselines](https://heki.koxudaxi.dev/contracts/governance/) |
 | <a id="where-a-contract-is-defined"></a>[Where a contract is defined](https://heki.koxudaxi.dev/contracts/#where-a-contract-is-defined) | [Contracts](https://heki.koxudaxi.dev/contracts/) |
 | <a id="write-owners"></a>[`write-owners`](https://heki.koxudaxi.dev/contracts/ownership/#write-owners) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
+| <a id="items-of-a-container-class"></a>[Items of a container class](https://heki.koxudaxi.dev/contracts/ownership/#items-of-a-container-class) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
 | <a id="read-owners"></a>[`read-owners`](https://heki.koxudaxi.dev/contracts/ownership/#read-owners) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
 | <a id="call-owners"></a>[`call-owners`](https://heki.koxudaxi.dev/contracts/ownership/#call-owners) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
+| <a id="calls-of-an-attribute-on-any-receiver"></a>[Calls of an attribute on any receiver](https://heki.koxudaxi.dev/contracts/ownership/#calls-of-an-attribute-on-any-receiver) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
+| <a id="names-of-a-modules-namespace"></a>[Names of a module's namespace](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
+| <a id="patch-calls"></a>[Patch calls](https://heki.koxudaxi.dev/contracts/ownership/#patch-calls) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
+| <a id="symbols-outside-the-project"></a>[Symbols outside the project](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
+| <a id="globs-on-objects-of-unknown-class"></a>[Globs on objects of unknown class](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
+| <a id="allowed-and-forbidden-functions"></a>[Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
 | <a id="effect-boundaries"></a>[`effect-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries) | [Effect and path boundaries](https://heki.koxudaxi.dev/contracts/effects/) |
+| <a id="names-of-a-project-module-in-read-entries"></a>[Names of a project module in read entries](https://heki.koxudaxi.dev/contracts/effects/#names-of-a-project-module-in-read-entries) | [Effect and path boundaries](https://heki.koxudaxi.dev/contracts/effects/) |
+| <a id="lambda-scopes"></a>[Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes) | [Effect and path boundaries](https://heki.koxudaxi.dev/contracts/effects/) |
 | <a id="readonly-returns"></a>[`readonly-returns`](https://heki.koxudaxi.dev/contracts/ownership/#readonly-returns) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
 | <a id="invalidation"></a>[`invalidation`](https://heki.koxudaxi.dev/contracts/ownership/#invalidation) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
 | <a id="import-boundaries"></a>[`import-boundaries`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries) | [Import contracts](https://heki.koxudaxi.dev/contracts/imports/) |
+| <a id="modules-reached-by-value"></a>[Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value) | [Import contracts](https://heki.koxudaxi.dev/contracts/imports/) |
+| <a id="relative-imports-only"></a>[Relative imports only](https://heki.koxudaxi.dev/contracts/imports/#relative-imports-only) | [Import contracts](https://heki.koxudaxi.dev/contracts/imports/) |
 | <a id="path-boundaries"></a>[`path-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#path-boundaries) | [Effect and path boundaries](https://heki.koxudaxi.dev/contracts/effects/) |
+| <a id="failing-on-a-contract"></a>[Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) | [Contracts](https://heki.koxudaxi.dev/contracts/) |
+| <a id="keeping-a-contract-out-of-the-baseline"></a>[Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline) | [Governance and baselines](https://heki.koxudaxi.dev/contracts/governance/) |
+| <a id="how-contracts-report"></a>[How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
+| <a id="restricting-the-allowed-writers"></a>[Restricting the allowed writers](https://heki.koxudaxi.dev/contracts/ownership/#restricting-the-allowed-writers) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
+| <a id="entries-that-match-nothing"></a>[Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) | [Governance and baselines](https://heki.koxudaxi.dev/contracts/governance/) |
 
 ## Imports: `[tool.heki.imports]`
 
