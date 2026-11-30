@@ -721,3 +721,52 @@ fn a_module_heki_sees_none_of_gets_no_proposed_wall() {
     assert!(text.contains("app.pure"), "{text}");
     assert!(!text.contains("app.facade"), "{text}");
 }
+
+/// The console block of `doc` that runs `heki init`, without its command line and the indentation
+/// of the list item that may hold it.
+fn init_transcript(doc: &str) -> Vec<String> {
+    let lines: Vec<&str> = doc.lines().collect();
+    let command = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with("$ ") && line.ends_with(" heki init"))
+        .expect("the heki init command of the transcript");
+    let indent = &lines[command][..lines[command].len() - lines[command].trim_start().len()];
+    lines[command + 1..]
+        .iter()
+        .take_while(|line| line.trim_start() != "```")
+        .map(|line| line.strip_prefix(indent).unwrap_or(line).to_string())
+        .collect()
+}
+
+/// Counts in a line, so that a transcript of three reports matches a project with one.
+fn without_counts(line: &str) -> String {
+    line.chars()
+        .map(|c| if c.is_ascii_digit() { '#' } else { c })
+        .collect()
+}
+
+#[test]
+fn the_transcript_of_the_pages_is_what_heki_init_prints() {
+    let pages = ["README.md", "docs/index.md", "docs/getting-started.md"];
+    let transcripts: Vec<Vec<String>> = pages
+        .iter()
+        .map(|page| init_transcript(&repo_file(page)))
+        .collect();
+    assert_eq!(
+        transcripts[0], transcripts[1],
+        "README.md and docs/index.md"
+    );
+    assert_eq!(
+        transcripts[0], transcripts[2],
+        "README.md and docs/getting-started.md"
+    );
+    // Every line is a prompt or a line of the summary, as heki prints them.
+    let p = sample_service("init_transcript");
+    p.write("handler.py", BLOCKING);
+    let (code, _, stderr) = answered(&p, &[], "\n\n\n\n");
+    assert_eq!(code, 0, "{stderr}");
+    let printed = without_counts(&stderr);
+    for line in &transcripts[0] {
+        assert!(printed.contains(&without_counts(line)), "{line}: {stderr}");
+    }
+}
