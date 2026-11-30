@@ -1773,3 +1773,180 @@ def render(field: Rendering[_D], data_type: _D) -> bool:
         ]
     );
 }
+
+const TYPE_OF_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT203", "MUT204", "MUT206", "MUT207"]
+
+[[tool.heki.call-owners]]
+name = "host-private-call"
+targets = ["pkg.parser.Parser._[!_]*"]
+forbidden-callers = ["pkg.inner.*:*"]
+allowed-protocols = ["*Host"]
+protocol-subclasses = false
+own-receiver = "allow"
+unresolved = "report"
+
+[[tool.heki.read-owners]]
+name = "host-private-read"
+targets = ["pkg.parser.Parser._[!_]*"]
+forbidden-readers = ["pkg.inner.*:*"]
+allowed-protocols = ["*Host"]
+protocol-subclasses = false
+own-receiver = "allow"
+unresolved = "report"
+"#;
+
+const TYPE_OF_PARSER: &str = r#"class Parser:
+    @staticmethod
+    def _first(items: list[int]) -> int:
+        return items[0]
+
+    def _count(self) -> int:
+        return 0
+
+    @staticmethod
+    def _other(items: list[int]) -> int:
+        return len(items)
+"#;
+
+const TYPE_OF_REMOTE: &str = r#"from typing import Protocol
+
+
+class RemoteHost(Protocol):
+    @staticmethod
+    def _first(items: list[int]) -> int: ...
+
+    def _count(self) -> int: ...
+"#;
+
+const TYPE_OF_HELPERS: &str = r#"from typing import Protocol
+
+from pkg.inner.hosts import RemoteHost
+from pkg.parser import Parser
+
+
+class ItemsHost(Protocol):
+    @staticmethod
+    def _first(items: list[int]) -> int: ...
+
+    def _count(self) -> int: ...
+
+
+class ItemsShape(Protocol):
+    @staticmethod
+    def _first(items: list[int]) -> int: ...
+
+    def _count(self) -> int: ...
+
+
+class ItemsSub(ItemsHost, Protocol):
+    def _more(self) -> int: ...
+
+
+class LoneHost(Protocol):
+    @staticmethod
+    def _first(items: list[int]) -> int: ...
+
+    def _extra(self) -> None: ...
+
+
+def through_instance(parser: ItemsHost, items: list[int]) -> int:
+    return parser._first(items) + parser._count()
+
+
+def through_class(parser: ItemsHost, items: list[int]) -> int:
+    return type(parser)._first(items)
+
+
+def read_through_class(parser: ItemsHost) -> bool:
+    return type(parser)._count is not None
+
+
+def through_annotated_class(parser: ItemsHost, items: list[int]) -> int:
+    cls: type[ItemsHost] = type(parser)
+    return cls._first(items)
+
+
+def through_class_parameter(cls: type[ItemsHost], items: list[int]) -> int:
+    return cls._first(items)
+
+
+def through_copied_class(parser: ItemsHost, items: list[int]) -> int:
+    kind = type(parser)
+    return kind._first(items)
+
+
+def through_class_of_another_module(parser: RemoteHost, items: list[int]) -> int:
+    return type(parser)._first(items) + int(type(parser)._count is None)
+
+
+def through_class_of_unlisted(lone: LoneHost, items: list[int]) -> int:
+    return type(lone)._first(items)
+
+
+def not_allowed_protocol(shape: ItemsShape, items: list[int]) -> int:
+    return type(shape)._first(items) + int(type(shape)._count is None)
+
+
+def not_named_subprotocol(sub: ItemsSub, items: list[int]) -> int:
+    return type(sub)._first(items)
+
+
+def not_declared(parser: ItemsHost, items: list[int]) -> int:
+    return type(parser)._other(items)
+
+
+def narrowed_to_the_class(parser: ItemsHost, items: list[int]) -> int:
+    if isinstance(parser, Parser):
+        return type(parser)._first(items)
+    return 0
+
+
+def rebound_to_the_class(parser: ItemsHost, items: list[int]) -> int:
+    kind = type(parser)
+    kind = Parser
+    return kind._first(items)
+
+
+def the_class_named(items: list[int]) -> int:
+    return Parser._first(items) + int(Parser._count is None)
+"#;
+
+/// `type(h)` of a value typed with a protocol `allowed-protocols` names is a class object typed
+/// `type[P]`: an access through it of a member the protocol declares is allowed as `h.member`
+/// is, whatever class heki ties it to, also through a copy, an annotated local, or a protocol of
+/// another module or one no class implements. A protocol the key does not name, a member it
+/// does not declare, a value narrowed to the class, and the class itself stay reported.
+#[test]
+fn type_of_a_value_typed_with_an_allowed_protocol_is_allowed_as_the_value_is() {
+    let p = Project::new("protocol-type-of");
+    p.write("pyproject.toml", TYPE_OF_CONFIG)
+        .write("pkg/__init__.py", "")
+        .write("pkg/parser.py", TYPE_OF_PARSER)
+        .write("pkg/inner/__init__.py", "")
+        .write("pkg/inner/hosts.py", TYPE_OF_REMOTE)
+        .write("pkg/inner/helpers.py", TYPE_OF_HELPERS);
+    let mut reported: Vec<(String, String)> = named(&p)
+        .into_iter()
+        .map(|(_, rule, function, _)| (function, rule))
+        .collect();
+    reported.sort();
+    reported.dedup();
+    let expected = [
+        ("narrowed_to_the_class", "MUT204"),
+        ("not_allowed_protocol", "MUT203"),
+        ("not_allowed_protocol", "MUT204"),
+        ("not_declared", "MUT204"),
+        ("not_named_subprotocol", "MUT207"),
+        ("rebound_to_the_class", "MUT204"),
+        ("the_class_named", "MUT203"),
+        ("the_class_named", "MUT204"),
+    ];
+    let expected: Vec<(String, String)> = (expected.iter())
+        .map(|(f, r)| ((*f).to_owned(), (*r).to_owned()))
+        .collect();
+    assert_eq!(reported, expected);
+}

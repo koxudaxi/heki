@@ -4552,7 +4552,7 @@ impl<'a> Extractor<'a> {
         let protocol = self.receiver_protocol(recv, &callees);
         let dispatch = protocol.map(|(protocol, _)| {
             Box::new(Dispatch {
-                protocol: Some(protocol.clone()),
+                protocol: Some(protocol),
                 ..Dispatch::default()
             })
         });
@@ -7190,16 +7190,20 @@ impl<'a> Extractor<'a> {
         let val = owner.var.and_then(|v| self.val(v));
         // A read through a protocol declaring the attribute is one of every class implementing
         // it; the read contracts judge it by the protocol, the type the code reads it through.
-        let protocol = match val {
-            Some(Val::Inst(p, _)) if self.cx.project.protocol_declares(p, attr) => Some(p.clone()),
-            _ => None,
-        };
+        let protocol = (owner.var.and_then(|v| self.typed_protocol(v)))
+            .filter(|p| self.cx.project.protocol_declares(p, attr));
         let class_object = val
             .and_then(|v| v.class_object(self.cx.project))
             .map(str::to_owned);
+        // A class object typed `type[P]` reads the attribute of the class implementing `P` it
+        // is, judged by `P` as a read through an instance of `P` is (an instance's classes
+        // hold `P` already).
+        let implemented = (protocol.clone()).filter(|_| class_object.is_some());
         let classes = owner.typed_classes.into_iter().map(|c| (c, false));
-        for (class, class_object) in classes.chain(class_object.map(|c| (c, true))) {
+        let class_objects = class_object.into_iter().chain(implemented.clone());
+        for (class, class_object) in classes.chain(class_objects.map(|c| (c, true))) {
             let through_protocol = protocol.as_ref().is_some_and(|p| *p != class);
+            let implementer_class = implemented.as_ref() == Some(&class);
             self.summary
                 .typed_field_read_sites
                 .insert(TypedFieldReadSite {
@@ -7210,6 +7214,7 @@ impl<'a> Extractor<'a> {
                     span,
                     through_protocol,
                     class_object,
+                    implementer_class,
                 });
         }
     }
@@ -7365,14 +7370,56 @@ impl<'a> Extractor<'a> {
 
     /// The project protocol `var`'s object is typed with although heki cannot tie it to a class
     /// ([`UnresolvedAccessSite::protocol`]): an instance of a protocol whose implementations
-    /// heki cannot list, or a class object whose annotation is `type[P]`
-    /// ([`ProjectDecls::protocol_class`]).
+    /// heki cannot list, or a class object typed `type[P]` ([`Self::class_object_protocol`]).
     fn unknown_protocol(&self, var: VarId) -> Option<String> {
         match self.val(var) {
             Some(Val::Inst(c, _)) if self.cx.project.protocol(c) == Some(None) => Some(c.clone()),
             Some(_) => None,
-            None => self.cx.project.protocol_class(&self.declared_type(var)?),
+            None => self.class_object_protocol(var),
         }
+    }
+
+    /// The project protocol `var`'s object is typed with: an instance of the protocol, or a
+    /// class object typed `type[P]` ([`Self::class_object_protocol`]). `allowed-protocols`
+    /// judges an access through the object by it.
+    fn typed_protocol(&self, var: VarId) -> Option<String> {
+        match self.val(var) {
+            Some(Val::Inst(c, _)) => self.cx.project.is_protocol(c).then(|| c.clone()),
+            Some(Val::Class(_) | Val::OneOf(_)) | None => self.class_object_protocol(var),
+            Some(_) => None,
+        }
+    }
+
+    /// The project protocol `P` a class object is typed `type[P]` with, whatever classes heki
+    /// ties it to: `type(v)` of an instance of `P` (one of the classes implementing it), along
+    /// the copies the value went through, or what the annotation of its place declares
+    /// ([`ProjectDecls::protocol_class`]).
+    fn class_object_protocol(&self, var: VarId) -> Option<String> {
+        let mut cur = var;
+        while let Some(kind) = self.shape.inst(cur).map(|i| &i.kind) {
+            match kind {
+                InstKind::Copy { src, .. } => cur = *src,
+                InstKind::Call {
+                    callee_var: Some(f),
+                    args,
+                    kwargs,
+                    star_from: None,
+                    ..
+                } if args.len() == 1
+                    && kwargs.is_empty()
+                    && matches!(self.val(*f), Some(Val::Ref(s)) if s == "builtins.type") =>
+                {
+                    if let Some(Val::Inst(c, _)) = self.val(args[0])
+                        && self.cx.project.is_protocol(c)
+                    {
+                        return Some(c.clone());
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+        self.cx.project.protocol_class(&self.declared_type(var)?)
     }
 
     /// What the annotation of the place `var`'s value comes from declares, as its module
@@ -9081,14 +9128,12 @@ impl<'a> Extractor<'a> {
         &self,
         recv: Option<VarId>,
         callees: &'b [BoundCallee],
-    ) -> Option<(&String, Cow<'b, str>)> {
-        let Some(Val::Inst(protocol, _)) = self.val(recv?) else {
-            return None;
-        };
+    ) -> Option<(String, Cow<'b, str>)> {
         let name = heki_semantic::mangling::member_name(&callees.first()?.callee.qualname);
+        let protocol = self.typed_protocol(recv?)?;
         self.cx
             .project
-            .protocol_declares(protocol, &name)
+            .protocol_declares(&protocol, &name)
             .then_some((protocol, name))
     }
 
@@ -9102,7 +9147,7 @@ impl<'a> Extractor<'a> {
     fn dispatch(&self, call: &Call<'_>, callees: &[BoundCallee]) -> Option<Box<Dispatch>> {
         let project = self.cx.project;
         let through = self.receiver_protocol(call.recv_var, callees);
-        let protocol = through.as_ref().map(|(p, _)| (*p).clone());
+        let protocol = through.as_ref().map(|(p, _)| p.clone());
         // A receiver of no project class (`class` unknown, or the `self` of a method of a class
         // heki keeps no line of) is typed with no project protocol either.
         let own;
@@ -9110,9 +9155,12 @@ impl<'a> Extractor<'a> {
             own = self.cx.owner_fqn(self.f)?;
             &own
         } else {
+            // A class object typed `type[P]` is of no one class: the call is judged by `P`, as
+            // one through an instance of it is.
             call.constructs
                 .as_deref()
-                .or_else(|| call.recv.as_ref()?.typed_instance.as_deref())?
+                .or_else(|| call.recv.as_ref()?.typed_instance.as_deref())
+                .or(protocol.as_deref())?
         };
         // The class of a method among the callees, as `(module, class qualname)`.
         fn class_of<'b>(project: &ProjectDecls, bc: &'b BoundCallee) -> Option<(&'b str, &'b str)> {
@@ -9164,7 +9212,7 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
-        let declared = through.and_then(|(p, name)| project.mro_method(p, &name));
+        let declared = through.and_then(|(p, name)| project.mro_method(&p, &name));
         (receiver.is_some() || !providers.is_empty() || protocol.is_some()).then(|| {
             Box::new(Dispatch {
                 receiver,

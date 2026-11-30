@@ -1080,6 +1080,11 @@ pub struct TypedFieldReadSite {
     /// instance holds (a `cached_property` gives its descriptor there).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub class_object: bool,
+    /// The class is the protocol `P` a class object read through is typed `type[P]` with
+    /// (`type(h)` of an `h: P`): the object is one of the classes implementing `P`, not `P`
+    /// itself, so the read is one of theirs, as one through an instance of `P` is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub implementer_class: bool,
 }
 
 impl TypedFieldReadSite {

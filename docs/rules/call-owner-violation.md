@@ -366,7 +366,8 @@ No automatic fix.
     reported when any of those judgements reports it.
   - `allowed-protocols`: project protocols (class patterns, their subclasses included): a call
     through a value typed with one that declares the method, itself or through its protocol
-    bases, is allowed, also through a class object typed `type[P]` of one (`MUT207`).
+    bases, is allowed, also through a class object typed `type[P]` of one, `type(h)` of a value
+    typed with one included (`MUT207` where heki cannot tie it to a class).
   - `protocol-subclasses`: `true` (default) or `false`: whether an `allowed-protocols` pattern
     names the subprotocols of the protocols it matches, or those protocols only.
   - `include-overrides`: `true` or `false` (default): whether an entry naming a method
