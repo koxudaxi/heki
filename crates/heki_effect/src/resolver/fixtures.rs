@@ -543,6 +543,13 @@ fn directories_up(dir: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The classes `class` of `module` names, by qualname, innermost first: the class, then each
+/// class its body is nested in (`TestOuter.TestInner`, then `TestOuter`).
+fn enclosing_classes<'c>(module: &'c str, class: &'c str) -> impl Iterator<Item = String> + 'c {
+    (std::iter::once(class.len()).chain(class.rmatch_indices('.').map(|(at, _)| at)))
+        .map(move |end| format!("{module}.{}", &class[..end]))
+}
+
 /// The string literals `var` is: one, or the items of a list or tuple display of them.
 fn strings(defs: &FxHashMap<VarId, &InstKind>, var: VarId) -> Option<Vec<String>> {
     match defs.get(&var)? {
@@ -834,8 +841,8 @@ impl ProjectDecls {
 impl TypeCtx<'_> {
     /// The type of parameter `i` of `f` as pytest binds it to a fixture, when `f` is a test
     /// default discovery collects or a fixture, and the parameter has no annotation and no
-    /// default. A test's parameter gets the fixture the lookup from the test finds (its class
-    /// and their bases, its module, the `conftest.py` of each directory up to the project root,
+    /// default. A test's parameter gets the fixture the lookup from the test finds (its class,
+    /// the classes enclosing it and their bases, its module, the `conftest.py` of each directory up to the project root,
     /// the project modules `pytest_plugins` names, then the catalog). A fixture's parameter is
     /// looked up from each test requesting it, where another fixture of the name may be the
     /// nearest: the lookup from the fixture's own place, joined with every other fixture of
@@ -912,16 +919,15 @@ impl TypeCtx<'_> {
                 false => Vec::new(),
             };
             let mut found = None;
-            for (n, place) in places.iter().enumerate() {
+            let places = (places.iter().enumerate())
+                .filter_map(|(n, p)| Some((n, self.project.module(p)?, p)));
+            for (n, decls, place) in places {
                 if !budget.take(1) {
                     return None;
                 }
                 if n == 0 && own.name == name {
                     continue;
                 }
-                let Some(decls) = self.project.module(place) else {
-                    continue;
-                };
                 match self.module_step(place, decls, name) {
                     Step::Found(m, f) => {
                         found = Some(self.fixture_ty(&m, &f)?);
@@ -1014,14 +1020,18 @@ impl TypeCtx<'_> {
             _ => return None,
         };
         if let Some(class) = class {
-            let fqn = format!("{module}.{class}");
             let test_class = class.split('.').all(|part| part.starts_with("Test"));
-            let constructed = ["__init__", "__new__"]
-                .iter()
-                .any(|m| self.project.mro_method(&fqn, m).is_some());
-            let outside = (self.project.mro_of(&fqn).iter())
-                .any(|c| c != "builtins.object" && !self.project.is_project_class(c));
-            if !test_class || constructed || outside {
+            // pytest collects a nested class only through each class enclosing it, and a base
+            // outside the project of any of them may hold fixtures or marks of the test.
+            let collected = enclosing_classes(module, class).all(|fqn| {
+                let constructed = ["__init__", "__new__"]
+                    .iter()
+                    .any(|m| self.project.mro_method(&fqn, m).is_some());
+                let outside = (self.project.mro_of(&fqn).iter())
+                    .any(|c| c != "builtins.object" && !self.project.is_project_class(c));
+                !constructed && !outside
+            });
+            if !test_class || !collected {
                 return None;
             }
         }
@@ -1057,7 +1067,8 @@ impl TypeCtx<'_> {
     }
 
     /// A parametrize mark applying to the test `f` only may name `name`: one decorating it, or
-    /// one of its class or of a project class that class derives from.
+    /// one of its class, of a class enclosing it, or of a project class one of those derives
+    /// from ([`Self::node_classes`]).
     fn marks_parametrize(&self, f: &IrFunction, requester: &Requester<'_>, name: &str) -> bool {
         let own = self.module.pytest.as_deref();
         if own.is_some_and(|d| d.marks(&f.qualname, name)) {
@@ -1066,10 +1077,8 @@ impl TypeCtx<'_> {
         let Some(class) = requester.class else {
             return false;
         };
-        let classes = self
-            .project
-            .mro_of(&format!("{}.{class}", requester.module));
-        (classes.iter().filter(|c| self.project.is_project_class(c))).any(|c| {
+        let classes = self.node_classes(requester.module, class, 0);
+        classes.iter().any(|c| {
             self.project_module_of(c).is_none_or(|(module, decls)| {
                 let owner = c[module.len()..].strip_prefix('.').unwrap_or(c);
                 (decls.pytest.as_deref()).is_some_and(|d| d.marks(owner, name))
@@ -1092,41 +1101,36 @@ impl TypeCtx<'_> {
     /// module without pytest declarations has no directory heki keeps: its conftests are the
     /// ones its package names (`a.b.conftest`, `a.conftest`, `conftest`).
     fn conftests(&self, module: &str) -> Vec<String> {
-        let decls = self.project.module(module);
-        let found: Vec<String> = match decls.and_then(|m| m.pytest.as_deref()) {
-            Some(pytest) => directories_up(&pytest.dir)
-                .flat_map(|dir| self.project.pytest_modules(&conftest_in(dir)))
-                .cloned()
-                .collect(),
-            None => {
-                let parts: Vec<&str> = module.split('.').collect();
-                let package = if decls.is_some_and(|d| d.is_package) {
-                    &parts[..]
-                } else {
-                    &parts[..parts.len() - 1]
-                };
-                (0..=package.len())
-                    .rev()
-                    .map(|n| match n {
-                        0 => "conftest".to_owned(),
-                        n => format!("{}.conftest", package[..n].join(".")),
-                    })
-                    .collect()
-            }
-        };
-        found.into_iter().filter(|c| c != module).collect()
+        let pytest = self
+            .project
+            .module(module)
+            .and_then(|m| m.pytest.as_deref());
+        (pytest.into_iter().flat_map(|p| directories_up(&p.dir)))
+            .flat_map(|dir| self.project.pytest_modules(&conftest_in(dir)))
+            .filter(|c| *c != module)
+            .cloned()
+            .collect()
+    }
+
+    /// The project classes whose marks and fixtures apply to the tests and fixtures of the class
+    /// `class` of `module`, nearest first: pytest's collector node of the class and of each
+    /// class enclosing it (a nested class's tests see its enclosing classes' marks and
+    /// fixtures), each with its project bases by MRO, past the first `skip` nodes.
+    fn node_classes(&self, module: &str, class: &str, skip: usize) -> Vec<String> {
+        (enclosing_classes(module, class).skip(skip))
+            .flat_map(|fqn| self.project.mro_of(&fqn))
+            .filter(|c| self.project.is_project_class(c))
+            .collect()
     }
 
     /// The type of the fixture `name` the lookup from `requester` finds.
     fn fixture_lookup(&self, name: &str, requester: &Requester<'_>) -> Option<Ty> {
         let skip = requester.overriding;
-        let classes = match requester.class {
-            Some(class) if skip.is_none() => self
-                .project
-                .mro_of(&format!("{}.{class}", requester.module)),
-            _ => Vec::new(),
-        };
-        for class in classes.iter().filter(|c| self.project.is_project_class(c)) {
+        // An overriding fixture of a class starts past its class's node.
+        let classes = (requester.class).map_or_else(Vec::new, |class| {
+            self.node_classes(requester.module, class, usize::from(skip.is_some()))
+        });
+        for class in &classes {
             let (module, decls) = self.project_module_of(class)?;
             let owner = class[module.len()..].strip_prefix('.')?;
             let defined = (decls.pytest.as_ref()).and_then(|d| d.fixture(Some(owner), name));
@@ -1136,10 +1140,9 @@ impl TypeCtx<'_> {
         }
         let places =
             std::iter::once(requester.module.to_owned()).chain(self.conftests(requester.module));
-        for (n, place) in places.enumerate() {
-            let Some(decls) = self.project.module(&place) else {
-                continue;
-            };
+        let places =
+            (places.enumerate()).filter_map(|(n, p)| Some((n, self.project.module(&p)?, p)));
+        for (n, decls, place) in places {
             // An overriding fixture defined at module level starts past its module.
             if n == 0 && skip.is_some_and(|f| f.owner.is_none()) {
                 continue;

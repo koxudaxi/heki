@@ -12859,11 +12859,16 @@ const LOOKUP_TEST: &str = "def test_a(db):\n    db.save()\n";
 const LOOKUP_ALIAS_TEST: &str =
     "from pkg.bridge import exported as item\n\n\ndef test_b(item):\n    item.save()\n";
 
+const NESTED_TEST: &str = "from pkg.bases import Base\n\n\nclass TestOuter(Base):\n    class TestInner:\n        def test_n(self, db):\n            db.save()\n";
+const MARKED_BASE_CLASS: &str =
+    "import pytest\n\n\n@pytest.mark.parametrize(\"db\", [1])\nclass Base:\n    pass\n";
+
 /// The lookup across files in the shapes pytest decides by its own rules: a `conftest.py` of
 /// `src/` that reaches no test below `tests/`, a test module's `pytest_plugins` reaching
 /// another test module, the later of two plugins of one list winning, a fixture bound through
-/// a module-level alias, and the project root's `conftest.py` beside the one of `src/`, each
-/// edited while the other's tests keep their fixture.
+/// a module-level alias, the project root's `conftest.py` beside the one of `src/`, each
+/// edited while the other's tests keep their fixture, and a parametrize mark of another
+/// module's class reaching a test nested in a class deriving from it.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_for_fixture_lookup_rules() {
     let files = vec![
@@ -12946,6 +12951,20 @@ fn lsp_diagnostics_equal_a_full_check_for_fixture_lookup_rules() {
         )
         .present(&[("src/app/test_inside.py", "MUT204")])
         .absent(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "a nested test class sits in a class deriving from another module's class",
+            vec![
+                Action::Create("pkg/bases.py", "class Base:\n    pass\n".to_owned()),
+                Action::Create("src/app/test_nested.py", NESTED_TEST.to_owned()),
+            ],
+        )
+        .present(&[("src/app/test_nested.py", "MUT204")]),
+        Step::new(
+            "the enclosing class's base gains a parametrize mark",
+            vec![save("pkg/bases.py", MARKED_BASE_CLASS)],
+        )
+        .present(&[("src/app/test_inside.py", "MUT204")])
+        .absent(&[("src/app/test_nested.py", "MUT204")]),
     ];
     let mut failures = Vec::new();
     for step in &steps {

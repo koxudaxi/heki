@@ -7377,7 +7377,8 @@ Exact claims hold in every run consistent with eight assumptions
   pytest's own fixtures. A parameter of a test pytest collects by default, or of a fixture, with
   no annotation and no default reads as annotated with the type of the fixture pytest binds to
   its name: its return annotation or what its body gives, for a generator fixture what it
-  yields. pytest's lookup decides the fixture: the test's class, its module, the nearest
+  yields. pytest's lookup decides the fixture: the test's class and each class enclosing it
+  (with their bases), its module, the nearest
   `conftest.py` up to the project root (by the file's directory: in a `src` layout
   `src/conftest.py`, the module `src.conftest`, covers only the tests below `src/`, and the
   project root's `conftest.py` the others), the plugins any `pytest_plugins` of
@@ -7397,8 +7398,8 @@ Exact claims hold in every run consistent with eight assumptions
   the fixture by importing it. Left open: settings that change discovery or load plugins (`python_files`,
   `python_classes`, `python_functions`, `addopts` with `-p`), `pytest_generate_tests` in the
   module, a conftest above it, or any other module (pytest may load it as a plugin, whose hook
-  sees every test), a name a parametrize mark names: a mark decorating the test, its class, or
-  a class it derives from, and any other mark of the module or of one of its classes (a
+  sees every test), a name a parametrize mark names: a mark decorating the test, its class, a
+  class enclosing it, or a class one of those derives from, and any other mark of the module or of one of its classes (a
   `pytestmark`, a mark bound to a name first, a name another module binds to `parametrize`,
   imported under any name), async tests and fixtures, a
   test with a decorator other than pytest's marks, a fixture whose declaration gives no class,

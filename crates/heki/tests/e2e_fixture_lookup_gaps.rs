@@ -290,6 +290,136 @@ fn a_parametrize_mark_applies_to_the_test_it_decorates() {
     );
 }
 
+const NESTED_BASES: &str = r#"import pytest
+
+from pkg.db import Other
+
+
+@pytest.mark.parametrize("db", [1])
+class MarkedBase:
+    pass
+
+
+class BodyBase:
+    pytestmark = [pytest.mark.parametrize("db", [1])]
+
+
+class FixtureBase:
+    @pytest.fixture
+    def db(self) -> Other:
+        return Other()
+"#;
+
+const NESTED_TESTS: &str = r#"import pytest
+
+from pkg.bases import BodyBase, FixtureBase, MarkedBase
+from pkg.db import Other
+
+
+class TestPlain:
+    class TestInner:
+        def test_plain(self, db):
+            db.save()
+
+
+@pytest.mark.parametrize("db", [1])
+class TestOuter:
+    class TestInner:
+        def test_nested(self, db):
+            db.save()
+
+
+@pytest.mark.parametrize("db", [1])
+class TestA:
+    class TestB:
+        class TestC:
+            def test_deep(self, db):
+                db.save()
+
+
+class TestMarkedBase(MarkedBase):
+    class TestInner:
+        def test_marked_base(self, db):
+            db.save()
+
+
+class TestBodyBase(BodyBase):
+    class TestInner:
+        def test_body_base(self, db):
+            db.save()
+
+
+class TestFixture:
+    @pytest.fixture
+    def db(self) -> Other:
+        return Other()
+
+    class TestInner:
+        def test_enclosing_fixture(self, db):
+            db.save()
+
+
+class TestFixtureBase(FixtureBase):
+    class TestInner:
+        def test_enclosing_base_fixture(self, db):
+            db.save()
+
+
+class TestConstructed:
+    def __init__(self):
+        pass
+
+    class TestInner:
+        def test_not_collected(self, db):
+            db.save()
+
+
+class TestOutside(Exception):
+    class TestInner:
+        def test_outside_base(self, db):
+            db.save()
+
+"#;
+
+#[test]
+fn a_test_in_a_nested_class_gets_the_marks_and_fixtures_of_each_enclosing_class() {
+    let p = project("fixture_gaps_nested_classes");
+    p.write("tests/conftest.py", DB_FIXTURE)
+        .write("pkg/bases.py", NESTED_BASES)
+        .write("tests/test_nested.py", NESTED_TESTS);
+    let t = "tests/test_nested.py";
+    // A parametrize mark of an enclosing class, of a class deeper out, or of a base of an
+    // enclosing class (on it or in its body's `pytestmark`) applies to the nested test; a
+    // fixture of an enclosing class or of its base is the nearest; a constructed enclosing
+    // class or one with a base outside the project leaves the test uncollected or open.
+    assert_eq!(
+        reports(&p),
+        [
+            calls(
+                t,
+                NESTED_TESTS,
+                "db.save",
+                "TestPlain.TestInner.test_plain",
+                "pkg.db.Db.save"
+            ),
+            calls(
+                t,
+                NESTED_TESTS,
+                "db.save()\n\n\nclass TestFixtureBase",
+                "TestFixture.TestInner.test_enclosing_fixture",
+                "pkg.db.Other.save"
+            ),
+            calls(
+                t,
+                NESTED_TESTS,
+                "db.save()\n\n\nclass TestConstructed",
+                "TestFixtureBase.TestInner.test_enclosing_base_fixture",
+                "pkg.db.Other.save"
+            ),
+        ]
+    );
+}
+
 const OVERRIDING_HELPERS: &str = r#"import pytest
 
 from pkg.db import Db
@@ -331,6 +461,66 @@ fn a_fixtures_parameter_is_looked_up_from_the_modules_registering_it() {
         "from pkg.helpers import client, tmp_path\n\n\ndef test_c(client):\n    pass\n",
     );
     assert_eq!(reports(&p), []);
+}
+
+const OVERRIDING_TMP_PATH: &str = r#"import pytest
+
+from pkg.db import Db
+
+
+@pytest.fixture
+def tmp_path(tmp_path) -> Db:
+    tmp_path.write_text("")
+    return Db()
+"#;
+
+#[test]
+fn each_module_registering_a_fixture_by_importing_it_gives_its_parameter() {
+    let p = project("fixture_gaps_binders");
+    let test = |head: &str| format!("{head}\n\n\ndef test_c(client):\n    pass\n");
+    let import = "from pkg.helpers import client";
+    p.write("pkg/helpers.py", OVERRIDING_HELPERS)
+        .write("tests/test_a.py", &test(import))
+        .write("tests/test_b.py", &test(import));
+    let h = "pkg/helpers.py";
+    let needle = "tmp_path.write_text";
+    let path_write = calls(
+        h,
+        OVERRIDING_HELPERS,
+        needle,
+        "client",
+        "pathlib.Path.write_text",
+    );
+    // Two test modules registering `client`, then a test module and a plugin, each give it
+    // pytest's `tmp_path`.
+    assert_eq!(reports(&p), std::slice::from_ref(&path_write));
+    p.write("pkg/plug.py", &format!("{import}\n"))
+        .write("tests/test_b.py", &test("pytest_plugins = [\"pkg.plug\"]"));
+    assert_eq!(reports(&p), [path_write]);
+    // A registering module binding `tmp_path` to an object heki does not follow leaves it open.
+    p.write(
+        "tests/test_a.py",
+        &test(&format!("{import}\n\ntmp_path = object()")),
+    );
+    assert_eq!(reports(&p), []);
+
+    // A registered fixture requesting its own name starts past the registering module.
+    let p = project("fixture_gaps_overriding_binder");
+    p.write("pkg/over.py", OVERRIDING_TMP_PATH).write(
+        "tests/test_over.py",
+        "from pkg.over import tmp_path\n\n\ndef test_t(tmp_path):\n    pass\n",
+    );
+    let over = "pkg/over.py";
+    assert_eq!(
+        reports(&p),
+        [calls(
+            over,
+            OVERRIDING_TMP_PATH,
+            needle,
+            "tmp_path",
+            "pathlib.Path.write_text"
+        )]
+    );
 }
 
 fn src_project(name: &str) -> Project {
