@@ -1794,9 +1794,6 @@ struct TrialFile {
     checked: Option<CheckedWith>,
     /// Its local summary as it is, once an analysis needs it ([`TrialFile::as_is`]).
     as_is: OnceLock<heki_effect::FileSummary>,
-    /// The summary of the exact analysis that found the facts of `analyzed` the same, with its
-    /// offset map, until the index takes it ([`Trial::index_edits`]).
-    settled: Option<(heki_effect::FileSummary, OffsetMap)>,
     /// An `import-boundaries` contract walking imports judges its module: its reports read the
     /// imports of every module the walks reach, which the imports the groups add change.
     walker: bool,
@@ -1829,11 +1826,10 @@ impl CheckedWith {
     }
 }
 
-/// The annotation trial's state. It keeps no parse of its own, and no summary but those the
-/// exact analyses settled on, until the index takes them. The index holds one summary per file,
-/// of the edits its reports are checked with, and stays taken apart (local facts only) while
-/// files are analyzed; a file the index holds edited is summarized again as it is when an
-/// analysis compares with it.
+/// The annotation trial's state. It keeps no summary or parse of its own. The index holds one
+/// summary per file, of the edits its reports are checked with, and stays taken apart (local
+/// facts only) while files are analyzed; a file the index holds edited is summarized again as it
+/// is when an analysis compares with it.
 struct Trial {
     files: Vec<TrialFile>,
     /// The declarations of the modules as they are, which every edited file is analyzed
@@ -1907,7 +1903,6 @@ fn trial_all(
                 indexed: None,
                 checked: None,
                 as_is: OnceLock::new(),
-                settled: None,
                 walker: walkers.contains(path),
             })
         })
@@ -1930,7 +1925,6 @@ fn trial_all(
     for f in &mut trial.files {
         f.analyses = 0;
         f.analyzed = None;
-        f.settled = None;
     }
     let passes = trial.passes();
     trial.settle(indexed, &local, &passes, groups, Phase::Heuristic);
@@ -2032,27 +2026,22 @@ impl Trial {
             for (_, set) in &spent {
                 withhold_all(groups, set, phase, "trial-limit", &changed);
             }
-            let outcomes: Vec<(Vec<FactChange>, Option<Summarized>)> = {
+            let outcomes: Vec<Vec<FactChange>> = {
                 let (this, shared): (&Self, &[Pending]) = (self, groups);
                 let analyze = |(i, set): &(usize, Vec<usize>)| {
                     this.analyze(indexed, (local, passes), shared, &this.files[*i], set)
                 };
                 this.largest_first(&todo, |(i, _)| *i, analyze)
             };
-            for ((i, set), (changes, edited)) in todo.into_iter().zip(outcomes) {
+            for ((i, set), changes) in todo.into_iter().zip(outcomes) {
                 let f = &mut self.files[i];
                 f.analyses += 1;
-                f.settled = None;
                 // Another file withheld a group of the set this round: the set is tried anew.
                 if Self::tried(groups, f, phase) != set {
                     f.analyzed = None;
                     continue;
                 }
                 if changes.is_empty() {
-                    // The index takes the exact groups' summary as this analysis made it.
-                    if phase == Phase::Exact {
-                        f.settled = edited;
-                    }
                     f.analyzed = Some(set);
                 } else {
                     f.analyzed = None;
@@ -2063,7 +2052,7 @@ impl Trial {
     }
 
     /// The local facts of the file `f` analyzed with the edits of the groups `set` that differ
-    /// from those of the file as it is, and the summary of the edited file when it parses.
+    /// from those of the file as it is.
     fn analyze(
         &self,
         indexed: &Indexed,
@@ -2071,7 +2060,7 @@ impl Trial {
         groups: &[Pending],
         f: &TrialFile,
         set: &[usize],
-    ) -> (Vec<FactChange>, Option<Summarized>) {
+    ) -> Vec<FactChange> {
         let (edits, restated) = edits_of(groups, set, &f.path);
         let summarize_edited = || {
             (edited_file(indexed, f.at, &edits))
@@ -2089,11 +2078,10 @@ impl Trial {
         };
         let original = original.expect("every project file is indexed");
         // An edited file that does not parse has none of the facts of its functions.
-        let changes = match &edited {
+        match &edited {
             Some((summary, map)) => original.edit_changes(summary, &restated, map),
             None => original.edit_changes(&Default::default(), &restated, &OffsetMap::default()),
-        };
-        (changes, edited)
+        }
     }
 
     /// `f` mapped over `todo`, items of the trial's files, in parallel, the largest files first
@@ -2248,18 +2236,9 @@ impl Trial {
         for (i, _) in &todo {
             local.files.remove(&self.files[*i].path);
         }
-        // The summary the exact analysis settled on is that of the same edits.
-        let mut settled: Vec<Option<Summarized>> = (todo.iter())
-            .map(|(i, set)| {
-                let f = &mut self.files[*i];
-                let same = f.analyzed.as_ref() == Some(set);
-                f.settled.take().filter(|_| same && !set.is_empty())
-            })
-            .collect();
         let summaries: Vec<(heki_effect::FileSummary, Option<OffsetMap>)> = {
             let shared: &heki_effect::IndexFiles = local;
-            let summarize_one = |k: &usize| {
-                let (i, set) = &todo[*k];
+            let summarize_one = |(i, set): &(usize, Vec<usize>)| {
                 let f = &self.files[*i];
                 if set.is_empty() {
                     return (f.as_is(indexed, (shared, passes)).clone(), None);
@@ -2269,15 +2248,7 @@ impl Trial {
                     .expect("an edit that does not parse changes the file's facts");
                 (summarize(indexed, (shared, passes), &edited), Some(map))
             };
-            let missing: Vec<usize> = (0..todo.len()).filter(|&k| settled[k].is_none()).collect();
-            let mut made =
-                (self.largest_first(&missing, |&k| todo[k].0, summarize_one)).into_iter();
-            (settled.iter_mut())
-                .map(|kept| match kept.take() {
-                    Some((summary, map)) => (summary, Some(map)),
-                    None => made.next().expect("one summary per file without one"),
-                })
-                .collect()
+            self.largest_first(&todo, |(i, _)| *i, summarize_one)
         };
         for ((i, set), (summary, map)) in todo.into_iter().zip(summaries) {
             local.files.insert(summary.path.clone(), summary);
@@ -2350,9 +2321,6 @@ impl Trial {
         Ok(after)
     }
 }
-
-/// An edited file's local summary, with the map of its offsets.
-type Summarized = (heki_effect::FileSummary, OffsetMap);
 
 /// The ecosystem and Soundness knowledge bases of the project.
 fn kb(
