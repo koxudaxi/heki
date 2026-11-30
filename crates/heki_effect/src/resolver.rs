@@ -7714,15 +7714,8 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> bool {
         let stubs = kb.stubs();
-        let derives_from_builtin = ContainerFamily::of(base).is_some_and(|f| {
-            matches!(
-                f.kind,
-                ContainerKind::Dict | ContainerKind::List | ContainerKind::Set
-            ) && FamilyLevel::Builtin.admits(f.role)
-        });
-        let Some(class) = mro.first() else {
-            return false;
-        };
+        let derives_from_builtin =
+            ContainerFamily::of(base).is_some_and(|f| FamilyLevel::Builtin.admits(f.role));
         if !derives_from_builtin || stubs.source(base).is_some() || !stubs.declares(base, name) {
             return false;
         }
@@ -7733,7 +7726,9 @@ impl ProjectDecls {
                     .any(|m| m.starts_with('_') || stubs.declares(base, m))
             })
         };
-        !(self.value_classes(class).iter().any(overrides) || self.private_bound_on_classes())
+        mro.first().is_some_and(|class| {
+            !(self.value_classes(class).iter().any(overrides) || self.private_bound_on_classes())
+        })
     }
 
     /// The class the catalog gives reading `attr` on an instance of `class`
