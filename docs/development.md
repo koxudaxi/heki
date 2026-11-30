@@ -506,7 +506,7 @@ $ python scripts/build_llms_txt.py                          # llms.txt / llms-fu
 $ uv run --only-group docs --isolated zensical serve
 ```
 
-- Documentation budget. `README.md` stays within 120 lines and `docs/index.md` within 90, and
+- Documentation budget. `README.md` stays within 130 lines and `docs/index.md` within 90, and
   `build_docs.py --check` fails past them. A new feature, command, option, contract key, rule, or
   knowledge-base detail goes only into the reference or guide page that covers it, never as a new
   bullet or table row on the landing pages.

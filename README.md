@@ -102,15 +102,26 @@ The release notes list every change. [Adopting heki](https://heki.koxudaxi.dev/a
 
 ## Works alongside
 
-| Tool | Checks | heki adds |
+### With no configuration
+
+| If you know | It gives you | heki adds, with no configuration |
 | --- | --- | --- |
-| Ruff | syntax and style | what a call does across files |
-| Ruff's `ASYNC` rules | a blocking call written in an `async def` | blocking calls reached through helpers in other files |
-| Ruff's `PERF` rules | slow idioms, by syntax | quadratic patterns, rewritten only when the rewrite is proven |
-| mypy, Pyright, Pyrefly, ty | declared types | in-place changes to read-only, cached, or hashed values through helpers |
-| tach, import-linter | import layers | writes and calls that cross a layer through allowed imports |
-| Tests, profilers, query logs | the paths one run takes | queries and new clients in loops, and locks taken again while held, before the code runs |
-| Code review, `AGENTS.md` | ownership and I/O rules, read by people | the same rules as contracts, checked on every run |
+| Ruff | style and syntax, one file at a time | what a call does across files |
+| mypy, Pyright, Pyrefly, ty | declared types | parameters typed read-only changed through helpers |
+| Borrowing (Rust) | a shared borrow cannot change the value | a cached result changed by its caller |
+| `IO` in Haskell types | pure code cannot reach I/O | `async def` code that reaches a blocking call through helpers |
+| Tests, profilers, monitoring | problems on the paths that ran | queries and new clients in loops, and locks taken again while held, before the code runs |
+
+### With heki.toml
+
+Some of these take one line that turns a rule on, and the others a contract. `heki init` writes the contracts it can propose from the code, commented out.
+
+| If you know | It gives you | heki adds, with `heki.toml` |
+| --- | --- | --- |
+| tach, import-linter | which module may import which | import cycles and imports that fail in one load order (a rule to turn on), and writes and calls that cross a layer through allowed imports (a contract) |
+| Ownership (Rust) | one owner decides who may change a value | who may change, read, or call what (a contract) |
+| `IO` in Haskell types | the type marks the functions that do I/O | any code you mark pure, checked for I/O through helpers (a contract) |
+| Code review, `AGENTS.md` | rules people read | the same rules, checked on every run (contracts) |
 
 ## Documentation
 
