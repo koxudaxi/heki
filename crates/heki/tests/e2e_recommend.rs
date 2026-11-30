@@ -2573,11 +2573,12 @@ fn long_lists_fold_into_counts_in_the_text() {
         "    54 name(s) whose trial changes no report (alpha.f00, alpha.f01, alpha.f02, ...)",
         "    6 name(s) not tried, past the first 64 by reach",
         "    and 10 more name(s), not listed",
-        // The project's own functions come first: the 50 listed are one row, and the test
-        // function is past the list.
+        // The project's own functions come first: the 50 listed are one row. The test function
+        // is past them, and listed apart all the same: the code listed apart has a list of its own.
         "    app.jobs.j00 and 49 more     50      0      0  -         parameter `client` has no \
          annotation (run)",
-        "    and 3 more group(s), not listed",
+        "    1 row(s) in tests, samples or vendored code (tests.test_jobs.test_job)",
+        "    and 2 more group(s), not listed",
     ] {
         assert!(out.lines().any(|l| l == line), "{line}\n{out}");
     }
@@ -2621,6 +2622,48 @@ fn rows_past_the_text_limit_are_counted() {
         );
     let (_, out, _) = tests.heki(&["recommend"]);
     assert!(out.contains("in tests, samples or vendored code"), "{out}");
+}
+
+/// Among the functions of the project's own code off the event loop, the one with the most calls
+/// in loops comes first, then the one with the most groups.
+#[test]
+fn unresolved_calls_in_loops_come_before_more_groups() {
+    let p = Project::new("recommend_unresolved_in_loops");
+    p.write("pyproject.toml", "[project]\nname = \"proj\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "app/parse.py",
+            "def spread(a, b, c):\n    a.run()\n    b.walk()\n    c.stop()\n\n\n\
+             def looped(rows):\n    for row in rows:\n        row.read()\n\n\n\
+             def once(cell):\n    cell.read()\n",
+        );
+    let (_, report, _) = recommend_json(&p, &[]);
+    let listed: Vec<&str> = (report["blind_spots"]["unresolved"].as_array().unwrap().iter())
+        .map(|u| u["function"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "app.parse.looped",
+            "app.parse.spread",
+            "app.parse.spread",
+            "app.parse.spread",
+            "app.parse.once"
+        ],
+        "{report:#}"
+    );
+    let (_, out, _) = p.heki(&["recommend"]);
+    let rows: Vec<&str> = (out.lines())
+        .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
+        .skip(2)
+        .take_while(|l| l.starts_with("    "))
+        .map(|l| l.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(
+        rows,
+        ["app.parse.looped", "app.parse.spread", "app.parse.once"],
+        "{out}"
+    );
 }
 
 #[test]

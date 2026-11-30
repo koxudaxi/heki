@@ -58,7 +58,7 @@ pub struct BlindSpotsSection {
     /// report if they waited or sent a query: at most 50.
     pub catalog_may_miss: Vec<SymbolCalls>,
     /// The calls heki resolves to no function, by function and reason, the most reach first: at
-    /// most 50.
+    /// most 50 of the project's own code, then at most 50 of the code listed apart.
     pub unresolved: Vec<UnresolvedCalls>,
     /// Directories that resolve imports naming no project module once they are source roots,
     /// the most imports first: at most 50.
@@ -290,22 +290,25 @@ pub struct Totals {
 }
 
 /// Orders the unresolved calls as the section lists them: the project's own code first, then by
-/// function, those with a call on an event loop (awaited or not) first, then
-/// those with the most groups (values heki gives no class), then those with the most calls. A
-/// function's groups stay together. No weight: each key only breaks the ties of the one before.
+/// function, those with a call on an event loop (awaited or not) first, then those with the most
+/// calls in loops (a call the loop rules cannot see past repeats per item), then those with the
+/// most groups (values heki gives no class), then those with the most calls. A function's groups
+/// stay together. No weight: each key only breaks the ties of the one before.
 fn sort_unresolved(unresolved: &mut [UnresolvedCalls]) {
-    let mut functions: FxHashMap<String, (bool, usize, usize)> = FxHashMap::default();
+    let mut functions: FxHashMap<String, (bool, usize, usize, usize)> = FxHashMap::default();
     for u in unresolved.iter() {
         let f = functions.entry(u.function.clone()).or_default();
         f.0 |= on_event_loop(&u.counts);
-        f.1 += 1;
-        f.2 += u.counts.calls;
+        f.1 += u.counts.in_loops;
+        f.2 += 1;
+        f.3 += u.counts.calls;
     }
     unresolved.sort_by_cached_key(|u| {
-        let (boundary, groups, calls) = functions[&u.function];
+        let (boundary, in_loops, groups, calls) = functions[&u.function];
         (
             u.code != Code::Own,
             !boundary,
+            std::cmp::Reverse(in_loops),
             std::cmp::Reverse(groups),
             std::cmp::Reverse(calls),
             u.function.clone(),
@@ -396,7 +399,13 @@ impl Discovered {
             .collect();
         sort_unresolved(&mut unresolved);
         let unresolved_total = unresolved.len();
+        // The code listed apart has a list of its own: ranked after the project's own code, it
+        // would never be listed in a project with more groups of its own than the list holds.
+        let own = unresolved.iter().filter(|u| u.code == Code::Own).count();
+        let mut apart = unresolved.split_off(own);
         unresolved.truncate(MAX_LISTED);
+        apart.truncate(MAX_LISTED);
+        unresolved.append(&mut apart);
         let totals = Totals {
             uncatalogued: Counts::default(),
             uncatalogued_packages: 0,
