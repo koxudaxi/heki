@@ -193,6 +193,57 @@ fn python_files_count_only_below_testpaths() {
 }
 
 #[test]
+fn python_files_are_read_as_pytest_reads_them() {
+    // An array element stays whole, a string is split like a shell does, and an indented `[ab]`
+    // continues `testpaths` instead of starting a section.
+    for (i, (file, settings, test_code)) in [
+        (
+            "pyproject.toml",
+            "[tool.pytest]\npython_files = [\"check *.py\"]\n",
+            "check io.py",
+        ),
+        (
+            "pytest.ini",
+            "[pytest]\npython_files = \"check *.py\" other_*.py\n",
+            "check io.py",
+        ),
+        (
+            "pytest.ini",
+            "[pytest]\npython_files = *.py\ntestpaths =\n    [ab]\n",
+            "a/io.py",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let files = [
+            (file, settings),
+            (test_code, BLOCKING),
+            ("service.py", BLOCKING),
+        ];
+        assert_eq!(
+            reported(&format!("python_files_read_{i}"), "EFF101", &files, &[]),
+            set(&["service.py"]),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_native_pytest_table_leaves_the_choice_to_the_next_file() {
+    let files = [
+        ("pyproject.toml", "[tool.pytest]\n"),
+        ("tox.ini", "[pytest]\npython_files = check_*.py\n"),
+        ("check_io.py", BLOCKING),
+        ("service.py", BLOCKING),
+    ];
+    assert_eq!(
+        reported("python_files_empty_native", "EFF101", &files, &[]),
+        set(&["service.py"])
+    );
+}
+
+#[test]
 fn only_the_settings_file_pytest_uses_counts() {
     // pytest takes `pytest.ini` even without a `[pytest]` section, and `pytest.ini` before
     // `pyproject.toml`.

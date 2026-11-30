@@ -22,9 +22,9 @@ pub const PYTEST_SETTINGS_FILES: &[(&str, &str)] = &[
 /// The settings that change default discovery.
 const DISCOVERY_KEYS: &[&str] = &["python_files", "python_classes", "python_functions"];
 
-/// The entries of one pytest settings section: each key with its value as strings (an ini value
-/// with its continuation lines, a TOML string, or the strings of a TOML array), `None` for a TOML
-/// value of another type.
+/// The entries of one pytest settings section: each key with its value as arguments (a string
+/// split like a shell does, or the strings of a TOML array), `None` for a TOML value of another
+/// type.
 type Entries = Vec<(String, Option<Vec<String>>)>;
 
 /// Whether a pytest settings file at `root` changes default discovery or loads plugins
@@ -72,21 +72,32 @@ fn section_in(file: &str, section: &str, text: &str) -> Option<Entries> {
     }
 }
 
-/// `[tool.pytest.ini_options]` or `[tool.pytest]` (pytest 9) of a `pyproject.toml`.
+/// `[tool.pytest]` (pytest 9) or `[tool.pytest.ini_options]` of a `pyproject.toml`. pytest takes
+/// the native table only when it has keys besides `ini_options`, so an empty `[tool.pytest]`
+/// leaves the choice to the files after it.
 fn pyproject_section(text: &str) -> Option<Entries> {
     let table = toml::from_str::<toml::Table>(text).ok()?;
-    let pytest = table.get("tool")?.get("pytest")?;
-    entries_of(pytest.get("ini_options").unwrap_or(pytest).as_table()?)
+    let pytest = table.get("tool")?.get("pytest")?.as_table()?;
+    let mut native = pytest
+        .iter()
+        .filter(|(key, _)| *key != "ini_options")
+        .peekable();
+    if native.peek().is_some() {
+        return Some(entries_of(native));
+    }
+    Some(entries_of(pytest.get("ini_options")?.as_table()?.iter()))
 }
 
 /// The `[pytest]` table of a `pytest.toml`.
 fn toml_entries(table: &toml::Table, section: &str) -> Option<Entries> {
-    entries_of(table.get(section)?.as_table()?)
+    Some(entries_of(table.get(section)?.as_table()?.iter()))
 }
 
-fn entries_of(section: &toml::Table) -> Option<Entries> {
+/// The entries of a TOML table. The settings pytest reads as arguments (`python_files`,
+/// `testpaths`, `addopts`) keep each array element whole and split a string like a shell does.
+fn entries_of<'a>(section: impl Iterator<Item = (&'a String, &'a toml::Value)>) -> Entries {
     let strings = |value: &toml::Value| match value {
-        toml::Value::String(s) => Some(vec![s.clone()]),
+        toml::Value::String(s) => Some(shell_words(s)),
         toml::Value::Array(items) => Some(
             (items.iter())
                 .filter_map(|i| i.as_str().map(str::to_owned))
@@ -94,32 +105,77 @@ fn entries_of(section: &toml::Table) -> Option<Entries> {
         ),
         _ => None,
     };
-    Some(
-        section
-            .iter()
-            .map(|(k, v)| (k.clone(), strings(v)))
-            .collect(),
-    )
+    section.map(|(k, v)| (k.clone(), strings(v))).collect()
 }
 
-/// The section `section` of an ini file, each value with its continuation lines.
+/// `shlex.split` of Python (POSIX rules), which pytest applies to a string setting of an
+/// argument type: whitespace separates words, a backslash quotes the next character (inside
+/// double quotes only `"` and `\`), and quotes group. A string it cannot split (an open quote)
+/// is split at whitespace.
+fn shell_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = None::<String>;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => words.extend(word.take()),
+            '\'' => {
+                let current = word.get_or_insert_default();
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => current.push(c),
+                        None => return text.split_whitespace().map(str::to_owned).collect(),
+                    }
+                }
+            }
+            '"' => {
+                let current = word.get_or_insert_default();
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(q @ ('"' | '\\')) => current.push(q),
+                            Some(other) => {
+                                current.push('\\');
+                                current.push(other);
+                            }
+                            None => return text.split_whitespace().map(str::to_owned).collect(),
+                        },
+                        Some(c) => current.push(c),
+                        None => return text.split_whitespace().map(str::to_owned).collect(),
+                    }
+                }
+            }
+            '\\' => match chars.next() {
+                Some(q) => word.get_or_insert_default().push(q),
+                None => return text.split_whitespace().map(str::to_owned).collect(),
+            },
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// The section `section` of an ini file, each value as iniconfig reads it (its continuation
+/// lines joined) split into arguments.
 fn ini_section(text: &str, section: &str) -> Option<Entries> {
-    let mut found = None::<Entries>;
+    let mut found = None::<Vec<(String, Vec<String>)>>;
     let mut inside = false;
     for line in text.lines() {
         let trimmed = line.trim();
-        // iniconfig cuts a section header at the first `#` or `;`, so `[pytest] # note` is one.
-        let header = trimmed
-            .split(['#', ';'])
-            .next()
-            .unwrap_or(trimmed)
-            .trim_end();
-        if let Some(name) = header.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            inside = name.trim() == section;
-            if inside {
-                found.get_or_insert_default();
+        // iniconfig reads a header only at column zero and cuts it at the first `#` or `;`, so
+        // `[pytest] # note` is one and an indented `[ab]` continues the value above it.
+        if line.starts_with('[') {
+            let header = (line.split(['#', ';']).next()).map_or("", str::trim_end);
+            if let Some(name) = header.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                inside = name == section;
+                if inside {
+                    found.get_or_insert_default();
+                }
+                continue;
             }
-            continue;
         }
         let Some(entries) = found.as_mut().filter(|_| inside) else {
             continue;
@@ -127,15 +183,19 @@ fn ini_section(text: &str, section: &str) -> Option<Entries> {
         if trimmed.starts_with(['#', ';']) || trimmed.is_empty() {
             continue;
         }
-        let last_value = entries.last_mut().and_then(|(_, v)| v.as_mut());
-        if let Some(value) = last_value.filter(|_| line.starts_with([' ', '\t'])) {
-            value.push(trimmed.to_owned());
+        let continues = line.starts_with([' ', '\t', '[']);
+        if let Some((_, lines)) = entries.last_mut().filter(|_| continues) {
+            lines.push(trimmed.to_owned());
             continue;
         }
         let (key, value) = trimmed.split_once(['=', ':']).unwrap_or((trimmed, ""));
-        entries.push((key.trim().to_owned(), Some(vec![value.trim().to_owned()])));
+        entries.push((key.trim().to_owned(), vec![value.trim().to_owned()]));
     }
-    found
+    Some(
+        (found?.into_iter())
+            .map(|(key, lines)| (key, Some(shell_words(&lines.join("\n")))))
+            .collect(),
+    )
 }
 
 /// Whether pytest options load or disable a plugin: `-p name`, `-pname`, or `-p no:name` (a
@@ -177,7 +237,7 @@ impl TestFiles {
                 .filter(|(k, _)| k == key)
                 .filter_map(|(_, value)| value.as_ref())
                 .flatten()
-                .flat_map(|s| s.split_whitespace().map(str::to_owned))
+                .cloned()
                 .collect()
         };
         Self::new(words("python_files"), words("testpaths"))
@@ -294,7 +354,7 @@ mod tests {
             [
                 (
                     "python_files".into(),
-                    vec![String::new(), "tests.py".into(), "test_*.py".into()]
+                    vec!["tests.py".into(), "test_*.py".into()]
                 ),
                 ("testpaths".into(), vec!["tests".into()]),
             ]
@@ -319,6 +379,40 @@ mod tests {
             ]
         );
         assert_eq!(pyproject_section("[tool]\npytest = 1\n"), None);
+        assert_eq!(pyproject_section("[tool.pytest]\n"), None);
+        assert!(pyproject_section("[tool.pytest.ini_options]\n").is_some());
+        assert!(pyproject_section("[tool.pytest]\nx = 1\n[tool.pytest.ini_options]\n").is_some());
+        assert_eq!(
+            words(ini_section(
+                "[pytest]\ntestpaths =\n    [ab]\n[ pytest ]\n[tool:pytest]\n",
+                "pytest"
+            )),
+            [("testpaths".into(), vec!["[ab]".into()])]
+        );
+        assert_eq!(ini_section(" [pytest]\n", "pytest"), None);
+        assert_eq!(ini_section("[ pytest ]\n", "pytest"), None);
+        assert_eq!(
+            words(pyproject_section(
+                "[tool.pytest]\npython_files = [\"check *.py\"]\n"
+            )),
+            [("python_files".into(), vec!["check *.py".into()])]
+        );
+    }
+
+    #[test]
+    fn shell_words_split_like_shlex() {
+        let cases: &[(&str, &[&str])] = &[
+            ("a b\n c", &["a", "b", "c"]),
+            ("\"check *.py\" 'x y' z", &["check *.py", "x y", "z"]),
+            ("a\\ b \"q\\\"r\" \"s\\t\"", &["a b", "q\"r", "s\\t"]),
+            ("''", &[""]),
+            ("a'b c'd", &["ab cd"]),
+            ("\"open x", &["\"open", "x"]),
+            ("a\\", &["a\\"]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(shell_words(text), *expected, "{text}");
+        }
         assert_eq!(pyproject_section("not toml ["), None);
     }
 
