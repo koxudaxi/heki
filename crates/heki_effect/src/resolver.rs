@@ -7651,7 +7651,10 @@ impl ProjectDecls {
             let own = (!TYPED_DICT_BASES.contains(&c.as_str())).then_some(c.as_str());
             for c in own.into_iter().chain(builtin) {
                 // An unknown base names no symbol, special methods included.
-                if !is_unknown_base(c) && external_defines(kb, c, name) {
+                if !is_unknown_base(c)
+                    && (external_defines(kb, c, name)
+                        || self.container_stub_member(mro, c, name, kb))
+                {
                     return Inherited::External(format!("{c}.{name}"));
                 }
                 // A base heki knows nothing of may define it, before any later base that does.
@@ -7665,6 +7668,47 @@ impl ProjectDecls {
             "__new__" => Inherited::External("builtins.object.__new__".to_owned()),
             _ => Inherited::Absent,
         }
+    }
+
+    /// Whether `base`, a standard-library class deriving from a builtin container
+    /// ([`FamilyLevel::Builtin`] of [`ContainerFamily`]: `OrderedDict`, `defaultdict`,
+    /// `Counter`), defines `name` for the project class with the MRO `mro` by its stubs: they
+    /// declare the member on it or along its MRO (`OrderedDict.move_to_end`), and no class an
+    /// instance may be ([`Self::value_classes`]) binds a member the stubs declare there or one
+    /// of [`CALLED_BACK`]. A member resolved from the stubs carries no effects (ADR-005), so it
+    /// stands only for code that runs no project code: such a class calls the instance's own
+    /// methods only where the stubs declare them, which an override would replace. Another
+    /// library base may call any method of the instance (`Thread.start` runs `run`,
+    /// `NodeVisitor.visit` a `visit_*` method by its computed name); a bundled library's stubs
+    /// do not count.
+    fn container_stub_member(
+        &self,
+        mro: &[String],
+        base: &str,
+        name: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> bool {
+        let stubs = kb.stubs();
+        let derives_from_builtin = ContainerFamily::of(base).is_some_and(|f| {
+            matches!(
+                f.kind,
+                ContainerKind::Dict | ContainerKind::List | ContainerKind::Set
+            ) && FamilyLevel::Builtin.admits(f.role)
+        });
+        let Some(class) = mro.first() else {
+            return false;
+        };
+        if !derives_from_builtin || stubs.source(base).is_some() || !stubs.declares(base, name) {
+            return false;
+        }
+        let overrides = |c: &String| {
+            self.read(|k| note(&mut k.class_facts, c));
+            self.class(c).is_none_or(|d| {
+                (d.members.iter().chain(&d.rebound_attrs))
+                    .any(|m| CALLED_BACK.contains(&m.as_str()) || stubs.declares(base, m))
+            })
+        };
+        !(self.value_classes(class).iter().any(overrides) || self.bound_after_body(CALLED_BACK))
     }
 
     /// The class the catalog gives reading `attr` on an instance of `class`
@@ -10107,6 +10151,23 @@ fn literal_constants(
 /// (`pydantic.BaseModel.model_copy`), a method or an attribute it types
 /// (`typing.NamedTuple._fields`). Any other member (`abc.ABC._copy_model_type`,
 /// `typing.Generic.result_type`) is not known to be there.
+/// The special methods a builtin container's code may call on an instance of a class deriving
+/// from it ([`ProjectDecls::container_stub_member`]), whether its stubs declare them or not
+/// (`__missing__`).
+const CALLED_BACK: &[&str] = &[
+    "__missing__",
+    "__setitem__",
+    "__getitem__",
+    "__delitem__",
+    "__iter__",
+    "__len__",
+    "__contains__",
+    "__hash__",
+    "__eq__",
+    "__init__",
+    "__new__",
+];
+
 fn external_defines(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> bool {
     let special = name.len() > 4 && name.starts_with("__") && name.ends_with("__");
     let builtin_member = |class: &str| {

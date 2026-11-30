@@ -301,6 +301,19 @@ impl StubTable {
         self.along_mro(class, name, row).map(|member| member.found)
     }
 
+    /// Whether the stubs declare a member `name` of any kind (a method, an attribute, a
+    /// property) on `class` or along its MRO.
+    pub fn declares(&self, class: &str, name: &str) -> bool {
+        let bound = |key: &str| {
+            let rows = self.rows(key);
+            (rows.calls.contains_key(key)
+                || rows.reads.contains_key(key)
+                || rows.signatures.contains_key(key))
+            .then_some(())
+        };
+        self.along_mro(class, name, bound).is_some()
+    }
+
     fn call_row(&self, key: &str) -> Option<StubCall> {
         let (kind, results) = self.rows(key).calls.get(key)?.split_once('\t')?;
         Some(StubCall {

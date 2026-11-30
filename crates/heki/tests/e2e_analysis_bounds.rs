@@ -11638,3 +11638,49 @@ fn allowed_helpers_calling_each_other_share_one_budget_for_the_searches_past_the
         "{found:?}"
     );
 }
+
+/// A hierarchy `depth` classes deep under `OrderedDict`, each class defining a method of its
+/// own, and a function calling members the deepest class inherits from `OrderedDict`.
+fn ordered_dict_hierarchy(depth: usize) -> String {
+    let mut lines = vec![
+        "from collections import OrderedDict".to_owned(),
+        String::new(),
+        String::new(),
+        "class C0(OrderedDict[str, int]):".to_owned(),
+        "    def m0(self) -> int:".to_owned(),
+        "        return 0".to_owned(),
+    ];
+    for i in 1..depth {
+        lines.push(String::new());
+        lines.push(String::new());
+        lines.push(format!("class C{i}(C{}):", i - 1));
+        lines.push(format!("    def m{i}(self) -> int:"));
+        lines.push(format!("        return {i}"));
+    }
+    lines.push(String::new());
+    lines.push(String::new());
+    lines.push(format!("def use(c: C{}) -> None:", depth - 1));
+    lines.push("    c.move_to_end(\"a\")".to_owned());
+    lines.push("    c.popitem()".to_owned());
+    lines.join("\n") + "\n"
+}
+
+/// Whether a class an instance may be overrides a member the library base declares is read
+/// along the hierarchy once per call: the members inherited from a standard-library container
+/// resolve at any depth, in time linear in it.
+#[test]
+fn members_inherited_from_a_stdlib_container_through_a_deep_hierarchy() {
+    let found = check_linear(200, |depth| {
+        let p = Project::new(&format!("bounds_stdlib_members_{depth}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m:use\"]\nwrite-universe = [\"C0.flag\"]\nallow-writes = []\nunresolved = \"report\"\n",
+        );
+        p.write("m.py", &ordered_dict_hierarchy(depth));
+        p
+    });
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "EFF201"),
+        "{found:?}"
+    );
+}

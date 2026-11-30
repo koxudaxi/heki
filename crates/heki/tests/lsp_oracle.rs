@@ -3469,6 +3469,43 @@ const TD_TYPES_BLOCKING: &str = "import time\nfrom typing import TypedDict\n\n\n
 const TD_TYPES_UNDECLARED: &str = "import time\nfrom typing import TypedDict\n\n\nclass Blocking:\n    def send(self) -> None:\n        time.sleep(1)\n\n\nclass Quiet:\n    def send(self) -> None:\n        pass\n\n\nclass Payload(TypedDict):\n    other: Blocking\n";
 const TD_USE: &str = "from pkg.td_types import Payload\n\n\nasync def use(payload: Payload) -> None:\n    payload[\"client\"].send()\n";
 
+/// A member a project class inherits from a standard-library class deriving from a builtin
+/// container (`OrderedDict.move_to_end`) is the library's while no class an instance may be
+/// overrides a member the library class declares: a subclass in another module gaining such an
+/// override, and losing it, changes whether a caller in a third module reaches a call heki cannot
+/// resolve.
+fn steps_stdlib_inherited_members() -> Vec<Step> {
+    const CACHE: &str = "from collections import OrderedDict\n\n\nclass Cache(OrderedDict[str, int]):\n    def touch(self, key: str) -> None:\n        self.move_to_end(key)\n";
+    const SUB: &str = "from pkg.inherit_cache import Cache\n\n\nclass Sub(Cache):\n    def size(self) -> int:\n        return 0\n";
+    const USE: &str = "from pkg.inherit_cache import Cache\n\n\ndef use(cache: Cache) -> None:\n    cache.touch(\"a\")\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"inherited-calls\"\nscopes = [\"pkg.inherit_use.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
+    );
+    let overriding = SUB.replace("def size(self) -> int:", "def __len__(self) -> int:");
+    vec![
+        Step::new(
+            "a caller reaches a member the class inherits from `OrderedDict`",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/inherit_cache.py", CACHE.to_owned()),
+                Action::Create("pkg/inherit_sub.py", SUB.to_owned()),
+                Action::Create("pkg/inherit_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/inherit_use.py", &[]),
+        Step::new(
+            "a subclass in another module overrides a member `OrderedDict` declares",
+            vec![save("pkg/inherit_sub.py", &overriding)],
+        )
+        .reported("pkg/inherit_use.py", &[(5, "EFF201")]),
+        Step::new(
+            "the override goes away",
+            vec![save("pkg/inherit_sub.py", SUB)],
+        )
+        .reported("pkg/inherit_use.py", &[]),
+    ]
+}
+
 /// An item of a `TypedDict` at a constant key has the class its annotation declares, in the
 /// module declaring the `TypedDict`: the annotation changing, the key going away and coming back
 /// changes what a caller in another module reaches.
@@ -10237,6 +10274,7 @@ sessions!(editing, Session::start, {
     exact_instances: steps_exact_instances,
     injected_receivers: steps_injected_receivers,
     typed_dict_items: steps_typed_dict_items,
+    stdlib_inherited_members: steps_stdlib_inherited_members,
     private_names: steps_private_names,
     exempt_decorators: steps_exempt_decorators,
     exempt_decorators_boundaries: steps_exempt_decorators_boundaries,

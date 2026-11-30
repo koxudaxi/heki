@@ -220,9 +220,27 @@ A call the stubs resolve is a call of a library function by name: the catalog an
 method of the declared class by its exact name (`typing.TextIO.write`), and a method it does not
 list has no known effect, as any library call it does not list. The stubs give types and
 parameters, never an effect. An instance of a project class keeps the project's own facts; only library classes read
-the stubs, and the container base of a project class. A method a standard-library class declares
-itself (`OrderedDict.popitem`) stays unresolved on a project subclass, as does one the stubs give
-the builtin type no result for (`dict.setdefault` on a `defaultdict` subclass).
+the stubs, and the container base of a project class.
+
+A member a project class inherits from a standard-library class deriving from a builtin
+container (`OrderedDict`, `defaultdict`, `Counter`, and the other classes the container table
+lists as deriving from `dict`, `list` or `set`) that the class declares itself
+(`OrderedDict.move_to_end`, `OrderedDict.popitem`, `Counter.most_common`) resolves to the library
+method, through `self`, on an instance, and through `super()`. Because a method the stubs resolve
+has no known effect, this holds only while the library method cannot run project code: no class
+an instance may be (the class, the project classes along its MRO, and its project subclasses)
+binds a member the library class's stubs declare, or `__missing__`, `__setitem__`,
+`__getitem__`, `__delitem__`, `__iter__`, `__len__`, `__contains__`, `__hash__`, `__eq__`,
+`__init__` or `__new__`. A class overriding one of them keeps every such member unresolved, also
+one that would not call the override. Other standard-library bases keep their own members
+unresolved on a project subclass: their code may call any method of the instance, the project's
+overrides included (`Thread.start` runs `run`, `JSONEncoder.encode` runs `default`,
+`Handler.handle` runs `emit`, `UserDict.update` runs `__setitem__`, `NodeVisitor.visit` runs a
+`visit_*` method by its computed name), and a resolved call would drop what those overrides do.
+So do `deque`, which the stubs do not derive from a builtin type, the bundled libraries' classes,
+and bases heki cannot read.
+A method the stubs give the builtin type no result for (`dict.setdefault` on a `defaultdict`
+subclass) gives no type there.
 
 Of the methods a call may run through the class hierarchy, a union, or a `Protocol`, heki
 follows only those whose parameters can bind the call's arguments: Python raises `TypeError`
