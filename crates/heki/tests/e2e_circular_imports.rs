@@ -137,6 +137,17 @@ fn each_module_of_a_cycle_imported_first_fails_at_the_other() {
     assert_eq!(found[1]["related"][0]["path"], "pkg/a.py");
 }
 
+/// `per-file-ignores` silences the report of one file; the other file's report stays.
+#[test]
+fn a_per_file_ignore_silences_one_files_report_only() {
+    let p = h7();
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nper-file-ignores = { \"pkg/a.py\" = [\"IMP102\"] }\n",
+    );
+    assert_eq!(reports(&p), ["pkg/b.py:1 [pkg.a.helper_a] pkg.a"]);
+}
+
 /// `--select ALL` and a prefix never run the opt-in rule.
 #[test]
 fn only_its_code_selects_the_rule() {
