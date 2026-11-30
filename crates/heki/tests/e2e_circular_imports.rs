@@ -1510,7 +1510,7 @@ fn forms_of_using_the_import_system_decide_the_premise() {
             ),
             (
                 "sys.modules compared and merged",
-                "import sys\n\n\ndef same():\n    return sys.modules == {}, sys.modules | {}\n",
+                "import sys\n\n\ndef same():\n    return sys.modules == {}, len(sys.modules | {})\n",
                 EXACT_TIER,
             ),
             (
