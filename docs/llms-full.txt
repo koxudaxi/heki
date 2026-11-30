@@ -266,25 +266,25 @@ so the report ends with the keys that make that a contract.
 See [Configuration Advice](https://heki.koxudaxi.dev/recommend/) for the whole report. To adopt heki in a repository,
 start from the [starter recipes](https://heki.koxudaxi.dev/adoption/#starter-recipes).
 
-## Set up a repository: `heki init` (experimental)
+## Set up a repository: `heki init`
 
 `heki check` needs no configuration. To set heki up in a repository, `heki init` asks up to four
 questions, analyzes the project as `heki check` and `heki recommend` do, and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
-  from `requires-python` and the keys `heki recommend` proposes, commented out: `heki check`
-  reports what it reported before until you remove the `#` of a key.
+  from `requires-python` and the keys `heki recommend` proposes (experimental), commented
+  out: `heki check` reports what it reported before until you remove the `#` of a key.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
   only new reports fail.
 - When you set up the coding agents, the [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental)
-  for Claude Code or Codex, and a short heki section in `AGENTS.md` and `CLAUDE.md` (a new
-  `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
+  (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
+  `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
   that a second run does not add it again. A `CLAUDE.md` with an `@AGENTS.md` line reads the
   section there.
 
 ```console
 $ heki init
-heki init (experimental) in .: Enter takes the answer in capitals.
+heki init in .: Enter takes the answer in capitals.
 Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
 Run heki recommend and add the keys it proposes to heki.toml, commented out? [Y/n]
 heki check reports 3 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
@@ -1151,6 +1151,8 @@ forbid = ["blocking"]
 message = "render from data the caller already loaded"
 fail = true
 ```
+
+A scope can name only the lambdas passed to one parameter of a callable, `scopes = ["app.passes:PassSpec(when)<lambda>"]`: the `when=` gates of a table of `PassSpec(...)` calls are judged and the `run` lambdas beside them are not (heuristic, contract). Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. See [Configuration: effect-boundaries](https://heki.koxudaxi.dev/configuration/#effect-boundaries).
 
 A `effect-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline).
 
@@ -4551,6 +4553,45 @@ writes, and changes of their parameters) counts for none. An entry whose module 
 whose value holds none, matches nothing ([Entries that match
 nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing)).
 
+`pkg.passes:PassSpec(when)<lambda>` names the lambdas of the module `pkg.passes` passed to the
+parameter `when` of the callable `PassSpec`, by keyword or at the position the callable's
+signature gives `when`, wherever the call is (in a display, a module constant, a function).
+`PassSpec` is named as the module names it (`PassSpec`, `specs.PassSpec`) or by its full dotted
+name, and the call names it directly; a lambda bound to a local first counts when the call passes
+that local. The parentheses tell this form from `MODULE:VALUE:<lambda>`, so no entry of that
+form changes meaning. Other lambdas of the call (`run` below) are not in the scope:
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["pkg.passes:PassSpec(when)<lambda>"]
+read-universe = ["Parser.*", "State.*"]
+allow-reads = ["Parser.config", "State.with_import"]
+```
+
+```python
+@dataclass(frozen=True)
+class PassSpec:
+    name: str
+    run: Callable[[Parser, State], object]
+    when: Callable[[Parser, State], bool] | None = None
+
+
+PASSES = (
+    PassSpec("option", lambda self, s: run_pass(self, s), when=lambda self, _: self.config.flag),
+    PassSpec("fact", lambda self, s: run_pass(self, s), when=lambda self, _: bool(self.results)),  # EFF201
+    PassSpec("state_fact", lambda self, s: run_pass(self, s), when=lambda _, state: bool(state.models)),  # EFF201
+)
+```
+
+Every parameter of a lambda passed to a parameter of a project callable annotated `Callable[[A, B],
+R]` takes its class from the annotation by position, scope or not: a module function's parameter,
+a dataclass or `NamedTuple` field (as the generated constructor binds it, a subclass's annotation
+of a field winning), and an `__init__` parameter; `X | None` and `Optional[X]` count as `X`, and
+`Callable[..., R]` types nothing. A lambda that its function also calls, returns, or passes on
+elsewhere keeps a class only where every use gives it the same one. `self-type`, when set, types
+the first parameter instead.
+
 ### `readonly-returns`
 
 ```toml
@@ -5287,9 +5328,9 @@ this page shows how to adopt heki step by step:
    rules where they matter.
 4. For a library, save [effect snapshots](https://heki.koxudaxi.dev/adoption/#effect-snapshots-mut103) of its public functions.
 
-`heki init` (experimental) does the first step in one command, and writes `heki.toml` with the
+`heki init` does the first step in one command, and writes `heki.toml` with the
 contract candidates of `heki recommend` commented out: see
-[Set up a repository](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init-experimental).
+[Set up a repository](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init).
 
 To have a coding agent do this, ask it to adopt heki: the [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental)
 carries a playbook that proposes the first one or two contracts, writes `heki.toml` with a
@@ -5964,10 +6005,12 @@ code owners' to review.
 On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, the exact rules that
 run by default, the format of the Ratchet baseline, the contract tables `write-owners`,
 `read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and `effect-boundaries` with
-`fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats. A
-change to one of them is listed under "Breaking changes" in the release notes. The experimental
-features can change in any release: `heki recommend`, `heki inspect`, `heki skill`,
-`--generate-prompt`, and the rules marked experimental
+`fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats, and
+`heki init`: its questions, its options, the files it writes, its exit codes, and its refusal to
+replace a file without `--force`. A change to one of them is listed under "Breaking changes" in
+the release notes. The experimental features can change in any release: `heki recommend`,
+`heki inspect`, `heki skill`, `--generate-prompt`, the keys `heki init` proposes and the Agent
+Skill it installs, and the rules marked experimental
 ([Experimental Features](https://heki.koxudaxi.dev/experimental/) has the list).
 
 ## Rolling out rules
@@ -6103,7 +6146,7 @@ Commands:
   assumptions  List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project
   inspect      Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
   recommend    Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it writes no file)
-  init         Experimental: set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+  init         Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
   skill        Experimental: install heki's Agent Skill where a coding agent reads skills
   version      Print the version of this heki, and with `--changelog` what this release changed
   help         Print this message or the help of the given subcommand(s)
@@ -6139,7 +6182,7 @@ Examples:
   heki rule EFF101
       the documentation of one rule
   heki init
-      set up the configuration, a baseline, and the coding agents in a few questions (experimental)
+      set up the configuration, a baseline, and the coding agents in a few questions
   heki skill install --agent claude-code
       install the Agent Skill for Claude Code (experimental)
 
@@ -6672,7 +6715,7 @@ Output for programs:
 ## `heki init`
 
 ```text
-Experimental: set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
 
 Usage: heki init [OPTIONS]
 
@@ -8412,12 +8455,11 @@ Experimental features can still change in behavior or precision, or be removed, 
 
 An experimental rule is never enabled by default: it runs only when `select` or `extend-select` names its code or name, and `heki check` then reports it like any other rule. `heki rule <CODE>` and the rule's page say that it is experimental.
 
-On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, the exact rules that run by default, the format of the Ratchet baseline, the contract tables `write-owners`, `read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and `effect-boundaries` with `fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats. A change to one of them is listed under "Breaking changes" in the release notes. See [Adopting heki](https://heki.koxudaxi.dev/adoption/#stability-on-the-way-to-10).
+On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, the exact rules that run by default, the format of the Ratchet baseline, the contract tables `write-owners`, `read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and `effect-boundaries` with `fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats, and `heki init`: its questions, its options, the files it writes, its exit codes, and its refusal to replace a file without `--force`. A change to one of them is listed under "Breaking changes" in the release notes. See [Adopting heki](https://heki.koxudaxi.dev/adoption/#stability-on-the-way-to-10).
 
 | ID | Kind | Target | Since | Tracking |
 | -- | ---- | ------ | ----- | -------- |
 | `cli-option.generate-prompt` | cli-option | `heki check --generate-prompt` | 0.2.2 | - |
-| `command.init` | command | `heki init` | 0.12.0 | - |
 | `command.inspect` | command | `heki inspect` | 0.2.1 | - |
 | `command.recommend` | command | `heki recommend` | 0.2.2 | - |
 | `command.skill` | command | `heki skill` | 0.2.5 | - |
@@ -8446,14 +8488,6 @@ On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, th
 - **Since:** 0.2.2
 
 What the prompt holds and how it says it can still change as it is tried with models, and so can its JSON object, whose schema `heki check --output-format-json-schema generate-prompt` prints; the object's `version` changes when a field is removed or changes meaning.
-
-## `command.init`
-
-- **Kind:** command
-- **Target:** `heki init`
-- **Since:** 0.12.0
-
-Its questions, their defaults, and the files it writes can still change as projects try it; the keys it adds follow `heki recommend`, and the skill and the agents' instructions follow `heki skill`.
 
 ## `command.inspect`
 

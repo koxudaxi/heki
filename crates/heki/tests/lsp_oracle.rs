@@ -3921,6 +3921,53 @@ fn steps_class_bodies() -> Vec<Step> {
     ]
 }
 
+fn pass_spec(first: &str) -> String {
+    format!(
+        "from collections.abc import Callable\nfrom dataclasses import dataclass\n\nfrom pkg.gate_model import Options, Parser\n\n\n@dataclass(frozen=True)\nclass PassSpec:\n    name: str\n    when: Callable[[Options, {first}], bool] | None = None\n"
+    )
+}
+
+/// A boundary over the lambdas passed to one parameter of a dataclass of another file, their
+/// second parameter typed by the field's `Callable[[Options, Parser], bool] | None`: changing
+/// the annotation in the dataclass's file takes the report in the lambda's file away, and
+/// changing it back brings it back.
+fn steps_lambda_parameter_scopes() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+    );
+    let passes = "from pkg.pass_spec import PassSpec\n\nPASSES = (\n    PassSpec(\"option\", when=lambda _, parser: parser.config is None),\n    PassSpec(\"fact\", when=lambda _, parser: bool(parser.results)),\n)\n";
+    vec![
+        Step::new(
+            "a boundary over the lambdas passed to a dataclass field typed in another file",
+            vec![
+                Action::Create("pkg/gate_model.py", GATE_MODEL.to_owned()),
+                Action::Create("pkg/pass_spec.py", pass_spec("Parser")),
+                Action::Create("pkg/passes.py", passes.to_owned()),
+                Action::Configure(config),
+            ],
+        )
+        .present(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the field's annotation in the other file types the parameter with another class",
+            vec![save("pkg/pass_spec.py", &pass_spec("Options"))],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the annotation comes back",
+            vec![save("pkg/pass_spec.py", &pass_spec("Parser"))],
+        )
+        .present(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the lambda is passed to another keyword",
+            vec![save(
+                "pkg/passes.py",
+                &passes.replace("when=lambda _, parser: bool", "name=lambda _, parser: bool"),
+            )],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+    ]
+}
+
 const GATE_MODEL: &str = "class Options:\n    flag = True\n\n\nclass Parser:\n    config = Options()\n    results: list[int] = []\n";
 
 fn gates(body: &str) -> String {
@@ -10351,6 +10398,7 @@ sessions!(editing, Session::start, {
     references: steps_references,
     class_bodies: steps_class_bodies,
     lambda_scopes: steps_lambda_scopes,
+    lambda_parameter_scopes: steps_lambda_parameter_scopes,
     bases_and_attribution: steps_bases_and_attribution,
     argument_lists: steps_argument_lists,
     callee_globs: steps_callee_globs,

@@ -1208,7 +1208,7 @@ impl Explain for RuleConfigError {
                 boundary(name, "import-probes", None),
             ),
             Self::BadLambdaScope { boundary: name, entry } => (
-                problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`"),
+                problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only, or a callable and its parameter for the lambdas passed there: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`, `\"pkg.gates:PassSpec(when)<lambda>\"`"),
                 boundary(name, "scopes", Some(entry)),
             ),
             Self::SelfTypeWithoutLambdas(name) => (

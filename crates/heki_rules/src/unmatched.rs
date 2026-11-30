@@ -1278,12 +1278,17 @@ fn judge<'a>(
 /// Whether the lambda scope selects a lambda: one of its module, or one that the displays of the
 /// value it names hold ([`heki_effect::FileSummary::lambda_holders`]).
 fn selects_lambdas(cx: &CheckContext<'_>, names: &ProjectNames<'_>, scope: &LambdaScope) -> bool {
+    let files = || (cx.index.files.values()).filter(|f| f.module_name == scope.module);
+    if let Some(to) = &scope.passed_to {
+        let decls = cx.index.module_decls(&scope.module);
+        let callee = heki_effect::lambdas::scope_callable(cx.decls, decls.as_deref(), to);
+        let entry = heki_effect::lambdas::passed_entry(&callee, &to.param);
+        return files().any(|f| f.lambda_parameters().any(|p| p == entry));
+    }
     match &scope.holder {
         None => (names.functions.iter())
             .any(|k| k.module == scope.module && k.qualname.ends_with("<lambda>")),
-        Some(holder) => (cx.index.files.values())
-            .filter(|f| f.module_name == scope.module)
-            .any(|f| f.lambda_holders().any(|h| h == holder)),
+        Some(holder) => files().any(|f| f.lambda_holders().any(|h| h == holder)),
     }
 }
 

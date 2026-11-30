@@ -94,25 +94,25 @@ so the report ends with the keys that make that a contract.
 See [Configuration Advice](recommend.md) for the whole report. To adopt heki in a repository,
 start from the [starter recipes](adoption.md#starter-recipes).
 
-## Set up a repository: `heki init` (experimental)
+## Set up a repository: `heki init`
 
 `heki check` needs no configuration. To set heki up in a repository, `heki init` asks up to four
 questions, analyzes the project as `heki check` and `heki recommend` do, and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
-  from `requires-python` and the keys `heki recommend` proposes, commented out: `heki check`
-  reports what it reported before until you remove the `#` of a key.
+  from `requires-python` and the keys `heki recommend` proposes (experimental), commented
+  out: `heki check` reports what it reported before until you remove the `#` of a key.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
   only new reports fail.
 - When you set up the coding agents, the [Agent Skill](coding-agents.md#agent-skill-experimental)
-  for Claude Code or Codex, and a short heki section in `AGENTS.md` and `CLAUDE.md` (a new
-  `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
+  (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
+  `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
   that a second run does not add it again. A `CLAUDE.md` with an `@AGENTS.md` line reads the
   section there.
 
 ```console
 $ heki init
-heki init (experimental) in .: Enter takes the answer in capitals.
+heki init in .: Enter takes the answer in capitals.
 Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
 Run heki recommend and add the keys it proposes to heki.toml, commented out? [Y/n]
 heki check reports 3 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
