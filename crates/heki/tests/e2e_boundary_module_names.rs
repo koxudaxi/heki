@@ -210,3 +210,45 @@ fn a_dotted_entry_naming_no_module_name_stays_an_unmatched_class_entry() {
         ]
     );
 }
+
+/// A module importing a name and then assigning its own value reads its own global: the boundary
+/// reports the read in a function of the module.
+#[test]
+fn a_rebound_import_is_the_modules_own_variable() {
+    let p = project(
+        "boundary_module_names_rebound",
+        "scopes = [\"pkg.rebound:scoped\"]\nread-universe = [\"pkg.rebound.REGISTRY\"]",
+        "",
+    );
+    p.write("pkg/defaults.py", "REGISTRY = {1: 1}\n").write(
+        "pkg/rebound.py",
+        "from pkg.defaults import REGISTRY\n\nREGISTRY = {}\n\n\ndef scoped():\n    return len(REGISTRY)\n",
+    );
+    let (found, warnings) = reports(&p);
+    assert_eq!(
+        found,
+        [eff("rebound.py", 7, "reads:pkg.rebound.REGISTRY", 1)]
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// A glob in the module part of an entry reports each module's name on its own.
+#[test]
+fn a_module_part_glob_reports_each_modules_name_separately() {
+    let p = project(
+        "boundary_module_names_module_glob",
+        "scopes = [\"pkg.run:gate\"]\nread-universe = [\"pkg.*:REGISTRY\"]",
+        "",
+    );
+    let (found, warnings) = reports(&p);
+    let targets: Vec<&str> = found.iter().map(|r| r.3.as_str()).collect();
+    assert_eq!(
+        targets,
+        [
+            "gate:reads:pkg.tables.REGISTRY",
+            "gate:reads:pkg.other.REGISTRY"
+        ],
+        "{found:?}"
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}

@@ -13,8 +13,7 @@ use crate::mut_rules::{
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
 use crate::{
-    CheckContext, ModuleUnit, RuleConfigError, SitesByCaller, has_glob_syntax, last_name,
-    split_last_dot,
+    CheckContext, ModuleUnit, RuleConfigError, SitesByCaller, has_glob_syntax, split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::{
@@ -3254,7 +3253,7 @@ impl<'a> Reach<'a> {
         {
             let entry = &b.read_universe[ui].text;
             // A glob entry stands for the name read, written as a dotted name.
-            let text = match has_glob_syntax(last_name(entry)) {
+            let text = match has_glob_syntax(entry) {
                 true => a.name.replacen(':', ".", 1),
                 false => entry.clone(),
             };

@@ -4744,14 +4744,14 @@ impl<'a> Extractor<'a> {
 
     /// Record `inst` when it loads a global its own module binds, other than by an import
     /// (`REGISTRY` in a function or lambda of the module assigning it), not to call it there,
-    /// and an effect boundary's read entry names it. An imported name is read at its definition
-    /// ([`Self::imported_namespace_read`]).
+    /// and an effect boundary's read entry names it. A name only its import binds is read at its
+    /// definition ([`Self::imported_namespace_read`]); an import the module rebinds is its own.
     fn own_global_read(&mut self, inst: &InstKind, span: Span) {
         let InstKind::LoadGlobal { dst, name, .. } = inst else {
             return;
         };
         let module = self.cx.module;
-        if self.only_called(*dst) || module.imports.contains_key(name) || !module.binds(name) {
+        if self.only_called(*dst) || module.fixed_import(name).is_some() || !module.binds(name) {
             return;
         }
         if (self.contracts).is_some_and(|c| c.names_own_global(&module.module_name, name)) {
