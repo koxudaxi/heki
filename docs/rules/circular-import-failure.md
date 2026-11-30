@@ -41,7 +41,7 @@ has been imported in the process, does not complete: unless code that runs befor
 the chain of imports shown reaches the reported statement while `M` is loading and has not bound
 `name`, and the statement raises `ImportError`.
 
-Its premises, each established or no report:
+Its premises:
 
 - **Chain**: each import of the chain is in a module body (or a class body it runs, or a constant
   by-name import there), runs on every path through the body, is no lazy import, and loads the
@@ -53,7 +53,7 @@ Its premises, each established or no report:
   cycle whenever it runs, and every way from its imports to the cycle is an import in a module
   body that heki names. Otherwise an import of a module outside the cycle that may load one of
   the cycle stops the run.
-- **No handler**: no handler takes the `ImportError` on the way, a plain one: no `except` clause
+- **No ImportError handler**: no handler takes the `ImportError` on the way, a plain one: no `except` clause
   naming `ImportError`, `Exception`, `BaseException`, a type heki cannot tell is another builtin
   exception, or a bare `except`, whose body may end without raising, no `with` block, and no
   `finally` body that may leave without raising it again, around an import of the chain or the
@@ -79,6 +79,23 @@ Its premises, each established or no report:
   any code that runs before the statement other than imports and stores of names (a call, a
   class statement, a decorator, an operator, an attribute or item access): it may call that
   function.
+- **Installed names**: every module of the chain, the module of the statement, `M`, and every
+  module the report names is package code: below a source root of a src layout, or in a
+  top-level package named like the project (`[project] name`) or by the build backend's
+  settings. Only there are heki's module names the ones an installation gives them; test data,
+  examples, and scripts get names heki derives from their directories.
+- **No dynamic loading**: no code of the package, nor of a project module the package may import
+  (at any time, in a function too), changes `sys.modules` (an entry stored or deleted, a method
+  that changes it, a patch of it), calls `importlib.reload`, a function of `importlib.util` or
+  `importlib.machinery`, an entry point's `load`, `runpy.run_module`, `runpy.run_path`,
+  `pkgutil.walk_packages`, or `pkgutil.resolve_name`, or stores an object's `__class__`: an
+  import then finds the module object heki names, and its names are the ones its body binds.
+
+Every premise but **Installed names** and **No dynamic loading** is established for every
+report. A report in code heki cannot tell is package code leaves **Installed names** open
+(`not-package-code`), and one in a project whose package may load modules dynamically leaves **No
+dynamic loading** open (`dynamic-loading`). The rule is experimental, and all its reports are
+heuristic until a review of its reports certifies the claim (see [precision](../precision.md)).
 
 A report says which module, imported first, fails: importing another module of the cycle first
 may load them in an order that works.
@@ -152,7 +169,9 @@ No automatic fix.
 ## Known limitations
 - Imports heki does not see (`exec`, `runpy`, a module loaded from a file path, an import a
   library function makes, such as a plugin manager loading entry points) are not followed, and
-  neither is a write to `sys.modules` or a module object given another class.
+  neither is a write to `sys.modules` or a module object given another class. The project's own
+  code doing so leaves **No dynamic loading** open; a library doing so is not seen, nor is
+  `sys.modules` handed to a function of the project that changes it.
 - A run stops, and reports nothing from that point on, at the first code that may load a module
   of the cycle out of order. An import under `if __name__ == "__main__":`, which never runs when
   the module is imported, counts as an import on a branch.

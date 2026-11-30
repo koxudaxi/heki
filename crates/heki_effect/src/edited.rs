@@ -793,6 +793,7 @@ impl ModuleImports {
             code_before: self.code_before.map(before),
             // What the edit's annotations read off the imports is restated by the caller.
             names_read: self.names_read.clone(),
+            loads_dynamically: self.loads_dynamically,
         }
     }
 }
