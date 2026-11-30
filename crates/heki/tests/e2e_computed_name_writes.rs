@@ -1,0 +1,294 @@
+//! Writes under a name heki reads from the calls, and stores through a class object, end to end
+//! through the real binary. A write of `self` under a computed name (`setattr(self, key, v)`,
+//! `self.__dict__[key] = v`, `del self.__dict__[key]`) is a write on the class of `self`: of
+//! each string constant the calls pass for the name (by position, keyword, or handed on through
+//! a helper), of each string of a `Literal` the parameter is annotated with, and under a name
+//! computed at run time otherwise. A store or deletion through a project class object
+//! (`Client.send = f`, `setattr(Client, "send", f)`, `del Client.send`) writes that class
+//! attribute, as a patch of it does.
+
+mod common;
+
+use common::Project;
+use serde_json::Value;
+
+const CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["EFF201"]
+
+[tool.heki.effect-boundaries-defaults]
+unresolved = "report"
+fail = true
+write-universe = ["Node.flag", "Node._seen", "Node._kept"]
+
+[[tool.heki.effect-boundaries]]
+name = "f"
+scopes = ["pkg.m:f*"]
+allow-writes = []
+"#;
+
+const MODEL: &str = r#"from typing import Annotated, Literal
+
+
+class Node:
+    flag: bool = False
+
+    def remember(self, key: str, value: object) -> None:
+        self.__dict__[key] = value
+
+    def remember_literal(self, key: Literal["_seen", "_kept"], value: object) -> None:
+        self.__dict__[key] = value
+
+    def remember_annotated(self, key: Annotated[Literal["_kept"], "doc"], value: object) -> None:
+        setattr(self, key, value)
+
+    def put(self, key: str, value: object) -> None:
+        setattr(self, key, value)
+
+    def forget(self, key: str) -> None:
+        del self.__dict__[key]
+
+    def keep(self, key: str, value: object) -> None:
+        name = key
+        self.__dict__.setdefault(name, value)
+
+
+def relay(node: Node, key: str) -> None:
+    node.put(key, 1)
+
+
+def put_any(obj: object, key: str, value: object) -> None:
+    setattr(obj, key, value)
+"#;
+
+const USE: &str = r#"from pkg.model import Node, put_any, relay
+
+
+def f01_dict_key_from_a_constant(node: Node) -> None:
+    node.remember("_seen", 1)  # write:_seen
+
+
+def f02_dict_key_of_a_literal(node: Node) -> None:
+    node.remember_literal("_seen", 1)  # write:_seen write:_kept
+
+
+def f03_setattr_key_of_an_annotated_literal(node: Node) -> None:
+    node.remember_annotated("_kept", 1)  # write:_kept
+
+
+def f04_constant_outside_the_universe(node: Node) -> None:
+    node.put("_other", 1)
+
+
+def f05_key_of_the_scope_function(node: Node, key: str) -> None:
+    node.put(key, 1)  # unknown:Node
+
+
+def f06_constant_by_keyword(node: Node) -> None:
+    node.put(value=1, key="flag")  # write:flag
+
+
+def f07_constant_handed_on_by_a_helper(node: Node) -> None:
+    relay(node, "_kept")  # write:_kept
+
+
+def f08_deletion_of_a_constant(node: Node) -> None:
+    node.forget("_seen")  # write:_seen
+
+
+def f09_setdefault_through_a_copy(node: Node) -> None:
+    node.keep("_kept", 1)  # write:_kept
+
+
+def f10_key_computed_at_run_time(node: Node, prefix: str) -> None:
+    node.remember(prefix + "_seen", 1)  # unknown:Node
+
+
+def f11_unknown_object_named_target(thing: object) -> None:
+    put_any(thing, "flag", 1)  # unknown:flag
+
+
+def f12_unknown_object_other_name(thing: object) -> None:
+    put_any(thing, "_other", 1)
+
+
+def f13_store_through_the_class(node: Node) -> None:
+    Node.flag = True  # write:flag
+
+
+def f14_setattr_on_the_class(node: Node) -> None:
+    setattr(Node, "_seen", True)  # write:_seen
+
+
+def f15_two_calls_two_constants(node: Node) -> None:
+    node.put("_seen", 1)  # write:_seen
+    node.put("_other", 1)
+"#;
+
+fn diagnostics(p: &Project) -> Vec<Value> {
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    serde_json::from_str(&stdout).unwrap()
+}
+
+/// `(function, kind)` of every report: `write:<attr>` for a write of `Node.<attr>`,
+/// `unknown:Node` for a computed name on an instance of `Node`, and `unknown:<attr>` for a
+/// write of `<attr>` on an object of unknown class.
+fn reported(diags: &[Value]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = diags
+        .iter()
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            let function = message.split('`').nth(1).unwrap_or_default().to_owned();
+            let kind = if let Some(rest) = message.split("writes `Node.").nth(1) {
+                format!("write:{}", rest.split('`').next().unwrap())
+            } else if message.contains("named at run time on an instance of `pkg.model.Node`") {
+                "unknown:Node".to_owned()
+            } else if let Some(rest) = message.split("writes `").nth(1) {
+                assert!(
+                    message.contains("on an object of unknown class"),
+                    "{message}"
+                );
+                format!("unknown:{}", rest.split('`').next().unwrap())
+            } else {
+                panic!("{message}");
+            };
+            (function, kind)
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The `(function, kind)` each `# <kind> ...` comment of `USE` names, and none else.
+fn expected() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for line in USE.lines() {
+        if let Some(rest) = line.strip_prefix("def ") {
+            current = rest.split('(').next().unwrap().to_owned();
+        }
+        if let Some((_, kinds)) = line.split_once("  # ") {
+            for kind in kinds.split(' ') {
+                out.push((current.clone(), kind.to_owned()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn computed_names_take_the_constants_the_calls_pass_and_the_class_of_self() {
+    let p = Project::new("computed_name_writes");
+    p.write("pyproject.toml", CONFIG)
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", MODEL)
+        .write("pkg/m.py", USE);
+    let diags = diagnostics(&p);
+    assert_eq!(reported(&diags), expected(), "{diags:#?}");
+}
+
+const OWNERS: &str = r#"[project]
+name = "t"
+version = "0"
+dependencies = ["pytest", "pytest-mock"]
+
+[[tool.heki.write-owners]]
+name = "api"
+targets = ["pkg.api.Client.send"]
+allowed-writers = ["pkg.*"]
+"#;
+
+const API: &str = "class Client:\n    def send(self) -> None:\n        return None\n";
+
+const SETUP: &str = r#"from pkg.api import Client
+
+
+def install(f) -> None:
+    Client.send = f
+"#;
+
+const TESTS: &str = r#"import pkg.api
+from pkg.api import Client
+
+
+def fake(self) -> None:
+    return None
+
+
+def test_assign():
+    Client.send = fake  # MUT201
+
+
+def test_setattr():
+    setattr(Client, "send", fake)  # MUT201
+
+
+def test_patch(mocker):
+    mocker.patch.object(Client, "send")  # MUT201
+
+
+def test_del():
+    del Client.send  # MUT201
+
+
+def test_delattr():
+    delattr(Client, "send")  # MUT201
+
+
+def test_through_the_module():
+    pkg.api.Client.send = fake  # MUT201
+
+
+def test_through_a_local():
+    cls = Client
+    cls.send = fake  # MUT201
+
+
+def test_another_attribute():
+    Client.other = fake
+
+
+def test_an_instance_it_makes():
+    Client().send = fake
+"#;
+
+#[test]
+fn stores_through_a_project_class_object_are_write_owner_sites() {
+    let p = Project::new("class_object_write_owners");
+    p.write("pyproject.toml", OWNERS)
+        .write("pkg/__init__.py", "")
+        .write("pkg/api.py", API)
+        .write("pkg/setup.py", SETUP)
+        .write("tests/__init__.py", "")
+        .write("tests/test_a.py", TESTS);
+    let found: Vec<(String, String)> = (diagnostics(&p).iter())
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            assert!(
+                message.contains("writes `pkg.api.Client.send`"),
+                "{message}"
+            );
+            let function = message.split('`').nth(1).unwrap().to_owned();
+            (function, d["rule_code"].as_str().unwrap().to_owned())
+        })
+        .collect();
+    let mut wanted = Vec::new();
+    let mut current = String::new();
+    for line in TESTS.lines() {
+        if let Some(rest) = line.strip_prefix("def ") {
+            current = rest.split('(').next().unwrap().to_owned();
+        }
+        if let Some((_, code)) = line.split_once("  # ") {
+            wanted.push((current.clone(), code.to_owned()));
+        }
+    }
+    let mut found = found;
+    found.sort();
+    wanted.sort();
+    assert_eq!(found, wanted);
+}

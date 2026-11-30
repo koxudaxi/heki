@@ -2189,6 +2189,9 @@ pub(crate) fn key_name<'i>(
     if let Some(name) = constant(key) {
         return AttrName::Named(Cow::Owned(name));
     }
+    if let Some(names) = literal_param_names(f, key, def) {
+        return AttrName::OneOf(names);
+    }
     let loops = Iterated {
         cx,
         f,
@@ -2223,6 +2226,24 @@ pub(crate) fn key_name<'i>(
         Some(Items::Keys(classes)) => AttrName::KeyOf(classes),
         Some(Items::Pairs(_) | Items::Fields(_)) | None => built_name(f, key, def, &constant),
     }
+}
+
+/// The strings the parameter `key` holds (through copies) may be when its annotation is a
+/// `Literal` of strings (`key: Literal["a", "b"]`): the names the callers may pass.
+fn literal_param_names<'i>(
+    f: &IrFunction,
+    mut key: VarId,
+    def: &dyn Fn(VarId) -> Option<&'i Inst>,
+) -> Option<Vec<String>> {
+    for _ in 0..16 {
+        match def(key).map(|i| &i.kind) {
+            Some(InstKind::Copy { src, .. }) => key = *src,
+            Some(_) => return None,
+            None => break,
+        }
+    }
+    let param = &f.params[usize::from(super::binding::own_param(f, key)?)];
+    super::literal_strings(param.annotation.as_deref()?)
 }
 
 /// Which end of a string [`built_end`] reads.

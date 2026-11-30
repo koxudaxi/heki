@@ -961,6 +961,11 @@ pub struct UnresolvedWriteSite {
     /// ([`UnresolvedAccessSite::protocol`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
+    /// For a computed name (`Name`, `Existing`, `Anything`): the parameter of the writing
+    /// function the name is, as itself. Each call decides the attribute: a string constant it
+    /// passes names it ([`BoundCallee::passed_key`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_param: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

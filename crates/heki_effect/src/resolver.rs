@@ -2481,6 +2481,32 @@ fn annotation_allows_none(text: &str) -> bool {
     }
 }
 
+/// The strings an annotation `Literal["a", "b"]` allows (also a union of such, each maybe in
+/// `Annotated`), `None` when it allows anything else.
+pub(crate) fn literal_strings(text: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for part in split_top_level(text.trim(), '|') {
+        let mut t = part;
+        let items = loop {
+            let (head, inner) = subscript(t)?;
+            match head.rsplit('.').next().unwrap_or(head) {
+                "Annotated" => t = first_arg(inner),
+                "Literal" => break inner,
+                _ => return None,
+            }
+        };
+        for item in split_top_level(items, ',') {
+            let quote = item.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let text = item.strip_prefix(quote)?.strip_suffix(quote)?;
+            if text.contains(['"', '\'', '\\']) {
+                return None;
+            }
+            out.push(text.to_owned());
+        }
+    }
+    Some(out)
+}
+
 /// `Head[inner]` -> `(Head, inner)`.
 pub(crate) fn subscript(text: &str) -> Option<(&str, &str)> {
     let open = text.find('[')?;

@@ -27,7 +27,7 @@ use heki_effect::{
     Access, AccessKind, BLOCKING_EFFECTS, BoundCallee, BoundaryReport, CallHop, CallSite,
     CallTarget, Construction, Delivery, EffectSummary, EntryKey, ExternalAccess, Facts, FuncKey,
     HopGap, MustGap, PerItem, ReadKind, Runner, SiteEffect, SiteMust, TypeCtx, TypedFieldWriteSite,
-    Unresolved, anchors_call_site, boundary_reports_in, initializes_own_self,
+    Unresolved, UnresolvedWriteSite, anchors_call_site, boundary_reports_in, initializes_own_self,
 };
 use heki_env::{EffectBoundaryRule, LambdaScope};
 pub(crate) use heki_ir::ItemOrigins;
@@ -2267,6 +2267,10 @@ struct Reach<'a> {
     /// by node and parameter: their keys are the ones the followed calls pass
     /// ([`Self::passed_keys`]).
     keyed_writes: Vec<(usize, u8, TypedFieldWriteSite)>,
+    /// The writes under a name that is a parameter of the function writing
+    /// (`setattr(self, key, v)`, `self.__dict__[key] = v`), by node and parameter: the names
+    /// are the string constants the followed calls pass ([`Self::passed_keys`]).
+    keyed_names: Vec<(usize, u8, UnresolvedWriteSite)>,
     /// With `fresh-objects = "allow"`, what the followed calls hand the parameters whose objects
     /// the reached functions write, by node, parameter, and whether the write changes a container
     /// in place ([`Self::param_routes`]).
@@ -2296,9 +2300,10 @@ fn within(spans: &[Span], span: Span) -> bool {
 enum Unjudged {
     /// A call heki cannot resolve, a function it does not model, or a body only a stub declares.
     Calls,
-    /// A write, on an object of unknown class, of an attribute the boundary names (by name;
-    /// `None`: a name computed at run time).
-    Writes(Option<String>),
+    /// A write heki cannot tie to an attribute the boundary names: on an instance of a project
+    /// class (fqn) under a name computed at run time, or on an object of unknown class (`None`)
+    /// of an attribute by name (`None`: a name computed at run time).
+    Writes(Option<String>, Option<String>),
     /// A read of an attribute the boundary names on an object of unknown class (by name), or
     /// under a name computed at run time on an object that may have one (`None`).
     Reads(Option<String>),
@@ -2339,6 +2344,7 @@ impl<'a> Reach<'a> {
             exec: BTreeMap::new(),
             writes: BTreeMap::new(),
             keyed_writes: Vec::new(),
+            keyed_names: Vec::new(),
             param_routes: FxHashMap::default(),
             reads: BTreeMap::new(),
             calls: BTreeMap::new(),
@@ -2468,6 +2474,9 @@ impl<'a> Reach<'a> {
         for (i, _) in bodies.iter().enumerate().filter(|(_, body)| **body) {
             let func = reach.nodes[i].0.clone();
             let changes_here = reach.place[i] != Place::Process;
+            if (b.checks_writes() || b.report_unresolved) && changes_here {
+                reach.collect_keyed_names(cx, i, &func);
+            }
             if b.checks_writes() && changes_here {
                 let own = sites.get(&func).map_or(&[][..], Vec::as_slice);
                 reach.collect_writes(cx, sites, b, i, &func, own);
@@ -2901,11 +2910,18 @@ impl<'a> Reach<'a> {
     /// Judge the item writes keyed by a parameter ([`Self::keyed_writes`]) under each key the
     /// followed calls pass ([`Self::passed_keys`]), each reached through a route passing it.
     fn judge_keyed_writes(&mut self, cx: &CheckContext<'_>, b: &Boundary<'_>) {
-        if self.keyed_writes.is_empty() {
+        if self.keyed_writes.is_empty() && self.keyed_names.is_empty() {
             return;
         }
-        let wanted: Vec<(usize, u8)> = self.keyed_writes.iter().map(|(i, p, _)| (*i, *p)).collect();
+        let wanted: Vec<(usize, u8)> = (self.keyed_writes.iter().map(|(i, p, _)| (*i, *p)))
+            .chain(self.keyed_names.iter().map(|(i, p, _)| (*i, *p)))
+            .collect();
         let keys = self.passed_keys(&wanted);
+        for (i, p, w) in std::mem::take(&mut self.keyed_names) {
+            for (key, chain) in keys.get(&(i, p)).into_iter().flatten() {
+                self.judge_keyed_name(cx, b, i, &w, key.as_deref(), chain);
+            }
+        }
         for (i, p, w) in std::mem::take(&mut self.keyed_writes) {
             for (key, chain) in keys.get(&(i, p)).into_iter().flatten() {
                 let site = TypedFieldWriteSite {
@@ -2919,6 +2935,56 @@ impl<'a> Reach<'a> {
                 };
                 self.judge_write(cx, b, i, &site, &|_| chain.clone());
             }
+        }
+    }
+
+    /// Judge the write `w` of node `i` under the name `name` a route `chain` passes it: a write
+    /// of that attribute of the instance's class, or on an object of unknown class; one heki
+    /// cannot tell stays a write under a name computed at run time.
+    fn judge_keyed_name(
+        &mut self,
+        cx: &CheckContext<'_>,
+        b: &Boundary<'_>,
+        i: usize,
+        w: &UnresolvedWriteSite,
+        name: Option<&str>,
+        chain: &[CallHop],
+    ) {
+        let func = self.nodes[i].0.clone();
+        let (Some(name), what) = (name, &w.what) else {
+            if b.report_unresolved {
+                self.judge_unjudged_write(cx, i, &func, w, b, Some(chain));
+            }
+            return;
+        };
+        match what {
+            Unresolved::Name(class) | Unresolved::Existing(class) if b.checks_writes() => {
+                let site = TypedFieldWriteSite {
+                    class_qualname: class.clone(),
+                    attr: name.to_owned(),
+                    kind: w.kind,
+                    span: w.span,
+                    obj_params: w.obj_params,
+                    fresh: false,
+                    key: None,
+                    construction: w.construction.clone(),
+                    contexts: 0,
+                    via_chain: Vec::new(),
+                    through_protocol: false,
+                    key_from: EntryKey::Written,
+                    passed: false,
+                };
+                self.judge_write(cx, b, i, &site, &|_| chain.to_vec());
+            }
+            Unresolved::Anything if b.report_unresolved => {
+                let named = UnresolvedWriteSite {
+                    what: Unresolved::Receiver(name.to_owned()),
+                    name_param: None,
+                    ..w.clone()
+                };
+                self.judge_unjudged_write(cx, i, &func, &named, b, Some(chain));
+            }
+            _ => {}
         }
     }
 
@@ -3373,67 +3439,94 @@ impl<'a> Reach<'a> {
     ) {
         let writes = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
         for w in writes {
-            if self.outside_root(i, w.span) {
+            if self.outside_root(i, w.span) || w.name_param.is_some() {
                 continue;
             }
-            let route = match self.handed(i, &w.construction) {
-                Some(Handed::New) => continue,
-                Some(Handed::OtherBy(route)) => Some(route.clone()),
-                Some(Handed::Other) | None => None,
-            };
-            if b.allow_fresh && w.construction == Construction::Yes {
-                continue;
-            }
-            let named: Vec<&ContractTarget> = (b.write_targets.iter())
-                .filter(|_| b.writes_targets)
-                .chain(&b.write_universe)
-                .filter(|t| t.may_write_unresolved(&w.what))
-                .collect();
-            // A class's own initialization (constructing a fresh object) is not a write, as in
-            // `collect_writes`, also through the helpers it hands `self` to. Which target the
-            // write hits is not known, so the initialization of a class of any target it may hit
-            // decides, as for `MUT205`.
-            if named.is_empty()
-                || (named.iter()).any(|t| self.initializes(cx, i, &t.classes, w.obj_params))
-            {
-                continue;
-            }
-            let (class, attr) = match &w.what {
-                Unresolved::Receiver(attr) => (None, Some(attr.clone())),
-                Unresolved::Name(class) | Unresolved::Existing(class) => (Some(class), None),
-                Unresolved::Anything => (None, None),
-                Unresolved::Items(_) => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
-            };
-            let entries = named.iter().copied();
-            if b.allows_unresolved(
-                AllowList::Writes,
-                entries,
-                class.map(String::as_str),
-                attr.as_deref(),
-            ) {
-                continue;
-            }
-            let nodes = &self.nodes;
-            let listed = || Listed {
-                path: (cx.index.file_of(func).expect("summarized")).to_path_buf(),
-                span: w.span,
-                function: func.fqn(),
-                what: ListedWhat::Write {
-                    attribute: attr.clone(),
-                    kind: w.kind.as_str(),
-                },
-            };
-            note_listed(
-                &mut self.unjudged,
-                Unjudged::Writes(attr.clone()),
-                (func.fqn(), w.span),
-                || {
-                    let chain = route.unwrap_or_else(|| chain_to(nodes, i));
-                    (chain, w.span, w.kind.describe())
-                },
-                listed,
-            );
+            self.judge_unjudged_write(cx, i, func, w, b, None);
         }
+    }
+
+    /// The writes of node `i`'s own body under a name that is one of its parameters
+    /// ([`Self::keyed_names`]), judged under each name the followed calls pass.
+    fn collect_keyed_names(&mut self, cx: &CheckContext<'_>, i: usize, func: &FuncKey) {
+        let writes = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
+        for w in writes {
+            if let Some(p) = w.name_param
+                && !self.outside_root(i, w.span)
+            {
+                self.keyed_names.push((i, p, w.clone()));
+            }
+        }
+    }
+
+    /// Judge the write `w` of node `i` heki cannot tie to a class ([`Self::unjudged`]), reached
+    /// through `chain` when a route passing its name is known.
+    fn judge_unjudged_write(
+        &mut self,
+        cx: &CheckContext<'_>,
+        i: usize,
+        func: &FuncKey,
+        w: &UnresolvedWriteSite,
+        b: &Boundary<'_>,
+        chain: Option<&[CallHop]>,
+    ) {
+        let route = match self.handed(i, &w.construction) {
+            Some(Handed::New) => return,
+            Some(Handed::OtherBy(route)) => Some(route.clone()),
+            Some(Handed::Other) | None => chain.map(<[CallHop]>::to_vec),
+        };
+        if b.allow_fresh && w.construction == Construction::Yes {
+            return;
+        }
+        let named: Vec<&ContractTarget> = (b.write_targets.iter())
+            .filter(|_| b.writes_targets)
+            .chain(&b.write_universe)
+            .filter(|t| t.may_write_unresolved(&w.what))
+            .collect();
+        // A class's own initialization (constructing a fresh object) is not a write, as in
+        // `collect_writes`, also through the helpers it hands `self` to. Which target the
+        // write hits is not known, so the initialization of a class of any target it may hit
+        // decides, as for `MUT205`.
+        if named.is_empty()
+            || (named.iter()).any(|t| self.initializes(cx, i, &t.classes, w.obj_params))
+        {
+            return;
+        }
+        let (class, attr) = match &w.what {
+            Unresolved::Receiver(attr) => (None, Some(attr.clone())),
+            Unresolved::Name(class) | Unresolved::Existing(class) => (Some(class), None),
+            Unresolved::Anything => (None, None),
+            Unresolved::Items(_) => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
+        };
+        let entries = named.iter().copied();
+        if b.allows_unresolved(
+            AllowList::Writes,
+            entries,
+            class.map(String::as_str),
+            attr.as_deref(),
+        ) {
+            return;
+        }
+        let nodes = &self.nodes;
+        let listed = || Listed {
+            path: (cx.index.file_of(func).expect("summarized")).to_path_buf(),
+            span: w.span,
+            function: func.fqn(),
+            what: ListedWhat::Write {
+                attribute: attr.clone(),
+                kind: w.kind.as_str(),
+            },
+        };
+        note_listed(
+            &mut self.unjudged,
+            Unjudged::Writes(class.cloned(), attr.clone()),
+            (func.fqn(), w.span),
+            || {
+                let chain = route.unwrap_or_else(|| chain_to(nodes, i));
+                (chain, w.span, w.kind.describe())
+            },
+            listed,
+        );
     }
 
     /// What node `i` accesses outside the project in its own body that the boundary forbids
@@ -3855,14 +3948,18 @@ impl<'a> Reach<'a> {
                     let message = format!("`{}` reaches {what}, so {cannot}", key.qualname);
                     ("unresolved-calls".to_owned(), message)
                 }
-                Unjudged::Writes(attr) => {
+                Unjudged::Writes(class, attr) => {
                     let name = match attr.as_deref() {
                         None => "an attribute named at run time".to_owned(),
                         Some(heki_effect::ITEMS_ATTR) => "an item".to_owned(),
                         Some(a) => format!("`{a}`"),
                     };
+                    let object = class.as_deref().map_or_else(
+                        || "an object of unknown class".to_owned(),
+                        |class| format!("an instance of `{class}`"),
+                    );
                     let message = format!(
-                        "`{}` writes {name} on an object of unknown class ({}{}), so {cannot}",
+                        "`{}` writes {name} on {object} ({}{}), so {cannot}",
                         key.qualname,
                         found.kind,
                         via_callee(0)
