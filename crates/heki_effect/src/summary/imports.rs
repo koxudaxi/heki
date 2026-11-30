@@ -61,18 +61,13 @@ impl Extractor<'_> {
         matches!(self.val(var), Some(Val::Ref(holder)) if holder == SYS_MODULES)
     }
 
-    /// Whether a store or deletion of the attribute `attr` of `var`'s object, or of an attribute
-    /// heki cannot name (`None`: `setattr(sys, name, table)`), may replace [`SYS_MODULES`].
-    pub(super) fn may_replace_sys_modules(&self, var: Option<VarId>, attr: Option<&str>) -> bool {
+    /// Whether a store or deletion of the attribute `attr` of `var`'s object may replace
+    /// [`SYS_MODULES`].
+    pub(super) fn may_replace_sys_modules(&self, var: Option<VarId>, attr: &str) -> bool {
         let Some(Val::Ref(holder)) = var.and_then(|var| self.val(var)) else {
             return false;
         };
-        match attr {
-            Some(attr) => names_sys_modules(holder, attr),
-            None => SYS_MODULES
-                .split_once('.')
-                .is_some_and(|(sys, _)| holder == sys),
-        }
+        names_sys_modules(holder, attr)
     }
 
     /// Whether a call of a function the catalog tags `environment = "import"`, passed `passed`,

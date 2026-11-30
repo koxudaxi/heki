@@ -7319,7 +7319,7 @@ impl<'a> Extractor<'a> {
         // modules loaded (`sys.modules = {}`).
         self.loads_dynamically |= self.opt_in.imports
             && ((attr == "__class__" && !owner.is_self)
-                || self.may_replace_sys_modules(owner.var, Some(attr)));
+                || self.may_replace_sys_modules(owner.var, attr));
         let written = owner.written();
         if owner.is_self {
             self.summary.mutates_self_attrs.insert(AttrKeyPath {
@@ -7524,9 +7524,9 @@ impl<'a> Extractor<'a> {
         kind: WriteKind,
         span: Span,
     ) {
-        // A computed name may be `__class__`, which gives a module object another class.
-        self.loads_dynamically |= self.opt_in.imports
-            && (!owner.is_self || self.may_replace_sys_modules(owner.var, None));
+        // A computed name may be `__class__`, which gives a module object another class, or
+        // `modules` of `sys`.
+        self.loads_dynamically |= self.opt_in.imports && !owner.is_self;
         if let Some(var) = owner.var {
             self.change_object(var, span);
         }
