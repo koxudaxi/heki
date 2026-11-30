@@ -27,6 +27,10 @@ fn slot(arg: &ArgSlot) -> Slot<'_> {
 /// The table of the modules imports find, by name.
 const SYS_MODULES: &str = "sys.modules";
 
+/// The directories a package's submodules are searched in: `__path__` of the module, or `.__path__`
+/// of a package.
+const PACKAGE_PATH: &str = "__path__";
+
 /// The import system's tables: the modules imports find, the finders and path hooks they ask,
 /// the directories they search, and the finders kept per directory.
 const IMPORT_TABLES: &[&str] = &[
@@ -109,6 +113,15 @@ const TABLE_READERS: &[&str] = &[
     "builtins.dir",
 ];
 
+/// The builtins that copy a table into a new container of the same values.
+const TABLE_COPIERS: &[&str] = &[
+    "builtins.dict",
+    "builtins.list",
+    "builtins.tuple",
+    "builtins.set",
+    "builtins.frozenset",
+];
+
 /// Whether a call of the function outside the project `symbol` may load, run, or reload a
 /// module the import graph does not follow ([`DYNAMIC_LOADERS`]).
 pub(super) fn loads_dynamically(symbol: &str) -> bool {
@@ -122,8 +135,11 @@ pub(super) fn loads_dynamically(symbol: &str) -> bool {
 enum ImportObject {
     /// One of [`IMPORT_MODULES`].
     Module(&'static str),
-    /// One of [`IMPORT_TABLES`].
+    /// One of [`IMPORT_TABLES`], or [`PACKAGE_PATH`].
     Table(&'static str),
+    /// A copy of `sys.modules`, or its values or items: the same module objects
+    /// (`dict(sys.modules)["builtins"]`).
+    Held,
     /// A function [`loads_dynamically`] names.
     Loader,
     /// One of [`IMPORTERS`].
@@ -205,15 +221,31 @@ impl Extractor<'_> {
             Some(Val::Ref(fqn)) => Some((var, import_object(fqn)?)),
             _ => None,
         });
-        let builtins_names =
-            (f.blocks.iter().flat_map(|b| &b.insts)).filter_map(|inst| match &inst.kind {
-                InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
-                    if name == "__builtins__" =>
-                {
-                    Some((*dst, ImportObject::Module("builtins")))
-                }
-                _ => None,
-            });
+        let insts = || f.blocks.iter().flat_map(|b| &b.insts);
+        // A package that changes its search path gets submodules from directories heki does not see.
+        if insts().any(|inst| {
+            matches!(&inst.kind, InstKind::StoreGlobal { name: attr, .. }
+                | InstKind::AttrStore { attr, .. }
+                | InstKind::AttrDelete { attr, .. } if attr == PACKAGE_PATH)
+        }) {
+            return true;
+        }
+        let named_objects = insts().filter_map(|inst| match &inst.kind {
+            InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
+                if name == "__builtins__" =>
+            {
+                Some((*dst, ImportObject::Module("builtins")))
+            }
+            InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
+                if name == PACKAGE_PATH =>
+            {
+                Some((*dst, ImportObject::Table(PACKAGE_PATH)))
+            }
+            InstKind::AttrLoad { dst, attr, .. } if attr == PACKAGE_PATH => {
+                Some((*dst, ImportObject::Table(PACKAGE_PATH)))
+            }
+            _ => None,
+        });
         let uses = |(var, object): (VarId, ImportObject)| {
             (self.shape.readers(var).iter()).map(move |&at| self.import_use(var, object, at))
         };
@@ -232,7 +264,7 @@ impl Extractor<'_> {
         };
         // Past the budget the function may do anything with the values not yet visited.
         !matches!(
-            reach(&self.walk_budget, valued.chain(builtins_names), next, visit),
+            reach(&self.walk_budget, valued.chain(named_objects), next, visit),
             Answer::Known(None)
         )
     }
@@ -268,7 +300,8 @@ impl Extractor<'_> {
                     .is_some_and(|i| matches!(i.kind, InstKind::Import { .. })),
             ),
             (_, InstKind::Delete { .. }) => ImportUse::Keeps,
-            (ImportObject::Table(table), kind) => self.table_use(table, var, kind),
+            (ImportObject::Table(table), kind) => self.table_use(table, false, var, kind),
+            (ImportObject::Held, kind) => self.table_use(SYS_MODULES, true, var, kind),
             (ImportObject::Module(module), kind) => self.module_use(module, var, kind),
             (
                 ImportObject::Importer,
@@ -285,8 +318,9 @@ impl Extractor<'_> {
 
     /// What the instruction `kind` does with the table `var`, `table`: a module `sys.modules`
     /// holds under a constant name is that module (`sys.modules["builtins"]`), whose own uses
-    /// decide; any other use keeps imports finding the same modules when it only reads.
-    fn table_use(&self, table: &str, var: VarId, kind: &InstKind) -> ImportUse {
+    /// decide, and so do the uses of a copy or a view of its values (`held`, [`ImportObject::Held`]);
+    /// any other use keeps imports finding the same modules when it only reads.
+    fn table_use(&self, table: &str, held: bool, var: VarId, kind: &InstKind) -> ImportUse {
         let named = match kind {
             InstKind::SubscriptLoad {
                 dst,
@@ -305,7 +339,42 @@ impl Extractor<'_> {
                 .map(|key| (*dst, key)),
             _ => None,
         };
-        if table == SYS_MODULES
+        let copy = (table == SYS_MODULES).then(|| match kind {
+            InstKind::MethodCall {
+                dst,
+                recv,
+                method,
+                args,
+                ..
+            } if *recv == var
+                && args.is_empty()
+                && ["copy", "values", "items"].contains(&method.as_str()) =>
+            {
+                Some(*dst)
+            }
+            InstKind::Call {
+                dst,
+                callee_var,
+                args,
+                kwargs,
+                ..
+            } if args.first() == Some(&var)
+                && !passes(&args[1..], kwargs, var)
+                && self.callee_among(*callee_var, TABLE_COPIERS) =>
+            {
+                Some(*dst)
+            }
+            InstKind::MakeGenExpr {
+                dst,
+                outer_iter,
+                captured,
+                ..
+            } if held && *outer_iter == var && !captured.contains(&var) => Some(*dst),
+            _ => None,
+        });
+        if let Some(Some(dst)) = copy {
+            ImportUse::Follows(dst, ImportObject::Held)
+        } else if table == SYS_MODULES
             && let Some((dst, name)) = named
             && let Some(module @ ImportObject::Module(_)) = import_object(name)
         {

@@ -1265,6 +1265,62 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             OPEN,
         ),
         (
+            "a package extending its search path",
+            &[(
+                "pkg/extra.py",
+                "import pkgutil\n\n__path__ = pkgutil.extend_path(__path__, __name__)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a package path appended to",
+            &[(
+                "pkg/extra.py",
+                "def add(pkg, directory):\n    pkg.__path__.append(directory)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a copy of sys.modules whose module is replaced",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef patch(replacement):\n    copied = dict(sys.modules)\n    copied[\"builtins\"].__import__ = replacement\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a method copy of sys.modules whose module is replaced",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef patch(replacement):\n    sys.modules.copy()[\"builtins\"].__import__ = replacement\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a comprehension copy of sys.modules whose module is replaced",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef patch(replacement):\n    copied = {k: v for k, v in sys.modules.items()}\n    copied[\"builtins\"].__import__ = replacement\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a copy of sys.modules only read",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef names():\n    copied = dict(sys.modules)\n    return len(copied), copied.get(\"os\") is None, [name for name in list(sys.modules)]\n",
+            )],
+            EXACT,
+        ),
+        (
+            "a package path only read",
+            &[(
+                "pkg/extra.py",
+                "def first(pkg):\n    return pkg.__path__[0], len(__path__)\n",
+            )],
+            EXACT,
+        ),
+        (
             "code run by `exec`",
             &[(
                 "pkg/registry.py",
