@@ -1038,12 +1038,6 @@ impl ProjectEnv {
         }
     }
 
-    /// Whether `a` and `b` give the project at `root` the same ecosystem catalog
-    /// ([`Self::catalog`] reads their `[[ecosystem]]` entries and pytest setups only).
-    pub fn same_catalog(root: &Path, a: &HekiConfig, b: &HekiConfig) -> bool {
-        a.ecosystem == b.ecosystem && Self::pytest_setup(root, a) == Self::pytest_setup(root, b)
-    }
-
     /// The ecosystem catalog of `cfg` for the project at `root`: heki's own, with the
     /// configuration's `[[ecosystem]]` entries over it, under the project's pytest setup.
     pub fn catalog(root: &Path, cfg: &HekiConfig) -> Result<EffectiveEcosystemKb, ProjectError> {
@@ -1274,9 +1268,7 @@ impl Project {
             cfg.src == self.env.cfg.src && cfg.target_version == self.env.cfg.target_version,
             "the module names and the parse follow `src` and `target-version`"
         );
-        if !ProjectEnv::same_catalog(&self.env.root, &self.env.cfg, &cfg) {
-            self.env.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
-        }
+        self.env.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
         Ok(std::mem::replace(&mut self.env.cfg, cfg))
     }
 
@@ -1291,13 +1283,16 @@ impl Project {
         self.index_declared(facts, &self.declarations())
     }
 
-    /// [`Self::index`] against `declarations`, made by [`Self::declarations`] of these files
-    /// under this catalog.
+    /// [`Self::index`] against `declarations`, made by [`Self::declarations`] of these files:
+    /// under another catalog than the project's now, it makes its own.
     pub fn index_declared(
         &self,
         facts: IndexFacts,
         declarations: &ProjectDeclarations,
     ) -> ProjectIndex {
+        if !declarations.made_under(&self.env.kb) {
+            return self.index(facts);
+        }
         analyze_declared_project(
             &self.inputs(),
             declarations,

@@ -20,7 +20,7 @@ mod takeaways;
 pub mod types;
 
 use crate::project::{
-    Facts, Indexed, ParsedFile, Project, ProjectEnv, ProjectError, paths_leave_out, regressed,
+    Facts, Indexed, ParsedFile, Project, ProjectError, paths_leave_out, regressed,
 };
 use crate::selection::{RuleSelection, SelectionError, Selectors, not_failing_note};
 use crate::{
@@ -655,24 +655,19 @@ fn selection_of(lint: &LintConfig, codes: Vec<String>) -> Result<RuleSelection, 
 /// `project` analyzed as `heki check` would with the configuration `cfg` in place of its own
 /// ([`Project::set_config`]: the contracts, the rules, and the catalog may differ), running the
 /// rules `codes` with the configuration's `per-file-ignores`: the project with its configuration
-/// back, and the reports inline suppressions keep and drop. `declarations` are those of the
-/// project under its own catalog ([`Project::declarations`]): the analysis is summarized against
-/// them when `cfg` keeps that catalog.
+/// back, and the reports inline suppressions keep and drop. `declarations` are the project's
+/// ([`Project::declarations`]): the analysis is summarized against them when `cfg` keeps the
+/// catalog they were made under.
 fn analyze(
     mut project: Project,
     cfg: HekiConfig,
     codes: &[&str],
     declarations: &ProjectDeclarations,
 ) -> Result<(Project, Vec<Diagnostic>, Vec<Diagnostic>), RecommendError> {
-    let same_catalog = ProjectEnv::same_catalog(&project.env.root, &project.env.cfg, &cfg);
     let own = project.set_config(cfg)?;
     let codes = codes.iter().map(|c| (*c).to_owned()).collect();
     let selection = selection_of(&project.env.cfg.lint, codes)?;
-    let indexed = if same_catalog {
-        Indexed::build_declared(project, selection, None, Facts::Check, declarations)?
-    } else {
-        Indexed::build(project, selection, None, Facts::Check)?
-    };
+    let indexed = Indexed::build_declared(project, selection, None, Facts::Check, declarations)?;
     let (kept, suppressed) = indexed.diagnose_with_suppressed()?;
     let Indexed {
         mut project, index, ..

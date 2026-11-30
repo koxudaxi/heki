@@ -3676,6 +3676,8 @@ pub fn analyze_project_for(
 /// heki could not read or parse: they depend on the modules and the ecosystem catalog only, so
 /// indexes built with other contracts or facts share them ([`analyze_declared_project`]).
 pub struct ProjectDeclarations {
+    /// The digest of the catalog they were made under.
+    catalog: String,
     decls: ProjectDecls,
     /// Each module's own completed declarations, in the order of the modules.
     own: Vec<(Arc<ModuleDecls>, DeclKeys)>,
@@ -3690,7 +3692,19 @@ pub fn project_declarations(
 ) -> ProjectDeclarations {
     let (unread, known) = unread_summaries(unread);
     let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), false);
-    ProjectDeclarations { decls, own, unread }
+    ProjectDeclarations {
+        catalog: kb.digest.clone(),
+        decls,
+        own,
+        unread,
+    }
+}
+
+impl ProjectDeclarations {
+    /// Whether they were made under the catalog `kb`.
+    pub fn made_under(&self, kb: &EffectiveEcosystemKb) -> bool {
+        self.catalog == kb.digest
+    }
 }
 
 /// The summaries of the files heki could not read or parse, and their declarations by path.
@@ -3716,8 +3730,13 @@ pub fn analyze_declared_project(
     typed_writes: TypedWrites,
     opt_in: OptInFacts,
 ) -> ProjectIndex {
-    let ProjectDeclarations { decls, own, unread } = declarations;
-    assert_eq!(modules.len(), own.len(), "declarations of other modules");
+    let ProjectDeclarations {
+        decls, own, unread, ..
+    } = declarations;
+    assert!(
+        declarations.made_under(kb) && modules.len() == own.len(),
+        "declarations of other modules or under another catalog"
+    );
     // A module's local summary depends on it and the declarations only (indexed collect: input
     // order).
     let mut files: Vec<FileSummary> = modules
