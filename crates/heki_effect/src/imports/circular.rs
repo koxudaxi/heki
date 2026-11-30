@@ -58,6 +58,9 @@ fn may_run_while_loading(timing: Answer<Timing>) -> bool {
 /// Whether the site may run after the module body has passed it: in a function, or a lazy
 /// import, which loads at a read of its name, maybe in a function.
 fn may_run_later(site: &super::ImportSite) -> bool {
+    if matches!(site.timing, Answer::Known(Timing::TypeChecking)) {
+        return false;
+    }
     site.lazy
         || matches!(
             site.timing,

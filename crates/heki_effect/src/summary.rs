@@ -7524,8 +7524,9 @@ impl<'a> Extractor<'a> {
         kind: WriteKind,
         span: Span,
     ) {
-        self.loads_dynamically |=
-            self.opt_in.imports && self.may_replace_sys_modules(owner.var, None);
+        // A computed name may be `__class__`, which gives a module object another class.
+        self.loads_dynamically |= self.opt_in.imports
+            && (!owner.is_self || self.may_replace_sys_modules(owner.var, None));
         if let Some(var) = owner.var {
             self.change_object(var, span);
         }

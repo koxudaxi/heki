@@ -1050,6 +1050,14 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             OPEN,
         ),
         (
+            "a class set on a module by a name heki cannot read",
+            &[(
+                "pkg/registry.py",
+                "import pkg\n\n\ndef retype(name, cls):\n    setattr(pkg, name, cls)\n",
+            )],
+            OPEN,
+        ),
+        (
             "the namespace of `sys` cleared",
             &[(
                 "pkg/registry.py",
@@ -1142,6 +1150,21 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
                 "pkg/registry.py",
                 "import sys\nfrom unittest.mock import patch\n\n\ndef reset():\n    sys.argv = []\n\n\n@patch.dict(\"os.environ\", {\"PKG\": \"1\"})\ndef stubbed():\n    pass\n",
             )],
+            EXACT,
+        ),
+        (
+            "a test module the package imports lazily only for type checking",
+            &[
+                (
+                    "pkg/probe.py",
+                    "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    lazy import tests.stubs\n",
+                ),
+                ("tests/__init__.py", ""),
+                (
+                    "tests/stubs.py",
+                    "import sys\n\nsys.modules[\"pkg.a\"] = None\n",
+                ),
+            ],
             EXACT,
         ),
         (
