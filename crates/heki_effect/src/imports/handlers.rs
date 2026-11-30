@@ -126,8 +126,8 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// [`Self::raised_again_at`] of an import raising into `handler`.
     fn raises_again(&self, handler: BlockId) -> bool {
         let f = self.shape.f;
-        let mut at = Some(handler);
-        while let Some(b) = at {
+        let mut b = handler;
+        loop {
             let Terminator::Branch {
                 then_bb, else_bb, ..
             } = f.block(b).terminator
@@ -141,7 +141,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             };
             let missing = Raised::Failure(ImportFailure::MissingModule);
             match matches(exc_types, missing, self.shadowed) {
-                Match::Never => at = Some(else_bb),
+                Match::Never => b = else_bb,
                 Match::May => return false,
                 Match::Always => {
                     let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
@@ -150,7 +150,6 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
                 }
             }
         }
-        false
     }
 
     /// Whether `failure`, raised into `handler`, is taken there or by a handler it reaches

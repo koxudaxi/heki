@@ -837,6 +837,22 @@ fn plugin_entry_points_start_no_walk() {
     );
 }
 
+#[test]
+fn a_base_module_another_base_module_imports_stays_a_start() {
+    let p = project(
+        "import_dependencies_start_hop",
+        PLUGINS_PYPROJECT,
+        &[
+            ("src/acme/__init__.py", "from acme import gui\n"),
+            (
+                "src/acme/gui.py",
+                "import click\n\n\ndef main():\n    pass\n",
+            ),
+        ],
+    );
+    assert_eq!(reports(&p), ["src/acme/gui.py:1 IMP302 [click]"]);
+}
+
 /// The help of the one report of `code` at `path`, under `args`.
 fn help_at(p: &Project, code: &str, path: &str, args: &[&str]) -> String {
     let mut all = vec!["--select", RULES, "--output-format", "json"];
