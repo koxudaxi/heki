@@ -68,7 +68,7 @@ pub struct CalledMember {
 
 /// A call of an item of a parameter at a constant position (`checks[0](node)`, or `first(node)`
 /// after `first, second = checks`), which runs the element a tuple display bound to the parameter
-/// holds there ([`ModuleDecls::called_items`]).
+/// holds there ([`SparseDecls::called_items`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CalledItem {
     pub param: u8,

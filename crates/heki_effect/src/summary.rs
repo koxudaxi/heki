@@ -8449,7 +8449,7 @@ impl<'a> Extractor<'a> {
     }
 
     /// The parameter `var` is an item of through copies when the function's declaration lists
-    /// calling that item of it ([`ModuleDecls::called_items`]); `0` otherwise.
+    /// calling that item of it ([`SparseDecls::called_items`]); `0` otherwise.
     fn item_params(&self, var: VarId) -> u64 {
         let root = self.shape.copy_root(var);
         let Some(InstKind::SubscriptLoad { obj, index, .. }) =
@@ -12305,7 +12305,7 @@ struct HandedRun<'d> {
     called: Option<bool>,
     members: Vec<(&'d str, bool)>,
     /// The element of a tuple display the argument is at each item position the callee calls
-    /// ([`ModuleDecls::called_items`]), with whether it is awaited.
+    /// ([`SparseDecls::called_items`]), with whether it is awaited.
     items: Vec<(Option<VarId>, bool)>,
 }
 
