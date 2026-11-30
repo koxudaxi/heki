@@ -205,6 +205,15 @@ def f37_lambda_default_passed_on(nodes: list[Node], other: Callable[..., Any]) -
     other(lambda helper=Node(): helper.poke())  # unknown
 
 
+def f38_lambda_default_in_a_sort_key(nodes: list[Node]) -> None:
+    nodes.sort(key=lambda n, helper=Node(): helper.poke())
+
+
+def f39_lambda_default_given_a_dict_of_keywords(kwargs: dict[str, Any]) -> None:
+    probe = lambda helper=Node(): helper.poke()
+    probe(**kwargs)  # unknown
+
+
 _BASE: Final = {"int": int, "str": str}
 _SPREAD: Final[Mapping[str, Callable[[Any], object]]] = {**_BASE, "bytes": bytes}
 _PROXY: Final[Mapping[str, Callable[[Any], object]]] = MappingProxyType(
