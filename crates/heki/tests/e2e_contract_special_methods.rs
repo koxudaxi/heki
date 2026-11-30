@@ -60,6 +60,9 @@ class Box(Base):
     def __delitem__(self, key):
         del self.records[key]
 
+    def __hash__(self):
+        return hash(len(self.records))
+
 
 class Rows(Base):
     def __iter__(self):
@@ -281,6 +284,10 @@ def left_wins(k: Key, p: Plain) -> bool:
     return p == k
 
 
+def needle(b: Box, items: list) -> bool:
+    return b in items
+
+
 def guarded(g: Guarded) -> None:
     with g:
         pass
@@ -392,10 +399,22 @@ fn a_call_owners_contract_counts_a_special_method_an_operation_runs() {
         "special_methods_call_owners",
         "[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"sizes\"\ntargets = [\"pkg.core.Resolver.__len__\"]\nallowed-callers = [\"pkg.core:*\"]\nsubclasses = false\n",
     );
-    // `len(q)` of a `Quiet` runs its own `__len__`, as `q.__len__()` does; a `Resolver` may be
-    // a `Quiet` too, and a value that may be either runs the `__len__` of each.
+    // `len(q)` counts as `q.__len__()` does: `call-owners` matches a call of a subclass's
+    // override of the target as a call of the target. A value that may be either of two
+    // classes runs the method each class has.
     assert_eq!(
         reported(&p),
-        expected("MUT204", &["either", "gate", "negated", "sized", "tested"])
+        expected(
+            "MUT204",
+            &[
+                "either",
+                "gate",
+                "negated",
+                "overridden",
+                "overridden_by_name",
+                "sized",
+                "tested",
+            ]
+        )
     );
 }

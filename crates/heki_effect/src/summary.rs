@@ -451,7 +451,7 @@ fn special_method_args(kind: Option<&InstKind>, value: VarId, method: &str) -> O
             Some(other(*lhs, *rhs))
         }
         (Some(InstKind::BinOp { op, lhs, rhs, .. }), _)
-            if op.operator_methods().iter().any(|m| *m == method) =>
+            if op.operator_methods().contains(&method) =>
         {
             Some(other(*lhs, *rhs))
         }
@@ -486,6 +486,21 @@ fn special_method_args(kind: Option<&InstKind>, value: VarId, method: &str) -> O
         ) => None,
         _ => Some(Vec::new()),
     }
+}
+
+/// A call of a special method an operation runs ([`Extractor::special_method_calls_at`]).
+struct SpecialCall {
+    at: (BlockId, usize),
+    callee: Callee,
+    /// The receiver's origin and whether it is the calling method's own `self`.
+    recv: (ArgOrigin, bool),
+    /// The operand bound as the receiver; none for an iterator the operand's `__iter__` made.
+    recv_var: Option<VarId>,
+    /// [`special_method_args`].
+    args: Option<Vec<VarId>>,
+    /// An `__iter__`, whose generator body runs as the operation iterates.
+    iterates: bool,
+    span: Span,
 }
 
 /// The position, among the operands [`IrFunction::special_methods`] lists for `kind`, of the
@@ -1230,7 +1245,7 @@ struct Extractor<'a> {
     /// [`Contracts::special_method_calls`]: the special methods operations run are call sites.
     special_methods: bool,
     /// What the instruction being visited iterates or tests through a call (`list(x)`,
-    /// `bool(x)`), which [`Self::run_special_methods`] runs after the visit.
+    /// `bool(x)`), which [`Self::special_method_calls_at`] runs after the visit.
     pending_special_methods: Vec<heki_ir::SpecialMethods>,
     /// The opt-in facts the enabled rules read.
     opt_in: OptInFacts,
@@ -3610,14 +3625,17 @@ impl<'a> Extractor<'a> {
                     self.pos = (bb.id, index);
                     let mut specials = f.special_methods(&inst.kind);
                     specials.append(&mut self.pending_special_methods);
-                    self.run_special_methods(bb.id, Some(&inst.kind), &specials, inst.span);
+                    let calls =
+                        self.special_method_calls_at(bb.id, Some(&inst.kind), &specials, inst.span);
+                    self.make_special_method_calls(calls);
                 }
             }
             if self.special_methods
                 && let (Some(end), Some(span)) = (bb.end_special_methods(), bb.term_span)
             {
                 self.pos = (bb.id, bb.insts.len());
-                self.run_special_methods(bb.id, None, &[end], span);
+                let calls = self.special_method_calls_at(bb.id, None, &[end], span);
+                self.make_special_method_calls(calls);
             }
             // `return vars(self)` hands every attribute to the caller.
             if computed_reads
@@ -6914,7 +6932,7 @@ impl<'a> Extractor<'a> {
     /// `list(...)` iterates it; `__enter__` when a `with` enters it): the catalog's entry for
     /// it is a call at `span` (`for row in session.query(User):` runs the query,
     /// `with fsspec.open(path):` opens the file; `__aenter__`, awaited, when an `async with`
-    /// enters it). A project class's `__iter__` is a call of it ([`Self::run_special_methods`],
+    /// enters it). A project class's `__iter__` is a call of it ([`Self::special_method_calls_at`],
     /// which also runs entering a `with` block); the asynchronous protocols of project classes
     /// are not followed. `own` as for
     /// [`Self::external_call`].
@@ -6946,19 +6964,20 @@ impl<'a> Extractor<'a> {
     /// The special methods instruction `kind` (`None`: the block's end) runs on the operands
     /// `specials` lists ([`IrFunction::special_methods`], [`BasicBlock::end_special_methods`],
     /// and what the visit noted: [`Self::pending_special_methods`]): on an instance of a project
-    /// class, a call of the method its class runs ([`TypeCtx::special_method_targets`]). The
-    /// other operands than the operation's own ([`primary_operand`]) run theirs only when that
-    /// one runs no project method, or as the reflected operand of a comparison or an operator
-    /// whose class derives from the own operand's: `a < b` runs `b.__gt__` when `a.__lt__` is
-    /// `object`'s or a library's, `k in box` hashes `k` only for a builtin container. What a
-    /// builtin runs on the items a value holds is not followed.
-    fn run_special_methods(
-        &mut self,
+    /// class, a call of the method its class runs ([`TypeCtx::special_method_targets`]). Of the
+    /// other operands than the operation's own ([`primary_operand`]), only the right operand of
+    /// a comparison or an operator runs its reflected method, when the left one runs no project
+    /// method or the right operand's class derives from the left's: `a < b` runs `b.__gt__`
+    /// when `a.__lt__` is `object`'s or a library's. What a builtin container runs on the value
+    /// it looks up (`k in xs` hashes `k` for a set, compares it for a list) depends on the
+    /// container's type and is not followed, nor what a builtin runs on the items it holds.
+    fn special_method_calls_at(
+        &self,
         bb: BlockId,
         kind: Option<&InstKind>,
         specials: &[heki_ir::SpecialMethods],
         span: Span,
-    ) {
+    ) -> Vec<SpecialCall> {
         let targets: Vec<Vec<SpecialTarget>> = (specials.iter())
             .map(|s| match self.val(s.value) {
                 Some(val) => self.cx.special_method_targets(val, s.methods),
@@ -6976,109 +6995,117 @@ impl<'a> Extractor<'a> {
             Some(InstKind::BinOp { .. }) => true,
             _ => false,
         };
+        let mut calls = Vec::new();
         for (i, (s, found)) in specials.iter().zip(&targets).enumerate() {
             for target in found {
-                if let Some(own) = own
-                    && primary != Some(i)
-                {
-                    let own_classes = || own.iter().flat_map(|t| &t.classes);
-                    let derived = target.classes.iter().any(|c| {
-                        own_classes().any(|o| c != o && self.cx.project.derives_from(c, o))
-                    });
-                    if !(reflects && derived) {
+                if primary.is_some_and(|p| p != i) {
+                    if !reflects {
                         continue;
                     }
+                    if let Some(own) = own {
+                        let own_classes = || own.iter().flat_map(|t| &t.classes);
+                        let derived = target.classes.iter().any(|c| {
+                            own_classes().any(|o| c != o && self.cx.project.derives_from(c, o))
+                        });
+                        if !derived {
+                            continue;
+                        }
+                    }
                 }
-                self.special_method_call(bb, kind, s.value, target, span);
+                let operand = (s.value, self.receiver(s.value, bb));
+                let args = special_method_args(kind, s.value, target.method);
+                calls.push(self.special_call(target, Some(operand), args, span));
                 if target.method == "__iter__" && s.methods.contains(&"__next__") {
-                    self.iterator_steps(bb, s.value, target, span);
+                    self.iterator_steps(&mut calls, operand, target, span);
                 }
             }
         }
+        calls
     }
 
-    /// A call of `target`, the special method an operation at `span` runs on `value`, passing
-    /// what Python passes ([`special_method_args`]). A generator `__iter__` runs its body as
-    /// the operation iterates what it returns, as for `for x in rows()`.
-    fn special_method_call(
-        &mut self,
-        bb: BlockId,
-        kind: Option<&InstKind>,
-        value: VarId,
+    fn special_call(
+        &self,
         target: &SpecialTarget,
+        operand: Option<(VarId, (ArgOrigin, bool))>,
+        args: Option<Vec<VarId>>,
+        span: Span,
+    ) -> SpecialCall {
+        let (recv_var, recv) = match operand {
+            Some((var, recv)) => (Some(var), recv),
+            None => (None, (ArgOrigin::default(), false)),
+        };
+        SpecialCall {
+            at: self.pos,
+            callee: target.callee.clone(),
+            recv,
+            recv_var,
+            args,
+            iterates: target.method == "__iter__",
+            span,
+        }
+    }
+
+    /// The `__next__` calls of an iteration whose `__iter__` is `iter` on `operand`: on the
+    /// iterator the project `__iter__` returns ([`TypeCtx::iterator_class`]), which is the
+    /// operand itself when it returns `self`, and an object the operation does not hold
+    /// otherwise.
+    fn iterator_steps(
+        &self,
+        calls: &mut Vec<SpecialCall>,
+        operand: (VarId, (ArgOrigin, bool)),
+        iter: &SpecialTarget,
         span: Span,
     ) {
-        let args = special_method_args(kind, value, target.method);
-        let (recv, recv_is_self) = self.receiver(value, bb);
-        let call = Call {
-            dst: None,
-            value: None,
-            recv: Some(recv),
-            recv_var: Some(value),
-            args: args.as_deref().unwrap_or(&[]),
-            kwargs: &[],
-            star_from: args.is_none().then_some(0),
-            args_at: None,
-            is_awaited: false,
-            recv_is_self,
-            constructs: None,
-            per_item: None,
-            held: HeldKeywords::NONE,
-            span,
-            member: None,
-        };
-        let before = self.sites.len();
-        self.call(bb, &target.callee, &call);
-        if target.method != "__iter__" {
-            return;
-        }
-        let depth = self.shape.loop_depth(bb);
-        let iterated: Vec<CallSite> = (self.sites[before..].iter())
-            .filter(|site| site.role == SiteRole::Call)
-            .map(|site| role_site(site, SiteRole::Iterate, span, depth, None))
-            .collect();
-        let (b, i) = self.pos;
-        for site in iterated {
-            if let Some(events) = self.events.as_mut() {
-                events.calls.push((b, i, self.sites.len()));
-            }
-            self.sites.push(site);
-        }
-    }
-
-    /// The `__next__` calls of an iteration whose `__iter__` is `iter` on `value`: on the
-    /// iterator the project `__iter__` returns ([`TypeCtx::iterator_class`]), which is `value`
-    /// itself when it returns `self`.
-    fn iterator_steps(&mut self, bb: BlockId, value: VarId, iter: &SpecialTarget, span: Span) {
         for class in &iter.classes {
             let Some(iterator) = self.cx.iterator_class(class) else {
                 continue;
             };
-            let itself = iterator == *class;
-            let next = (self.cx).special_method_targets(&Val::Inst(iterator, false), &["__next__"]);
-            for target in &next {
-                if itself {
-                    self.special_method_call(bb, None, value, target, span);
-                    continue;
+            let itself = (iterator == *class).then(|| operand.clone());
+            let next = Val::Inst(iterator, false);
+            for target in &self.cx.special_method_targets(&next, &["__next__"]) {
+                calls.push(self.special_call(target, itself.clone(), Some(Vec::new()), span));
+            }
+        }
+    }
+
+    /// Makes the calls [`Self::special_method_calls_at`] chose, each binding its receiver and
+    /// passing its arguments, or arguments of unknown value. A generator `__iter__` runs its
+    /// body as the operation iterates what it returns, as for `for x in rows()`.
+    fn make_special_method_calls(&mut self, calls: Vec<SpecialCall>) {
+        for c in calls {
+            self.pos = c.at;
+            let call = Call {
+                dst: None,
+                value: None,
+                recv: Some(c.recv.0),
+                recv_var: c.recv_var,
+                args: c.args.as_deref().unwrap_or(&[]),
+                kwargs: &[],
+                star_from: c.args.is_none().then_some(0),
+                args_at: None,
+                is_awaited: false,
+                recv_is_self: c.recv.1,
+                constructs: None,
+                per_item: None,
+                held: HeldKeywords::NONE,
+                span: c.span,
+                member: None,
+            };
+            let before = self.sites.len();
+            self.call(c.at.0, &c.callee, &call);
+            if !c.iterates {
+                continue;
+            }
+            let depth = self.shape.loop_depth(c.at.0);
+            let iterated: Vec<CallSite> = (self.sites[before..].iter())
+                .filter(|site| site.role == SiteRole::Call)
+                .map(|site| role_site(site, SiteRole::Iterate, c.span, depth, None))
+                .collect();
+            for site in iterated {
+                if let Some(events) = self.events.as_mut() {
+                    events.calls.push((c.at.0, c.at.1, self.sites.len()));
                 }
-                let call = Call {
-                    dst: None,
-                    value: None,
-                    recv: Some(ArgOrigin::default()),
-                    recv_var: None,
-                    args: &[],
-                    kwargs: &[],
-                    star_from: None,
-                    args_at: None,
-                    is_awaited: false,
-                    recv_is_self: false,
-                    constructs: None,
-                    per_item: None,
-                    held: HeldKeywords::NONE,
-                    span,
-                    member: None,
-                };
-                self.call(bb, &target.callee, &call);
+                self.sites.push(site);
             }
         }
     }

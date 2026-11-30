@@ -14062,10 +14062,13 @@ impl<'a> TypeCtx<'a> {
 
     /// The project class of the iterator the `__iter__` of the project class `class` returns,
     /// when the return facts of every definition an instance may run agree on one
-    /// ([`Self::dispatched_return`]): `return self` gives `class`.
+    /// ([`FunctionDecl::returns_param`] for `return self`, [`Self::dispatched_return`]).
     pub(crate) fn iterator_class(&self, class: &str) -> Option<String> {
         let key = self.project.mro_definition(class, "__iter__", false)?;
         let decl = self.project.function_decl(&key)?;
+        if decl.returns_param == Some((0, None)) {
+            return Some(class.to_owned());
+        }
         match self.dispatched_return(class, "__iter__", decl, &Ty::inst(class))? {
             Ty::Inst(obj) if self.project.is_project_class(&obj.class) => Some(obj.class),
             _ => None,
