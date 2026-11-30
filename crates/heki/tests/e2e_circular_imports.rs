@@ -1386,3 +1386,116 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+const OPEN_DYNAMIC: &str = "pkg/b.py:5 [No dynamic loading: dynamic-loading]";
+const EXACT_TIER: &str = "pkg/b.py:5 []";
+
+/// The forms a use of the import system takes, each in a module beside the failing cycle: the
+/// ones that only read or leave imports finding the same modules keep the claim exact, the ones
+/// that hand the value on or change what imports find open the premise. `files` adds to the
+/// package, and an entry of `pyproject.toml` there replaces the package's.
+fn assert_import_system_forms(files: &[(&str, &str)], shapes: &[(&str, &str, &str)]) {
+    let mut wrong = Vec::new();
+    for (shape, source, expected) in shapes {
+        let mut extra = files.to_vec();
+        extra.push(("pkg/forms.py", source));
+        let found = open_premises(&tier_project(&extra));
+        if found != [*expected] {
+            wrong.push(format!("{shape}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn forms_of_using_the_import_system_decide_the_premise() {
+    assert_import_system_forms(
+        &[],
+        &[
+            (
+                "a store in the attributes of importlib",
+                "import importlib\n\n\ndef patch(f):\n    importlib.import_module = f\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "an importer handed to a call",
+                "import importlib\n\n\ndef run(register):\n    register(importlib.import_module)\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "an import module used as an index",
+                "import sys\n\n\ndef lookup():\n    return {}[sys]\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the values of sys.modules iterated by a generator",
+                "import sys\n\n\ndef any_loaded():\n    return any(m for m in sys.modules.values())\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the builtins read by name",
+                "def first():\n    return __builtins__.len\n",
+                EXACT_TIER,
+            ),
+            (
+                "an import module deleted",
+                "def drop():\n    import sys\n    del sys\n",
+                EXACT_TIER,
+            ),
+            (
+                "the keys of sys.modules",
+                "import sys\n\n\ndef names():\n    return sys.modules.keys()\n",
+                EXACT_TIER,
+            ),
+            (
+                "sys.modules compared and merged",
+                "import sys\n\n\ndef same():\n    return sys.modules == {}, sys.modules | {}\n",
+                EXACT_TIER,
+            ),
+            (
+                "the names of sys.modules in a generator",
+                "import sys\n\n\ndef any_loaded():\n    return any(name for name in sys.modules)\n",
+                EXACT_TIER,
+            ),
+            (
+                "a method of sys.modules taken without a call",
+                "import sys\n\n\ndef getter():\n    return sys.modules.get\n",
+                EXACT_TIER,
+            ),
+            (
+                "an attribute of sys deleted or set by name",
+                "import sys\n\n\ndef reset():\n    del sys.argv\n    setattr(sys, \"argv\", [])\n",
+                EXACT_TIER,
+            ),
+            (
+                "sys indexed, tested, and negated",
+                "import sys\n\n\ndef odd():\n    return sys[\"x\"], sys is None, not sys\n",
+                EXACT_TIER,
+            ),
+        ],
+    );
+}
+
+/// Before Python 3.12 a comprehension is a function of its own, which receives the iterable.
+#[test]
+fn a_comprehension_over_the_values_of_sys_modules_opens_the_premise_before_python_312() {
+    let pyproject = (
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\nversion = \"0\"\nrequires-python = \">=3.11\"\n",
+    );
+    assert_import_system_forms(
+        &[pyproject],
+        &[
+            (
+                "the values of sys.modules in a comprehension",
+                "import sys\n\n\ndef modules():\n    return [m for m in sys.modules.values()]\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the names of sys.modules in a comprehension",
+                "import sys\n\n\ndef names():\n    return [name for name in sys.modules]\n",
+                EXACT_TIER,
+            ),
+        ],
+    );
+}
