@@ -14006,8 +14006,10 @@ impl<'a> TypeCtx<'a> {
     /// looks the method up on the class, so a value stored on the instance never counts, and a
     /// class object runs its metaclass's method, which heki does not follow. Each method some
     /// class runs as project code, with the functions those classes run and the classes; a
-    /// class whose method is a library's adds nothing. `__next__` after `__iter__` in a chain is
-    /// the iterator's ([`Self::iterator_class`]).
+    /// class whose method is a library's adds nothing. Methods that bind the receiver and
+    /// methods that do not (a `staticmethod` assigned in the class body) stay apart, so that each
+    /// call binds its arguments as its callees take them. `__next__` after `__iter__` in a chain
+    /// is the iterator's ([`Self::iterator_class`]).
     pub(crate) fn special_method_targets(
         &self,
         recv: &Val,
@@ -14033,7 +14035,11 @@ impl<'a> TypeCtx<'a> {
                     });
                 match callee {
                     Callee::Project(keys, binds) if !keys.is_empty() => {
-                        match out.iter_mut().find(|t| t.method == method) {
+                        let joins = |t: &&mut SpecialTarget| {
+                            t.method == method
+                                && matches!(t.callee, Callee::Project(_, b) if b == binds)
+                        };
+                        match out.iter_mut().find(joins) {
                             Some(SpecialTarget {
                                 callee: Callee::Project(known, _),
                                 classes,
@@ -14062,15 +14068,17 @@ impl<'a> TypeCtx<'a> {
 
     /// The project class of the iterator the `__iter__` of the project class `class` returns,
     /// when the return facts of every definition an instance may run agree on one
-    /// ([`FunctionDecl::returns_param`] for `return self`, [`Self::dispatched_return`]).
-    pub(crate) fn iterator_class(&self, class: &str) -> Option<String> {
+    /// ([`FunctionDecl::returns_param`] for `return self`, [`Self::dispatched_return`]), and
+    /// whether that iterator is the receiver itself: an `__iter__` may return a new instance of
+    /// its own class.
+    pub(crate) fn iterator_class(&self, class: &str) -> Option<(String, bool)> {
         let key = self.project.mro_definition(class, "__iter__", false)?;
         let decl = self.project.function_decl(&key)?;
         if decl.returns_param == Some((0, None)) {
-            return Some(class.to_owned());
+            return Some((class.to_owned(), true));
         }
         match self.dispatched_return(class, "__iter__", decl, &Ty::inst(class))? {
-            Ty::Inst(obj) if self.project.is_project_class(&obj.class) => Some(obj.class),
+            Ty::Inst(obj) if self.project.is_project_class(&obj.class) => Some((obj.class, false)),
             _ => None,
         }
     }

@@ -142,25 +142,50 @@ class Guarded(Base):
         return False
 
 
+class Fresh(Base):
+    def __iter__(self):
+        return Fresh(list(self.other))
+
+    def __next__(self):
+        return self.other.pop()
+
+
+class Logged(Base):
+    def __setitem__(self, key, value):
+        return None
+
+
+def store(key, value):
+    value.other.append(key)
+
+
+class Stored:
+    __setitem__ = staticmethod(store)
+
+
 class Parser:
     def __init__(self, resolver: Resolver):
         self.resolver = resolver
 "#;
 
 const SITE: &str = r#"from pkg.core import (
+    Base,
     Box,
     Closed,
     Cursor,
+    Fresh,
     Guarded,
     Held,
     Key,
     Listed,
+    Logged,
     Opened,
     Parser,
     Plain,
     Quiet,
     Resolver,
     Rows,
+    Stored,
     Truthy,
 )
 
@@ -307,6 +332,21 @@ def unknown(value) -> int:
 
 def listed(values: Listed, item) -> bool:
     return item in values
+
+
+def renewed(fresh: Fresh) -> list:
+    out = []
+    for r in fresh:
+        out.append(r)
+    return out
+
+
+def put(x: Logged | Stored, m: Base) -> None:
+    x[0] = m
+
+
+def put_reversed(x: Stored | Logged, m: Base) -> None:
+    x[0] = m
 "#;
 
 /// The rule codes and the functions of `pkg/site.py` holding each report of `p`.
@@ -416,5 +456,21 @@ fn a_call_owners_contract_counts_a_special_method_an_operation_runs() {
                 "tested",
             ]
         )
+    );
+}
+
+#[test]
+fn a_special_method_binds_the_receiver_its_class_gives_it() {
+    let p = project(
+        "special_methods_receivers",
+        "[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"keeps\"\nscopes = [\"pkg.site.stepped\", \"pkg.site.renewed\", \"pkg.site.put\", \"pkg.site.put_reversed\"]\nforbid = [\"mutates-params\"]\n",
+    );
+    // `Cursor.__iter__` returns `self`, so its `__next__` changes the parameter; the iterator
+    // `Fresh.__iter__` returns is a new object, so its `__next__` changes no parameter.
+    // `x[0] = m` stores `m` through `store`, which `Stored` assigns as a `staticmethod` taking
+    // no receiver, whichever class of the union comes first.
+    assert_eq!(
+        reported(&p),
+        expected("EFF201", &["put", "put_reversed", "stepped"])
     );
 }

@@ -7057,10 +7057,10 @@ impl<'a> Extractor<'a> {
         span: Span,
     ) {
         for class in &iter.classes {
-            let Some(iterator) = self.cx.iterator_class(class) else {
+            let Some((iterator, itself)) = self.cx.iterator_class(class) else {
                 continue;
             };
-            let itself = (iterator == *class).then(|| operand.clone());
+            let itself = itself.then(|| operand.clone());
             let next = Val::Inst(iterator, false);
             for target in &self.cx.special_method_targets(&next, &["__next__"]) {
                 calls.push(self.special_call(target, itself.clone(), Some(Vec::new()), span));
