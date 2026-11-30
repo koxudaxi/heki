@@ -621,13 +621,13 @@ lint = ["pytest"]
         [
             "`<module>` imports `cv2` while `acme` loads, and the project declares \
              `opencv-python` and `opencv-python-headless`, which may provide it, only in the \
-             extras `cv` and `headless`: `import acme` needs them",
+             extras `cv` and `headless`: `import acme` needs one of them",
             "`<module>` imports `pytest` while `acme` loads, and the project declares `pytest`, \
              which provides it, only in the development groups `lint` and `test`: `import acme` \
              needs it",
             "`<module>` imports `ruamel.yaml` while `acme` loads, and the project declares \
              `ruamel` and `ruamel-yaml`, which may provide it, only in the development group \
-             `test`: `import acme` needs them",
+             `test`: `import acme` needs one of them",
         ]
     );
 }

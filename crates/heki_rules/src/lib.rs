@@ -813,7 +813,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         size_dependent_fix: false,
         unsafe_fix: false,
         auto_fix_default: false,
-        summary: "Opt-in: a package module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras.",
+        summary: "Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras.",
         doc: include_str!("../rule-docs/IMP301.md"),
     },
     RuleMeta {
@@ -826,7 +826,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         size_dependent_fix: false,
         unsafe_fix: false,
         auto_fix_default: false,
-        summary: "Opt-in: importing a top-level package or an entry point's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them.",
+        summary: "Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them.",
         doc: include_str!("../rule-docs/IMP302.md"),
     },
     RuleMeta {

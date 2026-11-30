@@ -331,7 +331,11 @@ fn report(
     if finding.start != finding.module {
         message.push_str(&format!(", which importing `{start}` loads"));
     }
-    let needs = if names.len() == 1 { "it" } else { "them" };
+    let needs = if names.len() == 1 {
+        "it"
+    } else {
+        "one of them"
+    };
     message.push_str(&format!(
         ", and the project declares {declared}: `import {start}` needs {needs}"
     ));

@@ -72,6 +72,8 @@ pub(crate) struct ImportHandlers<'s, 'f> {
     /// The builtins the module may rebind.
     shadowed: &'s BTreeSet<String>,
     by_handler: RefCell<FxHashMap<BlockId, Option<ImportFailure>>>,
+    /// [`Self::raised_again_at`] by the handler block an import raises into.
+    raised_by_handler: RefCell<FxHashMap<BlockId, bool>>,
     /// Built for the functions whose imports a handler may take only.
     body_ends: OnceCell<BodyEnds>,
 }
@@ -82,6 +84,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             shape,
             shadowed,
             by_handler: RefCell::default(),
+            raised_by_handler: RefCell::default(),
             body_ends: OnceCell::new(),
         }
     }
@@ -109,8 +112,21 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// raising again (one that logs) says nothing of imports; a clause after the `try` around
     /// this one, a `with` exit, and a `finally` body are not followed.
     pub(crate) fn raised_again_at(&self, bb: BlockId) -> bool {
+        let Some(handler) = self.shape.f.block(bb).exc_target else {
+            return false;
+        };
+        if let Some(&raised) = self.raised_by_handler.borrow().get(&handler) {
+            return raised;
+        }
+        let raised = self.raises_again(handler);
+        self.raised_by_handler.borrow_mut().insert(handler, raised);
+        raised
+    }
+
+    /// [`Self::raised_again_at`] of an import raising into `handler`.
+    fn raises_again(&self, handler: BlockId) -> bool {
         let f = self.shape.f;
-        let mut at = f.block(bb).exc_target;
+        let mut at = Some(handler);
         while let Some(b) = at {
             let Terminator::Branch {
                 then_bb, else_bb, ..
