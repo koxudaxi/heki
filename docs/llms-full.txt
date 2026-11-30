@@ -971,6 +971,8 @@ The first page of the docs shows [`EFF101` two helpers below an `async def` and 
 
 The chain a blocking-call report shows (`EFF101`, both tiers, and `EFF105`) is one real path to the call, chosen in this order: a path the call's arguments allow (a helper that dispatches on `isinstance(item, Response)` shows the branch an argument of known class takes), then a path on the normal flow before one through cleanup code (an `except` handler or a `finally` body), then the shortest. Which path is shown never decides whether the report exists or its tier. Output folds many reports into one (`(+N more)`) only when they reach the same blocking call through the same helper: sites that call one API directly still fold together, and sites that reach different blocking calls through different helpers stay separate groups.
 
+The async rules `EFF101`, `EFF105`, and `EFF106` skip test code as pytest finds it (`relax-async-in-tests`, on by default): `test_*` functions, `test_*.py` and `*_test.py` files, `conftest.py`, files under `test/` or `tests/`, an app's `tests.py` (Django's test runner), and the files the `python_files` setting of the pytest settings file in use names (`pytest.toml`, `.pytest.toml`, `pytest.ini`, `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`, the first one pytest takes). When `testpaths` is set, a configured name counts only below those directories, so `python_files = *.py` with `testpaths = tests` leaves `app/models.py` production code. Tier: unchanged; only which files are skipped changes.
+
 ## 🔧 Rules to switch on
 
 These rules are off by default. Name one in `extend-select` or with `--extend-select EFF105`. A prefix such as `EFF` or `ALL` never enables them.
@@ -1341,6 +1343,8 @@ Found 2 diagnostic(s) in 5 file(s).
 ```
 
 heki matches a module to its distribution by name (`PyYAML` provides `yaml`, `Pillow` provides `PIL`). For any other module, `module-distributions` in `[tool.heki.imports]` says which distribution provides it.
+
+`IMP104` takes the same files for test code as the async rules (see [Effects](https://heki.koxudaxi.dev/effects/)): pytest's default names, an app's `tests.py`, and the files `python_files` names in the pytest settings file in use, below its `testpaths` when it sets them. A package module that imports one of them is reported (heuristic, experimental, opt-in), and `tests.py` or a configured name is no longer treated as production code.
 
 ## 🧱 Architecture import boundaries
 

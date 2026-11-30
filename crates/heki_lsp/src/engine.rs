@@ -62,6 +62,8 @@ pub const CONFIG_FILES: &[&str] = &[
     "heki.toml",
     ".heki.toml",
     "hatch.toml",
+    "pytest.toml",
+    ".pytest.toml",
     "pytest.ini",
     ".pytest.ini",
     "tox.ini",

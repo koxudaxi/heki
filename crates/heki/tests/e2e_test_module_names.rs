@@ -137,7 +137,17 @@ fn python_files_of_every_pytest_settings_file() {
             "pyproject.toml",
             "[tool.pytest]\npython_files = \"check_*.py\"\n",
         ),
+        ("pytest.toml", "[pytest]\npython_files = [\"check_*.py\"]\n"),
+        (".pytest.toml", "[pytest]\npython_files = \"check_*.py\"\n"),
         ("pytest.ini", "[pytest]\npython_files = check_*.py\n"),
+        (
+            "pytest.ini",
+            "[pytest] # discovery settings\npython_files = check_*.py\n",
+        ),
+        (
+            "tox.ini",
+            "[tox]\nenvlist = py\n\n[pytest] ; note\npython_files = check_*.py\n",
+        ),
         (".pytest.ini", "[pytest]\npython_files = check_*.py\n"),
         (
             "tox.ini",
@@ -188,6 +198,11 @@ fn only_the_settings_file_pytest_uses_counts() {
     // `pyproject.toml`.
     for (i, (first, settings)) in [
         ("pytest.ini", "# no section\n"),
+        ("pytest.toml", ""),
+        (
+            ".pytest.toml",
+            "[pytest]\npython_files = [\"other_*.py\"]\n",
+        ),
         ("pytest.ini", "[pytest]\npython_files = other_*.py\n"),
         (
             "pyproject.toml",

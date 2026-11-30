@@ -7,8 +7,11 @@ use std::path::Path;
 
 /// The files pytest reads its settings from at the project root, in the order it looks for them,
 /// with the section that holds them (`pyproject.toml` is read as TOML: `[tool.pytest.ini_options]`,
-/// or `[tool.pytest]` of pytest 9).
+/// or `[tool.pytest]` of pytest 9; `pytest.toml` and `.pytest.toml` of pytest 9 are TOML with a
+/// `[pytest]` table).
 pub const PYTEST_SETTINGS_FILES: &[(&str, &str)] = &[
+    ("pytest.toml", "pytest"),
+    (".pytest.toml", "pytest"),
     ("pytest.ini", "pytest"),
     (".pytest.ini", "pytest"),
     ("pyproject.toml", "tool.pytest"),
@@ -48,12 +51,12 @@ fn discovery_open(entries: &Entries) -> bool {
 }
 
 /// The section of the settings file pytest uses at `root`: the first file of
-/// [`PYTEST_SETTINGS_FILES`] that has the section, where a `pytest.ini` or `.pytest.ini` counts
-/// even without it (an empty section).
+/// [`PYTEST_SETTINGS_FILES`] that has the section, where a dedicated pytest file (`pytest.toml`,
+/// `.pytest.toml`, `pytest.ini`, `.pytest.ini`) counts even without it (an empty section).
 fn settings_in_use(root: &Path) -> Option<Entries> {
     PYTEST_SETTINGS_FILES.iter().find_map(|(file, section)| {
         let text = std::fs::read_to_string(root.join(file)).ok()?;
-        section_in(file, section, &text).or_else(|| file.ends_with("pytest.ini").then(Vec::new))
+        section_in(file, section, &text).or_else(|| (file.contains("pytest.")).then(Vec::new))
     })
 }
 
@@ -62,6 +65,8 @@ fn settings_in_use(root: &Path) -> Option<Entries> {
 fn section_in(file: &str, section: &str, text: &str) -> Option<Entries> {
     if file == "pyproject.toml" {
         pyproject_section(text)
+    } else if file.ends_with(".toml") {
+        toml_entries(&toml::from_str::<toml::Table>(text).ok()?, section)
     } else {
         ini_section(text, section)
     }
@@ -71,7 +76,15 @@ fn section_in(file: &str, section: &str, text: &str) -> Option<Entries> {
 fn pyproject_section(text: &str) -> Option<Entries> {
     let table = toml::from_str::<toml::Table>(text).ok()?;
     let pytest = table.get("tool")?.get("pytest")?;
-    let section = pytest.get("ini_options").unwrap_or(pytest).as_table()?;
+    entries_of(pytest.get("ini_options").unwrap_or(pytest).as_table()?)
+}
+
+/// The `[pytest]` table of a `pytest.toml`.
+fn toml_entries(table: &toml::Table, section: &str) -> Option<Entries> {
+    entries_of(table.get(section)?.as_table()?)
+}
+
+fn entries_of(section: &toml::Table) -> Option<Entries> {
     let strings = |value: &toml::Value| match value {
         toml::Value::String(s) => Some(vec![s.clone()]),
         toml::Value::Array(items) => Some(
@@ -95,7 +108,13 @@ fn ini_section(text: &str, section: &str) -> Option<Entries> {
     let mut inside = false;
     for line in text.lines() {
         let trimmed = line.trim();
-        if let Some(name) = trimmed.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+        // iniconfig cuts a section header at the first `#` or `;`, so `[pytest] # note` is one.
+        let header = trimmed
+            .split(['#', ';'])
+            .next()
+            .unwrap_or(trimmed)
+            .trim_end();
+        if let Some(name) = header.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             inside = name.trim() == section;
             if inside {
                 found.get_or_insert_default();
@@ -281,6 +300,15 @@ mod tests {
             ]
         );
         assert_eq!(ini_section("[other]\npython_files = x\n", "pytest"), None);
+        assert!(ini_section("[pytest] # discovery\npython_files = x\n", "pytest").is_some());
+        assert!(ini_section("[pytest];c\n", "pytest").is_some());
+        assert_eq!(
+            words(toml_entries(
+                &toml::from_str("[pytest]\npython_files = [\"a.py\"]\n").unwrap(),
+                "pytest"
+            )),
+            [("python_files".into(), vec!["a.py".into()])]
+        );
         assert_eq!(
             words(pyproject_section(
                 "[tool.pytest]\npython_files = [\"tests.py\", 1]\ntestpaths = \"tests\"\n"

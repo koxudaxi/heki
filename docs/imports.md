@@ -86,6 +86,8 @@ Found 2 diagnostic(s) in 5 file(s).
 
 heki matches a module to its distribution by name (`PyYAML` provides `yaml`, `Pillow` provides `PIL`). For any other module, `module-distributions` in `[tool.heki.imports]` says which distribution provides it.
 
+`IMP104` takes the same files for test code as the async rules (see [Effects](effects.md)): pytest's default names, an app's `tests.py`, and the files `python_files` names in the pytest settings file in use, below its `testpaths` when it sets them. A package module that imports one of them is reported (heuristic, experimental, opt-in), and `tests.py` or a configured name is no longer treated as production code.
+
 ## 🧱 Architecture import boundaries
 
 `import-boundaries` says which modules may import which. It counts every import that runs, including one inside a function.
