@@ -527,9 +527,15 @@ fn last_names(
     targets: impl Iterator<Item = impl AsRef<str>>,
     context: &'static str,
 ) -> Result<Vec<MemberPattern>, RuleConfigError> {
+    // Every access of an unknown class is tried against each pattern, and many targets share a
+    // last name (`_[!_]*` of each class whose private members a contract owns): each name is
+    // kept once.
+    let mut seen = FxHashSet::default();
     targets
         .filter(|t| !t.as_ref().starts_with(EXTERNAL))
-        .map(|t| MemberPattern::new(last_name(t.as_ref()), None, &[], context))
+        .map(|t| last_name(t.as_ref()).to_owned())
+        .filter(|name| seen.insert(name.clone()))
+        .map(|name| MemberPattern::new(&name, None, &[], context))
         .collect()
 }
 
