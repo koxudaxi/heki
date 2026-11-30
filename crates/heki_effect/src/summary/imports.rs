@@ -451,6 +451,16 @@ impl Extractor<'_> {
                     && TABLE_READ_METHODS.contains(&method.as_str())
                     && !passes(args, kwargs, var)
             }
+            // Before Python 3.12 a comprehension is a function that receives its iterable.
+            InstKind::Call {
+                callee_var: None,
+                callee,
+                args,
+                kwargs,
+                ..
+            } if callee.starts_with("__comp_") => {
+                args.first() == Some(&var) && !passes(&args[1..], kwargs, var)
+            }
             InstKind::Call {
                 callee_var,
                 args,
