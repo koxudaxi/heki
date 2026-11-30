@@ -336,3 +336,34 @@ fn any_receiver_outside_a_call_target_is_judged_as_any_other_entry() {
         "{stderr}"
     );
 }
+
+const BUILT: &str = r##"from pkg import shapes
+
+
+def built():
+    return shapes.Point(sep="#")
+
+
+def built_other():
+    return shapes.Point(sep="/")
+"##;
+
+const SHAPES: &str = r#"from dataclasses import dataclass
+
+
+@dataclass
+class Point:
+    sep: str
+"#;
+
+#[test]
+fn a_construction_written_as_a_call_of_the_attribute_keeps_the_constants_it_passes() {
+    let p = project(
+        "method_name_targets_built",
+        &owners(r##"['<any>.Point(sep="#")']"##),
+    );
+    p.write("pkg/shapes.py", SHAPES).write("pkg/refs.py", BUILT);
+    // A dataclass has no project `__init__`: the construction is the call's own site.
+    let lines: Vec<u64> = reports(&p).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(lines, vec![5], "{:?}", reports(&p));
+}
