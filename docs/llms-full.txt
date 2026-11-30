@@ -1901,8 +1901,8 @@ project's own code, and never dropped: the JSON gives each name and group its `c
 `test`, `sample`, `vendored`), and the text counts them on a line with the first few. The rows
 are ranked by keys that are counts or facts, each only breaking the ties of the one before,
 never by a weight: an execution boundary first (calls on an event loop), then the most
-receivers, then the most calls. A loop is no key: a library call in a loop is as often
-in-memory work as a query.
+receivers, then the most calls. A loop is no key for library names: a library call in a loop is
+as often in-memory work as a query.
 
 - **Calls of packages heki's catalog does not cover**, by the name an entry of
   `[[tool.heki.ecosystem]]` needs (entries are looked up by that exact name, without
@@ -1929,9 +1929,12 @@ in-memory work as a query.
   result or an attribute heki gives no class, a method named at run time, more implementations
   than heki follows, or a member heki does not find. An annotation would resolve most of them;
   an annotation is an edit of the program, so none enters the block. The list (the JSON's
-  `unresolved`, the first 50) holds the project's own code first, then by function: a function
-  with calls on an event loop first, then the one with the most groups (values heki gives no
-  class, one per reason and parameter), then the most calls; a function's groups stay together.
+  `unresolved`, the first 50 of the project's own code, then the first 50 of the code listed
+  apart) holds the project's own code first, then by function: a function with calls on an
+  event loop first, then the one with the most calls in loops (heki resolves no function there,
+  so the loop rules cannot see what the call repeats per item), then the one with the most
+  groups (values heki gives no class, one per reason and parameter), then the most calls; a
+  function's groups stay together.
   `reaches_blocking` says whether the function reaches a blocking effect heki sees. The text
   prints one row per function, its reasons joined, and one row for the functions of one file
   whose groups say the same (the same receiver, as far as heki can tell: `f and 2 more`), with a

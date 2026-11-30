@@ -142,7 +142,7 @@
           "type": "array"
         },
         "unresolved": {
-          "description": "The calls heki resolves to no function, by function and reason, the most reach first: at\nmost 50.",
+          "description": "The calls heki resolves to no function, by function and reason, the most reach first: at\nmost 50 of the project's own code, then at most 50 of the code listed apart.",
           "items": {
             "$ref": "#/$defs/UnresolvedCalls"
           },
