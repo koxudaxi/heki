@@ -8667,9 +8667,13 @@ opaque_to_layer3 = true
 # --- Logging and console output: loguru, rich ---
 # Emitting a record or printing to a console is logging, excluded as `logging` is (ADR-008).
 # Adding a loguru sink that names a file opens it there (and makes its directories); a stream, an
-# in-memory buffer, or a `logging` handler opens nothing. A sink heki cannot type may be a path
-# (R6). `bind`, `opt`, and `patch` give a logger of the same class. A rich console saving what it
-# recorded writes the file it is given.
+# in-memory buffer, a `logging` handler, or a function opens nothing. The kinds of sink that open
+# nothing are too many to list (a lambda, a function, a method, a coroutine function, a stream
+# of a class heki does not know), so the call opens the file on every call only where heki
+# establishes a path (a string or a path object): any other sink may be a file (`emits =
+# "may-avoid-the-file-system"`), which supports a heuristic report only. `bind`, `opt`, and
+# `patch` give a logger of the same class. A rich console saving what it recorded writes the
+# file it is given.
 
 [[distributions]]
 name = "loguru"
@@ -8739,8 +8743,11 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "loguru.logger.add"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 cases = [
     { arg = 0, param = "sink", instance_of = ["typing.TextIO", "io.TextIOWrapper", "io.StringIO", "logging.Handler", "logging.StreamHandler"], effects = [] },
+    { arg = 0, param = "sink", names_file = true, emits = "always" },
+    { arg = 0, param = "sink", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], emits = "always" },
 ]
 opaque_to_layer3 = true
 
@@ -8807,8 +8814,11 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "loguru._logger.Logger.add"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 cases = [
     { arg = 0, param = "sink", instance_of = ["typing.TextIO", "io.TextIOWrapper", "io.StringIO", "logging.Handler", "logging.StreamHandler"], effects = [] },
+    { arg = 0, param = "sink", names_file = true, emits = "always" },
+    { arg = 0, param = "sink", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], emits = "always" },
 ]
 opaque_to_layer3 = true
 

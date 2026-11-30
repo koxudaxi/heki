@@ -197,8 +197,11 @@ Exact claims hold in every run consistent with eight assumptions
 - **R6**: a library call's argument is a value it waits on (a nonzero sleep, a host name to look
   up) unless heki establishes otherwise, and so are the arguments that opened the connection it
   runs on (a SQLAlchemy engine or another DB-API connection opened from a URL heki does not
-  know waits). `sqlite3.connect` is the one exception, as its in-memory form is common: a SQLite
-  connection waits only when heki establishes that it was opened on a file. In the same way, an
+  know waits). `sqlite3.connect` is an exception, as its in-memory form is common: a SQLite
+  connection waits only when heki establishes that it was opened on a file. So is loguru's
+  `logger.add`: a sink opens a file on every call only when heki establishes a path (a string or
+  a path object), as a function, a lambda, or a stream of a class heki does not know opens none.
+  In the same way, an
   argument selects none of the cases of its call's catalog entry unless heki establishes
   otherwise, so the call has the entry's own effects: `open(name)` opens a path, not a file
   descriptor, and `openai.OpenAI(http_client=client)` makes a client of its own.

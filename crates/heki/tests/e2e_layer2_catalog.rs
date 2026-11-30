@@ -5341,6 +5341,25 @@ import time
 
 async def positive_control():
     time.sleep(0.1)
+
+
+from pathlib import Path
+
+
+def sink_function(message):
+    pass
+
+
+async def configure_lambda():
+    logger.add(lambda message: None)
+
+
+async def configure_function():
+    logger.add(sink_function)
+
+
+async def configure_path_object():
+    logger.add(Path("out.log"))
 "#,
     ),
     (
@@ -5428,12 +5447,8 @@ async def positive_control():
     ),
 ];
 
-/// `(path, line, rule, qualname, target)` of every diagnostic `heki check` with `args` gives
-/// on the four files of [`CONTROL_LIBRARIES`].
-fn check_control_libraries(
-    name: &str,
-    args: &[&str],
-) -> Vec<(String, u64, String, String, String)> {
+/// Every diagnostic `heki check` with `args` gives on the four files of [`CONTROL_LIBRARIES`].
+fn control_diagnostics(name: &str, args: &[&str]) -> Vec<Value> {
     let p = Project::new(name);
     for (rel, source) in CONTROL_LIBRARIES {
         p.write(rel, source);
@@ -5442,8 +5457,16 @@ fn check_control_libraries(
     all.extend_from_slice(args);
     let (code, stdout, stderr) = p.heki(&all);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    let mut out: Vec<_> = diags
+    serde_json::from_str(&stdout).unwrap()
+}
+
+/// `(path, line, rule, qualname, target)` of every diagnostic `heki check` with `args` gives
+/// on the four files of [`CONTROL_LIBRARIES`].
+fn check_control_libraries(
+    name: &str,
+    args: &[&str],
+) -> Vec<(String, u64, String, String, String)> {
+    let mut out: Vec<_> = control_diagnostics(name, args)
         .iter()
         .map(|d| {
             (
@@ -5452,6 +5475,22 @@ fn check_control_libraries(
                 common::tiered_code(d).to_owned(),
                 d["qualname"].as_str().unwrap().to_owned(),
                 d["target"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// `(line, certainty)` of the `EFF105` reports on `log.py`.
+fn log_sink_certainties(name: &str) -> Vec<(u64, String)> {
+    let mut out: Vec<_> = control_diagnostics(name, &["--select", "EFF105"])
+        .iter()
+        .filter(|d| d["path"] == "log.py" && d["rule_code"] == "EFF105")
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
             )
         })
         .collect();
@@ -5476,9 +5515,10 @@ fn control(
 }
 
 /// Logging and console output are excluded as `logging` is, a loguru sink that names a file
-/// opens it, and a stream, a buffer, or a handler opens nothing: by default only the positive
-/// controls are reported, and with `EFF105` selected the file sink and the saved recording
-/// too, the sink heki cannot type as one that may be a path.
+/// opens it, and a stream, a buffer, a handler, or a function opens nothing: by default only the
+/// positive controls are reported, and with `EFF105` selected the file sink, the path object,
+/// and the saved recording too, and the sinks heki cannot type as a path (a parameter, a
+/// lambda, a function) as heuristic reports: their file is not established.
 #[test]
 fn logging_and_console_output_report_only_their_files() {
     let controls = || {
@@ -5499,6 +5539,7 @@ fn logging_and_console_output_report_only_their_files() {
         check_control_libraries("l2_logging_default", &[]),
         controls()
     );
+    let sink = |line, qualname| control("log.py", line, "EFF105", qualname, "loguru.logger.add");
     let mut expected = controls();
     expected.extend([
         control(
@@ -5508,27 +5549,28 @@ fn logging_and_console_output_report_only_their_files() {
             "save_recording",
             "rich.console.Console.save_html",
         ),
-        control(
-            "log.py",
-            17,
-            "EFF105",
-            "configure_file",
-            "loguru.logger.add",
-        ),
-        control(
-            "log.py",
-            33,
-            "EFF105",
-            "configure_unknown",
-            "loguru.logger.add",
-        ),
+        sink(17, "configure_file"),
+        sink(33, "configure_unknown"),
+        sink(56, "configure_lambda"),
+        sink(60, "configure_function"),
+        sink(64, "configure_path_object"),
     ]);
     expected.sort();
     assert_eq!(
-        check_control_libraries(
-            "l2_logging_fs",
-            &["--heuristic", "--select", "EFF101,EFF105"]
-        ),
+        check_control_libraries("l2_logging_fs", &["--select", "EFF101,EFF105"]),
         expected
+    );
+    // Only a path heki establishes opens the file on every call; a sink of any other kind may
+    // be a file, which a heuristic report says.
+    let certainty = |line, certainty: &str| (line, certainty.to_owned());
+    assert_eq!(
+        log_sink_certainties("l2_logging_certainty"),
+        vec![
+            certainty(17, "exact"),
+            certainty(33, "heuristic"),
+            certainty(56, "heuristic"),
+            certainty(60, "heuristic"),
+            certainty(64, "exact"),
+        ]
     );
 }

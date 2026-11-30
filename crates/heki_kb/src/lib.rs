@@ -5868,10 +5868,32 @@ mod tests {
                 "logging.Handler",
                 "logging.StreamHandler",
             ];
+            // Only a sink heki establishes as a path opens the file on every call.
+            let opens = |case: ArgCase| ArgCase {
+                arg: Some(0),
+                param: Some("sink".into()),
+                emits: Some(Emits::Always),
+                ..case
+            };
             out.push((
                 s(&[&format!("{logger}.add")]),
                 EcosystemEntry {
-                    cases: vec![in_memory("sink", &streams, None)],
+                    cases: vec![
+                        in_memory("sink", &streams, None),
+                        opens(ArgCase {
+                            names_file: true,
+                            ..ArgCase::default()
+                        }),
+                        opens(ArgCase {
+                            instance_of: s(&[
+                                "builtins.str",
+                                "pathlib.Path",
+                                "pathlib.PosixPath",
+                                "pathlib.WindowsPath",
+                            ]),
+                            ..ArgCase::default()
+                        }),
+                    ],
                     ..entry(&[BlockingFs])
                 },
             ));
@@ -6515,6 +6537,8 @@ mod tests {
                     "pathlib.Path.iterdir",
                     "os.path.isjunction",
                     "pathlib.Path.is_junction",
+                    "loguru.logger.add",
+                    "loguru._logger.Logger.add",
                 ]
                 .contains(&symbol)
                 || symbol.starts_with("psutil.")
