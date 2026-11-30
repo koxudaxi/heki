@@ -1326,8 +1326,12 @@ from typing import Any, dataclass_transform
 from pkg.model import Field
 
 
-@dataclass_transform()
-class RebindMeta(type):
+@dataclass_transform(kw_only_default=True)
+class ModelMeta(type):
+    pass
+
+
+class RebindMeta(ModelMeta):
     pass
 
 
