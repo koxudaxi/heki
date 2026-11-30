@@ -950,12 +950,13 @@ impl ContractTarget {
     }
 
     /// Whether `read` reads the target: its class and attribute, or, through a value typed with
-    /// a project protocol declaring the attribute, the attribute of the classes implementing the
+    /// a project protocol declaring the attribute (an instance of it, or a class object typed
+    /// `type[P]`; not the protocol class itself), the attribute of the classes implementing the
     /// protocol when all of them are of the target's class family ([`implemented_within`]).
     pub(crate) fn matches_read(&self, decls: &ProjectDecls, read: &TypedFieldReadSite) -> bool {
         let (class, attr) = (read.class_qualname.as_str(), read.attr.as_str());
         self.matches(class, attr)
-            || !read.class_object
+            || (!read.class_object || read.implementer_class)
                 && self.matches_attr(attr)
                 && decls.protocol_declares(class, attr)
                 && implemented_within(decls, class, &self.classes)

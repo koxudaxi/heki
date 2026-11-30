@@ -3875,8 +3875,8 @@ the declaration does. A static or class method the protocol declares, called thr
 value (`h.build()`), is judged the same way as an instance method: the receiver tells the
 protocol. A write through such a value still writes the implementations'
 attribute. `allowed-protocols` allows the reads, calls, and writes through the protocols it
-names, also through a class object typed `type[P]` of such a protocol (see [How contracts
-report](https://heki.koxudaxi.dev/configuration/#how-contracts-report)).
+names, also through a class object typed `type[P]` of such a protocol, `type(h)` of a value
+typed with it included (see [How contracts report](https://heki.koxudaxi.dev/configuration/#how-contracts-report)).
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
@@ -4980,9 +4980,10 @@ holds for `invalidation` too:
   that declares the member, itself or through its protocol bases, is allowed wherever it is
   judged, and so is a reference that `references` counts (`return h._helper`). So is one through
   a class object typed `type[P]` of such a protocol (a parameter, a local, or an attribute
-  annotated so: `cls._items_constraints(obj)` with `cls: type[KeywordsHost]`), and one through a
-  protocol whose implementations heki cannot list, though heki cannot tie either to a class
-  (`MUT205`, `MUT206`, `MUT207`): `allowed-protocols = ["*Host"]` allows `parser._flag` with `parser: RenderHost` and
+  annotated so: `cls._items_constraints(obj)` with `cls: type[KeywordsHost]`; or `type(h)` of a
+  value `h` typed with the protocol, whichever class implementing it heki takes it for), and one
+  through a protocol whose implementations heki cannot list, also where heki cannot tie the
+  object to a class (`MUT205`, `MUT206`, `MUT207`): `allowed-protocols = ["*Host"]` allows `parser._flag` with `parser: RenderHost` and
   `class RenderHost(RuntimeFlags, Protocol)` when `RuntimeFlags` declares `_flag`, while the same
   read through `flags: RuntimeFlags` stays reported. With `protocol-subclasses = false`, a
   pattern names the protocols it matches only, not their subprotocols: with
