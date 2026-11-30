@@ -1550,7 +1550,7 @@ impl ItemPath {
 /// The positions a value is read at, outermost first (`pair[1][0]` and `_, (x, _) = pair` read
 /// `pair` at `[1][0]`), with how each level reads: target unpacking or a constant subscript,
 /// whether the index counts from the end (`pair[-1]`, the targets after a starred one), and
-/// whether it is computed at run time (`pair[i]`, an iteration).
+/// whether it is computed at run time (`pair[i]`, an iteration, an item of a slice).
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -1631,6 +1631,16 @@ impl Projection {
             from_end,
             computed,
         })
+    }
+
+    /// What this reads of a value holding another value's items at positions the walk does not
+    /// follow (a slice, `[*xs]`; `copy`: the step from the other value to it), read of the other
+    /// value: the outermost level at an index computed at run time; none when this reads the
+    /// holding value itself.
+    fn through_copy(self, copy: ReturnStep) -> Option<Self> {
+        let outer = self.level_step(0).after(copy);
+        let (_, rest) = self.split_first()?;
+        rest.after_read(None, outer)
     }
 
     /// The outermost read (none: computed at run time), and the reads after it.
@@ -1938,7 +1948,8 @@ pub(crate) struct Returned {
 /// one of its elements) and the position of the returned value it is at (the elements of a
 /// returned tuple display, which a copy or a phi keeps), within [`MAX_ITEM_DEPTH`], [`MAX_ITEMS`]
 /// and [`MAX_ITEM_ENTRIES`]; anything else takes the read as the item or element it is, as a value
-/// with no position, and a tuple display read so (`t[i]`, an iteration) holds it in any element.
+/// with no position, and a tuple display read so (`t[i]`, an iteration, an item of a slice or of
+/// `[*t]`) holds it in any element.
 pub(crate) fn returned_values<'t>(
     shape: &FnShape<'_>,
     defs: &FxHashMap<VarId, &Inst>,
@@ -1991,7 +2002,8 @@ pub(crate) fn returned_values<'t>(
             continue;
         };
         // A copy passes the position on, a tuple display answers it, a constant subscript reads
-        // one more.
+        // one more, and a slice or a display unpacking others moves the outermost one to an index
+        // computed at run time.
         let positional = match &inst.kind {
             InstKind::Copy { src, .. } => {
                 work.push(((*src, read, into), step));
@@ -2045,6 +2057,29 @@ pub(crate) fn returned_values<'t>(
                 let read = read.after_read(shape.int_const(*index), derived);
                 read.map(|read| work.push(((*obj, read, into), step)))
                     .is_some()
+            }
+            // A slice and a display that only unpacks others (`[*xs]`, `_, *rest = xs`) hold
+            // the items of another value at positions this walk does not follow.
+            InstKind::SubscriptLoad {
+                obj,
+                is_slice: true,
+                ..
+            } => {
+                let slice = subscript_step(shape, inst, type_of(*obj));
+                let read = read.through_copy(slice);
+                read.map(|read| work.push(((*obj, read, into), step)))
+                    .is_some()
+            }
+            InstKind::AllocBuiltin {
+                kind:
+                    heki_ir::BuiltinKind::List | heki_ir::BuiltinKind::Tuple | heki_ir::BuiltinKind::Set,
+                ..
+            } if !display_copies(f, &inst.kind).is_empty() => {
+                let read = read.through_copy(ReturnStep::SHALLOW_COPY);
+                for &copied in display_copies(f, &inst.kind) {
+                    work.extend(read.map(|read| ((copied, read, into), step)));
+                }
+                read.is_some()
             }
             // An element of an iteration is at an index computed at run time.
             InstKind::IterNext { iter, .. } => {

@@ -2354,8 +2354,8 @@ producers = ["lib.flat"]
 
 const FLAT_LIB: &str = "def flat() -> list:\n    return []\n";
 
-/// Elements of a tuple display picked by an index computed at run time or by an iteration, with
-/// more read below the element.
+/// Elements of a tuple display picked by an index computed at run time, by an iteration, or
+/// through a slice or a display unpacking it, with more read below the element.
 const FLAT_PICKS: &str = r#"from lib import flat
 
 
@@ -2397,6 +2397,24 @@ def sliced():
     return (flat(), [])[:1][0]
 
 
+def sliced_below():
+    return (flat(), [[]])[:1][0][0]
+
+
+def unpacked_slice_below():
+    (first,) = (flat(), [[]])[:1]
+    return first[0]
+
+
+def starred_below():
+    _, *rest = ([[]], flat())
+    return rest[0][0]
+
+
+def unpacked_into_a_list():
+    return [*(flat(), [])][0]
+
+
 def deep_iterated(rows):
     for x in rows:
         return x[0][0][0]
@@ -2432,11 +2450,27 @@ def uses_other_exit(i, flag):
 
 def uses_sliced():
     sliced().append(1)
+
+
+def uses_sliced_below():
+    sliced_below().append(1)
+
+
+def uses_unpacked_slice_below():
+    unpacked_slice_below().append(1)
+
+
+def uses_starred_below():
+    starred_below().append(1)
+
+
+def uses_unpacked_into_a_list():
+    unpacked_into_a_list().append(1)
 "#;
 
-/// A computed index or an iteration over a tuple display reads each element, and what is read
-/// below the element is read of it: the shallow producer's value is protected where it is
-/// returned itself, not where one of its items is.
+/// A computed index, an iteration, or an item of a slice or of `[*t]` of a tuple display reads
+/// each element, and what is read below the element is read of it: the shallow producer's value
+/// is protected where it is returned itself, not where one of its items is.
 #[test]
 fn mut202_a_computed_index_keeps_the_reads_below_the_element() {
     let p = Project::new("mut202_computed_index_below");
@@ -2454,7 +2488,8 @@ fn mut202_a_computed_index_keeps_the_reads_below_the_element() {
             "uses_itself",
             "uses_iterated",
             "uses_other_exit",
-            "uses_sliced"
+            "uses_sliced",
+            "uses_unpacked_into_a_list"
         ],
         "{diags:#?}"
     );

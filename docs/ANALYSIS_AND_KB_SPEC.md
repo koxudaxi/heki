@@ -2530,7 +2530,11 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      position where they differ). A tuple display reached as the returned value itself is
      marked and its elements followed into their positions; reached as an element of the
      returned value (`t[i]` with a computed index, an iteration), each element is followed at
-     the same position. A display may be reached both ways from different exits: the two parts
+     the same position. An index computed at run time, an iteration, and an item of a slice or
+     of a display that only unpacks the value (`t[i][0]`, `t[1:][0]`, `[*t][0]`) read at an
+     unknown position: a display answers with each element and reads the rest below each, and
+     a callee's tuple is read by position only up to there (`Projection::cut_at_computed`).
+     A display may be reached both ways from different exits: the two parts
      are taken from the joined step, so the order the exits are walked in changes nothing. A call
      whose result is returned at a position or read at one keeps those flows
      (`CallSite::returned_flows`), and the callee's tuple positions move along them
