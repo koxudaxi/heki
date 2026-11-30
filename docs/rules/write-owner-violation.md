@@ -15,6 +15,9 @@ Checks writes to attributes and containers that a `[[tool.heki.write-owners]]` c
 reserves for a set of allowed writer functions. A write is reported when it happens outside the
 allowed writers:
 
+- through the class object of a project class, by name, through an import, or through a local
+  (`Client.send = fake`, `pkg.api.Client.send = fake`, `del Client.send`,
+  `setattr(Client, "send", fake)`, `delattr(Client, "send")`), as a patch of it is;
 - directly (`model.fields = [...]`, `model.fields.append(...)`, `del model.fields`), also by
   calling on the attribute's value a project method that changes its own `self` in place, in
   its body, through its calls on `self`, or through `super()` (`model.bag.add(x)` with
@@ -58,7 +61,8 @@ allowed writers:
   (`copy.__dict__.update((key, src.__dict__[key]) for key in RECORDS)`); the name a loop takes
   from the keys or items of a closed `TypedDict` (`closed=True`, or a base that is closed)
   writes each key the class and its bases declare, while an open `TypedDict` may hold more keys
-  (a subclass value) and its write stays one named at run time;
+  (a subclass value) and its write stays one named at run time; a parameter annotated with a
+  `Literal` of strings (`key: Literal["a", "b"]`) names each of them;
 - into the entries of the container the attribute holds (`model.meta["kw"][name] = v`,
   `model.meta["kw"].append(v)`, through a local alias of the entry, an entry `get` returns, and
   the entries a loop takes from `values()` or `items()`: `for names in model.meta.values():

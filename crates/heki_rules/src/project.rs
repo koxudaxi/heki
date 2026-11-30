@@ -147,6 +147,7 @@ impl ParsedFile {
     pub fn input(&self) -> ModuleInput<'_> {
         ModuleInput {
             path: self.path.clone(),
+            rel_path: self.rel.clone(),
             module_name: self.module_name.clone(),
             is_package: self.is_package,
             root_is_package: self.root_is_package,
@@ -160,7 +161,6 @@ impl ParsedFile {
         ModuleUnit {
             input: self.input(),
             source: &self.source,
-            rel_path: self.rel.clone(),
             lines: LineIndex::from_source(&self.source),
         }
     }
@@ -1880,6 +1880,7 @@ impl SuppressionReport {
             key_target: None,
             key_module: None,
             fails_run_by_config: false,
+            baseline_never: false,
         }
     }
 }

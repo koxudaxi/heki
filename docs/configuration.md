@@ -754,6 +754,7 @@ unresolved = "report"
 | `forbid-cached-property-on` | `[]` | Classes on which defining a `@cached_property` is itself reported. |
 | `message` | none | The help of every report of the contract: where to write instead. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-writers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no write; see [Unused allowances](#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason; see [Exempting decorators](#exempting-decorators). |
@@ -1027,6 +1028,7 @@ report](#how-contracts-report)).
 | `exempt-methods` | `[]` | Methods allowed to read the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-readers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no read; see [Unused allowances](#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason; see [Exempting decorators](#exempting-decorators). |
@@ -1058,13 +1060,14 @@ The call side of `write-owners`.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses; a class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target may end in an argument list (`DataType(is_dict=True)`, `builtins.str.split("#")`, below), and `*` with an argument list names every call passing its constants, whatever it calls (`*(module="pkg.backend.*")`, `*(0="#")`). A target with a module part (`pkg:Kind`, `pkg:*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). |
+| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses; a class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target may end in an argument list (`DataType(is_dict=True)`, `builtins.str.split("#")`, below), and `*` with an argument list names every call passing its constants, whatever it calls (`*(module="pkg.backend.*")`, `*(0="#")`). `<any>.split("#")` names the calls written as calls of the attribute `split` on any receiver ([below](#calls-of-an-attribute-on-any-receiver)). A target with a module part (`pkg:Kind`, `pkg:*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). |
 | `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
 | `exempt-methods` | `[]` | Methods allowed to call the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-callers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no call; see [Unused allowances](#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason; see [Exempting decorators](#exempting-decorators). |
@@ -1181,6 +1184,22 @@ The call side of `write-owners`.
   a default binds there. No function is part of the operation such a
   target guards, so the functions making the calls may not make them unless `allowed-callers`
   names them.
+- <a id="calls-of-an-attribute-on-any-receiver"></a>`<any>.` followed by one attribute name, with
+  or without an argument list, names the calls written as calls of that attribute
+  (`obj.split(...)`), whatever the receiver is: `targets = ['<any>.split("#")']` reports
+  `reference.split("#")` for a `reference` typed `str`, untyped, typed `Any`, an attribute of an
+  `Any` value, an instance of a project class with or without a `split` method, and a module
+  object (`tools.split("#")` after `from pkg import tools`), whatever `unresolved` says, and
+  `MUT207` leaves the target out. The match is made at the call, with no resolution of the
+  receiver; the constants are bound as for `*` above (by the project function or the stubs where
+  heki binds the call, else as written: `sep` of `str.partition` is positional-only, so
+  `<any>.partition(sep="#")` matches only a keyword on a receiver heki cannot type). A call not
+  written as a call of the attribute is no match: a function called by its name
+  (`split("#")`), `getattr(obj, "split")("#")`, or a name bound to the method (`cut =
+  obj.split; cut("#")`). `<any>.split` without a list names every call of `split`. As for `*`,
+  no function is part of the operation such a target guards. `<any>` names calls only: in the
+  targets of `read-owners` or `write-owners`, or in any other form (`<any>.a.b`, a glob after
+  it), it is a configuration error.
 - An argument list naming a parameter that no function or class the target names takes (no
   parameter of the name and no `**kwargs`; a class may take a name it declares, and one whose
   initializer is not project code any keyword) matches no call, since the call raises
@@ -1340,7 +1359,10 @@ forbidden-readers = ["pkg.parser.*"]
   module re-exporting it (an access is judged at the symbol heki resolves it to). A glob in the
   last name names the members it matches (`sys._*`), and an argument list the calls passing its
   constants (`'os.getenv("HOME")'`). A dotted suffix (`_getframe`), a leading glob
-  (`*._getframe`), or a module part names project code only.
+  (`*._getframe`), or a module part names project code only. A leading glob names project
+  definitions by their qualified names (`*.split` names `pkg.refs.split` and
+  `pkg.refs.Cutter.split`), and `<any>.split` the attribute `split` called on any receiver
+  ([call targets](#calls-of-an-attribute-on-any-receiver)).
 - `<external>.<name>` names the members of every module and class outside the project whose last
   name `<name>` matches: `<external>._*` the private ones. A glob there leaves out the names that
   are public API although they start with an underscore: dunder (`__name__`) and sunder
@@ -1530,6 +1552,7 @@ import-probes = "report"
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain; the JSON output lists every site of a call or write report ([Output Formats](output-formats.md#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callees`, `allow-writes`, `allow-reads`, and `exempt-decorators` that allowed no effect the boundary forbids; see [Unused allowances](#unused-allowances). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allow-writes` and `allowed-callees` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
 
@@ -1682,6 +1705,45 @@ writes, and changes of their parameters) counts for none. An entry whose module 
 whose value holds none, matches nothing ([Entries that match
 nothing](#entries-that-match-nothing)).
 
+`pkg.passes:PassSpec(when)<lambda>` names the lambdas of the module `pkg.passes` passed to the
+parameter `when` of the callable `PassSpec`, by keyword or at the position the callable's
+signature gives `when`, wherever the call is (in a display, a module constant, a function).
+`PassSpec` is named as the module names it (`PassSpec`, `specs.PassSpec`) or by its full dotted
+name, and the call names it directly; a lambda bound to a local first counts when the call passes
+that local. The parentheses tell this form from `MODULE:VALUE:<lambda>`, so no entry of that
+form changes meaning. Other lambdas of the call (`run` below) are not in the scope:
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["pkg.passes:PassSpec(when)<lambda>"]
+read-universe = ["Parser.*", "State.*"]
+allow-reads = ["Parser.config", "State.with_import"]
+```
+
+```python
+@dataclass(frozen=True)
+class PassSpec:
+    name: str
+    run: Callable[[Parser, State], object]
+    when: Callable[[Parser, State], bool] | None = None
+
+
+PASSES = (
+    PassSpec("option", lambda self, s: run_pass(self, s), when=lambda self, _: self.config.flag),
+    PassSpec("fact", lambda self, s: run_pass(self, s), when=lambda self, _: bool(self.results)),  # EFF201
+    PassSpec("state_fact", lambda self, s: run_pass(self, s), when=lambda _, state: bool(state.models)),  # EFF201
+)
+```
+
+Every parameter of a lambda passed to a parameter of a project callable annotated `Callable[[A, B],
+R]` takes its class from the annotation by position, scope or not: a module function's parameter,
+a dataclass or `NamedTuple` field (as the generated constructor binds it, a subclass's annotation
+of a field winning), and an `__init__` parameter; `X | None` and `Optional[X]` count as `X`, and
+`Callable[..., R]` types nothing. A lambda that its function also calls, returns, or passes on
+elsewhere keeps a class only where every use gives it the same one. `self-type`, when set, types
+the first parameter instead.
+
 ### `readonly-returns`
 
 ```toml
@@ -1697,6 +1759,7 @@ deep = true
 | `producers` | `[]` | Functions, methods, external symbols, or attributes (`Class.attr`) whose result every caller shares. |
 | `deep` | `false` | Protect the values below the result too: its attributes, items, and elements. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 
 - Functions decorated with `@lru_cache` / `@cache` are protected without configuration, also
   through an import alias, but not a `cache` decorator the module defines itself.
@@ -1723,6 +1786,7 @@ message = "tell the store which models changed"
 | `include-overrides` | `false` | `true`: an `invalidators` or `exempt-writers` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-writers` and `exempt-decorators` that let no write go unannounced; see [Unused allowances](#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: they are exempt writers; see [Exempting decorators](#exempting-decorators). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-writers` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
@@ -1787,6 +1851,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `module-reads` | `"ignore"` | `"ignore"` or `"report"`: whether a module an importer reaches by value, without importing it, counts as an import of it ([Modules reached by value](#modules-reached-by-value)). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-importers`, `allowed-imports`, `ignored-imports`, and `exempt-decorators` that allowed no import; see [Unused allowances](#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: the contract accepts the imports (and the reads of `module-reads`) in their bodies; see [Exempting decorators](#exempting-decorators). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` comes from a group with a reason; see [Reasons for allowances](#reasons-for-allowances). |
@@ -1934,6 +1999,7 @@ or below a root: `__file__`, module constants (also imported ones), locals, `/`,
 | `unresolved` | `"ignore"` | `"report"`: also report a call on a path heki cannot place (a parameter, another call's result, a path relative to the working directory) |
 | `message` | none | the help of every report |
 | `fail` | `false` | as for the other contracts ([below](#failing-on-a-contract)) |
+| `baseline` | `"allow"` | as for the other contracts ([below](#keeping-a-contract-out-of-the-baseline)) |
 
 ### Failing on a contract
 
@@ -1970,6 +2036,36 @@ fail = true
 - `fail-on = "warning"` is still there for a project that wants every warning and heuristic
   report to fail the run. To fail the run on the reports of single rules that belong to no
   contract (`IMP101`), list them in [`lint.fail`](#rule-selection-toolhekilint).
+
+### Keeping a contract out of the baseline
+
+`baseline = "never"` in a contract table keeps the reports of that contract out of a
+[baseline](adoption.md#ratchet-baselines), for a contract that lists every allowed site in its
+own allowance lists. A contract without the key, or with `baseline = "allow"`, keeps the default:
+a baseline records its reports like any other. Every kind of contract has the key.
+
+```toml
+[[tool.heki.write-owners]]
+name = "generation-store"
+targets = ["pkg.model.DataModel.fields"]
+allowed-writers = ["Store.*"]
+baseline = "never"
+```
+
+- `heki check --update-baseline` writes no entry for the reports of the contract, and says how
+  many it left out. Without an entry, the pooled count of a baseline entry cannot let a removed,
+  unrelated site pay for a new report of the contract.
+- A baseline entry that holds only reports of the contract is a configuration error: `heki check`
+  (and `--update-baseline`) exits with code 2 and names the entry, and the file is not changed.
+  An entry that also holds reports of another contract is fine, and counts only those.
+- The reports are reported, and fail the run as they do without a baseline, whatever the baseline
+  holds. `--watch`, the language server, and `heki check --generate-prompt` read the baseline the
+  same way.
+- A report that several contracts find stays out of the baseline when one of them has
+  `baseline = "never"`.
+- `baseline = "never"` in a [`<kind>-defaults` table](#defaults-for-the-tables-of-a-kind) applies
+  to every table of the kind that does not set `baseline` itself. Any other value is a
+  configuration error.
 
 ### How contracts report
 

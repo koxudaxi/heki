@@ -11,9 +11,9 @@ this page shows how to adopt heki step by step:
    rules where they matter.
 4. For a library, save [effect snapshots](#effect-snapshots-mut103) of its public functions.
 
-`heki init` (experimental) does the first step in one command, and writes `heki.toml` with the
+`heki init` does the first step in one command, and writes `heki.toml` with the
 contract candidates of `heki recommend` commented out: see
-[Set up a repository](getting-started.md#set-up-a-repository-heki-init-experimental).
+[Set up a repository](getting-started.md#set-up-a-repository-heki-init).
 
 To have a coding agent do this, ask it to adopt heki: the [Agent Skill](coding-agents.md#agent-skill-experimental)
 carries a playbook that proposes the first one or two contracts, writes `heki.toml` with a
@@ -244,6 +244,10 @@ The recorded set can only shrink:
 | A file could not be analyzed (a syntax error, an unreadable file) | reports the error and the other files' findings (exit code 2); a run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 To record new findings on purpose, delete the baseline and record it again.
+
+A contract with [`baseline = "never"`](configuration.md#keeping-a-contract-out-of-the-baseline)
+keeps its reports out of the baseline: `--update-baseline` writes no entry for them, and an entry
+that holds only them is a configuration error.
 
 A run over part of the project (`heki check pkg_a --baseline heki-baseline.toml`) compares and
 updates only the entries of the files below its paths: the entries of the other files stay as
@@ -684,10 +688,12 @@ code owners' to review.
 On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, the exact rules that
 run by default, the format of the Ratchet baseline, the contract tables `write-owners`,
 `read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and `effect-boundaries` with
-`fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats. A
-change to one of them is listed under "Breaking changes" in the release notes. The experimental
-features can change in any release: `heki recommend`, `heki inspect`, `heki skill`,
-`--generate-prompt`, and the rules marked experimental
+`fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats, and
+`heki init`: its questions, its options, the files it writes, its exit codes, and its refusal to
+replace a file without `--force`. A change to one of them is listed under "Breaking changes" in
+the release notes. The experimental features can change in any release: `heki recommend`,
+`heki inspect`, `heki skill`, `--generate-prompt`, the keys `heki init` proposes and the Agent
+Skill it installs, and the rules marked experimental
 ([Experimental Features](experimental.md) has the list).
 
 ## Rolling out rules

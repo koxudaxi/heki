@@ -29,6 +29,7 @@ REPO = Path(__file__).resolve().parents[2]
 def load_builder():
     spec = importlib.util.spec_from_file_location("build_typeshed_kb", REPO / "scripts" / "build_typeshed_kb.py")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 

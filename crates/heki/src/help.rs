@@ -58,7 +58,7 @@ pub(crate) const HEKI: LongHelp = LongHelp {
         ("heki rule EFF101", "the documentation of one rule"),
         (
             "heki init",
-            "set up the configuration, a baseline, and the coding agents in a few questions (experimental)",
+            "set up the configuration, a baseline, and the coding agents in a few questions",
         ),
         (
             "heki skill install --agent claude-code",

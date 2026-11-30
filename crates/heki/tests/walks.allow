@@ -51,6 +51,7 @@ heki_effect::summary::Extractor::build_fresh  W3  passes until nothing changes: 
 heki_effect::summary::Extractor::build_may_params  W3  passes until nothing changes: fixpoint
 heki_effect::summary::Extractor::build_reach  W3  passes until nothing changes: fixpoint
 heki_effect::summary::Extractor::call  W1  recursion (through Extractor::handed_callable): Memo or Closure
+heki_effect::summary::Extractor::call_value  W1  stage-2 debt (EFF109): recursion (through TypeCtx::infer_types), the call arm of `visit`: Memo or Closure
 heki_effect::summary::Extractor::call_inst  W1  stage-2 debt (EFF110): recursion (through TypeCtx::infer_types): Memo or Closure
 heki_effect::summary::Extractor::child_iteration  W1  stage-2 debt (EFF110): recursion (through TypeCtx::infer_types): Memo or Closure
 heki_effect::summary::Extractor::drives_manually  W2  worklist: reach, Closure, or fixpoint

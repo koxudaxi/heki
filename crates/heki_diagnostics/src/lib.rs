@@ -387,6 +387,11 @@ pub struct Diagnostic {
     /// of a report are known (`heki_rules::check_project`); written by no output format.
     #[serde(skip)]
     pub fails_run_by_config: bool,
+    /// A contract of the report has `baseline = "never"`: a Ratchet baseline neither records the
+    /// report nor lets an entry cover it ([`RatchetBaseline::keep_regressions`],
+    /// [`baseline_counts`]). Set with [`Self::fails_run_by_config`]; written by no output format.
+    #[serde(skip)]
+    pub baseline_never: bool,
 }
 
 /// Why a heuristic report of an exact rule is not exact.
@@ -1612,8 +1617,9 @@ impl RatchetBaseline {
     }
 
     /// What a check against this baseline reports of `diags`: every diagnostic of a key whose
-    /// count (in the baseline's unit) grew past its entry. `key_path` gives the baseline path of
-    /// a diagnostic's file. Returns the comparison the counts were kept by.
+    /// count (in the baseline's unit) grew past its entry, and every one that a baseline never
+    /// holds ([`Diagnostic::baseline_never`]). `key_path` gives the baseline path of a
+    /// diagnostic's file. Returns the comparison the counts were kept by.
     pub fn keep_regressions(
         &self,
         diags: &mut Vec<Diagnostic>,
@@ -1621,8 +1627,34 @@ impl RatchetBaseline {
     ) -> RatchetComparison {
         let cmp = self.compare(&self.counts_of(diags, key_path));
         let regressed: BTreeSet<&BaselineKey> = cmp.regressions.iter().map(|r| &r.key).collect();
-        diags.retain(|d| regressed.contains(&self.key_of(d, key_path(&d.path))));
+        diags
+            .retain(|d| d.baseline_never || regressed.contains(&self.key_of(d, key_path(&d.path))));
         cmp
+    }
+
+    /// The entries of this baseline that hold reports of `diags` that a baseline never holds
+    /// ([`Diagnostic::baseline_never`]) and no other report: they allow nothing a contract
+    /// lets a baseline allow.
+    pub fn never_entries(
+        &self,
+        diags: &[Diagnostic],
+        key_path: &dyn Fn(&Path) -> String,
+    ) -> Vec<BaselineKey> {
+        let keys_of = |never: bool| -> BTreeSet<BaselineKey> {
+            (diags.iter())
+                .filter(|d| d.baseline_never == never)
+                .map(|d| self.key_of(d, key_path(&d.path)))
+                .collect()
+        };
+        let (never, ordinary) = (keys_of(true), keys_of(false));
+        // An entry holds a key as its own, or, a group entry, by listing its modules.
+        let holds = |entry: &BaselineKey, keys: &BTreeSet<BaselineKey>| {
+            keys.contains(entry) || (entry.is_group() && keys.iter().any(|k| entry.holds(k)))
+        };
+        (self.counts.keys())
+            .filter(|entry| holds(entry, &never) && !holds(entry, &ordinary))
+            .cloned()
+            .collect()
     }
 
     /// Read a baseline. `group_rule` tells the rules whose reports stand for groups: their
@@ -1795,7 +1827,7 @@ fn counted_by(
     key: &dyn Fn(&Diagnostic, String) -> BaselineKey,
 ) -> BTreeMap<BaselineKey, Tally> {
     let mut out: BTreeMap<BaselineKey, Tally> = BTreeMap::new();
-    for d in diags {
+    for d in diags.iter().filter(|d| !d.baseline_never) {
         let count = match unit {
             CountUnit::Sites => d.sites.max(1),
             CountUnit::Diagnostics => 1,
@@ -1865,6 +1897,7 @@ mod tests {
             key_target: None,
             key_module: None,
             fails_run_by_config: false,
+            baseline_never: false,
         }
     }
 

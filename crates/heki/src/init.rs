@@ -1,4 +1,4 @@
-//! `heki init` (experimental): sets heki up in the project `heki check` finds from the working
+//! `heki init`: sets heki up in the project `heki check` finds from the working
 //! directory, from a few questions or the options: the configuration (`heki.toml`, or the
 //! `[tool.heki]` table of `pyproject.toml`) with `target-version` from `requires-python` and the
 //! keys `heki recommend` proposes commented out, a Ratchet baseline of what `heki check` reports
@@ -50,6 +50,8 @@ const SECTION: &str = "<!-- heki:begin -->
   you did not touch.
 - For each diagnostic, read its `help` and `heki rule <rule_code>`, and fix the root cause its
   `related` entries lead to. A `heuristic` one can be wrong about the code: confirm it first.
+- Warnings are in the JSON at exit code 0: read a non-empty JSON even then.
+- Then write a test that keeps the fixed behaviour (batching: one sparse key, and past the bind limit).
 - When what a function does is in question, `heki inspect <function> --callers` shows who calls
   it, what it changes, and the effects it reaches.
 - A report that names a contract means the code crossed a wall the maintainers declared: change
@@ -393,7 +395,7 @@ impl Asker {
             yes,
             terminal: std::io::stdin().is_terminal() || std::env::var_os(TERMINAL_ENV).is_some(),
             intro: Cell::new(Some(format!(
-                "heki init (experimental) in {}: Enter takes the answer in capitals.",
+                "heki init in {}: Enter takes the answer in capitals.",
                 shown_dir(root)
             ))),
         }

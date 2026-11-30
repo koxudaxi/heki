@@ -374,6 +374,17 @@ pub trait StubLayers {
         self.layer(fqn).0.get(Tag::Variable, fqn)
     }
 
+    /// Whether the stubs declare a member `name` of any kind (a method, an attribute, a
+    /// property) on `class` or along its MRO.
+    fn declares(&self, class: &str, name: &str) -> bool {
+        let bound = |key: &str| {
+            let rows = self.layer(key).0;
+            (rows.has(Tag::Call, key) || rows.has(Tag::Read, key) || rows.has(Tag::Signature, key))
+                .then_some(())
+        };
+        along_mro(self, class, name, bound).is_some()
+    }
+
     /// The positional parameters of the library function or method `symbol`: a module
     /// function's, or the method's of the first class along the MRO declaring it.
     fn signature(&self, symbol: &str) -> Option<StubSignature<'_>> {

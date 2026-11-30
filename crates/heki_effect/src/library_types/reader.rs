@@ -11,7 +11,7 @@ use heki_ast::raw_ast::{
     Expr, Number, Operator, ParameterWithDefault, Stmt, StmtClassDef, StmtFunctionDef,
 };
 use heki_ir::walk::{Answer, Budget, Visit, reach};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -91,6 +91,9 @@ pub const MAX_REEXPORT_DEPTH: usize = 32;
 /// How many entries a class's method resolution order past itself has at most: a class with
 /// more has no `C` row.
 pub const MAX_MRO_ENTRIES: usize = 64;
+/// How many type nodes the arguments of one MRO entry have at most: a base that repeats a
+/// parameter in its arguments doubles them per class, so a class past it has no `C` row.
+pub const MAX_MRO_ARGUMENT_NODES: usize = 256;
 
 /// The rows read, sorted, and a note per module that gave none (it did not parse or read).
 #[derive(Debug, Default)]
@@ -1048,6 +1051,14 @@ fn substitute(t: &T, env: &[T]) -> T {
     }
 }
 
+fn node_count(t: &T) -> usize {
+    match t {
+        T::Type(inner) => 1 + node_count(inner),
+        T::Union(items) | T::Cls(_, items) => 1 + items.iter().map(node_count).sum::<usize>(),
+        _ => 1,
+    }
+}
+
 /// A class's base, by its definition: `(fqn, type arguments)`.
 type Base = (String, Vec<T>);
 
@@ -1136,7 +1147,7 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
     }
 
     /// The bases past `fqn` in method resolution order, in `fqn`'s type parameters; `None`
-    /// past [`MAX_MRO_ENTRIES`].
+    /// past [`MAX_MRO_ENTRIES`] or with arguments past [`MAX_MRO_ARGUMENT_NODES`].
     ///
     /// The script's order: each base, then the order past it, each class kept where it comes
     /// first, which is the classes in the order a walk depth first over the bases reaches them.
@@ -1147,6 +1158,7 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
         // is visited: the walk visits it from there.
         let reached: RefCell<HashMap<usize, Vec<T>>> = RefCell::new(HashMap::new());
         let mut linear = Vec::new();
+        let too_large = Cell::new(false);
         let next = |k: usize, out: &mut Vec<usize>| {
             let args = reached.borrow().get(&k).cloned();
             for (base, written) in self.bases(self.stubs.classes[self.class_ids[k]]) {
@@ -1155,6 +1167,10 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
                     Some(env) if env.is_empty() => Vec::new(),
                     Some(env) => written.iter().map(|w| substitute(w, env)).collect(),
                 };
+                if placed.iter().map(node_count).sum::<usize>() > MAX_MRO_ARGUMENT_NODES {
+                    too_large.set(true);
+                    continue;
+                }
                 let id = self.ids[base.as_str()];
                 reached.borrow_mut().insert(id, placed);
                 out.push(id);
@@ -1174,7 +1190,7 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
         };
         let budget = Budget::unmetered("library-types");
         match reach(&budget, [start], next, visit) {
-            Answer::Known(None) => Some(linear),
+            Answer::Known(None) if !too_large.get() => Some(linear),
             _ => None,
         }
     }

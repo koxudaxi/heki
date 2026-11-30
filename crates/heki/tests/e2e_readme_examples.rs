@@ -1,8 +1,8 @@
-//! The examples at the top of `README.md` and `docs/index.md`, run through the binary: the files
-//! of all of them are written to one project, and `heki check` on it reports each example's rule.
-//! The image at the top of the pages shows that run, and `build_docs.py --check` compares it with
-//! the run. The excerpts of the sample project in `tests/sample_service/`, in "Try it in 5
-//! minutes" and in `docs/getting-started.md`, are run on it.
+//! The examples of the pages, run through the binary. The example of `README.md` and
+//! `docs/index.md` reports what the image below it shows (`build_docs.py --check` compares the
+//! image with the run), the contract example of `docs/ownership.md` prints the output the page
+//! shows, and the excerpts of the sample project in `tests/sample_service/` in
+//! `docs/getting-started.md` are run on it.
 
 mod common;
 
@@ -10,13 +10,30 @@ use std::path::Path;
 
 use common::{Project, repo_file, repo_root};
 
-/// The examples: from the first `### ` heading to the sentence after the last one.
-fn examples(doc: &str) -> &str {
-    let start = doc.find("\n### ").expect("an example heading");
-    let end = doc[start..]
-        .find("\nThe image at the top is `heki check` on these examples")
-        .expect("the sentence after the examples");
-    &doc[start..start + end]
+/// The part of `doc` from `start` to the first `end` after it, or to the end of `doc` when `end`
+/// is `None`.
+fn between<'a>(doc: &'a str, start: &str, end: Option<&str>) -> &'a str {
+    let from = doc.find(start).unwrap_or_else(|| panic!("`{start}`"));
+    let rest = &doc[from + start.len()..];
+    let to = end.map_or(rest.len(), |end| {
+        rest.find(end)
+            .unwrap_or_else(|| panic!("`{end}` after `{start}`"))
+    });
+    &doc[from..from + start.len() + to]
+}
+
+/// The example of the landing pages: from its heading to the sentence after its files.
+fn landing_example(doc: &str) -> &str {
+    between(doc, "\n## Example\n", Some("\nBoth files pass Ruff"))
+}
+
+/// The contract example of `docs/ownership.md`.
+fn ownership_example(doc: &str) -> &str {
+    between(
+        doc,
+        "\n### Only the store changes the order\n",
+        Some("\nThe files pass Ruff"),
+    )
 }
 
 /// The fenced blocks of one example: `(language, text)`.
@@ -33,51 +50,83 @@ fn fenced(example: &str) -> Vec<(&str, &str)> {
     out
 }
 
+/// Writes the Python and TOML blocks of `example` to `p`, each at the path its first line names
+/// (`# app/config.py`, `# heki.toml`), and returns the other blocks.
+fn write_files<'a>(example: &'a str, p: &Project) -> Vec<(&'a str, &'a str)> {
+    let mut others = Vec::new();
+    let mut written = Vec::new();
+    for (lang, text) in fenced(example) {
+        match lang {
+            "python" | "toml" => {
+                let path = text.lines().next().unwrap().strip_prefix("# ").unwrap();
+                assert!(!written.contains(&path), "the example writes {path} twice");
+                p.write(path, text);
+                written.push(path);
+            }
+            _ => others.push((lang, text)),
+        }
+    }
+    assert!(!written.is_empty(), "{example}");
+    others
+}
+
 #[test]
-fn the_readme_examples_report_what_the_image_shows() {
+fn the_readme_example_reports_what_the_image_shows() {
     let readme = repo_file("README.md");
     let index = repo_file("docs/index.md");
     assert_eq!(
-        examples(&readme),
-        examples(&index),
-        "README.md and docs/index.md show the same examples"
+        landing_example(&readme),
+        landing_example(&index),
+        "README.md and docs/index.md show the same example"
     );
-    let sections: Vec<&str> = examples(&readme).split("\n### ").skip(1).collect();
-    // A bug found with no configuration, and a wall written as a contract.
-    let rules = [
-        "MUT114 (cached-result-mutation) [error]",
-        "MUT201 (write-owner-violation) [error, heuristic]",
-    ];
-    assert_eq!(sections.len(), rules.len(), "{sections:#?}");
     let p = Project::new("readme_examples");
-    let mut written = Vec::new();
-    for section in &sections {
-        let mut files = Vec::new();
-        for (lang, text) in fenced(section) {
-            match lang {
-                // The first line names the file: `# app/users.py`, `# heki.toml`.
-                "python" | "toml" => {
-                    let path = text.lines().next().unwrap().strip_prefix("# ").unwrap();
-                    assert!(!written.contains(&path), "two examples write {path}");
-                    p.write(path, text);
-                    written.push(path);
-                    files.push(path);
-                }
-                other => panic!("unexpected block `{other}` in {section}"),
-            }
-        }
-        assert!(!files.is_empty(), "{section}");
-    }
+    let others = write_files(landing_example(&readme), &p);
+    assert!(others.is_empty(), "{others:#?}");
     let (code, stdout, stderr) = p.heki(&["check"]);
-    // Both reports are errors: an exact one, and one of a contract with `fail = true`.
+    // An exact error, found with no configuration, fails the run.
     assert_eq!(code, 1, "{stdout}{stderr}");
     let reports: Vec<&str> = stdout
         .lines()
         .filter(|line| line.starts_with("app/"))
         .collect();
-    assert_eq!(reports.len(), rules.len(), "{stdout}");
-    for (report, rule) in reports.iter().zip(rules) {
-        assert!(report.contains(&format!(": {rule} ")), "{rule}: {stdout}");
+    assert_eq!(reports.len(), 1, "{stdout}");
+    assert!(
+        reports[0].contains(": MUT114 (cached-result-mutation) [error] "),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn the_ownership_example_prints_what_the_page_shows() {
+    let ownership = repo_file("docs/ownership.md");
+    let example = ownership_example(&ownership);
+    let p = Project::new("readme_ownership_example");
+    let others = write_files(example, &p);
+    let [("console", console)] = others[..] else {
+        panic!("one console block: {others:#?}");
+    };
+    let (command, expected) = console.split_once('\n').unwrap();
+    assert_eq!(command, "$ heki check");
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    // The contract sets `fail = true`, so its report fails the run.
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_excerpt(expected, &format!("{stdout}{stderr}"), command);
+    // The landing pages show the contract table of this example.
+    let table = fenced(example)
+        .into_iter()
+        .find(|(_, text)| text.starts_with("# heki.toml\n"))
+        .map(|(_, text)| text.split_once('\n').unwrap().1)
+        .expect("the heki.toml of the example");
+    for page in ["README.md", "docs/index.md"] {
+        let doc = repo_file(page);
+        // The section ends at the next heading of its level, or with the page.
+        let section = between(&doc, "\n## Contracts (optional)\n", None);
+        let section = section[1..].split("\n## ").next().unwrap();
+        assert_eq!(
+            fenced(section),
+            [("toml", table)],
+            "{page} shows the contract of docs/ownership.md"
+        );
     }
 }
 
@@ -125,8 +174,8 @@ fn the_deque_example_prints_what_the_pages_show() {
     assert_eq!(format!("{stdout}{stderr}"), expected);
 }
 
-/// The console block of "Try it in 5 minutes" that runs `heki recommend`, without the indentation
-/// of the list item that holds it.
+/// The console block of a page that runs `heki recommend`, without the indentation of the list
+/// item that may hold it.
 fn sample_excerpt(doc: &str) -> String {
     let command = doc
         .lines()
@@ -178,42 +227,32 @@ fn assert_excerpt(expected: &str, output: &str, command: &str) {
 }
 
 #[test]
-fn the_sample_service_prints_the_excerpts_the_pages_show() {
-    let readme = sample_excerpt(&repo_file("README.md"));
-    assert_eq!(
-        readme,
-        sample_excerpt(&repo_file("docs/index.md")),
-        "README.md and docs/index.md show the same excerpt"
-    );
+fn the_sample_service_prints_the_excerpt_the_page_shows() {
     let p = Project::new("readme_sample_service");
     copy_project(&repo_root().join("tests/sample_service"), Path::new(""), &p);
-    for excerpt in [
-        readme,
-        sample_excerpt(&repo_file("docs/getting-started.md")),
-    ] {
-        // Each command, with the lines of the block up to the next one.
-        let mut commands: Vec<(&str, String)> = Vec::new();
-        for line in excerpt.lines() {
-            match (line.strip_prefix("$ "), commands.last_mut()) {
-                (Some(command), _) => commands.push((command, String::new())),
-                (None, Some((_, expected))) => expected.push_str(&format!("{line}\n")),
-                (None, None) => panic!("the excerpt starts with a command: {excerpt}"),
-            }
+    let excerpt = sample_excerpt(&repo_file("docs/getting-started.md"));
+    // Each command, with the lines of the block up to the next one.
+    let mut commands: Vec<(&str, String)> = Vec::new();
+    for line in excerpt.lines() {
+        match (line.strip_prefix("$ "), commands.last_mut()) {
+            (Some(command), _) => commands.push((command, String::new())),
+            (None, Some((_, expected))) => expected.push_str(&format!("{line}\n")),
+            (None, None) => panic!("the excerpt starts with a command: {excerpt}"),
         }
-        assert_eq!(commands.len(), 2, "{excerpt}");
-        for (command, expected) in &commands {
-            // `uvx heki check` (a try without installing) and `heki check` run this build.
-            let args: Vec<&str> = command
-                .strip_prefix("uvx ")
-                .unwrap_or(command)
-                .strip_prefix("heki ")
-                .unwrap_or_else(|| panic!("{command}"))
-                .split_whitespace()
-                .collect();
-            let (code, stdout, stderr) = p.heki(&args);
-            // Nothing fails the run on the sample: it is a project `heki check` passes.
-            assert_eq!(code, 0, "{command}: {stderr}");
-            assert_excerpt(expected, &format!("{stdout}{stderr}"), command);
-        }
+    }
+    assert_eq!(commands.len(), 2, "{excerpt}");
+    for (command, expected) in &commands {
+        // `uvx heki check` (a try without installing) and `heki check` run this build.
+        let args: Vec<&str> = command
+            .strip_prefix("uvx ")
+            .unwrap_or(command)
+            .strip_prefix("heki ")
+            .unwrap_or_else(|| panic!("{command}"))
+            .split_whitespace()
+            .collect();
+        let (code, stdout, stderr) = p.heki(&args);
+        // Nothing fails the run on the sample: it is a project `heki check` passes.
+        assert_eq!(code, 0, "{command}: {stderr}");
+        assert_excerpt(expected, &format!("{stdout}{stderr}"), command);
     }
 }

@@ -1391,6 +1391,13 @@ pub(crate) fn parse_targets(
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {
     let mut out = Vec::new();
     for t in targets {
+        // A key is any text: only the name holding it may name a receiver.
+        if !matches!(any_receiver_member(named_part(t), context), Ok(None)) {
+            return Err(RuleConfigError::AnyReceiver {
+                target: t.clone(),
+                context,
+            });
+        }
         let names_class = |base: &str| {
             DottedPattern::new(base, context).is_ok_and(|p| all.iter().any(|c| p.matches_class(c)))
         };
@@ -1651,6 +1658,11 @@ impl<'a, 'c> Overrides<'a, 'c> {
 
 /// The holder standing for every module and class outside the project (`<external>._*`).
 pub(crate) const EXTERNAL: &str = "<external>";
+
+/// The holder standing for any receiver of a call written as an attribute call
+/// (`<any>.split("#")`): the call target names the calls of that attribute at their sites,
+/// whatever heki binds them to.
+pub(crate) const ANY_RECEIVER: &str = "<any>";
 
 /// Whether `name` is public API although it starts with an underscore: a dunder (`__len__`) or
 /// sunder (`_missing_`) name, or a member of the `collections.namedtuple` API (`_replace`). A
@@ -4656,14 +4668,15 @@ impl<'a> TupleOrigins<'a> {
         self.of.push(origin);
     }
 
-    /// The tuples at position `index` of these.
-    fn at(&self, index: usize) -> Self {
+    /// The tuples at position `index` (negative: counted from the end) of these.
+    fn at(&self, index: i64) -> Self {
         let mut out = Self {
             of: Vec::new(),
             open: self.open,
         };
         for o in &self.of {
-            if let Some(at) = o.at.child(index).filter(|at| o.items.is_tuple(*at)) {
+            let at = o.items.position(o.at, index);
+            if let Some(at) = at.filter(|at| o.items.is_tuple(*at)) {
                 out.add(TupleOrigin { at, ..o.clone() });
             }
         }
@@ -5095,10 +5108,10 @@ impl<'a> Mut202Fn<'a> {
         out
     }
 
-    /// The position a subscript reads of a tuple (`t[1]`, an item of target unpacking).
-    fn position(&self, index: VarId, is_slice: bool) -> Option<usize> {
-        let index = self.ix.shape.int_const(index).filter(|_| !is_slice)?;
-        usize::try_from(index).ok()
+    /// The position a subscript reads of a tuple (`t[1]`, an item of target unpacking), negative
+    /// when it counts from the end (`t[-1]`, a target after a starred one).
+    fn position(&self, index: VarId, is_slice: bool) -> Option<i64> {
+        self.ix.shape.int_const(index).filter(|_| !is_slice)
     }
 
     /// The tuples each value may be, from the project calls and property reads returning them,
@@ -5203,13 +5216,13 @@ impl<'a> Mut202Fn<'a> {
     /// The origin of what position `index` of a value that may be the tuples `tuples` holds, as
     /// the tuples hold it (what the value is where it is no such tuple is read apart, as
     /// [`readonly::position_reads_other_values`] says).
-    fn read_position(&self, tuples: &TupleOrigins<'a>, index: usize) -> Option<Ro> {
+    fn read_position(&self, tuples: &TupleOrigins<'a>, index: i64) -> Option<Ro> {
         if tuples.open {
             return None;
         }
         (tuples.of.iter())
             .filter_map(|o| {
-                let fact = o.items.at(o.at.child(index)?)?;
+                let fact = o.items.at(o.items.position(o.at, index)?)?;
                 Ro::returned(&o.call, fact)
             })
             .reduce(|a, b| a.join(&b))
@@ -6480,6 +6493,6 @@ pub(crate) fn delegated_reports<'k>(
 mod call_owners;
 
 pub(crate) use call_owners::{
-    CallTargets, FunctionMatchers, Subclasses, call_verb, group_texts, is_position, mut204,
-    names_every_callee, parse_call_targets, site_callee, split_arguments,
+    CallTargets, FunctionMatchers, Subclasses, any_receiver_member, call_verb, group_texts,
+    is_position, mut204, names_every_callee, parse_call_targets, site_callee, split_arguments,
 };

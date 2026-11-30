@@ -3567,6 +3567,37 @@ fn fixtures_joined_for_a_small_module_stop_at_its_budget() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Six hundred test modules eight directories deep, below a `conftest.py` in each directory,
+/// each importing a fixture `client(fx)` of a small module defining `fx` (which they do not
+/// import): the lookup from each module registering the fixture walks its conftests as steps of
+/// the small module's budget, past which `fx` stays open.
+#[test]
+fn modules_binding_a_fixture_stop_at_the_budget_of_its_module() {
+    let found = check_past_budgets(600, &["fixture binders"], |modules| {
+        let p = Project::new(&format!("bounds_fixture_binders_{modules}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "pkg/helpers.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(fx):\n    fx.save()\n    return fx\n",
+            );
+        p.write("conftest.py", "");
+        let mut dir = String::new();
+        for part in ["tests", "a", "b", "c", "d", "e", "f", "g", "h"] {
+            dir = format!("{dir}{part}/");
+            p.write(&format!("{dir}conftest.py"), "");
+        }
+        for i in 0..modules {
+            p.write(
+                &format!("tests/a/b/c/d/e/f/g/h/test_{i}.py"),
+                "from pkg.helpers import client\n\n\ndef test_one(client):\n    pass\n",
+            );
+        }
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// A test module requesting a fixture renamed `fx` by `name=` from a conftest binding six
 /// thousand names: the names a module binds are read for a renamed fixture as steps of the
 /// requesting module's budget, past which `fx` stays open.
@@ -11507,6 +11538,31 @@ fn tuple_ring(n: usize) -> String {
     )
 }
 
+/// A tuple display of `n` cached values returned on one exit and read by a computed index on the
+/// other (`MUT114`): the walk back from the returns follows each element once, whichever exit it
+/// meets first, and the element read is the cached value.
+#[test]
+fn a_wide_tuple_read_by_a_computed_index_takes_a_step_per_element() {
+    let found = check_linear(3_000, |n| {
+        let elems = vec!["table(0)"; n].join(", ");
+        let p = Project::new(&format!("bounds_wide_tuple_index_{n}"));
+        p.write(
+            "m.py",
+            &format!(
+                "from functools import cache\n\n\n@cache\ndef table(key):\n    return {{key: []}}\n\n\n\
+                 def wide(i, flag):\n    t = ({elems},)\n    if flag:\n        return t[i]\n    return t\n\n\n\
+                 def change(i):\n    wide(i, True).pop(0)\n    wide(i, False)[-1].pop(0)\n"
+            ),
+        );
+        p
+    });
+    let reported: Vec<u64> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT114")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(reported, [17, 18], "{found:#?}");
+}
+
 /// Each variable of a ring may be the tuple of every call, one more each time round: past the
 /// budget of the function the tuples are unknown: no position of a value is read, and unpacking
 /// reads nothing.
@@ -11645,7 +11701,10 @@ fn allowed_helpers_calling_each_other_share_one_budget_for_the_searches_past_the
 fn library_rows(name: &str, modules: &[(String, String)]) -> Vec<String> {
     let p = Project::new(name);
     let mut versions = String::from("builtins: 3.0-\n");
-    p.write("stdlib/builtins.pyi", "class object: ...\nclass int: ...\n");
+    p.write(
+        "stdlib/builtins.pyi",
+        "class object: ...\nclass int: ...\nclass tuple: ...\n",
+    );
     for (module, source) in modules {
         versions.push_str(&format!("{module}: 3.0-\n"));
         p.write(&format!("stdlib/{module}.pyi"), source);
@@ -11727,6 +11786,37 @@ fn a_base_chain_past_the_limit_gives_no_mro_row() {
     assert!(rows.contains(&"F\tm.C80.f80\tm\tbuiltins.int".to_owned()));
 }
 
+/// Each class of a chain of 30 passes its parameter twice to the next (`C{n}(C{n-1}[tuple[T, T]])`),
+/// which doubles the arguments per class: the read ends at once, the classes whose arguments stay
+/// within `MAX_MRO_ARGUMENT_NODES` (256) keep their `C` row and the deeper ones have none.
+#[test]
+fn doubling_base_arguments_past_the_limit_give_no_mro_row() {
+    let mut source = String::from(
+        "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass C0(Generic[T]): ...\n",
+    );
+    for i in 1..=30 {
+        source.push_str(&format!(
+            "class C{i}(C{}[tuple[T, T]]):\n    def f{i}(self) -> int: ...\n",
+            i - 1
+        ));
+    }
+    let started = std::time::Instant::now();
+    let typing =
+        "class _SpecialForm: ...\nGeneric: _SpecialForm\ndef TypeVar(name: str) -> object: ...\n";
+    let rows = library_rows(
+        "reader_doubling_bases",
+        &[
+            ("typing".to_owned(), typing.to_owned()),
+            ("m".to_owned(), source),
+        ],
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    let mro = |i: usize| rows.iter().any(|r| r.starts_with(&format!("C\tm.C{i}\t")));
+    assert!(mro(2));
+    assert!(!mro(12) && !mro(30), "{rows:?}");
+    assert!(rows.contains(&"F\tm.C30.f30\tm\tbuiltins.int".to_owned()));
+}
+
 /// A stub module of 10,000 classes, each with a method and an attribute: the rows grow
 /// linearly, and the read stays within a linear bound of the same module `SCALE` times smaller.
 #[test]
@@ -11752,4 +11842,159 @@ fn a_ten_thousand_class_stub_module_is_read_linearly() {
         big < small * 30 + std::time::Duration::from_secs(5),
         "{small:?} {big:?}"
     );
+}
+
+/// A hierarchy `depth` classes deep under `OrderedDict`, each class defining a method of its
+/// own, and a function calling members the deepest class inherits from `OrderedDict`.
+fn ordered_dict_hierarchy(depth: usize) -> String {
+    let mut lines = vec![
+        "from collections import OrderedDict".to_owned(),
+        String::new(),
+        String::new(),
+        "class C0(OrderedDict[str, int]):".to_owned(),
+        "    def m0(self) -> int:".to_owned(),
+        "        return 0".to_owned(),
+    ];
+    for i in 1..depth {
+        lines.push(String::new());
+        lines.push(String::new());
+        lines.push(format!("class C{i}(C{}):", i - 1));
+        lines.push(format!("    def m{i}(self) -> int:"));
+        lines.push(format!("        return {i}"));
+    }
+    lines.push(String::new());
+    lines.push(String::new());
+    lines.push(format!("def use(c: C{}) -> None:", depth - 1));
+    lines.push("    c.move_to_end(\"a\")".to_owned());
+    lines.push("    c.popitem()".to_owned());
+    lines.join("\n") + "\n"
+}
+
+/// Whether a class an instance may be overrides a member the library base declares is read
+/// along the hierarchy once per call: the members inherited from a standard-library container
+/// resolve at any depth, in time linear in it.
+#[test]
+fn members_inherited_from_a_stdlib_container_through_a_deep_hierarchy() {
+    let found = check_linear(200, |depth| {
+        let p = Project::new(&format!("bounds_stdlib_members_{depth}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m:use\"]\nwrite-universe = [\"C0.flag\"]\nallow-writes = []\nunresolved = \"report\"\n",
+        );
+        p.write("m.py", &ordered_dict_hierarchy(depth));
+        p
+    });
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "EFF201"),
+        "{found:?}"
+    );
+}
+
+/// One function making `lambdas` lambdas, each passed to `sorted` and given a default, and
+/// calling a value joined from `lambdas` conditionals.
+fn many_lambdas(lambdas: usize) -> String {
+    let mut text =
+        String::from("class Node:\n    def poke(self) -> bool:\n        return True\n\n\n");
+    text.push_str("def keep(node: Node) -> None:\n    return None\n\n\n");
+    text.push_str("def many(nodes: list[Node], c: bool) -> None:\n    step = keep\n");
+    for _ in 0..lambdas {
+        text.push_str(
+            "    nodes = sorted(nodes, key=lambda n, d=Node(): n.poke())\n    step = keep if c else step\n",
+        );
+    }
+    text.push_str("    step(nodes[0])\n");
+    text
+}
+
+/// The context of a lambda is found from the function making it, which is walked once for each
+/// lambda it makes: a function with thousands of them finishes.
+#[test]
+fn many_lambdas_in_one_function_are_typed_from_their_context() {
+    check_linear(2000, |lambdas| {
+        let p = Project::new(&format!("bounds_lambdas_{lambdas}"));
+        p.write("m.py", &many_lambdas(lambdas));
+        p
+    });
+}
+
+/// The lambdas of [`the_uses_of_many_lambdas_in_one_function_are_found_in_one_pass`]: well
+/// below the size past which the function's budgets leave it unanalyzed.
+const LAMBDA_USES: usize = 6000;
+
+/// A coroutine making `lambdas` lambdas, each passed to `sorted` with a default, whose key
+/// blocks.
+fn many_lambdas_in_a_coroutine(lambdas: usize) -> String {
+    let mut text = String::from(
+        "import time\n\n\nclass Node:\n    def poke(self) -> bool:\n        time.sleep(1)\n        return True\n\n\n",
+    );
+    text.push_str("async def many(nodes: list[Node]) -> None:\n");
+    for _ in 0..lambdas {
+        text.push_str("    nodes = sorted(nodes, key=lambda n, d=Node(): n.poke())\n");
+    }
+    text
+}
+
+fn many_lambdas_passed_to_a_field(lambdas: usize) -> String {
+    let mut text = String::from(
+        "import time\nfrom collections.abc import Callable\nfrom dataclasses import dataclass\n\n\nclass Node:\n    def poke(self) -> bool:\n        time.sleep(1)\n        return True\n\n\n@dataclass\nclass Spec:\n    name: str\n    when: Callable[[Node, Node], bool]\n\n\n",
+    );
+    text.push_str("def many() -> list[Spec]:\n    specs = []\n");
+    for _ in 0..lambdas {
+        text.push_str("    specs.append(Spec(\"x\", lambda a, b: b.poke()))\n");
+    }
+    text.push_str("    return specs\n");
+    text
+}
+
+/// The parameter each lambda of a module is passed to is found in one pass over each function
+/// and each parameter typed once: a search of the calls for each lambda, or of the lambdas for
+/// each call, grows faster than the function.
+#[test]
+fn the_parameters_many_lambdas_are_passed_to_are_found_in_one_pass() {
+    check_linear(LAMBDA_USES, |lambdas| {
+        let p = Project::new(&format!("bounds_lambda_parameters_{lambdas}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"m:Spec(when)<lambda>\"]\nforbid = [\"sleep\"]\n",
+        );
+        p.write("m.py", &many_lambdas_passed_to_a_field(lambdas));
+        p
+    });
+}
+
+/// A callee read through a chain of attribute aliases, called once per lambda: the callee's name
+/// is read within a bounded number of steps for each call, so a function with many calls through
+/// the end of a chain does not walk the chain for each of them.
+#[test]
+fn a_callee_behind_an_alias_chain_is_named_in_bounded_steps_per_call() {
+    check_linear(LAMBDA_USES, |lambdas| {
+        let p = Project::new(&format!("bounds_lambda_callee_chain_{lambdas}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"m:Spec(when)<lambda>\"]\nforbid = [\"sleep\"]\n",
+        );
+        let mut text = String::from(
+            "import time\n\n\nclass Spec:\n    def __init__(self, when):\n        self.when = when\n\n\ndef chain():\n    a0 = Spec\n",
+        );
+        for i in 1..=12 {
+            text.push_str(&format!("    a{i} = a{}.x\n", i - 1));
+        }
+        for _ in 0..lambdas {
+            text.push_str("    a12(lambda: time.sleep(1))\n");
+        }
+        p.write("m.py", &text);
+        p
+    });
+}
+
+/// The uses of the lambdas a function makes are found in one pass over the function and kept
+/// for each lambda: a pass over the function for each lambda it makes, or a lookup of the
+/// called function among the module's for each call of it, grows faster than the function.
+#[test]
+fn the_uses_of_many_lambdas_in_one_function_are_found_in_one_pass() {
+    check_linear(LAMBDA_USES, |lambdas| {
+        let p = Project::new(&format!("bounds_lambda_uses_{lambdas}"));
+        p.write("m.py", &many_lambdas_in_a_coroutine(lambdas));
+        p
+    });
 }

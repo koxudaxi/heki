@@ -221,9 +221,27 @@ A call the stubs resolve is a call of a library function by name: the catalog an
 method of the declared class by its exact name (`typing.TextIO.write`), and a method it does not
 list has no known effect, as any library call it does not list. The stubs give types and
 parameters, never an effect. An instance of a project class keeps the project's own facts; only library classes read
-the stubs, and the container base of a project class. A method a standard-library class declares
-itself (`OrderedDict.popitem`) stays unresolved on a project subclass, as does one the stubs give
-the builtin type no result for (`dict.setdefault` on a `defaultdict` subclass).
+the stubs, and the container base of a project class.
+
+A member a project class inherits from a standard-library class deriving from a builtin
+container (`OrderedDict`, `defaultdict`, `Counter`, and the other classes the container table
+lists as deriving from `dict`, `list` or `set`) that the class declares itself
+(`OrderedDict.move_to_end`, `OrderedDict.popitem`, `Counter.most_common`) resolves to the library
+method, through `self`, on an instance, and through `super()`. Because a method the stubs resolve
+has no known effect, this holds only while the library method cannot run project code: no class
+an instance may be (the class, the project classes along its MRO, and its project subclasses)
+binds a member the library class's stubs declare, or any name starting with an underscore
+(`__missing__`, `__setitem__`, `__init__`, a private helper the library calls such as
+`StackSummary._should_show_carets`), in its body or after it. A class binding one of them keeps
+every such member unresolved, also one that would not call it. Other standard-library bases keep their own members
+unresolved on a project subclass: their code may call any method of the instance, the project's
+overrides included (`Thread.start` runs `run`, `JSONEncoder.encode` runs `default`,
+`Handler.handle` runs `emit`, `UserDict.update` runs `__setitem__`, `NodeVisitor.visit` runs a
+`visit_*` method by its computed name), and a resolved call would drop what those overrides do.
+So do `deque`, which the stubs do not derive from a builtin type, the bundled libraries' classes,
+and bases heki cannot read.
+A method the stubs give the builtin type no result for (`dict.setdefault` on a `defaultdict`
+subclass) gives no type there.
 
 Of the methods a call may run through the class hierarchy, a union, or a `Protocol`, heki
 follows only those whose parameters can bind the call's arguments: Python raises `TypeError`
@@ -389,6 +407,17 @@ Missed findings close as heki learns more:
 - A module-level table of functions (`HANDLERS = {"create": create}`) gives the value of a key
   a string constant gives, and one of its values for any other key, only while no code changes
   it in place; a change through a call it is handed to (`register(HANDLERS)`) is not seen.
+  A table built as `{**OTHER, "k": v}` from another table of the module, or as
+  `MappingProxyType(<dict display or table>)`, keeps the rows of what it spreads or wraps; a
+  `Mapping` annotation on the global keeps the items the stored dict holds. A local bound to one of
+  several callables (`step = f if deep else obj.method`, `a or b`, an assignment expression of
+  them) is each of them, when heki resolves every one: library classes and unbound methods
+  (`frozenset if a else set`, `frozenset.union if a else frozenset.intersection`) and bound methods
+  count. The parameter of an unannotated lambda has the item class of the iterable a builtin
+  hands it (`sorted`, `min`, `max`, `list.sort` by `key`, `map`, `filter`), the first parameter
+  type of a `Callable` annotation of a function of the module, and the class of its default value
+  where no use of the lambda passes another value for the parameter (a lambda that is stored,
+  returned, passed on, or called with the argument keeps it unresolved).
   Changing a dict, set, or list a global or an attribute holds in place joins what the change
   adds to its items when heki types it (`append(x)` with `x: Field`, `extend` or `+=` of a list
   of known items, `d[k] = v` with `v` of a known class), and leaves its items untyped otherwise.

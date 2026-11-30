@@ -100,6 +100,8 @@ message = "the domain must not know the web layer"
 fail = true
 ```
 
+A `import-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](configuration.md#keeping-a-contract-out-of-the-baseline).
+
 `app/domain/orders.py` imports the web layer inside a function:
 
 ```console
