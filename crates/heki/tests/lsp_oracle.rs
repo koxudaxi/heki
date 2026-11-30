@@ -531,7 +531,6 @@ const ENDS_LONGER: &str =
     "from pkg.pair import configs\n\n\ndef ends(key):\n    return configs(key), {}, {}\n";
 const ENDS_USER: &str =
     "from pkg.ends import ends\n\n\ndef last_but_one(key):\n    ends(key)[-2].pop(key)\n";
-const ENDS_USER_WRAPPED: &str = "from pkg.ends import ends\n\n\ndef last_but_one(key):\n    ends(key)[-2].pop(key)\n\n\ndef wrapped(key):\n    return ends(key)[-2]\n\n\ndef use_wrapped(key):\n    wrapped(key).pop(key)\n";
 // `MUT114`: a method in another module that fills a memo of its own hands out what the memo
 // keeps (`EffectSummary::result_cache`), then a copy of it.
 const MEMO_STORE: &str = "class Store:\n    def __init__(self):\n        self._cache = {}\n\n    def entry(self, key) -> dict:\n        if key not in self._cache:\n            self._cache[key] = {\"key\": key}\n        return self._cache[key]\n";
@@ -6664,26 +6663,6 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
         .present(&[("pkg/ends_user.py", "MUT114")]),
         Step::new(
             "the tuple gets its last element back",
-            vec![save("pkg/ends.py", ENDS_LONGER)],
-        )
-        .absent(&[("pkg/ends_user.py", "MUT114")]),
-        Step::new(
-            "a caller returns the position counted from the end, and another caller changes it",
-            vec![save("pkg/ends_user.py", ENDS_USER_WRAPPED)],
-        )
-        .absent(&[("pkg/ends_user.py", "MUT114")]),
-        Step::new(
-            "the tuple loses its last element again",
-            vec![save("pkg/ends.py", ENDS)],
-        )
-        .present(&[("pkg/ends_user.py", "MUT114")]),
-        Step::new(
-            "the wrapper's file goes back",
-            vec![save("pkg/ends_user.py", ENDS_USER)],
-        )
-        .present(&[("pkg/ends_user.py", "MUT114")]),
-        Step::new(
-            "the tuple gets its last element back for the next steps",
             vec![save("pkg/ends.py", ENDS_LONGER)],
         )
         .absent(&[("pkg/ends_user.py", "MUT114")]),

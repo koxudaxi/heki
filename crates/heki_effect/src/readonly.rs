@@ -1561,17 +1561,13 @@ pub struct Projection {
     /// subscript ([`ReturnStep::ELEMENT`]).
     unpacked: u8,
     /// Bit `k`: level `k` counts from the end; the tuple's length decides its position.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default)]
     from_end: u8,
     /// Bit `k`: level `k` reads an element at an index computed at run time, which a tuple
     /// display answers with each of its elements. Only while a value is walked back from a
     /// return: [`Projection::cut_at_computed`] ends a read there before it is kept.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default)]
     computed: u8,
-}
-
-fn is_zero(bits: &u8) -> bool {
-    *bits == 0
 }
 
 /// The position `index` (negative: counted from the end) reads of a tuple of `len` elements
@@ -1766,13 +1762,12 @@ impl ReturnedItems {
     /// Record a tuple display of `len` elements at `at` (and a tuple at every position holding it).
     pub fn mark_display(&mut self, at: ItemPath, len: usize) {
         self.mark(at);
-        self.add_length(at, u8::try_from(len).unwrap_or(SEVERAL_LENGTHS));
+        if !self.open {
+            self.add_length(at, u8::try_from(len).unwrap_or(SEVERAL_LENGTHS));
+        }
     }
 
     fn add_length(&mut self, at: ItemPath, len: u8) {
-        if self.open {
-            return;
-        }
         match self.lengths.binary_search_by_key(&at, |(p, _)| *p) {
             Ok(i) if self.lengths[i].1 != len => self.lengths[i].1 = SEVERAL_LENGTHS,
             Ok(_) => {}

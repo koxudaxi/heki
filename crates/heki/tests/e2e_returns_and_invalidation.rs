@@ -2393,6 +2393,15 @@ def itself_in_another_exit(i, flag):
     return t[i][0]
 
 
+def sliced():
+    return (flat(), [])[:1][0]
+
+
+def deep_iterated(rows):
+    for x in rows:
+        return x[0][0][0]
+
+
 def uses_itself(i):
     itself(i).append(1)
 
@@ -2419,6 +2428,10 @@ def uses_unpacked_below(i):
 
 def uses_other_exit(i, flag):
     itself_in_another_exit(i, flag).append(1)
+
+
+def uses_sliced():
+    sliced().append(1)
 "#;
 
 /// A computed index or an iteration over a tuple display reads each element, and what is read
@@ -2437,7 +2450,12 @@ fn mut202_a_computed_index_keeps_the_reads_below_the_element() {
         .collect();
     assert_eq!(
         reported,
-        ["uses_itself", "uses_iterated", "uses_other_exit"],
+        [
+            "uses_itself",
+            "uses_iterated",
+            "uses_other_exit",
+            "uses_sliced"
+        ],
         "{diags:#?}"
     );
 }
