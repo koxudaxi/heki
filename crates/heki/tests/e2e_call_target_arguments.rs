@@ -1970,3 +1970,29 @@ fn a_library_call_covered_by_two_targets_takes_its_mapping_entries_from_the_budg
         found.len()
     );
 }
+
+/// A call of a name that is a bound method on one path and the unbound function on another
+/// answers for each alternative with the arguments that alternative binds: the unbound one
+/// passes `"#"` as the receiver, the bound one as `sep`.
+#[test]
+fn a_library_call_of_a_bound_and_an_unbound_alternative_keeps_each_alternatives_arguments() {
+    let p = Project::new("call_target_arguments_bound_and_unbound");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"a\"\ntargets = ['builtins.str.split(sep=\"#\")']\n",
+    )
+    .write(
+        "m.py",
+        "def pick(text: str, flag: bool):\n    f = str.split if flag else text.split\n    return f(\"#\")\n",
+    );
+    let found = reports(&p);
+    assert_eq!(
+        found
+            .iter()
+            .filter(|r| r.4.ends_with("call owners of `a`"))
+            .count(),
+        1,
+        "{} reports",
+        found.len()
+    );
+}

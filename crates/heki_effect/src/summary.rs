@@ -961,8 +961,13 @@ struct PendingSite {
     rebinds: bool,
 }
 
-/// The call span, library symbol, and marks of one [`Extractor::library_marks`] answer.
-type LibraryMarks = (Span, String, Option<Box<ArgumentValues>>);
+/// What one [`Extractor::library_marks`] answer was asked for (call span, receiver variable and
+/// held-keywords identity), its library symbol, and the marks.
+type LibraryMarks = (
+    (Span, Option<VarId>, *const HeldKeywords),
+    String,
+    Option<Box<ArgumentValues>>,
+);
 
 struct Extractor<'a> {
     f: &'a IrFunction,
