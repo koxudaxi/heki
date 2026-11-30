@@ -17,6 +17,7 @@ use crate::capacity::CapacityOf;
 use crate::decorators;
 use crate::only_read::{LiteralAnnotation, ParamAnnotation};
 use crate::ownership;
+use crate::patches;
 use crate::readonly::{ContainerFamily, ContainerKind, FamilyLevel, FamilyRole};
 use crate::types::{Added, Args, Elem, Held, HeldKeywords, Ty, generic, typing_generic};
 use crate::{FuncKey, ModuleInput};
@@ -9418,7 +9419,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         globals: &decls.imports,
         statements: &import_targets,
     };
-    let (grown, rebound, getattr_loads) = foreign_grown_globals(input, &names);
+    let (grown, rebound, getattr_loads) = foreign_grown_globals(input, &names, &decls, kb);
     let path_changes = package_paths::path_changes(input, &decls, &names);
     (
         decls.grown_globals,
@@ -9431,7 +9432,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     init_containers::init_containers(input, &mut decls);
     chained_methods::chained_methods(input, &mut decls, kb);
     class_body_facts(input, &mut decls);
-    for (class, attr) in class_attrs_rebound(input, &decls, &import_targets) {
+    for (class, attr) in class_attrs_rebound(input, &decls, &import_targets, kb) {
         if let Some(c) = decls.classes.get_mut(&class) {
             c.rebound_attrs.insert(attr);
         }
@@ -9460,6 +9461,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
 fn foreign_grown_globals(
     input: &ModuleInput<'_>,
     imports: &ImportNames<'_>,
+    module: &ModuleDecls,
+    kb: &EffectiveEcosystemKb,
 ) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>) {
     let mut out = BTreeSet::new();
     let mut rebound = BTreeSet::new();
@@ -9470,9 +9473,13 @@ fn foreign_grown_globals(
     for f in &input.ir.functions {
         let ix = FnIndex::new(f, &input.ir.constants);
         let mut loads: Vec<(VarId, String)> = Vec::new();
-        for (obj, attr) in attr_calls(input, &ix, imports) {
-            if let Some(module) = imported_fqn(&ix, imports, obj, 0) {
-                rebound.insert(format!("{module}.{attr}"));
+        for (holder, attr) in attr_calls(input, &ix, imports, module, kb) {
+            let holder = match holder {
+                CallHolder::Var(obj) => imported_fqn(&ix, imports, obj, 0),
+                CallHolder::Dotted(holder) => Some(holder),
+            };
+            if let Some(holder) = holder {
+                rebound.insert(format!("{holder}.{attr}"));
             }
         }
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
@@ -9521,23 +9528,50 @@ fn foreign_grown_globals(
     (out, rebound, getattr_loads)
 }
 
-/// The attributes the function of `ix` stores or deletes by name through a call, by receiver
-/// (`setattr(obj, "attr", v)`, `delattr(obj, "attr")`, `object.__setattr__(obj, "attr", v)`,
+/// The attributes the function of `ix` binds again or deletes by name through a call, by
+/// holder: by a builtin (`setattr(obj,
+/// "attr", v)`, `delattr(obj, "attr")`, `object.__setattr__(obj, "attr", v)`,
 /// `obj.__setattr__("attr", v)`, also `builtins.setattr`), as [`stores::attr_op`] recognizes
-/// them before inference: a builtin read by its name where the module does not bind it
-/// (`imports` are the module's runtime imports), and a name given by a string literal.
-/// `obj.attr = v` and `del obj.attr` are instructions of their own.
+/// them before inference, and by a patch call of the catalog ([`patches::patch_writes`]:
+/// `monkeypatch.setattr(api, "run", f)`, `mock.patch("pkg.api.run")` whether a `with`, a
+/// `start()` or a decorator of the function applies it, [`patches::decorator_writes`]), which
+/// binds the name as the assignment does while the patch lasts. A builtin is read by its name
+/// where the module does not bind it (`imports` are the module's runtime imports), a name by a
+/// string literal, the receiver of a patch call by the import it names or as the class of the
+/// fixture a parameter of that name receives (`monkeypatch`, `mocker`), with the classes of
+/// its attributes the catalog lists (`mocker.patch.object`). `obj.attr = v` and `del
+/// obj.attr` are instructions of their own.
 fn attr_calls<'f>(
     input: &ModuleInput<'_>,
     ix: &FnIndex<'f>,
     imports: &ImportNames<'_>,
-) -> Vec<(VarId, String)> {
+    module: &ModuleDecls,
+    kb: &EffectiveEcosystemKb,
+) -> Vec<(CallHolder, String)> {
     const SPELLINGS: &[&str] = &["setattr", "delattr", "__setattr__", "__delattr__"];
-    let calls: Vec<(&InstKind, VarId)> = ix
-        .f
-        .blocks
-        .iter()
-        .flat_map(|b| &b.insts)
+    let insts = || ix.f.blocks.iter().flat_map(|b| &b.insts);
+    let constants = &input.ir.constants;
+    let mut globals = imports.globals.clone();
+    for builtin in ["setattr", "delattr", "object"] {
+        if !constants.dynamic && !constants.shadowed.contains(builtin) {
+            globals
+                .entry(builtin.to_owned())
+                .or_insert_with(|| format!("builtins.{builtin}"));
+        }
+    }
+    let names = ImportNames {
+        globals: &globals,
+        statements: imports.statements,
+    };
+    let literal = |v: VarId| match ix.shape.inst(ix.shape.copy_root(v)).map(|i| &i.kind) {
+        Some(InstKind::Const {
+            literal: ConstLiteral::Str(s),
+            ..
+        }) => Some(s.as_str()),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    let calls: Vec<(&InstKind, VarId)> = insts()
         .filter_map(|i| match &i.kind {
             InstKind::Call {
                 callee,
@@ -9552,37 +9586,17 @@ fn attr_calls<'f>(
             _ => None,
         })
         .collect();
-    if calls.is_empty() {
-        return Vec::new();
-    }
-    let constants = &input.ir.constants;
-    let mut globals = imports.globals.clone();
-    for builtin in ["setattr", "delattr", "object"] {
-        if !constants.dynamic && !constants.shadowed.contains(builtin) {
-            globals
-                .entry(builtin.to_owned())
-                .or_insert_with(|| format!("builtins.{builtin}"));
-        }
-    }
-    let names = ImportNames {
-        globals: &globals,
-        statements: imports.statements,
-    };
-    let vals: FxHashMap<VarId, Val> = calls
-        .iter()
-        .filter_map(|(_, v)| Some((*v, Val::Ref(imported_fqn(ix, &names, *v, 0)?))))
-        .collect();
-    let literal = |v: VarId| match ix.shape.inst(ix.shape.copy_root(v)).map(|i| &i.kind) {
-        Some(InstKind::Const {
-            literal: ConstLiteral::Str(s),
-            ..
-        }) => stores::AttrName::Named(Cow::Owned(s.clone())),
-        _ => stores::AttrName::Unknown,
-    };
-    calls
-        .iter()
-        .filter_map(
-            |(kind, _)| match stores::attr_op(kind, |v| vals.get(&v), literal)? {
+    if !calls.is_empty() {
+        let vals: FxHashMap<VarId, Val> = calls
+            .iter()
+            .filter_map(|(_, v)| Some((*v, Val::Ref(imported_fqn(ix, &names, *v, 0)?))))
+            .collect();
+        let named = |v: VarId| match literal(v) {
+            Some(s) => stores::AttrName::Named(Cow::Owned(s.to_owned())),
+            None => stores::AttrName::Unknown,
+        };
+        for (kind, _) in &calls {
+            if let Some(
                 stores::AttrOp::Store {
                     obj,
                     name: stores::AttrName::Named(attr),
@@ -9591,11 +9605,122 @@ fn attr_calls<'f>(
                 | stores::AttrOp::Delete {
                     obj,
                     name: stores::AttrName::Named(attr),
-                } => Some((obj, attr.into_owned())),
-                _ => None,
+                },
+            ) = stores::attr_op(kind, |v| vals.get(&v), named)
+            {
+                out.push((CallHolder::Var(obj), attr.into_owned()));
+            }
+        }
+    }
+    let class_of = |v: VarId| patch_receiver(ix, &names, kb, v, 0);
+    for inst in insts() {
+        let (rows, args, kwargs): (Vec<&heki_kb::Patch>, _, _) = match &inst.kind {
+            InstKind::Call {
+                callee_var: Some(v),
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            } => {
+                let row = imported_fqn(ix, &names, *v, 0).and_then(|s| kb.patch(&s));
+                (row.into_iter().collect(), args, kwargs)
+            }
+            InstKind::MethodCall {
+                recv,
+                method,
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            } => match class_of(*recv) {
+                Some(class) => {
+                    let row = kb.patch(&format!("{class}.{method}"));
+                    (row.into_iter().collect(), args, kwargs)
+                }
+                // A receiver of a class heki cannot name before inference may be a patcher
+                // under another name (`swap(mp)`, `MonkeyPatch.context() as mp`): every row of
+                // the method's name, which only costs certainty where it is none.
+                None => {
+                    let rows = (kb.patches.iter())
+                        .filter(|(symbol, _)| symbol.rsplit('.').next() == Some(method))
+                        .map(|(_, row)| row)
+                        .collect();
+                    (rows, args, kwargs)
+                }
             },
-        )
-        .collect()
+            _ => continue,
+        };
+        let kwargs: Vec<(Option<&str>, VarId)> =
+            kwargs.iter().map(|(k, v)| (k.as_deref(), *v)).collect();
+        let string = |v: VarId| literal(v).map(|s| Some(s.to_owned()));
+        for patch in rows {
+            for write in patches::patch_writes(patch, args, &kwargs, string) {
+                let patches::PatchWrite::Attr { holder, name, .. } = write else {
+                    continue;
+                };
+                let name = match name {
+                    patches::Name::Arg(v) => literal(v).map(str::to_owned),
+                    name => name.named(),
+                };
+                let holder = match holder {
+                    patches::Holder::Arg(v) => Some(CallHolder::Var(v)),
+                    patches::Holder::Dotted(d) => Some(CallHolder::Dotted(d)),
+                    patches::Holder::Unknown => None,
+                };
+                if let (Some(holder), Some(name)) = (holder, name) {
+                    out.push((holder, name));
+                }
+            }
+        }
+    }
+    for write in patches::decorator_writes::<VarId>(module, kb, &ix.f.decorators) {
+        if let (false, patches::Holder::Dotted(holder), Some(name)) =
+            (write.items, write.holder, write.name)
+        {
+            out.push((CallHolder::Dotted(holder), name));
+        }
+    }
+    out
+}
+
+/// The object holding an attribute a call stores ([`attr_calls`]).
+enum CallHolder {
+    /// An argument of the call.
+    Var(VarId),
+    /// A dotted name: the object part of a patch's string target, or a decorator's holder
+    /// resolved at module scope.
+    Dotted(String),
+}
+
+/// The symbol of what `v` holds when it receives a patch call, before inference: an import
+/// ([`imported_fqn`]), the class of the fixture a parameter of the function named so receives
+/// (`monkeypatch`, `mocker`; a fixture of the project overriding the name makes this an
+/// over-approximation, which only costs certainty), and the class the catalog gives an
+/// attribute of one (`mocker.patch`).
+fn patch_receiver(
+    ix: &FnIndex<'_>,
+    imports: &ImportNames<'_>,
+    kb: &EffectiveEcosystemKb,
+    v: VarId,
+    depth: u32,
+) -> Option<String> {
+    if depth > 8 {
+        return None;
+    }
+    if let Some(fqn) = imported_fqn(ix, imports, v, depth) {
+        return Some(fqn);
+    }
+    let root = ix.shape.copy_root(v);
+    if let Some(param) = ix.f.params.iter().find(|p| p.var == root) {
+        return kb.fixture_class(&param.name).map(str::to_owned);
+    }
+    match &ix.shape.inst(root)?.kind {
+        InstKind::AttrLoad { obj, attr, .. } => {
+            let class = patch_receiver(ix, imports, kb, *obj, depth + 1)?;
+            kb.attribute_type(&class, attr).map(str::to_owned)
+        }
+        _ => None,
+    }
 }
 
 /// What a module's runtime imports bind, for [`imported_fqn`].
@@ -11228,6 +11353,7 @@ fn class_attrs_rebound(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     import_targets: &FxHashMap<Span, String>,
+    kb: &EffectiveEcosystemKb,
 ) -> FxHashSet<(String, String)> {
     let imports = ImportNames {
         globals: &decls.imports,
@@ -11273,8 +11399,10 @@ fn class_attrs_rebound(
                 out.insert((class, attr.clone()));
             }
         }
-        for (obj, attr) in attr_calls(input, &ix, &imports) {
-            if let Some(class) = class_of(obj) {
+        for (holder, attr) in attr_calls(input, &ix, &imports, decls, kb) {
+            if let CallHolder::Var(obj) = holder
+                && let Some(class) = class_of(obj)
+            {
                 out.insert((class, attr));
             }
         }

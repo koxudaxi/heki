@@ -975,6 +975,8 @@ const EXACT_STAR: &str = "TIMEOUT = 1\n";
 const EXACT_STAR_REBINDING: &str = "TIMEOUT = 1\n\n\ndef fetch(url):\n    return url\n";
 const EXACT_FETCH_USE: &str =
     "from pkg import exact_fetch\n\n\nasync def serve():\n    exact_fetch.fetch(\"u\")\n";
+const EXACT_FETCH_PATCHED: &str = "from unittest import mock\n\nfrom pkg import exact_fetch\n\n\ndef fake(url):\n    return url\n\n\ndef test_fetch():\n    with mock.patch.object(exact_fetch, \"fetch\", fake):\n        pass\n";
+const EXACT_FETCH_UNPATCHED: &str = "from unittest import mock\n\nfrom pkg import exact_fetch\n\n\ndef fake(url):\n    return url\n\n\ndef test_fetch():\n    with mock.patch.object(exact_fetch, \"other\", fake):\n        pass\n";
 // A class whose module star-imports another module after it: the import binds the class's name
 // again once that module defines it, and may bind it to anything while the project has no such
 // module; an instance made through the name is then of either class, or of none heki knows.
@@ -1914,6 +1916,24 @@ fn steps_exact_effects() -> Vec<Step> {
         Step::new(
             "the star-imported module stops defining it",
             vec![save("pkg/exact_star.py", EXACT_STAR)],
+        )
+        .present(&[("pkg/exact_fetch_use.py", "EFF101")])
+        .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),
+        // A patch call in a test binds the name again as an assignment does
+        // (`ModuleDecls::rebound_globals` through `attr_calls`): the production call may run the
+        // double.
+        Step::new(
+            "a test patches the function's name",
+            vec![Action::Create(
+                "tests/test_exact_fetch.py",
+                EXACT_FETCH_PATCHED.to_owned(),
+            )],
+        )
+        .present(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/exact_fetch_use.py", "EFF101")]),
+        Step::new(
+            "the test stops patching it",
+            vec![save("tests/test_exact_fetch.py", EXACT_FETCH_UNPATCHED)],
         )
         .present(&[("pkg/exact_fetch_use.py", "EFF101")])
         .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),

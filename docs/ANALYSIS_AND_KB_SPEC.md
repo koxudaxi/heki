@@ -3674,9 +3674,16 @@ decorator; `options` lists the keywords that configure the call and name no attr
 (`create`, `spec` of `patch.multiple`). `patches::patch_writes` is the one reading of a call against its row; a dotted string
 names its object by the longest prefix that is a project module, then a project class
 (`patches::named`), else a name outside the project as written. The contracts record the writes
-(`summary.rs`, `Extractor::patch_write`; a decorator's at the function it decorates); the
-stores pass does not read the rows yet (the rebinding facts R1 reads come from the declaration
-pass, before the fixture parameters a patch call goes through are typed). Without a value the
+(`summary.rs`, `Extractor::patch_write`; a decorator's at the function it decorates,
+`patches::decorator_writes`). R1 reads the rows in the declaration pass, as it reads `setattr`
+(`attr_calls`): a patch of a global of an imported module or of a dotted name binds it again as
+an assignment does (`ModuleDecls::rebound_globals`), for every caller in the project, whether a
+`with`, `start()`, or a decorator applies it, since pytest runs the tests and the code they call
+in one process. The receivers are typed there before inference: by an import, as the class of
+the fixture a parameter of that name receives (`monkeypatch`, `mocker`), through the
+`[[attributes]]` rows on the way (`mocker.patch.object`), and a receiver of a class heki cannot
+name yet (`swap(mp)`, `MonkeyPatch.context() as mp`) by every row of the method's name, which
+only costs certainty. The stores pass does not read the rows yet. Without a value the
 call stores an object of a class heki cannot name (a `MagicMock`). The sentinels check that
 each position is a positional parameter of the callable, that the value keyword is a
 parameter, and that a `container` is a mutable mapping (`tests/sentinel/patch_rows.py`); `mocker.patch(...)` calls the `__call__` of the
