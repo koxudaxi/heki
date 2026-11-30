@@ -998,6 +998,14 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             OPEN,
         ),
         (
+            "a patch of it by its dotted name",
+            &[(
+                "pkg/registry.py",
+                "from unittest import mock\n\n\ndef stubbed():\n    return mock.patch.dict(\"sys.modules\", {\"pkg.a\": None})\n",
+            )],
+            OPEN,
+        ),
+        (
             "a module given another class",
             &[(
                 "pkg/lazy.py",

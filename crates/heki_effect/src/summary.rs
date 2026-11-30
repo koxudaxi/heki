@@ -10684,7 +10684,9 @@ impl<'a> Extractor<'a> {
                 self.typed_site(class, name, key, kind, span, Written::default());
             }
             Named::Outside(holder) => {
-                self.external_write(format!("{holder}.{name}"), None, kind, span)
+                let container = format!("{holder}.{name}");
+                self.loads_dynamically |= self.opt_in.imports && container == imports::SYS_MODULES;
+                self.external_write(container, None, kind, span)
             }
             Named::Unknown => {
                 self.unresolved(Unresolved::Receiver(name.to_owned()), None, kind, span)
