@@ -100,8 +100,7 @@ repos:
       - id: heki
 ```
 
-The release notes list every change. [Adopting heki](https://heki.koxudaxi.dev/adoption/) covers baselines and CI,
-and says [what stays stable](https://heki.koxudaxi.dev/adoption/#stability-on-the-way-to-10) until 1.0.
+The release notes list every change. [Adopting heki](https://heki.koxudaxi.dev/adoption/) covers baselines and CI, and says [what stays stable](https://heki.koxudaxi.dev/adoption/#stability-on-the-way-to-10) until 1.0.
 
 ## Works alongside
 
@@ -109,7 +108,8 @@ and says [what stays stable](https://heki.koxudaxi.dev/adoption/#stability-on-th
 | --- | --- | --- |
 | Ruff | syntax and style | what a call does across files |
 | mypy, Pyright, Pyrefly, ty | declared types | in-place changes to read-only values through helpers |
-| tach, import-linter | import layers | who changes, reads, or calls what, and where I/O happens |
+| tach, import-linter | import layers | writes and calls that cross a layer through allowed imports |
+| Code review, `AGENTS.md` | ownership rules, read by people | the same rules as contracts, checked on every run |
 
 ## Documentation
 
