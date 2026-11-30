@@ -37,11 +37,22 @@ pub struct Declared {
 /// One entry point the distribution installs.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EntryPoint {
-    /// `scripts`, `gui-scripts`, or the group of an `entry-points` table.
+    /// `console_scripts` for `[project.scripts]` and `[tool.poetry.scripts]`, `gui_scripts` for
+    /// `[project.gui-scripts]` (the groups the installed metadata lists them under), or the group
+    /// of an `entry-points` table.
     pub group: String,
     pub name: String,
     /// The module it imports (`pkg.cli` of `pkg.cli:main`).
     pub module: String,
+}
+
+impl EntryPoint {
+    /// Whether installing the distribution makes it a command: the group `console_scripts` or
+    /// `gui_scripts`. Any other group names a plugin, which the host that loads it imports, with
+    /// what that host installs.
+    pub fn is_script(&self) -> bool {
+        ["console_scripts", "gui_scripts"].contains(&self.group.as_str())
+    }
 }
 
 impl Declared {
@@ -121,8 +132,11 @@ impl Declared {
         }
         self.dynamic
             .extend(strings(project.get("dynamic")).map(str::to_owned));
-        for group in ["scripts", "gui-scripts"] {
-            self.add_entry_points(group, project.get(group));
+        for (table, group) in [
+            ("scripts", "console_scripts"),
+            ("gui-scripts", "gui_scripts"),
+        ] {
+            self.add_entry_points(group, project.get(table));
         }
         for (group, points) in table_entries(project.get("entry-points")) {
             self.add_entry_points(group, Some(points));
@@ -156,7 +170,7 @@ impl Declared {
             let reference = target.as_str().or_else(|| target.get("callable")?.as_str());
             if let Some(module) = reference.and_then(entry_point_module) {
                 self.entry_points.push(EntryPoint {
-                    group: "scripts".to_owned(),
+                    group: "console_scripts".to_owned(),
                     name: name.clone(),
                     module,
                 });
@@ -382,8 +396,8 @@ packages = ["src/acme_hatch/", "plain"]
         assert_eq!(
             points,
             vec![
-                ("scripts", "acme", "acme.cli"),
-                ("gui-scripts", "acme-gui", "acme.gui"),
+                ("console_scripts", "acme", "acme.cli"),
+                ("gui_scripts", "acme-gui", "acme.gui"),
                 ("acme.plugins", "csv", "acme.plugins.csv"),
             ]
         );

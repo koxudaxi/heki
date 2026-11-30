@@ -125,6 +125,8 @@ impl Extractor<'_> {
         // A class body's own paths say nothing of whether its class statement runs.
         let unconditional =
             !self.f.is_class_body && LastBindings::of(self.shape).always_runs(self.shape, bb);
+        let handlers = (self.import_handlers)
+            .get_or_init(|| ImportHandlers::new(self.shape, &self.cx.ir().constants.shadowed));
         self.imports.push(ImportSite {
             span: call.span,
             qualname: self.key.qualname.clone(),
@@ -132,9 +134,8 @@ impl Extractor<'_> {
             modules,
             spelling,
             timing: Answer::Known(self.timing_at(call.span)),
-            handled: (self.import_handlers)
-                .get_or_init(|| ImportHandlers::new(self.shape, &self.cx.ir().constants.shadowed))
-                .taken_at(bb),
+            handled: handlers.taken_at(bb),
+            raised_again: handlers.raised_again_at(bb),
             unconditional,
             lazy: false,
             lazy_allowed: false,

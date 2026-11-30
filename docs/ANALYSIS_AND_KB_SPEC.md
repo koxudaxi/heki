@@ -3205,10 +3205,11 @@ an import itself.
   of every group share one `Budget::of_graph` (owner `import_failures`), one step per site run;
   past it no further run reports.
 - **Loads from the package** (`ImportGraph::loaded_from`, for `IMP301` and `IMP302`): one walk,
-  breadth first from all the modules a rule judges at once (the package modules, or the base
-  modules: the top-level package modules and the modules entry points name with their parent
-  packages), over the sites that import whenever their module loads with no handler that takes
-  a missing module (`ImportSite::always_imports_leaving`), into the modules
+  breadth first from all the base modules at once (the top-level package modules and the
+  modules script entry points name with their parent packages; a plugin entry point's module is
+  loaded by its host), over the sites that import whenever their module loads with no handler
+  that takes a missing module or raises it again (`ImportSite::fails_unannounced`), into the
+  modules
   `ImportGraph::hops` enters except development code, which an installed package does not have.
   It keeps the hop into each module from the nearest one, so each module reached has a shortest
   chain from one start, and spends one step per module of one `Budget::of_graph` (owner

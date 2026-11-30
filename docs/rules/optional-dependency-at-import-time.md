@@ -4,7 +4,7 @@
 
 Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity `error` (a bug) · No automatic fix
 
-Opt-in: importing a top-level package or an entry point's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them.
+Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them.
 
 !!! note "Heuristic"
 
@@ -17,10 +17,13 @@ Opt-in: importing a top-level package or an entry point's module loads, while it
 ## What it does
 Reports an import, run while a base module of the project loads, of a module whose distribution
 the project declares only in extras (`[project.optional-dependencies]`, `[tool.poetry.extras]`).
-A base module is a top-level package of the package the project distributes, or a module an entry
-point names (`[project.scripts]`, `[project.gui-scripts]`, `[project.entry-points.<group>]`,
-`[tool.poetry.scripts]`) with the packages holding it. Installing the package without the extra
-leaves the distribution out, and importing the base module raises `ImportError`.
+A base module is a top-level package of the package the project distributes, or a module a
+script entry point names (`[project.scripts]`, `[project.gui-scripts]`, `[tool.poetry.scripts]`)
+with the packages holding it. A plugin entry point (`[project.entry-points.<group>]`) names a
+module the program defining the group loads, with what that program installs: neither it, nor
+the packages holding it, nor a top-level module only plugins name is a base module, unless the
+project is named like that module. Installing the package without the extra leaves the
+distribution out, and importing the base module raises `ImportError`.
 
 The import is in the base module's body, or in the body of a project module it loads while it loads.
 One report is given per module and module imported, at its first import (the names of one `from`
@@ -32,14 +35,15 @@ the extra `redis`, is not reported.
 
 A report states that importing the base module it names runs the reported import whenever it
 loads, and that the project declares every distribution that may provide the imported module only
-in extras: importing the base module needs them. Unless something else installs them, the import
+in extras: importing the base module needs one of them. Unless something else installs them, the import
 raises `ImportError` in an installation without the extras.
 
 Its premises, each established or no report:
 
 - **Base module**: the module whose load runs the import is a top-level package module of the
-  package code ([`IMP104`](development-code-import.md) says which code that is), or a module an
-  entry point names, or a package holding one.
+  package code ([`IMP104`](development-code-import.md) says which code that is), unless a plugin
+  entry point names it and it is not the project's own import package, or a module a script entry
+  point names, or a package holding one.
 - **Chain**: the reported import, and each import leading to it from that module, is in a module
   body (or a class body it runs, or a constant by-name import there), runs on every path through
   the body, is no lazy import, and loads the module shown, its parent packages first.
@@ -47,9 +51,12 @@ Its premises, each established or no report:
   that is not installed raises: no `except` clause naming `ModuleNotFoundError`, `ImportError`,
   `Exception`, `BaseException`, a type heki cannot tell is another builtin exception, or a bare
   `except`, whose body may end without raising, no `with` block around one, and no `finally`
-  body that may leave without raising the error again. A clause whose body raises on every path
-  (`raise`, `raise RuntimeError(...) from e`) takes nothing, and a clause that certainly matches
-  hides the clauses after it.
+  body that may leave without raising the error again. A clause that certainly matches hides the
+  clauses after it. A clause whose body raises on every path takes nothing, but when the first
+  clause that may match certainly matches, names `ImportError` or `ModuleNotFoundError`, and
+  raises (`raise`, `raise ImportError("pip install acme[redis]") from e`, another error), the
+  project means the failure, and there is no report. When that first clause names a type heki
+  cannot resolve, it does not certainly match, and the report stays.
 - **Distribution**: the distributions that may provide the imported module are found as for
   [`IMP301`](development-dependency-at-import-time.md), with its premise that the project holds no
   copy of the module. The project declares at least one of them, and each one it declares is in
@@ -103,8 +110,10 @@ class Cache:
 ## How to fix
 Import the module only inside the functions that use it, where a handler of its `ImportError` can
 name the extra to install, as in the example; give it a fallback under `except ImportError:` that
-lets the module load; or declare the distribution in `[project] dependencies`. A handler at the
-module's import that only raises again leaves the report. When the import is in a module a base
+lets the module load; or declare the distribution in `[project] dependencies`. A handler of
+`ImportError` around the import, or around an import on the way, that raises it again or with an
+install hint means the failure and leaves no report; one of `Exception` that raises it again
+leaves the report. When the import is in a module a base
 module loads, and one import carries every chain from a base module to it, the help names that
 import instead, the one nearest the reported import: moved into the functions that use it, or made
 `lazy` on Python 3.15 and later, it takes the report away. heki names it only after one search of
@@ -122,9 +131,6 @@ No automatic fix.
 - Its reports are errors: `lint.severity = { IMP302 = "warning" }` makes them warnings.
 
 ## Known limitations
-- An entry point of a plugin group (`[project.entry-points."pytest11"]`) is loaded by the program
-  that defines the group, which may itself be the extra's distribution; such a report is right
-  about the import and harmless in practice.
 - A distribution a dependency installs is still reported: the report is about what the project
   declares.
 - Imports inside functions, lazy imports, and imports on a branch of the module body are not

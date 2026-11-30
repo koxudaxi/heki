@@ -71,6 +71,11 @@ from tests.helpers import fake
 ```
 
 ```python
+# pkg/__init__.py
+from pkg import fixtures
+```
+
+```python
 # pkg/fixtures.py
 from faker import Faker
 ```
@@ -80,7 +85,7 @@ With `faker` declared only in the `dev` dependency group:
 ```console
 $ heki check --output-format concise
 pkg/core.py:1:27: IMP104 [heuristic] `<module>` imports `tests.helpers` while `pkg.core` loads, test code outside the package (`tests/helpers.py`) that the installed package does not include
-pkg/fixtures.py:1:19: IMP301 [heuristic] `<module>` imports `faker` while `pkg.fixtures` loads, and the project declares `faker`, which provides it, only in the development group `dev`
+pkg/fixtures.py:1:19: IMP301 [heuristic] `<module>` imports `faker` while `pkg.fixtures` loads, which importing `pkg` loads, and the project declares `faker`, which provides it, only in the development group `dev`: `import pkg` needs it
 Found 2 diagnostic(s) in 5 file(s).
 ```
 
@@ -150,8 +155,8 @@ The import is in `total`, so it runs when `total` runs, and loading `app.domain.
 | [`IMP101`](rules/import-cycle.md) | project modules that import each other while they load, once per group | heuristic, experimental, opt-in |
 | [`IMP102`](rules/circular-import-failure.md) | a `from M import name` that raises `ImportError` when a module of its cycle is imported first | heuristic, experimental, opt-in |
 | [`IMP104`](rules/development-code-import.md) | a module of the distributed package that imports test code, or a module outside the source roots of a `src` layout | heuristic, experimental, opt-in |
-| [`IMP301`](rules/development-dependency-at-import-time.md) | a package module that loads, while it loads, a module provided only by a development dependency | heuristic, experimental, opt-in |
-| [`IMP302`](rules/optional-dependency-at-import-time.md) | an import of a top-level package or an entry point's module that loads a module provided only by an extra | heuristic, experimental, opt-in |
+| [`IMP301`](rules/development-dependency-at-import-time.md) | an import of a top-level package or a script's module that loads a module provided only by a development dependency | heuristic, experimental, opt-in |
+| [`IMP302`](rules/optional-dependency-at-import-time.md) | an import of a top-level package or a script's module that loads a module provided only by an extra | heuristic, experimental, opt-in |
 | [`IMP201`](rules/import-boundary-violation.md) | an import that an `import-boundaries` contract forbids or does not allow | heuristic, experimental, contract |
 | [`IMP202`](rules/unresolved-guarded-import.md) | strict mode of `import-boundaries`: an import whose module heki cannot name | heuristic, experimental, contract |
 

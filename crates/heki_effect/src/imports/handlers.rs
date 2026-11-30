@@ -72,6 +72,8 @@ pub(crate) struct ImportHandlers<'s, 'f> {
     /// The builtins the module may rebind.
     shadowed: &'s BTreeSet<String>,
     by_handler: RefCell<FxHashMap<BlockId, Option<ImportFailure>>>,
+    /// [`Self::raised_again_at`] by the handler block an import raises into.
+    raised_by_handler: RefCell<FxHashMap<BlockId, bool>>,
     /// Built for the functions whose imports a handler may take only.
     body_ends: OnceCell<BodyEnds>,
 }
@@ -82,6 +84,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             shape,
             shadowed,
             by_handler: RefCell::default(),
+            raised_by_handler: RefCell::default(),
             body_ends: OnceCell::new(),
         }
     }
@@ -100,6 +103,67 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             .find(|&failure| self.takes(handler, failure));
         self.by_handler.borrow_mut().insert(handler, taken);
         taken
+    }
+
+    /// Whether the first `except` clause that a missing module of an import in block `bb`
+    /// reaches and may match certainly matches it, names `ImportError` or `ModuleNotFoundError`,
+    /// and always raises: again, or an error of its own (an install hint). The project means the
+    /// import's failure to fail its module then. A clause of `Exception` or of any exception
+    /// raising again (one that logs) says nothing of imports; a clause after the `try` around
+    /// this one, a `with` exit, and a `finally` body are not followed.
+    pub(crate) fn raised_again_at(&self, bb: BlockId) -> bool {
+        let Some(handler) = self.shape.f.block(bb).exc_target else {
+            return false;
+        };
+        if let Some(&raised) = self.raised_by_handler.borrow().get(&handler) {
+            return raised;
+        }
+        let raised = self.raises_again(handler);
+        self.raised_by_handler.borrow_mut().insert(handler, raised);
+        raised
+    }
+
+    /// [`Self::raised_again_at`] of an import raising into `handler`. The clauses are followed
+    /// through the walk engine, one step per clause test; an open answer reports nothing.
+    fn raises_again(&self, handler: BlockId) -> bool {
+        let f = self.shape.f;
+        let clause = |b: BlockId| match f.block(b).terminator {
+            Terminator::Branch {
+                then_bb, else_bb, ..
+            } => match f.block(then_bb).insts.first().map(|i| &i.kind) {
+                Some(InstKind::CatchException { exc_types, .. }) => {
+                    Some((then_bb, else_bb, exc_types))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let missing = Raised::Failure(ImportFailure::MissingModule);
+        reach(
+            &Budget::unmetered("import_handlers"),
+            [handler],
+            |b, out| {
+                if let Some((_, else_bb, _)) = clause(b) {
+                    out.push(else_bb);
+                }
+            },
+            |b| match clause(b) {
+                None => Visit::Stop(false),
+                Some((then_bb, _, exc_types)) => match matches(exc_types, missing, self.shadowed) {
+                    Match::Never => Visit::Expand,
+                    Match::May => Visit::Stop(false),
+                    Match::Always => {
+                        let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
+                        Visit::Stop(
+                            names_import_failure(exc_types, self.shadowed)
+                                && !ends.completes[then_bb.0 as usize],
+                        )
+                    }
+                },
+            },
+        )
+        .open_means(None)
+        .unwrap_or(false)
     }
 
     /// Whether `failure`, raised into `handler`, is taken there or by a handler it reaches
@@ -280,15 +344,31 @@ fn matches(types: &[String], raised: Raised, shadowed: &BTreeSet<String>) -> Mat
         Raised::Failure(failure) => Some(failure),
         Raised::Other => None,
     };
-    let classes = (text
-        .trim()
-        .strip_prefix('(')
-        .and_then(|t| t.strip_suffix(')')))
-    .unwrap_or(text);
-    (classes.split(',').map(str::trim).filter(|t| !t.is_empty()))
+    (clause_classes(text))
         .map(|class| class_matches(class, failure, shadowed))
         .max()
         .unwrap_or(Match::May)
+}
+
+/// The class names of an `except` clause's source text: `A` of `A`, `A` and `B` of `(A, B)`.
+fn clause_classes(text: &str) -> impl Iterator<Item = &str> {
+    let classes = (text.trim().strip_prefix('('))
+        .and_then(|t| t.strip_suffix(')'))
+        .unwrap_or(text);
+    (classes.split(',').map(str::trim)).filter(|t| !t.is_empty())
+}
+
+/// Whether an `except` clause whose types are the source texts `types` names a class of an
+/// import failure itself: `ImportError` or `ModuleNotFoundError` of the builtins.
+fn names_import_failure(types: &[String], shadowed: &BTreeSet<String>) -> bool {
+    (types.iter().take(1).flat_map(|text| clause_classes(text))).any(|class| {
+        let (name, qualified) = match class.strip_prefix("builtins.") {
+            Some(name) => (name, true),
+            None => (class, false),
+        };
+        ["ImportError", "ModuleNotFoundError"].contains(&name)
+            && (qualified || !shadowed.contains(name))
+    })
 }
 
 /// How the class named `class` in an `except` clause matches `failure`, or an exception of

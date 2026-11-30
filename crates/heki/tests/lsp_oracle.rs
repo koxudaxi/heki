@@ -11998,10 +11998,11 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
 
 const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"httpx\"]\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[dependency-groups]\ntest = [\"pytest\"]\n\n[tool.heki.lint]\nselect = [\"IMP104\", \"IMP301\", \"IMP302\"]\n";
 
-/// `IMP302` reads what the base module loads, and `IMP301` what the package modules load,
-/// through every module's imports: an edit of the package's `__init__` adds or removes the
-/// report in the module it loads, also through a module that is no package code, and a handler
-/// around that import that takes the missing module takes it away, unless it raises it again.
+/// `IMP301` and `IMP302` read what the base module loads, through every module's imports: an
+/// edit of the package's `__init__` adds or removes the report in the module it loads, also
+/// through a module that is no package code, and a handler around that import that takes the
+/// missing module, or raises an install hint for it, takes it away; one of every exception
+/// that raises it again does not.
 /// The declarations decide them: moving a distribution into
 /// the dependencies, or `module-distributions` naming another one, takes the report away, and
 /// dependencies the build backend computes take every report away.
@@ -12027,7 +12028,7 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
             .absent(&[("pkg/cache.py", "IMP302"), ("helpers.py", "IMP301")]),
         Step::new(
             "the package imports it",
-            vec![save("pkg/__init__.py", "from pkg import cache\n")],
+            vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
         .present(&[("pkg/cache.py", "IMP302")]),
         Step::new(
@@ -12047,10 +12048,18 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         )
         .absent(&[("pkg/cache.py", "IMP302")]),
         Step::new(
-            "the handler raises it again",
+            "the handler raises an install hint",
             vec![save(
                 "pkg/__init__.py",
-                "try:\n    from pkg import cache\nexcept ModuleNotFoundError:\n    raise\n",
+                "try:\n    from pkg import cache\nexcept ModuleNotFoundError as e:\n    raise ImportError(\"pip install pkg[redis]\") from e\n",
+            )],
+        )
+        .absent(&[("pkg/cache.py", "IMP302")]),
+        Step::new(
+            "a handler of every exception raises it again",
+            vec![save(
+                "pkg/__init__.py",
+                "try:\n    from pkg import cache\nexcept Exception:\n    raise\n",
             )],
         )
         .present(&[("pkg/cache.py", "IMP302")]),
@@ -12064,7 +12073,7 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         .absent(&[("pkg/cache.py", "IMP302")]),
         Step::new(
             "the handler goes",
-            vec![save("pkg/__init__.py", "from pkg import cache\n")],
+            vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
         .present(&[("pkg/cache.py", "IMP302")]),
         Step::new(
@@ -12086,12 +12095,15 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         .present(&[("pkg/clock.py", "IMP301")]),
         Step::new(
             "the package loads a module that is no package code",
-            vec![save("pkg/__init__.py", "from pkg import cache\nimport helpers\n")],
+            vec![save(
+                "pkg/__init__.py",
+                "from pkg import cache, clock\nimport helpers\n",
+            )],
         )
         .present(&[("helpers.py", "IMP301"), ("pkg/cache.py", "IMP302")]),
         Step::new(
             "it no longer does",
-            vec![save("pkg/__init__.py", "from pkg import cache\n")],
+            vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
         .absent(&[("helpers.py", "IMP301")]),
         Step::new(
