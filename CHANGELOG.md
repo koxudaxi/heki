@@ -121,8 +121,11 @@ under "Breaking changes".
 ### Documentation
 
 - Each highlight of the README and the front page starts with a short linked title (#940). The
-  "Works alongside" table of the README has two parts, what runs with no configuration and what
-  `heki.toml` adds (#942).
+  comparison table of the README has two parts, what runs with no configuration and what
+  `heki.toml` adds (#942), under the heading "Where heki fits", with rows that say more exactly what
+  heki adds next to each tool or idea (#971).
+- The example runs on the rule precision and scope pages print what heki prints today, and tests run
+  them so they stay current (#968).
 - The unused-allowances section says that a spent import walk marks the `allowed-imports` and
   `ignored-imports` entries, and that `exempt-importers` entries are judged by their own probe
   (#947, #876).
