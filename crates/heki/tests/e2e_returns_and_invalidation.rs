@@ -2343,3 +2343,140 @@ fn mut114_positions_hold_in_every_exit_order_and_from_the_end() {
     .map(|(l, q)| (l, q.to_owned()));
     assert_eq!(lines, expected, "{diags:#?}");
 }
+
+const FLAT_CONFIG: &str = r#"[project]
+name = "t"
+
+[[tool.heki.readonly-returns]]
+name = "flat"
+producers = ["lib.flat"]
+"#;
+
+const FLAT_LIB: &str = "def flat() -> list:\n    return []\n";
+
+/// Elements of a tuple display picked by an index computed at run time or by an iteration, with
+/// more read below the element.
+const FLAT_PICKS: &str = r#"from lib import flat
+
+
+def itself(i):
+    return (flat(), [])[i]
+
+
+def below(i):
+    return (flat(), [[]])[i][0]
+
+
+def below_by_negative_index(i):
+    return (flat(), [[]])[i][-1]
+
+
+def iterated():
+    for x in (flat(), []):
+        return x
+
+
+def iterated_below():
+    for x in (flat(), [[]]):
+        return x[0]
+
+
+def unpacked_below(i):
+    first, _ = (flat(), [[]])[i]
+    return first[0]
+
+
+def itself_in_another_exit(i, flag):
+    t = (flat(), [])
+    if flag:
+        return t[i]
+    return t[i][0]
+
+
+def uses_itself(i):
+    itself(i).append(1)
+
+
+def uses_below(i):
+    below(i).append(1)
+
+
+def uses_below_by_negative_index(i):
+    below_by_negative_index(i).append(1)
+
+
+def uses_iterated():
+    iterated().append(1)
+
+
+def uses_iterated_below():
+    iterated_below().append(1)
+
+
+def uses_unpacked_below(i):
+    unpacked_below(i).append(1)
+
+
+def uses_other_exit(i, flag):
+    itself_in_another_exit(i, flag).append(1)
+"#;
+
+/// A computed index or an iteration over a tuple display reads each element, and what is read
+/// below the element is read of it: the shallow producer's value is protected where it is
+/// returned itself, not where one of its items is.
+#[test]
+fn mut202_a_computed_index_keeps_the_reads_below_the_element() {
+    let p = Project::new("mut202_computed_index_below");
+    p.write("pyproject.toml", FLAT_CONFIG)
+        .write("lib.py", FLAT_LIB)
+        .write("picks.py", FLAT_PICKS);
+    let diags = diagnostics(&p, &["--select", "MUT202"]);
+    let reported: Vec<&str> = diags
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        reported,
+        ["uses_itself", "uses_iterated", "uses_other_exit"],
+        "{diags:#?}"
+    );
+}
+
+const UNEVEN: &str = r#"from functools import lru_cache
+
+
+@lru_cache
+def cached_list(k):
+    return [k]
+
+
+def uneven(flag):
+    if flag:
+        return cached_list(0), []
+    return [], cached_list(1), []
+
+
+def first(flag):
+    uneven(flag)[0].append(1)
+
+
+def last(flag):
+    uneven(flag)[-1].append(1)
+
+
+def second_from_end(flag):
+    uneven(flag)[-2].append(1)
+"#;
+
+/// Tuples of different lengths at one position have a first element but no last one.
+#[test]
+fn mut114_tuples_of_different_lengths_read_no_position_from_the_end() {
+    let p = Project::new("mut114_uneven_tuples");
+    p.write("m.py", UNEVEN);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reported: Vec<&str> = diags
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["first"], "{diags:#?}");
+}

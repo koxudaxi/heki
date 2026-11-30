@@ -1548,8 +1548,9 @@ impl ItemPath {
 }
 
 /// The positions a value is read at, outermost first (`pair[1][0]` and `_, (x, _) = pair` read
-/// `pair` at `[1][0]`), with how each level reads: target unpacking or a constant subscript, and
-/// whether the index counts from the end (`pair[-1]`, the targets after a starred one).
+/// `pair` at `[1][0]`), with how each level reads: target unpacking or a constant subscript,
+/// whether the index counts from the end (`pair[-1]`, the targets after a starred one), and
+/// whether it is computed at run time (`pair[i]`, an iteration).
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -1562,6 +1563,11 @@ pub struct Projection {
     /// Bit `k`: level `k` counts from the end; the tuple's length decides its position.
     #[serde(default, skip_serializing_if = "is_zero")]
     from_end: u8,
+    /// Bit `k`: level `k` reads an element at an index computed at run time, which a tuple
+    /// display answers with each of its elements. Only while a value is walked back from a
+    /// return: [`Projection::cut_at_computed`] ends a read there before it is kept.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    computed: u8,
 }
 
 fn is_zero(bits: &u8) -> bool {
@@ -1583,6 +1589,7 @@ impl Projection {
         path: ItemPath::ROOT,
         unpacked: 0,
         from_end: 0,
+        computed: 0,
     };
 
     fn level_step(self, level: usize) -> ReturnStep {
@@ -1603,45 +1610,81 @@ impl Projection {
     }
 
     /// Each level: its index (negative: counted from the end) and its step, outermost first.
+    /// None of them is computed ([`Projection::cut_at_computed`]).
     pub fn levels(self) -> impl Iterator<Item = (i64, ReturnStep)> {
+        debug_assert_eq!(self.computed, 0);
         (self.path.indices().to_vec().into_iter().enumerate()).map(move |(level, index)| {
             let index = self.level_index(level, usize::from(index));
             (index, self.level_step(level))
         })
     }
 
-    /// The read at `index` (negative: counted from the end) by `step` (as [`subscript_step`] gives
-    /// it for an item that is no slice), then this one; none past the bounds.
-    fn after_read(self, index: i64, step: ReturnStep) -> Option<Self> {
+    /// The read at `index` (negative: counted from the end; none: computed at run time) by `step`
+    /// (as [`subscript_step`] gives it for an item that is no slice), then this one; none past
+    /// the bounds.
+    fn after_read(self, index: Option<i64>, step: ReturnStep) -> Option<Self> {
         debug_assert!(step == ReturnStep::TARGET_ITEM || step == ReturnStep::ELEMENT);
-        let distance = usize::try_from(index.unsigned_abs()).ok()?;
+        let distance = usize::try_from(index.unwrap_or(0).unsigned_abs()).ok()?;
         let path = ItemPath::ROOT.child(distance)?.then(self.path)?;
         let unpacked = self.unpacked << 1 | u8::from(step == ReturnStep::TARGET_ITEM);
-        let from_end = self.from_end << 1 | u8::from(index < 0);
+        let from_end = self.from_end << 1 | u8::from(index.is_some_and(|i| i < 0));
+        let computed = self.computed << 1 | u8::from(index.is_none());
         Some(Self {
             path,
             unpacked,
             from_end,
+            computed,
         })
     }
 
-    /// The outermost read, and the reads after it.
-    fn split_first(self) -> Option<(i64, Self)> {
+    /// The outermost read (none: computed at run time), and the reads after it.
+    fn split_first(self) -> Option<(Option<i64>, Self)> {
         let (index, path) = self.path.split_first()?;
+        let index = (self.computed & 1 == 0).then(|| self.level_index(0, index));
         Some((
-            self.level_index(0, index),
+            index,
             Self {
                 path,
                 unpacked: self.unpacked >> 1,
                 from_end: self.from_end >> 1,
+                computed: self.computed >> 1,
             },
         ))
+    }
+
+    /// The step of each level, outermost first.
+    fn level_steps(self) -> impl Iterator<Item = ReturnStep> {
+        (0..self.path.indices().len()).map(move |level| self.level_step(level))
     }
 
     /// The step from the value to what this reads of it where no tuple display decides a level:
     /// each level an item or an element of the one before.
     fn collapsed(self) -> ReturnStep {
-        (self.levels()).fold(ReturnStep::ITSELF, |acc, (_, step)| step.after(acc))
+        (self.level_steps()).fold(ReturnStep::ITSELF, |acc, step| step.after(acc))
+    }
+
+    /// The reads before the first computed level, and the step from what they read to what this
+    /// reads: a callee's tuples are read by position only up to there, and the rest is an item or
+    /// an element of whatever the position holds.
+    fn cut_at_computed(self) -> (Self, ReturnStep) {
+        if self.computed == 0 {
+            return (self, ReturnStep::ITSELF);
+        }
+        let cut = self.computed.trailing_zeros() as usize;
+        let mask = (1u8 << cut) - 1;
+        let mut at = self.path.at;
+        at[cut..].fill(0);
+        let kept = Self {
+            path: ItemPath {
+                len: u8::try_from(cut).unwrap_or(0),
+                at,
+            },
+            unpacked: self.unpacked & mask,
+            from_end: self.from_end & mask,
+            computed: 0,
+        };
+        let rest = (self.level_steps().skip(cut)).fold(ReturnStep::ITSELF, |acc, s| s.after(acc));
+        (kept, rest)
     }
 }
 
@@ -1965,10 +2008,14 @@ pub(crate) fn returned_values<'t>(
                 ..
             } if !elems.iter().any(|v| f.is_unpacked(*v)) => {
                 if let Some((index, rest)) = read.split_first() {
-                    let at = resolve_index(index, Some(elems.len()));
-                    if let Some(elem) = at.and_then(|i| elems.get(i)) {
-                        work.push(((*elem, rest, into), step));
-                    }
+                    // An index computed at run time may be any element, and what is read below
+                    // it is read of each.
+                    let at = index.map(|i| resolve_index(i, Some(elems.len())));
+                    let chosen = elems
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| at.is_none_or(|a| a == Some(*i)));
+                    work.extend(chosen.map(|(_, elem)| ((*elem, rest, into), step)));
                 } else {
                     // The value at `into` may be the tuple itself (`step.from_object`), or an
                     // element of it or a value below one (`step.from_elements`: `t[i]`, an
@@ -2000,9 +2047,19 @@ pub(crate) fn returned_values<'t>(
                 ..
             } => {
                 let derived = subscript_step(shape, inst, type_of(*obj));
-                let read = (shape.int_const(*index)).and_then(|i| read.after_read(i, derived));
+                let read = read.after_read(shape.int_const(*index), derived);
                 read.map(|read| work.push(((*obj, read, into), step)))
                     .is_some()
+            }
+            // An element of an iteration is at an index computed at run time.
+            InstKind::IterNext { iter, .. } => {
+                let read = read.after_read(None, ReturnStep::ELEMENT);
+                read.map(|read| work.push(((*iter, read, into), step)))
+                    .is_some()
+            }
+            InstKind::MakeIter { iterable, .. } => {
+                work.push(((*iterable, read, into), step));
+                true
             }
             _ => false,
         };
@@ -2015,7 +2072,6 @@ pub(crate) fn returned_values<'t>(
             work.push(((operand, Projection::NONE, into), step.after(s)));
         };
         match &inst.kind {
-            InstKind::MakeIter { iterable, .. } => push(*iterable, ReturnStep::ITSELF),
             InstKind::IterNext { iter, .. } => push(*iter, ReturnStep::ELEMENT),
             InstKind::AttrLoad { obj, .. } => push(*obj, ReturnStep::ELEMENT),
             InstKind::SubscriptLoad { obj, .. } => {
@@ -2045,6 +2101,8 @@ pub(crate) fn returned_values<'t>(
                 .and_modify(|s| *s = s.join(whole))
                 .or_insert(whole);
         }
+        let (read, rest) = read.cut_at_computed();
+        let step = step.after(rest);
         flows
             .entry(var)
             .or_default()
@@ -2056,6 +2114,7 @@ pub(crate) fn returned_values<'t>(
     });
     for fs in flows.values_mut() {
         fs.sort_unstable();
+        fs.dedup();
     }
     out.flows = flows;
     out
