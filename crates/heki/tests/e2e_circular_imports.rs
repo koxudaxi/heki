@@ -930,6 +930,12 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
         open_premises(&unnamed),
         ["pkg/b.py:5 [Installed names: not-package-code]"]
     );
+    // A suppressed failure is not reported, so it has no premises to list.
+    let suppressed = tier_project(&[(
+        "pkg/b.py",
+        "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a  # heki: ignore[IMP102]\n",
+    )]);
+    assert!(open_premises(&suppressed).is_empty());
 }
 
 /// Code of the package, or of a module it may import, that changes `sys.modules` or loads
