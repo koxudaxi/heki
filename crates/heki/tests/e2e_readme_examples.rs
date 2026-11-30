@@ -10,18 +10,21 @@ use std::path::Path;
 
 use common::{Project, repo_file, repo_root};
 
-/// The part of `doc` from `start` to `end`.
-fn between<'a>(doc: &'a str, start: &str, end: &str) -> &'a str {
+/// The part of `doc` from `start` to the first `end` after it, or to the end of `doc` when `end`
+/// is `None`.
+fn between<'a>(doc: &'a str, start: &str, end: Option<&str>) -> &'a str {
     let from = doc.find(start).unwrap_or_else(|| panic!("`{start}`"));
-    let to = doc[from..]
-        .find(end)
-        .unwrap_or_else(|| panic!("`{end}` after `{start}`"));
-    &doc[from..from + to]
+    let rest = &doc[from + start.len()..];
+    let to = end.map_or(rest.len(), |end| {
+        rest.find(end)
+            .unwrap_or_else(|| panic!("`{end}` after `{start}`"))
+    });
+    &doc[from..from + start.len() + to]
 }
 
 /// The example of the landing pages: from its heading to the sentence after its files.
 fn landing_example(doc: &str) -> &str {
-    between(doc, "\n## Example\n", "\nBoth files pass Ruff")
+    between(doc, "\n## Example\n", Some("\nBoth files pass Ruff"))
 }
 
 /// The contract example of `docs/ownership.md`.
@@ -29,7 +32,7 @@ fn ownership_example(doc: &str) -> &str {
     between(
         doc,
         "\n### Only the store changes the order\n",
-        "\nThe files pass Ruff",
+        Some("\nThe files pass Ruff"),
     )
 }
 
@@ -116,7 +119,9 @@ fn the_ownership_example_prints_what_the_page_shows() {
         .expect("the heki.toml of the example");
     for page in ["README.md", "docs/index.md"] {
         let doc = repo_file(page);
-        let section = between(&doc, "\n## Contracts (optional)\n", "\n## ");
+        // The section ends at the next heading of its level, or with the page.
+        let section = between(&doc, "\n## Contracts (optional)\n", None);
+        let section = section[1..].split("\n## ").next().unwrap();
         assert_eq!(
             fenced(section),
             [("toml", table)],
