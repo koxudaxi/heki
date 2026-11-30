@@ -8883,11 +8883,14 @@ impl<'a> Extractor<'a> {
                     true,
                 );
                 if self.special_methods {
-                    let tested = match (symbol.as_str(), call.args) {
-                        ("builtins.bool", [value]) => {
+                    // `len(*xs)` tests an item of `xs`, not `xs`.
+                    let tested = match (symbol.as_str(), call.args, call.star_from) {
+                        ("builtins.bool", [value], None) => {
                             Some(heki_ir::SpecialMethods::truth_test(*value))
                         }
-                        ("builtins.len", [value]) => Some(heki_ir::SpecialMethods::size(*value)),
+                        ("builtins.len", [value], None) => {
+                            Some(heki_ir::SpecialMethods::size(*value))
+                        }
                         _ => None,
                     };
                     self.pending_special_methods.extend(tested);

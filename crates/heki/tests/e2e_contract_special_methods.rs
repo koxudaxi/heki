@@ -309,6 +309,10 @@ def unknown(value) -> int:
     return len(value)
 
 
+def starred(r: Resolver) -> int:
+    return len(*r)
+
+
 def listed(values: Listed, item) -> bool:
     return item in values
 
