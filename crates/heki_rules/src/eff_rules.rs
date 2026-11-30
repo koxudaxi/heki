@@ -60,7 +60,13 @@ fn has_decorator(s: &EffectSummary, name: &str) -> bool {
 }
 
 /// Default context relaxations: CLI commands (`click` / `typer`), ASGI lifespans, and tests.
-fn relaxed(s: &EffectSummary, key: &FuncKey, unit: &ModuleUnit<'_>, relax_tests: bool) -> bool {
+/// `relax_tests`: the test files of the project when `relax-async-in-tests` is on.
+fn relaxed(
+    s: &EffectSummary,
+    key: &FuncKey,
+    unit: &ModuleUnit<'_>,
+    relax_tests: Option<&heki_env::TestFiles>,
+) -> bool {
     let name = key.qualname.rsplit('.').next().unwrap_or(&key.qualname);
     if has_decorator(s, "command") {
         return true;
@@ -68,7 +74,9 @@ fn relaxed(s: &EffectSummary, key: &FuncKey, unit: &ModuleUnit<'_>, relax_tests:
     if has_decorator(s, "asynccontextmanager") && name.contains("lifespan") {
         return true;
     }
-    relax_tests && heki_effect::code_kind::is_test_code(&key.qualname, &unit.input.rel_path)
+    relax_tests.is_some_and(|tests| {
+        heki_effect::code_kind::is_test_code(&key.qualname, &unit.input.rel_path, tests)
+    })
 }
 
 /// The code of a boundary report: `EFF105` for the file system, `EFF101` otherwise.
@@ -187,7 +195,7 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     {
         return;
     }
-    let relax_tests = cx.config.lint.relax_async_in_tests.unwrap_or(true);
+    let relax_tests = cx.relax_tests();
     let mut eff101: Vec<BoundaryReport> = Vec::new();
     let mut eff105: Vec<BoundaryReport> = Vec::new();
     // The boundaries of the checked files: all of them for `heki check`, the edited one for

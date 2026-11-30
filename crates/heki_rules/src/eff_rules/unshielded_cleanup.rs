@@ -79,7 +79,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
             continue;
         }
         let key = CheckContext::key(unit, f);
-        if code_kind::is_test_code(&key.qualname, &unit.input.rel_path) {
+        if code_kind::is_test_code(&key.qualname, &unit.input.rel_path, &cx.config.test_files) {
             continue;
         }
         let cleanups = cleanups_of(f, unit.source, &tcx, cx.decls);

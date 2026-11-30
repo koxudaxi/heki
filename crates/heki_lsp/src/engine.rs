@@ -633,9 +633,9 @@ impl Workspace {
         };
         check_project(&[], &env.cfg, &env.kb, &index, &selection, &extras)
             .map_err(EngineError::Rules)?;
-        let guarded = selection
-            .is_enabled("EFF117")
-            .then(|| heki_rules::GuardedView::of(&index, decls.completed(), &env.root));
+        let guarded = selection.is_enabled("EFF117").then(|| {
+            heki_rules::GuardedView::of(&index, decls.completed(), &env.root, &env.cfg.test_files)
+        });
         let stale_writes = if selection.is_enabled("MUT111") {
             stale_writes_by_file(&index, decls.completed(), &env.kb, |_| true)
         } else {
@@ -1051,7 +1051,12 @@ impl Workspace {
         let Some(before) = &self.guarded else {
             return Vec::new();
         };
-        let now = heki_rules::GuardedView::of(&self.index, self.decls.completed(), &self.env.root);
+        let now = heki_rules::GuardedView::of(
+            &self.index,
+            self.decls.completed(),
+            &self.env.root,
+            &self.env.cfg.test_files,
+        );
         let affected: Vec<PathBuf> = if before.guards_differ(&now) {
             self.index.files.keys().cloned().collect()
         } else {

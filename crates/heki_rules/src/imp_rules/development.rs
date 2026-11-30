@@ -54,7 +54,7 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 continue;
             }
             let rel = cx.rel_path(path);
-            let place = if is_test_module(&rel) {
+            let place = if is_test_module(&rel, &cx.config.test_files) {
                 "test code outside the package"
             } else {
                 "a module outside the source roots"

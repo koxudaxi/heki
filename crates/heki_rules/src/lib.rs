@@ -1487,7 +1487,7 @@ pub fn check_project(
     };
     let guarded = selection
         .is_enabled("EFF117")
-        .then(|| GuardedView::of(index, decls, extras.layout.root));
+        .then(|| GuardedView::of(index, decls, extras.layout.root, &config.test_files));
     let per_unit: Vec<Vec<Diagnostic>> = units
         .par_iter()
         .map(|u| {
@@ -1581,6 +1581,13 @@ pub(crate) fn declared_contracts(
 }
 
 impl<'a> CheckContext<'a> {
+    /// The project's test files when `relax-async-in-tests` (on by default) leaves test code alone.
+    pub fn relax_tests(&self) -> Option<&'a heki_env::TestFiles> {
+        (self.config.lint.relax_async_in_tests)
+            .unwrap_or(true)
+            .then_some(&self.config.test_files)
+    }
+
     /// A context over the project's declarations and summaries, with no unit to check: what the
     /// rules' matchers compile from the configuration.
     fn of_declarations(

@@ -15,7 +15,7 @@ pub use defaults::with_defaults;
 pub use fold::{ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedGroup, included_files};
 pub use problem::{Docs, Explain, Problem, Setting};
 pub use published::{SCHEMA_SITE, published_schema};
-pub use pytest_settings::{PYTEST_SETTINGS_FILES, pytest_discovery_open};
+pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
 pub use stdlib::is_stdlib_module;
 
 use serde::{Deserialize, Serialize};
@@ -1063,6 +1063,10 @@ pub struct HekiConfig {
     /// by the loaders, not a `[tool.heki]` key).
     #[serde(skip)]
     pub declared: Option<Declared>,
+    /// The test files the project's pytest settings name ([`TestFiles::read`]; read at the
+    /// project root, not a `[tool.heki]` key).
+    #[serde(skip)]
+    pub test_files: TestFiles,
 }
 
 /// The members one workspace table lists (`[tool.uv.workspace]`, the `workspace` of a Hatch
@@ -2169,6 +2173,7 @@ writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
             project_name: None,
             workspaces: Vec::new(),
             declared: None,
+            test_files: TestFiles::default(),
         };
         let table = toml::Table::try_from(&all).unwrap();
         let mut keys: Vec<&str> = table.keys().map(String::as_str).collect();
