@@ -210,6 +210,9 @@ the installed release changed, and the changelog on GitHub lists every release.
 - Without paths, `heki check` checks every `.py` and `.pyi` file under the current directory.
 - Discovery skips hidden files and directories, the paths `exclude` and `extend-exclude` match,
   and the entries of `.gitignore` (inside a Git repository), `.ignore`, and `.hekiignore` files.
+  A pattern of `exclude` matches the path or any of its components (`app.py` also leaves out
+  `pkg/app.py`); a leading `./` anchors it to the project root (`./app.py` leaves out the root file only), and a
+  leading `/` is an absolute path (`/app.py` leaves out nothing), as in Ruff.
 - Ignore files apply from the top of the Git working tree that holds the project root down, as
   Git reads them: `.gitignore`, `.git/info/exclude`, and the global excludes file
   (`core.excludesFile`) only inside a working tree, and a nested working tree with its own.
@@ -1710,9 +1713,11 @@ writes, and changes of their parameters) counts for none. An entry whose module 
 whose value holds none, matches nothing ([Entries that match
 nothing](#entries-that-match-nothing)).
 
-`pkg.passes:PassSpec(when)<lambda>` names the lambdas of the module `pkg.passes` passed to the
-parameter `when` of the callable `PassSpec`, by keyword or at the position the callable's
-signature gives `when`, wherever the call is (in a display, a module constant, a function).
+`pkg.passes:PassSpec(when)<lambda>` names the lambdas written in the module `pkg.passes`, the
+module whose code holds the lambdas and the calls, passed to the parameter `when` of the callable
+`PassSpec`, by keyword or at the position the callable's signature gives `when`, wherever in that
+module the call is (in a display, a module constant, a function). `PassSpec` itself may be
+defined in another module.
 `PassSpec` is named as the module names it (`PassSpec`, `specs.PassSpec`) or by its full dotted
 name, and the call names it directly; a lambda bound to a local first counts when the call passes
 that local. The parentheses tell this form from `MODULE:VALUE:<lambda>`, so no entry of that

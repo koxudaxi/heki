@@ -103,7 +103,8 @@ questions, analyzes the project as `heki check` and `heki recommend` do, and wri
   from `requires-python` and the keys `heki recommend` proposes (experimental), commented
   out: `heki check` reports what it reported before until you remove the `#` of a key.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
-  only new reports fail.
+  only new reports fail. A file that does not parse is named in `extend-exclude`, so that the
+  baseline is written and `heki check` passes over it; the summary lists these files.
 - When you set up the coding agents, the [Agent Skill](coding-agents.md#agent-skill-experimental)
   (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
   `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so

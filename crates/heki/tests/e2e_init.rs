@@ -573,22 +573,167 @@ fn the_skill_is_installed_for_each_agent_named() {
 }
 
 #[test]
-fn files_that_cannot_be_analyzed_leave_the_baseline_out() {
+fn files_that_cannot_be_analyzed_are_excluded_and_the_baseline_is_written() {
     let p = Project::new("init_syntax_error");
     p.write("app.py", BLOCKING);
     p.write("broken.py", "def (:\n");
-    let (code, _, stderr) = p.heki(&["init", "--yes"]);
-    assert_eq!(code, 2, "{stderr}");
-    assert!(p.read("heki.toml").starts_with(HEADER));
-    assert!(!p.read("heki.toml").contains("baseline"));
-    assert!(!p.dir.join("heki-baseline.toml").exists());
+    p.write("data/a[1].py", "class A:\n    def f(self\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(
+        config.contains(
+            "baseline = \"heki-baseline.toml\"\n# files that do not parse\nextend-exclude = [\"./broken.py\", \"./data/a[[]1[]].py\"]\n"
+        ),
+        "{config}"
+    );
+    assert!(p.dir.join("heki-baseline.toml").exists());
     assert!(
         stderr.contains(
-            "error: baseline `heki-baseline.toml` not written: 1 file(s) could not be analyzed\n"
+            "heki.toml excludes 2 file(s) that do not parse (`extend-exclude`): ./broken.py, ./data/a[[]1[]].py\n"
         ),
         "{stderr}"
     );
-    assert!(stderr.contains("broken.py"), "{stderr}");
+    // The configuration holds: `heki check` finds the baseline's reports and no file error.
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("syntax error"), "{stderr}");
+}
+
+#[test]
+fn a_root_file_that_does_not_parse_leaves_the_same_name_below_checked() {
+    let p = Project::new("init_root_exclude");
+    p.write("app.py", "def (:\n");
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/app.py", BLOCKING);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        p.read("heki.toml")
+            .contains("extend-exclude = [\"./app.py\"]")
+    );
+    // `pkg/app.py` is still analyzed: its reports are in the baseline, and `app.py` is no error.
+    assert!(p.read("heki-baseline.toml").contains("pkg/app.py"));
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("syntax error"), "{stderr}");
+}
+
+/// As in Ruff: `./app.py` is anchored to the project root, `/app.py` is an absolute path that no
+/// project file has, and `app.py` matches at any depth.
+#[test]
+fn a_leading_dot_slash_anchors_an_exclude_pattern_and_a_leading_slash_is_absolute() {
+    for (pattern, checked) in [
+        ("./app.py", vec!["pkg/app.py"]),
+        ("/app.py", vec!["app.py", "pkg/app.py"]),
+        ("app.py", vec![]),
+    ] {
+        let p = Project::new("init_exclude_forms");
+        p.write("app.py", "def (:\n");
+        p.write("pkg/__init__.py", "");
+        p.write("pkg/app.py", "def (:\n");
+        p.write("heki.toml", &format!("extend-exclude = [\"{pattern}\"]\n"));
+        let (_, _, stderr) = p.heki(&["check"]);
+        for file in ["app.py", "pkg/app.py"] {
+            let seen = stderr
+                .lines()
+                .any(|l| l.starts_with(&format!("error: {file}:")));
+            assert_eq!(seen, checked.contains(&file), "{pattern} {file}: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn the_baseline_is_of_the_project_without_the_files_that_do_not_parse() {
+    let p = Project::new("init_baseline_after_exclusion");
+    // While `time.py` is analyzed, `time` is the project's module and `time.sleep` blocks nothing
+    // known; left out, it is the standard library's.
+    p.write("time.py", "def (:\n");
+    p.write("app.py", BLOCKING);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(p.read("heki-baseline.toml").contains("EFF101"));
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_the_name_of_a_file_that_does_not_parse_is_escaped() {
+    let p = Project::new("init_backslash_exclude");
+    p.write("app.py", BLOCKING);
+    p.write("a\\b.py", "def (:\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(p.read("heki.toml").contains("extend-exclude"));
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_is_not_excluded_and_keeps_the_exit_code() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let p = Project::new("init_unreadable");
+    p.write("app.py", BLOCKING);
+    p.write("latin.py", "");
+    std::fs::write(p.dir.join("latin.py"), b"x = '\xe9'\n").unwrap();
+    p.write("locked.py", "x = 1\n");
+    let locked = p.dir.join("locked.py");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--baseline"]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(code, 2, "{stderr}");
+    assert!(!p.read("heki.toml").contains("extend-exclude"));
+    assert!(stderr.contains("baseline"), "{stderr}");
+}
+
+#[test]
+fn fixture_data_folders_are_no_proposed_source_roots() {
+    let p = Project::new("init_fixture_data_src");
+    p.write("pkg/__init__.py", "");
+    p.write("tests/test_a.py", "import pkg\n");
+    p.write("tests/data/expected/main/__init__.py", "x = 1\n");
+    p.write("tests/data/expected/main/x.py", "x = 1\n");
+    p.write(
+        "tests/data/input/proj/app.py",
+        "import sub.mod\nimport main.x\n",
+    );
+    p.write("tests/data/input/proj/sub/mod.py", "v = 1\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        !p.read("heki.toml").contains("src"),
+        "{}",
+        p.read("heki.toml")
+    );
+}
+
+#[test]
+fn a_data_subpackage_of_the_real_package_stays_in_src() {
+    let p = Project::new("init_data_subpackage_lib");
+    p.write("lib/app/__init__.py", "");
+    p.write("lib/app/data/__init__.py", "ROWS = []\n");
+    p.write("lib/app/main.py", "from app.data import ROWS\n");
+    p.write("tests/test_a.py", "import app.main\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let text = p.read("heki.toml");
+    assert!(text.contains("src = [\"lib\"]"), "{text}");
+}
+
+#[test]
+fn the_instruction_section_names_no_rule() {
+    let p = Project::new("init_section_general");
+    p.write("app.py", BLOCKING);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--agents-md"]);
+    assert_eq!(code, 0, "{stderr}");
+    let text = p.read("AGENTS.md");
+    assert!(
+        text.contains("- Then write a test that keeps the fixed behaviour.\n"),
+        "{text}"
+    );
+    assert!(!text.contains("batching"), "{text}");
 }
 
 #[test]

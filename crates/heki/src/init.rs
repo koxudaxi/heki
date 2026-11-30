@@ -16,7 +16,8 @@ use anyhow::Result;
 use heki_diagnostics::{BaselineVersion, Diagnostic, RatchetBaseline, baseline_counts};
 use heki_env::{ConfigLayout, Docs, HekiConfig, Problem, PythonVersion};
 use heki_rules::project::{
-    Facts, FileError, Indexed, Project, ProjectOptions, baseline_key, find_root,
+    Facts, FileError, FileErrorKind, Indexed, Project, ProjectOptions, baseline_key, find_root,
+    rel_posix,
 };
 use heki_rules::recommend::{Advice, Request, block::Block, recommend};
 use heki_rules::{RuleSelection, Selectors};
@@ -51,7 +52,7 @@ const SECTION: &str = "<!-- heki:begin -->
 - For each diagnostic, read its `help` and `heki rule <rule_code>`, and fix the root cause its
   `related` entries lead to. A `heuristic` one can be wrong about the code: confirm it first.
 - Warnings are in the JSON at exit code 0: read a non-empty JSON even then.
-- Then write a test that keeps the fixed behaviour (batching: one sparse key, and past the bind limit).
+- Then write a test that keeps the fixed behaviour.
 - When what a function does is in question, `heki inspect <function> --callers` shows who calls
   it, what it changes, and the effects it reaches.
 - A report that names a contract means the code crossed a wall the maintainers declared: change
@@ -89,7 +90,9 @@ struct Plan {
     advice: Option<Advice>,
     /// The instruction files that keep the section they have.
     kept: Vec<PathBuf>,
-    /// What makes the run exit with 2 though it writes the rest: files that cannot be analyzed.
+    /// The files that do not parse, which the configuration excludes (`extend-exclude`).
+    excluded: Vec<String>,
+    /// What makes the run exit with 2 though it writes the rest: files that cannot be read.
     problems: Vec<Problem>,
 }
 
@@ -133,6 +136,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         before: &before,
         target_version,
         baseline: false,
+        excluded: &[],
         proposed: None,
     };
     let baseline_choice = on_off(args.baseline, args.no_baseline);
@@ -140,6 +144,21 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         Some(analyze(&root, &config_path, &base.text())?)
     } else {
         None
+    };
+    let excluded = analysis
+        .as_ref()
+        .map(|analysis| unparsable(&root, &analysis.project.errors))
+        .unwrap_or_default();
+    // What the baseline and the advice record is what `heki check` finds with the exclusions
+    // written: a file left out no longer resolves its module name.
+    let analysis = if excluded.is_empty() {
+        analysis
+    } else {
+        let config = Config {
+            excluded: &excluded,
+            ..base.clone()
+        };
+        Some(analyze(&root, &config_path, &config.text())?)
     };
     let mut problems = Vec::new();
     let baseline = match (&analysis, baseline_choice) {
@@ -161,7 +180,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     }
     let advice = match analysis {
         Some(analysis) => {
-            problems.extend(failure::of_files(&analysis.project.errors));
+            problems.extend(failure::of_files(unread(&analysis.project.errors)));
             if run_recommend {
                 Some(advise(&root, analysis)?)
             } else {
@@ -172,6 +191,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     };
     let text = Config {
         baseline: baseline.is_some(),
+        excluded: &excluded,
         proposed: advice.as_ref().map(|a| &a.block),
         ..base
     }
@@ -199,13 +219,48 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         skills,
         advice,
         kept,
+        excluded,
         problems,
     })
 }
 
+/// The errors of files that could not be read, which stay reported: only a syntax error is a
+/// reason to exclude a file.
+fn unread(errors: &[FileError]) -> impl Iterator<Item = &FileError> {
+    errors.iter().filter(|e| e.kind != FileErrorKind::Syntax)
+}
+
+/// The project-relative paths of the files that do not parse, sorted, as the glob patterns that
+/// name exactly them. The leading `./` anchors a pattern to the project root, so that `./app.py`
+/// does not also exclude `pkg/app.py`.
+fn unparsable(root: &Path, errors: &[FileError]) -> Vec<String> {
+    let names: std::collections::BTreeSet<String> = errors
+        .iter()
+        .filter(|e| e.kind == FileErrorKind::Syntax)
+        .map(|e| {
+            let rel = rel_posix(&e.path, root);
+            let mut pattern = String::from("./");
+            for c in rel.chars() {
+                // A one-character class matches the character itself; unlike a backslash, it
+                // means the same on Windows, where a backslash separates path components.
+                if "*?[]{}".contains(c) {
+                    pattern.extend(['[', c, ']']);
+                } else {
+                    if c == '\\' {
+                        pattern.push('\\');
+                    }
+                    pattern.push(c);
+                }
+            }
+            pattern
+        })
+        .collect();
+    names.into_iter().collect()
+}
+
 /// The baseline of the reports of `analysis`, when it has some: as `choice` says, else the
-/// answer to the third question. Files that cannot be analyzed leave the baseline out, with a
-/// problem, as `heki check --update-baseline` does.
+/// answer to the third question. The files that cannot be analyzed are excluded by the
+/// configuration, so they leave no entry out.
 fn baseline(
     root: &Path,
     analysis: &Analysis,
@@ -218,9 +273,9 @@ fn baseline(
     if reports == 0 {
         return Ok(None);
     }
-    let errors = analysis.project.errors.len();
-    if errors > 0 {
-        problems.push(not_written("baseline", &shown_path(&path), errors));
+    let unread = unread(&analysis.project.errors).count();
+    if unread > 0 {
+        problems.push(not_written("baseline", &shown_path(&path), unread));
         return Ok(None);
     }
     let wanted = match choice {
@@ -297,6 +352,13 @@ fn summarize(plan: &Plan, dry_run: bool) {
         ));
     }
     let shown_config = shown_text(&plan.root.join(plan.file));
+    if !plan.excluded.is_empty() {
+        lines.push(format!(
+            "{shown_config} excludes {} file(s) that do not parse (`extend-exclude`): {}",
+            plan.excluded.len(),
+            plan.excluded.join(", ")
+        ));
+    }
     for other in plan.existing.iter().filter(|name| **name != plan.file) {
         let shown = shown_text(&plan.root.join(other));
         let other = if *other == PYPROJECT {
@@ -537,12 +599,15 @@ fn config_file(
 }
 
 /// The configuration `heki init` writes.
+#[derive(Clone)]
 struct Config<'a> {
     layout: ConfigLayout,
     /// What the file holds before the settings: the rest of a `pyproject.toml`.
     before: &'a str,
     target_version: Option<PythonVersion>,
     baseline: bool,
+    /// The files that cannot be analyzed, as glob patterns.
+    excluded: &'a [String],
     /// The keys `heki recommend` proposes, written commented out.
     proposed: Option<&'a Block>,
 }
@@ -566,6 +631,16 @@ impl Config<'_> {
         }
         if self.baseline {
             let _ = writeln!(out, "baseline = \"{BASELINE_FILE}\"");
+        }
+        if !self.excluded.is_empty() {
+            let names: Vec<String> = (self.excluded.iter())
+                .map(|name| toml_edit::Value::from(name.as_str()).to_string())
+                .collect();
+            let _ = writeln!(
+                out,
+                "# files that do not parse\nextend-exclude = [{}]",
+                names.join(", ")
+            );
         }
         if let Some(block) = self.proposed.filter(|b| !b.toml.is_empty()) {
             // The keys of the settings table itself go below this file's header of it.
