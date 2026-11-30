@@ -1,7 +1,11 @@
 """Generate `docs/llms.txt` and `docs/llms-full.txt` from the `zensical.toml` navigation.
 
-See https://llmstxt.org/ for the format: `llms.txt` lists every page with a one-line
-description, `llms-full.txt` holds the text of every page.
+See https://llmstxt.org/ for the format. `llms.txt` starts with a quick reference (the commands,
+the exit codes, and the contract tables, each with the first sentence of its section in the CLI
+reference or the configuration page), lists every page of the navigation with a one-line
+description, and lists the exact rules that run by default. `llms-full.txt` holds the text of the
+navigation's pages, without the contributors' Development page; the rule catalog is one of them,
+and each rule's own page stays at its URL.
 
 Usage:
     python scripts/build_llms_txt.py
@@ -20,6 +24,18 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 LLMS = DOCS / "llms.txt"
 LLMS_FULL = DOCS / "llms-full.txt"
+CLI_REFERENCE = DOCS / "cli-reference.md"
+CONFIGURATION = DOCS / "configuration.md"
+# Pages `llms.txt` lists but `llms-full.txt` leaves out: how to build and change heki itself.
+NOT_IN_FULL = frozenset({"development.md"})
+# The commands of the quick reference that are a `heki check` option, in this order.
+CHECK_OPTIONS = ("--fix", "--diff", "--touched", "--baseline", "--heuristic", "--output-format")
+COMMAND_HEADING = re.compile(r"^## `(heki [a-z -]+)`$", re.MULTILINE)
+# A row of the table of contract kinds at the top of the configuration page's Contracts section.
+CONTRACT_ROW = re.compile(r"^\| \[`([a-z-]+)`\]\(#[a-z-]+\) \| ([^|]+) \| ([^|]+) \|", re.MULTILINE)
+EXIT_CODE = re.compile(r"`(\d)` (.+?)(?=, `\d` |\.$)")
+# The rule pages' metadata line of an exact rule that runs by default.
+DEFAULT_EXACT = " · Exact · Enabled by default · "
 # Lines that start something other than prose: admonitions, content tabs, HTML, tables, lists,
 # headings, quotes, and images.
 NOT_PROSE = ("!!!", "===", "<", "|", "-", "* ", "#", ">", "[![", "![")
@@ -74,7 +90,9 @@ def paragraphs(text: str):
 def description(text: str) -> str:
     """The first sentence of a page's prose that does not only introduce a block (`...:`)."""
     for paragraph in paragraphs(text):
-        plain = LINK.sub(r"\1", paragraph).replace("`", "").replace("**", "")
+        # Bold markers go, but not a `**` inside code (`{**d, ...}`).
+        parts = LINK.sub(r"\1", paragraph).split("`")
+        plain = "".join(p if i % 2 else p.replace("**", "") for i, p in enumerate(parts))
         sentence = SENTENCE_END.split(plain, maxsplit=1)[0]
         if not sentence.endswith(":"):
             return sentence.rstrip(".")
@@ -143,21 +161,116 @@ def walk(nav: list, section: str, out: list[tuple[str, str, str]]) -> None:
                 walk(value, name, out)
 
 
+def sections(text: str, heading: re.Pattern[str]) -> list[tuple[str, str]]:
+    """`(name, text)` of each section of `text` that `heading` starts, up to the next heading of
+    the same or a higher level."""
+    found = list(heading.finditer(text))
+    out = []
+    for m in found:
+        level = m.group(0).split(" ", 1)[0]
+        rest = text[m.end() :]
+        end = re.search(rf"^#{{1,{len(level)}}} ", rest, re.MULTILINE)
+        out.append((m.group(1), rest[: end.start()] if end else rest))
+    return out
+
+
+def help_lines(section: str) -> list[str]:
+    """The lines of the first `text` block of a CLI reference section: a command's `--help`."""
+    block = section.split("```text\n", 1)[1].split("\n```", 1)[0]
+    return block.splitlines()
+
+
+def option_help(lines: list[str], option: str) -> str:
+    """The first sentence of an option's help: the line after the one that names it."""
+    for i, line in enumerate(lines):
+        flags = line.strip().split(" <", 1)[0].split(", ")
+        if line.startswith("  ") and option in flags:
+            return SENTENCE_END.split(lines[i + 1].strip(), maxsplit=1)[0].rstrip(".")
+    raise SystemExit(f"{CLI_REFERENCE.relative_to(ROOT)}: `heki check` has no option {option}")
+
+
+def escape_cells(text: str) -> str:
+    return text.replace("|", "\\|")
+
+
+def table(header: tuple[str, str], rows: list[tuple[str, str]]) -> list[str]:
+    return [
+        f"| {header[0]} | {header[1]} |",
+        "| --- | --- |",
+        *(f"| {a} | {escape_cells(b)} |" for a, b in rows),
+    ]
+
+
+def quick_reference() -> list[str]:
+    """The commands (with the main options of `heki check`), the exit codes, and the contract
+    tables, from the CLI reference and the configuration page."""
+    cli = GENERATED_MARK.sub("", CLI_REFERENCE.read_text(encoding="utf-8"))
+    commands = dict(sections(cli, COMMAND_HEADING))
+    rows = []
+    for name, section in commands.items():
+        if name == "heki":
+            continue
+        rows.append((f"`{name}`", help_lines(section)[0].rstrip(".")))
+        if name == "heki check":
+            lines = help_lines(section)
+            rows += [(f"`heki check {o}`", option_help(lines, o)) for o in CHECK_OPTIONS]
+    exit_line = next(line for line in cli.splitlines() if line.startswith("Exit codes: `"))
+    exits = [(f"`{code}`", meaning) for code, meaning in EXIT_CODE.findall(exit_line)]
+    configuration = CONFIGURATION.read_text(encoding="utf-8")
+    contracts = configuration.split("\n## Contracts\n", 1)[1].split("\n### ", 1)[0]
+    tables = [
+        (f"`{name}`", f"{declares.strip()} ({rule.strip()})")
+        for name, declares, rule in CONTRACT_ROW.findall(contracts)
+    ]
+    if not tables:
+        raise SystemExit(f"{CONFIGURATION.relative_to(ROOT)}: no table of contract kinds")
+    return [
+        "## Quick reference",
+        "",
+        *table(("Command", "What it does"), rows),
+        "",
+        *table(("Exit code", "Meaning"), exits),
+        "",
+        "Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.",
+        "",
+        *table(("Contract table", "What it declares"), tables),
+    ]
+
+
+def default_rules(site: str) -> list[str]:
+    """The exact rules that run by default, each with its page's description."""
+    entries = []
+    for page in sorted((DOCS / "rules").glob("*.md")):
+        text = GENERATED_MARK.sub("", page.read_text(encoding="utf-8"))
+        if DEFAULT_EXACT not in text:
+            continue
+        summary = text.split(DEFAULT_EXACT, 1)[1].split("\n\n", 1)[1]
+        entries.append(
+            f"- [{title(text, page.name)}]({page_url(site, f'rules/{page.name}')}): {description(summary)}"
+        )
+    return [
+        "## Default rules",
+        "",
+        *entries,
+        "",
+        f"The [rule catalog]({page_url(site, 'rules/index.md')}) lists every rule, and "
+        "`heki rule <CODE>` prints the page of one.",
+    ]
+
+
 def build() -> tuple[str, str]:
     project = tomllib.loads((ROOT / "zensical.toml").read_text(encoding="utf-8"))["project"]
     site = project["site_url"].rstrip("/")
     repo = project["repo_url"].rstrip("/")
     pages: list[tuple[str, str, str]] = []
     walk(project["nav"], "Docs", pages)
-    rules = sorted(p for p in (DOCS / "rules").glob("*.md") if p.name != "index.md")
-    pages += [("Rules", "", f"rules/{p.name}") for p in rules]
 
     head = [f"# {project['site_name']}", "", f"> {project['site_description']}", ""]
     full = list(head)
     # One heading per section: the nav puts top-level pages between its sections.
-    sections: dict[str, list[str]] = {}
+    nav_sections: dict[str, list[str]] = {}
     for section, name, path in pages:
-        entries = sections.setdefault(section, [])
+        entries = nav_sections.setdefault(section, [])
         if is_external(path):
             entries.append(f"- [{name or path}]({path})")
             continue
@@ -166,11 +279,14 @@ def build() -> tuple[str, str]:
         page_title = name or title(text, path)
         desc = description(text.split("\n", 1)[1] if text.startswith("# ") else text)
         entries.append(f"- [{page_title}]({page_url(site, path)}): {desc}")
+        if path in NOT_IN_FULL:
+            continue
         body = absolute_links(text.strip(), path, site, repo)
         full += ["", "---", "", f"Source: {page_url(site, path)}", "", body, ""]
-    index = list(head)
-    for section, entries in sections.items():
+    index = [*head, *quick_reference()]
+    for section, entries in nav_sections.items():
         index += ["", f"## {section}", "", *entries]
+    index += ["", *default_rules(site)]
     return "\n".join(index).strip() + "\n", "\n".join(full).strip() + "\n"
 
 

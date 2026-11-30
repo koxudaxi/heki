@@ -1,11 +1,50 @@
 # heki
 
-> Static checker for Python that tracks side effects and mutations across function calls.
+> A static checker for Python, written in Rust, that follows calls across files and enforces the boundaries your project declares.
 
+## Quick reference
+
+| Command | What it does |
+| --- | --- |
+| `heki check` | Check Python files or directories for blocking calls, mutations, imports, and broken contracts |
+| `heki check --fix` | Apply `safe` + `unconditional` fixes (`OPT101`/`OPT102`) |
+| `heki check --diff` | Preview fixes as a unified diff without writing files |
+| `heki check --touched` | Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option) |
+| `heki check --baseline` | Ratchet baseline TOML file (line-number-independent) |
+| `heki check --heuristic` | Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`) |
+| `heki check --output-format` | Output format: `full`, or `github` in GitHub Actions (`GITHUB_ACTIONS=true`); `HEKI_OUTPUT_FORMAT` sets it when the option is not given |
+| `heki server` | Start the incremental Language Server Protocol (LSP) server |
+| `heki rule` | Explain a rule, its Proof Obligations, and counterexamples (`ruff rule` style) |
+| `heki snapshot` | Manage interprocedural effect summary snapshots (`MUT103`) |
+| `heki assumptions` | List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project |
+| `heki inspect` | Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts) |
+| `heki recommend` | Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it writes no file) |
+| `heki init` | Experimental: set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options |
+| `heki skill install` | Copy the Agent Skill this heki was built with into the coding agent's skills directory |
+| `heki version` | Print the version of this heki, and with `--changelog` what this release changed |
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | no diagnostic that fails the run (warnings and heuristic reports are reported without failing it) |
+| `1` | an exact `error` diagnostic, or any diagnostic with `--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is used (or a refused `--update-baseline`, or pending `--diff` changes) |
+| `2` | configuration / I/O / syntax errors |
+
+Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
+
+| Contract table | What it declares |
+| --- | --- |
+| `write-owners` | who may write an attribute (`MUT201`; `MUT205` with `unresolved = "report"`) |
+| `read-owners` | who may read an attribute (`MUT203`; `MUT206` with `unresolved = "report"`) |
+| `call-owners` | who may call a function or construct a class (`MUT204`; `MUT207` with `unresolved = "report"`) |
+| `effect-boundaries` | what a scope must not reach: I/O, writes, reads, or calls (`EFF201`) |
+| `readonly-returns` | results every caller shares (`MUT202`) |
+| `invalidation` | writes that must be announced (`MUT208`) |
+| `import-boundaries` | which modules a module may import (experimental) (`IMP201`; `IMP202` with `unresolved = "report"`) |
+| `path-boundaries` | which files below a directory a scope must not read, copy, or list (experimental) (`EFF202`) |
 
 ## Docs
 
-- [Overview](https://heki.koxudaxi.dev/): 🧱 heki (壁, Japanese for "wall") checks the semantics of Python code
+- [Overview](https://heki.koxudaxi.dev/): heki (壁, Japanese for "wall") is a static checker for Python, written in Rust
 - [Installation](https://heki.koxudaxi.dev/installation/): heki is a single executable: its Python package ships only that executable and installs no Python dependencies into your environment
 - [Getting Started](https://heki.koxudaxi.dev/getting-started/): This page runs heki on a project, reads a diagnostic, applies a fix, and picks the rules
 - [Rules](https://heki.koxudaxi.dev/rules/): heki has 56 rules in four families
@@ -35,61 +74,19 @@
 
 - [Editors (LSP)](https://heki.koxudaxi.dev/lsp/): heki server (alias heki lsp) is a Language Server Protocol server on stdin / stdout: it shows heki's diagnostics and fixes while you edit, with the results heki check reports
 
-## Rules
+## Default rules
 
-- [async-blocking-call (EFF101)](https://heki.koxudaxi.dev/rules/async-blocking-call/): Family: Execution Effects (EFF) · Exact · Enabled by default · Severity error (a bug) · No automatic fix
-- [async-blocking-fs (EFF105)](https://heki.koxudaxi.dev/rules/async-blocking-fs/): Family: Execution Effects (EFF) · Exact · Opt-in · Severity warning (slower code) · No automatic fix
-- [async-def-as-sync-callback (EFF115)](https://heki.koxudaxi.dev/rules/async-def-as-sync-callback/): Family: Execution Effects (EFF) · Heuristic · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [cached-property-stale-mutation (MUT101)](https://heki.koxudaxi.dev/rules/cached-property-stale-mutation/): Family: Mutation & State (MUT) · Exact · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [cached-property-stale-read (MUT111)](https://heki.koxudaxi.dev/rules/cached-property-stale-read/): Family: Mutation & State (MUT) · Exact · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [cached-result-mutation (MUT114)](https://heki.koxudaxi.dev/rules/cached-result-mutation/): Family: Mutation & State (MUT) · Exact · Enabled by default · Severity error (a bug) · No automatic fix
-- [call-owner-violation (MUT204)](https://heki.koxudaxi.dev/rules/call-owner-violation/): Family: Mutation & State (MUT) · Heuristic · Runs when its contract is declared · Severity error (a bug) · No automatic fix
-- [change-lost-on-new-object (MUT119)](https://heki.koxudaxi.dev/rules/change-lost-on-new-object/): Family: Mutation & State (MUT) · Exact · Enabled by default · Severity error (a bug) · No automatic fix
-- [circular-import-failure (IMP102)](https://heki.koxudaxi.dev/rules/circular-import-failure/): Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [conditional-ownership-mutation (MUT112)](https://heki.koxudaxi.dev/rules/conditional-ownership-mutation/): Family: Mutation & State (MUT) · Heuristic · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [development-code-import (IMP104)](https://heki.koxudaxi.dev/rules/development-code-import/): Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [development-dependency-at-import-time (IMP301)](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/): Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [effect-boundary-violation (EFF201)](https://heki.koxudaxi.dev/rules/effect-boundary-violation/): Family: Execution Effects (EFF) · Heuristic · Runs when its contract is declared · Severity error (a bug) · No automatic fix
-- [exclusive-object-fanout (EFF110)](https://heki.koxudaxi.dev/rules/exclusive-object-fanout/): Family: Execution Effects (EFF) · Heuristic · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [generator-never-iterated (EFF116)](https://heki.koxudaxi.dev/rules/generator-never-iterated/): Family: Execution Effects (EFF) · Exact · Enabled by default · Severity warning (a bug that is rarely harmful) · No automatic fix
-- [hash-attr-mutation (MUT107)](https://heki.koxudaxi.dev/rules/hash-attr-mutation/): Family: Mutation & State (MUT) · Heuristic · Opt-in · Severity error (a bug) · No automatic fix
-- [immutable-quadratic-concat (OPT103)](https://heki.koxudaxi.dev/rules/immutable-quadratic-concat/): Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity warning (slower code) · No automatic fix
-- [import-boundary-violation (IMP201)](https://heki.koxudaxi.dev/rules/import-boundary-violation/): Family: Imports (IMP) · Heuristic · Runs when its contract is declared · Experimental · Severity error (a bug) · No automatic fix
-- [import-cycle (IMP101)](https://heki.koxudaxi.dev/rules/import-cycle/): Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity warning (a bug that is rarely harmful) · No automatic fix
-- [iterated-container-mutation (MUT113)](https://heki.koxudaxi.dev/rules/iterated-container-mutation/): Family: Mutation & State (MUT) · Heuristic · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [iterator-double-consumption (MUT106)](https://heki.koxudaxi.dev/rules/iterator-double-consumption/): Family: Mutation & State (MUT) · Heuristic · Opt-in · Severity error (a bug) · No automatic fix
-- [list-front-insert (OPT121)](https://heki.koxudaxi.dev/rules/list-front-insert/): Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity warning (slower code) · Proven-safe suggestion (--fix --include-size-dependent)
-- [list-front-pop (OPT120)](https://heki.koxudaxi.dev/rules/list-front-pop/): Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity warning (slower code) · Proven-safe suggestion (--fix --include-size-dependent)
-- [list-quadratic-concat (OPT101)](https://heki.koxudaxi.dev/rules/list-quadratic-concat/): Family: Complexity Rewrites (OPT) · Exact · Enabled by default · Severity warning (slower code) · Safe fix (--fix)
-- [lock-or-tx-held-across-io (EFF106)](https://heki.koxudaxi.dev/rules/lock-or-tx-held-across-io/): Family: Execution Effects (EFF) · Heuristic · Opt-in · Severity error (a bug) · No automatic fix
-- [lock-reacquired-while-held (EFF109)](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/): Family: Execution Effects (EFF) · Exact · Enabled by default · Severity error (a bug) · No automatic fix
-- [loop-carried-concat (DATA101)](https://heki.koxudaxi.dev/rules/loop-carried-concat/): Family: Data Pipelines (DATA) · Exact · Enabled by default · Severity warning (slower code) · No automatic fix
-- [loop-db-query (EFF103)](https://heki.koxudaxi.dev/rules/loop-db-query/): Family: Execution Effects (EFF) · Exact · Enabled by default · Severity warning (slower code) · No automatic fix
-- [loop-invariant-container-rebuild (OPT130)](https://heki.koxudaxi.dev/rules/loop-invariant-container-rebuild/): Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity warning (slower code) · Proven-safe suggestion (--fix --include-size-dependent)
-- [loop-linear-dedup (OPT111)](https://heki.koxudaxi.dev/rules/loop-linear-dedup/): Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity warning (slower code) · Proven-safe suggestion (--fix --include-size-dependent)
-- [loop-linear-list-lookup (OPT112)](https://heki.koxudaxi.dev/rules/loop-linear-list-lookup/): Family: Complexity Rewrites (OPT) · Heuristic · Off by default · Severity warning (slower code) · No automatic fix
-- [loop-linear-membership (OPT110)](https://heki.koxudaxi.dev/rules/loop-linear-membership/): Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity warning (slower code) · Proven-safe suggestion (--fix --include-size-dependent)
-- [loop-unpooled-client (EFF102)](https://heki.koxudaxi.dev/rules/loop-unpooled-client/): Family: Execution Effects (EFF) · Exact · Enabled by default · Severity warning (slower code) · No automatic fix
-- [nested-loop-equijoin (OPT113)](https://heki.koxudaxi.dev/rules/nested-loop-equijoin/): Family: Complexity Rewrites (OPT) · Exact · Enabled by default · Severity warning (slower code) · No automatic fix
-- [optional-dependency-at-import-time (IMP302)](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/): Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [path-boundary-violation (EFF202)](https://heki.koxudaxi.dev/rules/path-boundary-violation/): Family: Execution Effects (EFF) · Heuristic · Runs when its contract is declared · Experimental · Severity error (a bug) · No automatic fix
-- [read-owner-violation (MUT203)](https://heki.koxudaxi.dev/rules/read-owner-violation/): Family: Mutation & State (MUT) · Heuristic · Runs when its contract is declared · Severity error (a bug) · No automatic fix
-- [readonly-param-mutation (MUT110)](https://heki.koxudaxi.dev/rules/readonly-param-mutation/): Family: Mutation & State (MUT) · Exact · Enabled by default · Severity warning (a bug that is rarely harmful) · No automatic fix
-- [readonly-return-mutation (MUT202)](https://heki.koxudaxi.dev/rules/readonly-return-mutation/): Family: Mutation & State (MUT) · Heuristic · Runs when its contract is declared · Severity error (a bug) · No automatic fix
-- [readonly-type-mutation (MUT108)](https://heki.koxudaxi.dev/rules/readonly-type-mutation/): Family: Mutation & State (MUT) · Heuristic · Opt-in · Severity error (a bug) · No automatic fix
-- [readonly-view-mutation (MUT120)](https://heki.koxudaxi.dev/rules/readonly-view-mutation/): Family: Mutation & State (MUT) · Heuristic · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [recursion-error-as-value (EFF114)](https://heki.koxudaxi.dev/rules/recursion-error-as-value/): Family: Execution Effects (EFF) · Heuristic · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [sentinel-lost-in-deepcopy (MUT118)](https://heki.koxudaxi.dev/rules/sentinel-lost-in-deepcopy/): Family: Mutation & State (MUT) · Heuristic · Off by default · Severity error (a bug) · Unsafe fix (--fix --unsafe-fixes)
-- [set-dict-quadratic-merge (OPT102)](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/): Family: Complexity Rewrites (OPT) · Exact · Enabled by default · Severity warning (slower code) · Safe fix (--fix)
-- [set-order-output (EFF112)](https://heki.koxudaxi.dev/rules/set-order-output/): Family: Execution Effects (EFF) · Heuristic · Opt-in · Experimental · Severity error (a bug) · No automatic fix
-- [shallow-copy-nested-mutation (MUT115)](https://heki.koxudaxi.dev/rules/shallow-copy-nested-mutation/): Family: Mutation & State (MUT) · Heuristic · Opt-in · Severity error (a bug) · No automatic fix
-- [summary-effect-regression (MUT103)](https://heki.koxudaxi.dev/rules/summary-effect-regression/): Family: Mutation & State (MUT) · Heuristic · Opt-in · Severity error (a bug) · No automatic fix
-- [unlocked-write-of-guarded-state (EFF117)](https://heki.koxudaxi.dev/rules/unlocked-write-of-guarded-state/): Family: Execution Effects (EFF) · Heuristic · Off by default · Severity error (a bug) · No automatic fix
-- [unresolved-guarded-call (MUT207)](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/): Family: Mutation & State (MUT) · Heuristic · Runs when its contract is declared · Severity error (a bug) · No automatic fix
-- [unresolved-guarded-import (IMP202)](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/): Family: Imports (IMP) · Heuristic · Runs when its contract is declared · Experimental · Severity error (a bug) · No automatic fix
-- [unresolved-guarded-read (MUT206)](https://heki.koxudaxi.dev/rules/unresolved-guarded-read/): Family: Mutation & State (MUT) · Heuristic · Runs when its contract is declared · Severity error (a bug) · No automatic fix
-- [unresolved-guarded-write (MUT205)](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/): Family: Mutation & State (MUT) · Heuristic · Runs when its contract is declared · Severity error (a bug) · No automatic fix
-- [unretained-async-task (EFF107)](https://heki.koxudaxi.dev/rules/unretained-async-task/): Family: Execution Effects (EFF) · Heuristic · Opt-in · Severity error (a bug) · No automatic fix
-- [unshielded-cleanup-checkpoint (EFF118)](https://heki.koxudaxi.dev/rules/unshielded-cleanup-checkpoint/): Family: Execution Effects (EFF) · Heuristic · Off by default · Severity error (a bug) · No automatic fix
-- [write-owner-violation (MUT201)](https://heki.koxudaxi.dev/rules/write-owner-violation/): Family: Mutation & State (MUT) · Heuristic · Runs when its contract is declared · Severity error (a bug) · No automatic fix
-- [write-without-invalidation (MUT208)](https://heki.koxudaxi.dev/rules/write-without-invalidation/): Family: Mutation & State (MUT) · Heuristic · Runs when its contract is declared · Severity error (a bug) · No automatic fix
+- [async-blocking-call (EFF101)](https://heki.koxudaxi.dev/rules/async-blocking-call/): A call in async def that always runs a network, database, subprocess, or sleep call that waits on the event loop; its heuristic reports, a call that can reach a blocking call
+- [cached-result-mutation (MUT114)](https://heki.koxudaxi.dev/rules/cached-result-mutation/): Changing in place the list, dict, or set that a functools.lru_cache / functools.cache function returned (the cache hands the same object to later calls with the same arguments), directly or through the functions that return it
+- [change-lost-on-new-object (MUT119)](https://heki.koxudaxi.dev/rules/change-lost-on-new-object/): An in-place change of a builtin container applied to a new object that nothing else holds and no name keeps (list(xs).sort(), env = os.environ.copy().update(...), obj.settings[k] = v with a getter returning a new dict): the change is lost when the statement ends
+- [generator-never-iterated (EFF116)](https://heki.koxudaxi.dev/rules/generator-never-iterated/): A call of a generator function whose generator nothing iterates (a statement, a value only tested for truth, a function handed to a thread, an atexit handler, or a filter predicate), so its body does not run
+- [list-quadratic-concat (OPT101)](https://heki.koxudaxi.dev/rules/list-quadratic-concat/): Unconditionally profitable list quadratic concatenation (x = x + [e] -> x.append(e))
+- [lock-reacquired-while-held (EFF109)](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/): A non-reentrant lock (threading.Lock, asyncio.Lock) taken again, directly or through a call, while it is held (the thread or task waits for itself)
+- [loop-carried-concat (DATA101)](https://heki.koxudaxi.dev/rules/loop-carried-concat/): Loop-carried quadratic pandas.concat / numpy.vstack / numpy.append accumulation
+- [loop-db-query (EFF103)](https://heki.koxudaxi.dev/rules/loop-db-query/): A loop over data whose every iteration sends a database statement; its heuristic reports, a loop that can run a database query on every iteration
+- [loop-unpooled-client (EFF102)](https://heki.koxudaxi.dev/rules/loop-unpooled-client/): A loop over data whose every iteration makes an unpooled HTTP/DB/RPC client or a sessionless request; its heuristic reports, a loop that can make one on every iteration
+- [nested-loop-equijoin (OPT113)](https://heki.koxudaxi.dev/rules/nested-loop-equijoin/): Size-dependent nested-loop equi-join (for a in A: for b in B: if a.k == b.k) -> dict index
+- [readonly-param-mutation (MUT110)](https://heki.koxudaxi.dev/rules/readonly-param-mutation/): Handing a Sequence / Mapping / AbstractSet / ReadOnly parameter, as itself, to a function whose body (or a helper's) changes it in place at a named line
+- [set-dict-quadratic-merge (OPT102)](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/): Unconditionally profitable set/dict quadratic merge ({**d, ...} with d first)
+
+The [rule catalog](https://heki.koxudaxi.dev/rules/) lists every rule, and `heki rule <CODE>` prints the page of one.

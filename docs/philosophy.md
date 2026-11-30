@@ -129,3 +129,8 @@ so heki reports the code that breaks the expectation.
 
 The [Rust table](ownership.md#if-you-know-rust) on State Ownership and Mutation maps each Rust
 idea to the closest heki rule and says how Python differs.
+
+## Name
+
+*heki* is 壁, "wall", in its Sino-Japanese (*on*) reading, the one used in compounds such as
+防火壁 (*bōkaheki*, "firewall"). On its own the character is usually read *kabe*.

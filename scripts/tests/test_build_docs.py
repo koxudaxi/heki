@@ -1,6 +1,6 @@
 """Tests of `build_docs.py`'s checks of the rule certainties and of the tables it writes into
 `docs/precision.md`: every exact rule has a certification free of false claims, and every rule
-says what a report states.
+says what a report states. The release pins and the landing pages' line budgets are checked too.
 
 The other checks run end to end in `crates/heki/tests/e2e_experimental.rs`; these are tested on
 rules given here.
@@ -192,6 +192,17 @@ def test_a_pin_in_a_page_the_release_does_not_rewrite_fails(monkeypatch) -> None
         "docs/index.md: pins `heki==`, which a release does not rewrite (add the page to "
         "PACKAGE_PIN_DOCS in scripts/set_release_versions.py)"
     ]
+
+
+def test_a_landing_page_longer_than_its_budget_fails(monkeypatch, tmp_path: Path) -> None:
+    assert build_docs.landing_pages_over_budget() == []
+    page = tmp_path / "index.md"
+    page.write_text("line\n" * 91, encoding="utf-8")
+    monkeypatch.setattr(build_docs, "LANDING_PAGE_BUDGETS", {page: 90})
+    monkeypatch.setattr(build_docs, "shown", lambda path: path.name)
+    assert build_docs.landing_pages_over_budget() == ["index.md: 91 lines, budget 90"]
+    monkeypatch.setattr(build_docs, "LANDING_PAGE_BUDGETS", {page: 91})
+    assert build_docs.landing_pages_over_budget() == []
 
 
 def rare_rule(code: str = "EFF120", consequence: str = "bug", reports: int = 4, bugs: int | None = None) -> dict:

@@ -506,6 +506,14 @@ $ python scripts/build_llms_txt.py                          # llms.txt / llms-fu
 $ uv run --only-group docs --isolated zensical serve
 ```
 
+- Documentation budget. `README.md` stays within 120 lines and `docs/index.md` within 90, and
+  `build_docs.py --check` fails past them. A new feature, command, option, contract key, rule, or
+  knowledge-base detail goes only into the reference or guide page that covers it, never as a new
+  bullet or table row on the landing pages.
+- `llms.txt` holds a quick reference (the commands, the exit codes, and the contract tables, each
+  with the first sentence of its section in `cli-reference.md` or `configuration.md`), every page
+  of the navigation, and the exact rules that run by default. `llms-full.txt` holds the text of
+  the navigation's pages except Development; each rule's page stays at its URL.
 - Rule documentation lives in `crates/heki_rules/rule-docs/<CODE>.md`: `heki rule <CODE>` prints
   it, and the generator copies it into `docs/rules/`. CI fails when the generated pages are
   stale.

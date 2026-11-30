@@ -211,7 +211,8 @@ standard to every change on every run, whatever the model or person making the c
 ## Architecture rules with agents
 
 Do not describe the architecture in the project's `AGENTS.md` or `CLAUDE.md`. Declare it as
-[contracts](configuration.md#contracts) and let `heki check` enforce it. Three lines are enough:
+[contracts](configuration.md#contracts) and let `heki check` enforce it. An agent can miss a
+rule written in its instructions, but not one that `heki check` enforces. Three lines are enough:
 
 > After editing Python, run `heki check`.
 > A report that names a contract means the code crossed a wall the maintainers declared: change the
@@ -622,4 +623,4 @@ and use its diagnostics, related information, and code actions directly, as edit
 | File | Content |
 | ---- | ------- |
 | [llms.txt](llms.txt) | an index of every page, with a one-line description |
-| [llms-full.txt](llms-full.txt) | the full text of every page, including all rules |
+| [llms-full.txt](llms-full.txt) | the full text of every page for users and the rule catalog (each rule's page stays at its URL, and `heki rule <CODE>` prints it) |
