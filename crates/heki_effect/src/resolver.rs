@@ -3490,8 +3490,9 @@ pub struct ProjectDecls {
     /// Canonical fqns of module globals another project module may grow or rebinds
     /// (`ModuleDecls::grown_globals`).
     grown_elsewhere: FxHashSet<String>,
-    /// Those another project module rebinds or deletes (`ModuleDecls::rebound_globals`), a
-    /// test module excluded.
+    /// Those a project module rebinds or deletes through the module object or a dotted name
+    /// (`ModuleDecls::rebound_globals`; their own module's patch of its name included), a test
+    /// module excluded.
     rebound_elsewhere: FxHashSet<String>,
     /// Those a test module rebinds, deletes, or patches ([`ModuleDecls::test_module`]): bound
     /// again for the code of test modules alone ([`Asker::Tests`]).
@@ -4141,8 +4142,8 @@ impl ProjectDecls {
         self.protocol_classes = self.declared_protocols();
         self.protocols = self.protocol_implementations();
         self.grown_elsewhere = self.globals_changed_elsewhere(|m| &m.grown_globals);
-        self.rebound_elsewhere = self.globals_changed_elsewhere(|m| m.rebound_globals_if(false));
-        self.rebound_in_tests = self.globals_changed_elsewhere(|m| m.rebound_globals_if(true));
+        self.rebound_elsewhere = self.globals_rebound(|m| m.rebound_globals_if(false));
+        self.rebound_in_tests = self.globals_rebound(|m| m.rebound_globals_if(true));
         self.forget_class_reads();
         self.getattr_called = (self
             .globals_changed_elsewhere(|m| &m.getattr_loads)
@@ -4205,18 +4206,40 @@ impl ProjectDecls {
     }
 
     /// The canonical fqns of the globals that another module than their owner lists in
-    /// `changed` (`ModuleDecls::grown_globals`, `ModuleDecls::rebound_globals`).
+    /// `changed` (`ModuleDecls::grown_globals`, `ModuleDecls::getattr_loads`).
     fn globals_changed_elsewhere(
         &self,
         changed: impl Fn(&ModuleDecls) -> &BTreeSet<String>,
+    ) -> FxHashSet<String> {
+        self.globals_listed(changed, |owner, m| owner.module_name != m.module_name)
+    }
+
+    /// The canonical fqns of the globals that any module, their owner included, lists in
+    /// `changed` (`ModuleDecls::rebound_globals`). The owner's own entries come from a store
+    /// through the module object or a patch of a dotted name (`mock.patch("pkg.mod.run")`,
+    /// `@patch.object(Local, "run")`), which the module's stores by name
+    /// ([`ModuleDecls::rebound_definitions`]) do not show.
+    fn globals_rebound(
+        &self,
+        changed: impl Fn(&ModuleDecls) -> &BTreeSet<String>,
+    ) -> FxHashSet<String> {
+        self.globals_listed(changed, |_, _| true)
+    }
+
+    /// The canonical fqns of the module globals that a module `m` lists in `changed`, where
+    /// `counts(owner, m)` holds of the global's module.
+    fn globals_listed(
+        &self,
+        changed: impl Fn(&ModuleDecls) -> &BTreeSet<String>,
+        counts: impl Fn(&ModuleDecls, &ModuleDecls) -> bool,
     ) -> FxHashSet<String> {
         let mut out = FxHashSet::default();
         for m in self.modules.values() {
             for fqn in changed(m) {
                 let fqn = self.canonical(fqn);
-                if self.split_module(&fqn).is_some_and(|(owner, rest)| {
-                    owner.module_name != m.module_name && !rest.is_empty()
-                }) {
+                if (self.split_module(&fqn))
+                    .is_some_and(|(owner, rest)| !rest.is_empty() && counts(owner, m))
+                {
                     out.insert(fqn);
                 }
             }
@@ -4232,8 +4255,9 @@ impl ProjectDecls {
         self.grown_elsewhere.contains(&fqn) || self.rebound_elsewhere_canonical(&fqn, asker)
     }
 
-    /// Whether another project module rebinds or deletes the module global `fqn` (a string
-    /// its own module binds once is then no constant), for a read in the code `asker` names.
+    /// Whether a project module rebinds or deletes the module global `fqn` through the module
+    /// object or a dotted name (a string its own module binds once is then no constant), for a
+    /// read in the code `asker` names.
     pub fn rebound_elsewhere(&self, fqn: &str, asker: Asker) -> bool {
         self.rebound_elsewhere_canonical(&self.canonical(fqn), asker)
     }

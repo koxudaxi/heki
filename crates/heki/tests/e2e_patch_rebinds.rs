@@ -335,6 +335,101 @@ fn a_patch_of_another_object_keeps_the_single_target() {
     }
 }
 
+/// Helpers of the test module `tests/test_adapter.py` itself, after `HEAD`: `wait` waits on
+/// the event loop of `test_wait` (line 30), `Waiter.get` on that of `test_get` (line 34).
+const OWN: &str = r#"import time
+
+
+def wait():
+    time.sleep(1)
+
+
+class Waiter:
+    def get(self):
+        time.sleep(1)
+
+
+async def test_wait():
+    wait()
+
+
+async def test_get():
+    Waiter().get()
+
+
+"#;
+
+const OWN_WAIT: (&str, u64, &str) = ("tests/test_adapter.py", 30, "exact");
+const OWN_GET: (&str, u64, &str) = ("tests/test_adapter.py", 34, "exact");
+
+/// A module's patch of its own function or class attribute, named by a string target or by a
+/// decorator's argument, binds the name again for the module's calls as its own store does; a
+/// patch of another of its names keeps them.
+#[test]
+fn a_patch_of_the_modules_own_name_binds_it_again() {
+    let own = |name: &str, binding: &str| found(&project(name, "", &format!("{OWN}{binding}")));
+    let none = own("own_none", "");
+    let mut all = ALL.to_vec();
+    all.extend([OWN_WAIT, OWN_GET]);
+    assert_eq!(none, eff101(&all));
+    let binds_again = |name: &str, assignment: &str, patches: &[(&str, &str)]| {
+        let assigned = own(&format!("own_{name}_assigned"), assignment);
+        assert_ne!(assigned, none, "{name}");
+        for (case, patch) in patches {
+            assert_eq!(own(case, patch), assigned, "{case}");
+        }
+    };
+    binds_again(
+        "wait",
+        "def test_it():\n    global wait\n    wait = fake\n",
+        &[
+            (
+                "own_wait_with",
+                "def test_it():\n    with mock.patch(\"tests.test_adapter.wait\", fake):\n        pass\n",
+            ),
+            (
+                "own_wait_decorator",
+                "@patch(\"tests.test_adapter.wait\", fake)\ndef test_it():\n    pass\n",
+            ),
+            (
+                "own_wait_monkeypatch",
+                "def test_it(monkeypatch):\n    monkeypatch.setattr(\"tests.test_adapter.wait\", fake)\n",
+            ),
+        ],
+    );
+    binds_again(
+        "get",
+        "def test_it():\n    Waiter.get = fake\n",
+        &[
+            (
+                "own_get_decorator",
+                "@patch.object(Waiter, \"get\", fake)\ndef test_it():\n    pass\n",
+            ),
+            (
+                "own_get_with",
+                "def test_it():\n    with mock.patch(\"tests.test_adapter.Waiter.get\", fake):\n        pass\n",
+            ),
+            (
+                "own_get_object_with",
+                "def test_it():\n    with mock.patch.object(Waiter, \"get\", fake):\n        pass\n",
+            ),
+        ],
+    );
+    let kept = [
+        (
+            "own_other_name",
+            "def test_it():\n    with mock.patch(\"tests.test_adapter.other\", fake):\n        pass\n",
+        ),
+        (
+            "own_other_method",
+            "@patch.object(Waiter, \"put\", fake)\ndef test_it():\n    pass\n",
+        ),
+    ];
+    for (case, patch) in kept {
+        assert_eq!(own(case, patch), none, "{case}");
+    }
+}
+
 /// `pkg.settings.QUIET` is `0`, a sleep of no time, until some module binds it again; the
 /// production coroutine reads it on line 7 of `pkg/use.py`, the test on line 7 of
 /// `tests/test_use.py`.

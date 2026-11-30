@@ -1250,12 +1250,15 @@ impl Project {
 
     /// Analyze the files with `cfg` from now on, as `heki check` would with that configuration
     /// in the same file: its catalog is rebuilt from its `[[ecosystem]]` entries. Returns the
-    /// configuration it replaces. `src` and `target-version` must stay as they were: the module
-    /// names and the parse follow them.
+    /// configuration it replaces. `src`, `target-version` and the pytest settings must stay as
+    /// they were: the module names, the parse and which files are test modules
+    /// ([`ParsedFile::test_module`]) follow them.
     pub fn set_config(&mut self, cfg: HekiConfig) -> Result<HekiConfig, ProjectError> {
         debug_assert!(
-            cfg.src == self.env.cfg.src && cfg.target_version == self.env.cfg.target_version,
-            "the module names and the parse follow `src` and `target-version`"
+            cfg.src == self.env.cfg.src
+                && cfg.target_version == self.env.cfg.target_version
+                && cfg.test_files == self.env.cfg.test_files,
+            "the module names, the parse and the test modules follow `src`, `target-version` and the pytest settings"
         );
         self.env.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
         Ok(std::mem::replace(&mut self.env.cfg, cfg))
