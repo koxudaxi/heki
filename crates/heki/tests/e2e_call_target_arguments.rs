@@ -1933,3 +1933,40 @@ fn a_pydantic_builder_constructs_its_receivers_class_from_the_values_it_takes() 
         ]
     );
 }
+
+/// A call of a library function that an external target and a bare `*(...)` target both cover
+/// extracts its argument constants once for both: the entries of the mapping it unpacks are
+/// taken from the function's budget once per call, so both targets match every call
+/// where the budget covers one extraction of each call but not two.
+#[test]
+fn a_library_call_covered_by_two_targets_takes_its_mapping_entries_from_the_budget_once() {
+    const WIDTH: usize = 1000;
+    const CALLS: usize = 100;
+    let entries: Vec<String> = std::iter::once("\"sep\": \"#\"".to_owned())
+        .chain((0..WIDTH).map(|i| format!("\"k{i}\": {i}")))
+        .collect();
+    let mut lines = vec![
+        "def unpack(text: str):".to_owned(),
+        format!("    extra = {{{}}}", entries.join(", ")),
+    ];
+    lines.extend((0..CALLS).map(|_| "    text.split(**extra)".to_owned()));
+    let p = Project::new("call_target_arguments_budget_once");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"a\"\ntargets = ['builtins.str.split(sep=\"#\")']\n\n[[tool.heki.call-owners]]\nname = \"b\"\ntargets = ['*(sep=\"#\")']\n",
+    )
+    .write("m.py", &(lines.join("\n") + "\n"));
+    let found = reports(&p);
+    let of = |owner: &str| {
+        found
+            .iter()
+            .filter(|r| r.4.ends_with(&format!("call owners of `{owner}`")))
+            .count()
+    };
+    assert_eq!(
+        (of("a"), of("b")),
+        (CALLS, CALLS),
+        "{} reports",
+        found.len()
+    );
+}
