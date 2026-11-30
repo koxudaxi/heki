@@ -66,7 +66,7 @@ pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
 };
 pub use forwarded::{ForwardedReturn, ForwardingCall};
-pub use handed::{CalledMember, HandingCall};
+pub use handed::{CalledItem, CalledMember, HandingCall};
 pub(crate) use handed::{own_params, sole_param};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
@@ -1839,14 +1839,37 @@ pub struct ModuleDecls {
     /// knows nothing it defines ([`Self::unread_module`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
+    /// The facts few declarations have ([`SparseDecls`]); `None` when the module has none, so a
+    /// module pays one pointer for all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sparse: Option<Box<SparseDecls>>,
+}
+
+/// What few declarations of a module have, which live in one table of the module rather than in
+/// a slot of every declaration ([`ModuleDecls::sparse`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SparseDecls {
     /// The parameters of the module's functions and the fields of its classes ([`InitField`])
     /// annotated `Callable[[A, B], R]` (after `Optional` / `| None` and quotes), of the
-    /// definitions [`Self::functions`] and [`Self::classes`] keep, with the classes each gives
-    /// the parameters of a lambda passed there ([`Self::callable_classes`]), sorted by site,
-    /// owner, and name. Few declarations have one, so they live here rather than in a slot of
-    /// every declaration ([`Self::lambda_classes`] reads them). `None` when there is none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub callable_annotations: Option<Box<[CallableAnnotation]>>,
+    /// definitions [`ModuleDecls::functions`] and [`ModuleDecls::classes`] keep, with the
+    /// classes each gives the parameters of a lambda passed there
+    /// ([`ModuleDecls::callable_classes`]), sorted by site, owner, and name
+    /// ([`ModuleDecls::lambda_classes`] reads them).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub callable_annotations: Box<[CallableAnnotation]>,
+    /// The items of parameters the module's functions call (`checks[0](node)`), as
+    /// [`FunctionDecl::calls_params`] decides their calls, by function: a call binding a tuple
+    /// display there runs the element at the item's position. Sorted by qualname, each
+    /// function's items sorted, each once.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub called_items: Box<[FunctionItems]>,
+}
+
+/// The items one function calls of its parameters ([`SparseDecls::called_items`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FunctionItems {
+    pub qualname: Box<str>,
+    pub items: Box<[CalledItem]>,
 }
 
 /// The entries of a table ([`ModuleDecls::tables`]): each string key with the type of its value
@@ -2325,7 +2348,10 @@ impl ModuleDecls {
         owner: &str,
         name: &str,
     ) -> CallableClasses {
-        let annotations = self.callable_annotations.as_deref().unwrap_or_default();
+        let annotations = self
+            .sparse
+            .as_deref()
+            .map_or(&[][..], |s| &s.callable_annotations);
         let at = annotations
             .binary_search_by(|a| (a.site, &*a.owner, &*a.name).cmp(&(site, owner, name)));
         at.map_or_else(
@@ -2334,12 +2360,36 @@ impl ModuleDecls {
         )
     }
 
-    /// Add `found` to [`Self::callable_annotations`], keeping them sorted.
+    /// The items the function `qualname` calls of its parameters ([`SparseDecls::called_items`]).
+    pub(crate) fn calls_items(&self, qualname: &str) -> &[CalledItem] {
+        let all = self.sparse.as_deref().map_or(&[][..], |s| &s.called_items);
+        all.binary_search_by(|f| (*f.qualname).cmp(qualname))
+            .map_or(&[], |i| &all[i].items)
+    }
+
+    /// Set the items the functions call of their parameters ([`SparseDecls::called_items`]),
+    /// given by function in sorted order.
+    pub(super) fn set_called_items(
+        &mut self,
+        by_function: impl IntoIterator<Item = FunctionItems>,
+    ) {
+        let all: Box<[FunctionItems]> = by_function.into_iter().collect();
+        if !all.is_empty() {
+            self.sparse.get_or_insert_with(Box::default).called_items = all;
+        }
+    }
+
+    /// Add `found` to [`SparseDecls::callable_annotations`], keeping them sorted.
     fn add_callable_annotations(&mut self, found: impl IntoIterator<Item = CallableAnnotation>) {
-        let mut all = (self.callable_annotations.take()).map_or_else(Vec::new, Vec::from);
+        let mut found = found.into_iter().peekable();
+        if found.peek().is_none() {
+            return;
+        }
+        let sparse = self.sparse.get_or_insert_with(Box::default);
+        let mut all = Vec::from(std::mem::take(&mut sparse.callable_annotations));
         all.extend(found);
         all.sort_by(|a, b| (a.site, &a.owner, &a.name).cmp(&(b.site, &b.owner, &b.name)));
-        self.callable_annotations = (!all.is_empty()).then(|| all.into_boxed_slice());
+        sparse.callable_annotations = all.into_boxed_slice();
     }
 
     /// [`Self::resolve_annotation_ty`] for an annotation of a local of a function that binds
@@ -7339,6 +7389,11 @@ impl ProjectDecls {
         })
     }
 
+    pub(crate) fn function_calls_items(&self, key: &FuncKey) -> &[CalledItem] {
+        self.module(&key.module)
+            .map_or(&[], |m| m.calls_items(&key.qualname))
+    }
+
     pub fn function_decl(&self, key: &FuncKey) -> Option<&FunctionDecl> {
         self.module(&key.module)?
             .functions
@@ -11613,7 +11668,7 @@ fn tuple_source(
 }
 
 /// The parameters of `f` annotated `Callable[[A, B], R]`
-/// ([`ModuleDecls::callable_annotations`]).
+/// ([`SparseDecls::callable_annotations`]).
 fn callable_params_of(f: &IrFunction, decls: &ModuleDecls) -> Vec<CallableAnnotation> {
     (f.params.iter())
         .filter(|p| !p.is_vararg && !p.is_kwarg)
@@ -13150,7 +13205,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     abc_registrations: BTreeMap::new(),
     global_capacities: BTreeMap::new(),
     unread: false,
-    callable_annotations: None,
+    sparse: None,
 };
 
 impl<'a> TypeCtx<'a> {

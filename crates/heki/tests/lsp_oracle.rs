@@ -2833,6 +2833,9 @@ const PATHS_HELPERS: &str = "def call(fn):\n    return fn()\n";
 const PATHS_BRANCH: &str =
     "def call(fn, enabled: bool = True):\n    if enabled:\n        return fn()\n    return None\n";
 const PATHS_USE: &str = "from pkg.paths_defs import fetch\nfrom pkg.paths_helpers import call\n\n\nasync def use():\n    call(fetch)\n";
+const PATHS_ON: &str =
+    "from pkg.paths_helpers import call\n\n\ndef hand_on(fn):\n    return call(fn)\n";
+const PATHS_USE_ON: &str = "from pkg.paths_defs import fetch\nfrom pkg.paths_on import hand_on\n\n\nasync def use():\n    hand_on(fetch)\n";
 
 /// A helper of another module calls the function it is handed on every path, so the caller's
 /// report is exact (`EffectSummary::param_calls`); the helper's call moves under a test of an
@@ -2874,6 +2877,86 @@ fn steps_handed_paths() -> Vec<Step> {
             vec![save("pkg/paths_helpers.py", PATHS_HELPERS)],
         )
         .present(EXACT),
+        Step::new(
+            "a helper of a third module hands the function on to the helper",
+            vec![
+                Action::Create("pkg/paths_on.py", PATHS_ON.to_owned()),
+                save("pkg/paths_use.py", PATHS_USE_ON),
+            ],
+        )
+        .present(EXACT),
+        Step::new(
+            "the second helper's call moves under a test of its input",
+            vec![save("pkg/paths_helpers.py", PATHS_BRANCH)],
+        )
+        .present(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "the second helper calls the function on every path again",
+            vec![save("pkg/paths_helpers.py", PATHS_HELPERS)],
+        )
+        .present(EXACT),
+    ]
+}
+
+const ITEM_DEFS: &str =
+    "import time\n\n\ndef slow():\n    time.sleep(1)\n\n\ndef quiet():\n    pass\n";
+const ITEM_FIRST: &str = "def run(checks):\n    checks[0]()\n";
+const ITEM_SECOND: &str = "def run(checks):\n    checks[1]()\n";
+const ITEM_USE: &str = "from pkg.item_defs import quiet, slow\nfrom pkg.item_helpers import run\n\n\nasync def use():\n    run((slow, quiet))\n";
+const ITEM_ON: &str =
+    "from pkg.item_helpers import run\n\n\ndef hand_on(checks):\n    run(checks)\n";
+const ITEM_USE_ON: &str = "from pkg.item_defs import quiet, slow\nfrom pkg.item_on import hand_on\n\n\nasync def use():\n    hand_on((slow, quiet))\n";
+
+/// A helper of another module calls an item of the tuple it is handed
+/// (`SparseDecls::called_items`), so the caller passing a tuple display runs the element there:
+/// the waiting one at the first position (`EFF101`), not the one at the second; the helper calls
+/// the second item, then the first again. A function of a third module hands the tuple on to the
+/// helper, whose item it so calls too, while the helper moves between the items.
+fn steps_handed_items() -> Vec<Step> {
+    const USE: &[(&str, &str)] = &[("pkg/item_use.py", "EFF101 [heuristic]")];
+    const EITHER: &[(&str, &str)] = &[
+        ("pkg/item_use.py", "EFF101"),
+        ("pkg/item_use.py", "EFF101 [heuristic]"),
+    ];
+    vec![
+        Step::new(
+            "a helper of another module calls the first item of the tuple it is handed",
+            vec![
+                Action::Create("pkg/item_defs.py", ITEM_DEFS.to_owned()),
+                Action::Create("pkg/item_helpers.py", ITEM_FIRST.to_owned()),
+                Action::Create("pkg/item_use.py", ITEM_USE.to_owned()),
+            ],
+        )
+        .present(USE),
+        Step::new(
+            "the helper calls the second item",
+            vec![save("pkg/item_helpers.py", ITEM_SECOND)],
+        )
+        .absent(EITHER),
+        Step::new(
+            "the helper calls the first item again",
+            vec![save("pkg/item_helpers.py", ITEM_FIRST)],
+        )
+        .present(USE),
+        Step::new(
+            "a function of a third module hands the tuple on to the helper",
+            vec![
+                Action::Create("pkg/item_on.py", ITEM_ON.to_owned()),
+                save("pkg/item_use.py", ITEM_USE_ON),
+            ],
+        )
+        .present(USE),
+        Step::new(
+            "the helper the tuple is handed on to calls the second item",
+            vec![save("pkg/item_helpers.py", ITEM_SECOND)],
+        )
+        .absent(EITHER),
+        Step::new(
+            "the helper the tuple is handed on to calls the first item again",
+            vec![save("pkg/item_helpers.py", ITEM_FIRST)],
+        )
+        .present(USE),
     ]
 }
 
@@ -2897,8 +2980,9 @@ const HAND_ON_USE: &str = "import time\n\nfrom pkg import hand_on_each\n\n\ndef 
 /// (`FunctionDecl::decorator_objects`).
 fn steps_handed_members() -> Vec<Step> {
     const USE: &[(&str, &str)] = &[("pkg/member_use.py", "EFF101 [heuristic]")];
-    const WALK: &[(&str, &str)] = &[("pkg/walker_use.py", "EFF101 [heuristic]")];
-    const HAND_ON: &[(&str, &str)] = &[("pkg/hand_on_use.py", "EFF101 [heuristic]")];
+    // The method or function the callable is handed on to calls it on every path: exact.
+    const WALK: &[(&str, &str)] = &[("pkg/walker_use.py", "EFF101")];
+    const HAND_ON: &[(&str, &str)] = &[("pkg/hand_on_use.py", "EFF101")];
     vec![
         Step::new(
             "a helper of another module calls a member of the module it is handed",
@@ -10461,6 +10545,7 @@ sessions!(editing, Session::start, {
     handed_callables: steps_handed_callables,
     handed_paths: steps_handed_paths,
     handed_members: steps_handed_members,
+    handed_items: steps_handed_items,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     helper_witnesses: steps_helper_witnesses,

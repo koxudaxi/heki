@@ -43,12 +43,12 @@ use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, ArgValue, AttrKeyPath, BoundCallee, CallHop,
     CallSite, CallTarget, CallTests, CellChange, ComputedRead, Construction, ContainerParams,
     ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, FileSummary, FuncKey,
-    GuardSubject, HandedBy, HandedState, HeldClasses, Implementers, InputGuard, Items, KeptFacts,
-    ListedCache, MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn,
-    OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls, ReadKind, ReturnsNew, Runner,
-    SharedLine, SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite,
-    TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite,
-    WriteKind,
+    GuardSubject, HandedBy, HandedOn, HandedState, HeldClasses, Implementers, InputGuard, Items,
+    KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind,
+    OnEveryReturn, OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls, ReadKind,
+    ReturnsNew, Runner, SharedLine, SharedState, SharedStateFacts, SiteRole, Slot,
+    TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite,
+    UnresolvedWriteSite, WriteKind,
 };
 use crate::{ArgumentValues, UnboundCall};
 use heki_ast::Span;
@@ -8455,7 +8455,8 @@ impl<'a> Extractor<'a> {
                 },
             },
         };
-        let params = (value.filter(|_| recv_var.is_none())).map_or(0, |v| self.one_of_params(v));
+        let params = (value.filter(|_| recv_var.is_none()))
+            .map_or(0, |v| self.one_of_params(v) | self.item_params(v));
         let receiver_params = (recv_var.filter(|_| value.is_none()))
             .map_or(0, |recv| self.member_params(recv, member));
         self.blind.push(BlindCall {
@@ -8499,6 +8500,52 @@ impl<'a> Extractor<'a> {
             at,
             on_worker,
         );
+    }
+
+    /// The parameter `var` is an item of through copies when the function's declaration lists
+    /// calling that item of it ([`SparseDecls::called_items`]); `0` otherwise.
+    fn item_params(&self, var: VarId) -> u64 {
+        let root = self.shape.copy_root(var);
+        let Some(InstKind::SubscriptLoad { obj, index, .. }) =
+            self.defs.get(&root).map(|i| &i.kind)
+        else {
+            return 0;
+        };
+        let items = self.cx.project.function_calls_items(self.key);
+        let at = |i: &crate::resolver::CalledItem| {
+            self.f
+                .params
+                .get(usize::from(i.param))
+                .is_some_and(|p| self.shape.copy_root(*obj) == p.var)
+                && matches!(
+                    self.defs.get(&self.shape.copy_root(*index)).map(|d| &d.kind),
+                    Some(InstKind::Const { literal: ConstLiteral::Int(n), .. }) if *n == i64::from(i.item)
+                )
+        };
+        items.iter().find(|i| at(i)).map_or(0, |i| 1u64 << i.param)
+    }
+
+    /// The element at position `item` of the tuple display `var` is through copies, when no
+    /// starred element comes before it.
+    fn tuple_element(&self, var: VarId, item: u8) -> Option<VarId> {
+        let root = self.shape.copy_root(var);
+        let Some(InstKind::AllocBuiltin {
+            kind: BuiltinKind::Tuple,
+            elems,
+            ..
+        }) = self.defs.get(&root).map(|i| &i.kind)
+        else {
+            return None;
+        };
+        let item = usize::from(item);
+        if self
+            .shape
+            .first_starred(root)
+            .is_some_and(|s| (s as usize) <= item)
+        {
+            return None;
+        }
+        elems.get(item).copied()
     }
 
     /// The parameters `recv` is one of on every path ([`Self::one_of_params`]) when the
@@ -8897,12 +8944,14 @@ impl<'a> Extractor<'a> {
                     while params.last().is_some_and(ArgOrigin::is_empty) {
                         params.pop();
                     }
-                    // The callables the callee calls of what it is handed, and the functions of
-                    // the members it calls of a module it is handed, run at the call, when its
-                    // body does (`Self::handed_callable`).
+                    // The callables the callee calls of what it is handed, the functions of the
+                    // members it calls of a module it is handed, and the elements it calls of a
+                    // tuple it is handed, run at the call, when its body does
+                    // (`Self::handed_callable`).
                     let calls_handed = decl.calls_params | decl.awaits_params;
                     let members = decl.calls_members.as_deref().unwrap_or_default();
-                    if (calls_handed != 0 || !members.is_empty())
+                    let items = cx.project.function_calls_items(key);
+                    if (calls_handed != 0 || !members.is_empty() || !items.is_empty())
                         && decl.runs_body_at_call(call.is_awaited)
                     {
                         let mask = |slot: u8| 1u64.checked_shl(u32::from(slot)).unwrap_or(0);
@@ -8913,13 +8962,18 @@ impl<'a> Extractor<'a> {
                                 .filter(|m| m.param == slot)
                                 .map(|m| (&*m.name, m.awaited))
                                 .collect();
-                            if called.is_some() || !members.is_empty() {
+                            let items: Vec<(Option<VarId>, bool)> = (items.iter())
+                                .filter(|i| i.param == slot)
+                                .map(|i| (self.tuple_element(value, i.item), i.awaited))
+                                .collect();
+                            if called.is_some() || !members.is_empty() || !items.is_empty() {
                                 run_handed.push(HandedRun {
                                     callee: callees.len(),
                                     slot,
                                     value,
                                     called,
                                     members,
+                                    items,
                                 });
                             }
                         }
@@ -9083,6 +9137,17 @@ impl<'a> Extractor<'a> {
                         );
                         members = members.map(|all| all && complete);
                     }
+                    // Every element gets its site; one that is not there is not known.
+                    let mut items = (!run.items.is_empty()).then_some(true);
+                    for &(element, awaited) in &run.items {
+                        let complete = element
+                            .is_some_and(|value| ran(self, Handing::Param { value, awaited }));
+                        items = items.map(|all| all && complete);
+                    }
+                    let called = (called.zip(items))
+                        .map(|(a, b)| a && b)
+                        .or(called)
+                        .or(items);
                     let arg = (self.sites[at].project_callees_mut()).and_then(|callees| {
                         callees
                             .get_mut(run.callee)?
@@ -9499,43 +9564,84 @@ impl<'a> Extractor<'a> {
     }
 
     /// [`EffectSummary::param_calls`]: of each parameter the declaration counts the function's
-    /// own calls of in `FunctionDecl::calls_params` and no call handing values on may bind, the
-    /// guards every one of those calls needs, and whether one that can be no other value returned
-    /// whenever the function returns normally.
+    /// calls of in `FunctionDecl::calls_params`, the guards every one of its own calls needs,
+    /// whether one that can be no other value returned whenever the function returns normally,
+    /// and the calls handing it on as itself ([`HandedOn`]), whose callees' facts the final
+    /// summary joins. None where a nested function may read the parameters through its cells, or
+    /// for a parameter a call hands on as one of other values.
     fn param_call_facts(&mut self) {
         let Some(decl) = self.cx.project.function_decl(self.key) else {
             return;
         };
-        let own = decl.calls_params & !decl.hands_on_params();
-        if own == 0 {
+        let handed = decl.hands_on_params();
+        let counted = if handed == u64::MAX {
+            0
+        } else {
+            decl.calls_params
+        };
+        if counted == 0 {
             return;
         }
         let mut calls: BTreeMap<u8, ParamCall> = BTreeMap::new();
+        let mut handed_on: BTreeMap<u8, Vec<(Span, bool)>> = BTreeMap::new();
+        let mut mixed = 0u64;
         let cx = self.guard_inputs();
         for bb in &self.f.blocks {
             for (index, inst) in bb.insts.iter().enumerate() {
-                let InstKind::Call {
-                    callee_var: Some(callee),
-                    ..
-                } = &inst.kind
-                else {
+                let returned =
+                    || (self.must_run.get(&(bb.id, index))).is_some_and(|run| run.returned);
+                let (callee, args, kwargs, star_from) = match &inst.kind {
+                    InstKind::Call {
+                        callee_var,
+                        args,
+                        kwargs,
+                        star_from,
+                        ..
+                    } => (*callee_var, args, kwargs, *star_from),
+                    InstKind::MethodCall {
+                        args,
+                        kwargs,
+                        star_from,
+                        ..
+                    } => (None, args, kwargs, *star_from),
+                    _ => continue,
+                };
+                let before_star = star_from.map_or(args.len(), |s| args.len().min(usize::from(s)));
+                let passed = args[..before_star]
+                    .iter()
+                    .chain(kwargs.iter().map(|(_, v)| v));
+                for arg in passed {
+                    let may =
+                        crate::resolver::own_params(self.shape, self.f, *arg) & counted & handed;
+                    match crate::resolver::sole_param(self.shape, self.f, *arg) {
+                        Some(p) if may == 1u64 << p => {
+                            handed_on
+                                .entry(p)
+                                .or_default()
+                                .push((inst.span, returned()));
+                        }
+                        _ => mixed |= may,
+                    }
+                }
+                let Some(callee) = callee else {
                     continue;
                 };
-                let params = crate::resolver::own_params(self.shape, self.f, *callee) & own;
+                let params = crate::resolver::own_params(self.shape, self.f, callee) & counted;
                 if params == 0 {
                     continue;
                 }
                 let guards = self.guards.occurrence(&cx, bb.id);
                 // A callee that may also be another value (`if not enabled: fn = noop`) does not
                 // prove the parameter is called.
-                let returned = crate::resolver::sole_param(self.shape, self.f, *callee).is_some()
-                    && (self.must_run.get(&(bb.id, index))).is_some_and(|run| run.returned);
+                let returned =
+                    crate::resolver::sole_param(self.shape, self.f, callee).is_some() && returned();
                 for k in (0..64u8).filter(|k| params & (1u64 << k) != 0) {
                     match calls.entry(k) {
                         std::collections::btree_map::Entry::Vacant(slot) => {
                             slot.insert(ParamCall {
                                 guards: guards.clone(),
                                 on_every_return: returned,
+                                handed_on: None,
                             });
                         }
                         std::collections::btree_map::Entry::Occupied(slot) => {
@@ -9546,6 +9652,15 @@ impl<'a> Extractor<'a> {
                     }
                 }
             }
+        }
+        for p in (0..64u8).filter(|p| counted & handed & (1u64 << p) != 0) {
+            let on = handed_on.remove(&p).unwrap_or_default();
+            if mixed & (1u64 << p) != 0 || on.is_empty() {
+                calls.remove(&p);
+                continue;
+            }
+            let own = calls.contains_key(&p);
+            calls.entry(p).or_default().handed_on = Some(Box::new(HandedOn { own, calls: on }));
         }
         self.summary.param_calls = (!calls.is_empty()).then(|| Box::new(calls));
     }
@@ -12244,6 +12359,9 @@ struct HandedRun<'d> {
     value: VarId,
     called: Option<bool>,
     members: Vec<(&'d str, bool)>,
+    /// The element of a tuple display the argument is at each item position the callee calls
+    /// ([`SparseDecls::called_items`]), with whether it is awaited.
+    items: Vec<(Option<VarId>, bool)>,
 }
 
 /// Whether the argument text `text` spells the namespace of an object (`vars(pkg.api)`,

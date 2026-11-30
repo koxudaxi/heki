@@ -308,6 +308,23 @@ pub struct ParamCall {
     /// A call that can be no other value returned whenever the function returns normally.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_every_return: bool,
+    /// In a local summary, the calls handing the parameter on as itself to a project callee
+    /// ([`HandedOn`]): the final summary joins what each callee's own facts of the parameter it
+    /// binds say, mapped across the call, and keeps the entry only when every callee has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_on: Option<Box<HandedOn>>,
+}
+
+/// The calls of a function handing one of its parameters on ([`ParamCall::handed_on`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandedOn {
+    /// The function calls the parameter itself too: [`ParamCall::guards`] and
+    /// [`ParamCall::on_every_return`] are those of its own calls.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+    /// Each call handing it on, with whether it has returned whenever the function returns
+    /// normally.
+    pub calls: Vec<(Span, bool)>,
 }
 
 /// The execution effects a function has run whenever it returns normally, each by a chain on
@@ -4067,7 +4084,9 @@ impl ProjectIndex {
     ) -> Option<(&'s HandedBy, &'s ParamCall)> {
         let by = (site.handed_by.as_deref()).filter(|_| site.runner == Runner::Helper)?;
         let calls = self.summary(&by.helper.callee)?.param_calls.as_deref()?;
-        Some((by, calls.get(&by.param)?))
+        // A callee of the same call-graph component may still hold its local facts.
+        let call = calls.get(&by.param).filter(|c| c.handed_on.is_none())?;
+        Some((by, call))
     }
 
     /// [`CallSite::runs_targets_here`], or a callable a project helper the call names alone runs on
