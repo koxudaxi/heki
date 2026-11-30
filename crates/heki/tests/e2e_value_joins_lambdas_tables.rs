@@ -237,6 +237,11 @@ def f52_lambda_reused_over_different_classes(nodes: list[Node], markers: list[Ma
     sorted(markers, key=key)
 
 
+def f53_project_method_and_library_function_joined(node: Node, deep: bool) -> bool:
+    step = node.poke if deep else len
+    return step()  # unknown
+
+
 _BASE: Final = {"int": int, "str": str}
 _SPREAD: Final[Mapping[str, Callable[[Any], object]]] = {**_BASE, "bytes": bytes}
 _PROXY: Final[Mapping[str, Callable[[Any], object]]] = MappingProxyType(

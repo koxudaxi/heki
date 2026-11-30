@@ -1,7 +1,10 @@
-//! The types typeshed's standard-library stubs declare for call results, attribute reads and
-//! module variables, and the positional parameters of functions and methods (`kb/ecosystem/typeshed_stdlib.tsv`, written by `scripts/build_typeshed_kb.py` at a pinned
-//! typeshed revision). Layer 2 data for the Advisory lane's receiver typing, reached only
-//! through [`crate::EffectiveEcosystemKb::stubs`]: the Soundness lane never reads it (ADR-004).
+//! The types typeshed's stubs declare for call results, attribute reads and module variables,
+//! and the positional parameters of functions and methods: the standard library's
+//! (`kb/ecosystem/typeshed_stdlib.tsv`) and a few libraries' (`typeshed_thirdparty.tsv`), both
+//! written by `scripts/build_typeshed_kb.py` at a pinned typeshed revision. Layer 2 data for the
+//! Advisory lane's receiver typing, reached only through
+//! [`crate::EffectiveEcosystemKb::stubs`]: the Soundness lane never reads it (ADR-004). Types
+//! and signatures only: a library's effects come from the catalog alone (ADR-005).
 //!
 //! The rows keep their type text as written (the grammar is the script's docstring); the
 //! Advisory lane decodes it with the receiver's type arguments.
@@ -10,10 +13,109 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 const TABLE: &str = include_str!("../../../kb/ecosystem/typeshed_stdlib.tsv");
+const THIRD_PARTY: &str = include_str!("../../../kb/ecosystem/typeshed_thirdparty.tsv");
 
-/// The rows of the table by name, borrowing the embedded text.
+/// The declarations of the standard library and of the bundled libraries, each library's
+/// decoded on the first lookup of a name under its namespace, so a project importing none of
+/// them pays nothing for their rows.
 #[derive(Debug, Default)]
 pub struct StubTable {
+    stdlib: Rows,
+    third_party: ThirdParty,
+}
+
+/// Where the declarations of a bundled namespace come from (assumption R10): the stubs of
+/// `distribution` describe its releases in `range`, at typeshed revision `revision`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StubSource {
+    pub namespace: &'static str,
+    pub distribution: &'static str,
+    pub range: &'static str,
+    pub revision: &'static str,
+}
+
+/// The bundled namespaces' `D` rows, and their rows, decoded on first use.
+#[derive(Debug, Default)]
+struct ThirdParty {
+    sources: Vec<StubSource>,
+    body: &'static str,
+    sections: OnceLock<Vec<&'static str>>,
+    rows: Vec<OnceLock<Rows>>,
+}
+
+impl ThirdParty {
+    /// The `D` rows opening `text`; the rows past them are decoded later.
+    fn parse(text: &'static str) -> ThirdParty {
+        let (header, body) = text.split_at(Self::header_len(text));
+        let sources: Vec<StubSource> = (header.lines())
+            .filter(|row| !row.starts_with('#'))
+            .filter_map(|row| {
+                let mut fields = row.split('\t').skip(1);
+                Some(StubSource {
+                    namespace: fields.next()?,
+                    distribution: fields.next()?,
+                    range: fields.next()?,
+                    revision: fields.next()?,
+                })
+            })
+            .collect();
+        let rows = sources.iter().map(|_| OnceLock::new()).collect();
+        ThirdParty {
+            sources,
+            body,
+            sections: OnceLock::new(),
+            rows,
+        }
+    }
+
+    /// The length of the comments and `D` rows opening `text`. The builder writes a digest of
+    /// the rows there, so the header alone keys caches and no run reads the rows to start.
+    fn header_len(text: &str) -> usize {
+        (text.split_inclusive('\n'))
+            .take_while(|line| line.starts_with('#') || line.starts_with("D\t"))
+            .map(str::len)
+            .sum()
+    }
+
+    /// Which namespace's rows answer for `name`.
+    fn position(&self, name: &str) -> Option<usize> {
+        let top = name.split('.').next()?;
+        self.sources.iter().position(|s| s.namespace == top)
+    }
+
+    fn rows(&self, at: usize) -> &Rows {
+        self.rows[at].get_or_init(|| {
+            let sections = self.sections.get_or_init(|| self.split_sections());
+            Rows::parse(sections[at])
+        })
+    }
+
+    /// Each namespace's run of rows: a row belongs to the namespace of its name.
+    fn split_sections(&self) -> Vec<&'static str> {
+        let body = self.body;
+        let mut sections = vec![""; self.sources.len()];
+        let (mut start, mut offset, mut current) = (0, 0, None);
+        for line in body.split_inclusive('\n') {
+            let name = line.split('\t').nth(1).unwrap_or("");
+            let at = self.position(name);
+            if at != current {
+                if let Some(c) = current {
+                    sections[c] = &body[start..offset];
+                }
+                (start, current) = (offset, at);
+            }
+            offset += line.len();
+        }
+        if let Some(c) = current {
+            sections[c] = &body[start..offset];
+        }
+        sections
+    }
+}
+
+/// One table's rows by name, borrowing the embedded text.
+#[derive(Debug, Default)]
+struct Rows {
     aliases: HashMap<&'static str, &'static str>,
     bases: HashMap<&'static str, &'static str>,
     calls: HashMap<&'static str, &'static str>,
@@ -88,19 +190,9 @@ pub struct StubMember<T> {
     pub found: T,
 }
 
-impl StubTable {
-    pub(crate) fn embedded() -> &'static StubTable {
-        static PARSED: OnceLock<StubTable> = OnceLock::new();
-        PARSED.get_or_init(|| StubTable::parse(TABLE))
-    }
-
-    /// The digest input of the embedded table.
-    pub(crate) fn text() -> &'static str {
-        TABLE
-    }
-
-    fn parse(text: &'static str) -> StubTable {
-        let mut table = StubTable::default();
+impl Rows {
+    fn parse(text: &'static str) -> Rows {
+        let mut table = Rows::default();
         for line in text.lines().filter(|l| !l.starts_with('#')) {
             let Some((tag, rest)) = line.split_once('\t') else {
                 continue;
@@ -125,11 +217,47 @@ impl StubTable {
         }
         table
     }
+}
+
+impl StubTable {
+    pub(crate) fn embedded() -> &'static StubTable {
+        static PARSED: OnceLock<StubTable> = OnceLock::new();
+        PARSED.get_or_init(|| StubTable::parse(TABLE, THIRD_PARTY))
+    }
+
+    /// The digest inputs of the embedded tables: the bundled libraries' header carries the
+    /// digest of their rows.
+    pub(crate) fn texts() -> [&'static str; 2] {
+        [TABLE, &THIRD_PARTY[..ThirdParty::header_len(THIRD_PARTY)]]
+    }
+
+    fn parse(stdlib: &'static str, third_party: &'static str) -> StubTable {
+        StubTable {
+            stdlib: Rows::parse(stdlib),
+            third_party: ThirdParty::parse(third_party),
+        }
+    }
+
+    /// The rows answering for `name`: its bundled namespace's, else the standard library's.
+    fn rows(&self, name: &str) -> &Rows {
+        match self.third_party.position(name) {
+            Some(at) => self.third_party.rows(at),
+            None => &self.stdlib,
+        }
+    }
+
+    /// Where the declarations of `name` come from, when a bundled library's stubs declare it;
+    /// `None` for the standard library's.
+    pub fn source(&self, name: &str) -> Option<&StubSource> {
+        self.third_party
+            .position(name)
+            .map(|at| &self.third_party.sources[at])
+    }
 
     /// The spelling the table uses for the class or function `name` (a re-export, or a class's
     /// definition in a private module, names it otherwise).
     pub fn canonical<'a>(&self, name: &'a str) -> &'a str {
-        self.aliases.get(name).copied().unwrap_or(name)
+        self.rows(name).aliases.get(name).copied().unwrap_or(name)
     }
 
     /// What calling the module function `fqn` returns.
@@ -145,20 +273,21 @@ impl StubTable {
 
     /// What reading the attribute or property `name` on an instance of `class` gives.
     pub fn attribute(&self, class: &str, name: &str) -> Option<StubMember<&'static str>> {
-        self.along_mro(class, name, |key| self.reads.get(key).copied())
+        self.along_mro(class, name, |key| self.rows(key).reads.get(key).copied())
     }
 
     /// The type the module variable `fqn` (`sys.stdout`) is annotated with, under any spelling
     /// that re-exports it.
     pub fn variable(&self, fqn: &str) -> Option<&'static str> {
-        self.variables.get(self.canonical(fqn)).copied()
+        let fqn = self.canonical(fqn);
+        self.rows(fqn).variables.get(fqn).copied()
     }
 
     /// The positional parameters of the library function or method `symbol`: a module
     /// function's, or the method's of the first class along the MRO declaring it.
     pub fn signature(&self, symbol: &str) -> Option<StubSignature> {
         let row = |key: &str| {
-            let value = *self.signatures.get(key)?;
+            let value = *self.rows(key).signatures.get(key)?;
             let (kind, params) = value.split_once('\t').unwrap_or((value, ""));
             Some(StubSignature {
                 kind: stub_kind(kind),
@@ -173,7 +302,7 @@ impl StubTable {
     }
 
     fn call_row(&self, key: &str) -> Option<StubCall> {
-        let (kind, results) = self.calls.get(key)?.split_once('\t')?;
+        let (kind, results) = self.rows(key).calls.get(key)?.split_once('\t')?;
         Some(StubCall {
             kind: stub_kind(kind),
             results,
@@ -192,9 +321,10 @@ impl StubTable {
         let class = self.canonical(class);
         let declared = |owner: &str| {
             let key = format!("{owner}.{name}");
-            let bound = self.calls.contains_key(key.as_str())
-                || self.reads.contains_key(key.as_str())
-                || self.signatures.contains_key(key.as_str());
+            let rows = self.rows(&key);
+            let bound = rows.calls.contains_key(key.as_str())
+                || rows.reads.contains_key(key.as_str())
+                || rows.signatures.contains_key(key.as_str());
             (bound, row(&key))
         };
         match declared(class) {
@@ -202,7 +332,7 @@ impl StubTable {
             (true, None) => return None,
             (false, None) => {}
         }
-        let bases = self.bases.get(class)?;
+        let bases = self.rows(class).bases.get(class)?;
         for base in bases.split('\t') {
             let owner = base.split_once('[').map_or(base, |(head, _)| head);
             // A base is spelled by its definition module; its rows use the public name.
@@ -234,24 +364,38 @@ mod tests {
     use super::*;
 
     fn table() -> StubTable {
-        StubTable::parse(concat!(
-            "# header\n",
-            "A\tm.Public\tm._impl.Base\n",
-            "C\tm.Child\tm._impl.Base[~0, builtins.int]\n",
-            "F\tm._impl.Base.get\tm\t~1\n",
-            "F\tm._impl.Base.make\tc\tSelf\n",
-            "F\tm.Child.items\tm\ti:~0\ts:Self\n",
-            "F\tm.load\tf\tbuiltins.str\n",
-            "R\tm._impl.Base.size\tbuiltins.int\n",
-            "R\tm.Child.get\tbuiltins.str\n",
-            "P\tm._impl.Base.get\tm\tkey\t/\tdefault\n",
-            "P\tm.load\tf\n",
-            "V\tm._impl.out\tm.Child\n",
-            "A\tm.out\tm._impl.out\n",
-            "bad line\n",
-            "F\tm.no_kind\n",
-            "Z\tm.unknown_tag\tvalue\n",
-        ))
+        StubTable::parse(
+            concat!(
+                "# header\n",
+                "A\tm.Public\tm._impl.Base\n",
+                "C\tm.Child\tm._impl.Base[~0, builtins.int]\n",
+                "F\tm._impl.Base.get\tm\t~1\n",
+                "F\tm._impl.Base.make\tc\tSelf\n",
+                "F\tm.Child.items\tm\ti:~0\ts:Self\n",
+                "F\tm.load\tf\tbuiltins.str\n",
+                "R\tm._impl.Base.size\tbuiltins.int\n",
+                "R\tm.Child.get\tbuiltins.str\n",
+                "P\tm._impl.Base.get\tm\tkey\t/\tdefault\n",
+                "P\tm.load\tf\n",
+                "V\tm._impl.out\tm.Child\n",
+                "A\tm.out\tm._impl.out\n",
+                "bad line\n",
+                "F\tm.no_kind\n",
+                "Z\tm.unknown_tag\tvalue\n",
+            ),
+            concat!(
+                "# header\n",
+                "D\tlib\tlib-dist\t==1.*\trev\n",
+                "D\tother\tother-dist\t~=2.0\trev\n",
+                "D\tunused\tunused-dist\t==3\trev\n",
+                "A\tlib.Error\tlib._impl.Error\n",
+                "A\tlib.Base\tm._impl.Base\n",
+                "C\tlib._impl.Error\tm.Child\n",
+                "F\tlib.parse\tf\tm.Child\n",
+                "V\tlib.default\tlib._impl.Error\n",
+                "F\tother.make\tf\tlib._impl.Error\n",
+            ),
+        )
     }
 
     #[test]
@@ -297,6 +441,66 @@ mod tests {
         assert_eq!(t.variable("m.out"), Some("m.Child"));
         assert_eq!(t.variable("m._impl.out"), Some("m.Child"));
         assert_eq!(t.variable("m.load"), None);
+    }
+
+    /// A bundled namespace's rows answer for its names, with its source; a class it declares
+    /// finds members along bases the standard library declares, and a name it re-exports from
+    /// the standard library reaches that table's rows.
+    #[test]
+    fn bundled_namespaces_answer_for_their_names() {
+        let t = table();
+        assert!(t.third_party.rows.iter().all(|r| r.get().is_none()));
+        assert_eq!(t.canonical("lib.Error"), "lib._impl.Error");
+        let source = t.source("lib.parse").unwrap();
+        assert_eq!(
+            (source.distribution, source.range, source.revision),
+            ("lib-dist", "==1.*", "rev")
+        );
+        assert_eq!(t.source("m.load"), None);
+        assert!(t.third_party.rows[1].get().is_none());
+        assert_eq!(
+            t.function("lib.parse")
+                .unwrap()
+                .results()
+                .collect::<Vec<_>>(),
+            ["m.Child"]
+        );
+        let items = t.method("lib.Error", "items").unwrap();
+        assert_eq!(items.base, Some("m.Child"));
+        assert_eq!(
+            t.method("lib.Base", "make").unwrap().found.kind,
+            StubKind::OnClass
+        );
+        assert_eq!(t.variable("lib.default"), Some("lib._impl.Error"));
+        assert!(t.function("other.make").is_some());
+        assert!(t.function("unused.anything").is_none());
+        assert!(t.function("lib.missing").is_none());
+    }
+
+    #[test]
+    fn the_embedded_tables_have_a_section_per_bundled_namespace() {
+        let t = StubTable::embedded();
+        let third_party = &t.third_party;
+        assert_eq!(third_party.sources.len(), third_party.rows.len());
+        for (at, source) in third_party.sources.iter().enumerate() {
+            let section = third_party.split_sections()[at];
+            assert!(
+                section.lines().all(|l| l
+                    .split('\t')
+                    .nth(1)
+                    .unwrap()
+                    .starts_with(source.namespace)),
+                "{}",
+                source.namespace
+            );
+            assert!(!section.is_empty(), "{}", source.namespace);
+        }
+        let parse = t.function("dateutil.parser.isoparse").unwrap();
+        assert_eq!(parse.results().collect::<Vec<_>>(), ["datetime.datetime"]);
+        assert_eq!(
+            t.source("dateutil.parser").unwrap().distribution,
+            "python-dateutil"
+        );
     }
 
     #[test]

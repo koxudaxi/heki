@@ -38,17 +38,18 @@ use crate::resolver::{
     self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, Recv, TypeCtx, Val,
     func_qualname, is_generator_function, is_overload, self_aliases,
 };
-use crate::types::{Held, HeldKeywords, Ty};
+use crate::types::{Args, Elem, Held, HeldKeywords, Ty};
 use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, ArgValue, AttrKeyPath, BoundCallee, CallHop,
     CallSite, CallTarget, CallTests, CellChange, ComputedRead, Construction, ContainerParams,
     ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, FileSummary, FuncKey,
-    GuardSubject, HandedBy, HandedState, Implementers, InputGuard, Items, KeptFacts, ListedCache,
-    MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts,
-    OverrideRoles, ParamCall, PerItem, ProjectDecls, ReadKind, ReturnsNew, Runner, SharedLine,
-    SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
-    UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
+    GuardSubject, HandedBy, HandedState, HeldClasses, Implementers, InputGuard, Items, KeptFacts,
+    ListedCache, MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn,
+    OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls, ReadKind, ReturnsNew, Runner,
+    SharedLine, SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite,
+    TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite,
+    WriteKind,
 };
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
@@ -3163,6 +3164,38 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// [`ArgOrigin::held`] of `var`: of an instance of one class whose type carries what its
+    /// construction bound (`Args::Fields`), the attributes holding instances of project
+    /// classes, where no other store changes the attribute ([`ProjectDecls::field_holds_given`]).
+    fn held_classes(&self, var: VarId) -> Vec<HeldClasses> {
+        let Some(Ty::Inst(o)) = self.inferred.ty(var) else {
+            return Vec::new();
+        };
+        let Args::Fields(fields) = &o.args else {
+            return Vec::new();
+        };
+        let mut out: Vec<HeldClasses> = (fields.iter())
+            .filter(|(attr, _)| self.cx.project.field_holds_given(&o.class, attr))
+            .filter_map(|(attr, held)| match held {
+                // An object typed as a protocol may be of a class that does not derive from it.
+                Elem::Of(t @ (Ty::Inst(_) | Ty::Union(_)))
+                    if (t.members().iter())
+                        .all(|m| self.cx.project.protocol(&m.class).is_none()) =>
+                {
+                    Some(HeldClasses {
+                        attr: attr.clone(),
+                        classes: (t.members().iter())
+                            .map(|m| self.cx.project.lineage(&m.class, false))
+                            .collect(),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        out.sort_unstable_by(|a, b| a.attr.cmp(&b.attr));
+        out
+    }
+
     fn origin(&self, var: VarId) -> ArgOrigin {
         let (class, exact) = self.class_line(var);
         let field = self.obj_attr_alias.get(&var);
@@ -3202,6 +3235,7 @@ impl<'a> Extractor<'a> {
             retyped: self.retyped.contains(&var),
             fresh: self.is_fresh(var) || field.or(items.as_ref()).is_some_and(|a| a.fresh),
             class,
+            held: self.held_classes(var),
             exact,
             reach: self.reach_of(var),
             binding: None,
@@ -9046,11 +9080,12 @@ impl<'a> Extractor<'a> {
             .any(|c| !is(c, class) && in_line(c))
             .then(|| Arc::clone(&line));
         let mut providers: Vec<(u16, SharedLine)> = Vec::new();
-        let receiver_param = match call.recv.as_ref().and_then(|r| r.param.as_ref()) {
-            _ if call.recv_is_self => Some(0),
-            Some(&(param, None)) => Some(param),
-            _ => None,
-        };
+        let (receiver_param, receiver_field) =
+            match call.recv.as_ref().and_then(|r| r.param.as_ref()) {
+                _ if call.recv_is_self => (Some(0), None),
+                Some((param, field)) => (Some(*param), field.as_deref().map(Box::from)),
+                None => (None, None),
+            };
         if receiver_param.is_some() {
             for (i, bc) in callees.iter().enumerate() {
                 if let Some(c) = class_of(bc).filter(|c| !in_line(*c))
@@ -9067,6 +9102,7 @@ impl<'a> Extractor<'a> {
                 receiver_param: receiver_param
                     .filter(|_| !providers.is_empty())
                     .unwrap_or(0),
+                receiver_field: receiver_field.filter(|_| !providers.is_empty()),
                 providers,
                 declared,
                 protocol,
