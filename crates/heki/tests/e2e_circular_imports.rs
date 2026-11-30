@@ -1313,6 +1313,14 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             OPEN,
         ),
         (
+            "a package path set by name",
+            &[(
+                "pkg/hooks.py",
+                "def redirect(package, directory):\n    setattr(package, \"__path__\", [directory])\n",
+            )],
+            OPEN,
+        ),
+        (
             "a copy of sys.modules only read",
             &[(
                 "pkg/registry.py",

@@ -137,9 +137,9 @@ enum ImportObject {
     Module(&'static str),
     /// One of [`IMPORT_TABLES`], or [`PACKAGE_PATH`].
     Table(&'static str),
-    /// A copy of `sys.modules`, or its values or items: the same module objects
-    /// (`dict(sys.modules)["builtins"]`).
-    Held,
+    /// A copy of `sys.modules` (`values` false) or its values or items (`values` true): the same
+    /// module objects (`dict(sys.modules)["builtins"]`), which iterating `values` hands to code.
+    Held { values: bool },
     /// A function [`loads_dynamically`] names.
     Loader,
     /// One of [`IMPORTERS`].
@@ -230,6 +230,19 @@ impl Extractor<'_> {
         }) {
             return true;
         }
+        let sets_package_path = insts().any(|inst| match &inst.kind {
+            InstKind::Call {
+                callee_var, args, ..
+            } => {
+                self.callee_among(*callee_var, &["builtins.setattr", "builtins.delattr"])
+                    && args.get(1).and_then(|&name| self.shape.str_const(name))
+                        == Some(PACKAGE_PATH)
+            }
+            _ => false,
+        });
+        if sets_package_path {
+            return true;
+        }
         let named_objects = insts().filter_map(|inst| match &inst.kind {
             InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
                 if name == "__builtins__" =>
@@ -277,7 +290,7 @@ impl Extractor<'_> {
                 return match f.block(b).terminator {
                     Terminator::Branch { .. } => ImportUse::Keeps,
                     // A copy handed on is a dict of the same modules, which `sys.modules` stays.
-                    _ if object == ImportObject::Held => ImportUse::Keeps,
+                    _ if matches!(object, ImportObject::Held { .. }) => ImportUse::Keeps,
                     _ => ImportUse::Escapes,
                 };
             }
@@ -294,10 +307,16 @@ impl Extractor<'_> {
             // A class body's binding is an attribute of the class, which any code may read.
             (_, InstKind::Copy { dst, .. }) if !f.is_class_body => ImportUse::Follows(*dst, object),
             // Changing, storing, or handing on the copy leaves `sys.modules` as it is.
-            (ImportObject::Held, kind) => match self.table_use(SYS_MODULES, true, var, kind) {
-                ImportUse::Escapes => ImportUse::Keeps,
-                used => used,
-            },
+            (ImportObject::Held { values }, kind) => {
+                if values && self.iterates(var, kind) {
+                    ImportUse::Escapes
+                } else {
+                    match self.table_use(SYS_MODULES, Some(values), var, kind) {
+                        ImportUse::Escapes => ImportUse::Keeps,
+                        used => used,
+                    }
+                }
+            }
             (
                 _,
                 InstKind::Copy { .. } | InstKind::StoreGlobal { .. } | InstKind::StoreDeref { .. },
@@ -307,7 +326,7 @@ impl Extractor<'_> {
                     .is_some_and(|i| matches!(i.kind, InstKind::Import { .. })),
             ),
             (_, InstKind::Delete { .. }) => ImportUse::Keeps,
-            (ImportObject::Table(table), kind) => self.table_use(table, false, var, kind),
+            (ImportObject::Table(table), kind) => self.table_use(table, None, var, kind),
             (ImportObject::Module(module), kind) => self.module_use(module, var, kind),
             (
                 ImportObject::Importer,
@@ -324,9 +343,10 @@ impl Extractor<'_> {
 
     /// What the instruction `kind` does with the table `var`, `table`: a module `sys.modules`
     /// holds under a constant name is that module (`sys.modules["builtins"]`), whose own uses
-    /// decide, and so do the uses of a copy or a view of its values (`held`, [`ImportObject::Held`]);
+    /// decide, and so do the uses of a copy or a view of its values (`held`, [`ImportObject::Held`], and
+    /// whether it is the values);
     /// any other use keeps imports finding the same modules when it only reads.
-    fn table_use(&self, table: &str, held: bool, var: VarId, kind: &InstKind) -> ImportUse {
+    fn table_use(&self, table: &str, held: Option<bool>, var: VarId, kind: &InstKind) -> ImportUse {
         let named = match kind {
             InstKind::SubscriptLoad {
                 dst,
@@ -352,12 +372,11 @@ impl Extractor<'_> {
                 method,
                 args,
                 ..
-            } if *recv == var
-                && args.is_empty()
-                && ["copy", "values", "items"].contains(&method.as_str()) =>
-            {
-                Some(*dst)
-            }
+            } if *recv == var && args.is_empty() => match method.as_str() {
+                "values" | "items" => Some((*dst, true)),
+                "copy" => Some((*dst, held == Some(true))),
+                _ => None,
+            },
             InstKind::Call {
                 dst,
                 callee_var,
@@ -368,18 +387,12 @@ impl Extractor<'_> {
                 && !passes(&args[1..], kwargs, var)
                 && self.callee_among(*callee_var, TABLE_COPIERS) =>
             {
-                Some(*dst)
+                Some((*dst, held == Some(true)))
             }
-            InstKind::MakeGenExpr {
-                dst,
-                outer_iter,
-                captured,
-                ..
-            } if held && *outer_iter == var && !captured.contains(&var) => Some(*dst),
             _ => None,
         });
-        if let Some(Some(dst)) = copy {
-            ImportUse::Follows(dst, ImportObject::Held)
+        if let Some(Some((dst, values))) = copy {
+            ImportUse::Follows(dst, ImportObject::Held { values })
         } else if table == SYS_MODULES
             && let Some((dst, name)) = named
             && let Some(module @ ImportObject::Module(_)) = import_object(name)
@@ -389,6 +402,21 @@ impl Extractor<'_> {
             ImportUse::Keeps
         } else {
             ImportUse::Escapes
+        }
+    }
+
+    /// Whether the instruction `kind` iterates `var` or runs a comprehension over it.
+    fn iterates(&self, var: VarId, kind: &InstKind) -> bool {
+        match kind {
+            InstKind::MakeIter { iterable, .. } => *iterable == var,
+            InstKind::MakeGenExpr { outer_iter, .. } => *outer_iter == var,
+            InstKind::Call {
+                callee_var: None,
+                callee,
+                args,
+                ..
+            } => callee.starts_with("__comp_") && args.first() == Some(&var),
+            _ => false,
         }
     }
 
