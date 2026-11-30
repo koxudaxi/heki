@@ -2,7 +2,8 @@
 //! `docs/index.md` reports what the image below it shows (`build_docs.py --check` compares the
 //! image with the run), the contract example of `docs/ownership.md` prints the output the page
 //! shows, and the excerpts of the sample project in `tests/sample_service/` in
-//! `docs/getting-started.md` are run on it.
+//! `docs/getting-started.md` are run on it. The runs on `docs/precision.md` and `docs/scope.md`
+//! print what the pages show.
 
 mod common;
 
@@ -255,4 +256,139 @@ fn the_sample_service_prints_the_excerpt_the_page_shows() {
         assert_eq!(code, 0, "{command}: {stderr}");
         assert_excerpt(expected, &format!("{stdout}{stderr}"), command);
     }
+}
+
+/// One command of a console block: its text without the `$ `, the output lines below it, and the
+/// exit code a following `$ echo $?` shows.
+struct ConsoleStep {
+    command: String,
+    expected: String,
+    exit: Option<i32>,
+}
+
+/// The steps of a console block (`$ command`, its output, optionally `$ echo $?` and the code).
+fn console_steps(block: &str) -> Vec<ConsoleStep> {
+    let mut steps: Vec<ConsoleStep> = Vec::new();
+    let mut lines = block.lines();
+    while let Some(line) = lines.next() {
+        match (line.strip_prefix("$ "), steps.last_mut()) {
+            (Some("echo $?"), Some(step)) => {
+                step.exit = Some(lines.next().expect("the exit code").parse().unwrap());
+            }
+            (Some(command), _) => steps.push(ConsoleStep {
+                command: command.to_string(),
+                expected: String::new(),
+                exit: None,
+            }),
+            (None, Some(step)) => step.expected.push_str(&format!("{line}\n")),
+            (None, None) => panic!("the block starts with a command: {block}"),
+        }
+    }
+    steps
+}
+
+/// Runs every step of `block` on `p`: its output is what the page shows (an excerpt when the
+/// page has `...` lines, the whole output otherwise), and its exit code is the one shown.
+fn assert_console_runs(block: &str, p: &Project) {
+    for step in console_steps(block) {
+        let args: Vec<&str> = step
+            .command
+            .strip_prefix("heki ")
+            .unwrap_or_else(|| panic!("{}", step.command))
+            .split_whitespace()
+            .collect();
+        let (code, stdout, stderr) = p.heki(&args);
+        let output = format!("{stdout}{stderr}");
+        if step.expected.lines().any(|line| line == "...") {
+            assert_excerpt(&step.expected, &output, &step.command);
+        } else {
+            assert_eq!(output, step.expected, "`{}`", step.command);
+        }
+        if let Some(exit) = step.exit {
+            assert_eq!(code, exit, "`{}`: {output}", step.command);
+        }
+    }
+}
+
+/// The text of `doc` from `heading` to the next heading (`##` or deeper; a `# path` line inside a
+/// Python block is not one), and its fenced blocks.
+fn section_blocks<'a>(doc: &'a str, heading: &str) -> Vec<(&'a str, &'a str)> {
+    let section = between(doc, heading, None);
+    let end = section[heading.len()..]
+        .find("\n##")
+        .map(|i| i + heading.len());
+    fenced(&section[..end.unwrap_or(section.len())])
+}
+
+/// The page shows `snippet` as a block: `text` contains it.
+fn assert_shown(text: &str, snippet: &str) {
+    assert!(text.contains(snippet), "{snippet}\nis not in\n{text}");
+}
+
+#[test]
+fn the_precision_examples_print_what_the_page_shows() {
+    let doc = repo_file("docs/precision.md");
+    let blocks = section_blocks(&doc, "\n## At a glance\n");
+    let python: Vec<&str> = blocks
+        .iter()
+        .filter(|(lang, _)| *lang == "python")
+        .map(|(_, text)| *text)
+        .collect();
+    let console: Vec<&str> = blocks
+        .iter()
+        .filter(|(lang, _)| *lang == "console")
+        .map(|(_, text)| *text)
+        .collect();
+    let [handler_a, fetch_b, handler_c] = python[..] else {
+        panic!("three python blocks: {python:#?}");
+    };
+    let [run_a, run_b, run_c] = console[..] else {
+        panic!("three console blocks: {console:#?}");
+    };
+    // The page shows the line that matters of each example; the files hold the rest.
+    let fetch_a = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
+    let file_a = format!("{fetch_a}\n\n{handler_a}");
+    let file_b = format!(
+        "import requests\n\n\n{fetch_b}\n\nasync def handler(url, refresh):\n    return fetch(url, refresh)\n"
+    );
+    let file_c = handler_c.to_string();
+    for (name, file, run) in [
+        ("a", &file_a, run_a),
+        ("b", &file_b, run_b),
+        ("c", &file_c, run_c),
+    ] {
+        let p = Project::new(&format!("precision_example_{name}"));
+        p.write("app.py", file);
+        assert_console_runs(run, &p);
+    }
+    assert_shown(&file_a, handler_a);
+    assert_shown(&file_b, fetch_b);
+}
+
+#[test]
+fn the_scope_example_prints_what_the_page_shows() {
+    let doc = repo_file("docs/scope.md");
+    let blocks = section_blocks(
+        &doc,
+        "\n### Clean for Ruff, mypy, Pyright, Pyrefly, ty, and tach",
+    );
+    let [
+        ("python", modules),
+        ("python", models),
+        ("toml", contract),
+        ("console", run),
+    ] = blocks[..]
+    else {
+        panic!("the blocks of the example: {blocks:#?}");
+    };
+    let p = Project::new("scope_example");
+    // The first block holds three files, each starting with its `# path` line.
+    for file in modules.split("\n\n\n# ") {
+        let file = file.strip_prefix("# ").unwrap_or(file);
+        let path = file.lines().next().unwrap();
+        p.write(path, &format!("# {file}"));
+    }
+    p.write("app/models.py", models);
+    p.write("pyproject.toml", contract);
+    assert_console_runs(run, &p);
 }

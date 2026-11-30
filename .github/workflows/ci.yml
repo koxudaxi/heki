@@ -14,7 +14,10 @@ permissions:
 concurrency:
   # Called from release.yml, `github.workflow` is the caller's: a push to main does not cancel
   # a release's checks.
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A push to main gets a group of its own commit, so no later merge cancels it, running or pending,
+  # and the status badge and the check of each merge show the real result (a cancelled run shows as
+  # failing); a new push to a pull request still cancels the old run of that pull request.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -467,8 +470,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
-        shards: [8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shards: [10]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

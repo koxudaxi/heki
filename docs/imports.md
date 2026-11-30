@@ -109,7 +109,7 @@ message = "the domain must not know the web layer"
 fail = true
 ```
 
-A `import-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](configuration.md#keeping-a-contract-out-of-the-baseline).
+A `import-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](contracts/governance.md#keeping-a-contract-out-of-the-baseline).
 
 `app/domain/orders.py` imports the web layer inside a function:
 
@@ -126,11 +126,11 @@ Found 1 diagnostic(s) in 5 file(s).
 
 The run exits with code 1. A table can also list `allowed-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"`, an import whose module heki cannot name is reported as `IMP202`.
 
-With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, experimental, contract ([Modules reached by value](configuration.md#modules-reached-by-value)).
+With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, experimental, contract ([Modules reached by value](contracts/imports.md#modules-reached-by-value)).
 
-An `allowed-imports`, `exempt-importers`, or `ignored-imports` entry can say why it is there: list it in a [group with a `reason`](configuration.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`unused-allowances = "warning"` or `"error"`](configuration.md#unused-allowances) (opt-in, default `"ignore"`), `heki check` over the whole project reports each of these entries that allowed no import the contract would report without them.
+An `allowed-imports`, `exempt-importers`, or `ignored-imports` entry can say why it is there: list it in a [group with a `reason`](contracts/governance.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`unused-allowances = "warning"` or `"error"`](contracts/governance.md#unused-allowances) (opt-in, default `"ignore"`), `heki check` over the whole project reports each of these entries that allowed no import the contract would report without them.
 
-[`exempt-decorators`](configuration.md#exempting-decorators) accepts the imports (and, with `module-reads`, the reads of a module) in the body of a function that carries a listed decorator stating a reason (`@pytest.mark.allow_json("reads a fixture")`), so one test can import what the contract forbids without an entry naming it.
+[`exempt-decorators`](contracts/governance.md#exempting-decorators) accepts the imports (and, with `module-reads`, the reads of a module) in the body of a function that carries a listed decorator stating a reason (`@pytest.mark.allow_json("reads a fixture")`), so one test can import what the contract forbids without an entry naming it.
 
 ## 🔬 Inspecting the module load graph
 
@@ -164,7 +164,7 @@ The import is in `total`, so it runs when `total` runs, and loading `app.domain.
 
 ## 👉 Next steps
 
-- [Configuration: import-boundaries](configuration.md#import-boundaries) lists every key of the contract.
+- [Configuration: import-boundaries](contracts/imports.md#import-boundaries) lists every key of the contract.
 - [Configuration: imports](configuration.md#imports-toolhekiimports) lists `cycle-edges` and `module-distributions`.
 - [Adopting heki in a code base](adoption.md) shows how to start with a baseline, and has a [domain boundary with a read-only settings contract](adoption.md#a-layered-application) to copy.
 - [State Ownership and Mutation](ownership.md) and [Async and Execution Effects](effects.md) cover the other contracts.

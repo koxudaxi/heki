@@ -32,7 +32,7 @@ Record today's findings, so that only new ones fail, and commit `heki-baseline.t
 configuration, the hook, and the CI step:
 
 ```console
-$ uvx heki==0.14.0 check --baseline heki-baseline.toml --update-baseline
+$ uvx heki==0.14.1 check --baseline heki-baseline.toml --update-baseline
 ```
 
 ```toml
@@ -45,14 +45,14 @@ baseline = "heki-baseline.toml"
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.14.0
+    rev: v0.14.1
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
 
 ```yaml
 # A step of the CI job, with uv installed
-- run: uvx heki==0.14.0 check
+- run: uvx heki==0.14.1 check
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
@@ -85,7 +85,7 @@ extend-select = [
 | [`EFF117`](rules/unlocked-write-of-guarded-state.md) | heuristic | changes state its threads share without the lock its other writers hold; it is not opt-in and runs with `--heuristic` |
 
 Their reports can be wrong about the code: they are printed, and fail the run only with
-`fail-on = "warning"`. A [contract](configuration.md#contracts) can make its own reports fail it with
+`fail-on = "warning"`. A [contract](contracts/index.md) can make its own reports fail it with
 `fail = true`, and `fail = ["IMP101"]` in `[tool.heki.lint]` does so for the reports of the rules it lists. Before adding a rule, [`heki recommend`](recommend.md) counts the reports
 it would add on your code ("Rules worth enabling here"). `relax-async-in-tests`, on by default,
 leaves `EFF101`, `EFF105`, and `EFF106` out of test code.
@@ -182,7 +182,7 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.14.0 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.14.1 check --update-baseline`), so that only new ones fail.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]` or `# noqa` from hiding a report. In
   review and in CI, write `heki check --report-suppressed head.json` for the pull request and for
@@ -192,7 +192,7 @@ fail = true
   `heki check`, with the baseline `heki.toml` names, when the agent is about to end its turn,
   and sends a failing report back to it.
 
-[Contracts](configuration.md#contracts) has every key, and
+[Contracts](contracts/index.md) has every key, and
 [Coding Agents](coding-agents.md#architecture-rules-with-agents) the instructions for the agent.
 [The whole setup, end to end](coding-agents.md#the-whole-setup-end-to-end) adds the GitHub Actions
 workflow that compares a pull request with its base branch, the Stop hook, and the skill.
@@ -245,7 +245,7 @@ The recorded set can only shrink:
 
 To record new findings on purpose, delete the baseline and record it again.
 
-A contract with [`baseline = "never"`](configuration.md#keeping-a-contract-out-of-the-baseline)
+A contract with [`baseline = "never"`](contracts/governance.md#keeping-a-contract-out-of-the-baseline)
 keeps its reports out of the baseline: `--update-baseline` writes no entry for them, and an entry
 that holds only them is a configuration error.
 
@@ -430,7 +430,7 @@ report cannot be told from the code after it, so:
 - With a baseline, every regression is shown and fails the run, wherever it is (see below).
 - A configuration file can change any report, so naming one (`pyproject.toml`, `heki.toml`,
   `.heki.toml`, or `hatch.toml` at the root, a file the configuration
-  [includes](configuration.md#several-configuration-files), the summary snapshot, the baseline)
+  [includes](contracts/governance.md#several-configuration-files), the summary snapshot, the baseline)
   shows every report, as a run without `--touched` does: a contract added to `heki.toml` is checked in the
   whole project.
 
@@ -448,7 +448,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.14.0
+    rev: v0.14.1
     hooks:
       - id: heki
 ```
@@ -469,7 +469,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.14.0 check --touched
+            entry: uvx heki==0.14.1 check --touched
             language: system   # needs uv on PATH
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
@@ -489,7 +489,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.14.0]
+            additional_dependencies: [heki==0.14.1]
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
             pass_filenames: true
@@ -534,14 +534,14 @@ the run now.
 === "GitHub Actions annotations"
 
     ```yaml
-    - run: uvx heki==0.14.0 check --output-format github
+    - run: uvx heki==0.14.1 check --output-format github
     ```
 
 === "Code scanning (SARIF)"
 
     ```yaml
     # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.14.0 check --output-format sarif > heki.sarif || test "$?" -eq 1
+    - run: uvx heki==0.14.1 check --output-format sarif > heki.sarif || test "$?" -eq 1
     - uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: heki.sarif
@@ -557,7 +557,7 @@ a failure only when the step fails on it. Warnings and heuristic reports do not 
 by default a heuristic report of an `error` rule is a `warning` annotation. `fail-on =
 "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes them fail it, as in pre-commit,
 and the heuristic `error` is then an `error` annotation; so are the reports of a contract with
-[`fail = true`](configuration.md#failing-on-a-contract) and of a rule
+[`fail = true`](contracts/index.md#failing-on-a-contract) and of a rule
 [`lint.fail`](configuration.md#rule-selection-toolhekilint) names. The JSON, SARIF, and text
 formats give each report its severity.
 
@@ -574,13 +574,13 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.1 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
 
 `'*.toml'` takes in every configuration file, also one listed in
-[`include`](configuration.md#several-configuration-files) under another name; heki passes over a
+[`include`](contracts/governance.md#several-configuration-files) under another name; heki passes over a
 TOML file that is not part of its configuration. `--diff-filter=d` leaves out deleted files, and
 `xargs -r` skips the run when no Python, stub, or TOML file changed. A path that names no
 analyzed file (a typo, a file outside the analyzed directories, an excluded one) is named in a
@@ -591,7 +591,7 @@ nothing.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
-request that deletes one should run the whole project (`uvx heki==0.14.0 check`). With
+request that deletes one should run the whole project (`uvx heki==0.14.1 check`). With
 `--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
 variable before it is tested, so the test holds under `set -o pipefail` too:
 
@@ -599,9 +599,9 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 - run: |
     deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml')
     if [ -n "$deleted" ]; then
-      uvx heki==0.14.0 check
+      uvx heki==0.14.1 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.0 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.1 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -651,7 +651,7 @@ JSON file, next to any `--output-format`:
   compares. Compare the entries as a multiset of those four fields: one removed entry does not
   offset an added one.
 - `directive.kind` is `heki-ignore`, `heki-ignore-bare`, `noqa-code`, `noqa-bare`, or `decorator`
-  (a decorator a contract's [`exempt-decorators`](configuration.md#exempting-decorators) lists,
+  (a decorator a contract's [`exempt-decorators`](contracts/governance.md#exempting-decorators) lists,
   at the decorator). When several suppressions on a line hide the same report, the first one in
   the source is named.
 - Only reports that a suppression hid are listed. A `# noqa: F401` that Ruff reads hides no heki
@@ -706,7 +706,7 @@ Skill it installs, and the rules marked experimental
    `lint.heuristic = true` (or `--heuristic`), or name the ones you want in `extend-select`.
    Their reports can be wrong about the code, and every output labels them `heuristic`
    ([Rule Precision](precision.md)).
-3. Declare [contracts](configuration.md#contracts) for the shared state and the operations you
+3. Declare [contracts](contracts/index.md) for the shared state and the operations you
    care about, and effect boundaries for the code that must stay pure. `MUT201`, `MUT203`,
    `MUT204`, `MUT208`, and `EFF201` report nothing until a contract exists.
 4. Enable the opt-in rules where they matter:

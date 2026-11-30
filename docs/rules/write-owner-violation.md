@@ -94,7 +94,7 @@ allowed writers:
   `mock.patch.object(Model, "fields")` in a `with` or as a decorator (written in the function
   it decorates), `mocker.patch("app.models.run")`, `monkeypatch.setitem(registry, "k", v)`; a
   dotted string names its object by the longest prefix that is a module, then attributes
-  ([Patch calls](../configuration.md#patch-calls)).
+  ([Patch calls](../contracts/ownership.md#patch-calls)).
 
 A target names a class and an attribute; it covers the class's subclasses too (the target's class
 family). With `unlisted-dict-keys = "report"`, a constant key written through the namespace of an
@@ -276,7 +276,7 @@ keeps it), and a class with a metaclass other than `type` or `abc.ABCMeta`, a de
 `__init__`, or an `__init__` rebound outside its class body gives no new object. An attribute store into another new object of a
 class whose attribute write runs no code links the holder to it instead: the object stays new
 until it, an object holding it, or a value read out of one is kept (see
-[configuration](../configuration.md#write-owners)). So does a store into a list, set, or dict
+[configuration](../contracts/ownership.md#write-owners)). So does a store into a list, set, or dict
 the class's constructor made for a new instance (`copied.children.append(part)`). A project function keeps an object it
 stores, yields, or hands to code heki does not follow or to a function that keeps it; reading
 or writing it keeps nothing. A

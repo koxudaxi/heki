@@ -6,9 +6,9 @@ use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
     CallTargets, ContractTarget, FunctionMatcher, FunctionMatchers, GlobFamilies, Overrides,
     References, SiteId, Subclasses, allows_fresh, call_verb, contract_places, counts_references,
-    decorated_for, group_texts, helper_changes_field, initializes_itself, parse_call_targets,
-    parse_read_targets, parse_targets, project_classes, reports_import_probes, reports_unresolved,
-    site_callee, split_item, write_hits,
+    decorated_for, group_texts, helper_changes_field, initializes_itself, module_name_entry,
+    parse_call_targets, parse_read_targets, parse_targets, project_classes, reports_import_probes,
+    reports_unresolved, site_callee, split_item, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
@@ -35,6 +35,7 @@ use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint
 use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
 use heki_kb::{EcosystemEntry, EnvironmentAccess, EnvironmentWrite, ExecEffectKind, WaitKind};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -1135,8 +1136,9 @@ struct BoundaryContract<'r> {
     scopes: Vec<FunctionMatcher>,
     /// The lambdas of the scopes ([`LambdaScope`]).
     lambda_scopes: Vec<LambdaScope>,
-    /// `self-type`: the class of the first parameter of the lambdas of the scopes.
-    self_type: Option<&'r str>,
+    /// The classes of the parameters of the lambdas of the scopes, by position, and the key
+    /// giving them ([`heki_env::EffectBoundaryRule::lambda_parameter_entries`]).
+    lambda_parameters: (Vec<String>, &'static str),
     /// The forbidden execution effects, with the place in `forbid` of the token forbidding each
     /// ([`forbidden_effects`]).
     effects: BTreeMap<ExecEffectKind, usize>,
@@ -1627,6 +1629,7 @@ impl<'r> Boundary<'r> {
             // The catalog tags no write, and a project module's names are no environment.
             AccessKind::Write(_)
             | AccessKind::NamespaceRead(_)
+            | AccessKind::OwnGlobalRead
             | AccessKind::NamespaceWrite(_)
             | AccessKind::ModuleRead(_) => None,
         }
@@ -1655,6 +1658,7 @@ impl<'r> Boundary<'r> {
             AccessKind::Read
             | AccessKind::ImportProbe
             | AccessKind::NamespaceRead(_)
+            | AccessKind::OwnGlobalRead
             | AccessKind::NamespaceWrite(_)
             | AccessKind::ModuleRead(_) => None,
         }
@@ -1758,16 +1762,37 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if b.self_type.is_some() && lambda_scopes.is_empty() {
-            return Err(RuleConfigError::SelfTypeWithoutLambdas(b.name.clone()));
+        if b.self_type.is_some() && !b.lambda_parameters.is_empty() {
+            return Err(RuleConfigError::SelfTypeAndLambdaParameters(b.name.clone()));
+        }
+        let lambda_parameters = b.lambda_parameter_entries();
+        let types_key = match b.self_type {
+            Some(_) => "self-type",
+            None => "lambda-parameters",
+        };
+        if !lambda_parameters.is_empty() && lambda_scopes.is_empty() {
+            return Err(RuleConfigError::LambdaTypesWithoutLambdas {
+                boundary: b.name.clone(),
+                key: types_key,
+            });
         }
         // Parsed in the order of the keys, so the first bad entry is the one reported.
         let scopes = scope_entries(&scope_texts, "effect-boundaries.scopes", overrides)?;
         let write_targets = targets(&b.write_targets, "effect-boundaries.write-targets")?;
         let write_universe = targets(&b.write_universe, "effect-boundaries.write-universe")?;
         let allow_writes = targets(&b.allow_writes, "effect-boundaries.allow-writes")?;
+        // A read entry naming a name of a module's namespace is parsed in its `module:name`
+        // form and reported as configured.
         let read_targets = |texts: &[String], context: &'static str| {
-            parse_read_targets(cx, &all_classes, texts, context, context)
+            let forms: Vec<String> = (texts.iter())
+                .map(|t| {
+                    module_name_entry(cx, &all_classes, t)
+                        .map_or_else(|| t.clone(), Cow::into_owned)
+                })
+                .collect();
+            let mut parsed = parse_read_targets(cx, &all_classes, &forms, context, context)?;
+            (parsed.iter_mut().zip(texts)).for_each(|(target, text)| target.text.clone_from(text));
+            Ok::<_, RuleConfigError>(parsed)
         };
         let read_targets_of = read_targets(&b.read_targets, "effect-boundaries.read-targets")?;
         let read_universe = read_targets(&b.read_universe, "effect-boundaries.read-universe")?;
@@ -1791,7 +1816,7 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
             label: boundary_label(index, &b.name),
             scopes,
             lambda_scopes,
-            self_type: b.self_type.as_deref(),
+            lambda_parameters: (lambda_parameters, types_key),
             effects,
             mutates_params: position("mutates-params"),
             writes_targets: forbids("writes-targets"),
@@ -1918,13 +1943,17 @@ pub(crate) fn eff201(
             if selected.is_empty() {
                 continue;
             }
-            if let Some(class) = b.self_type {
-                let typed = module_decls
-                    .and_then(|m| heki_effect::lambdas::self_type_class(cx.decls, m, class));
-                if typed.is_none() {
-                    return Err(RuleConfigError::SelfTypeNamesNoClass {
+            let (classes, key) = &b.lambda_parameters;
+            for class in classes {
+                let names_class = heki_effect::lambdas::leaves_parameter(class)
+                    || module_decls.is_some_and(|m| {
+                        !heki_effect::lambdas::parameter_classes(cx.decls, m, class).is_empty()
+                    });
+                if !names_class {
+                    return Err(RuleConfigError::LambdaTypeNamesNoClass {
                         boundary: b.name.to_owned(),
-                        class: class.to_owned(),
+                        key,
+                        class: class.clone(),
                         module: module.clone(),
                     });
                 }
@@ -3216,6 +3245,58 @@ impl<'a> Reach<'a> {
         }
     }
 
+    /// A read of a name of a project module's namespace in node `i`'s own body (`a`, through the
+    /// module object, an import, or a load in the module's own code) that a read entry names,
+    /// as [`Self::collect_reads`] judges an attribute read: by `read-targets` (with
+    /// `reads-targets`), or else by `read-universe`, unless `allow-reads` names it.
+    fn collect_name_read(&mut self, b: &Boundary<'_>, i: usize, site: SiteId, a: &ExternalAccess) {
+        if !matches!(
+            a.kind,
+            AccessKind::NamespaceRead(_) | AccessKind::OwnGlobalRead
+        ) {
+            return;
+        }
+        let hits = |entries: &[ContractTarget]| -> Vec<usize> {
+            (entries.iter().enumerate())
+                .filter(|(_, t)| t.names_module_name(&a.name))
+                .map(|(k, _)| k)
+                .collect()
+        };
+        let allowing = hits(&b.allow_reads);
+        if !allowing.is_empty() && !b.marks.reads.is_on() {
+            return;
+        }
+        let mut buckets: Vec<(ReadBucket, Option<(&'static str, usize)>)> = Vec::new();
+        if b.reads_targets {
+            buckets.extend(
+                (hits(&b.read_targets).into_iter()).map(|ti| (ReadBucket::Target(ti), None)),
+            );
+        }
+        if buckets.is_empty()
+            && let Some(&ui) = hits(&b.read_universe).first()
+        {
+            let entry = &b.read_universe[ui].text;
+            // A glob entry stands for the name read, written as a dotted name.
+            let text = match has_glob_syntax(entry) {
+                true => a.name.replacen(':', ".", 1),
+                false => entry.clone(),
+            };
+            buckets.push((ReadBucket::Undeclared(text), Some(("read-universe", ui))));
+        }
+        if !allowing.is_empty() {
+            let exempts = !buckets.is_empty();
+            (allowing.into_iter().filter(|_| exempts)).for_each(|k| b.marks.reads.set(k));
+            return;
+        }
+        for (bucket, entry) in buckets {
+            let nodes = &self.nodes;
+            let found = note(&mut self.reads, bucket, site.clone(), || {
+                (chain_to(nodes, i), a.span, a.kind.describe())
+            });
+            found.entry = found.entry.or(entry);
+        }
+    }
+
     /// The reads the boundary cannot judge in node `i`'s own body (`unresolved = "report"`): a
     /// read of a name its read entries name on an object of unknown class
     /// (`EffectSummary::unresolved_access_sites`, as `MUT206` reads them), and a read under a
@@ -3608,6 +3689,9 @@ impl<'a> Reach<'a> {
                 continue;
             }
             let site: SiteId = (func.fqn(), a.span);
+            if b.checks_reads() {
+                self.collect_name_read(b, i, site.clone(), a);
+            }
             let nodes = &self.nodes;
             // A call's chain ends with the hop to the function called; node `i` reads or
             // imports itself.

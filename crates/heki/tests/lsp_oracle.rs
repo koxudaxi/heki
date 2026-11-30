@@ -2833,6 +2833,9 @@ const PATHS_HELPERS: &str = "def call(fn):\n    return fn()\n";
 const PATHS_BRANCH: &str =
     "def call(fn, enabled: bool = True):\n    if enabled:\n        return fn()\n    return None\n";
 const PATHS_USE: &str = "from pkg.paths_defs import fetch\nfrom pkg.paths_helpers import call\n\n\nasync def use():\n    call(fetch)\n";
+const PATHS_ON: &str =
+    "from pkg.paths_helpers import call\n\n\ndef hand_on(fn):\n    return call(fn)\n";
+const PATHS_USE_ON: &str = "from pkg.paths_defs import fetch\nfrom pkg.paths_on import hand_on\n\n\nasync def use():\n    hand_on(fetch)\n";
 
 /// A helper of another module calls the function it is handed on every path, so the caller's
 /// report is exact (`EffectSummary::param_calls`); the helper's call moves under a test of an
@@ -2874,6 +2877,86 @@ fn steps_handed_paths() -> Vec<Step> {
             vec![save("pkg/paths_helpers.py", PATHS_HELPERS)],
         )
         .present(EXACT),
+        Step::new(
+            "a helper of a third module hands the function on to the helper",
+            vec![
+                Action::Create("pkg/paths_on.py", PATHS_ON.to_owned()),
+                save("pkg/paths_use.py", PATHS_USE_ON),
+            ],
+        )
+        .present(EXACT),
+        Step::new(
+            "the second helper's call moves under a test of its input",
+            vec![save("pkg/paths_helpers.py", PATHS_BRANCH)],
+        )
+        .present(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "the second helper calls the function on every path again",
+            vec![save("pkg/paths_helpers.py", PATHS_HELPERS)],
+        )
+        .present(EXACT),
+    ]
+}
+
+const ITEM_DEFS: &str =
+    "import time\n\n\ndef slow():\n    time.sleep(1)\n\n\ndef quiet():\n    pass\n";
+const ITEM_FIRST: &str = "def run(checks):\n    checks[0]()\n";
+const ITEM_SECOND: &str = "def run(checks):\n    checks[1]()\n";
+const ITEM_USE: &str = "from pkg.item_defs import quiet, slow\nfrom pkg.item_helpers import run\n\n\nasync def use():\n    run((slow, quiet))\n";
+const ITEM_ON: &str =
+    "from pkg.item_helpers import run\n\n\ndef hand_on(checks):\n    run(checks)\n";
+const ITEM_USE_ON: &str = "from pkg.item_defs import quiet, slow\nfrom pkg.item_on import hand_on\n\n\nasync def use():\n    hand_on((slow, quiet))\n";
+
+/// A helper of another module calls an item of the tuple it is handed
+/// (`SparseDecls::called_items`), so the caller passing a tuple display runs the element there:
+/// the waiting one at the first position (`EFF101`), not the one at the second; the helper calls
+/// the second item, then the first again. A function of a third module hands the tuple on to the
+/// helper, whose item it so calls too, while the helper moves between the items.
+fn steps_handed_items() -> Vec<Step> {
+    const USE: &[(&str, &str)] = &[("pkg/item_use.py", "EFF101 [heuristic]")];
+    const EITHER: &[(&str, &str)] = &[
+        ("pkg/item_use.py", "EFF101"),
+        ("pkg/item_use.py", "EFF101 [heuristic]"),
+    ];
+    vec![
+        Step::new(
+            "a helper of another module calls the first item of the tuple it is handed",
+            vec![
+                Action::Create("pkg/item_defs.py", ITEM_DEFS.to_owned()),
+                Action::Create("pkg/item_helpers.py", ITEM_FIRST.to_owned()),
+                Action::Create("pkg/item_use.py", ITEM_USE.to_owned()),
+            ],
+        )
+        .present(USE),
+        Step::new(
+            "the helper calls the second item",
+            vec![save("pkg/item_helpers.py", ITEM_SECOND)],
+        )
+        .absent(EITHER),
+        Step::new(
+            "the helper calls the first item again",
+            vec![save("pkg/item_helpers.py", ITEM_FIRST)],
+        )
+        .present(USE),
+        Step::new(
+            "a function of a third module hands the tuple on to the helper",
+            vec![
+                Action::Create("pkg/item_on.py", ITEM_ON.to_owned()),
+                save("pkg/item_use.py", ITEM_USE_ON),
+            ],
+        )
+        .present(USE),
+        Step::new(
+            "the helper the tuple is handed on to calls the second item",
+            vec![save("pkg/item_helpers.py", ITEM_SECOND)],
+        )
+        .absent(EITHER),
+        Step::new(
+            "the helper the tuple is handed on to calls the first item again",
+            vec![save("pkg/item_helpers.py", ITEM_FIRST)],
+        )
+        .present(USE),
     ]
 }
 
@@ -2897,8 +2980,9 @@ const HAND_ON_USE: &str = "import time\n\nfrom pkg import hand_on_each\n\n\ndef 
 /// (`FunctionDecl::decorator_objects`).
 fn steps_handed_members() -> Vec<Step> {
     const USE: &[(&str, &str)] = &[("pkg/member_use.py", "EFF101 [heuristic]")];
-    const WALK: &[(&str, &str)] = &[("pkg/walker_use.py", "EFF101 [heuristic]")];
-    const HAND_ON: &[(&str, &str)] = &[("pkg/hand_on_use.py", "EFF101 [heuristic]")];
+    // The method or function the callable is handed on to calls it on every path: exact.
+    const WALK: &[(&str, &str)] = &[("pkg/walker_use.py", "EFF101")];
+    const HAND_ON: &[(&str, &str)] = &[("pkg/hand_on_use.py", "EFF101")];
     vec![
         Step::new(
             "a helper of another module calls a member of the module it is handed",
@@ -3968,12 +4052,99 @@ fn steps_lambda_parameter_scopes() -> Vec<Step> {
     ]
 }
 
+fn gate_states(extra: &str) -> String {
+    format!("class State:\n    with_import = True\n    models: list[int] = []\n{extra}")
+}
+
+/// A boundary whose `lambda-parameters` types the second parameter of its lambdas by a pattern
+/// of the classes of another file: a class that file starts declaring joins the parameter's
+/// classes, so its read is reported in the lambda's file, and removing it takes the report away.
+fn steps_lambda_parameter_classes() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nlambda-parameters = [\"_\", \"pkg.gate_states.*\"]\nread-universe = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n"
+    );
+    let spec = "from collections.abc import Callable\nfrom dataclasses import dataclass\nfrom typing import Generic, TypeVar\n\nP = TypeVar(\"P\")\nS = TypeVar(\"S\")\n\n\n@dataclass(frozen=True)\nclass PassSpec(Generic[P, S]):\n    name: str\n    when: Callable[[P, S], bool] | None = None\n";
+    let passes = "from pkg.pass_spec import PassSpec\n\nPASSES = (PassSpec(\"fact\", when=lambda _, state: bool(state.models)),)\n";
+    let draft = "\n\nclass Draft:\n    models: list[int] = []\n";
+    vec![
+        Step::new(
+            "a boundary typing a lambda parameter by the classes of another file",
+            vec![
+                Action::Create("pkg/gate_states.py", gate_states("")),
+                Action::Create("pkg/pass_spec.py", spec.to_owned()),
+                Action::Create("pkg/passes.py", passes.to_owned()),
+                Action::Configure(config),
+            ],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the other file declares another class the pattern matches",
+            vec![save("pkg/gate_states.py", &gate_states(draft))],
+        )
+        .present(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the class is removed again",
+            vec![save("pkg/gate_states.py", &gate_states(""))],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the boundary and the files are removed",
+            vec![
+                Action::Configure(CONFIG.to_owned()),
+                Action::Delete("pkg/passes.py"),
+                Action::Delete("pkg/pass_spec.py"),
+                Action::Delete("pkg/gate_states.py"),
+            ],
+        ),
+    ]
+}
+
 const GATE_MODEL: &str = "class Options:\n    flag = True\n\n\nclass Parser:\n    config = Options()\n    results: list[int] = []\n";
 
 fn gates(body: &str) -> String {
     format!(
         "GATES = (\n    (\"option\", lambda self, _: self.config.flag),\n    (\"fact\", lambda self, _: {body}),\n)\n"
     )
+}
+
+/// A boundary whose `read-universe` names a project module's variable by its dotted name: a
+/// scope in another file reading it through the module is reported while the module binds the
+/// name, not once the module stops binding it (the entry then names a class's attribute, which
+/// no class has), and again when the name comes back.
+fn steps_boundary_module_names() -> Vec<Step> {
+    let boundary = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.mv_gate:gate\"]\nread-universe = [\"pkg.mv_tables.REGISTRY\"]\n"
+    );
+    let gate = "from pkg import mv_tables\n\n\ndef gate():\n    return bool(mv_tables.REGISTRY)\n";
+    vec![
+        Step::new(
+            "a scope reads a module variable a read-universe entry names",
+            vec![
+                Action::Create("pkg/mv_tables.py", "REGISTRY = {}\n".to_owned()),
+                Action::Create("pkg/mv_gate.py", gate.to_owned()),
+                Action::Configure(boundary),
+            ],
+        )
+        .present(&[("pkg/mv_gate.py", "EFF201")]),
+        Step::new(
+            "the module stops binding the name",
+            vec![save("pkg/mv_tables.py", "TABLE = {}\n")],
+        )
+        .absent(&[("pkg/mv_gate.py", "EFF201")]),
+        Step::new(
+            "the name comes back",
+            vec![save("pkg/mv_tables.py", "REGISTRY = {}\n")],
+        )
+        .present(&[("pkg/mv_gate.py", "EFF201")]),
+        Step::new(
+            "the boundary and the files are removed",
+            vec![
+                Action::Configure(CONFIG.to_owned()),
+                Action::Delete("pkg/mv_gate.py"),
+                Action::Delete("pkg/mv_tables.py"),
+            ],
+        ),
+    ]
 }
 
 /// A boundary over the lambdas of a module-level value, their first parameter typed by
@@ -10331,6 +10502,18 @@ impl Session {
     }
 }
 
+/// The steps of `all` before index `at`, or from it on: a test of its own for each part of a long
+/// group of steps, which are independent where the group has put its files back to their initial
+/// text.
+fn steps_before(mut all: Vec<Step>, at: usize) -> Vec<Step> {
+    all.truncate(at);
+    all
+}
+
+fn steps_from(mut all: Vec<Step>, at: usize) -> Vec<Step> {
+    all.split_off(at)
+}
+
 /// Runs `steps` in `s`, then fails with the disagreements of every step.
 fn run_steps(mut s: Session, steps: &[Step]) {
     let mut failures = Vec::new();
@@ -10359,6 +10542,28 @@ macro_rules! sessions {
     };
 }
 
+/// The steps of `held_functions` from the one that constructs a dataclass and a built class, and
+/// of `mut110` from the one that re-exports a function: the files of the steps before are back
+/// to their initial text there.
+const HELD_FUNCTIONS_SPLIT: usize = 37;
+const MUT110_SPLIT: usize = 18;
+
+fn steps_held_functions_stores() -> Vec<Step> {
+    steps_before(steps_held_functions(), HELD_FUNCTIONS_SPLIT)
+}
+
+fn steps_held_functions_transforms() -> Vec<Step> {
+    steps_from(steps_held_functions(), HELD_FUNCTIONS_SPLIT)
+}
+
+fn steps_mut110_chains() -> Vec<Step> {
+    steps_before(steps_mut110(), MUT110_SPLIT)
+}
+
+fn steps_mut110_reexports() -> Vec<Step> {
+    steps_from(steps_mut110(), MUT110_SPLIT)
+}
+
 sessions!(editing, Session::start, {
     initial_index: steps_initial_index,
     blocking_chain: steps_blocking_chain,
@@ -10366,7 +10571,8 @@ sessions!(editing, Session::start, {
     kept_values: steps_kept_values,
     guarded_effects: steps_guarded_effects,
     mut108: steps_mut108,
-    mut110: steps_mut110,
+    mut110_chains: steps_mut110_chains,
+    mut110_reexports: steps_mut110_reexports,
     only_read: steps_only_read,
     registrations: steps_registrations,
     mut120: steps_mut120,
@@ -10410,10 +10616,12 @@ sessions!(editing, Session::start, {
     returned_rows: steps_returned_rows,
     returned_types: steps_returned_types,
     declared_types: steps_declared_types,
-    held_functions: steps_held_functions,
+    held_functions_stores: steps_held_functions_stores,
+    held_functions_transforms: steps_held_functions_transforms,
     handed_callables: steps_handed_callables,
     handed_paths: steps_handed_paths,
     handed_members: steps_handed_members,
+    handed_items: steps_handed_items,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     helper_witnesses: steps_helper_witnesses,
@@ -10435,7 +10643,9 @@ sessions!(editing, Session::start, {
     references: steps_references,
     class_bodies: steps_class_bodies,
     lambda_scopes: steps_lambda_scopes,
+    boundary_module_names: steps_boundary_module_names,
     lambda_parameter_scopes: steps_lambda_parameter_scopes,
+    lambda_parameter_classes: steps_lambda_parameter_classes,
     bases_and_attribution: steps_bases_and_attribution,
     argument_lists: steps_argument_lists,
     callee_globs: steps_callee_globs,

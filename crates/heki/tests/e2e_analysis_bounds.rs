@@ -4924,6 +4924,96 @@ fn queue_parameters_along_a_reversed_chain_of_helpers_resolve_in_linear_time() {
     );
 }
 
+/// A chain of helpers each handing the function it is handed on to the next, the last calling it
+/// on every path that returns.
+fn hand_on_chain(helpers: usize) -> String {
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def fetch() -> None:".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def f0(fn, enabled: bool):".to_owned(),
+        "    if enabled:".to_owned(),
+        "        fn()".to_owned(),
+        "    return fn()".to_owned(),
+    ];
+    for i in 1..helpers {
+        lines.push(String::new());
+        lines.push(String::new());
+        lines.push(format!("def f{i}(fn, enabled: bool):"));
+        lines.push(format!("    return f{}(fn, enabled)", i - 1));
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "async def entry() -> None:".to_owned(),
+        format!("    f{}(fetch, True)", helpers - 1),
+    ]);
+    lines.join("\n") + "\n"
+}
+
+/// Each helper of a hand-on chain reads only the facts of the one it calls of the parameter it
+/// binds: the facts reach the top of a long chain in linear time, and the handed function runs on
+/// every path there.
+#[test]
+fn facts_of_calls_of_a_parameter_down_a_long_hand_on_chain_take_linear_steps() {
+    let found = check_linear(6000, |helpers| {
+        let p = Project::new(&format!("bounds_hand_on_chain_{helpers}"));
+        p.write("m.py", &hand_on_chain(helpers));
+        p
+    });
+    assert!(
+        found
+            .iter()
+            .any(|d| common::tiered_code(d) == "EFF101" && d["qualname"] == "entry"),
+        "{found:#?}"
+    );
+}
+
+/// One function handing the function it is handed on to a helper at each of `calls` calls, the
+/// helper calling it on every path that returns.
+fn many_hand_ons(calls: usize) -> String {
+    let mut lines: Vec<String> = [
+        "import time",
+        "",
+        "",
+        "def fetch() -> None:",
+        "    time.sleep(1)",
+        "",
+        "",
+        "def call(fn):",
+        "    return fn()",
+        "",
+        "",
+        "def hands(fn):",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    lines.extend((0..calls).map(|_| "    call(fn)".to_owned()));
+    lines.extend(["", "", "async def entry() -> None:", "    hands(fetch)"].map(str::to_owned));
+    lines.join("\n") + "\n"
+}
+
+/// The facts of a parameter one function hands on at many calls take linear steps: each call
+/// finds its sites by its span, and the handed function runs on every path at the top.
+#[test]
+fn facts_of_many_calls_handing_one_parameter_on_take_linear_steps() {
+    let found = check_linear(3000, |calls| {
+        let p = Project::new(&format!("bounds_many_hand_ons_{calls}"));
+        p.write("m.py", &many_hand_ons(calls));
+        p
+    });
+    assert!(
+        found
+            .iter()
+            .any(|d| common::tiered_code(d) == "EFF101" && d["qualname"] == "entry"),
+        "{found:#?}"
+    );
+}
+
 /// A class whose annotated queue attributes each store the one before, with a method putting on
 /// each: the capacity of every attribute names the one before it.
 fn queue_attribute_chain(attrs: usize) -> String {

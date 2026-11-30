@@ -2,7 +2,7 @@
 
 See https://llmstxt.org/ for the format. `llms.txt` starts with a quick reference (the commands,
 the exit codes, and the contract tables, each with the first sentence of its section in the CLI
-reference or the configuration page), lists every page of the navigation with a one-line
+reference or the contracts overview), lists every page of the navigation with a one-line
 description, and lists the exact rules that run by default. `llms-full.txt` holds the text of the
 navigation's pages, without the contributors' Development page; the rule catalog is one of them,
 and each rule's own page stays at its URL.
@@ -25,14 +25,14 @@ DOCS = ROOT / "docs"
 LLMS = DOCS / "llms.txt"
 LLMS_FULL = DOCS / "llms-full.txt"
 CLI_REFERENCE = DOCS / "cli-reference.md"
-CONFIGURATION = DOCS / "configuration.md"
+CONTRACTS = DOCS / "contracts" / "index.md"
 # Pages `llms.txt` lists but `llms-full.txt` leaves out: how to build and change heki itself.
 NOT_IN_FULL = frozenset({"development.md"})
 # The commands of the quick reference that are a `heki check` option, in this order.
 CHECK_OPTIONS = ("--fix", "--diff", "--touched", "--baseline", "--heuristic", "--output-format")
 COMMAND_HEADING = re.compile(r"^## `(heki [a-z -]+)`$", re.MULTILINE)
-# A row of the table of contract kinds at the top of the configuration page's Contracts section.
-CONTRACT_ROW = re.compile(r"^\| \[`([a-z-]+)`\]\(#[a-z-]+\) \| ([^|]+) \| ([^|]+) \|", re.MULTILINE)
+# A row of the table of contract kinds at the top of the contracts overview.
+CONTRACT_ROW = re.compile(r"^\| \[`([a-z-]+)`\]\((?:[a-z]+\.md)?#[a-z-]+\) \| ([^|]+) \| ([^|]+) \|", re.MULTILINE)
 EXIT_CODE = re.compile(r"`(\d)` (.+?)(?=, `\d` |\.$)")
 # The rule pages' metadata line of an exact rule that runs by default.
 DEFAULT_EXACT = " · Exact · Enabled by default · "
@@ -203,7 +203,7 @@ def table(header: tuple[str, str], rows: list[tuple[str, str]]) -> list[str]:
 
 def quick_reference() -> list[str]:
     """The commands (with the main options of `heki check`), the exit codes, and the contract
-    tables, from the CLI reference and the configuration page."""
+    tables, from the CLI reference and the contracts overview."""
     cli = GENERATED_MARK.sub("", CLI_REFERENCE.read_text(encoding="utf-8"))
     commands = dict(sections(cli, COMMAND_HEADING))
     rows = []
@@ -216,14 +216,13 @@ def quick_reference() -> list[str]:
             rows += [(f"`heki check {o}`", option_help(lines, o)) for o in CHECK_OPTIONS]
     exit_line = next(line for line in cli.splitlines() if line.startswith("Exit codes: `"))
     exits = [(f"`{code}`", meaning) for code, meaning in EXIT_CODE.findall(exit_line)]
-    configuration = CONFIGURATION.read_text(encoding="utf-8")
-    contracts = configuration.split("\n## Contracts\n", 1)[1].split("\n### ", 1)[0]
+    contracts = CONTRACTS.read_text(encoding="utf-8").split("\n## ", 1)[0]
     tables = [
         (f"`{name}`", f"{declares.strip()} ({rule.strip()})")
         for name, declares, rule in CONTRACT_ROW.findall(contracts)
     ]
     if not tables:
-        raise SystemExit(f"{CONFIGURATION.relative_to(ROOT)}: no table of contract kinds")
+        raise SystemExit(f"{CONTRACTS.relative_to(ROOT)}: no table of contract kinds")
     return [
         "## Quick reference",
         "",

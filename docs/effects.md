@@ -2,7 +2,7 @@
 
 heki finds blocking calls in async code, database queries and clients in loops, and lock and task hazards, keeps scopes free of an effect with `effect-boundaries` and away from the files below a directory with `path-boundaries` (experimental), and reports functions that gained an effect with `heki snapshot`.
 
-An effect is what a call does besides returning a value: it waits on the network, sends a query, takes a lock, writes a field. heki follows effects through helper calls and across files, so a report names the function that does the work and the chain of calls that leads to it. [Rules](rules/index.md) has one page per rule, and [Contracts](configuration.md#contracts) has every contract key.
+An effect is what a call does besides returning a value: it waits on the network, sends a query, takes a lock, writes a field. heki follows effects through helper calls and across files, so a report names the function that does the work and the chain of calls that leads to it. [Rules](rules/index.md) has one page per rule, and [Contracts](contracts/index.md) has every contract key.
 
 ## 🔍 What runs without configuration
 
@@ -56,13 +56,19 @@ or by handing the parameter on to another project function: by name, as an attri
 where every project implementation of the method may run). A module handed as an argument is
 followed too: a helper that calls a member of a parameter with no annotation or one annotated
 `types.ModuleType` (`c.save(item)`) runs the module's function of that name when the caller
-passes a project module, also one that a function returns on every path. Where the helper calls
-its parameter itself and hands it on to no other call, the function runs on the helper's paths of
-that call: a call whose arguments fail the helper's test around it (`maybe(fetch, False)` with
-`if enabled: return fn()`) runs nothing there, and a helper that calls it on every normal return
-(`def call(fn): return fn()`) gives the exact `EFF101` report the direct call gives, when that call
-can be no other value (a helper that may replace it first, `if not enabled: fn = noop`, keeps the
-heuristic report). Otherwise
+passes a project module, also one that a function returns on every path. A tuple display handed
+to a helper that calls an item of its parameter at a constant position (`checks[0](node)`, or
+`first(node)` after `first, second = checks`), or hands it on as itself to a function that does,
+runs the element at that position, when no `*` element comes before it. Where the helper calls
+its parameter itself, or hands it on as itself to project functions, the function runs on the helper's paths of that call, and through a hand-on on
+the second helper's paths, mapped across the call handing it on: a call whose arguments fail the
+helper's test around it (`maybe(fetch, False)` with `if enabled: return fn()`, or
+`maybe_on(fetch, False)` with `def maybe_on(fn, enabled): return maybe(fn, enabled)`) runs nothing
+there, and a helper that calls it on every normal return (`def call(fn): return fn()`, or
+`def hand_on(fn): return call(fn)`) gives the exact `EFF101` report the direct call gives, when
+that call can be no other value (a helper that may replace it first, `if not enabled: fn = noop`,
+keeps the heuristic report, and so does a hand-on within a recursion or into a nested function).
+Otherwise
 `EFF101` reports a blocking call reached this way as heuristic (with `--heuristic`). Nothing runs on the caller's thread through
 a generator function, an `async def` the call does not await, or a function an offloading
 decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
@@ -267,9 +273,9 @@ message = "render from data the caller already loaded"
 fail = true
 ```
 
-A scope can name only the lambdas passed to one parameter of a callable, `scopes = ["app.passes:PassSpec(when)<lambda>"]`: the `when=` gates of a table of `PassSpec(...)` calls are judged and the `run` lambdas beside them are not (heuristic, contract). Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. See [Configuration: effect-boundaries](configuration.md#effect-boundaries).
+A scope can name only the lambdas passed to one parameter of a callable, `scopes = ["app.passes:PassSpec(when)<lambda>"]`: the `when=` gates of a table of `PassSpec(...)` calls are judged and the `run` lambdas beside them are not (heuristic, contract). Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. Where the annotation gives a position no class (the type variables of a generic class, `Callable[[P, S], bool]`), the boundary's `lambda-parameters` gives the classes by position, `lambda-parameters = ["app.host.Parser", "app.state.*"]` (a class, a protocol, or the classes of a module by a pattern), and the read, call, and write rules see through them as through an annotation. A call through a subscripted class, `PassSpec[Parser, State](...)`, is selected like `PassSpec(...)`, unless the project defines the subscript (a `__class_getitem__` of the class, or a metaclass). See [Configuration: effect-boundaries](contracts/effects.md#effect-boundaries).
 
-A `effect-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](configuration.md#keeping-a-contract-out-of-the-baseline).
+A `effect-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](contracts/governance.md#keeping-a-contract-out-of-the-baseline).
 
 `render_page` in `app/render.py` calls `load_title`, which calls `requests.get`:
 
@@ -286,7 +292,7 @@ app/render.py:5:19: EFF201 (effect-boundary-violation) [error, heuristic] `rende
 Found 1 diagnostic(s) in 3 file(s).
 ```
 
-The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `writes-targets`, `reads-targets`, `calls`, `reads-environment`, and `writes-environment` (calling `os.putenv`, or changing an entry of `os.environ`, directly, through a callee, or with `monkeypatch.setenv`). [`effect-boundaries`](configuration.md#effect-boundaries) lists them all with their extra keys.
+The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `writes-targets`, `reads-targets`, `calls`, `reads-environment`, and `writes-environment` (calling `os.putenv`, or changing an entry of `os.environ`, directly, through a callee, or with `monkeypatch.setenv`). [`effect-boundaries`](contracts/effects.md#effect-boundaries) lists them all with their extra keys.
 
 `write-targets`, `write-universe`, and `allow-writes` take the targets `write-owners` takes, also the items of a project class that derives from a builtin `dict`, `list`, or `set` (`Imports[*]`, `Imports["typing"]`). An attribute pattern such as `Model.*` never names the items, so a boundary that guards them lists them on their own.
 
@@ -296,9 +302,9 @@ A value that an annotation declares as a union of up to eight classes is each of
 
 A `call-targets` entry may name a class outside the project. With `references = "calls-and-bases"` or `"reads"` in the boundary, a class statement in scope naming it among its bases (`class T(unittest.TestCase)`) reaches it, and so does one naming a project class deriving from it in any module, as for `call-owners` (`EFF201`, heuristic, contract, opt-in through `references`).
 
-A `scopes` or `allowed-callees` entry naming a method (`Class.method`) names that method only. With `include-overrides = true` in the boundary (or in its [defaults table](configuration.md#defaults-for-the-tables-of-a-kind)) it also names the overrides in the project subclasses of `Class`, nested scopes included, so a subclass written later is in scope or allowed with no change of the configuration. The key is off by default for that reason.
+A `scopes` or `allowed-callees` entry naming a method (`Class.method`) names that method only. With `include-overrides = true` in the boundary (or in its [defaults table](contracts/index.md#defaults-for-the-tables-of-a-kind)) it also names the overrides in the project subclasses of `Class`, nested scopes included, so a subclass written later is in scope or allowed with no change of the configuration. The key is off by default for that reason.
 
-`read-universe` and `allow-reads` keep a scope's reads to a list, the way `write-universe` and `allow-writes` do for writes (opt-in, contract). A reached read of a `Class.attr` entry of `read-universe` that no `allow-reads` entry names is reported under `EFF201`, in every form `reads-targets` follows. With `unresolved = "report"` the boundary also reports a read it cannot tell: an attribute of an object of unknown class, or one under a name computed at run time (`getattr(x, name)`, `obj.__dict__[key]`, `vars(obj).pop(key)`, `obj.__dict__.popitem()`).
+`read-universe` and `allow-reads` keep a scope's reads to a list, the way `write-universe` and `allow-writes` do for writes (opt-in, contract). A reached read of a `Class.attr` entry of `read-universe` that no `allow-reads` entry names is reported under `EFF201`, in every form `reads-targets` follows. An entry can also name a name of a project module, such as a registry a pass fills (`pkg.tables:REGISTRY`, `pkg.tables.REGISTRY`, or `pkg.tables:*`): its reads through the module object or an import and its loads in the module's own functions and lambdas count ([Names of a project module in read entries](contracts/effects.md#names-of-a-project-module-in-read-entries)). With `unresolved = "report"` the boundary also reports a read it cannot tell: an attribute of an object of unknown class, or one under a name computed at run time (`getattr(x, name)`, `obj.__dict__[key]`, `vars(obj).pop(key)`, `obj.__dict__.popitem()`).
 
 With `unresolved = "report"`, a write or a read on an object of unknown class, or under a name computed at run time, is allowed when the allowances name it for every class it may be of, since it is then no forbidden access whatever the object is: `allow-writes = ["*.updated_at"]` allows `thing.updated_at = now` of an unannotated `thing` for every class, and `allow-writes = ["Model.updated_at"]` allows it where only `Model` entries name `updated_at` (`write-universe = ["Model.*"]`), not where `Other.*` names it too. Several allowances may cover the classes together. A name computed at run time (`setattr(model, name, v)`, `getattr(x, name)`) needs an allowance naming every attribute of each class (`Model.*`); `allow-reads` covers reads the same way (heuristic, contract).
 
@@ -306,11 +312,11 @@ A write under a name that is a parameter of the function writing (`setattr(self,
 
 The boundary follows a function a worker runs like a call of it, since what the function does still happens, on another thread or process: `pool.submit(step.execute, x)`, `executor.map(f, xs)`, `loop.run_in_executor(None, f)`, `asyncio.to_thread(f)`, `anyio.to_thread.run_sync(f)`, and a call of a function `@sync_to_async` decorates (heuristic, contract). What the function writes, changes of its arguments, reads, calls, and its I/O count for the scope. Its blocking calls (`blocking`, `blocking-net`, `sleep`, ...) do not: they make the worker's thread wait, not the scope's. A process worker (`ProcessPoolExecutor`, `anyio.to_process.run_sync`) works on copies of its arguments and on module state of its own process, so what it writes and changes stays there and does not count either; what it runs (its reads, calls, I/O, and environment reads) does. `asyncio.to_thread(f)`, the `run_sync` APIs, and a call of a decorated function return a coroutine that starts the worker only once it runs: a scope that builds it without awaiting it, or only returns it, starts no worker, so `f` is not searched there, while one awaited, gathered (`asyncio.gather`), or made a task is. A pool's `submit` and `map` and `loop.run_in_executor` start the worker at the call. With `unresolved = "report"`, a function handed to a worker or to a builtin that calls it (`map(f, xs)`, `xs.sort(key=f)`) that heki resolves to no function is a call the boundary cannot judge, and `allowed-callees` naming the worker function stops the search there.
 
-[`exempt-decorators`](configuration.md#exempting-decorators) makes a function that carries a listed decorator stating a reason an allowed callee of the boundary: a scope function carrying it is not searched, and a search does not go into a callee carrying it.
+[`exempt-decorators`](contracts/governance.md#exempting-decorators) makes a function that carries a listed decorator stating a reason an allowed callee of the boundary: a scope function carrying it is not searched, and a search does not go into a callee carrying it.
 
 A call that heki resolves to many functions, such as one through a table of more than eight entries, is judged by `allowed-callees` when the list names every function it may reach. The call no longer stays unresolved past the candidate limit.
 
-An `allowed-callees`, `allow-writes`, or `allow-reads` entry can say why it is allowed: list it in a [group with a `reason`](configuration.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the boundary or its defaults table so that an entry without one is a configuration error. With [`unused-allowances`](configuration.md#unused-allowances) on the boundary, `heki check` over the whole project reports each of these entries, and each `exempt-decorators` entry, that allowed no effect the boundary would report without them.
+An `allowed-callees`, `allow-writes`, or `allow-reads` entry can say why it is allowed: list it in a [group with a `reason`](contracts/governance.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the boundary or its defaults table so that an entry without one is a configuration error. With [`unused-allowances`](contracts/governance.md#unused-allowances) on the boundary, `heki check` over the whole project reports each of these entries, and each `exempt-decorators` entry, that allowed no effect the boundary would report without them.
 
 `path-boundaries` (experimental) keeps scopes from reading, copying, or listing the files below a directory: tests that must not read the expected outputs they are compared with, except through the helper that stores them. A call that reads, copies, or lists a path heki builds from a constant path at or below a root (`__file__`, module constants, also imported ones, locals, `/`, `joinpath`, `os.path.join`, `.parent`) is reported as [`EFF202`](rules/path-boundary-violation.md) (heuristic, contract, experimental). The result of a `sanitizers` function may be read or copied, not listed, and a path heki cannot place (a parameter, another call's result) is reported only with `unresolved = "report"`.
 
@@ -356,7 +362,7 @@ The run exits with code 1. When the new effect is intended, refresh the snapshot
 
 ## 👉 Next steps
 
-- [Configuration: effect-boundaries](configuration.md#effect-boundaries) lists every key and `forbid` token, and [path-boundaries](configuration.md#path-boundaries) the keys of a path boundary.
+- [Configuration: effect-boundaries](contracts/effects.md#effect-boundaries) lists every key and `forbid` token, and [path-boundaries](contracts/effects.md#path-boundaries) the keys of a path boundary.
 - [Adopting heki in a code base](adoption.md) shows how to start with a baseline, and has the [blocking and database-write contracts of a web service](adoption.md#an-async-web-or-database-service) to copy.
 - `heki inspect app.render.render_page` (experimental) shows what one function reaches, with the call chains. See [Coding agents](coding-agents.md#what-a-function-does-heki-inspect-experimental).
 - [State Ownership and Mutation](ownership.md) covers the contracts about who may change, read, or call a thing, and the rules for borrowed, shared, and single-use values.

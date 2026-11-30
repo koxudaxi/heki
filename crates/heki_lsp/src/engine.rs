@@ -4,7 +4,6 @@
 //! `ProjectIndex` (lightweight `FileSummary`s + reverse call graph). IR is built for one file at a
 //! time and dropped as soon as its summary and diagnostics are computed.
 
-use globset::GlobSet;
 use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::{
     CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, SiteRole, UnreadModule,
@@ -12,8 +11,9 @@ use heki_effect::{
 };
 pub use heki_rules::Selectors;
 use heki_rules::project::{
-    Facts, FileError, IndexFacts, ParsedFile, Project, ProjectEnv, ProjectError, ProjectOptions,
-    RulesRun, discovers, exclude_set, parse_source, retain_unsuppressed, unread_module,
+    ExcludeSet, Facts, FileError, IndexFacts, ParsedFile, Project, ProjectEnv, ProjectError,
+    ProjectOptions, RulesRun, discovers, exclude_set, parse_source, retain_unsuppressed,
+    unread_module,
 };
 use heki_rules::{
     CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, MemberName, ProjectLayout,
@@ -279,7 +279,7 @@ pub struct Workspace {
     baseline: Option<(PathBuf, RatchetBaseline)>,
     /// The directories discovery walks (`ProjectOptions::paths`).
     walked: Vec<PathBuf>,
-    exclude: GlobSet,
+    exclude: ExcludeSet,
     files: BTreeMap<PathBuf, FileMeta>,
     index: ProjectIndex,
     /// Declarations of every indexed module (both passes), updated in place by edits.

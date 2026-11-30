@@ -52,7 +52,7 @@ the allowed callers and resolves to a target:
   the names that are public API though they start with an underscore: dunder and sunder names
   and the `collections.namedtuple` API): a call heki resolves to the symbol, also through
   `from sys import _getframe`, an alias, or a project module re-exporting it
-  ([configuration](../configuration.md#symbols-outside-the-project)). A reference handing such a
+  ([configuration](../contracts/ownership.md#symbols-outside-the-project)). A reference handing such a
   symbol on is no call of it; a `read-owners` target counts it as a read.
 
 A target ending in an argument list names only the calls passing those constants:

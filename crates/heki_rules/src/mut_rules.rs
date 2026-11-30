@@ -28,6 +28,7 @@ use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -917,9 +918,72 @@ pub(crate) fn names_namespace(text: &str) -> bool {
         && (text.split_once(':')).is_some_and(|(_, name)| !name.contains('.'))
 }
 
+/// The keys of an effect boundary whose entries may name names of a module's namespace
+/// ([`module_name_entry`]).
+pub(crate) const BOUNDARY_READ_KEYS: [&str; 3] = [
+    "effect-boundaries.read-targets",
+    "effect-boundaries.read-universe",
+    "effect-boundaries.allow-reads",
+];
+
+/// The `module:name` form of an effect boundary's read entry that may name a name of a
+/// module's namespace: a namespace target as written (`pkg.tables:REGISTRY`, `pkg.tables:*`),
+/// or a dotted name without a module part or a glob (`pkg.tables.REGISTRY`), which names one
+/// when its part before the last dot is a project module ([`module_name_entry`]).
+pub(crate) fn module_name_form(text: &str) -> Option<Cow<'_, str>> {
+    if names_namespace(text) {
+        return Some(Cow::Borrowed(text));
+    }
+    if text.contains(':') || has_glob_syntax(text) || split_item(text).is_some() {
+        return None;
+    }
+    let (module, name) = split_last_dot(text)?;
+    Some(Cow::Owned(format!("{module}:{name}")))
+}
+
+/// The `module:name` an effect boundary's read entry names ([`module_name_form`]): a dotted
+/// name names the name of a project module that binds it when no project class of `classes`
+/// matches its part before the last dot, which then names a class as in any `Class.attr`
+/// target.
+pub(crate) fn module_name_entry<'t>(
+    cx: &CheckContext<'_>,
+    classes: &[ContractClass],
+    text: &'t str,
+) -> Option<Cow<'t, str>> {
+    let form = module_name_form(text)?;
+    if matches!(form, Cow::Borrowed(_)) {
+        return Some(form);
+    }
+    let (module, name) = split_last_dot(text)?;
+    let binds = cx.decls.module(module).is_some_and(|m| m.binds(name));
+    let names_class = || {
+        DottedPattern::new(module, "effect-boundaries.read-universe")
+            .is_ok_and(|p| classes.iter().any(|c| p.matches_class(c)))
+    };
+    (binds && !names_class()).then_some(form)
+}
+
+/// The names of the classes of `all` that `holder` names, without their leading underscores.
+fn holder_names(holder: &DottedPattern, all: &[ContractClass]) -> FxHashSet<String> {
+    all.iter()
+        .filter(|c| holder.matches_class(c))
+        .map(|c| {
+            let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
+            let name = qualname.rsplit('.').next().unwrap_or(qualname);
+            name.trim_start_matches('_').to_owned()
+        })
+        .collect()
+}
+
 impl ContractTarget {
     pub fn matches(&self, class: &str, attr: &str) -> bool {
         self.classes.contains(class) && self.matches_attr(attr)
+    }
+
+    /// Whether a namespace target names `access`, the `module:name` of an access of a name of a
+    /// module's namespace ([`AccessKind::NamespaceRead`], [`AccessKind::OwnGlobalRead`]).
+    pub(crate) fn names_module_name(&self, access: &str) -> bool {
+        (self.namespace.as_ref()).is_some_and(|p| namespace_matches(p, access))
     }
 
     /// Whether the target names the items of its classes' instances (`Class[*]`).
@@ -955,10 +1019,11 @@ impl ContractTarget {
     /// protocol when all of them are of the target's class family ([`implemented_within`]).
     pub(crate) fn matches_read(&self, decls: &ProjectDecls, read: &TypedFieldReadSite) -> bool {
         let (class, attr) = (read.class_qualname.as_str(), read.attr.as_str());
+        // The protocol test first: it is a lookup, and the attribute pattern a glob.
         self.matches(class, attr)
             || (!read.class_object || read.implementer_class)
-                && self.matches_attr(attr)
                 && decls.protocol_declares(class, attr)
+                && self.matches_attr(attr)
                 && implemented_within(decls, class, &self.classes)
     }
 
@@ -1014,11 +1079,7 @@ pub(crate) fn access_hits(
 ) -> Vec<usize> {
     let namespace = |targets: &[ContractTarget]| -> Vec<usize> {
         (targets.iter().enumerate())
-            .filter(|(_, t)| {
-                t.namespace
-                    .as_ref()
-                    .is_some_and(|p| namespace_matches(p, &a.name))
-            })
+            .filter(|(_, t)| t.names_module_name(&a.name))
             .map(|(k, _)| k)
             .collect()
     };
@@ -1089,16 +1150,7 @@ impl MemberPattern {
         all: &[ContractClass],
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
-        let holders = holder.map(|holder| {
-            all.iter()
-                .filter(|c| holder.matches_class(c))
-                .map(|c| {
-                    let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
-                    let name = qualname.rsplit('.').next().unwrap_or(qualname);
-                    name.trim_start_matches('_').to_owned()
-                })
-                .collect()
-        });
+        let holders = holder.map(|holder| holder_names(holder, all));
         Ok(Self {
             pattern: DottedPattern::new(text, context)?,
             holders,
@@ -1391,6 +1443,12 @@ pub(crate) fn parse_targets(
     context: &'static str,
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {
     let mut out = Vec::new();
+    // The classes a class part names, and the names of their members' holders, are found once
+    // per text: the targets of a contract name the members of a few classes, each class many
+    // times.
+    let mut classes_named: FxHashMap<&str, (FxHashSet<String>, FxHashSet<String>)> =
+        FxHashMap::default();
+    let mut names_a_class: FxHashMap<String, bool> = FxHashMap::default();
     for t in targets {
         // A key is any text: only the name holding it may name a receiver.
         if !matches!(any_receiver_member(named_part(t), context), Ok(None)) {
@@ -1400,7 +1458,10 @@ pub(crate) fn parse_targets(
             });
         }
         let names_class = |base: &str| {
-            DottedPattern::new(base, context).is_ok_and(|p| all.iter().any(|c| p.matches_class(c)))
+            *names_a_class.entry(base.to_owned()).or_insert_with(|| {
+                DottedPattern::new(base, context)
+                    .is_ok_and(|p| all.iter().any(|c| p.matches_class(c)))
+            })
         };
         if let Some((class, key)) = items_target(t, names_class) {
             if class.is_empty() {
@@ -1440,12 +1501,20 @@ pub(crate) fn parse_targets(
                 target: t.clone(),
             });
         };
-        let class = DottedPattern::new(class, context)?;
+        let class_text = class;
+        let class = DottedPattern::new(class_text, context)?;
+        let (classes, holders) = classes_named.entry(class_text).or_insert_with(|| {
+            let classes = class_set(cx, &class, all, Subclasses::Covered);
+            (classes, holder_names(&class, all))
+        });
         out.push(ContractTarget {
             text: t.clone(),
-            attr: Some(MemberPattern::new(attr, Some(&class), all, context)?),
+            attr: Some(MemberPattern {
+                pattern: DottedPattern::new(attr, context)?,
+                holders: Some(holders.clone()),
+            }),
             key,
-            classes: class_set(cx, &class, all, Subclasses::Covered),
+            classes: classes.clone(),
             namespace: None,
         });
     }
