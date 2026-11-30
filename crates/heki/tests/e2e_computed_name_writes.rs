@@ -220,6 +220,21 @@ fn computed_names_take_the_constants_the_calls_pass_and_the_class_of_self() {
     assert_eq!(reported(&diags), expected(USE), "{diags:#?}");
 }
 
+/// Without `unresolved = "report"`, a name the calls pass on an object of unknown class is
+/// no report, and the same name on `self` stays a write of the class attribute.
+#[test]
+fn names_on_objects_of_unknown_class_need_unresolved_report() {
+    let p = Project::new("computed_name_writes_unresolved_ignored");
+    let use_ = "from pkg.model import Node, put_raw\n\n\ndef f01(thing, node: Node) -> None:\n    put_raw(thing, \"flag\", 1)\n    node.put(\"flag\", 1)  # write:flag\n";
+    let config = CONFIG.replace("unresolved = \"report\"\n", "");
+    p.write("pyproject.toml", &config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", MODEL)
+        .write("pkg/m.py", use_);
+    let diags = diagnostics(&p);
+    assert_eq!(reported(&diags), expected(use_), "{diags:#?}");
+}
+
 /// Writes on modules taken from `sys.modules` under names heki reads: values of
 /// `sys.modules` are `ModuleType`, which no project class is.
 const MODULE_WRITES: &str = r#"import sys
