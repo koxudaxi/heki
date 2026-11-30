@@ -15,15 +15,16 @@ A directory below the project root is analyzed as given and misses what its call
 (heki notes the project modules its files import that it left out): run heki from the project
 root.
 
-A diagnostic sits where the problem shows, which is often not the file that was edited. In the
-[first example](index.md#a-bug-found-with-no-configuration) of the overview, adding
-`requests.get` to `app/users.py` makes `EFF101` report at `app/api.py`, in the `async def` that
-reaches it through two helpers. To see the diagnostics an edit can have caused, pass the edited
-files to `--touched`, or name them as paths: heki still analyzes the project, and shows only the
-diagnostics whose `path` or any `related[].path` is one of them, so the report in `app/api.py`
-stays while `app/users.py` is the only edited file. The summary, the exit code, and every output
-format follow the diagnostics shown. A change can also add a report in a file it left alone
-without a call chain through it (a re-export, an annotation another module relied on): such a run
+A diagnostic sits where the problem shows, which is often not the file that was edited. Adding
+`requests.get` to a helper in `app/users.py` makes `EFF101` report at `app/api.py`, in the
+`async def` that reaches it through two helpers. To see the diagnostics an edit can have caused,
+pass the edited files to `--touched`, or name them as paths: heki still analyzes the project, and
+shows only the diagnostics whose `path` or any `related[].path` is one of them, so the report in
+`app/api.py` stays while `app/users.py` is the only edited file. The summary, the exit code, and
+every output format follow the diagnostics shown. A change can also add a report in a file it left
+alone without a call chain through it (a re-export, an annotation another module relied on, or
+`@lru_cache` added to `base_headers` in the [example](index.md#example), whose `MUT114` report
+sits in `app/api.py` with no related location in `app/config.py`): such a run
 ends with a note on stderr counting the reports that would fail it and are not shown, also with
 `--output-format json`, and with a baseline it shows every regression. Run the whole project
 before finishing.
@@ -211,7 +212,8 @@ standard to every change on every run, whatever the model or person making the c
 ## Architecture rules with agents
 
 Do not describe the architecture in the project's `AGENTS.md` or `CLAUDE.md`. Declare it as
-[contracts](configuration.md#contracts) and let `heki check` enforce it. Three lines are enough:
+[contracts](configuration.md#contracts) and let `heki check` enforce it. An agent can miss a
+rule written in its instructions, but not one that `heki check` enforces. Three lines are enough:
 
 > After editing Python, run `heki check`.
 > A report that names a contract means the code crossed a wall the maintainers declared: change the
@@ -622,4 +624,4 @@ and use its diagnostics, related information, and code actions directly, as edit
 | File | Content |
 | ---- | ------- |
 | [llms.txt](llms.txt) | an index of every page, with a one-line description |
-| [llms-full.txt](llms-full.txt) | the full text of every page, including all rules |
+| [llms-full.txt](llms-full.txt) | the full text of every page for users and the rule catalog (each rule's page stays at its URL, and `heki rule <CODE>` prints it) |

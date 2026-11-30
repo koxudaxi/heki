@@ -15,7 +15,7 @@
   versions 1 and 2).
 - `docs/schemas/<name>.json`: the JSON Schema of every other JSON format heki writes
   (`heki check --output-format-json-schema <name>`), listed in `docs/output-formats.md`.
-- `docs/assets/example-check.svg`: `heki check --color always` on the README's examples, drawn
+- `docs/assets/example-check.svg`: `heki check --color always` on the README's example, drawn
   as a terminal shows it (`scripts/ansi_svg.py`).
 
 The hand-written pages are checked against the rules: the guides' lists of opt-in rules, the
@@ -26,7 +26,8 @@ names as `since` calls its target experimental), the certifications (every exact
 whose census and holdout run found no false claim), and the rule documentation (every rule says
 what a report states). The pins of a heki release in the pages (the pre-commit `rev:` and the
 `heki==` of a command) must be the workspace version, in the pages `set_release_versions.py`
-rewrites at a release.
+rewrites at a release. The landing pages (`README.md`, `docs/index.md`) stay within their line
+budgets.
 
 Usage:
     python scripts/build_docs.py --heki target/release/heki
@@ -78,18 +79,19 @@ JSON_SCHEMAS = (
 RECOMMEND_EXAMPLE = ("recommend", "app")
 README = ROOT / "README.md"
 EXAMPLE_IMAGE = DOCS / "assets" / "example-check.svg"
-# The examples at the top of the README, as `crates/heki/tests/e2e_readme_examples.rs` reads
-# them: from the first `### ` heading to the sentence after the last one, which says that the
-# image is `heki check` on them.
-EXAMPLES_END = "\nThe image at the top is `heki check` on these examples"
+# The example of the README, as `crates/heki/tests/e2e_readme_examples.rs` reads it: from its
+# heading to the sentence after its files, which comes before the image of `heki check` on them.
+EXAMPLE_START = "\n## Example\n"
+EXAMPLE_END = "\nBoth files pass Ruff"
 EXAMPLE_COMMAND = "heki check"
-# The blocks of the examples that are files of their project: Python files, and the contract
-# table of `heki.toml`.
-EXAMPLE_FILE_LANGUAGES = ("python", "toml")
+# The line budgets of the landing pages (AGENTS.md, docs/development.md).
+LANDING_PAGE_BUDGETS = {README: 120, DOCS / "index.md": 90}
+# The blocks of the example that are files of its project.
+EXAMPLE_FILE_LANGUAGES = ("python",)
 FENCED_BLOCK = re.compile(r"^```(\w+)\n(.*?)^```$", re.MULTILINE | re.DOTALL)
 # The width of the terminal the image shows: longer lines wrap at a space.
 TERMINAL_COLUMNS = 100
-EXAMPLE_IMAGE_TITLE = "heki check on the examples of the README"
+EXAMPLE_IMAGE_TITLE = "heki check on the example of the README"
 # What a rule's default severity says, by the consequence of the code it reports.
 CONSEQUENCES = {"bug": "a bug", "minor-bug": "a bug that is rarely harmful", "slowdown": "slower code"}
 # The section of every rule's documentation that lists the premises of its claim (ADR-018).
@@ -430,24 +432,24 @@ def recommend_example(heki: Path) -> str:
     return f"```console\n$ heki {' '.join(RECOMMEND_EXAMPLE)}\n{out.stdout}```\n"
 
 
-def readme_examples(readme: str) -> dict[str, str]:
-    """The files of all of the README's examples: each Python or TOML block names its file on its
-    first line (`# app/users.py`, `# heki.toml`)."""
-    start = readme.index("\n### ")
-    examples = readme[start : readme.index(EXAMPLES_END, start)]
-    return example_files(examples, README, EXAMPLE_FILE_LANGUAGES)
+def readme_example(readme: str) -> dict[str, str]:
+    """The files of the README's example: each Python block names its file on its first line
+    (`# app/config.py`)."""
+    start = readme.index(EXAMPLE_START)
+    example = readme[start : readme.index(EXAMPLE_END, start)]
+    return example_files(example, README, EXAMPLE_FILE_LANGUAGES)
 
 
 def example_image(heki: Path) -> str:
-    """`heki check` on the README's examples, run with `--color always` in one project holding
-    the files of all of them, drawn as a terminal shows what it prints."""
-    files = readme_examples(README.read_text(encoding="utf-8"))
+    """`heki check` on the README's example, run with `--color always` in a project holding its
+    files, drawn as a terminal shows what it prints."""
+    files = readme_example(README.read_text(encoding="utf-8"))
     command = EXAMPLE_COMMAND
     out = run_in_project(heki, files, [*command.split()[1:], "--color", "always"])
-    # The examples' errors fail the run (exit code 1); exit code 2 says the examples could not be
+    # The example's error fails the run (exit code 1); exit code 2 says the example could not be
     # checked.
     if out.returncode not in (0, 1):
-        sys.exit(f"`{command}` on the README's examples failed ({out.returncode}):\n{out.stderr}")
+        sys.exit(f"`{command}` on the README's example failed ({out.returncode}):\n{out.stderr}")
     prompt = f"\x1b[36m$\x1b[0m {command}\n"
     return ansi_svg.render(prompt + out.stdout + out.stderr, TERMINAL_COLUMNS, EXAMPLE_IMAGE_TITLE)
 
@@ -779,6 +781,17 @@ def rare_failures_without_real_bugs(rules: list[dict]) -> list[str]:
     return missing
 
 
+def landing_pages_over_budget() -> list[str]:
+    """The landing pages longer than their budget: what a feature adds goes to the page that
+    covers it, and the landing pages link there."""
+    over = []
+    for page, budget in LANDING_PAGE_BUDGETS.items():
+        lines = page.read_text(encoding="utf-8").count("\n")
+        if lines > budget:
+            over.append(f"{shown(page)}: {lines} lines, budget {budget}")
+    return over
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # Resolved: `subprocess` looks a bare `heki` (what `Path("./heki")` prints) up on `PATH`.
@@ -810,6 +823,7 @@ def main() -> int:
         "Rules do not say what a report states": rules_without_claims(rules),
         "Rule pages and the premise table list different premises": premises_disagreeing(rules),
         "Pages pin another release than the workspace version": stale_release_pins(),
+        "Landing pages are longer than their budget": landing_pages_over_budget(),
     }
     if any(disagreements.values()):
         for heading, entries in disagreements.items():

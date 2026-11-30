@@ -158,19 +158,18 @@ fn docs_check_fails_on_a_stale_experimental_page() {
 fn docs_check_fails_on_a_stale_example_image() {
     let docs = DocsTree::new("example_image");
     assert_eq!(docs.build_docs(&[]).0, 0);
-    // The README's examples as a terminal shows them: the rule codes in bold red, the severity in
+    // The README's example as a terminal shows it: the rule code in bold red, the severity in
     // bold bright red.
     let image = docs.0.read("docs/assets/example-check.svg");
     assert!(
         image.contains(r#"class="b f1">MUT114</tspan>"#)
-            && image.contains(r#"class="b f1">MUT201</tspan>"#)
-            && image.matches(r#"class="b f9">error</tspan>"#).count() == 2
-            && image.contains(">Found 2 diagnostic(s) in 6 file(s).</tspan>"),
+            && image.matches(r#"class="b f9">error</tspan>"#).count() == 1
+            && image.contains(">Found 1 diagnostic(s) in 2 file(s).</tspan>"),
         "{image}"
     );
     assert_eq!(docs.build_docs(&["--check"]).0, 0);
 
-    // The image follows the code of the examples.
+    // The image follows the code of the example.
     let (code, out) = docs.check_with("README.md", "def request_headers(", "def build_headers(");
     assert_eq!(code, 1);
     assert!(
@@ -200,21 +199,17 @@ fn docs_check_fails_where_a_page_marks_a_rule_differently_from_the_registry() {
             && out.contains(": the row of MUT112 does not say experimental"),
         "{out}"
     );
-    // The row of a stable rule does not, in the README and in its copy on the site, which names
-    // the rule in a link.
-    for rel in ["README.md", "docs/index.md"] {
-        let (code, out) = docs.check_with(
-            rel,
-            "| A database statement on every iteration of a loop over data |",
-            "| An experimental database statement on every iteration of a loop over data |",
-        );
-        assert_eq!(code, 1, "{rel}");
-        assert!(
-            out.contains(&format!("{rel}:"))
-                && out.contains(": the row of EFF103 says experimental"),
-            "{rel}: {out}"
-        );
-    }
+    // The row of a stable rule does not, where the page names the rule in a link.
+    let (code, out) = docs.check_with(
+        "docs/effects.md",
+        "| a loop over data whose every iteration sends a database statement |",
+        "| an experimental loop over data whose every iteration sends a database statement |",
+    );
+    assert_eq!(code, 1);
+    assert!(
+        out.contains("docs/effects.md:") && out.contains(": the row of EFF103 says experimental"),
+        "{out}"
+    );
     // Also among other rules in its cell.
     let (code, out) = docs.check_with(
         "docs/ownership.md",
@@ -321,15 +316,15 @@ fn docs_check_fails_where_a_page_marks_a_rule_heuristic_differently_from_the_rul
     }
     // The row of an exact rule does not say heuristic.
     let (code, out) = docs.check_with(
-        "README.md",
-        "| A blocking call that a call in an `async def` always runs, several helpers below | `EFF101` |",
-        "| A blocking call that a call in an `async def` always runs, several helpers below | `EFF101` | heuristic |",
+        "docs/effects.md",
+        "| a loop over data whose every iteration sends a database statement | exact, default |",
+        "| a loop over data whose every iteration sends a database statement | heuristic, default |",
     );
     assert_eq!(code, 1);
     assert!(
         out.starts_with(heading)
-            && out.contains("README.md:")
-            && out.contains(": the row of EFF101 says heuristic"),
+            && out.contains("docs/effects.md:")
+            && out.contains(": the row of EFF103 says heuristic"),
         "{out}"
     );
     // The measurements table is written from the data: a row edited by hand is stale.

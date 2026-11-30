@@ -41,21 +41,54 @@ message = "change Order.items through app.store"
 fail = true
 ```
 
-A function in `app/api.py` appends to `order.items` through a helper:
+```python
+# app/models.py
+class Order:
+    def __init__(self) -> None:
+        self.items: list[str] = []
+```
+
+```python
+# app/store.py
+from app.models import Order
+
+
+def add_item(order: Order, item: str) -> None:
+    order.items.append(item)
+```
+
+`app/checkout.py` changes the list through a helper in another file. Every import here is allowed
+by the import layers, and heki follows the write through the helper.
+
+```python
+# app/util.py
+def append_to(items: list[str], item: str) -> None:
+    items.append(item)
+```
+
+```python
+# app/checkout.py
+from app.models import Order
+from app.util import append_to
+
+
+def add_gift_wrap(order: Order) -> None:
+    append_to(order.items, "gift-wrap")
+```
 
 ```console
 $ heki check
-app/api.py:9:5: MUT201 (write-owner-violation) [error, heuristic] `add_gift_wrap` writes `app.models.Order.items` (through a helper) via `app.api._append` outside the write owners of `order-store`
+app/checkout.py:7:5: MUT201 (write-owner-violation) [error, heuristic] `add_gift_wrap` writes `app.models.Order.items` (through a helper) via `app.util.append_to` outside the write owners of `order-store`
   |
-9 |     _append(order.items, "gift-wrap")
+7 |     append_to(order.items, "gift-wrap")
   |     ^
-  = related: app/api.py:9:5: `add_gift_wrap` calls `app.api._append`
+  = related: app/checkout.py:7:5: `add_gift_wrap` calls `app.util.append_to`
   = help: change Order.items through app.store; allowed writers of `app.models.Order.items`: `app.store.add_item`
 
 Found 1 diagnostic(s) in 4 file(s).
 ```
 
-The run exits with code 1. `read-owners` and `call-owners` take the same shape with `allowed-readers` and `allowed-callers`. A target covers the subclasses of its class too, and a read or call through a value typed with a project `Protocol` that only the class and its subclasses implement: with `Order` the one class implementing `HasItems`, `cart.items` with `cart: HasItems` reads `Order.items` ([`read-owners`](configuration.md#read-owners)). A class target of `call-owners` also covers the copies `dataclasses.replace(order, ...)` and `copy.replace(order, ...)` make of an instance of a stdlib dataclass (or a `NamedTuple`, for `copy.replace`), which call the class with the changed fields; where a class along the MRO defines its own `__replace__`, that method decides what the copy is, and the call is not reported (`MUT204`, heuristic, contract).
+The files pass Ruff, and mypy, Pyright, Pyrefly, and ty in strict mode; the run exits with code 1. `read-owners` and `call-owners` take the same shape with `allowed-readers` and `allowed-callers`. A target covers the subclasses of its class too, and a read or call through a value typed with a project `Protocol` that only the class and its subclasses implement: with `Order` the one class implementing `HasItems`, `cart.items` with `cart: HasItems` reads `Order.items` ([`read-owners`](configuration.md#read-owners)). A class target of `call-owners` also covers the copies `dataclasses.replace(order, ...)` and `copy.replace(order, ...)` make of an instance of a stdlib dataclass (or a `NamedTuple`, for `copy.replace`), which call the class with the changed fields; where a class along the MRO defines its own `__replace__`, that method decides what the copy is, and the call is not reported (`MUT204`, heuristic, contract).
 
 A `call-owners` target may also name a class outside the project. With `references = "calls-and-bases"` or `"reads"`, a class statement naming it among its bases (`class T(unittest.TestCase)`) subclasses it, and, unless `subclasses = false`, so does one naming a project class deriving from it in any module (`class T(Base)` with `class Base(unittest.TestCase)`). A base heki cannot name, such as a parameter, is not reported (`MUT204`, heuristic, contract, opt-in through `references`; [`call-owners`](configuration.md#call-owners)).
 

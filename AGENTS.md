@@ -133,9 +133,11 @@ uvx --python 3.12 --from "pytest==8.4.2" --with "pyyaml==6.0.3" --with "jsonsche
   that adds or changes a feature, a rule, a contract kind or key, or a command or option, or
   that makes a rule default or exact, updates the page that covers it in the same change, with
   its tier (default, opt-in, experimental, heuristic) as `heki rule --all` prints it.
-- A new user-facing capability, contract kind, or default rule also updates the "What heki can
-  do" section of `README.md` and `docs/index.md` (the default-rules table, the contracts table,
-  or the links to the feature pages), and `zensical.toml` when it adds a page.
+- Documentation budget. `README.md` stays within 120 lines and `docs/index.md` within 90
+  (`scripts/build_docs.py --check` fails past them). A new feature, command, option, contract key,
+  rule, or knowledge-base detail goes only into the reference or guide page that covers it, never
+  as a new bullet or table row on the landing pages. They change only when the highlights
+  themselves change. Update `zensical.toml` when a change adds a page.
   Regenerate `docs/llms.txt` and `docs/llms-full.txt` with `scripts/build_llms_txt.py`. A new
   page opens with a sentence that says which problems, contracts, and commands it covers: that
   sentence is its line in `llms.txt`.

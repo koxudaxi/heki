@@ -745,27 +745,15 @@ fn without_counts(line: &str) -> String {
 }
 
 #[test]
-fn the_transcript_of_the_pages_is_what_heki_init_prints() {
-    let pages = ["README.md", "docs/index.md", "docs/getting-started.md"];
-    let transcripts: Vec<Vec<String>> = pages
-        .iter()
-        .map(|page| init_transcript(&repo_file(page)))
-        .collect();
-    assert_eq!(
-        transcripts[0], transcripts[1],
-        "README.md and docs/index.md"
-    );
-    assert_eq!(
-        transcripts[0], transcripts[2],
-        "README.md and docs/getting-started.md"
-    );
+fn the_transcript_of_the_page_is_what_heki_init_prints() {
+    let transcript = init_transcript(&repo_file("docs/getting-started.md"));
     // Every line is a prompt or a line of the summary, as heki prints them.
     let p = sample_service("init_transcript");
     p.write("handler.py", BLOCKING);
     let (code, _, stderr) = answered(&p, &[], "\n\n\n\n");
     assert_eq!(code, 0, "{stderr}");
     let printed = without_counts(&stderr);
-    for line in &transcripts[0] {
+    for line in &transcript {
         assert!(printed.contains(&without_counts(line)), "{line}: {stderr}");
     }
 }
