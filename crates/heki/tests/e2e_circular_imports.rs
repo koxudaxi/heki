@@ -1321,6 +1321,62 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             OPEN,
         ),
         (
+            "a merge of sys.modules whose module is replaced",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef patch(replacement):\n    copied = sys.modules | {}\n    copied[\"builtins\"].__import__ = replacement\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a copy of sys.modules returned",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef snapshot():\n    return dict(sys.modules)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a copy of sys.modules kept in a global",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\nSAVED = sys.modules.copy()\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a module looked up among the values of sys.modules",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef loaded(module):\n    return module in sys.modules.values()\n",
+            )],
+            EXACT,
+        ),
+        (
+            "a package path stored through the namespace of the package",
+            &[(
+                "pkg/hooks.py",
+                "import pkg\n\n\ndef redirect(directory):\n    pkg.__dict__[\"__path__\"] = [directory]\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a package path patched by a decorator",
+            &[(
+                "pkg/hooks.py",
+                "from unittest import mock\n\n\n@mock.patch(\"pkg.__path__\", [])\ndef run():\n    pass\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a package path patched in a call",
+            &[(
+                "pkg/hooks.py",
+                "from unittest import mock\n\nimport pkg\n\n\ndef run(directory):\n    with mock.patch.object(pkg, \"__path__\", [directory]):\n        pass\n",
+            )],
+            OPEN,
+        ),
+        (
             "a copy of sys.modules only read",
             &[(
                 "pkg/registry.py",
@@ -1364,7 +1420,7 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             "a copy of it changed",
             &[(
                 "pkg/registry.py",
-                "import sys\n\n\ndef snapshot(name, module):\n    table = dict(sys.modules)\n    table[name] = module\n    return table\n",
+                "import sys\n\n\ndef snapshot(name, module):\n    table = dict(sys.modules)\n    table[name] = module\n    del table[\"os\"]\n    table.update(extra=module)\n    return len(table)\n",
             )],
             EXACT,
         ),

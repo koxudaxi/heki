@@ -7317,9 +7317,8 @@ impl<'a> Extractor<'a> {
             self.change_object(var, span);
             self.named_write(var, attr, kind, span);
         }
-        // A module object given another class may answer an import of a name its namespace
-        // lacks (`sys.modules[__name__].__class__ = Lazy`).
-        self.loads_dynamically |= self.opt_in.imports && attr == "__class__" && !owner.is_self;
+        self.loads_dynamically |=
+            self.opt_in.imports && !owner.is_self && imports::module_store_reaches_imports(attr);
         let written = owner.written();
         if owner.is_self {
             self.summary.mutates_self_attrs.insert(AttrKeyPath {
@@ -7524,7 +7523,7 @@ impl<'a> Extractor<'a> {
         kind: WriteKind,
         span: Span,
     ) {
-        // A computed name may be `__class__`, which gives a module object another class, or
+        // A computed name may be one [`imports::module_store_reaches_imports`] names, or
         // `modules` of `sys`.
         self.loads_dynamically |= self.opt_in.imports && !owner.is_self;
         if let Some(var) = owner.var {
@@ -10570,11 +10569,10 @@ impl<'a> Extractor<'a> {
                 };
                 if self.contracts.is_some() {
                     self.named_patch(&holder, name.as_deref(), kind, self.f.span);
-                } else if let (Holder::Dotted(text), Some(name)) = (&holder, &name)
-                    && let Named::Outside(outside) = patches::named(self.cx.project, text)
-                {
+                } else if let (Holder::Dotted(text), Some(name)) = (&holder, &name) {
                     // Without contracts only the imports' facts read a decorator's patches.
-                    self.loads_dynamically |= imports::patch_reaches_imports(&outside, name);
+                    let named = patches::named(self.cx.project, text);
+                    self.loads_dynamically |= imports::patch_reaches_imports(&named, name);
                 }
             }
         }
@@ -10686,6 +10684,8 @@ impl<'a> Extractor<'a> {
         let Some(name) = name else {
             return self.unresolved(Unresolved::Anything, None, kind, span);
         };
+        self.loads_dynamically |=
+            self.opt_in.imports && imports::patch_reaches_imports(&named, name);
         match named {
             Named::Module(module) => {
                 let access = AccessKind::NamespaceWrite(Some(kind));
@@ -10696,8 +10696,6 @@ impl<'a> Extractor<'a> {
                 self.typed_site(class, name, key, kind, span, Written::default());
             }
             Named::Outside(holder) => {
-                self.loads_dynamically |=
-                    self.opt_in.imports && imports::patch_reaches_imports(&holder, name);
                 self.external_write(format!("{holder}.{name}"), None, kind, span)
             }
             Named::Unknown => {

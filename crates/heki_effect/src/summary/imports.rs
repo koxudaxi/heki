@@ -7,6 +7,7 @@ use super::statements::{Text, Walk};
 use super::{Call, Extractor, Passed, Val, is_dotted_name};
 use crate::environment::absolute_module_name;
 use crate::imports::{ImportForm, ImportHandlers, ImportSite, Named, Spelling, Timing};
+use crate::patches;
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Use, Visit, reach};
 use heki_ir::{BlockId, CompareOpKind, InstKind, LastBindings, Terminator, VarId};
@@ -174,10 +175,49 @@ fn store_reaches_imports(module: &str, attr: &str) -> bool {
     }
 }
 
-/// Whether a patch of the name `name` of the module or class outside the project `holder`
-/// changes what imports find ([`store_reaches_imports`]).
-pub(super) fn patch_reaches_imports(holder: &str, name: &str) -> bool {
-    IMPORT_MODULES.contains(&holder) && store_reaches_imports(holder, name)
+/// Whether storing or deleting the attribute `attr` of an object that may be a module changes
+/// what imports find: its class, which may answer an import of a name its namespace lacks
+/// (`sys.modules[__name__].__class__ = Lazy`), or a package's search path.
+pub(super) fn module_store_reaches_imports(attr: &str) -> bool {
+    matches!(attr, "__class__" | PACKAGE_PATH)
+}
+
+/// Whether a patch of the name `name` of the object a dotted string names (`named`) changes
+/// what imports find: of an import module, [`store_reaches_imports`]; of a project module,
+/// [`module_store_reaches_imports`].
+pub(super) fn patch_reaches_imports(named: &patches::Named, name: &str) -> bool {
+    match named {
+        patches::Named::Outside(holder) => {
+            IMPORT_MODULES.contains(&holder.as_str()) && store_reaches_imports(holder, name)
+        }
+        patches::Named::Module(_) => module_store_reaches_imports(name),
+        patches::Named::Class(_) | patches::Named::Unknown => false,
+    }
+}
+
+/// Whether the instruction `kind` changes the container `var` and hands none of its items on.
+fn changes_only_itself(var: VarId, kind: &InstKind) -> bool {
+    match kind {
+        InstKind::SubscriptStore {
+            obj, index, value, ..
+        } => *obj == var && *index != var && *value != var,
+        InstKind::SubscriptDelete { obj, index, .. } => *obj == var && *index != var,
+        InstKind::MethodCall {
+            recv,
+            method,
+            args,
+            kwargs,
+            ..
+        } => {
+            *recv == var
+                && !passes(args, kwargs, var)
+                && matches!(
+                    method.as_str(),
+                    "clear" | "update" | "__setitem__" | "__delitem__"
+                )
+        }
+        _ => false,
+    }
 }
 
 /// What one use of a value of the import system does with it.
@@ -222,25 +262,12 @@ impl Extractor<'_> {
             _ => None,
         });
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
-        // A package that changes its search path gets submodules from directories heki does not see.
-        if insts().any(|inst| {
-            matches!(&inst.kind, InstKind::StoreGlobal { name: attr, .. }
-                | InstKind::AttrStore { attr, .. }
-                | InstKind::AttrDelete { attr, .. } if attr == PACKAGE_PATH)
-        }) {
-            return true;
-        }
-        let sets_package_path = insts().any(|inst| match &inst.kind {
-            InstKind::Call {
-                callee_var, args, ..
-            } => {
-                self.callee_among(*callee_var, &["builtins.setattr", "builtins.delattr"])
-                    && args.get(1).and_then(|&name| self.shape.str_const(name))
-                        == Some(PACKAGE_PATH)
-            }
-            _ => false,
-        });
-        if sets_package_path {
+        // A package that changes its search path gets submodules from directories heki does not
+        // see; a store into another module's is a write of its attribute
+        // ([`module_store_reaches_imports`]).
+        if insts().any(
+            |inst| matches!(&inst.kind, InstKind::StoreGlobal { name, .. } if name == PACKAGE_PATH),
+        ) {
             return true;
         }
         let named_objects = insts().filter_map(|inst| match &inst.kind {
@@ -289,8 +316,6 @@ impl Extractor<'_> {
             Use::Terminator(b) => {
                 return match f.block(b).terminator {
                     Terminator::Branch { .. } => ImportUse::Keeps,
-                    // A copy handed on is a dict of the same modules, which `sys.modules` stays.
-                    _ if matches!(object, ImportObject::Held { .. }) => ImportUse::Keeps,
                     _ => ImportUse::Escapes,
                 };
             }
@@ -306,19 +331,15 @@ impl Extractor<'_> {
         match (object, kind) {
             // A class body's binding is an attribute of the class, which any code may read.
             (_, InstKind::Copy { dst, .. }) if !f.is_class_body => ImportUse::Follows(*dst, object),
-            // Changing, storing, or handing on the copy leaves `sys.modules` as it is.
+            (_, InstKind::Delete { .. }) => ImportUse::Keeps,
+            // The copy holds the table's own modules: changing the copy leaves the table and them
+            // as they are, and code the copy is handed to may change them.
             (ImportObject::Held { values }, kind) => {
                 if values && self.iterates(var, kind) {
                     ImportUse::Escapes
                 } else {
-                    // The modules stay shared with the table: code handed the copy may change them.
-                    let handed_on = match kind {
-                        InstKind::Call { args, kwargs, .. }
-                        | InstKind::MethodCall { args, kwargs, .. } => passes(args, kwargs, var),
-                        _ => false,
-                    };
                     match self.table_use(SYS_MODULES, Some(values), var, kind) {
-                        ImportUse::Escapes if !handed_on => ImportUse::Keeps,
+                        ImportUse::Escapes if changes_only_itself(var, kind) => ImportUse::Keeps,
                         used => used,
                     }
                 }
@@ -331,7 +352,6 @@ impl Extractor<'_> {
                     .inst(var)
                     .is_some_and(|i| matches!(i.kind, InstKind::Import { .. })),
             ),
-            (_, InstKind::Delete { .. }) => ImportUse::Keeps,
             (ImportObject::Table(table), kind) => self.table_use(table, None, var, kind),
             (ImportObject::Module(module), kind) => self.module_use(module, var, kind),
             (
@@ -349,7 +369,7 @@ impl Extractor<'_> {
 
     /// What the instruction `kind` does with the table `var`, `table`: a module `sys.modules`
     /// holds under a constant name is that module (`sys.modules["builtins"]`), whose own uses
-    /// decide, and so do the uses of a copy or a view of its values (`held`, [`ImportObject::Held`], and
+    /// decide, and so do the uses of a copy, a merge, or a view of its values (`held`, [`ImportObject::Held`], and
     /// whether it is the values);
     /// any other use keeps imports finding the same modules when it only reads.
     fn table_use(&self, table: &str, held: Option<bool>, var: VarId, kind: &InstKind) -> ImportUse {
@@ -393,6 +413,16 @@ impl Extractor<'_> {
                 && !passes(&args[1..], kwargs, var)
                 && self.callee_among(*callee_var, TABLE_COPIERS) =>
             {
+                Some((*dst, held == Some(true)))
+            }
+            // A merge holds the same modules (`sys.modules | {}`); one into the table changes it.
+            InstKind::BinOp {
+                dst,
+                lhs,
+                rhs,
+                in_place,
+                ..
+            } if (*lhs == var || *rhs == var) && (held.is_some() || !in_place) => {
                 Some((*dst, held == Some(true)))
             }
             _ => None,
