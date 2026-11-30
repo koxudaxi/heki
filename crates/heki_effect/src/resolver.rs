@@ -1325,11 +1325,6 @@ pub struct FunctionDecl {
     /// module's function of the name there. Sorted, each once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls_members: Option<Box<[CalledMember]>>,
-    /// The items of parameters the function calls (`checks[0](node)`), as [`Self::calls_params`]
-    /// decides its calls: a call binding a tuple display there runs the element at the item's
-    /// position. Sorted, each once.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub calls_items: Option<Box<[CalledItem]>>,
 }
 
 /// The objects one definition's decorators are bound to ([`FunctionDecl::decorator_objects`]).
@@ -1845,6 +1840,20 @@ pub struct ModuleDecls {
     /// every declaration ([`Self::lambda_classes`] reads them). `None` when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callable_annotations: Option<Box<[CallableAnnotation]>>,
+    /// The items of parameters the module's functions call (`checks[0](node)`), as
+    /// [`FunctionDecl::calls_params`] decides their calls, by function: a call binding a tuple
+    /// display there runs the element at the item's position. Few functions call an item, so
+    /// they live here rather than in a slot of every declaration. Sorted by qualname, each
+    /// function's items sorted, each once. `None` when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called_items: Option<Box<[FunctionItems]>>,
+}
+
+/// The items one function calls of its parameters ([`ModuleDecls::called_items`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FunctionItems {
+    pub qualname: Box<str>,
+    pub items: Box<[CalledItem]>,
 }
 
 /// The entries of a table ([`ModuleDecls::tables`]): each string key with the type of its value
@@ -2330,6 +2339,29 @@ impl ModuleDecls {
             |_| CallableClasses::default(),
             |i| annotations[i].classes.clone(),
         )
+    }
+
+    /// The items the function `qualname` calls of its parameters ([`Self::called_items`]).
+    pub(crate) fn calls_items(&self, qualname: &str) -> &[CalledItem] {
+        let all = self.called_items.as_deref().unwrap_or_default();
+        all.binary_search_by(|f| (*f.qualname).cmp(qualname))
+            .map_or(&[], |i| &all[i].items)
+    }
+
+    /// Set the items the function `qualname` calls of its parameters, keeping the table sorted.
+    pub(super) fn set_calls_items(&mut self, qualname: &str, items: Box<[CalledItem]>) {
+        let mut all = (self.called_items.take()).map_or_else(Vec::new, Vec::from);
+        match all.binary_search_by(|f| (*f.qualname).cmp(qualname)) {
+            Ok(i) => all[i].items = items,
+            Err(i) => all.insert(
+                i,
+                FunctionItems {
+                    qualname: qualname.into(),
+                    items,
+                },
+            ),
+        }
+        self.called_items = Some(all.into_boxed_slice());
     }
 
     /// Add `found` to [`Self::callable_annotations`], keeping them sorted.
@@ -7337,6 +7369,11 @@ impl ProjectDecls {
         })
     }
 
+    pub(crate) fn function_calls_items(&self, key: &FuncKey) -> &[CalledItem] {
+        self.module(&key.module)
+            .map_or(&[], |m| m.calls_items(&key.qualname))
+    }
+
     pub fn function_decl(&self, key: &FuncKey) -> Option<&FunctionDecl> {
         self.module(&key.module)?
             .functions
@@ -9638,7 +9675,6 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             handing: None,
             passes_params: 0,
             calls_members: None,
-            calls_items: None,
         };
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
         callable_params.insert(&f.qualname, callable_params_of(f, &decls));
@@ -13150,6 +13186,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     global_capacities: BTreeMap::new(),
     unread: false,
     callable_annotations: None,
+    called_items: None,
 };
 
 impl<'a> TypeCtx<'a> {

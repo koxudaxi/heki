@@ -68,7 +68,7 @@ pub struct CalledMember {
 
 /// A call of an item of a parameter at a constant position (`checks[0](node)`, or `first(node)`
 /// after `first, second = checks`), which runs the element a tuple display bound to the parameter
-/// holds there ([`FunctionDecl::calls_items`]).
+/// holds there ([`ModuleDecls::called_items`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CalledItem {
     pub param: u8,
@@ -113,9 +113,11 @@ pub(super) fn record(
         let kept = decl.calls_members.take().map(Vec::from).unwrap_or_default();
         let members: KeySet<CalledMember> = kept.into_iter().chain(own.members).collect();
         decl.calls_members = boxed_members(&members);
-        let kept = decl.calls_items.take().map(Vec::from).unwrap_or_default();
-        let items: KeySet<CalledItem> = kept.into_iter().chain(own.items).collect();
-        decl.calls_items = (!items.is_empty()).then(|| items.iter().cloned().collect());
+        if !own.items.is_empty() {
+            let kept = decls.calls_items(qualname).iter().cloned();
+            let items: KeySet<CalledItem> = kept.chain(own.items).collect();
+            decls.set_calls_items(qualname, items.iter().cloned().collect());
+        }
     }
 }
 

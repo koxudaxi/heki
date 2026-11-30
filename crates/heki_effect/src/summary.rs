@@ -8449,7 +8449,7 @@ impl<'a> Extractor<'a> {
     }
 
     /// The parameter `var` is an item of through copies when the function's declaration lists
-    /// calling that item of it ([`FunctionDecl::calls_items`]); `0` otherwise.
+    /// calling that item of it ([`ModuleDecls::called_items`]); `0` otherwise.
     fn item_params(&self, var: VarId) -> u64 {
         let root = self.shape.copy_root(var);
         let Some(InstKind::SubscriptLoad { obj, index, .. }) =
@@ -8457,10 +8457,7 @@ impl<'a> Extractor<'a> {
         else {
             return 0;
         };
-        let decl = self.cx.project.function_decl(self.key);
-        let items = decl
-            .and_then(|d| d.calls_items.as_deref())
-            .unwrap_or_default();
+        let items = self.cx.project.function_calls_items(self.key);
         let at = |i: &crate::resolver::CalledItem| {
             self.f
                 .params
@@ -8899,7 +8896,7 @@ impl<'a> Extractor<'a> {
                     // (`Self::handed_callable`).
                     let calls_handed = decl.calls_params | decl.awaits_params;
                     let members = decl.calls_members.as_deref().unwrap_or_default();
-                    let items = decl.calls_items.as_deref().unwrap_or_default();
+                    let items = cx.project.function_calls_items(key);
                     if (calls_handed != 0 || !members.is_empty() || !items.is_empty())
                         && decl.runs_body_at_call(call.is_awaited)
                     {
@@ -12308,7 +12305,7 @@ struct HandedRun<'d> {
     called: Option<bool>,
     members: Vec<(&'d str, bool)>,
     /// The element of a tuple display the argument is at each item position the callee calls
-    /// ([`FunctionDecl::calls_items`]), with whether it is awaited.
+    /// ([`ModuleDecls::called_items`]), with whether it is awaited.
     items: Vec<(Option<VarId>, bool)>,
 }
 
