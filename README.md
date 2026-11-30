@@ -35,8 +35,10 @@ others.
 [![CI](https://github.com/koxudaxi/heki/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/koxudaxi/heki/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/koxudaxi/heki/blob/main/LICENSE)
 
-⚡ Try it in your project's root, without installing: `uvx heki check`. Then follow
-[Try it in 5 minutes](#-try-it-in-5-minutes).
+⚡ Try it in your project's root, without installing: `uvx heki check`.
+
+⚡ Set it up: `uvx heki init` (experimental) writes the configuration and a baseline of today's
+reports, so only new ones fail. Then follow [Try it in 5 minutes](#-try-it-in-5-minutes).
 
 🤖 With coding agents: in our runs, an edit that passed the tests, Ruff and strict mypy still sent one
 SQL query per item through a helper in a file the agent did not edit. Every agent that wrote it that way
@@ -237,13 +239,38 @@ can miss a rule written in its instructions, but not a contract that `heki check
 
 ## 🚀 Try it in 5 minutes
 
-1. In your project's root (the directory with `pyproject.toml`), run `uvx heki check`. An exact
-   error, like `MUT114` above, fails the run (exit code 1). Warnings are printed but don't fail it
-   unless you pass `--fail-on warning`.
+1. In your project's root (the directory with `pyproject.toml`), run `uvx heki init`
+   (experimental). It writes `heki.toml`, with the keys [`heki recommend`](https://heki.koxudaxi.dev/recommend/)
+   proposes commented out, and `heki-baseline.toml`, a
+   [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) of today's reports so that only new ones fail.
+   When you ask for it, it also installs the Agent Skill and adds a heki section to `AGENTS.md`
+   and `CLAUDE.md`. It runs no project code and changes no Python file:
 
-2. Ask what fits the project with [`heki recommend`](https://heki.koxudaxi.dev/recommend/)
-   (experimental). It writes no file and helps most when the first step finds nothing, as on
-   heki's [sample service](https://github.com/koxudaxi/heki/tree/main/tests/sample_service):
+    ```console
+    $ uvx heki init
+    heki init (experimental) in .: Enter takes the answer in capitals.
+    Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
+    Run heki recommend and add the keys it proposes to heki.toml, commented out? [Y/n]
+    heki check reports 3 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
+    Set up coding agents (the Agent Skill, AGENTS.md)? [y/N]
+    Created heki.toml
+    Created heki-baseline.toml (3 entries, 3 diagnostic(s))
+    heki.toml holds the keys heki recommend proposes, commented out: review them (`heki recommend` shows the evidence of each) and remove the `#` of those you keep.
+    Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to the walls.
+    Next: `heki check`, and `heki recommend` for what else fits the project.
+    ```
+
+    `uvx heki init --yes` takes the default answers, and `--yes --skill claude-code --agents-md`
+    also sets up the coding agents. [`heki init`](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init-experimental)
+    lists what it writes and its options.
+
+2. Run `uvx heki check`. An exact error, like `MUT114` above, fails the run (exit code 1). Warnings
+   are printed but don't fail it unless you pass `--fail-on warning`. The reports in the baseline
+   don't fail it.
+
+3. Ask what fits the project with [`heki recommend`](https://heki.koxudaxi.dev/recommend/) (experimental). It writes no file
+   and helps most when `heki check` finds nothing, as on heki's
+   [sample service](https://github.com/koxudaxi/heki/tree/main/tests/sample_service):
 
     ```console
     $ uvx heki check
@@ -260,12 +287,10 @@ can miss a rule written in its instructions, but not a contract that `heki check
     [Getting started](https://heki.koxudaxi.dev/getting-started/#ask-what-fits-the-project) shows
     more of the report.
 
-3. Keep it running with the [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) and
-   a CI step, and record today's findings in a
-   [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) so only new ones
-   fail: `uvx heki==0.13.0 check --baseline heki-baseline.toml --update-baseline`. The
-   [starter recipes](https://heki.koxudaxi.dev/adoption/#starter-recipes) have these setups ready
-   to copy.
+4. Keep it running with the [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) and a CI step. Without
+   `heki init`, record today's findings in a Ratchet baseline yourself:
+   `uvx heki==0.13.0 check --baseline heki-baseline.toml --update-baseline`. The
+   [starter recipes](https://heki.koxudaxi.dev/adoption/#starter-recipes) have these setups ready to copy.
 
 > [!WARNING]
 > 🧪 **Pre-release.** Rules, configuration keys, and output formats can change in any release,
@@ -316,6 +341,9 @@ repos:
 # A step of a GitHub Actions job that has uv
 - run: uvx heki==0.13.0 check
 ```
+
+Commit the `heki.toml` and `heki-baseline.toml` that `heki init` wrote: the hook and the CI step read
+its `baseline` key, so only new reports fail.
 
 The hook runs `heki check --touched` on the staged files, so old findings in other files don't
 block a commit. It still fails on a report in an unstaged file whose call chain passes through a
