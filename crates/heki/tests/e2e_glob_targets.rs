@@ -535,17 +535,25 @@ fn a_setstate_restore_gives_its_class_no_member() {
         "pkg/parser/base.py",
         &with_setstate("        for name in state:\n            setattr(self, name, None)\n"),
     );
-    assert_eq!(
-        lines(&p),
-        owned(&[
-            (9, "MUT207"),
-            (13, "MUT207"),
-            (13, "MUT206"),
-            (17, "MUT204"),
-            (21, "MUT207"),
-            (25, "MUT207"),
-            (29, "MUT206"),
-            (33, "MUT207"),
-        ])
+    let open = owned(&[
+        (9, "MUT207"),
+        (13, "MUT207"),
+        (13, "MUT206"),
+        (17, "MUT204"),
+        (21, "MUT207"),
+        (25, "MUT207"),
+        (29, "MUT206"),
+        (33, "MUT207"),
+    ]);
+    assert_eq!(lines(&p), open);
+    // Project code handing `__setstate__` a state of its own makes the restore add names.
+    p.write(
+        "pkg/parser/base.py",
+        &with_setstate("        self.__dict__.update(state)\n"),
+    )
+    .write(
+        "pkg/parser/names.py",
+        "from pkg.parser.base import Parser\n\n\ndef fresh() -> Parser:\n    p = Parser()\n    p.__setstate__({\"_new\": 1})\n    return p\n",
     );
+    assert_eq!(lines(&p), open);
 }

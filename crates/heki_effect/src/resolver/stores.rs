@@ -147,8 +147,9 @@ impl Recorder {
     }
 }
 
-/// The special methods that give an instance attributes heki cannot list on a read.
-const DYNAMIC_ATTRS: &[&str] = &["__getattr__", "__getattribute__"];
+/// The class names that give an instance attributes heki cannot list: lookup hooks, and slots,
+/// whose names heki does not read.
+const UNLISTED_NAMES: &[&str] = &["__getattr__", "__getattribute__", "__slots__"];
 
 /// The bases outside the project that give the instances and class objects of their subclasses
 /// no name but dunder ones.
@@ -4257,12 +4258,14 @@ impl ProjectDecls {
     }
 
     /// Whether an instance of the project class `class`, or its class object, may have the
-    /// attribute `attr`: a class of its family (its bases, and its project subclasses, which an
-    /// object typed with it may be) declares it ([`Self::declared_names`]) or the code of
-    /// another module stores it, or one gives names heki cannot list: `__getattr__` or
-    /// `__getattribute__`, a store under a name heki cannot read other than the `__setstate__`
-    /// restore ([`Self::stores_any_attr`]), a metaclass, or a base outside the project that may
-    /// give any. A dunder name may be `object`'s or `type`'s. Not a project class: any name.
+    /// attribute `attr`: a class of its family (the classes an object typed with it may be,
+    /// [`Self::instance_family`], and their bases) declares it ([`Self::declared_names`]) or the
+    /// code of another module stores it, or one gives names heki cannot list: `__getattr__` or
+    /// `__getattribute__` (also bound after the body), `__slots__`, a store under a name heki
+    /// cannot read other than a `__setstate__` restore of what an instance held
+    /// ([`Self::stores_any_attr`], [`Self::restores_held_state`]), a metaclass, or a base outside
+    /// the project that may give any. A dunder name may be `object`'s or `type`'s. Not a project
+    /// class: any name.
     pub(crate) fn may_have_attr(&self, class: &str, attr: &str) -> bool {
         if attr.len() > 4 && attr.starts_with("__") && attr.ends_with("__") {
             return true;
@@ -4278,24 +4281,44 @@ impl ProjectDecls {
                     || decl.attr_stores.iter().any(|(n, _)| &**n == name)
                     || decl.rebound_attrs.contains(name)
             };
+            let stored_elsewhere =
+                |name: &str| (self.elsewhere.attrs.get(c)).is_some_and(|a| a.contains_key(name));
             declares(attr)
-                || DYNAMIC_ATTRS
-                    .iter()
-                    .any(|hook| decl.members.contains(*hook))
+                || stored_elsewhere(attr)
+                || (UNLISTED_NAMES.iter()).any(|hook| declares(hook) || stored_elsewhere(hook))
                 || decl.metaclass.is_some()
                 || self.stores_any_attr(c, decl)
-                || (self.elsewhere.attrs.get(c)).is_some_and(|a| a.contains_key(attr))
+                || decl.restores_state && !self.restores_held_state(c)
         };
         if gives(&class, decl) {
             return true;
         }
-        let bases = self.mro(&class);
-        let subclasses = self.subclasses_of(&class);
-        (bases.iter().filter(|c| **c != class))
-            .chain(&subclasses)
-            .any(|c| match self.class(c) {
-                Some(decl) => gives(c, decl),
-                None => !NAMELESS_BASES.contains(&c.as_str()),
+        let mut seen: FxHashSet<String> = FxHashSet::from_iter([class.clone()]);
+        for member in self.instance_family(&class) {
+            for c in self.mro(&member).iter() {
+                if !seen.insert(c.clone()) {
+                    continue;
+                }
+                let may = match self.class(c) {
+                    Some(decl) => gives(c, decl),
+                    None => !NAMELESS_BASES.contains(&c.as_str()),
+                };
+                if may {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether the only stores heki cannot name in instances of the project class `class` are
+    /// `__setstate__` restores ([`ClassDecl::restores_state`]) of what an instance held
+    /// ([`Self::restores_hold`]): they add no attribute.
+    pub(crate) fn restores_held_state(&self, class: &str) -> bool {
+        let class = self.canonical(class);
+        self.class(&class).is_some_and(|d| d.restores_state)
+            && self.restores_hold(&self.instance_family(&class), |key| {
+                self.function_decl(key).is_some_and(|d| d.state_of_self)
             })
     }
 

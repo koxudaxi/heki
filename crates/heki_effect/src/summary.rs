@@ -7568,7 +7568,7 @@ impl<'a> Extractor<'a> {
 
     /// Whether the function is the `__setstate__` of `class` storing into its own instance, and
     /// every store under a name heki cannot read that the class's module makes is that method's
-    /// restore of its state ([`resolver::ClassDecl::restores_state`]): a restore puts back the
+    /// restore of what an instance held ([`resolver::ProjectDecls::restores_held_state`]): it puts back the
     /// attributes an instance had when pickle or copy took the state, so it adds none.
     fn restores_state(&self, owner: &Owner, class: &str) -> bool {
         owner.is_self
@@ -7582,7 +7582,7 @@ impl<'a> Extractor<'a> {
                         .and_then(|c| c.strip_prefix('.'))
                         == Some(q)
                 })
-            && (self.cx.project.class_decl(class)).is_some_and(|d| d.restores_state)
+            && self.cx.project.restores_held_state(class)
     }
 
     /// The attribute of an object of unknown class whose container (or an entry of it, `true`)

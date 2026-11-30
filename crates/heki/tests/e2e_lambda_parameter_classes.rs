@@ -364,6 +364,24 @@ class Computed:
     def __setstate__(self, state: dict) -> None:
         for name in state:
             setattr(self, name, None)
+
+
+class Slotted:
+    __slots__ = (\"models\",)
+";
+
+const DIAMOND: &str = "
+
+class Bare:
+    with_import: bool = False
+
+
+class Mixin:
+    models: list[int] = []
+
+
+class Mixed(Bare, Mixin):
+    pass
 ";
 
 /// The `pkg.state` pattern with `classes` after `State` and `Snapshot`, every class of the
@@ -411,7 +429,21 @@ fn a_pattern_typed_read_is_one_of_the_classes_that_may_have_the_name() {
     assert!(!found.iter().any(|t| t.contains("Finished")), "{found:?}");
 }
 
-/// `__getattr__`, and a `__setstate__` storing under names computed otherwise than from its
+/// An object typed with `Bare` may be a `Mixed`, which has `models` from its other base.
+#[test]
+fn a_subclass_with_the_name_from_another_base() {
+    let found = models_reads(
+        "lambda_parameter_classes_diamond",
+        DIAMOND,
+        &["State", "Snapshot", "Bare", "Mixin", "Mixed"],
+    );
+    for class in ["Bare", "Mixin", "Mixed"] {
+        let target = format!("gate:reads:pkg.state.{class}.models");
+        assert!(found.contains(&target), "{class}: {found:?}");
+    }
+}
+
+/// `__getattr__`, `__slots__` (whose names heki does not read), and a `__setstate__` storing under names computed otherwise than from its
 /// state, give a class any name; a `__setstate__` restoring the namespace from its state puts
 /// back the attributes an instance had and gives it none.
 #[test]
@@ -419,9 +451,11 @@ fn dynamic_attribute_sources_and_the_setstate_restore() {
     let found = models_reads(
         "lambda_parameter_classes_dynamic",
         DYNAMIC,
-        &["State", "Snapshot", "Proxy", "Restored", "Computed"],
+        &[
+            "State", "Snapshot", "Proxy", "Restored", "Computed", "Slotted",
+        ],
     );
-    for class in ["State", "Snapshot", "Proxy", "Computed"] {
+    for class in ["State", "Snapshot", "Proxy", "Computed", "Slotted"] {
         let target = format!("gate:reads:pkg.state.{class}.models");
         assert!(found.contains(&target), "{class}: {found:?}");
     }
