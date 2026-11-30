@@ -7,6 +7,124 @@ configuration keys, diagnostics, and output formats, except what the
 [stability policy](docs/adoption.md#stability-on-the-way-to-10) keeps stable; each change is listed
 under "Breaking changes".
 
+## [0.14.1] - 2026-12-01
+
+### Breaking changes
+
+- A function a helper hands on to another helper runs on the second helper's paths of its call of the
+  parameter, mapped across the hand-on call, as a direct call of the second helper does. `EFF101`
+  reports a blocking call reached through `def hand_on(fn): return call(fn)` as exact instead of
+  heuristic where the second helper calls the function on every normal return, and reports nothing
+  where the call's arguments fail the second helper's test (`maybe_on(fetch, False)`). With
+  `--heuristic` the heuristic report goes away there (#950, #851).
+- A tuple display handed to a helper that calls an item of its parameter at a constant position
+  (`checks[0](node)`, or `first(node)` after `first, second = checks`), or that hands the tuple on as
+  itself to a function that does, runs the element at that position there. An effect boundary
+  follows it like a function handed by itself. The unresolved-call report of `EFF201` for such a call
+  becomes the element's writes and calls, or nothing when the element writes nothing the boundary
+  checks (#950, #836).
+- `MUT115` no longer reports a change below a copy of a value read from a parameter of a test that
+  pytest binds to a function-scoped fixture. Each test gets such a value of its own, so the copy
+  shares no state that outlives the test. A fixture with a wider `scope=` (or one heki cannot read,
+  unpacked options included), a second fixture of the name with a wider scope, a parameter with no
+  project fixture, and a parameter of a fixture (pytest keeps that value for the rest of the test)
+  keep the report. What the fixture returns is not read, so a function-scoped fixture that returns a
+  global is still taken as a new value. On the corpus of 378 packages this removes 224 heuristic
+  `MUT115` reports, all in test functions, none of them true. The default rules are unchanged
+  (#948, #879).
+- A module named `tests.py` is test code, as Django's test runner and pytest-django projects treat
+  it, and so is every file the `python_files` setting of the project's pytest settings names
+  (`[tool.pytest.ini_options]` or `[tool.pytest]` in `pyproject.toml`, `pytest.ini`, `.pytest.ini`,
+  `tox.ini` `[pytest]`, `setup.cfg` `[tool:pytest]`, and only the file pytest uses), when it is below
+  one of the setting's `testpaths` or no `testpaths` are set. The rules that leave test code alone
+  (`EFF101`, `EFF105` and `EFF106` under `relax-async-in-tests`, `EFF117`, `EFF118`) no longer report
+  in them, `IMP104` counts them as test modules, and `heki recommend` lists them with the test code
+  and draws no contract candidates from them. A module whose name only looks similar (`contests.py`,
+  `tests_utils.py`) stays production code, and production code calling a helper in `tests.py` keeps
+  its reports (#949, #945).
+- `IMP104` gives no report for an import under `if __name__ == "__main__":`, which runs only when the
+  module runs as a script, never when it is imported (#946, #943).
+- A project with a `setup.py` at its root has no development code. heki does not read the script,
+  which may ship any file (`packages=find_packages()` ships `tests/`). `IMP104` no longer says the
+  installed package lacks such a module, `IMP301` and `IMP302` follow the imports of these modules
+  from a package module's load, and `heki inspect --imports` shows them as `open` (#946, #944).
+- The import rules say an import of a module body runs "in code that may run while" the module loads
+  when it is on a branch or in a class body, instead of "while" it loads (#946, #943).
+- `heki init` no longer stops with exit code 2 and no baseline when some files do not parse. It
+  writes an `extend-exclude` entry for them in the configuration, writes the baseline of the other
+  files, lists the excluded files in its summary, and exits with 0. A run that fails on a file that
+  cannot be read or written still exits with 2 (#957, #954).
+
+### Added
+
+- `read-targets`, `read-universe`, and `allow-reads` of an effect boundary can name a name of a
+  project module, such as a registry or a `ContextVar` holding run state. `pkg.tables:REGISTRY`
+  names one, `pkg.tables:*` names every name of the module, and the dotted `pkg.tables.REGISTRY`
+  works when `pkg.tables` is a project module binding it and no class. A scope reading one through
+  the module object, an import, or a load in the module's own functions and lambdas is reported
+  unless `allow-reads` names it. A dotted entry naming neither a class nor a module's name is still
+  an entry that matches nothing (#959, #953).
+- `lambda-parameters` on `[[effect-boundaries]]` gives the classes of the parameters of the lambdas
+  its lambda scopes select, by position. Each position takes a class or protocol, or a pattern of the
+  classes of a module (`pkg.state.*`), and `_` leaves a position as it is. It types the lambdas where
+  the callable's annotation gives no class, such as the type variables of a generic class, so their
+  reads, calls, and writes are judged instead of reported as unknown (#960, #952).
+
+### Changed
+
+- `IMP104` lists the premises of its claim (Package code, Development code, Module, Runs on load, No
+  handler) and decides which reports keep them all, which is an import that importing the package
+  module runs on every load. A report in a function, a lazy import, or on a branch records "Runs on
+  load" as open. The rule stays opt-in and heuristic until a review of its reports certifies the
+  claim (#946).
+- A call of a library function that a call target naming the function and a bare `*(...)` target both
+  cover is matched by both on every call. Near the limit that bounds the entries of the mappings a
+  function unpacks with `**`, the bare target could miss a call the named one matched (#947, #852).
+- heki reads the declarations of library stubs (`.pyi` modules) itself and keeps them in a table that
+  layers over the embedded one, as the first part of the configured library types. Nothing is read at
+  run time yet, so reports are unchanged. The hidden `heki dump-library-types` prints the rows it
+  reads (#927).
+- The parser is now ruff 0.17.6. Reports are unchanged on the test corpus (#941).
+- The coverage job of the CI runs 10 shards instead of 8, with a fresh table of test durations and
+  two long editing tests split in two. What is tested is unchanged (#965).
+- On the corpus of 378 projects, the default output of main since 0.14.0 holds the same 480 reports in
+  the same 82 projects as 0.14.0. None is added, removed or changed, and no exact report became false
+  or was lost. With every rule selected, the reports go from 19,996 to 19,771. The 2,582 exact reports
+  are unchanged and the heuristic reports go from 17,414 to 17,189. The movement is 224 fewer
+  `MUT115` reports (851 to 627, parameters bound to a function-scoped fixture in test code, in 6
+  projects), one fewer `IMP104` report (an import of test code outside the package), and the text of
+  6 `IMP101` reports, which now says the import is in code that may run while the module loads. The
+  census of #950 found no report changed, so the hand-on and tuple changes above show only on shapes
+  the corpus does not have. {FINAL}
+
+### Fixed
+
+- `allowed-protocols` allows an access through `type(h)` of a value `h` typed with a protocol it names
+  that declares the member, as it allows `h.member`. Since 0.14.0 heki took `type(h)` for the class
+  implementing the protocol, and judged the access as one of that class (`MUT203`, `MUT204`), or as
+  one of unknown class (`MUT206`, `MUT207`) where no project class implements the protocol. A local
+  annotated `type[P]` that holds such a class object is allowed too, as the configuration docs say. A
+  protocol the key does not name, a member the protocol does not declare, and a value narrowed to the
+  class stay reported (#958, #951).
+- A lambda scope `MODULE:CALLABLE(PARAM)<lambda>` now selects the lambdas of a call through a
+  subscripted class (`PassSpec[Parser, State](...)`) as it does those of `PassSpec(...)`, unless the
+  project defines the subscript (a `__class_getitem__` of the class, or a metaclass) (#960, #952).
+- The `src` that `heki init` and `heki recommend` propose no longer lists folders of fixture data (a
+  folder named `data`, `fixtures`, `testdata`, or `test_data`, or below one) (#957, #954).
+- The section that `heki init` writes into `AGENTS.md` and `CLAUDE.md` no longer carries the note
+  about one rule's fix after "write a test that keeps the fixed behaviour" (#957, #955).
+
+### Documentation
+
+- Each highlight of the README and the front page starts with a short linked title (#940). The
+  "Works alongside" table of the README has two parts, what runs with no configuration and what
+  `heki.toml` adds (#942).
+- The unused-allowances section says that a spent import walk marks the `allowed-imports` and
+  `ignored-imports` entries, and that `exempt-importers` entries are judged by their own probe
+  (#947, #876).
+- The docs say that `MODULE` of a lambda scope `MODULE:CALLABLE(PARAM)<lambda>` is the module whose
+  code holds the lambdas and the calls (#960, #956).
+
 ## [0.14.0] - 2026-11-30
 
 ### Breaking changes
@@ -4495,6 +4613,7 @@ The first public preview.
 - Wheels for Linux (x86_64 and aarch64 with glibc, x86_64 with musl), macOS (arm64 and x86_64),
   and Windows (x86_64), and a source distribution.
 
+[0.14.1]: https://github.com/koxudaxi/heki/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/koxudaxi/heki/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/koxudaxi/heki/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/koxudaxi/heki/compare/v0.11.0...v0.12.0
