@@ -554,8 +554,13 @@ is the same class (the row's `aliases`). The class statement puts a builtin in p
 base (`resolver::runtime_builtin`): an instance of a `TypedDict` class is a plain `dict`, so its
 methods and special methods are a `dict`'s (`ProjectDecls::inherited_external`,
 `ProjectDecls::special_method_owner`) and `td |= other` gives `td` back
-(`ProjectDecls::operator_changes_in_place`), and an instance of a `NamedTuple` class has a
-`tuple`'s after the rows of its base.
+(`ProjectDecls::operator_changes_in_place`); its item at a constant key a class body along its
+MRO declares has the key's annotated type (`td["name"]`, `ProjectDecls::typed_dict_item`), which
+no subclass may change (PEP 589), so an open class's value holds the same. An instance of a
+`NamedTuple` class has a `tuple`'s after the rows of its base. An operator on two operands of one
+library class (`n + 1`, `"A" + s`) or with a `str` on the right gives what the stubs declare for
+the left operand's special method, a builtin's method handling its own class
+(`infer::Engine::operator`); operands of different classes are typed only through the catalog.
 
 - **What a store stores into.** A store stores into what its receiver holds: `self` in a method
   (a copy of it, the closure cell of a function nested in the method, `super()`), or a value whose
@@ -3819,10 +3824,15 @@ The Advisory lane reads the table (`heki_kb::StubTable`, reached only through
 `EffectiveEcosystemKb::stubs`; `heki_soundness` never sees it) after the hand catalog, whose
 `return_type`, argument cases and `[[attributes]]` rows answer first. `Self` binds the receiver
 and `~N` the receiver's N-th type argument, tracked for the generic containers as for an
-annotation (`dict[K, V].get`, `deque[T].popleft`). An overload of `__getitem__` is chosen by
-whether the index is a slice; otherwise the result is the join of the overloads' results, of no
-type when one of them is `Any`, `object` or a function's own type variable, or past
-`MAX_UNION` classes. `None` drops from a union as in an annotation. An attribute read on an
+annotation (`dict[K, V].get`, `deque[T].popleft`) and, by position, for any other library class
+an annotation or a row writes with arguments (`re.Match[str]`). An overload of `__getitem__` is
+chosen by whether the index is a slice; the overloads of another method giving different
+results by how many arguments a call passes, when it passes them all by position
+(`match.group()` gives one group, `match.group(1, 2)` a tuple; a keyword or an unpacked argument
+may reach any overload). The result is the join of the results of the overloads that may run,
+of no type when one of them is `Any`, `object` or a function's own type variable, when none
+may run, or past `MAX_UNION` classes. A module function's overloads are all joined: the call's
+arguments do not reach the table there. `None` drops from a union as in an annotation. An attribute read on an
 instance of a project class keeps the project's facts; only instances of library classes read
 the table. Two facts sit beside it: a member of a project enumeration read on the class is an
 instance of it, and its `value` has the class of the data type the enumeration mixes in
