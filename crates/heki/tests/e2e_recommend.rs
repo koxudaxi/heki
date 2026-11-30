@@ -2638,9 +2638,12 @@ fn unresolved_calls_in_loops_come_before_more_groups() {
              def once(cell):\n    cell.read()\n",
         );
     let (_, report, _) = recommend_json(&p, &[]);
-    let listed: Vec<&str> = (report["blind_spots"]["unresolved"].as_array().unwrap().iter())
-        .map(|u| u["function"].as_str().unwrap())
-        .collect();
+    let listed: Vec<&str> = (report["blind_spots"]["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter())
+    .map(|u| u["function"].as_str().unwrap())
+    .collect();
     assert_eq!(
         listed,
         [
