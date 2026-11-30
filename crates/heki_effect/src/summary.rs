@@ -7319,10 +7319,7 @@ impl<'a> Extractor<'a> {
         // modules loaded (`sys.modules = {}`).
         self.loads_dynamically |= self.opt_in.imports
             && ((attr == "__class__" && !owner.is_self)
-                || owner.var.is_some_and(|var| {
-                    matches!(self.val(var), Some(Val::Ref(holder))
-                        if imports::names_sys_modules(holder, attr))
-                }));
+                || self.may_replace_sys_modules(owner.var, Some(attr)));
         let written = owner.written();
         if owner.is_self {
             self.summary.mutates_self_attrs.insert(AttrKeyPath {
@@ -7527,6 +7524,8 @@ impl<'a> Extractor<'a> {
         kind: WriteKind,
         span: Span,
     ) {
+        self.loads_dynamically |=
+            self.opt_in.imports && self.may_replace_sys_modules(owner.var, None);
         if let Some(var) = owner.var {
             self.change_object(var, span);
         }

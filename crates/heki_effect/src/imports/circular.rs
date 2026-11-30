@@ -251,7 +251,11 @@ impl ImportGraph<'_> {
             if loads_dynamically(m) {
                 return Answer::Known(true);
             }
-            for j in 0..self.sites(m).map_or(0, <[_]>::len) {
+            for (j, (site, _)) in self.sites(m).into_iter().flatten().enumerate() {
+                // An import only for type checking never runs.
+                if !(may_run_while_loading(site.timing) || may_run_later(site)) {
+                    continue;
+                }
                 loads.clear();
                 self.may_load(m, j, &mut loads);
                 if !budget.take(1 + loads.len()) {
@@ -304,7 +308,8 @@ impl ImportGraph<'_> {
                         .map(Load::Module),
                 );
             }
-            Target::Missing(_) => {}
+            // The import of a module the project lacks runs its parent packages first.
+            Target::Missing(name) => self.named_loads(m, name, out),
             Target::Open => out.push(Load::Any),
         }
     }

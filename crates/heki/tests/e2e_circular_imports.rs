@@ -952,7 +952,8 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
 /// Code of the package, or of a module it may import, that changes `sys.modules` or loads
 /// modules through `importlib`'s loaders leaves "No dynamic loading" open, written in any
 /// module and in any form; reads of `sys.modules`, a copy of it changed, by-name imports heki
-/// follows, and such code in a test module the package never imports leave the claim exact.
+/// follows, and such code in a test module the package never imports, or imports only for type
+/// checking, leave the claim exact.
 #[test]
 fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
     const OPEN: &str = "pkg/b.py:5 [No dynamic loading: dynamic-loading]";
@@ -1041,6 +1042,36 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             OPEN,
         ),
         (
+            "an attribute of `sys` heki cannot name stored",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef replace(name, value):\n    setattr(sys, name, value)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "the namespace of `sys` cleared",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef reset():\n    sys.__dict__.clear()\n",
+            )],
+            OPEN,
+        ),
+        (
+            "the parent package of a missing module, run by its import",
+            &[
+                (
+                    "pkg/probe.py",
+                    "def probe():\n    try:\n        import tests.missing\n    except ModuleNotFoundError:\n        pass\n",
+                ),
+                (
+                    "tests/__init__.py",
+                    "import sys\n\nsys.modules[\"pkg.a\"] = None\n",
+                ),
+            ],
+            OPEN,
+        ),
+        (
             "a module given another class",
             &[(
                 "pkg/lazy.py",
@@ -1111,6 +1142,21 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
                 "pkg/registry.py",
                 "import sys\nfrom unittest.mock import patch\n\n\ndef reset():\n    sys.argv = []\n\n\n@patch.dict(\"os.environ\", {\"PKG\": \"1\"})\ndef stubbed():\n    pass\n",
             )],
+            EXACT,
+        ),
+        (
+            "a test module the package imports only for type checking",
+            &[
+                (
+                    "pkg/probe.py",
+                    "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import tests.stubs\n",
+                ),
+                ("tests/__init__.py", ""),
+                (
+                    "tests/stubs.py",
+                    "import sys\n\nsys.modules[\"pkg.a\"] = None\n",
+                ),
+            ],
             EXACT,
         ),
         (
