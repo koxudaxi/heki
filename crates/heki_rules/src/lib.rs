@@ -1104,6 +1104,15 @@ pub enum RuleConfigError {
         target: String,
         context: &'static str,
     },
+    /// An entry naming `<any>` other than as a call target `<any>.<name>`, with or without an
+    /// argument list.
+    #[error(
+        "invalid {context} entry `{target}`: `<any>` stands for any receiver of a call target, followed by one attribute name and an optional argument list (`<any>.split(\"#\")`)"
+    )]
+    AnyReceiver {
+        target: String,
+        context: &'static str,
+    },
     /// A `module:qualname` pattern with more than one colon or an empty part.
     #[error(
         "invalid pattern `{pattern}` in {context} (expected `module:qualname`, one colon with a name on each side)"
@@ -1240,6 +1249,10 @@ impl Explain for RuleConfigError {
             ),
             Self::ExternalMembers { target, context } => (
                 problem.help("write `<external>.` and the last name of the symbols, a glob or a name: `\"<external>._*\"`"),
+                Setting::of_context(context, Some(target)),
+            ),
+            Self::AnyReceiver { target, context } => (
+                problem.help("write `<any>.`, the attribute's name, and the arguments in `call-owners.targets` or a boundary's `call-targets`: `\"<any>.split(\\\"#\\\")\"`"),
                 Setting::of_context(context, Some(target)),
             ),
             Self::ModulePattern { pattern, context } => (

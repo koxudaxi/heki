@@ -3327,12 +3327,22 @@ pub struct OptInTables {
 /// project, or of a value of unknown class (a parameter, an untyped value, a method of an
 /// object of unknown class). Only a keyword it writes, or an entry of a `**` mapping the
 /// function builds, binds a parameter of what it calls: a position or a default is no
-/// constant heki can tie to a name.
+/// constant heki can tie to a name. An attribute call whose name a call target names on any
+/// receiver (`<any>.split("#")`) is one too when heki binds it to project code
+/// ([`Self::binds_project`]), with the constants its site binds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnboundCall {
     pub span: Span,
     /// What it passes for the parameters and positions the argument lists of call targets name.
     pub arguments: ArgumentValues,
+    /// The attribute the call is written as a call of (`split` of `text.split("#")`), when a
+    /// call target names it on any receiver ([`Contracts::any_receiver_call`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
+    /// heki binds the call to project code: only a target naming [`Self::member`] on any
+    /// receiver judges it here, the others its call site.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binds_project: bool,
 }
 
 /// A project function handed to a library call that calls it as a plain function and never

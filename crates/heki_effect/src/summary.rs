@@ -3934,6 +3934,7 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span: r.span,
+                member: None,
             };
             let callee = self.callable_targets(self.cx.resolve_call(self.val(r.class)), &call);
             self.call(r.at.0, &callee, &call);
@@ -6259,6 +6260,7 @@ impl<'a> Extractor<'a> {
                 kwargs,
                 is_awaited,
                 star_from,
+                synthesized,
             } => {
                 if crate::callgraph::is_private_name(method) {
                     self.summary.private_calls.insert(method.clone());
@@ -6344,6 +6346,9 @@ impl<'a> Extractor<'a> {
                     per_item: None,
                     held: &held,
                     span,
+                    member: (self.contracts)
+                        .is_some_and(|c| !synthesized && c.any_receiver_call(method))
+                        .then_some(method.as_str()),
                 };
                 self.deep_copy(&callee, call.passed(), span);
                 self.call_inst((bb, index), method, callee, &call);
@@ -6415,6 +6420,7 @@ impl<'a> Extractor<'a> {
                     per_item: None,
                     held: HeldKeywords::NONE,
                     span,
+                    member: None,
                 };
                 self.call(bb, &target, &call);
             }
@@ -6504,6 +6510,7 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span,
+                member: None,
             };
             self.call_inst((bb, index), callee, target, &call);
             return;
@@ -6536,6 +6543,7 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span,
+                member: None,
             };
             self.call_inst((bb, index), &method, target, &call);
             return;
@@ -6589,6 +6597,7 @@ impl<'a> Extractor<'a> {
             per_item: None,
             held: &held,
             span,
+            member: None,
         };
         self.deep_copy(&target, call.passed(), span);
         let Some(alternatives) = alternatives else {
@@ -6884,6 +6893,7 @@ impl<'a> Extractor<'a> {
             per_item: None,
             held: HeldKeywords::NONE,
             span,
+            member: None,
         };
         match dst {
             Some(_) => self.call_inst((bb, index), attr, callee, &call),
@@ -8244,6 +8254,22 @@ impl<'a> Extractor<'a> {
         let constructs = (self.sites[sites_before..].iter()).any(|s| s.constructs.is_some());
         if !matches!(callee, Callee::Project(..)) && !constructs {
             self.unbound_call(&callee, call);
+        } else if let Some(member) = call.member {
+            // A target naming the attribute on any receiver judges the call by the constants
+            // the call's own site binds, agreed by its callees; the sites of the workers and
+            // callables it runs follow it and bind their own arguments.
+            let own = (made.as_ref().map(|(site, _)| *site)).or_else(|| {
+                (sites_before..self.sites.len()).find(|&i| self.sites[i].constructs.is_some())
+            });
+            let arguments = (own.and_then(|i| self.sites[i].arguments.as_deref()))
+                .cloned()
+                .unwrap_or_default();
+            self.unbound.push(UnboundCall {
+                span: call.span,
+                arguments,
+                member: Some(member.to_owned()),
+                binds_project: true,
+            });
         }
         if let Some((site, params)) = made
             && let Some(dst) = call.dst
@@ -8264,17 +8290,20 @@ impl<'a> Extractor<'a> {
     /// or class, when it passes a constant for a marked parameter or position and a call target
     /// names every callee.
     fn unbound_call(&mut self, callee: &Callee, call: &Call<'_>) {
-        if !self.contracts.is_some_and(|c| c.any_callee_arguments()) {
+        if call.member.is_none() && !self.contracts.is_some_and(|c| c.any_callee_arguments()) {
             return;
         }
         let arguments = match callee {
             Callee::External(symbol) => self.library_marks(call, symbol),
             _ => self.keyword_marks(call),
         };
-        if let Some(arguments) = arguments {
+        // A call of a named attribute is one whatever constants it passes.
+        if arguments.is_some() || call.member.is_some() {
             self.unbound.push(UnboundCall {
                 span: call.span,
-                arguments: *arguments,
+                arguments: arguments.map(|a| *a).unwrap_or_default(),
+                member: call.member.map(str::to_owned),
+                binds_project: false,
             });
         }
     }
@@ -9372,6 +9401,7 @@ impl<'a> Extractor<'a> {
             per_item: items.as_ref(),
             held: &held,
             span: call.span,
+            member: None,
         };
         let per_item = per_item.map(|p| {
             Box::new(PerItem {
@@ -11401,6 +11431,9 @@ struct Call<'c> {
     /// [`TypeCtx::called_keywords`]); one the call writes replaces it.
     held: &'c HeldKeywords,
     span: Span,
+    /// The attribute a call written as `obj.name(...)` calls, when a call target names it on
+    /// any receiver ([`UnboundCall::member`]).
+    member: Option<&'c str>,
 }
 
 impl<'c> Call<'c> {

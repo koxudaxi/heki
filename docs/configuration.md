@@ -1060,7 +1060,7 @@ The call side of `write-owners`.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses; a class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target may end in an argument list (`DataType(is_dict=True)`, `builtins.str.split("#")`, below), and `*` with an argument list names every call passing its constants, whatever it calls (`*(module="pkg.backend.*")`, `*(0="#")`). A target with a module part (`pkg:Kind`, `pkg:*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). |
+| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses; a class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target may end in an argument list (`DataType(is_dict=True)`, `builtins.str.split("#")`, below), and `*` with an argument list names every call passing its constants, whatever it calls (`*(module="pkg.backend.*")`, `*(0="#")`). `<any>.split("#")` names the calls written as calls of the attribute `split` on any receiver ([below](#calls-of-an-attribute-on-any-receiver)). A target with a module part (`pkg:Kind`, `pkg:*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). |
 | `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
@@ -1184,6 +1184,22 @@ The call side of `write-owners`.
   a default binds there. No function is part of the operation such a
   target guards, so the functions making the calls may not make them unless `allowed-callers`
   names them.
+- <a id="calls-of-an-attribute-on-any-receiver"></a>`<any>.` followed by one attribute name, with
+  or without an argument list, names the calls written as calls of that attribute
+  (`obj.split(...)`), whatever the receiver is: `targets = ['<any>.split("#")']` reports
+  `reference.split("#")` for a `reference` typed `str`, untyped, typed `Any`, an attribute of an
+  `Any` value, an instance of a project class with or without a `split` method, and a module
+  object (`tools.split("#")` after `from pkg import tools`), whatever `unresolved` says, and
+  `MUT207` leaves the target out. The match is made at the call, with no resolution of the
+  receiver; the constants are bound as for `*` above (by the project function or the stubs where
+  heki binds the call, else as written: `sep` of `str.partition` is positional-only, so
+  `<any>.partition(sep="#")` matches only a keyword on a receiver heki cannot type). A call not
+  written as a call of the attribute is no match: a function called by its name
+  (`split("#")`), `getattr(obj, "split")("#")`, or a name bound to the method (`cut =
+  obj.split; cut("#")`). `<any>.split` without a list names every call of `split`. As for `*`,
+  no function is part of the operation such a target guards. `<any>` names calls only: in the
+  targets of `read-owners` or `write-owners`, or in any other form (`<any>.a.b`, a glob after
+  it), it is a configuration error.
 - An argument list naming a parameter that no function or class the target names takes (no
   parameter of the name and no `**kwargs`; a class may take a name it declares, and one whose
   initializer is not project code any keyword) matches no call, since the call raises
@@ -1343,7 +1359,10 @@ forbidden-readers = ["pkg.parser.*"]
   module re-exporting it (an access is judged at the symbol heki resolves it to). A glob in the
   last name names the members it matches (`sys._*`), and an argument list the calls passing its
   constants (`'os.getenv("HOME")'`). A dotted suffix (`_getframe`), a leading glob
-  (`*._getframe`), or a module part names project code only.
+  (`*._getframe`), or a module part names project code only. A leading glob names project
+  definitions by their qualified names (`*.split` names `pkg.refs.split` and
+  `pkg.refs.Cutter.split`), and `<any>.split` the attribute `split` called on any receiver
+  ([call targets](#calls-of-an-attribute-on-any-receiver)).
 - `<external>.<name>` names the members of every module and class outside the project whose last
   name `<name>` matches: `<external>._*` the private ones. A glob there leaves out the names that
   are public API although they start with an underscore: dunder (`__name__`) and sunder

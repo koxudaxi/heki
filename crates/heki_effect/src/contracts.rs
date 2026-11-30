@@ -187,6 +187,11 @@ pub trait Contracts: Debug + Send + Sync {
     /// for the marked parameters and positions (`FileSummary::unbound_calls`).
     fn any_callee_arguments(&self) -> bool;
 
+    /// Whether a call target names the attribute `name` on any receiver (`<any>.split("#")`):
+    /// an attribute call of that name then keeps its constants, whatever heki binds it to
+    /// (`FileSummary::unbound_calls`, [`crate::UnboundCall::member`]).
+    fn any_receiver_call(&self, name: &str) -> bool;
+
     /// Whether a call target has a module part (`pkg:Kind`): the call and reference sites then
     /// keep the name they load a definition of another module by from a project module object
     /// (`CallSite::module_member`).

@@ -3708,6 +3708,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     kwargs,
                     is_awaited,
                     star_from,
+                    synthesized: false,
                 },
                 span,
             );
@@ -3807,6 +3808,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 kwargs: Vec::new(),
                 is_awaited: false,
                 star_from: None,
+                synthesized: true,
             },
             elt_span,
         );

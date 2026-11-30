@@ -12,9 +12,9 @@ use crate::exempt_scopes::ExemptScopes;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractTarget, EXTERNAL, FunctionMatcher, FunctionMatchers,
-    MemberPattern, Overrides, ReadOnlyProducers, References, named_part, names_every_callee,
-    names_namespace, overrides_in, parse_read_targets, parse_targets, patterns, places,
-    project_classes, split_arguments, split_item,
+    MemberPattern, Overrides, ReadOnlyProducers, References, any_receiver_member, named_part,
+    names_every_callee, names_namespace, overrides_in, parse_read_targets, parse_targets, patterns,
+    places, project_classes, split_arguments, split_item,
 };
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,
@@ -153,6 +153,8 @@ pub(crate) struct ConfigContracts {
     exempt_decorators: FxHashSet<String>,
     /// [`Contracts::any_callee_arguments`].
     any_callee_arguments: bool,
+    /// The attributes call targets name on any receiver ([`Contracts::any_receiver_call`]).
+    any_receiver_calls: FxHashSet<String>,
     /// [`Contracts::module_members`].
     module_members: bool,
     /// The `read-owners` and `write-owners` targets naming module namespace names
@@ -417,6 +419,7 @@ impl ConfigContracts {
                 .cloned()
                 .collect(),
             any_callee_arguments: call_target_texts(config).any(|t| names_every_callee(t)),
+            any_receiver_calls: any_receiver_calls(config),
             module_members: call_target_texts(config).any(|t| {
                 split_arguments(t, "call-targets").is_ok_and(|(name, _)| name.contains(':'))
             }),
@@ -463,7 +466,21 @@ fn call_last_names<'t>(
         .filter(|t| !names_every_callee(t))
         .map(|t| Ok(split_arguments(t, context)?.0))
         .collect::<Result<_, RuleConfigError>>()?;
-    last_names(names.into_iter(), context)
+    // An attribute on any receiver is named at its call sites, never left unresolved.
+    let named = (names.into_iter()).filter(|n| matches!(any_receiver_member(n, context), Ok(None)));
+    last_names(named, context)
+}
+
+/// [`Contracts::any_receiver_call`] of `config`: the attribute of each call target naming one on
+/// any receiver. A malformed one is left out: it is a configuration error of the rule of its
+/// contract.
+fn any_receiver_calls(config: &HekiConfig) -> FxHashSet<String> {
+    call_target_texts(config)
+        .filter_map(|t| {
+            let (name, _) = split_arguments(t, "call-targets").ok()?;
+            Some(any_receiver_member(name, "call-targets").ok()??.to_owned())
+        })
+        .collect()
 }
 
 /// [`Contracts::marked_params`] of `config`. A bad argument list is left out: it is a
@@ -688,6 +705,10 @@ impl Contracts for ConfigContracts {
 
     fn any_callee_arguments(&self) -> bool {
         self.any_callee_arguments
+    }
+
+    fn any_receiver_call(&self, name: &str) -> bool {
+        self.any_receiver_calls.contains(name)
     }
 
     fn module_members(&self) -> bool {
