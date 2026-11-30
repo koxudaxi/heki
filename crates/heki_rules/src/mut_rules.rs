@@ -6369,9 +6369,7 @@ fn add_read_report<'c>(
     r: &DelegatedReport,
     sites: Sites,
 ) {
-    let Some(file) = cx.index.file_of(&r.func) else {
-        return;
-    };
+    let file = cx.index.file_of(&r.func).expect("summarized");
     let (contract, rank, target) = read.target;
     let quoted = format!("`{}`", read.named);
     let name = Named {

@@ -531,9 +531,7 @@ fn add<'u>(
     note: Option<&str>,
     message: impl FnOnce() -> String,
 ) {
-    let Some(file) = cx.index.file_of(key) else {
-        return;
-    };
+    let file = cx.index.file_of(key).expect("summarized");
     let quoted = format!("`{target}`");
     let name = Named {
         target,
