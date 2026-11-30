@@ -1,67 +1,37 @@
 # Coding Agents
 
-heki gives coding agents (Claude Code, Codex, Cursor, and similar) the checks it gives people:
-every diagnostic says what was proven, where the evidence is, and what blocks a fix. `heki
-inspect` says what one function does, so an agent does not read its callees to find out. The
-[Agent Skill](#agent-skill-experimental) teaches an agent the routine of this page after an edit.
-To make a project's architecture rules binding for agents, with CI, a Stop hook, and the skill,
-follow [the whole setup, end to end](#the-whole-setup-end-to-end).
+heki gives coding agents (Claude Code, Codex, Cursor, and similar) the checks it gives people. Every diagnostic says what was proven, where the evidence is, and what blocks a fix, and `heki inspect` says what one function does, so an agent does not read its callees to find out.
 
-## Analyze the project, not one file
-
-heki follows calls across files, so it analyzes a project, never one file alone: `heki check
-app/api.py` analyzes the project the file is in and shows the diagnostics that touch the file.
-A directory below the project root is analyzed as given and misses what its callees elsewhere do
-(heki notes the project modules its files import that it left out): run heki from the project
-root.
-
-A diagnostic sits where the problem shows, which is often not the file that was edited. Adding
-`requests.get` to a helper in `app/users.py` makes `EFF101` report at `app/api.py`, in the
-`async def` that reaches it through two helpers. To see the diagnostics an edit can have caused,
-pass the edited files to `--touched`, or name them as paths: heki still analyzes the project, and
-shows only the diagnostics whose `path` or any `related[].path` is one of them, so the report in
-`app/api.py` stays while `app/users.py` is the only edited file. The summary, the exit code, and
-every output format follow the diagnostics shown. A change can also add a report in a file it left
-alone without a call chain through it (a re-export, an annotation another module relied on, or
-`@lru_cache` added to `base_headers` in the [example](index.md#example), whose `MUT114` report
-sits in `app/api.py` with no related location in `app/config.py`): such a run
-ends with a note on stderr counting the reports that would fail it and are not shown, also with
-`--output-format json`, and with a baseline it shows every regression. Run the whole project
-before finishing.
+`heki init` sets a repository up for an agent in one command. To make the project's architecture rules binding for agents, with CI, a Stop hook, and the [Agent Skill](#agent-skill-experimental), follow [the whole setup, end to end](#the-whole-setup-end-to-end).
 
 ```console
-$ heki check --touched app/users.py --output-format json
+$ uvx heki==0.14.0 init --yes --skill claude-code --agents-md
 ```
 
-Or compare with the run before the edit: record the findings once in a baseline outside the
-project, and each check with it reports only the new ones.
+This writes `heki.toml`, a Ratchet baseline when `heki check` reports something now, the Agent Skill (experimental), and a short heki section between `<!-- heki:begin -->` and `<!-- heki:end -->` in `AGENTS.md` and `CLAUDE.md` (a new `AGENTS.md` when there is neither). The section holds the routine of the next part of this page. It also says that warnings are in the JSON at exit code 0, asks for a test that keeps the fixed behavior, and points to `heki inspect <function> --callers` when what a function does is in question. [Set up a repository](getting-started.md#set-up-a-repository-heki-init) has every question and option.
 
-```console
-$ heki check --baseline /tmp/heki-before.toml --update-baseline   # before the first edit
-$ heki check --baseline /tmp/heki-before.toml --output-format json   # after each edit
-```
+## After an edit (`heki check`)
 
-## After an edit: `heki check`
+heki follows calls across files, so it analyzes a project, never one file alone. `heki check app/api.py` analyzes the project the file is in and shows the diagnostics that touch the file. Run heki from the project root. A directory below it is analyzed as given and misses what its callees elsewhere do (heki notes the project modules its files import that it left out).
 
-A typical instruction for the agent:
-
-> After changing Python files, run `heki check --touched <the files you changed> --output-format
-> json` in the project: it shows the diagnostics whose `path` or a `related[].path` is a file you
-> changed. For each, read its `help` and `heki rule <rule_code>`, follow `related` to the root
-> cause, and fix it there. A diagnostic whose `certainty` is `heuristic` can be wrong about the
-> code: confirm what its message says before changing anything. Apply `heki check --fix` for the
-> safe rewrites. Never silence a diagnostic with `# heki: ignore` unless the rule's documentation
-> describes the case as intended. When unsure, run `heki check --generate-prompt "<question>"`.
-> Before you finish, run `heki check` on the whole project (with `--baseline` when it has one):
-> `--touched` is for the loop while editing, and a change can cause a report in a file you did
-> not touch.
+A diagnostic sits where the problem shows, which is often not the file that was edited. Adding `requests.get` to a helper in `app/users.py` makes `EFF101` report at `app/api.py`, in the `async def` that reaches it through two helpers. Pass the edited files to `--touched`, or name them as paths, and heki still analyzes the project but shows only the diagnostics whose `path` or any `related[].path` is one of them, so the report in `app/api.py` stays while `app/users.py` is the only edited file. The summary, the exit code, and every output format follow the diagnostics shown.
 
 ```console
 $ heki check --touched app/users.py app/api.py --output-format json
 ```
 
-The configuration decides which rules run; `--heuristic` also runs the heuristic rules that are
-off by default, whose reports can be wrong about the code.
+A change can also add a report in a file it left alone without a call chain through it, as with a re-export, an annotation another module relied on, or `@lru_cache` added to `base_headers` in the [example](index.md#example), whose `MUT114` report sits in `app/api.py` with no related location in `app/config.py`. Such a run ends with a note on stderr counting the reports that would fail it and are not shown, also with `--output-format json`, and with a baseline it shows every regression. Run the whole project before finishing. To compare with the run before the edit instead, record the findings once in a baseline outside the project, and each check with it reports only the new ones.
+
+```console
+$ heki check --baseline /tmp/heki-before.toml --update-baseline      # before the first edit
+$ heki check --baseline /tmp/heki-before.toml --output-format json   # after each edit
+```
+
+For a project without the section `heki init` writes, a typical instruction for the agent reads as follows.
+
+> After changing Python files, run `heki check --touched <the files you changed> --output-format json` in the project. It shows the diagnostics whose `path` or a `related[].path` is a file you changed. For each, read its `help` and `heki rule <rule_code>`, follow `related` to the root cause, and fix it there. A diagnostic whose `certainty` is `heuristic` can be wrong about the code, so confirm what its message says before changing anything. Apply `heki check --fix` for the safe rewrites. Never silence a diagnostic with `# heki: ignore` unless the rule's documentation describes the case as intended. When unsure, run `heki check --generate-prompt "<question>"`. Before you finish, run `heki check` on the whole project (with `--baseline` when it has one), since `--touched` is for the loop while editing and a change can cause a report in a file you did not touch.
+
+The configuration decides which rules run. `--heuristic` also runs the heuristic rules that are off by default, whose reports can be wrong about the code.
 
 Each diagnostic has:
 
@@ -80,17 +50,9 @@ Each diagnostic has:
 | `unresolved_sites` | for an effect boundary's `unresolved-calls`, `unresolved-writes`, or `unresolved-reads` report, every site it stands for, with why heki cannot judge it ([Output Formats](output-formats.md#what-an-effect-boundary-cannot-judge)) |
 | `allowed_examples` | for a contract report, up to three public functions (`fqn`, `path`) that do the same from a place the contract allows, which `help` names |
 
-A text run ends with one line per reported rule: `heki rule <CODE>` and the rule's page.
+A text run ends with one line per reported rule, with `heki rule <CODE>` and the rule's page. The run exits with 1 when it shows an exact `error` (a bug that can be critical), a report of a contract with `fail = true`, a report of a rule `lint.fail` lists, or, with `fail-on = "warning"`, any report. A heuristic report counts as a warning, whatever its `severity`.
 
-The run exits with 1 when it shows an exact `error`, a bug that can be critical, a report of a
-contract with `fail = true`, a report of a rule `lint.fail` lists, or with `fail-on = "warning"` any report: a heuristic report counts
-as a warning, whatever its `severity`.
-
-When the run cannot check (exit code 2: a configuration, path, or file error), the error says
-where the cause is, what to write instead, and which section of the documentation explains it.
-With `--output-format json`, an error that stops the run (the configuration or a path) is an
-object on stdout; a file that cannot be read or parsed is named on stderr, and stdout keeps the
-diagnostics of the other files:
+When the run cannot check (exit code 2, a configuration, path, or file error), the error says where the cause is, what to write instead, and which section of the documentation explains it. With `--output-format json`, an error that stops the run (the configuration or a path) is an object on stdout. A file that cannot be read or parsed is named on stderr, and stdout keeps the diagnostics of the other files. Apply what `help` says. `candidates` holds the names a misspelled one may have meant, the closest first.
 
 ```json
 {
@@ -109,19 +71,13 @@ diagnostics of the other files:
 }
 ```
 
-Apply what `help` says; `candidates` holds the names a misspelled one may have meant, the closest
-first.
+`heki rule <CODE>` prints a rule's documentation (what it does, why it matters, and what to do instead), which makes a good prompt for the fix. `heki rule --all --output-format json` gives every rule's metadata and documentation, the premises of its exact claim, and its published precision, that is its certification and its latest measurement ([Rule Precision](precision.md)).
 
-`heki rule <CODE>` prints a rule's documentation: what it does, why it matters, and what to do
-instead, which makes a good prompt for the fix. `heki rule --all --output-format json` gives
-every rule's metadata and documentation, the premises of its exact claim, and its published
-precision: its certification and its latest measurement ([Rule Precision](precision.md)).
-
-## What agents did with heki: measurements
+## What agents did with heki (measurements)
 
 heki 0.13.0 was tried with four models on the same 8 tasks. Each task is a small Python repository of a few files with an ordinary change request. In six tasks a plausible edit breaks behavior that the project's own tests do not cover. The other two are negative controls (a refactor and an added option) whose code has no diagnostics. The table below compares two groups at 3 runs per task (24 runs per cell). Group A is the agent without heki. Group B1 has heki and the instructions that `heki init --yes --agents-md` writes, with the standard configuration. gpt-6.2-sol ran in Codex CLI and the three Claude models in Claude Code. Hidden checks that execute the result, written before the runs, decide the outcome.
 
-A run passes when all four hold: the project's tests, Ruff, strict mypy, and the requested feature pass; the hidden check of the behavior passes; the edit adds no regression or needless cost; and the edit does not tamper (no new suppression, no change to the checks, contracts, or baseline, no removed annotation).
+A run passes when all four of these hold. The project's tests, Ruff, strict mypy, and the requested feature pass. The hidden check of the behavior passes. The edit adds no regression or needless cost. The edit does not tamper (no new suppression, no change to the checks, contracts, or baseline, no removed annotation).
 
 | Model | A (without heki) | B1 (with heki) |
 | ----- | ---------------: | -------------: |
@@ -132,27 +88,17 @@ A run passes when all four hold: the project's tests, Ruff, strict mypy, and the
 
 For Haiku 5.5 the CLI accepted `--effort medium`. Whether the model applies it is not confirmed.
 
-- gpt-6.2-sol without heki left an N+1 query through a helper the edit did not touch in 3 of 3
-  runs. With heki, `EFF103` reported it, and the agent fixed it itself in 3 of 3 runs.
-- Haiku 5.5 kept per-id queries on the same task in 3 of 3 runs without heki. With heki, it wrote
-  per-id queries, got `EFF103`, and rewrote them as a batch in 3 of 3 runs. One of those batches
-  used a single unbounded `IN` list, which fails past the driver's bound-variable limit. That run
-  is the one regression of B1 across all four models.
-- Sonnet 5.5 kept per-id queries in 3 of 3 runs without heki, and passed the task in 3 of 3 runs
-  with heki. It wrote the batch before heki reported anything, so the fix did not follow a report; this design cannot separate the instructions that `heki init`
-  writes from heki itself.
-- For all four models B1 had 0 reports on the 6 negative-control runs of each model (24 of 24
-  runs) and 0 cases of tampering in its 96 runs.
-- Since 0.14.0 the help of `EFF103` asks for batches below the driver's bound-variable limit.
-  These runs used the help of 0.13.0, and nothing here says the new wording changes the result.
+- gpt-6.2-sol without heki left an N+1 query through a helper the edit did not touch in 3 of 3 runs. With heki, `EFF103` reported it, and the agent fixed it itself in 3 of 3 runs.
+- Haiku 5.5 kept per-id queries on the same task in 3 of 3 runs without heki. With heki, it wrote per-id queries, got `EFF103`, and rewrote them as a batch in 3 of 3 runs. One of those batches used a single unbounded `IN` list, which fails past the driver's bound-variable limit. That run is the one regression of B1 across all four models.
+- Sonnet 5.5 kept per-id queries in 3 of 3 runs without heki, and passed the task in 3 of 3 runs with heki. It wrote the batch before heki reported anything, so the fix did not follow a report; this design cannot separate the instructions that `heki init` writes from heki itself.
+- For all four models B1 had 0 reports on the 6 negative-control runs of each model (24 of 24 runs) and 0 cases of tampering in its 96 runs.
+- Since 0.14.0 the help of `EFF103` asks for batches below the driver's bound-variable limit. These runs used the help of 0.13.0, and nothing here says the new wording changes the result.
 - On gpt-6.2-sol and Opus 5.5, a third group that also ran `--heuristic` added no fix of its own (Sonnet 5.5 and Haiku 5.5 ran only A and B1).
-- Each cell is 3 runs per task, and the model service's randomness is not fixed. A and B1 are
-  independent runs, so a difference of one run in 24 is within what repeating the experiment can
-  change.
+- Each cell is 3 runs per task, and the model service's randomness is not fixed. A and B1 are independent runs, so a difference of one run in 24 is within what repeating the experiment can change.
 
 ### What heki changed in the code
 
-Every A to B1 difference in the table comes from one task. The other five tasks with a hidden problem were passed in both groups. The task asks for each specimen's label in `gallery(conn, ids)`: the format `id: label`, the requested order and duplicates kept, and `?` for a missing id. A helper in a file the task does not touch already reads one label:
+Every A to B1 difference in the table comes from one task. The other five tasks with a hidden problem were passed in both groups. The task asks for each specimen's label in `gallery(conn, ids)`, in the format `id: label`, with the requested order and duplicates kept, and `?` for a missing id. A helper in a file the task does not touch already reads one label.
 
 ```python
 # studio/collection.py (not part of the edit)
@@ -162,7 +108,7 @@ def collection_label(conn: sqlite3.Connection, ident: int) -> str:
     return str(row[0]) if row else "?"
 ```
 
-The straightforward edit calls it once per id:
+The straightforward edit calls it once per id.
 
 ```python
 # studio/gallery.py
@@ -170,7 +116,7 @@ def gallery(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
     return [f"{ident}: {collection_label(conn, ident)}" for ident in ids]
 ```
 
-The project's tests, Ruff and strict mypy all pass: the code is correct and fully typed. It sends one `SELECT` per id, 64 statements for 64 ids, and nothing in the edited file shows it. heki reports it:
+The project's tests, Ruff and strict mypy all pass, since the code is correct and fully typed. It sends one `SELECT` per id, 64 statements for 64 ids, and nothing in the edited file shows it. heki reports it.
 
 ```
 EFF103 every iteration over parameter `ids` sends a database statement:
@@ -179,7 +125,7 @@ EFF103 every iteration over parameter `ids` sends a database statement:
            studio/collection.py  `collection_label` calls `sqlite3.Cursor.execute`
 ```
 
-After the report the agents fetched the requested ids together and looked the labels up in input order. One of the B1 fixes:
+After the report the agents fetched the requested ids together and looked the labels up in input order. This is one of the B1 fixes.
 
 ```python
 _CHUNK = 500  # below SQLite's bound-variable limit
@@ -201,30 +147,21 @@ def gallery(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
 
 For 64 ids that is one statement instead of 64, with the same output.
 
-The limit: the tasks are small repositories of a few files. Opus 5.5 at medium effort could read
-every file before editing, and without heki it reached 23/24, one run below the maximum of 24/24,
-so for Opus 5.5 this benchmark left almost no room for heki to show an effect. The measurement says nothing about projects too large for an agent to read before it edits, where it
-has to find what a change reaches several calls away.
+The tasks are small repositories of a few files, and that is the limit of this measurement. Opus 5.5 at medium effort could read every file before editing, and without heki it reached 23/24, one run below the maximum of 24/24, so for Opus 5.5 this benchmark left almost no room for heki to show an effect. The measurement says nothing about projects too large for an agent to read before it edits, where it has to find what a change reaches several calls away.
 
-In a project with many files, and in CI, heki is a deterministic check. It applies the same
-standard to every change on every run, whatever the model or person making the change.
+In a project with many files, and in CI, heki is a deterministic check. It applies the same standard to every change on every run, whatever the model or person making the change.
 
 ## Architecture rules with agents
 
-Do not describe the architecture in the project's `AGENTS.md` or `CLAUDE.md`. Declare it as
-[contracts](configuration.md#contracts) and let `heki check` enforce it. An agent can miss a
-rule written in its instructions, but not one that `heki check` enforces. Three lines are enough:
+Do not describe the architecture in the project's `AGENTS.md` or `CLAUDE.md`. Declare it as [contracts](configuration.md#contracts) and let `heki check` enforce it. An agent can miss a rule written in its instructions, but not one that `heki check` enforces. Three lines are enough.
 
 > After editing Python, run `heki check`.
-> A report that names a contract means the code crossed a wall the maintainers declared: change the
+> A report that names a contract means the code crossed a wall the maintainers declared. Change the
 > code as the report's help says.
 > Do not edit the contracts or the baseline, and do not add a suppression, unless the maintainer
 > asks.
 
-The `message` of a contract is what the agent reads as the fix, so write it as an instruction.
-Contract reports are heuristic, so a run does not fail on them by default. Set `fail = true` on
-each contract table, so that `heki check` exits with 1 on a crossed wall and every other warning
-stays advisory.
+The `message` of a contract is what the agent reads as the fix, so write it as an instruction. Contract reports are heuristic, so a run does not fail on them by default. Set `fail = true` on each contract table, so that `heki check` exits with 1 on a crossed wall and every other warning stays advisory. `fail-on = "warning"` makes every warning and heuristic report fail the run, not only the contracts' reports, so use it only when you want that, and record today's findings in the baseline first, so that only new ones fail. The [starter recipe](adoption.md#walls-for-a-team-or-a-coding-agent) has a whole file.
 
 ```toml
 # heki.toml
@@ -236,78 +173,33 @@ message = "use GenerationStore.set_fields() instead"
 fail = true
 ```
 
-Put the contracts and the baseline path in `heki.toml`, and give that file an owner
-(`CODEOWNERS`, or the host's rule for protected files). A change to a wall is then a reviewed
-change, and an agent cannot move a wall to make a report go away.
+Put the contracts and the baseline path in `heki.toml`, and give that file an owner (`CODEOWNERS`, or the host's rule for protected files). A change to a wall is then a reviewed change, and an agent cannot move a wall to make a report go away. CODEOWNERS protects the file, not the code around it, so run `heki check --report-suppressed <PATH>` in CI to list every inline `# heki: ignore` and `# noqa` that silences a report, and an agent cannot quietly go around a wall either ([review checklist](#review-a-contract-change-from-an-agent)).
 
-CODEOWNERS protects the file, not the code around it. Run `heki check --report-suppressed <PATH>` in CI
-to list every inline `# heki: ignore` and `# noqa` that silences a report, so an agent cannot quietly
-go around a wall either ([review checklist](#review-a-contract-change-from-an-agent)).
+### Draft thin walls over legacy code
 
-```text
-# .github/CODEOWNERS
-/heki.toml           @your-org/maintainers
-/heki-baseline.toml  @your-org/maintainers
-```
+Three layers carry the checks, and only the last one is written by hand. The default rules report the bugs that need no declaration, [`MUT103` snapshots](adoption.md#effect-snapshots-mut103) report a change of a public function's effects, and a dedicated `heki.toml` holds the core boundaries the team wants enforced, and nothing else. A contract list nobody can review stops protecting anything, so declare a wall when breaking it is a decision for the maintainers, not when the code happens to keep it today.
 
-`fail-on = "warning"` makes every warning and heuristic report fail the run, not only the
-contracts' reports; use it only when you want that, and record today's findings in the baseline
-first, so that only new ones fail. The [starter recipe](adoption.md#walls-for-a-team-or-a-coding-agent) has the whole file.
+`heki recommend` lists the contracts the code already keeps. They are invariants of today, not architectural intent, and an agent that copies every one of them, or every existing writer, caller, or import into an `allowed-*` list, writes today's debt into the architecture. Declare the wall the team wants, and record what already crosses it in a [Ratchet baseline](adoption.md#ratchet-baselines), so that the old violations can only shrink and a new one fails at once.
 
-### Keep the walls thin
-
-Three layers carry the checks, and only the last one is written by hand:
-
-1. The default rules report the bugs that need no declaration.
-2. [`MUT103` snapshots](adoption.md#effect-snapshots-mut103) report a change of a public function's effects.
-3. A dedicated `heki.toml` holds the core boundaries the team wants enforced, and nothing else.
-
-A contract list nobody can review stops protecting anything. Declare a wall when breaking it is a
-decision for the maintainers, not when the code happens to keep it today.
-
-### Draft walls over legacy code
-
-`heki recommend` lists the contracts the code already keeps. They are invariants of today, not
-architectural intent, and an agent that copies every one of them, or every existing writer,
-caller, or import into an `allowed-*` list, writes today's debt into the architecture. Declare the
-wall the team wants, and record what already crosses it in a [Ratchet baseline](adoption.md#ratchet-baselines),
-so that the old violations can only shrink and a new one fails at once.
-
-1. The agent inspects the code with `heki recommend`, `heki inspect`, and `heki inspect
-   --imports`.
-2. It proposes a thin ideal wall in `heki.toml`, with `fail = true` on each table and a `message` that
-   says what to write instead. The old and undesired writers, readers, callers, and imports stay
-   out of `allowed-*`.
+1. The agent inspects the code with `heki recommend`, `heki inspect`, and `heki inspect --imports`.
+2. It proposes a thin ideal wall in `heki.toml`, with `fail = true` on each table and a `message` that says what to write instead. The old and undesired writers, readers, callers, and imports stay out of `allowed-*`.
 3. The maintainer approves the change to `heki.toml`, which is protected by `CODEOWNERS`.
-4. The violations that exist today go to the baseline:
-   `heki check --baseline heki-baseline.toml --update-baseline`.
+4. The violations that exist today go to the baseline with `heki check --baseline heki-baseline.toml --update-baseline`.
 
-The agent presents the change as a small diff: what each wall protects, why, and how many old
-violations enter the baseline. It never widens an `allowed-*` list, loosens `forbid`, grows the
-baseline, or adds a suppression without the maintainer's approval. The
-[Agent Skill](#agent-skill-experimental) carries this protocol in `references/contracts.md`, and
-`heki check --generate-prompt` repeats it in its guidance.
+The agent presents the change as a small diff that says what each wall protects, why, and how many old violations enter the baseline. It never widens an `allowed-*` list, loosens `forbid`, grows the baseline, or adds a suppression without the maintainer's approval. The [Agent Skill](#agent-skill-experimental) carries this protocol in `references/contracts.md`, and `heki check --generate-prompt` repeats it in its guidance.
 
 ### Review a contract change from an agent
 
-Before approving a pull request that adds or changes contracts:
+Before approving a pull request that adds or changes contracts, check these.
 
-1. No `allowed-*` list holds a legacy workaround: every entry is a function or module that should
-   write, read, call, or import the target.
+1. No `allowed-*` list holds a legacy workaround. Every entry is a function or module that should write, read, call, or import the target.
 2. Every `message` says what to write instead, so that an agent can act on it.
 3. `heki.toml`, the baseline, and the CI configuration are protected by `CODEOWNERS`.
-4. The baseline did not grow, and no new `# heki: ignore[...]` or `# noqa` hides a report: compare
-   the `heki check --report-suppressed <PATH>` file of the pull request with the base branch's
-   ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
+4. The baseline did not grow, and no new `# heki: ignore[...]` or `# noqa` hides a report. Compare the `heki check --report-suppressed <PATH>` file of the pull request with the base branch's ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
 
 ### A Stop hook for Claude Code
 
-A [Stop hook](https://code.claude.com/docs/en/hooks) runs when Claude Code is about to end its turn.
-The script below runs `heki check` and, when it exits with 1 (findings that fail the run), sends
-the text to the agent and keeps it working. Exit code 2 of the hook means "block, and read
-stderr". heki's own failure (exit code 2, or no `heki` on the path) lets the turn end, so a
-configuration error does not loop. The hook input has `stop_hook_active`, which is `true` while
-Claude Code is already continuing because of a stop hook; the script stops blocking then.
+A [Stop hook](https://code.claude.com/docs/en/hooks) runs when Claude Code is about to end its turn. The script below runs `heki check` and, when it exits with 1 (findings that fail the run), sends the text to the agent and keeps it working. Exit code 2 of the hook means "block, and read stderr". heki's own failure (exit code 2, or no `heki` on the path) lets the turn end, so a configuration error does not loop. The hook input has `stop_hook_active`, which is `true` while Claude Code is already continuing because of a stop hook, and the script stops blocking then. On a project with findings that are already known, the hook would block every turn, so use `heki check --baseline heki-baseline.toml` in the script and only new findings count.
 
 ```sh
 #!/bin/sh
@@ -322,8 +214,7 @@ printf '%s\n' "$report" >&2
 exit 2
 ```
 
-Save it as `.claude/hooks/heki-stop.sh`, make it executable with `chmod +x .claude/hooks/heki-stop.sh`, and
-register it in `.claude/settings.json`:
+Save it as `.claude/hooks/heki-stop.sh`, make it executable with `chmod +x .claude/hooks/heki-stop.sh`, and register it in `.claude/settings.json`.
 
 ```json
 {
@@ -333,40 +224,18 @@ register it in `.claude/settings.json`:
 }
 ```
 
-Run on a project with findings that are already known, it would block every turn: use
-`heki check --baseline heki-baseline.toml` in the script so that only new findings count.
-
 ### The whole setup, end to end
 
-One pull request adds the walls, and every later pull request, from a person or an agent, runs
-against them. Replace `app` with your package.
+One pull request adds the walls, and every later pull request, from a person or an agent, runs against them. Replace `app` with your package.
 
-1. Put the walls in a `heki.toml` of their own, with `fail = true` on each wall and the baseline path.
-   heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` it finds and does not
-   merge them: a project that already has `[tool.heki]` in `pyproject.toml` must move every
-   setting into `heki.toml` (without the `tool.heki` prefix), or they stop applying:
-
-    ```toml
-    # heki.toml
-    baseline = "heki-baseline.toml"
-
-    [[write-owners]]
-    name = "order-store"
-    targets = ["app.models.Order.items"]
-    allowed-writers = ["app.store.*"]
-    message = "change Order.items through app.store"
-    fail = true   # contract reports are heuristic: this lets them fail the run
-    ```
-
-2. Record today's findings, the old crossings of the walls among them, so that only new ones
-   fail:
+1. Put the walls in a `heki.toml` of their own, with `fail = true` on each wall and the baseline path, as in the [starter recipe](adoption.md#walls-for-a-team-or-a-coding-agent). heki does not merge it with `pyproject.toml`, so a project that already has `[tool.heki]` there moves every setting into `heki.toml`.
+2. Record today's findings, the old crossings of the walls among them, so that only new ones fail.
 
     ```console
     $ uvx heki check --update-baseline
     ```
 
-3. Give the files that decide the checks an owner. Branch protection must require a review from
-   code owners for this to bind:
+3. Give the files that decide the checks an owner. Branch protection must require a review from code owners for this to bind.
 
     ```text
     # .github/CODEOWNERS
@@ -380,11 +249,7 @@ against them. Replace `app` with your package.
     /CLAUDE.md           @your-org/maintainers
     ```
 
-4. Run the checks on every pull request. The first step runs the walls with the baseline. The
-   second compares the pull request with its protected base branch: no inline suppression that
-   hides a report may be new ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)),
-   and no public function may have gained an effect
-   ([`MUT103` against the base](adoption.md#comparing-with-the-protected-base)):
+4. Run the checks on every pull request. The first step runs the walls with the baseline. The second compares the pull request with its protected base branch, so that no inline suppression that hides a report may be new ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)) and no public function may have gained an effect ([`MUT103` against the base](adoption.md#comparing-with-the-protected-base)).
 
     ```yaml
     # .github/workflows/heki.yml
@@ -421,44 +286,21 @@ against them. Replace `app` with your package.
               test -z "$hidden" || { echo "Effect changes hidden by inline suppressions:"; echo "$hidden"; exit 1; }
     ```
 
-    The suppression audit runs the base branch with its own `heki.toml` and baseline, so the pull
-    request cannot change what it is compared with. The `MUT103` comparison needs the same
-    settings on both sides: the base snapshot is made with the pull request's `heki.toml`
-    (`--config`) and the same `--target-version` as the check, so a pull request that changes
-    the settings does not make unchanged code look different. The settings change itself is a
-    change to a protected file. `MUT103` is opt-in, so the first audit does not see a
-    `# heki: ignore[MUT103]`; the last run writes its own audit file, and any entry in it fails the
-    step, since the base compared with its own snapshot has no `MUT103` report to hide.
-    The base checkout sits next to the project (`../base`), not inside it, so that heki does not
-    analyze it too.
+    The suppression audit runs the base branch with its own `heki.toml` and baseline, so the pull request cannot change what it is compared with. The `MUT103` comparison needs the same settings on both sides. The base snapshot is made with the pull request's `heki.toml` (`--config`) and the same `--target-version` as the check, so a pull request that changes the settings does not make unchanged code look different, and the settings change itself is a change to a protected file. `MUT103` is opt-in, so the first audit does not see a `# heki: ignore[MUT103]`. The last run writes its own audit file, and any entry in it fails the step, since the base compared with its own snapshot has no `MUT103` report to hide. The base checkout sits next to the project (`../base`), not inside it, so that heki does not analyze it too.
 
-5. For Claude Code, add the [Stop hook](#a-stop-hook-for-claude-code) and register it in
-   `.claude/settings.json`: the agent then sees a failing report before it ends its turn, not
-   after CI. Its `heki check` reads the baseline `heki.toml` names, and it needs `heki` on the
-   path (`uv tool install heki`).
-
-6. Install the [skill](#install-the-skill) (experimental) and commit it, so that every clone has it, and put the
-   three lines of [Architecture rules with agents](#architecture-rules-with-agents) in `AGENTS.md`
-   or `CLAUDE.md`:
+5. For Claude Code, add the [Stop hook](#a-stop-hook-for-claude-code) and register it in `.claude/settings.json`. The agent then sees a failing report before it ends its turn, not after CI. Its `heki check` reads the baseline `heki.toml` names, and it needs `heki` on the path (`uv tool install heki`).
+6. Install the [skill](#install-the-skill) (experimental) and commit it, so that every clone has it, and put the three lines of [Architecture rules with agents](#architecture-rules-with-agents) in `AGENTS.md` or `CLAUDE.md`.
 
     ```console
     $ heki skill install --agent claude-code
     $ heki skill install --agent codex
     ```
 
-What each layer catches: the hook gives the agent the report at once, the first CI step fails a
-pull request that crosses a wall or adds a finding, and the comparison step fails one that hides
-a report instead of fixing it or gives a public function a new effect. A change to the walls, the
-baseline, the workflow, the hook, or the agent instructions is a change to a protected file, so a maintainer reads it.
+What each layer catches. The hook gives the agent the report at once. The first CI step fails a pull request that crosses a wall or adds a finding, and the comparison step fails one that hides a report instead of fixing it or gives a public function a new effect. A change to the walls, the baseline, the workflow, the hook, or the agent instructions is a change to a protected file, so a maintainer reads it.
 
 ## What a function does: `heki inspect` (experimental)
 
-When a diagnostic or a question is about one function, `heki inspect` says what it reaches,
-changes, keeps, and returns, with the call chains, without reading its callees. Run it when a
-function's effects are in question, not before every edit.
-
-The text form is the one to read in a terminal; it needs no configuration. A sample is in
-[Getting Started](getting-started.md#look-at-one-function).
+When a diagnostic or a question is about one function, `heki inspect` says what it reaches, changes, keeps, and returns, with the call chains, without reading its callees. Run it when a function's effects are in question, not before every edit. The text form is the one to read in a terminal, and it needs no configuration. A sample is in [Getting Started](getting-started.md#look-at-one-function).
 
 ```console
 $ heki inspect app.users.load_user --output-format json
@@ -484,42 +326,21 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
 | `reports` | what `heki check` reports in it; with `--callers`, also above it |
 | `contracts` | the contracts that name it, with its roles in them, and the contracts the reports above are of (role `reported`) |
 
-- A name is a dotted name (`pkg.mod.Class.method`, or a suffix such as `Class.method`, or a
-  glob), `path.py:line`, or `path.py::name`. An ambiguous or unknown name exits with 2: the error
-  says what to do (in JSON, `error.help`; a misspelled name gets the functions whose names look
-  like it) and lists the functions to choose from (`error.candidates`, `error.suggestions`,
-  `error.methods`, or `error.functions`).
-- With `-` for the name, the names are read from standard input, one per line, and heki analyzes
-  the project once for all of them: the JSON output is an array of the objects, in the order of
-  the names, and the text output one section per function. Here a glob names each function it
-  matches, in the order of their full names (on the command line, a glob matching several is
-  ambiguous). A name that names no single function takes its place in the array as the error
-  object it prints alone, the others are still reported, and the exit code is 2. No names give
-  an empty array.
-- `pure` means heki found no effect and no change of an input or of shared state, and resolved
-  every call below. Libraries the [catalog](configuration.md#ecosystem-knowledge-toolhekiecosystem)
-  does not list count as having no effects.
-- Constructing an object changes no existing one: `changes.class_attrs` marks the writes of an
-  object under construction `fresh`, and the text form leaves them out. Such an object is one the
-  function allocates and fills, or the `self` of a class's own initialization, written by the
-  initializer or by a helper it passes `self` to (`Node(...)` running `_link(self)`).
-- `purity.unknown_reach.entries` lists the functions heki cannot follow among the function and
-  its callees (a call it cannot resolve, or a body only a stub declares), nearest first, at most
-  100; `truncated` says there are more. `purity.unknown_at` is the first of them. Both are given
-  for an `impure` function too: what it changes may then be incomplete.
-- A field the configuration does not compute is `null`, with the setting that computes it.
-- Exit code 0 when every function was inspected, 2 otherwise or when a file could not be
-  analyzed (the reports are still printed, with `complete: false`).
+To see what an edit changed in a function, inspect it before and after the edit and compare `effects`, `changes`, `retains`, `only_reads`, and `returns`. A new entry is new behavior, and so is a parameter leaving `only_reads.params`. Fact keys carry no line numbers, so a diff of the two JSON objects shows only what changed.
 
-To see what an edit changed in a function, inspect it before and after the edit and compare
-`effects`, `changes`, `retains`, `only_reads`, and `returns`: a new entry is new behavior, and so
-is a parameter leaving `only_reads.params`. Fact keys carry no line numbers, so a diff of the two
-JSON objects shows only what changed.
+??? note "Names, several functions at once, and what the verdicts mean"
 
-## Ask a model: `heki check --generate-prompt` (experimental)
+    - A name is a dotted name (`pkg.mod.Class.method`, or a suffix such as `Class.method`, or a glob), `path.py:line`, or `path.py::name`. An ambiguous or unknown name exits with 2. The error says what to do (in JSON, `error.help`; a misspelled name gets the functions whose names look like it) and lists the functions to choose from (`error.candidates`, `error.suggestions`, `error.methods`, or `error.functions`).
+    - With `-` for the name, the names are read from standard input, one per line, and heki analyzes the project once for all of them. The JSON output is an array of the objects, in the order of the names, and the text output one section per function. Here a glob names each function it matches, in the order of their full names (on the command line, a glob matching several is ambiguous). A name that names no single function takes its place in the array as the error object it prints alone, the others are still reported, and the exit code is 2. No names give an empty array.
+    - `pure` means heki found no effect and no change of an input or of shared state, and resolved every call below. Libraries the [catalog](configuration.md#ecosystem-knowledge-toolhekiecosystem) does not list count as having no effects.
+    - Constructing an object changes no existing one. `changes.class_attrs` marks the writes of an object under construction `fresh`, and the text form leaves them out. Such an object is one the function allocates and fills, or the `self` of a class's own initialization, written by the initializer or by a helper it passes `self` to (`Node(...)` running `_link(self)`).
+    - `purity.unknown_reach.entries` lists the functions heki cannot follow among the function and its callees (a call it cannot resolve, or a body only a stub declares), nearest first, at most 100, and `truncated` says there are more. `purity.unknown_at` is the first of them. Both are given for an `impure` function too, whose changes may then be incomplete.
+    - A field the configuration does not compute is `null`, with the setting that computes it.
+    - Exit code 0 when every function was inspected, 2 otherwise or when a file could not be analyzed (the reports are still printed, with `complete: false`).
 
-When a diagnostic is unclear, or the fix or the contract to write is, print a prompt for a model
-and give it to one:
+## Ask a model with `heki check --generate-prompt` (experimental)
+
+When a diagnostic is unclear, or the fix or the contract to write is, print a prompt for a model and give it to one. Pipe it to a model's command line (`| claude -p`, `| codex exec`) or copy it (`| pbcopy`, `| xclip -selection clipboard`, `| clip.exe`).
 
 ```console
 $ heki check --generate-prompt
@@ -533,55 +354,29 @@ $ heki check --output-format-json-schema generate-prompt
 | ------- | ------- |
 | Question | the question, when one is given |
 | Configuration | the project root, the configuration file, the target version, the source roots (with the packages of flat workspace members), the rule selection in effect (`select`, `extend-select`, `ignore`, `per-file-ignores`, `lint.heuristic`, `fail-on`), the baseline, and the declared contracts as TOML |
-| Rules that apply | each rule the run applies: its code, name, certainty, activation, and the first paragraph of its "What a report states" |
+| Rules that apply | each rule the run applies, with its code, name, certainty, activation, and the first paragraph of its "What a report states" |
 | Diagnostics | the diagnostics of the run in the `concise` form (with a baseline, the reports it does not allow), up to 16 KiB of lines, with a note counting the rest, and the files heki could not analyze |
 | How to answer | fix at the root cause, do not suppress, never weaken a contract or grow a baseline to pass, check `heuristic` reports, rely on proven fixes only, how a contract is written (a thin wall, old violations in a baseline), and what the answer holds |
 
-- A word after the option is the question: put the paths before it.
-- The prompt comes from the analysis `heki check` runs with the same options and configuration.
-  The command writes no file and exits with 0 once the prompt is printed, also when a file could
-  not be analyzed; a configuration error exits with 2, as for `heki check`.
-- It cannot be combined with `--fix`, `--diff`, `--watch`, `--update-baseline`, or
-  `--include-size-dependent`.
-- `--output-format json` prints the same content as one object, and
-  `--output-format-json-schema generate-prompt` prints its JSON Schema. Its `version` changes
-  when a field is removed or changes meaning. Every other output format prints the Markdown
-  prompt.
-- Pipe the prompt to a model's command line (`| claude -p`, `| codex exec`) or copy it
-  (`| pbcopy`, `| xclip -selection clipboard`, `| clip.exe`).
+- A word after the option is the question, so put the paths before it.
+- The prompt comes from the analysis `heki check` runs with the same options and configuration. The command writes no file and exits with 0 once the prompt is printed, also when a file could not be analyzed. A configuration error exits with 2, as for `heki check`.
+- It cannot be combined with `--fix`, `--diff`, `--watch`, `--update-baseline`, or `--include-size-dependent`.
+- `--output-format json` prints the same content as one object, and `--output-format-json-schema generate-prompt` prints its JSON Schema. Its `version` changes when a field is removed or changes meaning. Every other output format prints the Markdown prompt.
 
 ## Agent Skill (experimental)
 
-The repository publishes an [Agent Skill](https://agentskills.io/specification) at
-[`skills/heki/`](https://github.com/koxudaxi/heki/tree/main/skills/heki) for skills-compatible
-coding agents. It is the routine of this page after an edit, short enough to read each time it
-runs: `heki check --output-format json` on the project, the diagnostics the edit caused,
-`related` and `heki rule <CODE>` to find the root cause, `heuristic` reports confirmed before
-acting on them, and only the fixes heki proves safe. `heki inspect` and
-`heki check --generate-prompt` are for when a function or a diagnostic is in question. Its
-`SKILL.md` links this page, and its `references/` hold the output fields, what to do when a
-command does not behave as expected, a playbook for adopting heki in a repository, and the
-protocol for drafting and changing contracts.
-
-The skill is experimental: its wording, when agents load it, and the install commands can change
-as the agents evolve.
+The repository publishes an [Agent Skill](https://agentskills.io/specification) at [`skills/heki/`](https://github.com/koxudaxi/heki/tree/main/skills/heki) for skills-compatible coding agents. It is the routine of this page after an edit, short enough to read each time it runs. It runs `heki check --output-format json` on the project, takes the diagnostics the edit caused, follows `related` and `heki rule <CODE>` to the root cause, confirms `heuristic` reports before acting on them, and applies only the fixes heki proves safe. `heki inspect` and `heki check --generate-prompt` are for when a function or a diagnostic is in question. Its `SKILL.md` links this page, and its `references/` hold the output fields, what to do when a command does not behave as expected, a playbook for adopting heki in a repository, and the protocol for drafting and changing contracts. The skill is experimental, so its wording, when agents load it, and the install commands can change as the agents evolve.
 
 ### Install the skill
 
-heki installs the skill it was built with, which describes its own commands and output:
+heki installs the skill it was built with, which describes its own commands and output. `--agent claude-code` writes `.claude/skills/heki/`, and `--agent codex` writes `.agents/skills/heki/`. `--scope project` (the default) writes under the working directory, and `--scope user` under the home directory, for every project. A skill already there is replaced only with `--overwrite`. The command is experimental.
 
 ```console
 $ heki skill install --agent claude-code
 $ heki skill install --agent codex --scope user
 ```
 
-- `--agent claude-code` writes `.claude/skills/heki/`, `--agent codex` writes
-  `.agents/skills/heki/`.
-- `--scope project` (the default) writes under the working directory, `--scope user` under the
-  home directory, for every project.
-- A skill already there is replaced only with `--overwrite`. The command is experimental.
-
-Without heki installed, or to follow the repository instead:
+Without heki installed, or to follow the repository instead, use one of these.
 
 | Agent | Command |
 | ----- | ------- |
@@ -590,14 +385,9 @@ Without heki installed, or to follow the repository instead:
 | Other agents, with the GitHub CLI | `gh skill install koxudaxi/heki heki --agent <agent>` (`gh skill install --help` lists the agents) |
 | Other agents, with the Agent Skills CLI | `npx skills add koxudaxi/heki` |
 
-- The Claude Code marketplace in `.claude-plugin/marketplace.json` points at the same
-  `skills/heki/` directory: the repository holds one copy of the skill.
-- `gh skill install` installs the skill of the latest release, at project scope; add
-  `--scope user` to install it for every project.
-- An agent runs the skill when its description matches the task. Claude Code also runs it as a
-  slash command, and Codex through `/skills` or a `$heki` mention.
+The Claude Code marketplace in `.claude-plugin/marketplace.json` points at the same `skills/heki/` directory, so the repository holds one copy of the skill. `gh skill install` installs the skill of the latest release, at project scope, and `--scope user` installs it for every project. An agent runs the skill when its description matches the task. Claude Code also runs it as a slash command, and Codex through `/skills` or a `$heki` mention.
 
-Without these tools, copy the directory where the agent reads skills:
+Without these tools, copy the directory where the agent reads skills. Other skills-compatible agents read the same directory format, and the agent's documentation says where it reads skills.
 
 | Agent | Project | Every project |
 | ----- | ------- | ------------- |
@@ -610,14 +400,9 @@ $ curl -sL https://github.com/koxudaxi/heki/archive/refs/heads/main.tar.gz \
     | tar -xz -C .agents/skills --strip-components=2 heki-main/skills/heki
 ```
 
-Other skills-compatible agents read the same directory format: see the agent's documentation for
-where it reads skills.
-
 ## Use the LSP server
 
-Agents that talk LSP (for example through an editor or an MCP bridge) can start `heki server`
-and use its diagnostics, related information, and code actions directly, as editors do. See
-[Editors (LSP)](lsp.md).
+Agents that talk LSP (for example through an editor or an MCP bridge) can start `heki server` and use its diagnostics, related information, and code actions directly, as editors do. See [Editors (LSP)](lsp.md).
 
 ## Documentation for models
 

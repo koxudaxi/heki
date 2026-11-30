@@ -61,7 +61,7 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 - [Imports and Module Boundaries](https://heki.koxudaxi.dev/imports/): heki finds import cycles, import-order crashes, and test or development code loaded by a package, enforces import-boundaries contracts, and shows what a module loads with heki inspect --imports (all experimental)
 - [Proven Rewrites (Performance)](https://heki.koxudaxi.dev/fixes/): heki check --fix rewrites an OPT finding only when heki proves that the rewrite keeps what the program does
 - [Configuration Advice](https://heki.koxudaxi.dev/recommend/): heki recommend analyzes a project as heki check does and prints advice on its configuration, with counts from the project and the keys to add to [tool.heki]
-- [Coding Agent Guardrails](https://heki.koxudaxi.dev/coding-agents/): heki gives coding agents (Claude Code, Codex, Cursor, and similar) the checks it gives people: every diagnostic says what was proven, where the evidence is, and what blocks a fix. heki inspect says what one function does, so an agent does not read its callees to find out
+- [Coding Agent Guardrails](https://heki.koxudaxi.dev/coding-agents/): heki gives coding agents (Claude Code, Codex, Cursor, and similar) the checks it gives people
 
 ## Usage
 
