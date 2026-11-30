@@ -2999,8 +2999,11 @@ deep = true   # changes to attributes and nested containers below are forbidden 
    import probes (an `Import` whose block's exception edge reaches an `except` clause naming
    `ImportError` or `ModuleNotFoundError`, through the clauses of each `try` and the re-raise to
    the enclosing handler). The same table holds what the owner contracts judge by name: the
-   writes of attributes of modules and classes outside the project and of the entries under a
-   constant key of a value there (`AccessKind::Write`, `Contracts::external_write`), and the
+   writes of attributes of modules and classes outside the project, and the in-place changes of
+   a container there (`Extractor::container_mut`, every item store, deletion, in-place method,
+   `|=`, and patch call changing it: `os.environ.update(d)`, `sys.modules[k] = m`), with the
+   entry's constant key when the change names one (`AccessKind::Write`,
+   `Contracts::external_write`), and the
    reads and writes of the names of a project module's namespace (`AccessKind::NamespaceRead`,
    `NamespaceWrite`, named `module:name`, `Contracts::names_namespace`): an access through a
    value `Val::Ref(module)` of a project module (in `typed_read` and `write_owner_attr`, so
@@ -3015,7 +3018,8 @@ deep = true   # changes to attributes and nested containers below are forbidden 
    is kept only when a boundary forbids it
    (`Contracts::external_call`, `external_read`, `import_probes`): a `call-targets` or
    `read-targets` entry names it by its full dotted name (its first name not a glob), or
-   `reads-environment` and the Layer 2 tag `environment` name it. A call of a function tagged
+   `reads-environment` and the Layer 2 tag `environment` name it, or `writes-environment` and
+   the tag `environment_write`. A call of a function tagged
    `environment = "import"` records whether it imports a module of the project
    (`ExternalAccess::imports_project_module`, no read of the environment): outside a `try`
    taking an `ImportError`, every text its `name` argument may hold (as for `EFF103`'s
@@ -3506,7 +3510,11 @@ in, `os.getenv`, `platform.system`, `shutil.which`; `"read"`: reading the module
 finds the module its argument `name` names, a relative name anchored at its argument
 `package`, which reads the environment unless the module is the project's,
 `importlib.import_module`, `importlib.util.find_spec`: what `EFF201`'s `reads-environment`
-forbids; such an entry has no other fact but `loads_module`), `loads_module` (calling the function
+forbids; such an entry has no other fact but `loads_module`), `environment_write` (`"call"`:
+calling the function changes the environment variables of the process, `os.putenv`,
+`os.unsetenv`; `"items"`: changing an entry of the mapping does, by an item store or deletion,
+an in-place method, or a patch call, `os.environ`, `os.environb`: what `EFF201`'s
+`writes-environment` forbids), `loads_module` (calling the function
 imports the module its arguments name, an import site of the caller (2.6): the argument holding
 the name, the one a relative name is anchored at, and the one giving how many packages up a
 relative name starts, which must be absent or `0`, and `fromlist`, the names to take: with it
@@ -3656,7 +3664,9 @@ item of another object (`pytest.MonkeyPatch.setattr`, `unittest.mock.patch.objec
 `pytest_mock.MockerFixture.spy`): `writes` says what (`attribute`, `attributes` for the keywords
 of `patch.multiple`, `item`, `items` changed in place), `deletes` a deletion, `object`, `name`,
 and `value` the positions of the object, the attribute name or item key, and the value
-(`value-keyword`: `new`), `dotted` the spelling naming both by a string (`target`, and the
+(`value-keyword`: `new`), `container` the library container an `item` row changes when the call
+takes none as an argument (`MonkeyPatch.setenv` and `delenv` change `os.environ`), `dotted` the
+spelling naming both by a string (`target`, and the
 value's position there), and `patcher` a call making a patcher, applied by a `with` or a
 decorator; `options` lists the keywords that configure the call and name no attribute
 (`create`, `spec` of `patch.multiple`). `patches::patch_writes` is the one reading of a call against its row; a dotted string
@@ -3666,8 +3676,8 @@ names its object by the longest prefix that is a project module, then a project 
 stores pass does not read the rows yet (the rebinding facts R1 reads come from the declaration
 pass, before the fixture parameters a patch call goes through are typed). Without a value the
 call stores an object of a class heki cannot name (a `MagicMock`). The sentinels check that
-each position is a positional parameter of the callable and that the value keyword is a
-parameter (`tests/sentinel/patch_rows.py`); `mocker.patch(...)` calls the `__call__` of the
+each position is a positional parameter of the callable, that the value keyword is a
+parameter, and that a `container` is a mutable mapping (`tests/sentinel/patch_rows.py`); `mocker.patch(...)` calls the `__call__` of the
 class the `[[attributes]]` row `pytest_mock.MockerFixture.patch` gives, which the ecosystem
 sentinel reads on the `mocker` fixture's value.
 

@@ -10327,6 +10327,23 @@ deletes = true
 object = 0
 name = 1
 
+# `MonkeyPatch.setenv(name, value)` and `delenv(name)` store and delete the entry `name` of
+# `os.environ`, as `setitem(os.environ, name, value)` and `delitem(os.environ, name)` do.
+
+[[patches]]
+symbol = "pytest.MonkeyPatch.setenv"
+writes = "item"
+container = "os.environ"
+name = 0
+value = 1
+
+[[patches]]
+symbol = "pytest.MonkeyPatch.delenv"
+writes = "item"
+deletes = true
+container = "os.environ"
+name = 0
+
 [[patches]]
 symbol = "pytest_mock.MockerFixture.patch"
 writes = "attribute"

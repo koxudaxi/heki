@@ -1,9 +1,12 @@
 """The check of a `[[patches]]` row, shared by the Layer 2 sentinels (`verify_stdlib_kb.py`, and
 the child interpreter of `verify_ecosystem_kb.py`, which receives this source): every position
 the row names is a positional parameter of the callable, named as the patching APIs name that
-role, and its value keyword and its options are parameters."""
+role, and its value keyword and its options are parameters. A row naming its `container` takes
+none as an argument, and the container is a mutable mapping."""
 
+import importlib
 import inspect
+from collections.abc import MutableMapping
 
 POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
 
@@ -52,4 +55,20 @@ def patch_row_failures(symbol, row, owner, name):
         for option in row.get("options", [])
         if option not in named
     ]
+    failures += container_failures(symbol, row)
     return failures
+
+
+def container_failures(symbol, row):
+    """The failures of the `container` of an item row: it holds the items the call changes in
+    place of an argument, so the row names no `object`, and it is a mutable mapping."""
+    container = row.get("container")
+    if container is None:
+        return []
+    if row.get("writes") != "item" or row.get("object") is not None:
+        return [f"{symbol}: `container` needs `writes = \"item\"` and no `object`"]
+    module, _, name = container.rpartition(".")
+    value = getattr(importlib.import_module(module), name)
+    if not isinstance(value, MutableMapping):
+        return [f"{symbol}: `container = {container!r}` is no mutable mapping"]
+    return []

@@ -28,7 +28,7 @@ use crate::one_at_a_time;
 use crate::order_flow;
 use crate::ownership::{self, LocalOrigins, Origins, ParamRole, ReturnOrigins, Source};
 use crate::partial::Partial;
-use crate::patches::{self, Holder, Name, Named, PatchWrite};
+use crate::patches::{self, Holder, ItemContainer, Name, Named, PatchWrite};
 use crate::readonly::{
     self, ContainerKind, ContractSharing, Derivation, ItemFlow, ProtectedReturn, ResultCache,
     ReturnStep, ReturnedItems, container_mutator,
@@ -4773,6 +4773,13 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// The module or class outside the project `var` holds by name, whose entries a change of
+    /// the container it is changes ([`Self::named_holder`]).
+    fn outside_holder(&self, var: VarId) -> Option<&str> {
+        self.named_holder(var)
+            .and_then(|(holder, project)| (!project).then_some(holder))
+    }
+
     /// Record a write of `kind` of the name `attr` on `var`'s object, when it is a project
     /// module or a module or class outside the project and a contract names the name. A
     /// module's own body binding its names defines them: it writes through no module object.
@@ -6157,6 +6164,17 @@ impl<'a> Extractor<'a> {
                 }
                 // `self.items |= other` changes the container before storing it back.
                 self.container_change(*lhs, ContainerChange::Resizes, span);
+            }
+            // `os.environ |= d`: the in-place operator of a container outside the project
+            // changes its entries; the store back binds the name again.
+            InstKind::BinOp {
+                op,
+                lhs,
+                in_place: true,
+                ..
+            } if self.outside_holder(*lhs).is_some() => {
+                let key = (None, EntryKey::Written);
+                self.container_mut(*lhs, op.in_place_method(), false, None, key, span);
             }
             // A value stored in a module global or a closure variable outlives the call.
             InstKind::StoreGlobal { name, value } => {
@@ -7738,6 +7756,12 @@ impl<'a> Extractor<'a> {
         span: Span,
     ) {
         self.change_object(var, span);
+        // `os.environ.update(d)`, `sys.modules[name] = m`: the entries of a container outside
+        // the project, of the changed entry's key when the change names one.
+        if let Some(holder) = self.outside_holder(var) {
+            let holder = holder.to_owned();
+            self.external_write(holder, item_key.0.clone(), WriteKind::ContainerMut, span);
+        }
         if let Some(attr) = self.self_attr_alias.get(&var).cloned() {
             self.summary.mutates_self_attrs.insert(AttrKeyPath {
                 attr,
@@ -7864,10 +7888,12 @@ impl<'a> Extractor<'a> {
             return;
         }
         // The changed entry's key matters only for a typed attribute's container, the items of
-        // an instance, or a parameter, which a caller may hand either.
+        // an instance, a parameter, which a caller may hand either, or a container outside the
+        // project (`sys.modules["pkg.api"] = m`).
         let item_key = if self.obj_attr_alias.contains_key(&obj)
             || self.items_of(obj).is_some()
             || self.ownership && matches!(self.param_alias.get(&obj), Some((_, None)))
+            || self.outside_holder(obj).is_some()
         {
             self.entry_key(key_const, index)
         } else {
@@ -7878,16 +7904,6 @@ impl<'a> Extractor<'a> {
         } else {
             "__setitem__"
         };
-        // `sys.modules["pkg.api"] = m`: an entry of a constant key under a name outside the
-        // project.
-        if let Some((holder, false)) = self.named_holder(obj)
-            && let Some(key) = key_const
-                .map(str::to_owned)
-                .or_else(|| self.resolved_str(index))
-        {
-            let holder = holder.to_owned();
-            self.external_write(holder, Some(key), WriteKind::ContainerMut, span);
-        }
         if self.unknown_class(obj) {
             let key = self.key_of(key_const, index);
             self.unresolved(
@@ -7943,7 +7959,8 @@ impl<'a> Extractor<'a> {
                     && (self.obj_attr_alias.contains_key(&recv)
                         || self.items_of(recv).is_some()
                         || self.ownership
-                            && matches!(self.param_alias.get(&recv), Some((_, None)))) =>
+                            && matches!(self.param_alias.get(&recv), Some((_, None)))
+                        || self.outside_holder(recv).is_some()) =>
             {
                 self.entry_key(None, *a)
             }
@@ -10243,6 +10260,7 @@ impl<'a> Extractor<'a> {
             let string = |a: &str| constant(a).map(Some);
             let writes = patches::patch_writes(patch, &args, &kwargs, string);
             for write in writes {
+                let items = matches!(write, PatchWrite::Items { .. });
                 let (PatchWrite::Attr { holder, name, .. } | PatchWrite::Items { holder, name }) =
                     write;
                 let name = match name {
@@ -10255,6 +10273,14 @@ impl<'a> Extractor<'a> {
                         .map_or(Holder::Unknown, Holder::Dotted),
                     Holder::Dotted(d) => Holder::Dotted(d),
                     Holder::Unknown => Holder::Unknown,
+                };
+                // The object `patch.dict(os.environ, ...)` is given is the container, which the
+                // string spelling names as its holder and its name.
+                let (holder, name) = match (&holder, items && name.is_none()) {
+                    (Holder::Dotted(d), true) if let Some((holder, name)) = d.rsplit_once('.') => {
+                        (Holder::Dotted(holder.to_owned()), Some(name.to_owned()))
+                    }
+                    _ => (holder, name),
                 };
                 let kind = if patch.writes == heki_kb::PatchWrites::Items {
                     WriteKind::ContainerMut
@@ -10389,7 +10415,21 @@ impl<'a> Extractor<'a> {
                 }
                 if let Some((container, key)) = patches::patch_item(patch, args) {
                     let key_const = self.resolved_str(key);
-                    self.subscript_write(container, key_const.as_deref(), key, patch.deletes, span);
+                    match container {
+                        ItemContainer::Arg(container) => {
+                            let deletes = patch.deletes;
+                            self.subscript_write(
+                                container,
+                                key_const.as_deref(),
+                                key,
+                                deletes,
+                                span,
+                            );
+                        }
+                        ItemContainer::Library(container) => {
+                            self.external_write(container, key_const, WriteKind::ContainerMut, span)
+                        }
+                    }
                 }
             }
         }

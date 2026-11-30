@@ -3424,11 +3424,13 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "os.environ"
 environment = "read"
+environment_write = "items"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.environb"
 environment = "read"
+environment_write = "items"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -3464,6 +3466,21 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "sys.flags"
 environment = "read"
+opaque_to_layer3 = true
+
+# --- Environment writes ---
+# What changes the environment variables of the process: `writes-environment` effect boundaries
+# forbid calling the functions (`environment_write = "call"`) and storing, deleting, or changing in
+# place an entry of the mappings (`environment_write = "items"`: `os.environ`, `os.environb`, above).
+
+[[entries]]
+symbol = "os.putenv"
+environment_write = "call"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.unsetenv"
+environment_write = "call"
 opaque_to_layer3 = true
 
 # --- Attribute types of standard library classes (`[[attributes]]`) ---
