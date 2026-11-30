@@ -36,10 +36,10 @@ impl CodeKind {
 }
 
 /// Test code as pytest discovers it by default: a `test_*` function (a method of a test class
-/// included) and the functions nested in one, and every function of a `test_*.py` or
-/// `*_test.py` file or of a file under a `test/` or `tests/` directory.
+/// included) and the functions nested in one, and every function of a test module
+/// ([`is_test_module`]), a `conftest.py` at any depth included.
 pub fn is_test_code(qualname: &str, rel_path: &str) -> bool {
-    in_test_location(rel_path) || qualname.split('.').any(|part| part.starts_with("test_"))
+    is_test_module(rel_path) || qualname.split('.').any(|part| part.starts_with("test_"))
 }
 
 /// A test module: one of a file pytest collects tests from by default (under a `test/` or
@@ -144,8 +144,11 @@ mod tests {
             ("run", "pkg/test/data.py", true, true),
             ("run", "pkg/test_core.py", true, true),
             ("run", "pkg/core_test.py", true, true),
-            ("run", "conftest.py", false, true),
-            ("run", "pkg/conftest.py", false, true),
+            ("run", "conftest.py", true, true),
+            ("run", "pkg/conftest.py", true, true),
+            ("run", "tests/conftest.py", true, true),
+            ("run", "conftest_utils.py", false, false),
+            ("run", "pkg/my_conftest.py", false, false),
             ("run", "tests.py", false, false),
             ("run", "testing/core.py", false, false),
         ] {

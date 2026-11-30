@@ -166,10 +166,13 @@ too, but opt-in. The other rules are heuristic or opt-in ([Rules](https://heki.k
 
 A call on the result of a builtin or standard-library call is followed too
 (`text.strip().lower()`, `shlex.split(line)[0].upper()`), with result types from typeshed's
-stubs: heki infers a method's or function's result, a library attribute, an enumeration member and
-its value, and a `match` class pattern's subject. It stays unresolved where overloads join to no
-single type (`d.get(key).upper()`), for module variables, and for packages outside the standard
-library ([How a call is resolved](https://heki.koxudaxi.dev/scope/#how-a-call-is-resolved)).
+stubs: heki infers a method's or function's result, a library attribute, a module variable
+(`sys.stdout.write(...)`, `logging.root`), an enumeration member and its value, and a `match` class
+pattern's subject. It stays unresolved where overloads join to no single type
+(`d.get(key).upper()`) and for packages outside the standard library, except nine whose typeshed
+stubs are bundled too (`dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`,
+`setuptools`, `six`, `tensorflow`; types only, never effects)
+([How a call is resolved](https://heki.koxudaxi.dev/scope/#how-a-call-is-resolved)).
 
 `heki check --fix` applies an `OPT` rewrite only when it proves, under CPython's semantics, that
 the program behaves the same ([Fixes and safety](https://heki.koxudaxi.dev/fixes/)). More by
@@ -253,13 +256,13 @@ can miss a rule written in its instructions, but not a contract that `heki check
 3. Keep it running with the [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) and
    a CI step, and record today's findings in a
    [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) so only new ones
-   fail: `uvx heki==0.12.0 check --baseline heki-baseline.toml --update-baseline`. The
+   fail: `uvx heki==0.13.0 check --baseline heki-baseline.toml --update-baseline`. The
    [starter recipes](https://heki.koxudaxi.dev/adoption/#starter-recipes) have these setups ready
    to copy.
 
 > [!WARNING]
 > 🧪 **Pre-release.** Rules, configuration keys, and output formats can change in any release,
-> and the release notes list every change. Pin the version (`heki==0.12.0`, and the hook's `rev`)
+> and the release notes list every change. Pin the version (`heki==0.13.0`, and the hook's `rev`)
 > so upgrades happen only when you choose. The default rules are exact. Heuristic rules,
 > experimental rules, and experimental commands run only when you ask for them, and every output
 > labels heuristic reports. Please [report](https://github.com/koxudaxi/heki/issues) what heki
@@ -297,14 +300,14 @@ $ heki recommend                                # configuration advice (experime
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.12.0
+    rev: v0.13.0
     hooks:
       - id: heki
 ```
 
 ```yaml
 # A step of a GitHub Actions job that has uv
-- run: uvx heki==0.12.0 check
+- run: uvx heki==0.13.0 check
 ```
 
 The hook runs `heki check --touched` on the staged files, so old findings in other files don't

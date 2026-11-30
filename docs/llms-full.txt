@@ -174,10 +174,13 @@ too, but opt-in. The other rules are heuristic or opt-in ([Rules](https://heki.k
 
 A call on the result of a builtin or standard-library call is followed too
 (`text.strip().lower()`, `shlex.split(line)[0].upper()`), with result types from typeshed's
-stubs: heki infers a method's or function's result, a library attribute, an enumeration member and
-its value, and a `match` class pattern's subject. It stays unresolved where overloads join to no
-single type (`d.get(key).upper()`), for module variables, and for packages outside the standard
-library ([How a call is resolved](https://heki.koxudaxi.dev/scope/#how-a-call-is-resolved)).
+stubs: heki infers a method's or function's result, a library attribute, a module variable
+(`sys.stdout.write(...)`, `logging.root`), an enumeration member and its value, and a `match` class
+pattern's subject. It stays unresolved where overloads join to no single type
+(`d.get(key).upper()`) and for packages outside the standard library, except nine whose typeshed
+stubs are bundled too (`dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`,
+`setuptools`, `six`, `tensorflow`; types only, never effects)
+([How a call is resolved](https://heki.koxudaxi.dev/scope/#how-a-call-is-resolved)).
 
 `heki check --fix` applies an `OPT` rewrite only when it proves, under CPython's semantics, that
 the program behaves the same ([Fixes and safety](https://heki.koxudaxi.dev/fixes/)). More by problem:
@@ -257,7 +260,7 @@ in its instructions, but not a contract that `heki check` enforces:
 
 3. Keep it running with the [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) and a CI step, and record
    today's findings in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) so only new ones fail:
-   `uvx heki==0.12.0 check --baseline heki-baseline.toml --update-baseline`. The
+   `uvx heki==0.13.0 check --baseline heki-baseline.toml --update-baseline`. The
    [starter recipes](https://heki.koxudaxi.dev/adoption/#starter-recipes) have these setups ready to copy.
 
 !!! warning "Pre-release"
@@ -732,7 +735,7 @@ A `call-owners` target may also name a class outside the project. With `referenc
 
 A `call-owners` target can end in an argument list and then names only the calls passing its constants (`MUT204`, heuristic, contract). An entry names a parameter (`DataType(is_dict=True)`), a position (`0="#"`, the receiver of a method not counted), or is a bare value for the next position: `builtins.str.split("#")` names `text.split("#")`, `text.split(sep="#")`, and `str.split(text, "#")` alike, since the stubs declare `sep` at position 0, and `*(0="#")` names every call passing `"#"` first, whatever it calls. A function outside the project takes an argument list too (`os.getenv("HOME")`); where heki knows no signature, a position is the one written ([`call-owners`](https://heki.koxudaxi.dev/configuration/#call-owners)).
 
-A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method or in-place operator the class inherits (`imports |= other`), and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](https://heki.koxudaxi.dev/configuration/#items-of-a-container-class); `MUT201`, heuristic, contract). With `unlisted-attributes = "report"`, the contract also reports a write of an attribute that no `write-owners` target names on an object of a class its targets cover, under the same allowed writers, and with `unresolved = "report"` such an attribute written on an object of unknown class, and an item stored or deleted on one (`box["k"] = v`), which may be one of the items (`MUT205`, heuristic, contract).
+A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method or in-place operator the class inherits (`imports |= other`), and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](https://heki.koxudaxi.dev/configuration/#items-of-a-container-class); `MUT201`, heuristic, contract). With `unlisted-attributes = "report"`, the contract also reports a write of an attribute that no `write-owners` target names on an object of a class its targets cover, under the same allowed writers, and with `unresolved = "report"` such an attribute written on an object of unknown class, and an item stored or deleted on one (`box["k"] = v`), which may be one of the items (`MUT205`, heuristic, contract). With `unlisted-attributes = "inventory"` it also reports the attributes the class body declares and the class's own initializers set, so a table of every attribute of the contract classes can be checked for completeness. `allowed-writers-marked-by` and `allowed-writers-decorated-by` restrict the functions `allowed-writers` may name to the ones a list or a decorator marks, and `lint.inherited-contract-entries` reports a `Class.attr` entry declared only on a base class ([Entries that match nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing)).
 
 A `write-owners` or `read-owners` target can also name a name of a module's namespace: `app.api:run` is the `run` that `app.api` binds, and `app.api:*` every name it binds. An assignment, `del`, `setattr`, or `delattr` through the module object, and a store in a function that declares the name `global`, write it; `app.api.LIMIT`, `getattr(api, "LIMIT")`, and an import of the name with each use of what it binds read it ([Names of a module's namespace](https://heki.koxudaxi.dev/configuration/#names-of-a-modules-namespace); `MUT201`, `MUT203`, heuristic, contract). A `write-owners` target also names an attribute of a module or class outside the project by its full name, such as `sys.stdin`, `pathlib.Path.*`, or the entries `sys.modules["app.*"]`, so one contract keeps tests from patching them ([Symbols outside the project](https://heki.koxudaxi.dev/configuration/#symbols-outside-the-project)). A patch call writes what it replaces, as the assignment it stands for: `monkeypatch.setattr(api, "run", f)`, `monkeypatch.setattr("pkg.api.run", f)`, `mock.patch("pkg.api.run")` in a `with` or as a decorator, `mocker.patch.object(api.Client, "send")`, `monkeypatch.setitem(sys.modules, "pkg.api", m)` ([Patch calls](https://heki.koxudaxi.dev/configuration/#patch-calls); `MUT201`, heuristic, contract).
 
@@ -831,6 +834,8 @@ def prepare(names: Sequence[str]) -> list[str]:
 ```
 
 Or annotate the helper's parameter with a mutable type, so the type checker shows the mismatch at the call.
+
+What a helper changes is the object the call hands it: a container method called on the class (`list.append(items, x)`, `dict.update(table, other)`) changes its first argument, as `items.append(x)` does, and `setattr(obj, name, value)` with a name computed at run time changes `obj`. The dict `**kwargs` binds is new at each call, so `kwargs.pop("key")` or `kwargs["key"] = value` changes nothing of the caller's; a change of a value it holds (`kwargs["items"].append(x)`) changes the caller's value.
 
 ### A cached result changed in place
 
@@ -1069,6 +1074,10 @@ Two rules run by default only when you pass `--heuristic` (or set `lint.heuristi
 The knowledge base names the calls that wait. Besides `requests` and `httpx.Client`, it lists the synchronous clients of Xinference (`xinference_client.RESTfulClient` and the handles of its models) and of Supabase and PostgREST (`supabase.Client`, `postgrest.SyncPostgrestClient`): building a table query, including through `.not_`, sends nothing, and `execute()` waits for the server, so `EFF101` and `EFF103` report it there. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/), [`EFF103`](https://heki.koxudaxi.dev/rules/loop-db-query/)).
 
 A call through a module object resolves as the same call through an import of the module: `importlib.import_module("time")` and `__import__("time")` with a constant name (a relative one anchored at a constant package or at `__package__`), `sys.modules["time"]` with a constant key, and `getattr(m, "sleep")` on such a module. `__import__("a.b")` gives the package `a`, and the module `a.b` when it takes names: a tuple, or a list nothing changes before the call, fixes that. So `importlib.import_module("time").sleep(1)` in an `async def` is reported as `time.sleep(1)` is. A name, a package, or names to take that heki cannot fix leave the call unresolved, and `sys.modules["m"]` is taken to hold the module `m`. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
+
+A module variable of the standard library is an instance of the class its stub annotation declares, so a call through it resolves: `sys.stdout.write(...)`, `logging.root.getChild(...)`, `sys.modules[name].__name__`, and the names `from sys import stderr` binds. A catalog row for the variable's own member answers first (`os.environ.copy`, `unittest.mock.patch.dict`), a project module that stores the variable's name (`sys.stdout = Tee()`) keeps it unresolved, and the stubs give types only, never an effect: a method of the declared class gets one from a catalog row under its exact name, or from a `[[tool.heki.ecosystem]]` entry for it (`typing.TextIO.write`). An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
+
+The typeshed stubs of `dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six` and `tensorflow` are bundled, so a call on what these libraries return resolves with no stubs installed: `parser.isoparse(text).isoformat()`, `six.ensure_str(value).upper()`, `load_workbook(path).copy_worksheet(sheet).title`, and an attribute of a value annotated with a library class (`ValidationError.message`). The types are those of the release range the stubs describe (assumption R10 in `ARCHITECTURE.md`). They give types and signatures only, never an effect: a catalog row or a `[[tool.heki.ecosystem]]` entry answers first, a project module of the same name is the project's, and a library class with a lowercase name (`pexpect.spawn(...)`) stays untyped. An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
 `DATA101` (exact, default, [`loop-carried-concat`](https://heki.koxudaxi.dev/rules/loop-carried-concat/)) also reports an array grown through `numpy.r_[...]` or `numpy.c_[...]` on every iteration (`arr = np.r_[arr, chunk]`), also when a helper returns that concatenation (`arr = grow(arr, chunk)`), as it does for `numpy.hstack`.
 
@@ -2625,7 +2634,7 @@ against them. Replace `app` with your package.
               fetch-depth: 0   # the base branch is compared below
           - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
           - name: Walls
-            run: uvx heki==0.12.0 check
+            run: uvx heki==0.13.0 check
           - name: Compare with the base branch
             shell: bash
             env:
@@ -2634,12 +2643,12 @@ against them. Replace `app` with your package.
             run: |
               git worktree add ../base "origin/$BASE"
               keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
-              uvx heki==0.12.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
-              (cd ../base && uvx heki==0.12.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
+              uvx heki==0.13.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
+              (cd ../base && uvx heki==0.13.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
               new=$(diff <(keys "$RUNNER_TEMP/base.json") <(keys "$RUNNER_TEMP/head.json") | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
-              (cd ../base && uvx heki==0.12.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
-              uvx heki==0.12.0 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
+              (cd ../base && uvx heki==0.13.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
+              uvx heki==0.13.0 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
                 --report-suppressed "$RUNNER_TEMP/mut103.json"
               hidden=$(keys "$RUNNER_TEMP/mut103.json")
               test -z "$hidden" || { echo "Effect changes hidden by inline suppressions:"; echo "$hidden"; exit 1; }
@@ -3100,7 +3109,7 @@ the installed release changed, and the changelog on GitHub lists every release.
 | `ignore` | `[]` | Rules to disable. |
 | `per-file-ignores` | `{}` | Glob → rules disabled in matching files (project-relative POSIX paths). As in Ruff, `*` also matches `/`: `scripts/*.py` covers `scripts/tools/worker.py` too. |
 | `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task) | Rule → `"error"` or `"warning"`. It changes the output and the SARIF level. By default only exact errors make `heki check` fail: a heuristic report counts as a warning, whatever its severity; `fail-on = "warning"` makes warnings and heuristic reports fail it too. |
-| `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: `test_*` functions and the functions nested in them, `test_*.py` and `*_test.py` files, and files under `test/` or `tests/`. |
+| `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: `test_*` functions and the functions nested in them, `test_*.py` and `*_test.py` files, `conftest.py` files, and files under `test/` or `tests/`. |
 | `heuristic` | `false` | Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`, as the exact rules do. `--heuristic` and `--no-heuristic` override it. |
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report counts as a warning, whatever its severity: it can be wrong about the code, so at `"error"` only exact errors fail the run. Warnings and heuristic reports are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract) fails the run at either value. |
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier and severity, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract) on a contract, it leaves `fail-on`, the severities, and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
@@ -3108,6 +3117,7 @@ the installed release changed, and the changelog on GitHub lists every release.
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing). |
+| `inherited-contract-entries` | `false` | `true`: `heki check` also reports a `Class.attr` entry whose class declares nothing named `attr` itself while a project base class does, naming the base (`declared on Base`), with the entries that match nothing and at their severity. See [Entries that match nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing). |
 | `baseline-exact` | `false` | `true`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) entry that can shrink fails `heki check` with exit code 1, as one that matched no report does with `report-unused-suppressions`: a smaller count, fewer exact sites, a group of fewer modules. See [Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines). |
 | `baseline-reasons` | `"optional"` | `"required"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) entry in no group fails `heki check` with exit code 1. Groups of version 4 baselines give entries a reason. See [Reasons for entries](https://heki.koxudaxi.dev/adoption/#reasons-for-entries). |
 
@@ -3603,6 +3613,8 @@ unresolved = "report"
 | `name` | `""` | The contract's name in reports. |
 | `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](https://heki.koxudaxi.dev/configuration/#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api:run`, [below](https://heki.koxudaxi.dev/configuration/#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](https://heki.koxudaxi.dev/configuration/#symbols-outside-the-project)). |
 | `allowed-writers` | `[]` | Functions allowed to write the targets. |
+| `allowed-writers-marked-by` | `[]` | Function patterns, as `allowed-writers` takes them. With this or `allowed-writers-decorated-by`, `heki check` over the whole project reports an `allowed-writers` entry that names no function one of them marks, with the entries that match nothing: only store operations can be allowed writers. See [Restricting the allowed writers](https://heki.koxudaxi.dev/configuration/#restricting-the-allowed-writers). |
+| `allowed-writers-decorated-by` | `[]` | Decorators that mark the functions `allowed-writers` may name, written as `exempt-decorators` entries are (the object the decorator is bound to, `pkg.store.store_operation`). See [Restricting the allowed writers](https://heki.koxudaxi.dev/configuration/#restricting-the-allowed-writers). |
 | `forbidden-writers` | `[]` | When set, only writes by these functions are reported: see [Allowed and forbidden functions](https://heki.koxudaxi.dev/configuration/#allowed-and-forbidden-functions). |
 | `exempt-methods` | `[]` | Construction and copy methods allowed to write the targets. A plain name (`__deepcopy__`) matches any method of that name; a name with a dot or a glob (`DataModel.copy_deep`, `create_*`) is a pattern, as in `allowed-writers`. |
 | `forbid-cached-property-on` | `[]` | Classes on which defining a `@cached_property` is itself reported. |
@@ -3619,7 +3631,7 @@ unresolved = "report"
 | `protocol-subclasses` | `true` | `false`: an `allowed-protocols` pattern names the protocols it matches, not their subprotocols (a protocol deriving from an allowed one stays judged). |
 | `include-overrides` | `false` | `true`: an entry naming a method (`Class.method`, `module:Class.method`) in `allowed-writers`, `forbidden-writers`, and the `exempt-methods` patterns also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](https://heki.koxudaxi.dev/configuration/#allowed-and-forbidden-functions). |
 | `unlisted-dict-keys` | `"ignore"` | `"ignore"` or `"report"`: whether a `__dict__` key of a target's class that no `write-owners` target names is reported when it is written; with `unresolved = "report"`, also on an object of unknown class (`MUT205`). |
-| `unlisted-attributes` | `"ignore"` | `"ignore"` or `"report"`: whether an attribute of a target's class that no `write-owners` target names is reported when it is written (any write but a `__dict__` key, which is `unlisted-dict-keys`'s); with `unresolved = "report"`, also on an object of unknown class (`MUT205`). |
+| `unlisted-attributes` | `"ignore"` | `"ignore"`, `"report"`, or `"inventory"`: whether an attribute of a target's class that no `write-owners` target names is reported when it is written (any write but a `__dict__` key, which is `unlisted-dict-keys`'s); with `unresolved = "report"`, also on an object of unknown class (`MUT205`). `"inventory"` also reports the attributes the class body declares and the class's own initializers set. |
 
 A container entry (`Class.attr["key"]`):
 
@@ -3802,6 +3814,22 @@ rebinding or deleting it (`field.alias = v`, `del field.alias`), `setattr` with 
 and changing its container in place (`field.tags.append(v)`). The contract's allowance, the
 class's own initialization, and `fresh-objects` apply as to a target write. A `__dict__` key is
 `unlisted-dict-keys`'s, and the items of an instance are no attribute.
+
+With `unlisted-attributes = "inventory"`, a project that keeps one table of every attribute of
+its contract classes can check the table is complete: `MUT201` also reports
+
+- an attribute the body of a class a target covers declares, with a value or without
+  (`seed: int = 0`, `seed = 0`, `seed: int`), at the declaration, as a write of the class body
+  judged by the contract's allowance (a class body belongs to the function running the class
+  statement, so the module's functions are not allowed writers by being in the module);
+- an attribute the class's own initializers (`__init__`, `__post_init__`, `__new__`, ...) set on
+  `self`, also through a helper they hand `self` to, which `"report"` and a target write leave
+  out as the class's own initialization.
+
+A class covered by the targets includes its subclasses, whose own declarations count; a base
+class the targets do not cover is not inventoried. Methods and nested classes, dunder names
+(`__slots__`), an attribute some target of any contract names, and writes by allowed writers are
+not reported. Writes of an object the writer just built (`fresh-objects`) stay allowed.
 
 With `unresolved = "report"`, `MUT205` reports:
 
@@ -4847,6 +4875,31 @@ holds for `invalidation` too:
   Private functions (`_name`), special methods (`__init__`), and the exempt methods are not named.
   JSON output gives them with their files as `allowed_examples` (`fqn`, `path`).
 
+### Restricting the allowed writers
+
+An `allowed-writers` entry that names a function or method that exists passes whatever the
+function is. A project whose writers must be its store operations says so with
+`allowed-writers-marked-by` (function patterns) and `allowed-writers-decorated-by` (decorators):
+
+```toml
+[[tool.heki.write-owners]]
+name = "generation-store"
+targets = ["pkg.model.DataModel.fields"]
+allowed-writers = ["pkg.store.GenerationStore.set_fields", "pkg.store.GenerationStore.model_key"]
+allowed-writers-marked-by = ["pkg.store.GenerationStore.set_*"]
+allowed-writers-decorated-by = ["pkg.store.store_operation"]
+```
+
+`heki check` over the whole project then reports each entry that names no marked function
+(`names no function or method marked by ...`), with the entries that match nothing, at the severity of
+`unmatched-contract-entries`. An entry naming several functions passes when one of them is marked, and
+an entry that names a class or a glob is judged by the functions it matches. A decorator is
+resolved as in `exempt-decorators`: the object it is bound to, which a project function
+imported where it is used gives (`pkg.store.store_operation`). A decorator defined in the
+module of the functions it marks marks nothing there, as for `exempt-decorators`: put it in a
+module of its own. The keys judge the entries only; the writes are judged by `allowed-writers`
+as before.
+
 ### Entries that match nothing
 
 A contract entry that names nothing guards nothing: renaming or removing what it named leaves the
@@ -4940,6 +4993,14 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   last part. A run makes at most 64 such comparisons per function and class of the project (at
   least 4,096) for all its entries, so of thousands of entries that name nothing in a large
   module only the first get names. Every entry is still reported.
+- With `inherited-contract-entries = true`, a `Class.attr` entry that `Class` itself declares
+  nothing named `attr` for (no class-body name, no attribute its methods or module set), while a
+  project base does, is reported too, with the base: ``names no attribute, method, or `__dict__`
+  key declared on `pkg.Child` in the analyzed files (declared on `Base`)``. A table that names the
+  declaring class of each attribute can then check it. An entry on the declaring class, a glob,
+  and a class that gets attributes named at run time are not reported.
+- A target naming a module of a namespace package (`pkg:api`, with no `pkg/__init__.py`)
+  names it: the package's modules are the names it holds.
 - The warnings do not fail the run; with `unmatched-contract-entries = "error"` they are errors,
   which fail it, and `"ignore"` turns them off. A suppression comment or a baseline does not
   hide them.
@@ -5169,7 +5230,7 @@ Record today's findings, so that only new ones fail, and commit `heki-baseline.t
 configuration, the hook, and the CI step:
 
 ```console
-$ uvx heki==0.12.0 check --baseline heki-baseline.toml --update-baseline
+$ uvx heki==0.13.0 check --baseline heki-baseline.toml --update-baseline
 ```
 
 ```toml
@@ -5182,14 +5243,14 @@ baseline = "heki-baseline.toml"
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.12.0
+    rev: v0.13.0
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
 
 ```yaml
 # A step of the CI job, with uv installed
-- run: uvx heki==0.12.0 check
+- run: uvx heki==0.13.0 check
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
@@ -5319,7 +5380,7 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.12.0 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.13.0 check --update-baseline`), so that only new ones fail.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]` or `# noqa` from hiding a report. In
   review and in CI, write `heki check --report-suppressed head.json` for the pull request and for
@@ -5581,7 +5642,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.12.0
+    rev: v0.13.0
     hooks:
       - id: heki
 ```
@@ -5602,7 +5663,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.12.0 check --touched
+            entry: uvx heki==0.13.0 check --touched
             language: system   # needs uv on PATH
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
@@ -5622,7 +5683,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.12.0]
+            additional_dependencies: [heki==0.13.0]
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
             pass_filenames: true
@@ -5667,14 +5728,14 @@ the run now.
 === "GitHub Actions annotations"
 
     ```yaml
-    - run: uvx heki==0.12.0 check --output-format github
+    - run: uvx heki==0.13.0 check --output-format github
     ```
 
 === "Code scanning (SARIF)"
 
     ```yaml
     # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.12.0 check --output-format sarif > heki.sarif || test "$?" -eq 1
+    - run: uvx heki==0.13.0 check --output-format sarif > heki.sarif || test "$?" -eq 1
     - uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: heki.sarif
@@ -5707,7 +5768,7 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.12.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.13.0 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
@@ -5724,7 +5785,7 @@ nothing.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
-request that deletes one should run the whole project (`uvx heki==0.12.0 check`). With
+request that deletes one should run the whole project (`uvx heki==0.13.0 check`). With
 `--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
 variable before it is tested, so the test holds under `set -o pipefail` too:
 
@@ -5732,9 +5793,9 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 - run: |
     deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml')
     if [ -n "$deleted" ]; then
-      uvx heki==0.12.0 check
+      uvx heki==0.13.0 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.12.0 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.13.0 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -7295,6 +7356,12 @@ Exact claims hold in every run consistent with eight assumptions
   imported under any name), async tests and fixtures, a
   test with a decorator other than pytest's marks, a fixture whose declaration gives no class,
   and a name heki does not find.
+- **R10**: a library stub heki bundles (typeshed's stubs of `dateutil`, `docutils`, `jsonschema`,
+  `openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six` and `tensorflow`) describes the release
+  the project runs, within the version range its `D` row declares. The stubs type the results of
+  calls into the library and the reads of its attributes, as the standard library's stubs do;
+  they give no effect, a catalog row answers before them, and a project module of the same name
+  is the project's.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an
@@ -7337,7 +7404,7 @@ A rule is certified exact when all four hold:
    by hand by two reviewers. A false claim needs a minimal reproduction, and is fixed as a
    defect of a premise's fact, never by a list of exclusions.
 3. **Holdout**: one run on a frozen holdout corpus of 100 packages, never looked at while the
-   rule was designed or fixed, finds no false claim outside a violation of R1-R9.
+   rule was designed or fixed, finds no false claim outside a violation of R1-R10.
 4. **Run-time oracle**: the claimed events (the call that runs, the statement executed on each
    iteration) happen where the code ran, checked with `sys.monitoring` on the differential test
    suite and on datamodel-code-generator and, for a rule whose sites those do not have, on
@@ -7680,6 +7747,10 @@ alias, and up to three that different assignments join), and project `Protocol`s
 A call on what a builtin or standard-library call returns resolves too, so `text.strip().lower()`,
 `shlex.split(line)[0].upper()`, and `datetime.now().date().isoformat()` are followed to the end.
 The result types come from typeshed's stubs, read when heki is built, so a run needs no stubs.
+The stubs of a few libraries are bundled the same way (`dateutil`, `docutils`, `jsonschema`,
+`openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six`, `tensorflow`), for the releases their
+stubs describe (assumption R10), so `parser.isoparse(text).isoformat()` and
+`load_workbook(path).copy_worksheet(sheet).title` resolve too; they give types only, never effects.
 heki infers:
 
 - the result of a method or function (`str.strip` returns `str`, `shlex.split` a `list[str]`),
@@ -7688,6 +7759,13 @@ heki infers:
 - a standard-library attribute, property, or named-tuple field (`datetime.year`,
   `shutil.disk_usage(path).free`), and a method a base class declares (`bool.bit_length`, from
   `int`; `asyncio.Task.done`, from `asyncio.Future`);
+- a module variable of the standard library as an instance of the class its stub annotation
+  declares, followed once to that class's members (`sys.stdout.write(...)` calls
+  `typing.TextIO.write`, `logging.root.getChild(...)` gives a `Logger`, `sys.modules[name]` a
+  module), unless the catalog lists the member under the variable's own name
+  (`os.environ.copy`), which answers first, or a project module stores the variable's name
+  through a receiver of no class heki knows (`sys.stdout = Tee()`); a variable of either of two
+  classes, or annotated with no class (`Final` alone), stays the object it names;
 - `bytes[0]` as an `int`, a member of a project enumeration as an instance of it, and its `value`
   as the data type the enumeration mixes in (`class Version(str, Enum)`), or, without one, as the
   classes of the constants and displays its body binds the members to (`A = "3.12"`, `B = 1`),
@@ -7704,9 +7782,13 @@ heki infers:
 
 Its limits: a method with several overloads gets the join of their results, and no result when
 one is `Any`, `object`, or a type variable of the function itself, so `d.get(key).upper()` on a
-`dict` stays unresolved, as does `json.loads(text).get(...)`. Module-level variables of the
-standard library are not typed yet, and neither is anything from a package outside the standard
-library. An instance of a project class keeps the project's own facts; only library classes read
+`dict` stays unresolved, as does `json.loads(text).get(...)`. Apart from the nine libraries
+whose stubs are bundled, nothing from a package outside the standard library is typed.
+
+A call the stubs resolve is a call of a library function by name: the catalog answers for the
+method of the declared class by its exact name (`typing.TextIO.write`), and a method it does not
+list has no known effect, as any library call it does not list. The stubs give types and
+parameters, never an effect. An instance of a project class keeps the project's own facts; only library classes read
 the stubs, and the container base of a project class. A method a standard-library class declares
 itself (`OrderedDict.popitem`) stays unresolved on a project subclass, as does one the stubs give
 the builtin type no result for (`dict.setdefault` on a `defaultdict` subclass).
@@ -8723,10 +8805,15 @@ releases of each distribution:
 
 ```console
 $ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/verify_ecosystem_kb.py [--only DIST] [--version DIST==VERSION]
+$ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/verify_typeshed_thirdparty.py [--layout-only] [--only NAMESPACE]
 ```
 
+The second script checks the layout of the bundled library stubs (`kb/ecosystem/typeshed_thirdparty.tsv`)
+and, against a release of each library in the range its `D` row names, that the classes, module
+functions and module variables the rows name publicly are there.
+
 For the oldest and the newest release the `verified` range admits, and the first and the last of
-each major release, it installs the release in a throwaway environment (with its dependencies as
+each major release, the first script installs the release in a throwaway environment (with its dependencies as
 they were a day after its upload) and checks that each `[[attributes]]` row's attribute, read on
 an instance, is of exactly the row's class, that each `[[held_classes]]` row's attribute is the
 row's class itself, that pytest passes each `[[fixtures]]` row's fixture to a generated test as
@@ -8799,7 +8886,7 @@ its open ones, since the causes come from the decision that made the report heur
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
 
-A refutation is a heki bug unless the program breaks one of the assumptions R1 to R9; the oracle
+A refutation is a heki bug unless the program breaks one of the assumptions R1 to R10; the oracle
 reports such a case as a violation instead (for example a library call whose deciding argument is
 computed, R6), and the generator keeps its programs inside them. The output directory holds
 `summary.json` and one folder per refutation with the project, `finding.json`, and with
@@ -9454,7 +9541,8 @@ It does not report:
   a loop over a list or another container that code elsewhere may fill or empty;
 - CLI commands (`@click.command`, `@app.command`), ASGI lifespan handlers, and tests
   (as pytest finds them: `test_*` functions and the functions nested in them, `test_*.py` and
-  `*_test.py` files, and files under `test/` or `tests/`; see the option below).
+  `*_test.py` files, `conftest.py` files, and files under `test/` or `tests/`; see the option
+  below).
 
 A report is exact when the call, whenever it returns, has run a call that waits for input or
 output on the event loop's thread: a network request, a database operation, a child process, or a
@@ -9955,7 +10043,7 @@ Its premises:
   value that may be a class of the project, and no class statement or import of a project module
   runs there. Established.
 
-Besides R1-R9, the claim assumes that no finalizer (`__del__`, which reference counting or the
+Besides R1-R10, the claim assumes that no finalizer (`__del__`, which reference counting or the
 garbage collector runs when it frees an object) and no other thread runs code between the write
 and the method's return: either may remove the value at any instruction, and no premise rules
 them out.
@@ -10126,7 +10214,7 @@ Its premises:
   definition of the writing method along its MRO, or one that the definitions before it reach
   through `super()` without invalidating the property. Established.
 
-Besides R1-R9, the claim assumes what that `MUT101` report assumes: no finalizer (`__del__`,
+Besides R1-R10, the claim assumes what that `MUT101` report assumes: no finalizer (`__del__`,
 which reference counting or the garbage collector runs when it frees an object) and no other
 thread runs code between the write and the writer's return.
 
@@ -16585,7 +16673,7 @@ No automatic fix.
   - `unresolved`: `"ignore"` (default) or `"report"`.
   - `unlisted-dict-keys`: `"ignore"` (default) or `"report"`: also report a constant `__dict__`
     key no `write-owners` target names, written on an object of unknown class.
-  - `unlisted-attributes`: `"ignore"` (default) or `"report"`: also report an attribute no
+  - `unlisted-attributes`: `"ignore"` (default), `"report"`, or `"inventory"` (as `"report"` here): also report an attribute no
     `write-owners` target names, written on an object of unknown class.
   - `targets`, `allowed-writers`, `forbidden-writers`, `exempt-methods`, `fresh-objects`,
     `attribution`, `message`: as for `MUT201`.
@@ -16933,7 +17021,10 @@ covers is reported too when no target of any `write-owners` contract covering th
 it (`writes `pkg.model.Field.alias` (by attribute), an attribute no target names`): rebinding or
 deleting it, `setattr` with a constant name, and changing its container in place, judged like a
 target write (allowed writers, a class's own initialization, `fresh-objects`). A `__dict__` key
-is left to `unlisted-dict-keys`.
+is left to `unlisted-dict-keys`. With `unlisted-attributes = "inventory"`, the attributes the body
+of such a class declares (`seed: int = 0`, `seed = 0`, `seed: int`) and the ones its own
+initializers set are reported as well, so a table of every attribute of the contract classes can be
+checked for completeness.
 
 A target can also name the items of the instances of a project class deriving from a builtin
 `dict`, `list`, or `set` (`collections.defaultdict` and the other standard-library classes
@@ -17216,8 +17307,12 @@ No automatic fix.
     project subclasses of `Class` (a private name overrides nothing).
   - `unlisted-dict-keys`: `"ignore"` (default) or `"report"`: also report a constant `__dict__`
     key of a target's class that no target of any `write-owners` contract names.
-  - `unlisted-attributes`: `"ignore"` (default) or `"report"`: also report an attribute of a
-    target's class that no target of any `write-owners` contract names.
+  - `unlisted-attributes`: `"ignore"` (default), `"report"`, or `"inventory"`: also report an
+    attribute of a target's class that no target of any `write-owners` contract names;
+    `"inventory"` also the attributes the class body declares and the class's own initializers set.
+  - `allowed-writers-marked-by`, `allowed-writers-decorated-by`: restrict the functions
+    `allowed-writers` may name to the ones a list of patterns or a list of decorators marks;
+    `heki check` over the whole project reports an entry that names no marked function.
 
 
 ---

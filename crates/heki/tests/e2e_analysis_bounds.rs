@@ -23,8 +23,8 @@
 //! through hundreds of values an effect boundary allows, the copies of a list `__import__` takes
 //! names from, the methods and parameters a private class's attributes are joined through, over a
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
-//! `raise` statements construct, and the marks the class bodies around many nested methods pass on
-//! to them.
+//! `raise` statements construct, the marks the class bodies around many nested methods pass on
+//! to them, and the receivers constructors inject, handed down a long chain of helpers.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -10631,6 +10631,86 @@ fn subclass_needs_on_two_parameters_stay_bounded_down_a_long_chain() {
         eff101_callers(&found),
         [("open_top".to_owned(), "heuristic".to_owned())]
     );
+}
+
+/// A receiver a constructor injects (`self.client = client`), called through a long chain of
+/// helpers each handing the holder on (`h{k}(holder)` calling `h{k-1}(holder)`): each helper keeps
+/// the ways the client's subclasses provide as needs on its parameter's attribute, until past
+/// `PROVIDED_CHAIN_LIMIT` calls the effect is taken to run whatever the arguments are, so what
+/// each helper keeps stays bounded and the propagation linear in the chain. A holder of a
+/// hundred injected attributes keeps one held class per attribute at each call; a holder built
+/// near the bottom with a sibling of the blocking class runs no blocking way.
+#[test]
+fn injected_receivers_handed_down_a_long_chain_stay_bounded() {
+    let shape = |n: usize| {
+        let attrs = 100;
+        let params: Vec<String> = (0..attrs).map(|k| format!("c{k}: Client")).collect();
+        let mut lines = vec![
+            "import time".to_owned(),
+            String::new(),
+            String::new(),
+            "class Client:".to_owned(),
+            "    def send(self):".to_owned(),
+            "        return 1".to_owned(),
+            String::new(),
+            String::new(),
+            "class Blocking(Client):".to_owned(),
+            "    def send(self):".to_owned(),
+            "        time.sleep(1)".to_owned(),
+            String::new(),
+            String::new(),
+            "class Quiet(Client):".to_owned(),
+            "    def send(self):".to_owned(),
+            "        return 2".to_owned(),
+            String::new(),
+            String::new(),
+            "class Holder:".to_owned(),
+            format!("    def __init__(self, {}):", params.join(", ")),
+        ];
+        lines.extend((0..attrs).map(|k| format!("        self.c{k} = c{k}")));
+        lines.extend([
+            String::new(),
+            "    def send(self):".to_owned(),
+            format!("        return self.c{}.send()", attrs - 1),
+            String::new(),
+            String::new(),
+            "def h0(holder: Holder):".to_owned(),
+            "    return holder.send()".to_owned(),
+        ]);
+        for k in 1..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def h{k}(holder: Holder):"),
+                format!("    return h{}(holder)", k - 1),
+            ]);
+        }
+        let args = |last: &str| {
+            let mut a = vec!["Client()"; attrs - 1];
+            a.push(last);
+            a.join(", ")
+        };
+        lines.extend([
+            String::new(),
+            String::new(),
+            "async def blocking_top():".to_owned(),
+            format!("    h{}(Holder({}))", n - 1, args("Blocking()")),
+            String::new(),
+            String::new(),
+            "async def plain_near():".to_owned(),
+            format!("    h0(Holder({}))", args("Quiet()")),
+        ]);
+        let p = Project::new(&format!("bounds_injected_receivers_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(2000, shape);
+    let callers: Vec<String> = eff101_callers(&found).into_iter().map(|(q, _)| q).collect();
+    assert_eq!(callers, ["blocking_top"]);
 }
 
 /// The ways a witness is chosen among (`EffectSummary::witness_ways`): `n` helpers, each

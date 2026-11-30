@@ -119,7 +119,10 @@ covers is reported too when no target of any `write-owners` contract covering th
 it (`writes `pkg.model.Field.alias` (by attribute), an attribute no target names`): rebinding or
 deleting it, `setattr` with a constant name, and changing its container in place, judged like a
 target write (allowed writers, a class's own initialization, `fresh-objects`). A `__dict__` key
-is left to `unlisted-dict-keys`.
+is left to `unlisted-dict-keys`. With `unlisted-attributes = "inventory"`, the attributes the body
+of such a class declares (`seed: int = 0`, `seed = 0`, `seed: int`) and the ones its own
+initializers set are reported as well, so a table of every attribute of the contract classes can be
+checked for completeness.
 
 A target can also name the items of the instances of a project class deriving from a builtin
 `dict`, `list`, or `set` (`collections.defaultdict` and the other standard-library classes
@@ -402,5 +405,9 @@ No automatic fix.
     project subclasses of `Class` (a private name overrides nothing).
   - `unlisted-dict-keys`: `"ignore"` (default) or `"report"`: also report a constant `__dict__`
     key of a target's class that no target of any `write-owners` contract names.
-  - `unlisted-attributes`: `"ignore"` (default) or `"report"`: also report an attribute of a
-    target's class that no target of any `write-owners` contract names.
+  - `unlisted-attributes`: `"ignore"` (default), `"report"`, or `"inventory"`: also report an
+    attribute of a target's class that no target of any `write-owners` contract names;
+    `"inventory"` also the attributes the class body declares and the class's own initializers set.
+  - `allowed-writers-marked-by`, `allowed-writers-decorated-by`: restrict the functions
+    `allowed-writers` may name to the ones a list of patterns or a list of decorators marks;
+    `heki check` over the whole project reports an entry that names no marked function.

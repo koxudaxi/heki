@@ -165,10 +165,13 @@ too, but opt-in. The other rules are heuristic or opt-in ([Rules](rules/index.md
 
 A call on the result of a builtin or standard-library call is followed too
 (`text.strip().lower()`, `shlex.split(line)[0].upper()`), with result types from typeshed's
-stubs: heki infers a method's or function's result, a library attribute, an enumeration member and
-its value, and a `match` class pattern's subject. It stays unresolved where overloads join to no
-single type (`d.get(key).upper()`), for module variables, and for packages outside the standard
-library ([How a call is resolved](scope.md#how-a-call-is-resolved)).
+stubs: heki infers a method's or function's result, a library attribute, a module variable
+(`sys.stdout.write(...)`, `logging.root`), an enumeration member and its value, and a `match` class
+pattern's subject. It stays unresolved where overloads join to no single type
+(`d.get(key).upper()`) and for packages outside the standard library, except nine whose typeshed
+stubs are bundled too (`dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`,
+`setuptools`, `six`, `tensorflow`; types only, never effects)
+([How a call is resolved](scope.md#how-a-call-is-resolved)).
 
 `heki check --fix` applies an `OPT` rewrite only when it proves, under CPython's semantics, that
 the program behaves the same ([Fixes and safety](fixes.md)). More by problem:
@@ -248,7 +251,7 @@ in its instructions, but not a contract that `heki check` enforces:
 
 3. Keep it running with the [pre-commit hook](adoption.md#pre-commit) and a CI step, and record
    today's findings in a [Ratchet baseline](adoption.md#ratchet-baselines) so only new ones fail:
-   `uvx heki==0.12.0 check --baseline heki-baseline.toml --update-baseline`. The
+   `uvx heki==0.13.0 check --baseline heki-baseline.toml --update-baseline`. The
    [starter recipes](adoption.md#starter-recipes) have these setups ready to copy.
 
 !!! warning "Pre-release"

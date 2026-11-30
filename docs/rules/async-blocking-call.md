@@ -128,7 +128,8 @@ It does not report:
   a loop over a list or another container that code elsewhere may fill or empty;
 - CLI commands (`@click.command`, `@app.command`), ASGI lifespan handlers, and tests
   (as pytest finds them: `test_*` functions and the functions nested in them, `test_*.py` and
-  `*_test.py` files, and files under `test/` or `tests/`; see the option below).
+  `*_test.py` files, `conftest.py` files, and files under `test/` or `tests/`; see the option
+  below).
 
 A report is exact when the call, whenever it returns, has run a call that waits for input or
 output on the event loop's thread: a network request, a database operation, a child process, or a

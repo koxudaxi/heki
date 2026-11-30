@@ -133,7 +133,7 @@ pub struct LintConfig {
     pub ignore: Vec<String>,
     pub severity: BTreeMap<String, Severity>,
     pub per_file_ignores: BTreeMap<String, Vec<String>>,
-    /// `EFF101` / `EFF105` / `EFF106` context relaxation for test code (`test_*` functions and files under
+    /// `EFF101` / `EFF105` / `EFF106` context relaxation for test code (`test_*` functions, `conftest.py`, and files under
     /// `tests/`). Defaults to `true`; set `false` to check test files (e.g. rule fixtures).
     pub relax_async_in_tests: Option<bool>,
     /// Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`,
@@ -159,6 +159,11 @@ pub struct LintConfig {
     /// What `heki check` does with a contract entry that matches nothing in the analyzed files.
     /// Unset, a run over the whole project warns about them.
     pub unmatched_contract_entries: Option<UnmatchedEntries>,
+    /// `true`: a `Class.attr` contract entry that `Class` itself declares nothing of, where only
+    /// a project base class declares `attr`, is reported with the entries that match nothing
+    /// (as many as `unmatched-contract-entries` reports). Defaults to `false`: the entry names
+    /// the inherited attribute.
+    pub inherited_contract_entries: Option<bool>,
     /// `true`: a baseline entry that allows more than the run found (a smaller count, fewer
     /// exact sites, a group of fewer modules) fails `heki check`, as one that matched no report
     /// does. Defaults to `false`: such an entry gets a note.
@@ -366,6 +371,15 @@ pub struct WriteOwnerRule {
     pub name: String,
     pub targets: Vec<String>,
     pub allowed_writers: Vec<String>,
+    /// With this or `allowed-writers-decorated-by`: every function an `allowed-writers` entry
+    /// names must be one of these (function patterns, as `allowed-writers` takes them) or carry
+    /// one of those decorators; `heki check` over the whole project reports an entry that names
+    /// another function with the entries that match nothing.
+    pub allowed_writers_marked_by: Vec<String>,
+    /// Decorators that mark the functions `allowed-writers` may name, written as
+    /// `exempt-decorators` entries are: the object the decorator is bound to
+    /// (`pkg.store.store_operation`); see `allowed-writers-marked-by`.
+    pub allowed_writers_decorated_by: Vec<String>,
     /// When set, only writes by these functions (dotted patterns) are reported; `allowed-writers`
     /// and `exempt-methods` stay exceptions inside them.
     pub forbidden_writers: Vec<String>,
@@ -401,7 +415,9 @@ pub struct WriteOwnerRule {
     pub unlisted_dict_keys: Option<String>,
     /// `"report"`: also report (`MUT201`) a write of an attribute of an object of a target's
     /// class that no target of any `write-owners` contract covering the class names (the
-    /// attribute-level twin of `unlisted-dict-keys`); `"ignore"` (default) does not.
+    /// attribute-level twin of `unlisted-dict-keys`); `"inventory"`: also the attributes the
+    /// class body declares and the class's own initializers set, which `"report"` leaves out;
+    /// `"ignore"` (default) reports none.
     pub unlisted_attributes: Option<String>,
     /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
@@ -428,6 +444,13 @@ pub struct WriteOwnerRule {
     /// `source`), when the table holds entries of several origins: reports point there instead
     /// of at the entry. Metadata only.
     pub entry_sources: BTreeMap<String, String>,
+}
+
+impl WriteOwnerRule {
+    /// Whether the contract restricts the functions `allowed-writers` names to marked ones.
+    pub fn marks_writers(&self) -> bool {
+        !(self.allowed_writers_marked_by.is_empty() && self.allowed_writers_decorated_by.is_empty())
+    }
 }
 
 /// `[[tool.heki.read-owners]]` contract for `MUT203` (the read side of `write-owners`).

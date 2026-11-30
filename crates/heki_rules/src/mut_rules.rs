@@ -3201,6 +3201,9 @@ const FRESH_OBJECTS: &[&str] = &["allow", "report"];
 /// `unlisted-dict-keys` and `unlisted-attributes` values; the first is the default (a
 /// `__dict__` key or an attribute no target names is no target's write).
 const UNLISTED: &[&str] = &["ignore", "report"];
+/// `unlisted-attributes` values: `inventory` also counts the declarations of the class body and
+/// the class's own initializers.
+const UNLISTED_ATTRIBUTES: &[&str] = &["ignore", "report", "inventory"];
 /// The values of `import-probes`, the default first.
 const IMPORT_PROBES: &[&str] = &["allow", "report"];
 
@@ -3504,6 +3507,9 @@ struct OwnerRule<'r> {
     /// `unlisted-attributes = "report"`: the attributes of the targets' classes that no target
     /// names are reported too.
     report_unlisted_attrs: bool,
+    /// `unlisted-attributes = "inventory"`: also the attributes the class body declares and the
+    /// class's own initializers set ([`Self::report_unlisted_attrs`] holds too).
+    inventory_attrs: bool,
 }
 
 impl OwnerRule<'_> {
@@ -3541,18 +3547,21 @@ impl OwnerRule<'_> {
                 .map(|(k, t)| (k, Written::Target(t)))
                 .collect();
         }
+        (self.families_of(&site.class_qualname).into_iter())
+            .map(|(k, f)| (k, Written::Unlisted(f)))
+            .collect()
+    }
+
+    /// The families of the contract's targets covering `class` (fqn), each once, with the index
+    /// of a target whose family it is.
+    fn families_of(&self, class: &str) -> Vec<(usize, &FxHashSet<String>)> {
         let mut families: Vec<(usize, &FxHashSet<String>)> = Vec::new();
         for (k, t) in self.targets.iter().enumerate() {
-            if t.classes.contains(&site.class_qualname)
-                && !families.iter().any(|(_, f)| *f == &t.classes)
-            {
+            if t.classes.contains(class) && !families.iter().any(|(_, f)| *f == &t.classes) {
                 families.push((k, &t.classes));
             }
         }
         families
-            .into_iter()
-            .map(|(k, f)| (k, Written::Unlisted(f)))
-            .collect()
     }
 }
 
@@ -3589,6 +3598,97 @@ impl<'r> NamedMembers<'r> {
         self.by_class
             .get(class)
             .is_some_and(|targets| targets.iter().any(|t| t.matches_attr(member)))
+    }
+}
+
+/// The names a class body binds, each with its first binding or annotation: the attributes a
+/// class declares itself (`seed: int = 0`, `seed = 0`, `seed: int`), without the methods and
+/// nested classes (a definition binds its name to the function or class it makes) and the
+/// dunder names (`__slots__`, `__doc__`) the interpreter reads.
+fn class_body_names(f: &IrFunction) -> BTreeMap<&str, Span> {
+    let copies = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .filter_map(|i| match &i.kind {
+            InstKind::Copy { dst, .. } => f.var_name(*dst).map(|name| (name, i.span)),
+            _ => None,
+        });
+    let annotated = (f.local_annotations.iter()).map(|a| (a.target.as_str(), a.span));
+    let mut out: BTreeMap<&str, Span> = BTreeMap::new();
+    for (name, span) in copies.chain(annotated) {
+        let dunder = name.starts_with("__") && name.ends_with("__");
+        if name.contains('.') || dunder {
+            continue;
+        }
+        let first = out.entry(name).or_insert(span);
+        *first = (*first).min(span);
+    }
+    out
+}
+
+/// `unlisted-attributes = "inventory"`: the attributes the body of a class some targets cover
+/// declares that no `write-owners` target names are `MUT201` writes of the class body, judged
+/// as the writes of the contract are (a class body belongs to the function running the class
+/// statement) and reported at the declaration.
+fn inventory_declarations<'c>(
+    cx: &CheckContext<'c>,
+    rules: &[OwnerRule<'_>],
+    named: &NamedMembers<'_>,
+    reports: &mut MergedReports<'c, usize>,
+) {
+    if !rules.iter().any(|r| r.inventory_attrs) {
+        return;
+    }
+    for unit in cx.units {
+        for f in unit.input.ir.functions.iter().filter(|f| f.is_class_body) {
+            let class = format!("{}.{}", unit.input.module_name, f.qualname);
+            let declared = class_body_names(f);
+            let key = CheckContext::key(unit, f);
+            for (r, rule) in rules.iter().enumerate().filter(|(_, r)| r.inventory_attrs) {
+                let (judged, _) = rule.allowance.judged_access(cx.decls, &key, 0u64);
+                if rule.allowance.allows(&judged) || !rule.allowance.in_scope(&judged) {
+                    continue;
+                }
+                for (ti, _) in rule.families_of(&class) {
+                    for (&attr, &span) in &declared {
+                        if named.names(&class, attr) {
+                            continue;
+                        }
+                        let qualname = cx.decls.class_qualname(&class).unwrap_or(&class);
+                        let (text, member) =
+                            (format!("{qualname}.{attr}"), format!("{class}.{attr}"));
+                        let quoted = format!("`{member}`");
+                        let name = Named {
+                            target: &text,
+                            named: &quoted,
+                            rank: ti,
+                            contract: r,
+                        };
+                        let place = rule.allowance.where_text(
+                            "write owners",
+                            "forbidden writers",
+                            &rule.label,
+                        );
+                        reports.add(
+                            unit,
+                            &judged,
+                            span,
+                            (r, name),
+                            (key.fqn(), span),
+                            rule.note,
+                            || {
+                                format!(
+                                    "`{}` declares `{member}` (in the class body), an attribute no target names, {place}",
+                                    f.qualname
+                                )
+                            },
+                            Vec::new,
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3763,6 +3863,14 @@ pub(crate) fn mut201(
             let p = DottedPattern::new(p, "write-owners.forbid-cached-property-on")?;
             forbid_cached.extend(class_set(cx, &p, &all_classes, Subclasses::Covered));
         }
+        let unlisted_attributes = mode(
+            rule.unlisted_attributes.as_deref(),
+            UNLISTED_ATTRIBUTES,
+            "`ignore`, `report`, or `inventory`",
+            "write-owners",
+            &rule.name,
+            "unlisted-attributes",
+        )?;
         rules.push(OwnerRule {
             label: heki_env::contract_label("write-owners", index, &rule.name),
             targets,
@@ -3780,14 +3888,8 @@ pub(crate) fn mut201(
                 &rule.name,
                 "unlisted-dict-keys",
             )? == "report",
-            report_unlisted_attrs: mode(
-                rule.unlisted_attributes.as_deref(),
-                UNLISTED,
-                "`ignore` or `report`",
-                "write-owners",
-                &rule.name,
-                "unlisted-attributes",
-            )? == "report",
+            report_unlisted_attrs: unlisted_attributes != "ignore",
+            inventory_attrs: unlisted_attributes == "inventory",
         });
     }
 
@@ -3808,10 +3910,18 @@ pub(crate) fn mut201(
     paths.sort();
     let mut reports = MergedReports::default();
     let mut sites = None;
+    // The inventory of unlisted attributes counts a class's own initialization as a write, so
+    // no class is its own initializer for it ([`Allowance::owns`]); its answers about the
+    // functions that only run inside allowed ones are kept in the slot after the targets'.
     let mut inside: Vec<Vec<InsideAllowed<'_>>> = rules
         .iter()
-        .map(|r| r.targets.iter().map(|_| InsideAllowed::default()).collect())
+        .map(|r| {
+            (0..=r.targets.len())
+                .map(|_| InsideAllowed::default())
+                .collect()
+        })
         .collect();
+    let no_family = FxHashSet::default();
     let names_protocols = rules.iter().any(|r| r.allowance.names_protocols());
     for path in paths {
         let file = &cx.index.files[path];
@@ -3854,6 +3964,13 @@ pub(crate) fn mut201(
                         let family = match written {
                             Written::Target(t) => &t.classes,
                             Written::Unlisted(family) => family,
+                        };
+                        let inventory =
+                            rule.inventory_attrs && matches!(written, Written::Unlisted(_));
+                        let (family, slot) = if inventory {
+                            (&no_family, rule.targets.len())
+                        } else {
+                            (family, ti)
                         };
                         let mut chain: Vec<FuncKey> = vec![judged.clone().into_owned()];
                         chain.extend(
@@ -3924,7 +4041,7 @@ pub(crate) fn mut201(
                                 &rule.allowance,
                                 family,
                                 (key, site.obj_params),
-                                &mut inside[r][ti],
+                                &mut inside[r][slot],
                             )
                         {
                             continue;
@@ -3988,6 +4105,7 @@ pub(crate) fn mut201(
             }
         }
     }
+    inventory_declarations(cx, &rules, &named_members, &mut reports);
     reports.emit(cx, ("MUT201", "allowed writers"), out, |examples| {
         let owners = |k: &FuncKey| rules.iter().any(|r| r.allowance.names_place(k));
         for (key, path, s) in place_functions(cx, owners) {

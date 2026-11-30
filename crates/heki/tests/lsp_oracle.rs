@@ -90,6 +90,10 @@ allowed-callees = ["requests.get"]
 symbol = "pkg.natives.fetch"
 effects = ["blocking_net"]
 
+[[tool.heki.ecosystem]]
+symbol = "typing.TextIO.write"
+effects = ["blocking_net"]
+
 [[tool.heki.readonly-returns]]
 name = "catalog"
 producers = ["pkg.catalog.Catalog.entry"]
@@ -164,6 +168,9 @@ write-universe = ["Ticket.flag", "Part.flag", "Holder.flag"]
 "#;
 
 // An `async def` two modules above a sync helper (`EFF101` with its chain).
+const STDOUT_USE: &str =
+    "import sys\n\n\nasync def emit(text: str) -> None:\n    sys.stdout.write(text)\n";
+const STDOUT_TEE: &str = "import sys\n\n\nclass Tee:\n    def write(self, text: str) -> int:\n        return 0\n\n\nsys.stdout = Tee()\n";
 const LOW: &str = "import requests\n\n\ndef fetch(url):\n    return url\n";
 const LOW_BLOCKING: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
 const MID: &str = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
@@ -875,7 +882,7 @@ const HELD_DEFS: &str = "import time\nfrom collections.abc import Callable\nfrom
 const HELD_DEFS_POSITIONED_TABLE: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze, 2.0)}\n";
 const HELD_DEFS_QUIET_FACTORY: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    return rest\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 const HELD_DEFS_NO_WAIT_TABLE: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze, seconds=0)}\n";
-const HELD_DEFS_PLAIN_VIEW: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View:\n    def __init__(self, run: Callable[[], None]) -> None:\n        self.run = run\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
+const HELD_DEFS_PLAIN_VIEW: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View:\n    def __init__(self, run: Callable[[], None]) -> None:\n        self.run = run\n\n    def rest(self) -> None:\n        self.run = rest\n\n\nclass Holder:\n    run = staticmethod(partial(nap))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 const HELD_DEFS_QUIET_PARTIAL: &str = "import time\nfrom collections.abc import Callable\nfrom functools import partial\nfrom typing import NamedTuple\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\ndef rest() -> None:\n    pass\n\n\ndef make_waiter() -> Callable[[], None]:\n    def waiter() -> None:\n        time.sleep(1)\n\n    return waiter\n\n\nclass View(NamedTuple):\n    run: Callable[[], None]\n\n\nclass Holder:\n    run = staticmethod(partial(rest))\n\n\ndef doze(seconds: float = 1.0) -> None:\n    time.sleep(seconds)\n\n\nTABLE = {\"doze\": partial(doze)}\n";
 // A module constant bound to a `functools.partial` object (`ModuleDecls::global_types`) and a
 // factory returning a pair of functions it defines (`ReturnFact::ty`), called in other modules.
@@ -2212,6 +2219,8 @@ fn steps_returned_types() -> Vec<Step> {
 /// name at run time; and a class based on a name another module's `__getattr__` serves, exact
 /// while no file rebinds what the hook reads and heuristic while it serves a class object, also
 /// where the hook is what a factory of a third module makes, while that hook stores nothing.
+/// A call on a module variable of the standard library is a call on an instance of the class
+/// its stub declares, while no file stores the variable's name through a receiver of no class.
 fn steps_declared_types() -> Vec<Step> {
     const SITE: &[(&str, &str)] = &[("pkg/generic_site_use.py", "EFF101")];
     const LAZY: &[(&str, &str)] = &[("pkg/lazy_use.py", "EFF101 [heuristic]")];
@@ -2219,7 +2228,23 @@ fn steps_declared_types() -> Vec<Step> {
     const SERVED: &[(&str, &str)] = &[("pkg/served_use.py", "EFF101")];
     const SERVED_HEURISTIC: &[(&str, &str)] = &[("pkg/served_use.py", "EFF101 [heuristic]")];
     const MADE: &[(&str, &str)] = &[("pkg/made_use.py", "EFF101")];
+    const WRITTEN: &[(&str, &str)] = &[("pkg/stdout_use.py", "EFF101")];
     vec![
+        Step::new(
+            "a coroutine writes to the standard output the stub declares a text stream",
+            vec![Action::Create("pkg/stdout_use.py", STDOUT_USE.to_owned())],
+        )
+        .present(WRITTEN),
+        Step::new(
+            "another file replaces the standard output",
+            vec![Action::Create("pkg/stdout_tee.py", STDOUT_TEE.to_owned())],
+        )
+        .absent(WRITTEN),
+        Step::new(
+            "the file replacing it is deleted",
+            vec![Action::Delete("pkg/stdout_tee.py")],
+        )
+        .present(WRITTEN),
         Step::new(
             "an attribute typed by the class's type parameter holds the waiting class",
             vec![
@@ -2328,8 +2353,9 @@ fn steps_declared_types() -> Vec<Step> {
 }
 
 /// The function a value holds, decided in the module defining it: a factory returning a function
-/// that does not wait, a class that is no named tuple (whose attribute holds what a parameter
-/// declares), a partial class attribute or module constant of a function that does not wait, and
+/// that does not wait, a class that is no named tuple and stores the attribute again
+/// (whose attribute holds what a parameter declares), a partial class attribute or module
+/// constant of a function that does not wait, and
 /// a factory's pair whose items swap each take the wait away from their callers in other
 /// modules, and the definitions written back bring it back; so does a partial object of a table
 /// or a module constant holding `seconds=0`, a keyword the call passes. An attribute of a private class
@@ -2384,7 +2410,7 @@ fn steps_held_functions() -> Vec<Step> {
             ("pkg/held_partial.py", "EFF101"),
         ]),
         Step::new(
-            "the view is a plain class",
+            "the view is a plain class storing the attribute again",
             vec![save("pkg/held_defs.py", HELD_DEFS_PLAIN_VIEW)],
         )
         .absent(FIELD)
@@ -3394,6 +3420,57 @@ fn steps_exact_instances() -> Vec<Step> {
             ("pkg/xn_open.py", "EFF101 [heuristic]"),
             ("pkg/xn_via.py", "EFF101 [heuristic]"),
         ]),
+    ]
+}
+
+const IJ_CLIENTS: &str = "import time\n\n\nclass Client:\n    def send(self):\n        return 1\n\n\nclass Blocking(Client):\n    def send(self):\n        time.sleep(1)\n\n\nclass Quiet(Client):\n    def send(self):\n        return 2\n";
+const IJ_HOLDER: &str = "from pkg.ij_clients import Client\n\n\nclass Holder:\n    def __init__(self, client: Client):\n        self.client = client\n\n    def send(self):\n        return self.client.send()\n";
+const IJ_MAKE: &str = "from pkg.ij_clients import Quiet\nfrom pkg.ij_holder import Holder\n\nHOLDER = Holder(Quiet())\n";
+const IJ_MAKE_BLOCKING: &str = "from pkg.ij_clients import Blocking\nfrom pkg.ij_holder import Holder\n\nHOLDER = Holder(Blocking())\n";
+const IJ_USE: &str =
+    "from pkg.ij_make import HOLDER\n\n\nasync def use():\n    return HOLDER.send()\n";
+const IJ_LOCAL: &str = "from pkg.ij_clients import Quiet\nfrom pkg.ij_holder import Holder\n\n\nasync def local():\n    holder = Holder(Quiet())\n    return holder.send()\n";
+const IJ_RESET: &str = "from pkg.ij_clients import Blocking\nfrom pkg.ij_holder import Holder\n\n\ndef reset(holder: Holder):\n    holder.client = Blocking()\n";
+
+/// A receiver a constructor injects (`self.client = client`) runs only the implementation of
+/// the class the construction passed: the construction site in another module changes what a
+/// caller of the holder's method reaches, and a store of the attribute in another module makes
+/// the attribute hold more than the construction passed.
+fn steps_injected_receivers() -> Vec<Step> {
+    const BLOCKING: &str = "EFF101 [heuristic]";
+    vec![
+        Step::new(
+            "a holder constructed with a quiet client in another module",
+            vec![
+                Action::Create("pkg/ij_clients.py", IJ_CLIENTS.to_owned()),
+                Action::Create("pkg/ij_holder.py", IJ_HOLDER.to_owned()),
+                Action::Create("pkg/ij_make.py", IJ_MAKE.to_owned()),
+                Action::Create("pkg/ij_use.py", IJ_USE.to_owned()),
+                Action::Create("pkg/ij_local.py", IJ_LOCAL.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/ij_use.py", BLOCKING), ("pkg/ij_local.py", BLOCKING)]),
+        Step::new(
+            "the construction site passes the blocking client",
+            vec![save("pkg/ij_make.py", IJ_MAKE_BLOCKING)],
+        )
+        .present(&[("pkg/ij_use.py", BLOCKING)])
+        .absent(&[("pkg/ij_local.py", BLOCKING)]),
+        Step::new(
+            "the construction site passes the quiet client again",
+            vec![save("pkg/ij_make.py", IJ_MAKE)],
+        )
+        .absent(&[("pkg/ij_use.py", BLOCKING)]),
+        Step::new(
+            "another module stores the attribute",
+            vec![Action::Create("pkg/ij_reset.py", IJ_RESET.to_owned())],
+        )
+        .present(&[("pkg/ij_use.py", BLOCKING), ("pkg/ij_local.py", BLOCKING)]),
+        Step::new(
+            "the module storing the attribute is deleted",
+            vec![Action::Delete("pkg/ij_reset.py")],
+        )
+        .absent(&[("pkg/ij_use.py", BLOCKING), ("pkg/ij_local.py", BLOCKING)]),
     ]
 }
 
@@ -10136,6 +10213,7 @@ sessions!(editing, Session::start, {
     path_constants: steps_path_constants,
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
+    injected_receivers: steps_injected_receivers,
     private_names: steps_private_names,
     exempt_decorators: steps_exempt_decorators,
     exempt_decorators_boundaries: steps_exempt_decorators_boundaries,
@@ -13393,6 +13471,84 @@ fn lsp_diagnostics_equal_a_full_check_for_django_overrides_across_modules() {
             vec![save("pkg/querysets.py", OVERRIDE_QUERYSETS)],
         )
         .reported("pkg/use.py", exact),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+const TYPE_AND_GETATTR_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT204"]
+
+[[tool.heki.call-owners]]
+name = "make"
+targets = ["pkg.impl.Impl.make", "pkg.impl.Worker.run"]
+forbidden-callers = ["pkg.use:*", "pkg.use2:*"]
+"#;
+const TYPE_AND_GETATTR_PROTO: &str =
+    "from typing import Protocol\n\n\nclass Maker(Protocol):\n    def make(self) -> int: ...\n";
+const TYPE_AND_GETATTR_IMPL: &str = "class Impl:\n    def make(self) -> int:\n        return 1\n\n\nclass Worker:\n    def run(self) -> None:\n        pass\n\n\nclass Box:\n    item: Worker\n";
+const TYPE_AND_GETATTR_USE: &str =
+    "from pkg.proto import Maker\n\n\ndef build(m: Maker) -> int:\n    return type(m).make(m)\n";
+const TYPE_AND_GETATTR_USE_ATTRIBUTE: &str =
+    "from pkg.impl import Box\n\n\ndef go(box: Box) -> None:\n    getattr(box, \"item\").run()\n";
+
+/// `type(x)` of a protocol-typed value is one of the classes implementing it, and `getattr` with
+/// a constant name types the attribute the class declares, both from the declarations of other
+/// modules: the module of the calls keeps its reports as the protocol's implementations and the
+/// attribute's annotation change and change back.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_type_of_a_protocol_and_getattr_across_modules() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/proto.py", TYPE_AND_GETATTR_PROTO.to_owned()),
+        ("pkg/impl.py", TYPE_AND_GETATTR_IMPL.to_owned()),
+        ("pkg/use.py", TYPE_AND_GETATTR_USE.to_owned()),
+        ("pkg/use2.py", TYPE_AND_GETATTR_USE_ATTRIBUTE.to_owned()),
+    ];
+    let mut s = Session::start_with(
+        "lsp_oracle_type_and_getattr",
+        TYPE_AND_GETATTR_CONFIG,
+        files,
+        false,
+    );
+    let both: &[(&str, &str)] = &[("pkg/use.py", "MUT204"), ("pkg/use2.py", "MUT204")];
+    let steps = [
+        Step::new("initial index", Vec::new()).present(both),
+        Step::new(
+            "nothing implements the protocol",
+            vec![save(
+                "pkg/impl.py",
+                &TYPE_AND_GETATTR_IMPL.replace("def make", "def made"),
+            )],
+        )
+        .absent(&[("pkg/use.py", "MUT204")])
+        .present(&[("pkg/use2.py", "MUT204")]),
+        Step::new(
+            "the implementation is back",
+            vec![save("pkg/impl.py", TYPE_AND_GETATTR_IMPL)],
+        )
+        .present(both),
+        Step::new(
+            "the attribute is an int",
+            vec![save(
+                "pkg/impl.py",
+                &TYPE_AND_GETATTR_IMPL.replace("item: Worker", "item: int"),
+            )],
+        )
+        .absent(&[("pkg/use2.py", "MUT204")])
+        .present(&[("pkg/use.py", "MUT204")]),
+        Step::new(
+            "the attribute is a Worker again",
+            vec![save("pkg/impl.py", TYPE_AND_GETATTR_IMPL)],
+        )
+        .present(both),
     ];
     let mut failures = Vec::new();
     for step in &steps {
