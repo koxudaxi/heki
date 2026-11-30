@@ -216,6 +216,7 @@ pub(crate) fn context_params(
     };
     let is_lambda = |v: VarId| copies.contains(&v);
     let mut out: Vec<(usize, Ty)> = Vec::new();
+    let mut contexts: Vec<(usize, Ty)> = Vec::new();
     for inst in creator.blocks.iter().flat_map(|b| &b.insts) {
         match &inst.kind {
             InstKind::Call {
@@ -270,10 +271,19 @@ pub(crate) fn context_params(
             }
             _ => {}
         }
-        if !out.is_empty() {
-            break;
+        contexts.append(&mut out);
+    }
+    // A lambda used by several callbacks keeps a parameter's class only where they agree.
+    for (i, t) in &contexts {
+        let agree = contexts.iter().filter(|(j, _)| j == i).all(|(_, u)| u == t);
+        if agree && !out.iter().any(|(j, _)| j == i) {
+            out.push((*i, t.clone()));
         }
     }
+    // Only a declared parameter takes a class: a `*values` collects, and extra items go to it.
+    out.retain(|(i, _)| {
+        (f.params.get(*i)).is_some_and(|p| !p.is_vararg && !p.is_kwarg && !p.kw_only)
+    });
     let supplied = supplied_arguments(creator, &copies, types);
     let defaulted: Vec<usize> = (f.params.iter().enumerate())
         .filter(|(i, p)| {

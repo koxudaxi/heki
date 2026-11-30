@@ -227,6 +227,16 @@ def f50_proxy_of_unpacked_arguments(arguments: list[Any], kind: str, node: Node)
     MappingProxyType(*arguments)[kind](node)  # unknown
 
 
+def f51_lambda_collecting_items_of_two_iterables(nodes: list[Node]) -> list[Any]:
+    return list(map(lambda *values: values, nodes, nodes))
+
+
+def f52_lambda_reused_over_different_classes(nodes: list[Node], markers: list[Marker]) -> None:
+    key = lambda item: item.poke()  # unknown
+    sorted(nodes, key=key)
+    sorted(markers, key=key)
+
+
 _BASE: Final = {"int": int, "str": str}
 _SPREAD: Final[Mapping[str, Callable[[Any], object]]] = {**_BASE, "bytes": bytes}
 _PROXY: Final[Mapping[str, Callable[[Any], object]]] = MappingProxyType(
