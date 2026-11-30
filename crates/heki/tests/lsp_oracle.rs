@@ -156,6 +156,11 @@ scopes = ["pkg.extras_pass"]
 write-universe = ['Extras.values["init"]']
 allowed-callees = ["pkg.extras.trusted_value"]
 
+[[tool.heki.effect-boundaries]]
+name = "slot-pass"
+scopes = ["pkg.slot_pass"]
+write-universe = ["Slot.tag"]
+
 [[tool.heki.write-owners]]
 name = "rack"
 targets = ["Rack.items"]
@@ -288,6 +293,9 @@ const ASYNC_USER: &str = "from pkg.async_client import AsyncClient\n\n\nasync de
 // object its caller hands it; a helper writes a target on a parameter its caller types.
 // A store operation in another module writes the entry its caller passes (`set_value(e, "init", v)`).
 const EXTRAS: &str = "class Extras:\n    def __init__(self) -> None:\n        self.values: dict[str, object] = {}\n\n\ndef set_value(e: Extras, key: str, value: object) -> None:\n    e.values[key] = value\n";
+const SLOT: &str = "class Slot:\n    def put(self, key: str, value: object) -> None:\n        setattr(self, key, value)\n";
+const SLOT_PASS: &str =
+    "from pkg.slot import Slot\n\n\ndef prepare(s: Slot) -> None:\n    s.put(\"other\", 1)\n";
 const EXTRAS_PASS: &str = "from pkg.extras import Extras, set_value\n\n\ndef prepare(e: Extras) -> None:\n    set_value(e, \"init\", 1)\n";
 // Two routes to the store operation passing the same key: one through an allowed callee, one
 // through a relay that is not allowed.
@@ -1447,6 +1455,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/stamped.py", STAMPED),
         ("pkg/extras.py", EXTRAS),
         ("pkg/extras_pass.py", EXTRAS_PASS),
+        ("pkg/slot.py", SLOT),
+        ("pkg/slot_pass.py", SLOT_PASS),
         ("pkg/conn_mixin.py", CONN_MIXIN),
         ("pkg/conn_client.py", CONN_CLIENT),
         ("pkg/conn_pooled.py", CONN_POOLED),
@@ -5564,7 +5574,27 @@ fn steps_small_displays() -> Vec<Step> {
 /// operation.
 fn steps_module_keys() -> Vec<Step> {
     let fixed_key = EXTRAS.replace("e.values[key]", "e.values[\"other\"]");
+    let tag_pass = SLOT_PASS.replace("\"other\"", "\"tag\"");
+    let fixed_name = SLOT.replace(
+        "setattr(self, key, value)",
+        "setattr(self, \"other\", value)",
+    );
     vec![
+        Step::new(
+            "a caller in another module passes the attribute name a write under that name targets",
+            vec![save("pkg/slot_pass.py", &tag_pass)],
+        )
+        .present(&[("pkg/slot_pass.py", "EFF201")]),
+        Step::new(
+            "the method of another module stops writing under the name its caller passes",
+            vec![save("pkg/slot.py", &fixed_name)],
+        )
+        .absent(&[("pkg/slot_pass.py", "EFF201")]),
+        Step::new(
+            "it writes under the name its caller passes again",
+            vec![save("pkg/slot.py", SLOT)],
+        )
+        .present(&[("pkg/slot_pass.py", "EFF201")]),
         Step::new(
             "a store operation in another module stops writing the entry its caller passes",
             vec![Action::Save("pkg/extras.py", fixed_key)],
