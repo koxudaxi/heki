@@ -64,6 +64,10 @@ under "Breaking changes".
   the module object, an import, or a load in the module's own functions and lambdas is reported
   unless `allow-reads` names it. A dotted entry naming neither a class nor a module's name is still
   an entry that matches nothing (#959, #953).
+- `exclude` and `extend-exclude` take `./PATTERN` for a path counted from the project root only, as
+  Ruff does, so `./app.py` leaves out the root `app.py` and keeps `pkg/app.py`. A pattern starting
+  with `/` is an absolute path and matches no file of the project, as in Ruff. `heki init` writes its
+  exclusions in the `./` form (#957, #954).
 - `lambda-parameters` on `[[effect-boundaries]]` gives the classes of the parameters of the lambdas
   its lambda scopes select, by position. Each position takes a class or protocol, or a pattern of the
   classes of a module (`pkg.state.*`), and `_` leaves a position as it is. It types the lambdas where
@@ -87,15 +91,15 @@ under "Breaking changes".
 - The parser is now ruff 0.17.6. Reports are unchanged on the test corpus (#941).
 - The coverage job of the CI runs 10 shards instead of 8, with a fresh table of test durations and
   two long editing tests split in two. What is tested is unchanged (#965).
-- On the corpus of 378 projects, the default output of main since 0.14.0 holds the same 480 reports in
-  the same 82 projects as 0.14.0. None is added, removed or changed, and no exact report became false
+- On the corpus of 378 projects, the default output of 0.14.1 holds the same 480 reports in the same
+  82 projects as 0.14.0. None is added, removed or changed, and no exact report became false
   or was lost. With every rule selected, the reports go from 19,996 to 19,771. The 2,582 exact reports
   are unchanged and the heuristic reports go from 17,414 to 17,189. The movement is 224 fewer
   `MUT115` reports (851 to 627, parameters bound to a function-scoped fixture in test code, in 6
   projects), one fewer `IMP104` report (an import of test code outside the package), and the text of
-  6 `IMP101` reports, which now says the import is in code that may run while the module loads. The
-  census of #950 found no report changed, so the hand-on and tuple changes above show only on shapes
-  the corpus does not have. {FINAL}
+  6 `IMP101` reports, which now says the import is in code that may run while the module loads.
+  #950, #957, #959, and #960 change no report on the corpus, so their changes above show only on
+  shapes it does not have.
 
 ### Fixed
 
