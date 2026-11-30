@@ -9016,8 +9016,10 @@ pub(crate) fn project_decls_for(
         });
         items.into_iter().map(|(_, d)| d)
     };
+    // A module's structural declarations depend on it and the catalog only (indexed collect:
+    // input order).
     let structural: Vec<(PathBuf, Arc<ModuleDecls>)> = modules
-        .iter()
+        .par_iter()
         .map(|m| (m.path.clone(), Arc::new(structural_decls(m, kb))))
         .collect();
     let others = others.unwrap_or_default();

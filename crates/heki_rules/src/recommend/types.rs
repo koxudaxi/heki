@@ -37,6 +37,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// The kind of [`suggest`]'s groups.
 pub const READONLY_PARAMETER_KIND: &str = "readonly-parameter";
@@ -1791,9 +1792,23 @@ struct TrialFile {
     indexed: Option<(Vec<usize>, OffsetMap)>,
     /// What its reports were last checked with.
     checked: Option<CheckedWith>,
+    /// Its local summary as it is, once an analysis needs it ([`TrialFile::as_is`]).
+    as_is: OnceLock<heki_effect::FileSummary>,
     /// An `import-boundaries` contract walking imports judges its module: its reports read the
     /// imports of every module the walks reach, which the imports the groups add change.
     walker: bool,
+}
+
+impl TrialFile {
+    /// The file's local summary as it is, against the trial's declarations: they stay the same,
+    /// so the first summary serves every later analysis.
+    fn as_is(
+        &self,
+        indexed: &Indexed,
+        local: (&heki_effect::IndexFiles, &DeclPasses),
+    ) -> &heki_effect::FileSummary {
+        (self.as_is).get_or_init(|| summarize(indexed, local, &indexed.project.files[self.at]))
+    }
 }
 
 /// The edits a file's reports are checked with: its own groups', and for a walker of imports
@@ -1887,6 +1902,7 @@ fn trial_all(
                 analyzed: None,
                 indexed: None,
                 checked: None,
+                as_is: OnceLock::new(),
                 walker: walkers.contains(path),
             })
         })
@@ -2050,13 +2066,9 @@ impl Trial {
         let (edited, map) = (edited_file(indexed, f.at, &edits))
             .map(|(parsed, map)| (summarize(indexed, (local, passes), &parsed), map))
             .unwrap_or_default();
-        let as_is;
         let original = match &f.indexed {
             None => local.files.get(&f.path),
-            Some(_) => {
-                as_is = summarize(indexed, (local, passes), &indexed.project.files[f.at]);
-                Some(&as_is)
-            }
+            Some(_) => Some(f.as_is(indexed, (local, passes))),
         };
         let original = original.expect("every project file is indexed");
         original.edit_changes(&edited, &restated, &map)
@@ -2202,8 +2214,7 @@ impl Trial {
                 .map(|(i, set)| {
                     let f = &self.files[*i];
                     if set.is_empty() {
-                        let as_is = &indexed.project.files[f.at];
-                        return (summarize(indexed, (shared, passes), as_is), None);
+                        return (f.as_is(indexed, (shared, passes)).clone(), None);
                     }
                     let (edits, _) = edits_of(groups, set, &f.path);
                     let (edited, map) = (edited_file(indexed, f.at, &edits))

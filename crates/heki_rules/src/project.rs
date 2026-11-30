@@ -15,8 +15,8 @@ use heki_diagnostics::{
     SuppressionForm,
 };
 use heki_effect::{
-    Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectIndex, TypedWrites, UnreadModule,
-    analyze_project_for,
+    Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations, ProjectIndex,
+    TypedWrites, UnreadModule, analyze_declared_project, project_declarations,
 };
 use heki_env::{
     ConfigError, ConfigLayout, Docs, Explain, HekiConfig, LintConfig, Problem, PythonVersion,
@@ -1038,6 +1038,12 @@ impl ProjectEnv {
         }
     }
 
+    /// Whether `a` and `b` give the project at `root` the same ecosystem catalog
+    /// ([`Self::catalog`] reads their `[[ecosystem]]` entries and pytest setups only).
+    pub fn same_catalog(root: &Path, a: &HekiConfig, b: &HekiConfig) -> bool {
+        a.ecosystem == b.ecosystem && Self::pytest_setup(root, a) == Self::pytest_setup(root, b)
+    }
+
     /// The ecosystem catalog of `cfg` for the project at `root`: heki's own, with the
     /// configuration's `[[ecosystem]]` entries over it, under the project's pytest setup.
     pub fn catalog(root: &Path, cfg: &HekiConfig) -> Result<EffectiveEcosystemKb, ProjectError> {
@@ -1268,16 +1274,33 @@ impl Project {
             cfg.src == self.env.cfg.src && cfg.target_version == self.env.cfg.target_version,
             "the module names and the parse follow `src` and `target-version`"
         );
-        self.env.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
+        if !ProjectEnv::same_catalog(&self.env.root, &self.env.cfg, &cfg) {
+            self.env.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
+        }
         Ok(std::mem::replace(&mut self.env.cfg, cfg))
+    }
+
+    /// The declarations of the project's files under its catalog: they stay those of the
+    /// project while its files and catalog do ([`Self::index_declared`]).
+    pub fn declarations(&self) -> ProjectDeclarations {
+        project_declarations(&self.inputs(), &self.unread, &self.env.kb)
     }
 
     /// The index of the project's files with `facts`.
     pub fn index(&self, facts: IndexFacts) -> ProjectIndex {
-        let inputs = self.inputs();
-        analyze_project_for(
-            &inputs,
-            &self.unread,
+        self.index_declared(facts, &self.declarations())
+    }
+
+    /// [`Self::index`] against `declarations`, made by [`Self::declarations`] of these files
+    /// under this catalog.
+    pub fn index_declared(
+        &self,
+        facts: IndexFacts,
+        declarations: &ProjectDeclarations,
+    ) -> ProjectIndex {
+        analyze_declared_project(
+            &self.inputs(),
+            declarations,
             &self.env.kb,
             Some(&self.env.soundness_kb),
             facts.contracts,
@@ -1369,8 +1392,22 @@ impl Indexed {
         snapshot: Option<SummarySnapshot>,
         facts: Facts,
     ) -> Result<Self, RuleConfigError> {
+        let declarations = project.declarations();
+        Self::build_declared(project, selection, snapshot, facts, &declarations)
+    }
+
+    /// [`Self::build`] against `declarations`, made by [`Project::declarations`] of the
+    /// project's files under its catalog.
+    pub fn build_declared(
+        project: Project,
+        selection: RuleSelection,
+        snapshot: Option<SummarySnapshot>,
+        facts: Facts,
+        declarations: &ProjectDeclarations,
+    ) -> Result<Self, RuleConfigError> {
         let env = &project.env;
-        let index = project.index(IndexFacts::of(facts, &env.cfg, &env.kb, &selection)?);
+        let facts = IndexFacts::of(facts, &env.cfg, &env.kb, &selection)?;
+        let index = project.index_declared(facts, declarations);
         let allowance_uses = AllowanceUses::of(&env.cfg, &selection);
         Ok(Self {
             project,

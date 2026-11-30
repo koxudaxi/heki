@@ -20,13 +20,14 @@ mod takeaways;
 pub mod types;
 
 use crate::project::{
-    Facts, Indexed, ParsedFile, Project, ProjectError, paths_leave_out, regressed,
+    Facts, Indexed, ParsedFile, Project, ProjectEnv, ProjectError, paths_leave_out, regressed,
 };
 use crate::selection::{RuleSelection, SelectionError, Selectors, not_failing_note};
 use crate::{
     CORE_RULES, Certainty, Consequence, RuleConfigError, SummarySnapshot, fold_root_causes,
 };
 use heki_diagnostics::{Diagnostic, RatchetBaseline};
+use heki_effect::ProjectDeclarations;
 use heki_env::{ConfigLayout, HekiConfig, LintConfig, Severity};
 use rustc_hash::FxHashSet;
 use schemars::JsonSchema;
@@ -375,7 +376,15 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let mut runs = vec![Run {
         label: RunLabel::Discovery,
     }];
-    let mut discovery = Indexed::build(project, selection, snapshot, Facts::Recommend)?;
+    // Every analysis of the project under its own catalog is summarized against these.
+    let declarations = project.declarations();
+    let mut discovery = Indexed::build_declared(
+        project,
+        selection,
+        snapshot,
+        Facts::Recommend,
+        &declarations,
+    )?;
     // The heuristic reports of exact claims record what they leave open, and why.
     let (diags, _) = discovery.diagnose_units(&discovery.project.units(), true)?;
     let files_analyzed = &discovery.project.files;
@@ -456,7 +465,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         runs.push(Run {
             label: RunLabel::HypotheticalCatalog,
         });
-        blind_spots::hypothetical_catalog(project, tried)?
+        blind_spots::hypothetical_catalog(project, tried, &declarations)?
     };
     let src = roots.src.clone();
     let blind_spots = discovered.finish(&trial, roots, &project.files);
@@ -470,7 +479,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     } else {
         let trial = contracts::trial_config(&user, &generated);
         let rules_run = contracts::trial_rules(&generated);
-        let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run)?;
+        let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run, &declarations)?;
         project = analyzed;
         runs.push(Run {
             label: RunLabel::ContractTrial,
@@ -490,7 +499,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let mut section = section;
     if let Some(trial) = section.pattern_config(&user) {
         let rules_run = section.pattern_rules();
-        let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run)?;
+        let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run, &declarations)?;
         project = analyzed;
         runs.push(Run {
             label: RunLabel::PatternTrial,
@@ -517,7 +526,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         for rule in section.rules() {
             rules_run.push(rule);
         }
-        let (analyzed, kept, _) = analyze(project, applied, &rules_run)?;
+        let (analyzed, kept, _) = analyze(project, applied, &rules_run, &declarations)?;
         project = analyzed;
         rules::recount(
             &mut rules,
@@ -646,16 +655,24 @@ fn selection_of(lint: &LintConfig, codes: Vec<String>) -> Result<RuleSelection, 
 /// `project` analyzed as `heki check` would with the configuration `cfg` in place of its own
 /// ([`Project::set_config`]: the contracts, the rules, and the catalog may differ), running the
 /// rules `codes` with the configuration's `per-file-ignores`: the project with its configuration
-/// back, and the reports inline suppressions keep and drop.
+/// back, and the reports inline suppressions keep and drop. `declarations` are those of the
+/// project under its own catalog ([`Project::declarations`]): the analysis is summarized against
+/// them when `cfg` keeps that catalog.
 fn analyze(
     mut project: Project,
     cfg: HekiConfig,
     codes: &[&str],
+    declarations: &ProjectDeclarations,
 ) -> Result<(Project, Vec<Diagnostic>, Vec<Diagnostic>), RecommendError> {
+    let same_catalog = ProjectEnv::same_catalog(&project.env.root, &project.env.cfg, &cfg);
     let own = project.set_config(cfg)?;
     let codes = codes.iter().map(|c| (*c).to_owned()).collect();
     let selection = selection_of(&project.env.cfg.lint, codes)?;
-    let indexed = Indexed::build(project, selection, None, Facts::Check)?;
+    let indexed = if same_catalog {
+        Indexed::build_declared(project, selection, None, Facts::Check, declarations)?
+    } else {
+        Indexed::build(project, selection, None, Facts::Check)?
+    };
     let (kept, suppressed) = indexed.diagnose_with_suppressed()?;
     let Indexed {
         mut project, index, ..

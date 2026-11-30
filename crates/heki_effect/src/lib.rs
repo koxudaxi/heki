@@ -3660,15 +3660,76 @@ pub fn analyze_project_for(
     typed_writes: TypedWrites,
     opt_in: OptInFacts,
 ) -> ProjectIndex {
-    let files = summarize(
+    let declarations = project_declarations(modules, unread, kb);
+    analyze_declared_project(
         modules,
-        unread,
+        &declarations,
         kb,
         soundness,
-        false,
-        contracts.as_deref(),
+        contracts,
+        typed_writes,
         opt_in,
-    );
+    )
+}
+
+/// The declarations the modules of a project are summarized against, with those of the files
+/// heki could not read or parse: they depend on the modules and the ecosystem catalog only, so
+/// indexes built with other contracts or facts share them ([`analyze_declared_project`]).
+pub struct ProjectDeclarations {
+    decls: ProjectDecls,
+    /// Each module's own completed declarations, in the order of the modules.
+    own: Vec<(Arc<ModuleDecls>, DeclKeys)>,
+    unread: Vec<FileSummary>,
+}
+
+/// The declarations of `modules` and `unread` under the catalog `kb`.
+pub fn project_declarations(
+    modules: &[ModuleInput<'_>],
+    unread: &[UnreadModule],
+    kb: &EffectiveEcosystemKb,
+) -> ProjectDeclarations {
+    let (unread, known) = unread_summaries(unread);
+    let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), false);
+    ProjectDeclarations { decls, own, unread }
+}
+
+/// The summaries of the files heki could not read or parse, and their declarations by path.
+fn unread_summaries(
+    unread: &[UnreadModule],
+) -> (Vec<FileSummary>, Vec<(PathBuf, Arc<ModuleDecls>)>) {
+    let unread: Vec<FileSummary> = unread.iter().map(FileSummary::unread).collect();
+    let known = unread
+        .iter()
+        .map(|f| (f.path.clone(), Arc::clone(&f.decls)))
+        .collect();
+    (unread, known)
+}
+
+/// [`analyze_project_for`] against `declarations`, which [`project_declarations`] made of the
+/// same `modules` under the same catalog `kb`.
+pub fn analyze_declared_project(
+    modules: &[ModuleInput<'_>],
+    declarations: &ProjectDeclarations,
+    kb: &EffectiveEcosystemKb,
+    soundness: Option<&EffectiveSoundnessKb>,
+    contracts: Option<Arc<dyn Contracts>>,
+    typed_writes: TypedWrites,
+    opt_in: OptInFacts,
+) -> ProjectIndex {
+    let ProjectDeclarations { decls, own, unread } = declarations;
+    assert_eq!(modules.len(), own.len(), "declarations of other modules");
+    // A module's local summary depends on it and the declarations only (indexed collect: input
+    // order).
+    let mut files: Vec<FileSummary> = modules
+        .par_iter()
+        .zip(own)
+        .map(|(m, (own, reads))| {
+            let own = (Arc::clone(own), reads.clone());
+            let contracts = contracts.as_deref();
+            summary::summarize_module(m, decls, kb, soundness, own, false, contracts, opt_in)
+        })
+        .collect();
+    files.extend(unread.iter().cloned());
     ProjectIndex::build_for(files, contracts, typed_writes, opt_in)
 }
 
@@ -3828,45 +3889,29 @@ pub fn summarize_project_with_reads(
     contracts: Option<&dyn Contracts>,
     opt_in: OptInFacts,
 ) -> Vec<FileSummary> {
-    summarize(modules, unread, kb, soundness, true, contracts, opt_in)
+    summarize_recording_reads(modules, unread, kb, soundness, contracts, opt_in)
 }
 
-/// The summaries of `modules`, then one per `unread` module.
-fn summarize(
+/// The summaries of `modules`, each recording what it read of the project declarations (one
+/// module at a time: every read goes to the one recorder of the declarations), then one per
+/// `unread` module.
+fn summarize_recording_reads(
     modules: &[ModuleInput<'_>],
     unread: &[UnreadModule],
     kb: &EffectiveEcosystemKb,
     soundness: Option<&EffectiveSoundnessKb>,
-    track: bool,
     contracts: Option<&dyn Contracts>,
     opt_in: OptInFacts,
 ) -> Vec<FileSummary> {
-    let unread: Vec<FileSummary> = unread.iter().map(FileSummary::unread).collect();
-    let known = unread
+    let (unread, known) = unread_summaries(unread);
+    let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), true);
+    let mut files: Vec<FileSummary> = modules
         .iter()
-        .map(|f| (f.path.clone(), Arc::clone(&f.decls)))
+        .zip(own)
+        .map(|(m, own)| {
+            summary::summarize_module(m, &decls, kb, soundness, own, true, contracts, opt_in)
+        })
         .collect();
-    let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), track);
-    let mut files: Vec<FileSummary> = if track {
-        // Every module's reads go to the one recorder of `decls`: one module at a time.
-        modules
-            .iter()
-            .zip(own)
-            .map(|(m, own)| {
-                summary::summarize_module(m, &decls, kb, soundness, own, track, contracts, opt_in)
-            })
-            .collect()
-    } else {
-        // A module's local summary depends on it and the declarations only (indexed collect:
-        // input order).
-        modules
-            .par_iter()
-            .zip(own)
-            .map(|(m, own)| {
-                summary::summarize_module(m, &decls, kb, soundness, own, track, contracts, opt_in)
-            })
-            .collect()
-    };
     files.extend(unread);
     files
 }
