@@ -198,6 +198,17 @@ def test_wrapped_display_changed(client: Client):
 
 def test_wrapped_display(client: Client):
     client.__dict__.update(dict({"send": f}))
+
+
+def test_unpacked_values(client: Client, extra):
+    with mock.patch.dict(vars(client), {**extra, "send": f}):
+        pass
+    vars(client).update({**extra, "send": f})
+
+
+def test_unpacked_keywords(client: Client, extra):
+    with mock.patch.dict(vars(client), **extra):
+        pass
 "#;
 
 /// `patch.dict` takes the branches of a subscript store: a container of unknown class is an
@@ -233,6 +244,9 @@ fn patch_dict_writes_what_its_container_holds() {
         at(41, "MUT205", "test_decorated_namespace"),
         at(49, "MUT205", "test_display_changed"),
         at(57, "MUT205", "test_wrapped_display_changed"),
+        at(65, "MUT205", "test_unpacked_values"),
+        at(67, "MUT205", "test_unpacked_values"),
+        at(71, "MUT205", "test_unpacked_keywords"),
     ];
     strict.extend(names);
     strict.sort();
