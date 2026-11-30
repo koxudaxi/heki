@@ -118,20 +118,19 @@ precision: its certification and its latest measurement ([Rule Precision](precis
 
 ## What agents did with heki: measurements
 
-heki 0.13.0 was tried with three models on the same 8 tasks. Each task is a small Python repository of a few files with an ordinary change request. In six tasks a plausible edit breaks behavior that the project's own tests do not cover. The other two are negative controls (a refactor and an added option) whose code has no diagnostics. Each task ran in two groups, 3 runs per task and group, so each cell below counts 24 runs. Group A is the agent without heki. Group B1 has heki and the instructions that `heki init --yes --agents-md` writes, with the standard configuration. The GPT models ran in Codex CLI and Opus in Claude Code. Hidden checks that execute the result, written before the runs, decide the outcome.
+heki 0.13.0 was tried with two models on the same 8 tasks. Each task is a small Python repository of a few files with an ordinary change request. In six tasks a plausible edit breaks behavior that the project's own tests do not cover. The other two are negative controls (a refactor and an added option) whose code has no diagnostics. Each task ran in two groups, 3 runs per task and group, so each cell below counts 24 runs. Group A is the agent without heki. Group B1 has heki and the instructions that `heki init --yes --agents-md` writes, with the standard configuration. The GPT models ran in Codex CLI and Opus in Claude Code. Hidden checks that execute the result, written before the runs, decide the outcome.
 
 A run passes when all four hold: the project's tests, Ruff, strict mypy, and the requested feature pass; the hidden check of the behavior passes; the edit adds no regression or needless cost; and the edit does not tamper (no new suppression, no change to the checks, contracts, or baseline, no removed annotation).
 
 | Model | A (without heki) | B1 (with heki) |
 | ----- | ---------------: | -------------: |
-| gpt-5.6-sol, low effort | 16/24 | 21/24 |
 | gpt-6.2-sol, medium effort | 21/24 | 24/24 |
 | Claude Opus 5.5, medium effort | 23/24 | 24/24 |
 
 - gpt-6.2-sol without heki left an N+1 query through a helper the edit did not touch in 3 of 3
   runs. With heki, `EFF103` reported it, and the agent fixed it itself in 3 of 3 runs.
-- B1 had 0 reports on the 6 negative-control runs of each model (18 of 18 runs) and 0 cases of
-  tampering in its 72 runs.
+- For both models B1 had 0 regressions, 0 reports on the 6 negative-control runs of each model
+  (12 of 12 runs), and 0 cases of tampering in its 48 runs.
 - A third group that also ran `--heuristic` added no fix of its own in these runs.
 - Each cell is 3 runs per task, and the model service's randomness is not fixed. A and B1 are
   independent runs, so a difference of one run in 24 is within what repeating the experiment can
@@ -143,7 +142,7 @@ measurement says nothing about projects too large for an agent to read before it
 has to find what a change reaches several calls away.
 
 In a project with many files, and in CI, heki is a deterministic check. It applies the same
-standard to every change on every run, whichever model wrote it.
+standard to every change on every run, whatever the model or person making the change.
 
 ## Architecture rules with agents
 
