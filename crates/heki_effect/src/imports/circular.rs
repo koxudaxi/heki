@@ -223,6 +223,44 @@ impl ImportGraph<'_> {
         out
     }
 
+    /// Whether code that loading any of the project modules `starts` runs may load modules in
+    /// ways the graph does not follow ([`super::ModuleImports::loads_dynamically`]): code of
+    /// `starts` or of a module a site of one may load, at any time, through the project's
+    /// modules. A module heki has no import facts of may; a site heki cannot name the module of
+    /// may load any module of the project. One walk, each module and site visited once.
+    pub fn may_load_dynamically(&self, starts: impl IntoIterator<Item = u32>) -> bool {
+        let loads_dynamically = |m: u32| self.facts(m).is_none_or(|f| f.loads_dynamically);
+        let mut seen = vec![false; self.modules.len()];
+        let mut stack: Vec<u32> = Vec::new();
+        let mut enter = |m: u32, stack: &mut Vec<u32>| {
+            if !std::mem::replace(&mut seen[m as usize], true) {
+                stack.push(m);
+            }
+        };
+        for m in starts {
+            enter(m, &mut stack);
+        }
+        let mut loads = Vec::new();
+        while let Some(m) = stack.pop() {
+            if loads_dynamically(m) {
+                return true;
+            }
+            for j in 0..self.sites(m).map_or(0, <[_]>::len) {
+                loads.clear();
+                self.may_load(m, j, &mut loads);
+                for &load in &loads {
+                    match load {
+                        Load::Module(w) => enter(w, &mut stack),
+                        Load::Any => {
+                            return (0..self.modules.len() as u32).any(loads_dynamically);
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Into `out`, what site `j` of the project module `m` may load anew ([`Load`]): the project
     /// modules its target may be, each after its parent packages, but `m` and the packages
     /// holding it, which loaded before `m` ran; any module when heki cannot name the target.

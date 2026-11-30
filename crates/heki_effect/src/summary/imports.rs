@@ -24,7 +24,37 @@ fn slot(arg: &ArgSlot) -> Slot<'_> {
     (arg.arg, arg.param.as_deref())
 }
 
+/// The modules' table Python's imports look modules up in first.
+pub(super) const SYS_MODULES: &str = "sys.modules";
+
+/// The functions that load, run, or reload a module without an import statement or a by-name
+/// import the import graph follows, and the modules all of whose functions may
+/// ([`crate::imports::ModuleImports::loads_dynamically`]).
+const DYNAMIC_LOADERS: &[&str] = &[
+    "importlib.reload",
+    "importlib.__import__",
+    "importlib.metadata.EntryPoint.load",
+    "importlib_metadata.EntryPoint.load",
+    "pkgutil.resolve_name",
+    "pkgutil.walk_packages",
+    "runpy.run_module",
+    "runpy.run_path",
+];
+const DYNAMIC_LOADER_MODULES: &[&str] = &["importlib.util.", "importlib.machinery.", "imp."];
+
+/// Whether a call of the function outside the project `symbol` may load, run, or reload a
+/// module the import graph does not follow ([`DYNAMIC_LOADERS`]).
+pub(super) fn loads_dynamically(symbol: &str) -> bool {
+    DYNAMIC_LOADERS.contains(&symbol)
+        || (DYNAMIC_LOADER_MODULES.iter()).any(|module| symbol.starts_with(module))
+}
+
 impl Extractor<'_> {
+    /// Whether `var` holds `sys.modules` by name, whose entries are the modules imports find.
+    pub(super) fn holds_sys_modules(&self, var: VarId) -> bool {
+        matches!(self.val(var), Some(Val::Ref(holder)) if holder == SYS_MODULES)
+    }
+
     /// Whether a call of a function the catalog tags `environment = "import"`, passed `passed`,
     /// imports or finds a module of the project: every module it may name
     /// ([`Self::imported_texts`]) is one that the import finds in the project (`"pkg.config"`, a

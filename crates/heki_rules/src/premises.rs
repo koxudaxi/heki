@@ -16,7 +16,7 @@
 //!   them (`crate::recommend::premises`); no output format of `heki check` writes them. The
 //!   list grows with what the homes tell apart: a cause stands for the cases its facts cannot
 //!   separate yet, and says so, rather than guessing one of them. The rules recording causes so
-//!   far are `EFF101`, `EFF105`, `EFF102`, `EFF103`, `IMP104`, the eight `OPT` rewrites (a cause of
+//!   far are `EFF101`, `EFF105`, `EFF102`, `EFF103`, `IMP102`, `IMP104`, the eight `OPT` rewrites (a cause of
 //!   "Rewrite proven safe" per proof obligation, [`OBLIGATION_CAUSES`]), `OPT113`, `DATA101`,
 //!   `MUT110`, and `MUT114`.
 //! - The exact tier of a size-dependent `OPT` rewrite and of `OPT113` also asks for a
@@ -957,6 +957,74 @@ pub const NO_MISSING_MODULE_HANDLER: Premise = Premise {
     decided_in: &["heki_effect::imports::ImportSite::handles"],
 };
 
+pub const CHAIN: Premise = Premise {
+    name: "Chain",
+    states: "each import of the chain, and the reported statement, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import, and loads the module shown, its parent packages first",
+    decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
+};
+
+pub const NOT_LOADED_BEFORE: Premise = Premise {
+    name: "Not loaded before",
+    states: "each module the chain enters has not loaded yet: a module of the cycle by the claim, a module outside it when its import imports a module of the cycle whenever it runs",
+    decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
+};
+
+pub const NO_IMPORT_ERROR_HANDLER: Premise = Premise {
+    name: "No ImportError handler",
+    states: "no handler may take the `ImportError` of an import of the chain or of the statement",
+    decided_in: &["heki_effect::imports::ImportSite::always_imports_leaving"],
+};
+
+pub const NOT_A_SUBMODULE: Premise = Premise {
+    name: "Not a submodule",
+    states: "the project has no module `M.name`, and `name` is not a dunder the import system sets",
+    decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
+};
+
+pub const NOT_BOUND_YET: Premise = Premise {
+    name: "Not bound yet",
+    states: "before the import `M` is paused at, `M` binds no `name`, no `__getattr__`, runs no star import, and changes its namespace by no `exec`, `globals()`, `vars()`, `locals()`, or `global` statement",
+    decided_in: &["heki_effect::imports::ModuleImports::may_bind_before"],
+};
+
+pub const NOT_BOUND_ELSEWHERE: Premise = Premise {
+    name: "Not bound elsewhere",
+    states: "no other module of the project stores into or deletes `M.name`",
+    decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
+};
+
+pub const NOTHING_ELSE_LOADS_THE_CYCLE: Premise = Premise {
+    name: "Nothing else loads the cycle",
+    states: "nothing that runs before the statement may load a module of the cycle out of the order shown",
+    decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
+};
+
+pub const INSTALLED_NAMES: Premise = Premise {
+    name: "Installed names",
+    states: "every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
+    decided_in: &["heki_effect::code_kind::code_kind"],
+};
+
+pub const NOT_INSTALLED_NAMES: OpenCause = OpenCause {
+    id: "not-package-code",
+    premise: &INSTALLED_NAMES,
+    states: "a module of the chain or one the report names is no package code heki can tell: test data, an example, a script, or code of a project whose packages heki finds named nowhere",
+    closer: Closer::None,
+};
+
+pub const NO_DYNAMIC_LOADING: Premise = Premise {
+    name: "No dynamic loading",
+    states: "no code of the package, nor of a project module it may import, changes `sys.modules`, calls `importlib`'s loaders (`importlib.reload`, `importlib.util`, `importlib.machinery`, an entry point's `load`), `runpy` or `pkgutil`'s importers, or gives an object another class: an import then finds the module heki names",
+    decided_in: &["heki_effect::imports::ImportGraph::may_load_dynamically"],
+};
+
+pub const MAY_LOAD_DYNAMICALLY: OpenCause = OpenCause {
+    id: "dynamic-loading",
+    premise: &NO_DYNAMIC_LOADING,
+    states: "code of the package, or of a project module it may import, changes `sys.modules`, calls a loader of `importlib`, `runpy` or `pkgutil`, or stores an object's `__class__`",
+    closer: Closer::Code,
+};
+
 /// Every premise of the table, once.
 /// The premises of a `readonly-parameter` suggestion of `heki recommend`
 /// ([`crate::recommend::types`]), in order: the claim is the first four ("the function only
@@ -1093,6 +1161,15 @@ pub const ALL: &[&Premise] = &[
     &IMPORTED_MODULE,
     &RUNS_ON_LOAD,
     &NO_MISSING_MODULE_HANDLER,
+    &CHAIN,
+    &NOT_LOADED_BEFORE,
+    &NO_IMPORT_ERROR_HANDLER,
+    &NOT_A_SUBMODULE,
+    &NOT_BOUND_YET,
+    &NOT_BOUND_ELSEWHERE,
+    &NOTHING_ELSE_LOADS_THE_CYCLE,
+    &INSTALLED_NAMES,
+    &NO_DYNAMIC_LOADING,
 ];
 
 const MUT101_CLAIM: &[&Premise] = &[
@@ -1163,6 +1240,8 @@ pub const CAUSES: &[&OpenCause] = &[
     &COLLECTION_MAY_CHANGE,
     &KEYS_MAY_CHANGE,
     &NOT_RUN_ON_LOAD,
+    &NOT_INSTALLED_NAMES,
+    &MAY_LOAD_DYNAMICALLY,
 ];
 
 /// The cause `id` of the premise named `premise`.
@@ -1360,6 +1439,17 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &KEPT_TO_THE_RETURN,
             &READS_THE_PROPERTY,
             &RUNS_THE_WRITER,
+        ],
+        "IMP102" => &[
+            &CHAIN,
+            &NOT_LOADED_BEFORE,
+            &NO_IMPORT_ERROR_HANDLER,
+            &NOT_A_SUBMODULE,
+            &NOT_BOUND_YET,
+            &NOT_BOUND_ELSEWHERE,
+            &NOTHING_ELSE_LOADS_THE_CYCLE,
+            &INSTALLED_NAMES,
+            &NO_DYNAMIC_LOADING,
         ],
         "IMP104" => &[
             &PACKAGE_CODE,

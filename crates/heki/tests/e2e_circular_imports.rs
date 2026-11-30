@@ -862,3 +862,163 @@ fn a_failure_without_one_import_on_every_cycle_keeps_its_help() {
         ]
     );
 }
+
+/// The `IMP102` reports of `heki dump-open-premises`, as `path:line [premise: cause, ...]`.
+fn open_premises(p: &Project) -> Vec<String> {
+    let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", "IMP102", "."]);
+    assert_eq!(code, 0, "{stderr}");
+    let out: Value = serde_json::from_str(&stdout).unwrap();
+    let mut found: Vec<String> = (out["reports"].as_array().unwrap().iter())
+        .map(|r| {
+            let open: Vec<String> = (r["open_premises"].as_array().unwrap().iter())
+                .map(|o| format!("{}: {}", o["premise"].as_str().unwrap(), o["cause"].as_str().unwrap()))
+                .collect();
+            format!("{}:{} [{}]", r["path"].as_str().unwrap(), r["line"], open.join(", "))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+const PACKAGE_PYPROJECT: &str = "[project]\nname = \"pkg\"\nversion = \"0\"\n";
+const TIER_A: &str = "from pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n";
+const TIER_B: &str = "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a\n";
+
+/// The package `pkg` of a project named `pkg` whose `pkg.a`, imported first, fails in
+/// `pkg/b.py`, with `extra` files.
+fn tier_project(extra: &[(&str, &str)]) -> Project {
+    let p = project(
+        "circular_imports_tier",
+        &[
+            ("pyproject.toml", PACKAGE_PYPROJECT),
+            ("pkg/__init__.py", ""),
+            ("pkg/a.py", TIER_A),
+            ("pkg/b.py", TIER_B),
+        ],
+    );
+    for (path, text) in extra {
+        p.write(path, text);
+    }
+    p
+}
+
+/// A failure among modules of the package the project names leaves no premise open; the same
+/// modules in a project naming no package leave "Installed names" open.
+#[test]
+fn a_failure_in_package_code_leaves_no_premise_open() {
+    assert_eq!(open_premises(&tier_project(&[])), ["pkg/b.py:5 []"]);
+    let unnamed = project(
+        "circular_imports_tier_unnamed",
+        &[("pkg/__init__.py", ""), ("pkg/a.py", TIER_A), ("pkg/b.py", TIER_B)],
+    );
+    assert_eq!(
+        open_premises(&unnamed),
+        ["pkg/b.py:5 [Installed names: not-package-code]"]
+    );
+}
+
+/// Code of the package, or of a module it may import, that changes `sys.modules` or loads
+/// modules through `importlib`'s loaders leaves "No dynamic loading" open, written in any
+/// module and in any form; reads of `sys.modules`, a copy of it changed, by-name imports heki
+/// follows, and such code in a test module the package never imports leave the claim exact.
+#[test]
+fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
+    const OPEN: &str = "pkg/b.py:5 [No dynamic loading: dynamic-loading]";
+    const EXACT: &str = "pkg/b.py:5 []";
+    let shapes: &[(&str, &[(&str, &str)], &str)] = &[
+        (
+            "an entry stored in a function of another module",
+            &[("pkg/registry.py", "import sys\n\n\ndef register(name, module):\n    sys.modules[name] = module\n")],
+            OPEN,
+        ),
+        (
+            "an entry deleted",
+            &[("pkg/registry.py", "import sys\n\n\ndef forget(name):\n    del sys.modules[name]\n")],
+            OPEN,
+        ),
+        (
+            "a method that changes it",
+            &[("pkg/registry.py", "import sys\n\n\ndef add(name, module):\n    sys.modules.setdefault(name, module)\n")],
+            OPEN,
+        ),
+        (
+            "an update through the name imported from `sys`",
+            &[("pkg/registry.py", "from sys import modules\n\n\ndef add(table):\n    modules.update(table)\n")],
+            OPEN,
+        ),
+        (
+            "an entry stored through another name",
+            &[("pkg/registry.py", "import sys\n\n\ndef add(name, module):\n    table = sys.modules\n    table[name] = module\n")],
+            OPEN,
+        ),
+        (
+            "a patch of it",
+            &[("pkg/registry.py", "import sys\nfrom unittest import mock\n\n\ndef stubbed():\n    return mock.patch.dict(sys.modules, {\"pkg.a\": None})\n")],
+            OPEN,
+        ),
+        (
+            "a module given another class",
+            &[("pkg/lazy.py", "import sys\nimport types\n\n\nclass Lazy(types.ModuleType):\n    pass\n\n\nsys.modules[__name__].__class__ = Lazy\n")],
+            OPEN,
+        ),
+        (
+            "a module reloaded",
+            &[("pkg/reload.py", "import importlib\n\n\ndef again(module):\n    return importlib.reload(module)\n")],
+            OPEN,
+        ),
+        (
+            "a module loaded from a file path",
+            &[("pkg/plugins.py", "from importlib import util\n\n\ndef load(path):\n    spec = util.spec_from_file_location(\"plugin\", path)\n    module = util.module_from_spec(spec)\n    spec.loader.exec_module(module)\n    return module\n")],
+            OPEN,
+        ),
+        (
+            "a test module a function of the package imports",
+            &[
+                ("pkg/debug.py", "def stub():\n    from tests import stubs\n\n    return stubs\n"),
+                ("tests/__init__.py", ""),
+                ("tests/stubs.py", "import sys\n\nsys.modules[\"pkg.a\"] = None\n"),
+            ],
+            OPEN,
+        ),
+        (
+            "a by-name import of a name heki cannot read, with a test module changing it",
+            &[
+                ("pkg/debug.py", "import importlib\n\n\ndef load(name):\n    return importlib.import_module(name)\n"),
+                ("tests/__init__.py", ""),
+                ("tests/stubs.py", "import sys\n\nsys.modules[\"pkg.a\"] = None\n"),
+            ],
+            OPEN,
+        ),
+        (
+            "a test module the package never imports",
+            &[
+                ("tests/__init__.py", ""),
+                ("tests/stubs.py", "import sys\n\nsys.modules[\"pkg.a\"] = None\n"),
+            ],
+            EXACT,
+        ),
+        (
+            "reads of it",
+            &[("pkg/registry.py", "import sys\n\n\ndef find(name):\n    if name in sys.modules:\n        return sys.modules[name]\n    return sys.modules.get(name)\n")],
+            EXACT,
+        ),
+        (
+            "a copy of it changed",
+            &[("pkg/registry.py", "import sys\n\n\ndef snapshot(name, module):\n    table = dict(sys.modules)\n    table[name] = module\n    return table\n")],
+            EXACT,
+        ),
+        (
+            "a by-name import heki follows, and the distribution's version",
+            &[("pkg/version.py", "import importlib\nimport importlib.metadata\n\nVERSION = importlib.metadata.version(\"pkg\")\n\n\ndef a():\n    return importlib.import_module(\"pkg.a\")\n")],
+            EXACT,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (shape, extra, expected) in shapes {
+        let found = open_premises(&tier_project(extra));
+        if found != [*expected] {
+            wrong.push(format!("{shape}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

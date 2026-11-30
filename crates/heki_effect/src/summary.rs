@@ -247,6 +247,7 @@ fn extract_module(
     }
     let mut cell_aliases = CellAliases::default();
     let mut imported_by_name: Vec<ImportSite> = Vec::new();
+    let mut loads_dynamically = false;
     let scope_marks = (contracts.map(|c| c.exempt_decorators()))
         .filter(|listed| !listed.is_empty())
         .map(|listed| crate::exempt_marks::ScopeMarks::new(input.ir, cx.module, listed));
@@ -277,6 +278,7 @@ fn extract_module(
             mut blind,
             mut unbound,
             imports: by_name,
+            loads_dynamically: function_loads_dynamically,
             mut unawaited,
             fresh_return,
             mut class_runs,
@@ -293,6 +295,7 @@ fn extract_module(
         .run();
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
+        loads_dynamically |= function_loads_dynamically;
         if !marks.is_empty() {
             let slot = file.opt_in_tables_mut().exempt_marks.entry(key.clone());
             slot.or_default().extend(marks);
@@ -321,6 +324,7 @@ fn extract_module(
             blind.extend(facts.blind);
             unbound.extend(facts.unbound);
             imported_by_name.extend(facts.imports);
+            loads_dynamically |= facts.loads_dynamically;
             unawaited.extend(facts.unawaited);
             let in_function = |site: CallSite| CallSite {
                 flow: None,
@@ -419,7 +423,12 @@ fn extract_module(
         }
     }
     if opt_in.imports
-        && let Some(imports) = module_imports(input, imported_by_name, &file.call_sites)
+        && let Some(imports) = module_imports(
+            input,
+            imported_by_name,
+            &file.call_sites,
+            loads_dynamically,
+        )
     {
         file.opt_in_tables_mut().imports = Some(Box::new(imports));
     }
@@ -937,6 +946,8 @@ struct Extracted {
     unbound: Vec<UnboundCall>,
     /// The calls importing a module by name ([`FileSummary::imports`]).
     imports: Vec<ImportSite>,
+    /// [`crate::imports::ModuleImports::loads_dynamically`], of the function's own body.
+    loads_dynamically: bool,
     /// [`FileSummary::unawaited_handoffs`].
     unawaited: Vec<UnawaitedHandoff>,
     /// The local fact of [`crate::OptInTables::fresh_returns`].
@@ -1206,6 +1217,8 @@ struct Extractor<'a> {
     unbound: Vec<UnboundCall>,
     /// The calls importing a module by name, with [`OptInFacts::imports`].
     imports: Vec<ImportSite>,
+    /// [`Extracted::loads_dynamically`], with [`OptInFacts::imports`].
+    loads_dynamically: bool,
     /// The failures of the by-name imports the function's handlers take, built on first use.
     import_handlers: OnceCell<crate::imports::ImportHandlers<'a, 'a>>,
     /// The project functions handed to a library call that calls them without awaiting what
@@ -1610,6 +1623,7 @@ impl<'a> Extractor<'a> {
             blind: Vec::new(),
             unbound: Vec::new(),
             imports: Vec::new(),
+            loads_dynamically: false,
             import_handlers: OnceCell::new(),
             unawaited: Vec::new(),
         };
@@ -3654,6 +3668,7 @@ impl<'a> Extractor<'a> {
             blind: self.blind,
             unbound: self.unbound,
             imports: self.imports,
+            loads_dynamically: self.loads_dynamically,
             unawaited: self.unawaited,
             fresh_return,
             class_runs: self.class_runs,
@@ -7303,6 +7318,9 @@ impl<'a> Extractor<'a> {
             self.change_object(var, span);
             self.named_write(var, attr, kind, span);
         }
+        // A module object given another class may answer an import of a name its namespace
+        // lacks (`sys.modules[__name__].__class__ = Lazy`).
+        self.loads_dynamically |= self.opt_in.imports && attr == "__class__" && !owner.is_self;
         let written = owner.written();
         if owner.is_self {
             self.summary.mutates_self_attrs.insert(AttrKeyPath {
@@ -7929,6 +7947,7 @@ impl<'a> Extractor<'a> {
         span: Span,
     ) {
         self.change_object(var, span);
+        self.loads_dynamically |= self.opt_in.imports && self.holds_sys_modules(var);
         // `os.environ.update(d)`, `sys.modules[name] = m`: the entries of a container outside
         // the project, of the changed entry's key when the change names one.
         if let Some(holder) = self.outside_holder(var) {
@@ -8614,6 +8633,7 @@ impl<'a> Extractor<'a> {
             Callee::External(symbol) => {
                 if self.opt_in.imports {
                     self.import_by_name(bb, symbol, call);
+                    self.loads_dynamically |= imports::loads_dynamically(symbol);
                 }
                 if let Some(c) = self.contracts {
                     if c.external_call(symbol) {
@@ -10718,6 +10738,8 @@ impl<'a> Extractor<'a> {
                             );
                         }
                         ItemContainer::Library(container) => {
+                            self.loads_dynamically |=
+                                self.opt_in.imports && container == imports::SYS_MODULES;
                             self.external_write(container, key_const, WriteKind::ContainerMut, span)
                         }
                     }
