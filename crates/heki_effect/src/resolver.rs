@@ -1146,6 +1146,13 @@ pub enum Dataclass {
 /// (`None`: that position names no type).
 pub type CallableClasses = Box<[Option<Ty>]>;
 
+/// Where a call passes an argument: at a position, or by a keyword.
+#[derive(Clone, Copy)]
+pub(crate) enum ArgSlot<'a> {
+    Position(usize),
+    Keyword(&'a str),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionDecl {
     pub is_async: bool,
@@ -1505,24 +1512,15 @@ impl FunctionDecl {
             .filter(|_| self.has_varargs)
     }
 
-    /// The parameter a keyword argument `name` binds: a named parameter past the
-    /// positional-only ones. Any other keyword (one naming a positional-only parameter, `*args`,
-    /// or `**kwargs`) lands in `**kwargs`, or the call raises `TypeError`.
-    /// The parameter a call binds its argument at position `at` (the first position binding
-    /// parameter `first`), or its keyword `keyword`, to, by name, with
+    /// The parameter a call binds its argument at `slot` (the first position binding parameter
+    /// `first`) to, by name, with
     /// [`Self::callable_params`] of it ([`ProjectDecls::callable_parameter`]).
-    fn parameter(
-        &self,
-        first: u8,
-        at: Option<usize>,
-        keyword: Option<&str>,
-    ) -> Option<(String, CallableClasses)> {
-        let k = match (at, keyword) {
-            (Some(i), _) => {
+    fn parameter(&self, first: u8, slot: ArgSlot<'_>) -> Option<(String, CallableClasses)> {
+        let k = match slot {
+            ArgSlot::Position(i) => {
                 Some(usize::from(first) + i).filter(|k| *k < usize::from(self.positional_params))?
             }
-            (None, Some(name)) => self.keyword_param(name)?,
-            (None, None) => return None,
+            ArgSlot::Keyword(name) => self.keyword_param(name)?,
         };
         let classes = (self.callable_params.iter())
             .find(|(i, _)| usize::from(*i) == k)
@@ -1533,6 +1531,9 @@ impl FunctionDecl {
         ))
     }
 
+    /// The parameter a keyword argument `name` binds: a named parameter past the
+    /// positional-only ones. Any other keyword (one naming a positional-only parameter, `*args`,
+    /// or `**kwargs`) lands in `**kwargs`, or the call raises `TypeError`.
     pub fn keyword_param(&self, name: &str) -> Option<usize> {
         let first = usize::from(self.positional_only);
         let named = self
@@ -8577,8 +8578,8 @@ impl ProjectDecls {
         }
     }
 
-    /// The parameter of the project callable `callee` that a call binds its argument at
-    /// position `at`, or its keyword `keyword`, to, by name, with the classes its `Callable[[A,
+    /// The parameter of the project callable `callee` that a call binds its argument at `slot`
+    /// to, by name, with the classes its `Callable[[A,
     /// B], R]` annotation gives the parameters of a lambda passed there (empty for another
     /// annotation): a class's generated constructor binds its fields
     /// ([`Self::constructor_fields`]), any other class its `__init__` along the MRO after the
@@ -8586,25 +8587,23 @@ impl ProjectDecls {
     pub(crate) fn callable_parameter(
         &self,
         callee: &str,
-        at: Option<usize>,
-        keyword: Option<&str>,
+        slot: ArgSlot<'_>,
     ) -> Option<(String, CallableClasses)> {
         let callee = self.canonical(callee);
         if self.class(&callee).is_some() {
             if let Some(fields) = self.constructor_fields(&callee) {
-                let field = match (at, keyword) {
-                    (Some(i), _) => fields.iter().filter(|f| !f.kw_only).nth(i)?,
-                    (None, Some(k)) => fields.iter().find(|f| f.keyword() == k)?,
-                    (None, None) => return None,
+                let field = match slot {
+                    ArgSlot::Position(i) => fields.iter().filter(|f| !f.kw_only).nth(i)?,
+                    ArgSlot::Keyword(k) => fields.iter().find(|f| f.keyword() == k)?,
                 };
                 return Some((field.name.to_string(), field.callable.clone()));
             }
             let init = self.mro_method(&callee, "__init__")?;
-            return self.function_decl(&init)?.parameter(1, at, keyword);
+            return self.function_decl(&init)?.parameter(1, slot);
         }
         let (module, qualname) = self.split_module(&callee)?;
         let decl = module.functions.get(qualname)?;
-        (!decl.is_method).then(|| decl.parameter(0, at, keyword))?
+        (!decl.is_method).then(|| decl.parameter(0, slot))?
     }
 
     /// The project method `name` that the MRO of the class `class` finds first (what calling it

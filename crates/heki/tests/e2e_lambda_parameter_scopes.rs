@@ -97,11 +97,16 @@ def plain(name, when=None):
 
 def loose(name: str, when: Callable[..., bool]) -> None:
     pass
+
+
+def register_both(first: \"Callable[[Parser], bool]\", second: \"Callable[[State], bool]\") -> None:
+    pass
 ";
 
 const USES: &str = "\
+import pkg.specs
 from pkg import specs
-from pkg.specs import Hook, Other, PassSpec, Step, Swapped, loose, plain, register
+from pkg.specs import Hook, Other, PassSpec, Step, Swapped, loose, plain, register, register_both
 
 PASSES = [
     PassSpec(\"a\", lambda self, s: bool(self.results), lambda self, _: bool(self.results)),
@@ -123,9 +128,26 @@ def reused():
     gate = lambda self, _: bool(self.results)
     gate(Other(), None)
     return PassSpec(\"x\", print, when=gate)
+
+
+def twice():
+    gate = lambda value: bool(value.results)
+    register_both(gate, gate)
+    specs.register_both(gate, gate)
+    return register_both(first=gate, second=gate)
+
+
+def both():
+    gate = lambda self, _: bool(self.results)
+    return PassSpec(\"y\", gate, when=gate)
+
+
+def extra():
+    pkg.specs.Swapped(\"t\", print, lambda state, _: bool(state.models))
+    return plain(\"z\", None, lambda self, _: bool(self.results))
 ";
 
-const SCOPES: &str = "[\"pkg.m:PassSpec(when)<lambda>\", \"pkg.m:specs.PassSpec(when)<lambda>\", \"pkg.m:Step(when)<lambda>\", \"pkg.m:register(when)<lambda>\", \"pkg.m:Hook(when)<lambda>\", \"pkg.m:plain(when)<lambda>\", \"pkg.m:loose(when)<lambda>\", \"pkg.m:pkg.specs.Swapped(when)<lambda>\"]";
+const SCOPES: &str = "[\"pkg.m:PassSpec(when)<lambda>\", \"pkg.m:specs.PassSpec(when)<lambda>\", \"pkg.m:Step(when)<lambda>\", \"pkg.m:register(when)<lambda>\", \"pkg.m:Hook(when)<lambda>\", \"pkg.m:plain(when)<lambda>\", \"pkg.m:loose(when)<lambda>\", \"pkg.m:pkg.specs.Swapped(when)<lambda>\", \"pkg.m:register_both(first)<lambda>\"]";
 
 fn config(scopes: &str, extra: &str) -> String {
     format!(
@@ -187,7 +209,10 @@ fn the_lambdas_passed_to_one_keyword_are_judged_with_every_parameter_typed() {
 /// parameter (`Optional[...]`), a callable named through its module, and in a function. A
 /// lambda passed to another parameter (`run`), to an unannotated parameter, to a
 /// `Callable[..., bool]`, or also called with another class in its function gives no report,
-/// and a subclass field annotated with the classes swapped types them swapped.
+/// nor does one passed twice to a call whose parameters are annotated with different classes
+/// (`register_both(gate, gate)`, by keyword, or through the module), a subclass field annotated
+/// with the classes swapped types them swapped, and a lambda passed to two parameters is
+/// selected by either (`both`).
 #[test]
 fn callables_of_another_module_by_position_and_keyword() {
     let p = project(
@@ -198,10 +223,12 @@ fn callables_of_another_module_by_position_and_keyword() {
     assert_eq!(
         reports(&p),
         vec![
-            read(5, "Parser.results", 1),
-            read(10, "State.models", 3),
-            read(15, "Parser.results", 1),
-            read(16, "State.models", 2),
+            read(6, "Parser.results", 1),
+            read(11, "State.models", 3),
+            read(16, "Parser.results", 1),
+            read(17, "State.models", 2),
+            read(35, "Parser.results", 1),
+            read(40, "State.models", 1),
         ]
     );
 }
@@ -218,7 +245,7 @@ fn self_type_types_the_first_parameter_of_the_selected_lambdas() {
             "self-type = \"pkg.specs.Parser\"\n",
         ),
     );
-    assert_eq!(reports(&p), vec![read(8, "Parser.results", 1)]);
+    assert_eq!(reports(&p), vec![read(9, "Parser.results", 1)]);
 }
 
 /// An entry whose parameter takes no lambda of the module names no lambda, and the display

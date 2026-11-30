@@ -3,7 +3,7 @@
 //! first parameter of the lambdas a lambda scope selects. Every lambda of one function shares
 //! one key (`<module>.<locals>.<lambda>`), so a lambda is told apart by its definition's span.
 
-use crate::resolver::{ModuleDecls, ProjectDecls, TypeCtx};
+use crate::resolver::{ArgSlot, ModuleDecls, ProjectDecls, TypeCtx};
 use crate::types::Elem;
 use crate::types::Ty;
 use heki_ast::Span;
@@ -30,8 +30,8 @@ pub struct HeldLambda {
     pub func: FunctionId,
     pub span: Span,
     pub holder: Option<(String, Vec<Step>)>,
-    /// The callee's fqn and the parameter's name.
-    pub passed: Option<(String, String)>,
+    /// The callee's fqn and the parameter's name, for each parameter the lambda is passed to.
+    pub passed: Vec<(String, String)>,
 }
 
 impl HeldLambda {
@@ -50,12 +50,13 @@ impl HeldLambda {
         if scope.module != module_name {
             return false;
         }
-        match (&scope.passed_to, &self.passed) {
-            (Some(to), Some((callee, param))) => {
-                *param == to.param && *callee == scope_callable(project, module, to)
+        match &scope.passed_to {
+            Some(to) => {
+                let callable = scope_callable(project, module, to);
+                (self.passed.iter())
+                    .any(|(callee, param)| *param == to.param && *callee == callable)
             }
-            (Some(_), None) => false,
-            (None, _) => scope.holder.is_none() || scope.holder.as_deref() == self.holder_name(),
+            None => scope.holder.is_none() || scope.holder.as_deref() == self.holder_name(),
         }
     }
 }
@@ -178,7 +179,7 @@ pub fn held_lambdas<'m>(
             holder: (made_as.get(&f.id))
                 .and_then(|&made| holder_of(&held_by, made))
                 .map(|(name, path)| (name.to_owned(), path)),
-            passed: passed.remove(&f.id),
+            passed: passed.remove(&f.id).unwrap_or_default(),
         })
         .collect()
 }
@@ -188,13 +189,14 @@ pub fn held_lambdas<'m>(
 /// callee by a module-level name or an attribute of one (`PassSpec(...)`,
 /// `specs.PassSpec(...)`), by keyword, or at a position the callee's signature binds
 /// ([`ProjectDecls::callable_parameter`]). A keyword binding no parameter heki knows names
-/// itself (a callable outside the project, `**kwargs`). The first such call takes the lambda.
+/// itself (a callable outside the project, `**kwargs`). Every parameter the lambda is passed to
+/// counts, in this call or another.
 fn passed_lambdas(
     ir: &ModuleIr,
     project: &ProjectDecls,
     module: &ModuleDecls,
-) -> FxHashMap<FunctionId, (String, String)> {
-    let mut out: FxHashMap<FunctionId, (String, String)> = FxHashMap::default();
+) -> FxHashMap<FunctionId, Vec<(String, String)>> {
+    let mut out: FxHashMap<FunctionId, Vec<(String, String)>> = FxHashMap::default();
     for f in &ir.functions {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
         let mut made: FxHashMap<VarId, FunctionId> = FxHashMap::default();
@@ -220,16 +222,15 @@ fn passed_lambdas(
         }
         let shape = FnShape::new(f);
         let module_body = f.id == ir.module_fn;
-        let dotted = |v: VarId| dotted_name(&shape, module_body, v);
         for inst in insts() {
-            let (callee, args, kwargs, star_from) = match &inst.kind {
+            let (callee, method, args, kwargs, star_from) = match &inst.kind {
                 InstKind::Call {
                     callee_var: Some(callee),
                     args,
                     kwargs,
                     star_from,
                     ..
-                } => (dotted(*callee), args, kwargs, star_from),
+                } => (*callee, None, args, kwargs, star_from),
                 InstKind::MethodCall {
                     recv,
                     method,
@@ -237,34 +238,41 @@ fn passed_lambdas(
                     kwargs,
                     star_from,
                     ..
-                } => (
-                    dotted(*recv).map(|r| format!("{r}.{method}")),
-                    args,
-                    kwargs,
-                    star_from,
-                ),
+                } => (*recv, Some(method), args, kwargs, star_from),
                 _ => continue,
             };
-            let lambdas = (args.iter().enumerate())
-                .filter(|(i, _)| star_from.is_none_or(|s| *i < usize::from(s)))
-                .filter_map(|(i, v)| Some((Some(i), None, *made.get(v)?)))
-                .chain(
-                    (kwargs.iter())
-                        .filter_map(|(k, v)| Some((None, Some(k.as_deref()?), *made.get(v)?))),
-                );
+            let lambdas =
+                (args.iter().enumerate())
+                    .filter(|(i, _)| star_from.is_none_or(|s| *i < usize::from(s)))
+                    .filter_map(|(i, v)| Some((ArgSlot::Position(i), *made.get(v)?)))
+                    .chain((kwargs.iter()).filter_map(|(k, v)| {
+                        Some((ArgSlot::Keyword(k.as_deref()?), *made.get(v)?))
+                    }));
             let mut lambdas = lambdas.peekable();
             if lambdas.peek().is_none() {
                 continue;
             }
+            let callee = dotted_name(&shape, module_body, callee).map(|name| match method {
+                Some(method) => format!("{name}.{method}"),
+                None => name,
+            });
             let Some(callee) = callee.and_then(|c| module.resolve_dotted(&c, true)) else {
                 continue;
             };
             let callee = project.canonical(&callee);
-            for (at, keyword, lambda) in lambdas {
-                let bound = project.callable_parameter(&callee, at, keyword);
-                let param = bound.map(|(name, _)| name).or(keyword.map(str::to_owned));
-                if let Some(param) = param {
-                    out.entry(lambda).or_insert_with(|| (callee.clone(), param));
+            for (slot, lambda) in lambdas {
+                let keyword = match slot {
+                    ArgSlot::Keyword(name) => Some(name.to_owned()),
+                    ArgSlot::Position(_) => None,
+                };
+                let bound = project.callable_parameter(&callee, slot);
+                let Some(param) = bound.map(|(name, _)| name).or(keyword) else {
+                    continue;
+                };
+                let found = out.entry(lambda).or_default();
+                let entry = (callee.clone(), param);
+                if !found.contains(&entry) {
+                    found.push(entry);
                 }
             }
         }
@@ -272,13 +280,21 @@ fn passed_lambdas(
     out
 }
 
+/// The most names a callee is read through (`pkg.sub.module.Class`): a longer chain of
+/// attributes is no name a module declares, and reading it for each call would cost the chain's
+/// length per call.
+const MAX_CALLEE_NAMES: usize = 16;
+
 /// The dotted name the value `v` of the function `shape` reads: a name it loads as a global (or
 /// as a name of a class body), a variable of the module body, whose variables are its globals,
-/// and attributes of one.
+/// and attributes of one, at most [`MAX_CALLEE_NAMES`] of them.
 fn dotted_name(shape: &FnShape<'_>, module_body: bool, v: VarId) -> Option<String> {
     let mut attrs: Vec<&str> = Vec::new();
     let mut v = v;
     loop {
+        if attrs.len() >= MAX_CALLEE_NAMES {
+            return None;
+        }
         let root = shape.copy_root(v);
         match shape.inst(root).map(|i| &i.kind) {
             Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
@@ -528,12 +544,7 @@ fn callback_contexts(
                     let rest = args[1..].iter().enumerate();
                     rest.filter_map(|(i, a)| Some((i, items(*a)?))).collect()
                 }
-                _ => {
-                    let at = args.iter().position(is_lambda);
-                    let by_name = kwargs.iter().find(|(_, v)| is_lambda(v));
-                    let name = by_name.and_then(|(k, _)| k.as_deref());
-                    callable_param(cx, fqn, at, name)
-                }
+                _ => passed_contexts(cx, fqn, (args, kwargs), is_lambda),
             }
         }
         InstKind::MethodCall {
@@ -559,10 +570,7 @@ fn callback_contexts(
             if cx.project.module(module).is_none() {
                 return Vec::new();
             }
-            let at = args.iter().position(is_lambda);
-            let by_name = kwargs.iter().find(|(_, v)| is_lambda(v));
-            let name = by_name.and_then(|(k, _)| k.as_deref());
-            callable_param(cx, &format!("{module}.{method}"), at, name)
+            passed_contexts(cx, &format!("{module}.{method}"), (args, kwargs), is_lambda)
         }
         _ => Vec::new(),
     }
@@ -579,7 +587,6 @@ fn supply(
     types: &crate::infer::Inferred,
 ) {
     match kind {
-        InstKind::Copy { .. } => {}
         InstKind::Call {
             callee_var: Some(callee),
             args,
@@ -646,15 +653,33 @@ fn supply(
     }
 }
 
-/// The types the parameters of a lambda have where it is passed to the project callable `fqn`,
-/// at position `at` or by keyword `name`, whose parameter is annotated `Callable[[A, B], R]`.
-fn callable_param(
+/// The types the parameters of a lambda have where a call of the project callable `fqn` passes
+/// it as an argument of `args` or `kwargs`, where every occurrence of the lambda in the call
+/// must give a parameter the same class (`register(cb, cb)`).
+fn passed_contexts(
     cx: &TypeCtx<'_>,
     fqn: &str,
-    at: Option<usize>,
-    name: Option<&str>,
+    (args, kwargs): (&[VarId], &[(Option<String>, VarId)]),
+    is_lambda: &dyn Fn(&VarId) -> bool,
 ) -> Vec<(usize, Ty)> {
-    let Some((_, classes)) = cx.project.callable_parameter(fqn, at, name) else {
+    let by_position = (args.iter().enumerate())
+        .filter(|(_, v)| is_lambda(v))
+        .map(|(i, _)| Some(ArgSlot::Position(i)));
+    // A lambda unpacked with `**` binds no parameter heki knows.
+    let by_keyword = (kwargs.iter())
+        .filter(|(_, v)| is_lambda(v))
+        .map(|(k, _)| k.as_deref().map(ArgSlot::Keyword));
+    agreed(
+        (by_position.chain(by_keyword))
+            .map(|slot| slot.map_or_else(Vec::new, |slot| callable_param(cx, fqn, slot)))
+            .collect(),
+    )
+}
+
+/// The types the parameters of a lambda have where it is passed to the project callable `fqn`
+/// at `slot`, whose parameter is annotated `Callable[[A, B], R]`.
+fn callable_param(cx: &TypeCtx<'_>, fqn: &str, slot: ArgSlot<'_>) -> Vec<(usize, Ty)> {
+    let Some((_, classes)) = cx.project.callable_parameter(fqn, slot) else {
         return Vec::new();
     };
     (classes.iter().enumerate())

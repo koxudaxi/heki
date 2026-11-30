@@ -11736,6 +11736,31 @@ fn the_parameters_many_lambdas_are_passed_to_are_found_in_one_pass() {
     });
 }
 
+/// A callee read through a chain of attribute aliases, called once per lambda: the callee's name
+/// is read within a bounded number of steps for each call, so a function with many calls through
+/// the end of a chain does not walk the chain for each of them.
+#[test]
+fn a_callee_behind_an_alias_chain_is_named_in_bounded_steps_per_call() {
+    check_linear(LAMBDA_USES, |lambdas| {
+        let p = Project::new(&format!("bounds_lambda_callee_chain_{lambdas}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"m:Spec(when)<lambda>\"]\nforbid = [\"sleep\"]\n",
+        );
+        let mut text = String::from(
+            "import time\n\n\nclass Spec:\n    def __init__(self, when):\n        self.when = when\n\n\ndef chain():\n    a0 = Spec\n",
+        );
+        for i in 1..=12 {
+            text.push_str(&format!("    a{i} = a{}.x\n", i - 1));
+        }
+        for _ in 0..lambdas {
+            text.push_str("    a12(lambda: time.sleep(1))\n");
+        }
+        p.write("m.py", &text);
+        p
+    });
+}
+
 /// The uses of the lambdas a function makes are found in one pass over the function and kept
 /// for each lambda: a pass over the function for each lambda it makes, or a lookup of the
 /// called function among the module's for each call of it, grows faster than the function.

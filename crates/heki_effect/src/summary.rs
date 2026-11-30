@@ -217,7 +217,7 @@ fn extract_module(
         let held = crate::lambdas::held_lambdas(input.ir, Some((cx.project, cx.module)));
         cx.lambda_params = crate::lambdas::lambda_param_types(&cx, &held, lambda_scopes);
         let parameters: BTreeSet<String> = (held.iter())
-            .filter_map(|l| l.passed.as_ref())
+            .flat_map(|l| &l.passed)
             .map(|(callee, param)| crate::lambdas::passed_entry(callee, param))
             .collect();
         let holders: BTreeSet<String> = (held.into_iter())
