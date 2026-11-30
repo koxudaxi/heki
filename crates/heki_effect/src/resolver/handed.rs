@@ -66,6 +66,18 @@ pub struct CalledMember {
     pub awaited: bool,
 }
 
+/// A call of an item of a parameter at a constant position (`checks[0](node)`, or `first(node)`
+/// after `first, second = checks`), which runs the element a tuple display bound to the parameter
+/// holds there ([`FunctionDecl::calls_items`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CalledItem {
+    pub param: u8,
+    pub item: u8,
+    /// The call is awaited: an `async def` element runs its body there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaited: bool,
+}
+
 /// Record, for each function of the module, the parameters it calls and awaits itself, the
 /// calls that may hand them on, and the parameters it stores or passes as themselves
 /// ([`FunctionDecl::passes_params`]).
@@ -83,6 +95,7 @@ pub(super) fn record(
             || own.passes != 0
             || !own.handing.is_empty()
             || !own.members.is_empty()
+            || !own.items.is_empty()
         {
             found.push((&f.qualname, own));
         }
@@ -100,6 +113,9 @@ pub(super) fn record(
         let kept = decl.calls_members.take().map(Vec::from).unwrap_or_default();
         let members: KeySet<CalledMember> = kept.into_iter().chain(own.members).collect();
         decl.calls_members = boxed_members(&members);
+        let kept = decl.calls_items.take().map(Vec::from).unwrap_or_default();
+        let items: KeySet<CalledItem> = kept.into_iter().chain(own.items).collect();
+        decl.calls_items = (!items.is_empty()).then(|| items.iter().cloned().collect());
     }
 }
 
@@ -135,6 +151,7 @@ struct Own {
     passes: u64,
     handing: Vec<HandingCall>,
     members: Vec<CalledMember>,
+    items: Vec<CalledItem>,
 }
 
 impl Own {
@@ -162,6 +179,7 @@ impl Own {
             passes: 0,
             handing: Vec::new(),
             members: Vec::new(),
+            items: Vec::new(),
         };
         // A cell of an enclosing function's parameter is no parameter of this function.
         let own_params = match f.params.len() {
@@ -240,6 +258,15 @@ impl Own {
             };
             let params = values.params(*called);
             own.calls |= params;
+            if params == 0
+                && let Some((param, item)) = values.param_item(*called)
+            {
+                own.items.push(CalledItem {
+                    param,
+                    item,
+                    awaited: *is_awaited,
+                });
+            }
             if *is_awaited {
                 own.awaits |= params;
             }
@@ -396,6 +423,30 @@ impl Values<'_> {
     /// function).
     fn copied(&self, var: VarId) -> VarId {
         self.shape.copy_root(var)
+    }
+
+    /// The parameter and the position from its start of the item `var` is through copies: a
+    /// subscript of the parameter itself by an integer constant below 64, as an unpacking's
+    /// target reads it.
+    fn param_item(&self, var: VarId) -> Option<(u8, u8)> {
+        let InstKind::SubscriptLoad {
+            obj,
+            index,
+            is_slice: false,
+            ..
+        } = self.defs.get(&self.copied(var))?
+        else {
+            return None;
+        };
+        let param = binding::own_param(self.f, self.copied(*obj))?;
+        let Some(InstKind::Const {
+            literal: heki_ir::ConstLiteral::Int(i),
+            ..
+        }) = self.defs.get(&self.copied(*index))
+        else {
+            return None;
+        };
+        Some((param, u8::try_from(*i).ok().filter(|i| *i < 64)?))
     }
 
     /// The captured position of the enclosing function's parameter the cell `name` holds.

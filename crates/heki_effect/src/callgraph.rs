@@ -16,9 +16,9 @@ use crate::{
     ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallHop, CallSite, CallTarget, CallTests,
     CellChange, Construction, Delivery, EffectSummary, EntryKey, Facts, FuncKey, KeptBy,
     LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins, PROVIDED_CHAIN_LIMIT,
-    PROVIDED_LIMIT, ProjectIndex, ProtectedReturn, Provided, ReturnsNew, Runner, SharedChain,
-    SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite, UnresolvedWriteSite,
-    WriteKind, cache_flow, readonly,
+    PROVIDED_LIMIT, ParamCall, ProjectIndex, ProtectedReturn, Provided, ReturnsNew, Runner,
+    SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite,
+    UnresolvedWriteSite, WriteKind, cache_flow, readonly,
 };
 use heki_ast::Span;
 use heki_kb::ExecEffectKind;
@@ -385,6 +385,12 @@ fn recompute(
         }
         s.consumes_params |= consumed.unwrap_or(0) & s.unconditional_forwards;
     }
+    param_calls_through_hand_ons(
+        index,
+        out.get(func).map(Vec::as_slice).unwrap_or(&[]),
+        in_scc,
+        &mut s,
+    );
     // Tuple positions holding nothing shared tell a caller nothing when no exit returns a shared
     // value either.
     if s.returns_protected.is_none()
@@ -446,6 +452,116 @@ fn recompute(
     }
     s.refresh_typed_field_writes(func);
     s
+}
+
+/// [`EffectSummary::param_calls`] of the parameters the function hands on ([`crate::HandedOn`]): its own
+/// calls' facts joined with those of each call handing the parameter on, which are each callee's
+/// facts of the parameter the call binds it to, mapped across the call
+/// ([`guards::through_call`]). Such a call has the callee's call returned on every normal return
+/// only when it binds that one callee, names every target, and has returned itself. A callee
+/// without facts of a parameter it calls, or one of the function's own call-graph component
+/// (so the facts need no fixpoint of their own), leaves the parameter without any; a callee whose
+/// body does not run at the call, that does not call the parameter, or whose test the call
+/// decides against adds nothing.
+fn param_calls_through_hand_ons(
+    index: &ProjectIndex,
+    sites: &[(PathBuf, usize)],
+    in_scc: &dyn Fn(&FuncKey) -> bool,
+    s: &mut EffectSummary,
+) {
+    let Some(calls) = s.param_calls.as_deref_mut() else {
+        return;
+    };
+    if calls.values().all(|c| c.handed_on.is_none()) {
+        return;
+    }
+    let sites: Vec<&CallSite> = (sites.iter())
+        .map(|(path, i)| &index.files[path].call_sites[*i])
+        .filter(|site| site.role == SiteRole::Call && site.runner == Runner::Caller)
+        .collect();
+    calls.retain(|&p, call| match call.handed_on.take() {
+        None => true,
+        Some(on) => match through_hand_ons(
+            index,
+            &sites,
+            in_scc,
+            p,
+            (on.own).then(|| call.clone()),
+            &on.calls,
+        ) {
+            Some(joined) => {
+                *call = joined;
+                true
+            }
+            None => false,
+        },
+    });
+    if calls.is_empty() {
+        s.param_calls = None;
+    }
+}
+
+/// The facts of parameter `p` of [`param_calls_through_hand_ons`] from its own calls' `own` and
+/// the calls handing it on at `spans`; `None` when they are not known.
+fn through_hand_ons(
+    index: &ProjectIndex,
+    sites: &[&CallSite],
+    in_scc: &dyn Fn(&FuncKey) -> bool,
+    p: u8,
+    own: Option<ParamCall>,
+    spans: &[(Span, bool)],
+) -> Option<ParamCall> {
+    let mut joined = own;
+    for &(span, returned) in spans {
+        for site in sites.iter().filter(|site| site.span == span) {
+            let callees = site.project_callees();
+            for bc in callees {
+                let bound = (bc.params.iter().take(64).enumerate())
+                    .filter(|(_, arg)| arg.param == Some((p, None)))
+                    .filter_map(|(k, _)| u8::try_from(k).ok());
+                for k in bound {
+                    if in_scc(&bc.callee) {
+                        return None;
+                    }
+                    let callee = index.summary(&bc.callee)?;
+                    let calls_k = (index.function_decl(&bc.callee))
+                        .is_some_and(|d| d.calls_params & (1u64 << k) != 0);
+                    if !calls_k || !runs_at_call(callee, site) {
+                        continue;
+                    }
+                    let theirs = (callee.param_calls.as_deref())
+                        .and_then(|calls| calls.get(&k))
+                        .filter(|c| c.handed_on.is_none())?;
+                    let Some(through) = guards::through_call(
+                        site,
+                        bc,
+                        Some(&theirs.guards),
+                        None,
+                        &index.param_capacities,
+                    ) else {
+                        continue;
+                    };
+                    let here = ParamCall {
+                        guards: through.guards,
+                        on_every_return: returned
+                            && theirs.on_every_return
+                            && callees.len() == 1
+                            && site.complete
+                            && !callee.decorator_may_replace,
+                        handed_on: None,
+                    };
+                    match &mut joined {
+                        Some(call) => {
+                            call.guards.join(&here.guards);
+                            call.on_every_return |= here.on_every_return;
+                        }
+                        None => joined = Some(here),
+                    }
+                }
+            }
+        }
+    }
+    joined
 }
 
 /// [`crate::KeptFacts::must_read_self_attrs`] the function gets from the `self` methods it has

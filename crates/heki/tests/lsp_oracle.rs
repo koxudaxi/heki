@@ -2833,6 +2833,9 @@ const PATHS_HELPERS: &str = "def call(fn):\n    return fn()\n";
 const PATHS_BRANCH: &str =
     "def call(fn, enabled: bool = True):\n    if enabled:\n        return fn()\n    return None\n";
 const PATHS_USE: &str = "from pkg.paths_defs import fetch\nfrom pkg.paths_helpers import call\n\n\nasync def use():\n    call(fetch)\n";
+const PATHS_ON: &str =
+    "from pkg.paths_helpers import call\n\n\ndef hand_on(fn):\n    return call(fn)\n";
+const PATHS_USE_ON: &str = "from pkg.paths_defs import fetch\nfrom pkg.paths_on import hand_on\n\n\nasync def use():\n    hand_on(fetch)\n";
 
 /// A helper of another module calls the function it is handed on every path, so the caller's
 /// report is exact (`EffectSummary::param_calls`); the helper's call moves under a test of an
@@ -2874,6 +2877,25 @@ fn steps_handed_paths() -> Vec<Step> {
             vec![save("pkg/paths_helpers.py", PATHS_HELPERS)],
         )
         .present(EXACT),
+        Step::new(
+            "a helper of a third module hands the function on to the helper",
+            vec![
+                Action::Create("pkg/paths_on.py", PATHS_ON.to_owned()),
+                save("pkg/paths_use.py", PATHS_USE_ON),
+            ],
+        )
+        .present(EXACT),
+        Step::new(
+            "the second helper's call moves under a test of its input",
+            vec![save("pkg/paths_helpers.py", PATHS_BRANCH)],
+        )
+        .present(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "the second helper calls the function on every path again",
+            vec![save("pkg/paths_helpers.py", PATHS_HELPERS)],
+        )
+        .present(EXACT),
     ]
 }
 
@@ -2897,8 +2919,9 @@ const HAND_ON_USE: &str = "import time\n\nfrom pkg import hand_on_each\n\n\ndef 
 /// (`FunctionDecl::decorator_objects`).
 fn steps_handed_members() -> Vec<Step> {
     const USE: &[(&str, &str)] = &[("pkg/member_use.py", "EFF101 [heuristic]")];
-    const WALK: &[(&str, &str)] = &[("pkg/walker_use.py", "EFF101 [heuristic]")];
-    const HAND_ON: &[(&str, &str)] = &[("pkg/hand_on_use.py", "EFF101 [heuristic]")];
+    // The method or function the callable is handed on to calls it on every path: exact.
+    const WALK: &[(&str, &str)] = &[("pkg/walker_use.py", "EFF101")];
+    const HAND_ON: &[(&str, &str)] = &[("pkg/hand_on_use.py", "EFF101")];
     vec![
         Step::new(
             "a helper of another module calls a member of the module it is handed",

@@ -64,7 +64,7 @@ pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
 };
 pub use forwarded::{ForwardedReturn, ForwardingCall};
-pub use handed::{CalledMember, HandingCall};
+pub use handed::{CalledItem, CalledMember, HandingCall};
 pub(crate) use handed::{own_params, sole_param};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
@@ -1325,6 +1325,11 @@ pub struct FunctionDecl {
     /// module's function of the name there. Sorted, each once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls_members: Option<Box<[CalledMember]>>,
+    /// The items of parameters the function calls (`checks[0](node)`), as [`Self::calls_params`]
+    /// decides its calls: a call binding a tuple display there runs the element at the item's
+    /// position. Sorted, each once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_items: Option<Box<[CalledItem]>>,
 }
 
 /// The objects one definition's decorators are bound to ([`FunctionDecl::decorator_objects`]).
@@ -9633,6 +9638,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             handing: None,
             passes_params: 0,
             calls_members: None,
+            calls_items: None,
         };
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
         callable_params.insert(&f.qualname, callable_params_of(f, &decls));

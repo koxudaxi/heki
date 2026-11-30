@@ -733,6 +733,28 @@ def hand_on(fn):
     return call(fn)
 
 
+def maybe_on(fn, enabled: bool):
+    return maybe(fn, enabled)
+
+
+def choose_on(fn, enabled: bool):
+    if not enabled:
+        fn = noop
+    return call(fn)
+
+
+def called_and_handed_on(fn, enabled: bool):
+    if enabled:
+        maybe(fn, enabled)
+    return fn()
+
+
+def recursing(fn, n: int):
+    if n:
+        return recursing(fn, n - 1)
+    return fn()
+
+
 def twice(fn, enabled: bool):
     if enabled:
         fn()
@@ -772,9 +794,13 @@ const PATH_CALLERS: &str = r#"import requests
 from pkg.path_helpers import (
     call,
     call_async,
+    called_and_handed_on,
     choose,
+    choose_on,
     copied,
     hand_on,
+    maybe_on,
+    recursing,
     maybe,
     run_async,
     twice,
@@ -817,6 +843,26 @@ async def always() -> int:
 
 async def handed_on() -> int:
     return hand_on(fetch)
+
+
+async def handed_on_off() -> None:
+    maybe_on(fetch, False)
+
+
+async def handed_on_one_branch(enabled: bool) -> None:
+    maybe_on(fetch, enabled)
+
+
+async def handed_on_replaced() -> None:
+    choose_on(fetch, False)
+
+
+async def handed_on_and_called() -> int:
+    return called_and_handed_on(fetch, False)
+
+
+async def handed_on_recursively() -> int:
+    return recursing(fetch, 3)
 
 
 async def also_unguarded() -> int:
@@ -864,14 +910,134 @@ fn a_handed_function_runs_on_the_paths_of_the_helpers_call() {
         r("always", "pkg.path_callers.fetch, exact"),
         r("awaited_always", "pkg.path_callers.fetch, exact"),
         r("direct_always", "pkg.path_callers.call_fetch, exact"),
-        // A helper handing the function on: the second helper's facts are not followed.
-        r("handed_on", "pkg.path_callers.fetch, heuristic"),
+        // A helper handing the function on has the second helper's facts, mapped across its
+        // call: `maybe_on(fetch, False)` fails `maybe`'s test as `maybe(fetch, False)` does.
+        r("handed_on", "pkg.path_callers.fetch, exact"),
+        // The helper's own call needs no test; the call handing the function on adds a test.
+        r("handed_on_and_called", "pkg.path_callers.fetch, exact"),
+        r("handed_on_one_branch", "pkg.path_callers.fetch, heuristic"),
+        // A helper of the second helper's own call-graph component adds no facts.
+        r("handed_on_recursively", "pkg.path_callers.fetch, heuristic"),
+        // What the helper hands on may be `noop` instead: no facts.
+        r("handed_on_replaced", "pkg.path_callers.fetch, heuristic"),
         r("on_one_branch", "pkg.path_callers.fetch, heuristic"),
         // The helper's call may be of `noop` instead.
         r("replaced", "pkg.path_callers.fetch, heuristic"),
         // Every value the helper's call may be is its parameter.
         r("through_copies", "pkg.path_callers.fetch, exact"),
-        // Nothing for `off`, `awaited_off`, or `direct_off`: `False` fails the helper's test.
+        // Nothing for `off`, `awaited_off`, `direct_off`, or `handed_on_off`: `False` fails the
+        // helper's test.
+    ];
+    assert_eq!(found(&p), expected);
+}
+
+const TUPLE_HELPERS: &str = r#"from collections.abc import Callable
+
+from pkg.model import Field
+
+
+def unpacked(field: Field, checks: tuple[Callable[[Field], None], Callable[[Field], None]]) -> None:
+    first, second = checks
+    first(field)
+
+
+def indexed(field: Field, checks) -> None:
+    checks[1](field)
+
+
+def chosen(field: Field, checks, other) -> None:
+    run = checks[0] if field else other
+    run(field)
+
+
+def nested_item(field: Field, checks) -> None:
+    checks[0][0](field)
+"#;
+
+const TUPLE_PASSES: &str = r#"from pkg.model import Field
+from pkg.tuple_helpers import chosen, indexed, nested_item, unpacked
+
+
+def keep(field: Field) -> None:
+    return None
+
+
+def mark(field: Field) -> None:
+    field.required = True
+
+
+def run_unpacked(field: Field) -> None:
+    unpacked(field, (mark, keep))
+
+
+def run_unpacked_second(field: Field) -> None:
+    unpacked(field, (keep, mark))
+
+
+def run_indexed(field: Field) -> None:
+    indexed(field, (keep, mark))
+
+
+def run_named(field: Field) -> None:
+    checks = (mark, keep)
+    unpacked(field, checks)
+
+
+def run_starred(field: Field, more) -> None:
+    unpacked(field, (*more, mark))
+
+
+def run_list(field: Field) -> None:
+    unpacked(field, [mark, keep])
+
+
+def run_chosen(field: Field) -> None:
+    chosen(field, (keep, keep), mark)
+
+
+def run_nested_item(field: Field) -> None:
+    nested_item(field, ((keep,), mark))
+"#;
+
+/// A tuple display handed to a helper that calls an item of its parameter: the element at the
+/// item's position runs there, as a function handed by itself does.
+#[test]
+fn a_function_in_a_tuple_handed_to_a_helper_runs_there() {
+    let p = Project::new("handed_tuple_items");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "no-field-writes"
+scopes = ["pkg.tuple_passes:run_*"]
+write-universe = ["Field.required"]
+unresolved = "report"
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", MODEL)
+    .write("pkg/tuple_helpers.py", TUPLE_HELPERS)
+    .write("pkg/tuple_passes.py", TUPLE_PASSES);
+    let r = |q: &str, what: &str| ("EFF201".to_owned(), q.to_owned(), what.to_owned());
+    let expected = vec![
+        // The call may be of the item or of `other`: `mark` runs, the item is not followed.
+        r("run_chosen", "unresolved run"),
+        r("run_chosen", "write"),
+        r("run_indexed", "write"),
+        // A list may be changed before the call: its elements are not followed.
+        r("run_list", "unresolved first"),
+        r("run_named", "write"),
+        // An item of an item is not followed.
+        r("run_nested_item", "unresolved a value computed in place"),
+        // `*more` hides which element is at the first position.
+        r("run_starred", "unresolved first"),
+        r("run_unpacked", "write"),
+        // Nothing for `run_unpacked_second`: the helper calls only the first element, `keep`.
     ];
     assert_eq!(found(&p), expected);
 }
