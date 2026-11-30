@@ -5,7 +5,7 @@
 > form, the evidence behind it (large-scale measurements: 19.7 million lines plus the Stage 0-A
 > Wave 1/2 corpora of 19 million lines, counterexample experiments, a study of
 > datamodel-code-generator's 196,000 lines and its 20,000 lines of in-house checkers, and checks
-> of CPython 3.15 PEP 810 and `ruff_python_parser` 0.17.5), the reasons for every revision from
+> of CPython 3.15 PEP 810 and `ruff_python_parser` 0.17.6), the reasons for every revision from
 > v1.0 to v4.1, and every major decision (ADR-001 to ADR-023). The project's working name was
 > `pyopt`; crate names below use the current `heki_*` names.
 

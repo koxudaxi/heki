@@ -2,10 +2,10 @@
 
 | Item | Content |
 |---|---|
-| Status | **Pre-release** (the default exact rules with a Ratchet baseline are ready for pull request checks; `heki recommend`, `heki inspect`, `heki skill`, and `heki check --generate-prompt` are experimental; rules, configuration, and output can still change). Architecture Baseline v4.1, updated on 2026-11-20 for the implemented v1.x rules (46 rules). Based on the Stage 0-A Wave 1/2 measurements (about 19 million lines), a study of datamodel-code-generator's 20,000 lines of in-house checkers, one CLI and configuration with Ruff / `t-linter`, the incremental LSP design, and PEP 810 support verified on `ruff_python_parser` 0.17.5. |
+| Status | **Pre-release** (the default exact rules with a Ratchet baseline are ready for pull request checks; `heki recommend`, `heki inspect`, `heki skill`, and `heki check --generate-prompt` are experimental; rules, configuration, and output can still change). Architecture Baseline v4.1, updated on 2026-11-20 for the implemented v1.x rules (46 rules). Based on the Stage 0-A Wave 1/2 measurements (about 19 million lines), a study of datamodel-code-generator's 20,000 lines of in-house checkers, one CLI and configuration with Ruff / `t-linter`, the incremental LSP design, and PEP 810 support verified on `ruff_python_parser` 0.17.6. |
 | Date | 2026-11-20 |
 | Target language | Python (verified on CPython 3.11–3.15, including PEP 709, PEP 649 `__annotate__`, and PEP 810 `lazy import`) |
-| Implementation language | Rust: a single binary with a CLI and an incremental LSP server, distributed with `maturin`. Only the frontend uses `ruff_python_parser` / `ruff_python_ast` (`tag = "0.17.5"`), isolated in `heki_ast`. |
+| Implementation language | Rust: a single binary with a CLI and an incremental LSP server, distributed with `maturin`. Only the frontend uses `ruff_python_parser` / `ruff_python_ast` (`tag = "0.17.6"`), isolated in `heki_ast`. |
 | Related documents | [Scope and limitations](docs/scope.md) / [Design history and ADRs](docs/DESIGN_HISTORY_AND_ADR.md) / [Analysis engine, IR, and knowledge base](docs/ANALYSIS_AND_KB_SPEC.md) / [Agent rules](AGENTS.md) |
 
 Sections marked **(planned)** describe designed parts that are not implemented yet; everything
@@ -719,7 +719,7 @@ heki/
 ├── pyproject.toml              # maturin (bindings = "bin"), one binary on PyPI
 ├── AGENTS.md                   # rules for agents
 ├── crates/
-│   ├── heki_ast/               # ruff_python_parser / ruff_python_ast (tag = "0.17.5", PEP 810), isolated
+│   ├── heki_ast/               # ruff_python_parser / ruff_python_ast (tag = "0.17.6", PEP 810), isolated
 │   ├── heki_env/               # pyproject.toml / heki.toml configuration, requires-python, RuntimeProfile
 │   ├── heki_semantic/          # scopes, bindings, module resolution, PEP 709/649/810, light class hierarchy (CHA)
 │   ├── heki_ir/                # SSA-CFG IR: exception edges, evaluation order, for.iter split, MakeIter, await, LoopBound
