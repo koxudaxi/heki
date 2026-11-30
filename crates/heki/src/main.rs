@@ -181,6 +181,10 @@ enum Commands {
     /// report of an exact claim left open, as JSON.
     #[command(hide = true)]
     DumpOpenPremises(DumpOpenPremisesArgs),
+    /// Internal/testing: dump the rows the declaration reader gives for a directory of stubs, in
+    /// the grammar of `scripts/build_typeshed_kb.py`.
+    #[command(hide = true)]
+    DumpLibraryTypes(DumpLibraryTypesArgs),
     /// Internal: dump the certifications and measurements as JSON for `scripts/build_docs.py`.
     #[command(hide = true)]
     DumpPrecision,
@@ -600,6 +604,17 @@ struct DumpSemanticArgs {
 }
 
 #[derive(Debug, Args)]
+struct DumpLibraryTypesArgs {
+    /// typeshed's `stubs/` directory: the rows of the namespaces heki bundles, each read from
+    /// its distribution's directory beside the standard library at `../stdlib`. With
+    /// `--stdlib`, a standard-library stub directory (`VERSIONS` beside the modules).
+    dir: PathBuf,
+    /// Read `dir` as the standard library's stubs and print their rows.
+    #[arg(long)]
+    stdlib: bool,
+}
+
+#[derive(Debug, Args)]
 struct VersionArgs {
     /// Also print this release's section of the changelog, the one the binary was built with,
     /// without a network.
@@ -771,6 +786,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::DumpRecommendFacts(args) => dump_recommend_facts::run(&args),
+        Commands::DumpLibraryTypes(args) => dump_library_types(&args),
         Commands::DumpOpenPremises(args) => open_premises::run(&args),
         Commands::DumpExperimental => {
             let registry = serde_json::json!({
@@ -792,6 +808,37 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 /// The source and syntax tree of `file`, for the `dump-*` commands.
+/// `heki dump-library-types`: the rows on stdout, a note per module read without rows on
+/// stderr; exit code 2 when the directory cannot be read.
+fn dump_library_types(args: &DumpLibraryTypesArgs) -> Result<ExitCode> {
+    use heki_effect::library_types::reader;
+    use std::io::Write as _;
+    let read = if args.stdlib {
+        reader::stdlib_rows(&args.dir)
+    } else {
+        let kb = heki_kb::EffectiveEcosystemKb::load_builtin(&[])?;
+        let bundled: Vec<(&str, &str)> = (kb.stubs().bundled().iter())
+            .map(|s| (s.namespace, s.distribution))
+            .collect();
+        reader::bundled_rows(&args.dir, &bundled)
+    };
+    let read = match read {
+        Ok(read) => read,
+        Err(message) => {
+            eprintln!("heki: {message}");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    for note in &read.notes {
+        eprintln!("note: {note}");
+    }
+    let mut out = std::io::stdout().lock();
+    for row in &read.rows {
+        writeln!(out, "{row}")?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn parse_file(file: &Path) -> Result<(String, heki_ast::ParsedModule)> {
     let src = heki_ast::read_source(file).map_err(|e| FileError::unreadable(file, &e))?;
     let parsed =

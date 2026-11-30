@@ -29,6 +29,7 @@
 //! callable returns: `await asyncio.to_thread(f, x)` gives what `f(x)` does.
 
 use crate::invokes;
+use crate::library_types::view::LibraryTypes;
 use crate::ownership::CASTS;
 use crate::partial::Partial;
 use crate::resolver::stores::Read;
@@ -2333,7 +2334,14 @@ impl<'e, 'a> Engine<'e, 'a> {
             };
             let recv = Ty::Inst(o.clone());
             let view = cx.project.library_view(&o.class, name);
-            stub_types::method_result(cx.kb.stubs(), symbol, &recv, view.as_ref(), true, chosen)
+            stub_types::method_result(
+                &LibraryTypes::of(cx.kb),
+                symbol,
+                &recv,
+                view.as_ref(),
+                true,
+                chosen,
+            )
         })
     }
 
@@ -3527,7 +3535,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         // An instance of a library class: the attribute its stub declares. A project subclass
         // may bind the name itself, which the project's own facts above decide.
         Ok((!cx.project.is_project_class(class))
-            .then(|| stub_types::attribute_result(cx.kb.stubs(), class, attr, &self_ty))
+            .then(|| stub_types::attribute_result(&LibraryTypes::of(cx.kb), class, attr, &self_ty))
             .flatten())
     }
 
@@ -3585,8 +3593,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             let call = Passed::positional(std::slice::from_ref(&lhs_var));
             return Ok(self.member_call(&Ty::Inst(o.clone()), op.reflected_method(), call));
         }
-        let declared =
-            library(left, op.method()).is_some_and(|s| stub_types::types_call(cx.kb.stubs(), &s));
+        let declared = library(left, op.method())
+            .is_some_and(|s| stub_types::types_call(&LibraryTypes::of(cx.kb), &s));
         let handled =
             right_class.is_some_and(|o| o.class == "builtins.str" || o.class == left.class);
         Ok((declared && handled).then(left_result).flatten())
@@ -3727,7 +3735,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         };
                     }
                     stub_types::method_result(
-                        cx.kb.stubs(),
+                        &LibraryTypes::of(cx.kb),
                         symbol,
                         &self_ty,
                         view.as_ref(),

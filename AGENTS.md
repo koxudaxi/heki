@@ -87,6 +87,8 @@ python3.15 tests/difftest/container_abc_counterexamples.py
 python3.15 tests/difftest/cached_result_counterexamples.py
 # Shapes the IR models (frames, bindings, paths); CPython 3.15 only (template strings, PEP 798)
 python3.15 tests/difftest/ir_counterexamples.py
+# The declaration reader against scripts/build_typeshed_kb.py on typeshed and the fixtures
+python3.15 tests/library_types/differential.py --heki target/debug/heki
 # Generated documentation
 cargo build --release -p heki
 python3.15 scripts/build_docs.py --heki target/release/heki --check

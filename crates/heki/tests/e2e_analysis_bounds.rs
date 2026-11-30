@@ -24,7 +24,8 @@
 //! names from, the methods and parameters a private class's attributes are joined through, over a
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
 //! `raise` statements construct, the marks the class bodies around many nested methods pass on
-//! to them, and the receivers constructors inject, handed down a long chain of helpers.
+//! to them, the receivers constructors inject, handed down a long chain of helpers, and the
+//! re-exports and bases the declaration reader follows through library stubs.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -11636,5 +11637,119 @@ fn allowed_helpers_calling_each_other_share_one_budget_for_the_searches_past_the
     assert!(
         found.iter().all(|d| d["rule_code"] != "EFF201"),
         "{found:?}"
+    );
+}
+
+/// A standard-library stub tree of `builtins` and `modules`, and the rows the declaration
+/// reader gives for it (`heki dump-library-types --stdlib`).
+fn library_rows(name: &str, modules: &[(String, String)]) -> Vec<String> {
+    let p = Project::new(name);
+    let mut versions = String::from("builtins: 3.0-\n");
+    p.write("stdlib/builtins.pyi", "class object: ...\nclass int: ...\n");
+    for (module, source) in modules {
+        versions.push_str(&format!("{module}: 3.0-\n"));
+        p.write(&format!("stdlib/{module}.pyi"), source);
+    }
+    p.write("stdlib/VERSIONS", &versions);
+    let (code, out, err) = p.heki(&["dump-library-types", "stdlib", "--stdlib"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    out.lines().map(str::to_owned).collect()
+}
+
+/// `a` re-exports `b.X` and `b` re-exports `a.X`: the walk ends, and `X` names no class.
+#[test]
+fn a_re_export_cycle_across_two_stubs_gives_no_row() {
+    let rows = library_rows(
+        "reader_reexport_cycle",
+        &[
+            (
+                "a".to_owned(),
+                "from b import X as X\ndef make() -> X: ...\n".to_owned(),
+            ),
+            ("b".to_owned(), "from a import X as X\n".to_owned()),
+        ],
+    );
+    assert!(rows.iter().all(|r| !r.contains(".X")), "{rows:?}");
+    assert!(rows.contains(&"P\ta.make\tf".to_owned()), "{rows:?}");
+}
+
+/// A class re-exported down a chain of 64 modules: the spellings within
+/// `MAX_REEXPORT_DEPTH` (32) re-exports name it, the ones past it name nothing, whichever
+/// module is read first.
+#[test]
+fn a_re_export_chain_past_the_limit_gives_no_row() {
+    let mut modules = vec![("m0".to_owned(), "class X: ...\n".to_owned())];
+    for i in 1..=64 {
+        modules.push((
+            format!("m{i}"),
+            format!("from m{} import X as X\ndef make() -> X: ...\n", i - 1),
+        ));
+    }
+    let rows = library_rows("reader_reexport_chain", &modules);
+    for i in [1, 20, 32] {
+        assert!(rows.contains(&format!("A\tm{i}.X\tm0.X")), "m{i}: {rows:?}");
+        assert!(
+            rows.contains(&format!("F\tm{i}.make\tf\tm0.X")),
+            "m{i}: {rows:?}"
+        );
+    }
+    for i in [33, 40, 64] {
+        assert!(
+            !rows.iter().any(|r| r.starts_with(&format!("A\tm{i}.X\t"))),
+            "m{i}"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.starts_with(&format!("F\tm{i}.make\t"))),
+            "m{i}"
+        );
+    }
+}
+
+/// A chain of 80 classes each the base of the next: a class with at most `MAX_MRO_ENTRIES`
+/// (64) classes past it in its MRO has its `C` row, one with more none, and its members keep
+/// their rows.
+#[test]
+fn a_base_chain_past_the_limit_gives_no_mro_row() {
+    let mut source = String::from("class C0: ...\n");
+    for i in 1..=80 {
+        source.push_str(&format!(
+            "class C{i}(C{}):\n    def f{i}(self) -> int: ...\n",
+            i - 1
+        ));
+    }
+    let rows = library_rows("reader_base_chain", &[("m".to_owned(), source)]);
+    let mro = |i: usize| rows.iter().find(|r| r.starts_with(&format!("C\tm.C{i}\t")));
+    assert_eq!(mro(2).map(String::as_str), Some("C\tm.C2\tm.C1\tm.C0"));
+    assert_eq!(mro(64).map(|r| r.split('\t').count()), Some(66));
+    assert!(mro(65).is_none() && mro(80).is_none());
+    assert!(rows.contains(&"F\tm.C80.f80\tm\tbuiltins.int".to_owned()));
+}
+
+/// A stub module of 10,000 classes, each with a method and an attribute: the rows grow
+/// linearly, and the read stays within a linear bound of the same module `SCALE` times smaller.
+#[test]
+fn a_ten_thousand_class_stub_module_is_read_linearly() {
+    let module = |n: usize| {
+        let mut source = String::from("class Base:\n    def get(self) -> int: ...\n");
+        for i in 0..n {
+            source.push_str(&format!(
+                "class K{i}(Base):\n    size: int\n    def f(self) -> K{i}: ...\n"
+            ));
+        }
+        vec![("m".to_owned(), source)]
+    };
+    let timed = |name: &str, n: usize| {
+        let started = std::time::Instant::now();
+        let rows = library_rows(name, &module(n));
+        (rows.len(), started.elapsed())
+    };
+    let (small_rows, small) = timed("reader_classes_small", 1_000);
+    let (big_rows, big) = timed("reader_classes_big", 10_000);
+    assert_eq!(big_rows - 2, 10 * (small_rows - 2));
+    assert!(
+        big < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {big:?}"
     );
 }

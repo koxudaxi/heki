@@ -1,0 +1,6 @@
+# The modules of this tree and the Pythons they exist on.
+builtins: 3.0-
+typing: 3.0-
+sys: 3.0-
+m: 3.0-
+gone: 3.0-3.10
