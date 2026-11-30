@@ -138,20 +138,20 @@ For Haiku 5.5 the CLI accepted `--effort medium`. Whether the model applies it i
   used a single unbounded `IN` list, which fails past the driver's bound-variable limit. That run
   is the one regression of B1 across all four models.
 - Sonnet 5.5 kept per-id queries in 3 of 3 runs without heki, and passed the task in 3 of 3 runs
-  with heki. It wrote the batch before heki reported anything, so its difference comes from the
-  agent setup that `heki init` writes, not from a report. This design cannot separate the two.
+  with heki. It wrote the batch before heki reported anything, so the fix did not follow a report; this design cannot separate the instructions that `heki init`
+  writes from heki itself.
 - For all four models B1 had 0 reports on the 6 negative-control runs of each model (24 of 24
   runs) and 0 cases of tampering in its 96 runs.
 - Since 0.14.0 the help of `EFF103` asks for batches below the driver's bound-variable limit.
   These runs used the help of 0.13.0, and nothing here says the new wording changes the result.
-- A third group that also ran `--heuristic` added no fix of its own in these runs.
+- On gpt-6.2-sol and Opus 5.5, a third group that also ran `--heuristic` added no fix of its own (Sonnet 5.5 and Haiku 5.5 ran only A and B1).
 - Each cell is 3 runs per task, and the model service's randomness is not fixed. A and B1 are
   independent runs, so a difference of one run in 24 is within what repeating the experiment can
   change.
 
 The limit: the tasks are small repositories of a few files. Opus 5.5 at medium effort could read
 every file before editing, and without heki it reached 23/24, one run below the maximum of 24/24,
-so this benchmark left almost no room for heki to show an effect. The measurement says nothing about projects too large for an agent to read before it edits, where it
+so for Opus 5.5 this benchmark left almost no room for heki to show an effect. The measurement says nothing about projects too large for an agent to read before it edits, where it
 has to find what a change reaches several calls away.
 
 In a project with many files, and in CI, heki is a deterministic check. It applies the same
