@@ -6234,6 +6234,7 @@ impl<'a> Extractor<'a> {
                 kwargs,
                 is_awaited,
                 star_from,
+                synthesized,
             } => {
                 if crate::callgraph::is_private_name(method) {
                     self.summary.private_calls.insert(method.clone());
@@ -6320,7 +6321,7 @@ impl<'a> Extractor<'a> {
                     held: &held,
                     span,
                     member: (self.contracts)
-                        .is_some_and(|c| c.any_receiver_call(method))
+                        .is_some_and(|c| !synthesized && c.any_receiver_call(method))
                         .then_some(method.as_str()),
                 };
                 self.deep_copy(&callee, call.passed(), span);

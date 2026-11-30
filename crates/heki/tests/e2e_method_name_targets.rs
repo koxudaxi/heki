@@ -211,3 +211,47 @@ fn any_receiver_other_than_before_one_attribute_of_a_call_target_is_a_configurat
         );
     }
 }
+
+const COMPREHENSIONS: &str = r##"def listed(rows):
+    return [row for row in rows]
+
+
+def collected(rows):
+    return {row for row in rows}
+
+
+def unpacked(rows):
+    return [*row for row in rows]
+
+
+def merged(rows):
+    return {**row for row in rows}
+
+
+def written(rows):
+    out = []
+    out.append(rows)
+    return out
+
+
+def written_set(rows):
+    out = set()
+    out.add(rows)
+    return out
+"##;
+
+#[test]
+fn a_comprehension_element_is_no_call_of_the_attribute_it_is_lowered_to() {
+    let p = Project::new("method_name_targets_comprehensions");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\", \"EFF201\"]\n\n{}",
+            owners("['<any>.append', '<any>.add', '<any>.extend', '<any>.update']")
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/refs.py", COMPREHENSIONS);
+    let lines: Vec<u64> = reports(&p).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(lines, vec![19, 25], "{:?}", reports(&p));
+}
