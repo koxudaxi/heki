@@ -583,14 +583,14 @@ fn files_that_cannot_be_analyzed_are_excluded_and_the_baseline_is_written() {
     let config = p.read("heki.toml");
     assert!(
         config.contains(
-            "baseline = \"heki-baseline.toml\"\n# files that do not parse\nextend-exclude = [\"broken.py\", 'data/a\\[1\\].py']\n"
+            "baseline = \"heki-baseline.toml\"\n# files that do not parse\nextend-exclude = [\"broken.py\", \"data/a[[]1[]].py\"]\n"
         ),
         "{config}"
     );
     assert!(p.dir.join("heki-baseline.toml").exists());
     assert!(
         stderr.contains(
-            "heki.toml excludes 2 file(s) that do not parse (`extend-exclude`): broken.py, data/a\\[1\\].py\n"
+            "heki.toml excludes 2 file(s) that do not parse (`extend-exclude`): broken.py, data/a[[]1[]].py\n"
         ),
         "{stderr}"
     );

@@ -209,10 +209,16 @@ fn unparsable(root: &Path, errors: &[FileError]) -> Vec<String> {
             let rel = rel_posix(&e.path, root);
             let mut pattern = String::new();
             for c in rel.chars() {
-                if "\\*?[]{}".contains(c) {
-                    pattern.push('\\');
+                // A one-character class matches the character itself; unlike a backslash, it
+                // means the same on Windows, where a backslash separates path components.
+                if "*?[]{}".contains(c) {
+                    pattern.extend(['[', c, ']']);
+                } else {
+                    if c == '\\' {
+                        pattern.push('\\');
+                    }
+                    pattern.push(c);
                 }
-                pattern.push(c);
             }
             pattern
         })
