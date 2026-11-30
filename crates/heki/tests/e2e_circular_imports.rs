@@ -1433,6 +1433,11 @@ fn forms_of_using_the_import_system_decide_the_premise() {
                 OPEN_DYNAMIC,
             ),
             (
+                "a copy of sys.modules handed to a function that replaces a module",
+                "import sys\n\n\ndef apply(modules, loader):\n    modules[\"builtins\"].__import__ = loader\n\n\ndef replace(loader):\n    apply(sys.modules.copy(), loader)\n",
+                OPEN_DYNAMIC,
+            ),
+            (
                 "the builtins read by name",
                 "def first():\n    return __builtins__.len\n",
                 EXACT_TIER,

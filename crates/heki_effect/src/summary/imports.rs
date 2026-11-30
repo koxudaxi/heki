@@ -311,8 +311,14 @@ impl Extractor<'_> {
                 if values && self.iterates(var, kind) {
                     ImportUse::Escapes
                 } else {
+                    // The modules stay shared with the table: code handed the copy may change them.
+                    let handed_on = match kind {
+                        InstKind::Call { args, kwargs, .. }
+                        | InstKind::MethodCall { args, kwargs, .. } => passes(args, kwargs, var),
+                        _ => false,
+                    };
                     match self.table_use(SYS_MODULES, Some(values), var, kind) {
-                        ImportUse::Escapes => ImportUse::Keeps,
+                        ImportUse::Escapes if !handed_on => ImportUse::Keeps,
                         used => used,
                     }
                 }
