@@ -11886,6 +11886,16 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
             vec![Action::Create("tests/factories.py", String::new())],
         )
         .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "a setup script appears at the root and may ship any file",
+            vec![Action::Write("setup.py", "from setuptools import setup\n\nsetup()\n".to_owned())],
+        )
+        .absent(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the setup script is deleted",
+            vec![Action::Delete("setup.py")],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
     ];
     run_steps(s, &steps);
 }

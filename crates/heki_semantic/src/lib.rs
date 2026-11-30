@@ -981,14 +981,15 @@ impl<'a> Analyzer<'a> {
                         },
                     );
                     let span = Span::from(range);
-                    // A guard inside another of its kind adds nothing.
-                    let inside_main_guard = self
-                        .guards
-                        .iter()
-                        .rev()
-                        .find(|g| g.kind == GuardKind::MainGuard)
-                        .is_some_and(|g| g.span.end > span.start);
-                    if test.is_some_and(is_main_guard) && !inside_main_guard {
+                    // A main guard inside another adds nothing.
+                    if test.is_some_and(is_main_guard)
+                        && !self
+                            .guards
+                            .iter()
+                            .rev()
+                            .find(|g| g.kind == GuardKind::MainGuard)
+                            .is_some_and(|g| g.span.end > span.start)
+                    {
                         self.guards.push(Guard {
                             kind: GuardKind::MainGuard,
                             span,
