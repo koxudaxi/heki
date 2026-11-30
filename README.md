@@ -37,7 +37,7 @@ others.
 
 ⚡ Try it in your project's root, without installing: `uvx heki check`.
 
-⚡ Set it up: `uvx heki init` (experimental) writes the configuration and a baseline of today's
+⚡ Set it up: `uvx heki init` writes the configuration and a baseline of today's
 reports, so only new ones fail. Then follow [Try it in 5 minutes](#-try-it-in-5-minutes).
 
 🤖 With coding agents: in our runs, an edit that passed the tests, Ruff and strict mypy still sent one
@@ -210,8 +210,8 @@ Contract reports are heuristic, so they are warnings until the table sets `fail 
 See [Contracts](https://heki.koxudaxi.dev/configuration/#contracts) for every key. A coding agent
 can miss a rule written in its instructions, but not a contract that `heki check` enforces:
 
-- [`heki init`](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init-experimental)
-  (experimental) writes the configuration, a Ratchet baseline of today's reports, and the Agent
+- [`heki init`](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init)
+  writes the configuration, a Ratchet baseline of today's reports, and the Agent
   Skill and an `AGENTS.md` section in one run.
 - List `heki.toml` and `heki-baseline.toml` in `CODEOWNERS`: moving a wall takes a review.
 - With `allowance-reasons = "required"`, every exception in an `allowed-*` list comes from a
@@ -239,8 +239,8 @@ can miss a rule written in its instructions, but not a contract that `heki check
 
 ## 🚀 Try it in 5 minutes
 
-1. In your project's root (the directory with `pyproject.toml`), run `uvx heki init`
-   (experimental). It writes `heki.toml`, with the keys [`heki recommend`](https://heki.koxudaxi.dev/recommend/)
+1. In your project's root (the directory with `pyproject.toml`), run `uvx heki init`.
+   It writes `heki.toml`, with the keys [`heki recommend`](https://heki.koxudaxi.dev/recommend/)
    proposes commented out, and `heki-baseline.toml`, a
    [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) of today's reports so that only new ones fail.
    When you ask for it, it also installs the Agent Skill and adds a heki section to `AGENTS.md`
@@ -248,7 +248,7 @@ can miss a rule written in its instructions, but not a contract that `heki check
 
     ```console
     $ uvx heki init
-    heki init (experimental) in .: Enter takes the answer in capitals.
+    heki init in .: Enter takes the answer in capitals.
     Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
     Run heki recommend and add the keys it proposes to heki.toml, commented out? [Y/n]
     heki check reports 3 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
@@ -261,7 +261,7 @@ can miss a rule written in its instructions, but not a contract that `heki check
     ```
 
     `uvx heki init --yes` takes the default answers, and `--yes --skill claude-code --agents-md`
-    also sets up the coding agents. [`heki init`](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init-experimental)
+    also sets up the coding agents. [`heki init`](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init)
     lists what it writes and its options.
 
 2. Run `uvx heki check`. An exact error, like `MUT114` above, fails the run (exit code 1). Warnings
@@ -357,10 +357,12 @@ code-scanning alerts, a local hook, and how to check only the files a pull reque
 On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, the exact rules that
 run by default, the format of the Ratchet baseline, the contract tables `write-owners`,
 `read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and `effect-boundaries` with
-`fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats. A
-change to one of them is listed under "Breaking changes" in the release notes. The experimental
-features can change in any release: `heki recommend`, `heki inspect`, `heki skill`,
-`--generate-prompt`, and the rules marked experimental
+`fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats, and
+`heki init`: its questions, its options, the files it writes, its exit codes, and its refusal to
+replace a file without `--force`. A change to one of them is listed under "Breaking changes" in
+the release notes. The experimental features can change in any release: `heki recommend`,
+`heki inspect`, `heki skill`, `--generate-prompt`, the keys `heki init` proposes and the Agent
+Skill it installs, and the rules marked experimental
 ([the list](https://heki.koxudaxi.dev/experimental/)).
 
 ## 📚 Documentation

@@ -6,12 +6,11 @@ Experimental features can still change in behavior or precision, or be removed, 
 
 An experimental rule is never enabled by default: it runs only when `select` or `extend-select` names its code or name, and `heki check` then reports it like any other rule. `heki rule <CODE>` and the rule's page say that it is experimental.
 
-On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, the exact rules that run by default, the format of the Ratchet baseline, the contract tables `write-owners`, `read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and `effect-boundaries` with `fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats. A change to one of them is listed under "Breaking changes" in the release notes. See [Adopting heki](adoption.md#stability-on-the-way-to-10).
+On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, the exact rules that run by default, the format of the Ratchet baseline, the contract tables `write-owners`, `read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and `effect-boundaries` with `fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats, and `heki init`: its questions, its options, the files it writes, its exit codes, and its refusal to replace a file without `--force`. A change to one of them is listed under "Breaking changes" in the release notes. See [Adopting heki](adoption.md#stability-on-the-way-to-10).
 
 | ID | Kind | Target | Since | Tracking |
 | -- | ---- | ------ | ----- | -------- |
 | `cli-option.generate-prompt` | cli-option | `heki check --generate-prompt` | 0.2.2 | - |
-| `command.init` | command | `heki init` | 0.12.0 | - |
 | `command.inspect` | command | `heki inspect` | 0.2.1 | - |
 | `command.recommend` | command | `heki recommend` | 0.2.2 | - |
 | `command.skill` | command | `heki skill` | 0.2.5 | - |
@@ -40,14 +39,6 @@ On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, th
 - **Since:** 0.2.2
 
 What the prompt holds and how it says it can still change as it is tried with models, and so can its JSON object, whose schema `heki check --output-format-json-schema generate-prompt` prints; the object's `version` changes when a field is removed or changes meaning.
-
-## `command.init`
-
-- **Kind:** command
-- **Target:** `heki init`
-- **Since:** 0.12.0
-
-Its questions, their defaults, and the files it writes can still change as projects try it; the keys it adds follow `heki recommend`, and the skill and the agents' instructions follow `heki skill`.
 
 ## `command.inspect`
 

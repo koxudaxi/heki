@@ -11,8 +11,7 @@ use std::process::Stdio;
 
 /// An exact `EFF101` error: `heki check` fails on it.
 const BLOCKING: &str = "import time\n\nasync def handler():\n    time.sleep(1)\n";
-const DOCS: &str =
-    "https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init-experimental";
+const DOCS: &str = "https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init";
 const HEADER: &str = "# heki settings: https://heki.koxudaxi.dev/configuration/\n";
 const NEXT: &str = "Next: `heki check`, and `heki recommend` for what else fits the project.\n";
 /// The last line of the comment above the keys `heki recommend` proposes.
@@ -334,7 +333,7 @@ fn the_baseline_question_is_asked_only_when_heki_check_reports_something() {
     let (code, _, stderr) = answered(&p, &["--no-recommend"], "\n\n");
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("heki init (experimental) in .: Enter takes the answer in capitals.\nWrite the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] Set up coding agents (the Agent Skill, AGENTS.md)? [y/N] Created heki.toml\n"),
+        stderr.starts_with("heki init in .: Enter takes the answer in capitals.\nWrite the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] Set up coding agents (the Agent Skill, AGENTS.md)? [y/N] Created heki.toml\n"),
         "{stderr}"
     );
     assert!(!p.dir.join("heki-baseline.toml").exists());
@@ -347,7 +346,7 @@ fn the_baseline_question_is_asked_only_when_heki_check_reports_something() {
     let (code, _, stderr) = answered(&p, &["--no-recommend"], "\n");
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("heki init (experimental) in .: Enter takes the answer in capitals.\nSet up coding agents (the Agent Skill, AGENTS.md)? [y/N] Created heki.toml\n"),
+        stderr.starts_with("heki init in .: Enter takes the answer in capitals.\nSet up coding agents (the Agent Skill, AGENTS.md)? [y/N] Created heki.toml\n"),
         "{stderr}"
     );
 }
@@ -363,7 +362,7 @@ fn the_answers_choose_what_is_written() {
     let (code, stdout, stderr) = answered(&p, &[], "maybe\nn\nno\n\nY\n\n\nyes\n");
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
     let prompts = [
-        "heki init (experimental) in .: Enter takes the answer in capitals.\n",
+        "heki init in .: Enter takes the answer in capitals.\n",
         "Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] Answer y or n.\n",
         "Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] ",
         "Run heki recommend and add the keys it proposes to pyproject.toml, commented out? [Y/n] ",

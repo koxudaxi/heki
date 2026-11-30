@@ -326,8 +326,10 @@ def experimental_page(registry: dict, rules: list[dict]) -> str:
         "exact rules that run by default, the format of the Ratchet baseline, the contract tables "
         "`write-owners`, `read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and "
         "`effect-boundaries` with `fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, "
-        "and `github` output formats. A change to one of them is listed under \"Breaking changes\" "
-        "in the release notes. See [Adopting heki](adoption.md#stability-on-the-way-to-10).",
+        "and `github` output formats, and `heki init`: its questions, its options, the files it "
+        "writes, its exit codes, and its refusal to replace a file without `--force`. A change to "
+        "one of them is listed under \"Breaking changes\" in the release notes. See "
+        "[Adopting heki](adoption.md#stability-on-the-way-to-10).",
         "",
         "| ID | Kind | Target | Since | Tracking |",
         "| -- | ---- | ------ | ----- | -------- |",
