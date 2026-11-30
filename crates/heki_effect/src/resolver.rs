@@ -928,6 +928,10 @@ pub struct ClassDecl {
     /// ([`ProjectDecls::constructed_value`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub init_params: Box<[(Box<str>, u8)]>,
+    /// The attributes of [`Self::init_params`] that no other code of the module stores, through
+    /// any receiver or name (`ProjectDecls::init_holds_given`), sorted.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub init_alone: Box<[Box<str>]>,
     /// What the class's own body and methods store in its attributes (`attr = [...]` in the
     /// body, `self.attr = ...` in a method): `Some` when every store is a small display that
     /// none of them grows (`heki_ir::FnIndex::stored_display`), `None` when an attribute is
@@ -5611,6 +5615,30 @@ impl ProjectDecls {
         inherited && outside.next().is_some_and(|c| in_place(c))
     }
 
+    /// What a value of the project `TypedDict` `class` holds at the constant key `key` gives, when
+    /// a class body along its MRO declares it: the key's annotation. A subclass cannot declare
+    /// the key again with another type (PEP 589), so a value with more keys, open classes
+    /// included, holds the same.
+    pub(crate) fn typed_dict_item(
+        &self,
+        class: &str,
+        key: impl FnOnce() -> Option<String>,
+    ) -> Option<Ty> {
+        let class = self.canonical(class);
+        if !self.is_typed_dict(&class) {
+            return None;
+        }
+        let key = key()?;
+        let declares = |c: &String| {
+            self.is_typed_dict(c) && self.class(c).is_some_and(|d| d.members.contains(&key))
+        };
+        if !self.mro(&class).iter().any(declares) {
+            return None;
+        }
+        self.member_type(&class, &key, false)
+            .and_then(|t| self.declared_ty(&t))
+    }
+
     /// The keys a value of the project `TypedDict` `class` holds, sorted: the names the class
     /// bodies along its MRO declare ([`ClassDecl::members`]; a `TypedDict` body declares its keys
     /// and nothing else). `None` when such a value may hold keys none of them names or heki
@@ -7377,11 +7405,13 @@ impl ProjectDecls {
                 Args::Returns(r) if r.obj().is_some_and(|r| self.nullable_type_name(&r.class)) => {
                     Args::None
                 }
-                // Arguments of a class no attribute of which a type parameter types.
+                // Arguments of a project class no attribute of which a type parameter types; a
+                // library class keeps them for what its stubs type with its parameters
+                // (`re.Match[str]`: `group()` gives a `str`, `crate::stub_types`).
                 Args::TypeArgs(_)
                     if self
                         .class(&class)
-                        .is_none_or(|decl| decl.param_attrs.is_empty()) =>
+                        .is_some_and(|decl| decl.param_attrs.is_empty()) =>
                 {
                     Args::None
                 }

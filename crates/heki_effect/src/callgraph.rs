@@ -2045,10 +2045,7 @@ pub(crate) fn arrival<'f>(
     site: &CallSite,
     bc: &BoundCallee,
 ) -> Arrival<'f> {
-    let own = site.provider(bc).map(|(param, line)| Need {
-        param,
-        provider: Arc::clone(line),
-    });
+    let own = site.provider(bc);
     // What runs whatever the callee's parameters are runs at the call when the callee runs.
     let runs_with_callee = |tail| match &own {
         Some(need) => Arrival::Provided(vec![(vec![need.clone()], tail)]),
@@ -2066,15 +2063,34 @@ pub(crate) fn arrival<'f>(
         let mut needs: Vec<Need> = Vec::new();
         for need in &way.needs {
             let arg = bc.params.get(usize::from(need.param));
+            if let Some(field) = need.field.as_deref() {
+                // What the argument's construction bound there decides; a parameter of the
+                // caller as itself leaves it to the caller's callers. A field of a field is
+                // not followed: the way runs.
+                let held = arg.and_then(|a| a.held.iter().find(|h| &*h.attr == field));
+                if let Some(held) = held {
+                    if !held.classes.iter().any(|c| need.provider.related(c)) {
+                        continue 'ways;
+                    }
+                } else if let Some(&(param, None)) = arg.and_then(|a| a.param.as_ref()) {
+                    needs.push(Need {
+                        param,
+                        field: Some(field.into()),
+                        provider: Arc::clone(&need.provider),
+                    });
+                }
+                continue;
+            }
             if let Some(exact) = arg.filter(|a| a.exact).and_then(|a| a.class.as_deref()) {
                 if !exact.derives_from(&need.provider) {
                     continue 'ways;
                 }
             } else if need.param == 0 && receiver.is_some_and(|r| !need.provider.related(r)) {
                 continue 'ways;
-            } else if let Some(&(param, None)) = arg.and_then(|a| a.param.as_ref()) {
+            } else if let Some((param, field)) = arg.and_then(|a| a.param.as_ref()) {
                 needs.push(Need {
-                    param,
+                    param: *param,
+                    field: field.as_deref().map(Box::from),
                     provider: Arc::clone(&need.provider),
                 });
             }

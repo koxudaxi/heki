@@ -732,10 +732,10 @@ def run_catalog_first() -> object:
 
 /// What a module variable does not type: a variable its stub annotates with no class
 /// (`Final` alone), one of a library outside the standard library, one a project module
-/// replaces (in `pkg/tee.py`), through which the call may reach another object, one of either
-/// of two classes (`opcode.opmap`), and an item of
-/// an instance of a class that is no generic container, whose type arguments are not kept
-/// (`os.environ`, an `os._Environ[str]`), as for an annotation.
+/// replaces (in `pkg/tee.py`), through which the call may reach another object, and one of either
+/// of two classes (`opcode.opmap`). An item of an instance of a library class that is no generic
+/// container takes its class from the type arguments the annotation keeps (`os.environ`, an
+/// `os._Environ[str]`, holds `str` items).
 const MODULE_VARIABLE_LIMITS: &str = r#"import lzma
 import opcode
 import os
@@ -761,7 +761,7 @@ def either_class() -> object:
 
 
 def environment_item() -> str:
-    return os.environ["HOME"].upper()  # unresolved
+    return os.environ["HOME"].upper()
 "#;
 
 /// The diagnostics of a project of `files` under `config`.

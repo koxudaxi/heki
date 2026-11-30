@@ -178,6 +178,10 @@ alias, and up to three that different assignments join), and project `Protocol`s
 A call on what a builtin or standard-library call returns resolves too, so `text.strip().lower()`,
 `shlex.split(line)[0].upper()`, and `datetime.now().date().isoformat()` are followed to the end.
 The result types come from typeshed's stubs, read when heki is built, so a run needs no stubs.
+The stubs of a few libraries are bundled the same way (`dateutil`, `docutils`, `jsonschema`,
+`openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six`, `tensorflow`), for the releases their
+stubs describe (assumption R10), so `parser.isoparse(text).isoformat()` and
+`load_workbook(path).copy_worksheet(sheet).title` resolve too; they give types only, never effects.
 heki infers:
 
 - the result of a method or function (`str.strip` returns `str`, `shlex.split` a `list[str]`),
@@ -209,8 +213,8 @@ heki infers:
 
 Its limits: a method with several overloads gets the join of their results, and no result when
 one is `Any`, `object`, or a type variable of the function itself, so `d.get(key).upper()` on a
-`dict` stays unresolved, as does `json.loads(text).get(...)`. Nothing from a package outside the
-standard library is typed.
+`dict` stays unresolved, as does `json.loads(text).get(...)`. Apart from the nine libraries
+whose stubs are bundled, nothing from a package outside the standard library is typed.
 
 A call the stubs resolve is a call of a library function by name: the catalog answers for the
 method of the declared class by its exact name (`typing.TextIO.write`), and a method it does not

@@ -168,7 +168,9 @@ A call on the result of a builtin or standard-library call is followed too
 stubs: heki infers a method's or function's result, a library attribute, a module variable
 (`sys.stdout.write(...)`, `logging.root`), an enumeration member and its value, and a `match` class
 pattern's subject. It stays unresolved where overloads join to no single type
-(`d.get(key).upper()`) and for packages outside the standard library
+(`d.get(key).upper()`) and for packages outside the standard library, except nine whose typeshed
+stubs are bundled too (`dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`,
+`setuptools`, `six`, `tensorflow`; types only, never effects)
 ([How a call is resolved](scope.md#how-a-call-is-resolved)).
 
 `heki check --fix` applies an `OPT` rewrite only when it proves, under CPython's semantics, that
