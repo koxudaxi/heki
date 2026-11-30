@@ -11,9 +11,9 @@ use super::binding::{self, Arguments, Bound};
 use super::sentinels::{init_left_on, module_read, named_value};
 use super::stores::{AttrName, AttrOp, attr_op};
 use super::{
-    CHA_CANDIDATE_LIMIT, ClassBinding, FunctionDecl, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES,
-    PassedFlag, ProjectDecls, ReadOnlyKind, Symbol, TypeCtx, dataclass_decorator, decorator_parts,
-    note, qualifiers, unquote,
+    CHA_CANDIDATE_LIMIT, CallableAnnotation, CallableSite, ClassBinding, FunctionDecl, ModuleDecls,
+    NAMED_TUPLE_BASES, PLAIN_BASES, PassedFlag, ProjectDecls, ReadOnlyKind, Symbol, TypeCtx,
+    dataclass_decorator, decorator_parts, note, qualifiers, unquote,
 };
 use crate::ModuleInput;
 use crate::infer::Inferred;
@@ -72,10 +72,6 @@ pub struct InitField {
     /// to, which [`ProjectDecls::constructor_fields`] reads when the transform lists its callee.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub specifier: Option<Box<Specifier>>,
-    /// The classes the field's `Callable[[A, B], R]` annotation gives the parameters of a lambda
-    /// passed for it ([`ModuleDecls::callable_classes`]; empty for another annotation).
-    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
-    pub callable: super::CallableClasses,
 }
 
 impl InitField {
@@ -148,18 +144,25 @@ pub enum FieldDefault {
 /// reads (`__getattr__`, `__getattribute__`).
 pub(super) fn init_fields(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let stores = GlobalStores::of(&input.ir.functions);
-    let found: Vec<(String, InitFields)> = input
+    let found: Vec<(String, InitFields, Vec<CallableAnnotation>)> = input
         .ir
         .functions
         .iter()
         .filter(|f| f.is_class_body)
-        .filter_map(|body| Some((body.qualname.clone(), class_fields(body, decls, &stores)?)))
+        .filter_map(|body| {
+            let (fields, callable) = class_fields(body, decls, &stores)?;
+            Some((body.qualname.clone(), fields, callable))
+        })
         .collect();
-    for (qualname, fields) in found {
+    // The `Callable[[A, B], R]` fields of the definition whose fields the class keeps.
+    let mut callable_fields = BTreeMap::new();
+    for (qualname, fields, callable) in found {
         if let Some(c) = decls.classes.get_mut(&qualname) {
             c.init_fields = Some(Box::new(fields));
+            callable_fields.insert(qualname, callable);
         }
     }
+    decls.add_callable_annotations(callable_fields.into_values().flatten());
     init_params(input, decls);
 }
 
@@ -249,7 +252,7 @@ fn class_fields(
     body: &IrFunction,
     decls: &ModuleDecls,
     stores: &GlobalStores<'_>,
-) -> Option<InitFields> {
+) -> Option<(InitFields, Vec<CallableAnnotation>)> {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let class = decls.classes.get(&body.qualname)?;
     let named_tuple = class
@@ -303,6 +306,7 @@ fn class_fields(
         }
     }
     let mut fields: Vec<InitField> = Vec::new();
+    let mut callable = Vec::new();
     for ann in &body.local_annotations {
         if ann.target.contains('.') {
             continue;
@@ -339,13 +343,21 @@ fn class_fields(
             kw_only: kw_only || field_kw_only,
             default,
             specifier,
-            callable: (decls.callable_classes(&ann.annotation)).unwrap_or_default(),
         });
+        if let Some(classes) = decls.callable_classes(&ann.annotation) {
+            callable.push(CallableAnnotation {
+                site: CallableSite::Field,
+                owner: body.qualname.as_str().into(),
+                name: ann.target.as_str().into(),
+                classes,
+            });
+        }
     }
-    Some(InitFields {
+    let fields = InitFields {
         by,
         fields: fields.into_boxed_slice(),
-    })
+    };
+    Some((fields, callable))
 }
 
 /// Whether a `dataclass_transform` may build the class `class` (whose body is `body`): it has
