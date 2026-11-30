@@ -68,7 +68,7 @@ every exact group, and `--focus types --diff` prints them as a patch
 - **Contract entries that match nothing**: the entries of the contracts configured now that name
   no definition, attribute, method, or `__dict__` key in the analyzed files, with the existing
   names like each, as `heki check` warns about them
-  ([Entries that match nothing](configuration.md#entries-that-match-nothing)). They are listed
+  ([Entries that match nothing](contracts/governance.md#entries-that-match-nothing)). They are listed
   whatever `lint.unmatched-contract-entries` says, and the section is left out when there is
   none.
 - **What keeps reports heuristic**: the heuristic reports of exact claims (the heuristic reports

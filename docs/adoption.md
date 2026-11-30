@@ -85,7 +85,7 @@ extend-select = [
 | [`EFF117`](rules/unlocked-write-of-guarded-state.md) | heuristic | changes state its threads share without the lock its other writers hold; it is not opt-in and runs with `--heuristic` |
 
 Their reports can be wrong about the code: they are printed, and fail the run only with
-`fail-on = "warning"`. A [contract](configuration.md#contracts) can make its own reports fail it with
+`fail-on = "warning"`. A [contract](contracts/index.md) can make its own reports fail it with
 `fail = true`, and `fail = ["IMP101"]` in `[tool.heki.lint]` does so for the reports of the rules it lists. Before adding a rule, [`heki recommend`](recommend.md) counts the reports
 it would add on your code ("Rules worth enabling here"). `relax-async-in-tests`, on by default,
 leaves `EFF101`, `EFF105`, and `EFF106` out of test code.
@@ -192,7 +192,7 @@ fail = true
   `heki check`, with the baseline `heki.toml` names, when the agent is about to end its turn,
   and sends a failing report back to it.
 
-[Contracts](configuration.md#contracts) has every key, and
+[Contracts](contracts/index.md) has every key, and
 [Coding Agents](coding-agents.md#architecture-rules-with-agents) the instructions for the agent.
 [The whole setup, end to end](coding-agents.md#the-whole-setup-end-to-end) adds the GitHub Actions
 workflow that compares a pull request with its base branch, the Stop hook, and the skill.
@@ -245,7 +245,7 @@ The recorded set can only shrink:
 
 To record new findings on purpose, delete the baseline and record it again.
 
-A contract with [`baseline = "never"`](configuration.md#keeping-a-contract-out-of-the-baseline)
+A contract with [`baseline = "never"`](contracts/governance.md#keeping-a-contract-out-of-the-baseline)
 keeps its reports out of the baseline: `--update-baseline` writes no entry for them, and an entry
 that holds only them is a configuration error.
 
@@ -430,7 +430,7 @@ report cannot be told from the code after it, so:
 - With a baseline, every regression is shown and fails the run, wherever it is (see below).
 - A configuration file can change any report, so naming one (`pyproject.toml`, `heki.toml`,
   `.heki.toml`, or `hatch.toml` at the root, a file the configuration
-  [includes](configuration.md#several-configuration-files), the summary snapshot, the baseline)
+  [includes](contracts/governance.md#several-configuration-files), the summary snapshot, the baseline)
   shows every report, as a run without `--touched` does: a contract added to `heki.toml` is checked in the
   whole project.
 
@@ -557,7 +557,7 @@ a failure only when the step fails on it. Warnings and heuristic reports do not 
 by default a heuristic report of an `error` rule is a `warning` annotation. `fail-on =
 "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes them fail it, as in pre-commit,
 and the heuristic `error` is then an `error` annotation; so are the reports of a contract with
-[`fail = true`](configuration.md#failing-on-a-contract) and of a rule
+[`fail = true`](contracts/index.md#failing-on-a-contract) and of a rule
 [`lint.fail`](configuration.md#rule-selection-toolhekilint) names. The JSON, SARIF, and text
 formats give each report its severity.
 
@@ -580,7 +580,7 @@ pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 ```
 
 `'*.toml'` takes in every configuration file, also one listed in
-[`include`](configuration.md#several-configuration-files) under another name; heki passes over a
+[`include`](contracts/governance.md#several-configuration-files) under another name; heki passes over a
 TOML file that is not part of its configuration. `--diff-filter=d` leaves out deleted files, and
 `xargs -r` skips the run when no Python, stub, or TOML file changed. A path that names no
 analyzed file (a typo, a file outside the analyzed directories, an excluded one) is named in a
@@ -651,7 +651,7 @@ JSON file, next to any `--output-format`:
   compares. Compare the entries as a multiset of those four fields: one removed entry does not
   offset an added one.
 - `directive.kind` is `heki-ignore`, `heki-ignore-bare`, `noqa-code`, `noqa-bare`, or `decorator`
-  (a decorator a contract's [`exempt-decorators`](configuration.md#exempting-decorators) lists,
+  (a decorator a contract's [`exempt-decorators`](contracts/governance.md#exempting-decorators) lists,
   at the decorator). When several suppressions on a line hide the same report, the first one in
   the source is named.
 - Only reports that a suppression hid are listed. A `# noqa: F401` that Ruff reads hides no heki
@@ -706,7 +706,7 @@ Skill it installs, and the rules marked experimental
    `lint.heuristic = true` (or `--heuristic`), or name the ones you want in `extend-select`.
    Their reports can be wrong about the code, and every output labels them `heuristic`
    ([Rule Precision](precision.md)).
-3. Declare [contracts](configuration.md#contracts) for the shared state and the operations you
+3. Declare [contracts](contracts/index.md) for the shared state and the operations you
    care about, and effect boundaries for the code that must stay pure. `MUT201`, `MUT203`,
    `MUT204`, `MUT208`, and `EFF201` report nothing until a contract exists.
 4. Enable the opt-in rules where they matter:
