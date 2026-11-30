@@ -4198,6 +4198,13 @@ def test_other(run): ...
   `patch.dict` changes the container's items in place, and `setenv` and `delenv` write the
   entry of `os.environ` they name, as `setitem(os.environ, ...)` and `delitem(os.environ, ...)`
   do.
+- An argument passed by keyword counts as the one in its position
+  (`mock.patch(target="pkg.api.run")`, `monkeypatch.setattr(pkg.api, name="run", value=f)`,
+  `monkeypatch.setenv(name="DEBUG", value="1")`).
+- `patch.dict(d, values)` stores items into `d` as a subscript store does: into a namespace
+  (`vars(obj)`, `obj.__dict__`, `vars(module)`), the names the keys of `values` and the
+  keywords give; into a container of unknown class, items heki cannot tie (an unresolved
+  write).
 - A dotted string names its object by the longest prefix that is a module of the project, then
   attributes, as pytest and `mock` resolve it: `"pkg.api.run"` is the `run` of `pkg.api`, and
   `"pkg.api.Client.send"` the class attribute `send` of `pkg.api.Client`. A string whose

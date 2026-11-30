@@ -3663,8 +3663,10 @@ A table `[[patches]]` (`heki_kb::Patch`) names the library calls that replace an
 item of another object (`pytest.MonkeyPatch.setattr`, `unittest.mock.patch.object`,
 `pytest_mock.MockerFixture.spy`): `writes` says what (`attribute`, `attributes` for the keywords
 of `patch.multiple`, `item`, `items` changed in place), `deletes` a deletion, `object`, `name`,
-and `value` the positions of the object, the attribute name or item key, and the value
-(`value-keyword`: `new`), `container` the library container an `item` row changes when the call
+and `value` the positions of the object, the attribute name or item key, and the value (the
+mapping of `patch.dict`), `parameters` the names of the positional parameters in order, so that
+an argument passed by keyword takes its position (`mock.patch(target="pkg.api.run", new=f)`),
+`container` the library container an `item` row changes when the call
 takes none as an argument (`MonkeyPatch.setenv` and `delenv` change `os.environ`), `dotted` the
 spelling naming both by a string (`target`, and the
 value's position there), and `patcher` a call making a patcher, applied by a `with` or a

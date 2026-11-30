@@ -1784,7 +1784,7 @@ def plain_object(obj: object) -> None:
 
 def computed(model: DataModel, name: str) -> None:
     object.__setattr__(model, name, 1)
-    model.__dict__.update({})
+    model.__dict__.update({name: 1})
     model.__dict__.popitem()
     model.__dict__.pop(name)
     del model.__dict__[name]

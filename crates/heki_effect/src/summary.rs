@@ -10261,13 +10261,16 @@ impl<'a> Extractor<'a> {
             let writes = patches::patch_writes(patch, &args, &kwargs, string);
             for write in writes {
                 let items = matches!(write, PatchWrite::Items { .. });
-                let (PatchWrite::Attr { holder, name, .. } | PatchWrite::Items { holder, name }) =
-                    write;
+                let (PatchWrite::Attr { holder, name, .. }
+                | PatchWrite::Items { holder, name, .. }) = write;
                 let name = match name {
                     Name::Arg(a) => constant(a),
                     name => name.named(),
                 };
                 let holder = match holder {
+                    // A namespace (`vars(pkg.api)`, `pkg.api.__dict__`) whose names the
+                    // decorator's text does not give: an unresolved write.
+                    Holder::Arg(a) if items && namespace_text(a) => Holder::Unknown,
                     Holder::Arg(a) => module
                         .resolve_dotted(a, false)
                         .map_or(Holder::Unknown, Holder::Dotted),
@@ -10336,14 +10339,39 @@ impl<'a> Extractor<'a> {
             PatchWrite::Attr { holder, name, .. } => {
                 self.named_patch(&holder, name.named().as_deref(), kind, span);
             }
+            // `patch.dict(d, values, k=v)` stores items into a container known to hold them, as
+            // subscript stores do: into a namespace, the names `values` and the keywords give;
+            // into a container of unknown class, items heki cannot tie.
             PatchWrite::Items {
                 holder: Holder::Arg(obj),
+                values,
+                keys,
                 ..
-            } => {
-                let key = (None, EntryKey::Written);
-                self.container_mut(obj, "update", true, None, key, span);
-            }
-            PatchWrite::Items { holder, name } => {
+            } => match self.dict_of.get(&obj).cloned() {
+                Some(owner) => {
+                    let keys = keys.into_iter().map(|key| match key {
+                        Name::Named(key) => AttrName::Named(key.into()),
+                        _ => AttrName::Unknown,
+                    });
+                    let names: Vec<AttrName<'_>> = values
+                        .map(|v| self.update_keys(v))
+                        .into_iter()
+                        .chain(keys)
+                        .collect();
+                    for name in names {
+                        self.write_named(owner.clone(), &name, false, WriteKind::DictDirect, span);
+                    }
+                }
+                None => {
+                    if self.unknown_class(obj) {
+                        let kind = WriteKind::ContainerMut;
+                        self.unresolved(Unresolved::Items(None), Some(obj), kind, span);
+                    }
+                    let key = (None, EntryKey::Written);
+                    self.container_mut(obj, "update", true, None, key, span);
+                }
+            },
+            PatchWrite::Items { holder, name, .. } => {
                 let kind = WriteKind::ContainerMut;
                 self.named_patch(&holder, name.named().as_deref(), kind, span);
             }
@@ -10413,7 +10441,7 @@ impl<'a> Extractor<'a> {
                 for write in writes {
                     self.patch_write(write, patch.deletes, span);
                 }
-                if let Some((container, key)) = patches::patch_item(patch, args) {
+                if let Some((container, key)) = patches::patch_item(patch, args, &kwargs) {
                     let key_const = self.resolved_str(key);
                     match container {
                         ItemContainer::Arg(container) => {
@@ -11932,4 +11960,11 @@ struct HandedRun<'d> {
     value: VarId,
     called: Option<bool>,
     members: Vec<(&'d str, bool)>,
+}
+
+/// Whether the argument text `text` spells the namespace of an object (`vars(pkg.api)`,
+/// `pkg.api.__dict__`).
+fn namespace_text(text: &str) -> bool {
+    let text = text.trim();
+    text.ends_with(".__dict__") || text.starts_with("vars(") && text.ends_with(')')
 }
