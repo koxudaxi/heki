@@ -12,7 +12,7 @@
 use super::Callee;
 use super::binding;
 use super::forwarded::{self, ForwardingCall};
-use super::{CapturedParams, FunctionDecl, ModuleDecls, ProjectDecls};
+use super::{CapturedParams, FunctionDecl, FunctionItems, ModuleDecls, ProjectDecls};
 use super::{func_qualname, is_any_module, is_summarized_function};
 use crate::{FuncKey, ModuleInput};
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, KeySet, Or, Sparse, Visit, fixpoint, reach};
@@ -20,6 +20,7 @@ use heki_ir::{InstKind, IrFunction, ModuleIr, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The owner of the budget of a module's [`complete`].
 const OWNER: &str = "heki_effect::resolver::handed";
@@ -101,6 +102,7 @@ pub(super) fn record(
         }
     }
     // The definitions of one qualname share a declaration: it calls what any of them calls.
+    let mut called_items: BTreeMap<&str, BTreeSet<CalledItem>> = BTreeMap::new();
     for (qualname, own) in found {
         let decl =
             (decls.functions.get_mut(qualname)).expect("pass 1 declares every summarized function");
@@ -113,12 +115,17 @@ pub(super) fn record(
         let kept = decl.calls_members.take().map(Vec::from).unwrap_or_default();
         let members: KeySet<CalledMember> = kept.into_iter().chain(own.members).collect();
         decl.calls_members = boxed_members(&members);
-        if !own.items.is_empty() {
-            let kept = decls.calls_items(qualname).iter().cloned();
-            let items: KeySet<CalledItem> = kept.chain(own.items).collect();
-            decls.set_calls_items(qualname, items.iter().cloned().collect());
-        }
+        called_items.entry(qualname).or_default().extend(own.items);
     }
+    decls.set_called_items(
+        called_items
+            .into_iter()
+            .filter(|(_, items)| !items.is_empty())
+            .map(|(qualname, items)| FunctionItems {
+                qualname: qualname.into(),
+                items: items.iter().cloned().collect(),
+            }),
+    );
 }
 
 /// [`FunctionDecl::calls_members`] of a set of members: `None` for none.

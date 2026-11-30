@@ -737,6 +737,15 @@ def maybe_on(fn, enabled: bool):
     return maybe(fn, enabled)
 
 
+def never_on(fn):
+    return maybe(fn, False)
+
+
+def calls_other_and_hands_on(fn, other):
+    other()
+    return call(fn)
+
+
 def choose_on(fn, enabled: bool):
     if not enabled:
         fn = noop
@@ -795,11 +804,13 @@ from pkg.path_helpers import (
     call,
     call_async,
     called_and_handed_on,
+    calls_other_and_hands_on,
     choose,
     choose_on,
     copied,
     hand_on,
     maybe_on,
+    never_on,
     recursing,
     maybe,
     run_async,
@@ -843,6 +854,14 @@ async def always() -> int:
 
 async def handed_on() -> int:
     return hand_on(fetch)
+
+
+async def handed_on_never() -> None:
+    never_on(fetch)
+
+
+async def handed_on_beside_another_call() -> int:
+    return calls_other_and_hands_on(fetch, maybe_fetch)
 
 
 async def handed_on_off() -> None:
@@ -915,6 +934,14 @@ fn a_handed_function_runs_on_the_paths_of_the_helpers_call() {
         r("handed_on", "pkg.path_callers.fetch, exact"),
         // The helper's own call needs no test; the call handing the function on adds a test.
         r("handed_on_and_called", "pkg.path_callers.fetch, exact"),
+        // Another parameter the helper calls does not change what it hands on.
+        r(
+            "handed_on_beside_another_call",
+            "pkg.path_callers.fetch, exact",
+        ),
+        // A call the second helper makes under a test that cannot hold gives no facts: the report stays
+        // what it was.
+        r("handed_on_never", "pkg.path_callers.fetch, heuristic"),
         r("handed_on_one_branch", "pkg.path_callers.fetch, heuristic"),
         // A helper of the second helper's own call-graph component adds no facts.
         r("handed_on_recursively", "pkg.path_callers.fetch, heuristic"),

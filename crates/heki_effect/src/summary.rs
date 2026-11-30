@@ -9090,10 +9090,10 @@ impl<'a> Extractor<'a> {
                             .is_some_and(|value| ran(self, Handing::Param { value, awaited }));
                         items = items.map(|all| all && complete);
                     }
-                    let called = match (called, items) {
-                        (Some(a), Some(b)) => Some(a && b),
-                        (a, b) => a.or(b),
-                    };
+                    let called = (called.zip(items))
+                        .map(|(a, b)| a && b)
+                        .or(called)
+                        .or(items);
                     let arg = (self.sites[at].project_callees_mut()).and_then(|callees| {
                         callees
                             .get_mut(run.callee)?

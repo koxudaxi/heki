@@ -2360,21 +2360,16 @@ impl ModuleDecls {
             .map_or(&[], |i| &all[i].items)
     }
 
-    /// Set the items the function `qualname` calls of its parameters, keeping the table sorted.
-    pub(super) fn set_calls_items(&mut self, qualname: &str, items: Box<[CalledItem]>) {
-        let sparse = self.sparse.get_or_insert_with(Box::default);
-        let mut all = Vec::from(std::mem::take(&mut sparse.called_items));
-        match all.binary_search_by(|f| (*f.qualname).cmp(qualname)) {
-            Ok(i) => all[i].items = items,
-            Err(i) => all.insert(
-                i,
-                FunctionItems {
-                    qualname: qualname.into(),
-                    items,
-                },
-            ),
+    /// Set the items the functions call of their parameters ([`SparseDecls::called_items`]),
+    /// given by function in sorted order.
+    pub(super) fn set_called_items(
+        &mut self,
+        by_function: impl IntoIterator<Item = FunctionItems>,
+    ) {
+        let all: Box<[FunctionItems]> = by_function.into_iter().collect();
+        if !all.is_empty() {
+            self.sparse.get_or_insert_with(Box::default).called_items = all;
         }
-        sparse.called_items = all.into_boxed_slice();
     }
 
     /// Add `found` to [`SparseDecls::callable_annotations`], keeping them sorted.
