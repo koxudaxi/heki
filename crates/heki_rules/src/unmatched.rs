@@ -16,9 +16,9 @@
 //! `import-boundaries`) are judged when an entry's first name is a module of the project.
 
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, FunctionMatcher, Overrides, Subclasses, class_set, is_position,
-    items_target, named_part, names_namespace, parse_targets, project_classes, split_arguments,
-    split_item,
+    ANY_RECEIVER, Allowance, AllowanceKeys, FunctionMatcher, Overrides, Subclasses, class_set,
+    is_position, items_target, named_part, names_namespace, parse_targets, project_classes,
+    split_arguments, split_item,
 };
 use crate::selection::RuleSelection;
 use crate::{
@@ -1202,6 +1202,10 @@ fn judge<'a>(
         // A lambda scope naming no module is a configuration error of `EFF201`.
         let selects = scope.is_none_or(|scope| selects_lambdas(cx, names, &scope));
         return Ok((!selects).then(|| Missing::new("lambda".to_owned(), Vec::new())));
+    }
+    // A call target naming an attribute on any receiver names calls heki may bind to nothing.
+    if entry.starts_with(ANY_RECEIVER) {
+        return Ok(None);
     }
     let definition = match shape {
         // Each side is a module pattern, whose first name says whether it is judged.

@@ -377,6 +377,7 @@ pub(super) fn mut207(
                     let patterns = rule.targets.patterns.iter().enumerate();
                     let matching = patterns.filter(|(i, p)| {
                         !p.names_every_callee()
+                            && !p.names_any_receiver()
                             && p.name.matches_on_unknown(&a.name, || {
                                 // A text naming no class names members of any.
                                 let family: Box<dyn Iterator<Item = &str>> =

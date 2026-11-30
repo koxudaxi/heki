@@ -1391,6 +1391,12 @@ pub(crate) fn parse_targets(
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {
     let mut out = Vec::new();
     for t in targets {
+        if t.contains(ANY_RECEIVER) {
+            return Err(RuleConfigError::AnyReceiver {
+                target: t.clone(),
+                context,
+            });
+        }
         let names_class = |base: &str| {
             DottedPattern::new(base, context).is_ok_and(|p| all.iter().any(|c| p.matches_class(c)))
         };
@@ -1651,6 +1657,11 @@ impl<'a, 'c> Overrides<'a, 'c> {
 
 /// The holder standing for every module and class outside the project (`<external>._*`).
 pub(crate) const EXTERNAL: &str = "<external>";
+
+/// The holder standing for any receiver of a call written as an attribute call
+/// (`<any>.split("#")`): the call target names the calls of that attribute at their sites,
+/// whatever heki binds them to.
+pub(crate) const ANY_RECEIVER: &str = "<any>";
 
 /// Whether `name` is public API although it starts with an underscore: a dunder (`__len__`) or
 /// sunder (`_missing_`) name, or a member of the `collections.namedtuple` API (`_replace`). A
@@ -6480,6 +6491,6 @@ pub(crate) fn delegated_reports<'k>(
 mod call_owners;
 
 pub(crate) use call_owners::{
-    CallTargets, FunctionMatchers, Subclasses, call_verb, group_texts, is_position, mut204,
-    names_every_callee, parse_call_targets, site_callee, split_arguments,
+    CallTargets, FunctionMatchers, Subclasses, any_receiver_member, call_verb, group_texts,
+    is_position, mut204, names_every_callee, parse_call_targets, site_callee, split_arguments,
 };
