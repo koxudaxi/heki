@@ -100,7 +100,9 @@ impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
         }
         let dynamic = *self.dynamic.get_or_init(|| {
             let package = (0..self.graph.module_count()).filter(|&m| packaged[m as usize]);
-            self.graph.may_load_dynamically(package)
+            let budget = self.graph.budget("import_dynamic_loading");
+            // Past the budget, code of the package may load modules dynamically.
+            (self.graph.may_load_dynamically(package, &budget)).open_means(true)
         });
         if dynamic {
             open.push(&premises::MAY_LOAD_DYNAMICALLY);

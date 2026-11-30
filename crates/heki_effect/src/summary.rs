@@ -3549,7 +3549,7 @@ impl<'a> Extractor<'a> {
         self.construct_raised(raised);
         self.must_through_one_of();
         self.param_call_facts();
-        if self.contracts.is_some() {
+        if self.contracts.is_some() || self.opt_in.imports {
             self.decorator_patches();
         }
         if self.contracts.is_some_and(|c| c.import_probes()) {
@@ -7315,8 +7315,14 @@ impl<'a> Extractor<'a> {
             self.named_write(var, attr, kind, span);
         }
         // A module object given another class may answer an import of a name its namespace
-        // lacks (`sys.modules[__name__].__class__ = Lazy`).
-        self.loads_dynamically |= self.opt_in.imports && attr == "__class__" && !owner.is_self;
+        // lacks (`sys.modules[__name__].__class__ = Lazy`); another modules' table forgets the
+        // modules loaded (`sys.modules = {}`).
+        self.loads_dynamically |= self.opt_in.imports
+            && ((attr == "__class__" && !owner.is_self)
+                || owner.var.is_some_and(|var| {
+                    matches!(self.val(var), Some(Val::Ref(holder))
+                        if imports::names_sys_modules(holder, attr))
+                }));
         let written = owner.written();
         if owner.is_self {
             self.summary.mutates_self_attrs.insert(AttrKeyPath {
@@ -10563,7 +10569,14 @@ impl<'a> Extractor<'a> {
                 } else {
                     WriteKind::SetAttr
                 };
-                self.named_patch(&holder, name.as_deref(), kind, self.f.span);
+                if self.contracts.is_some() {
+                    self.named_patch(&holder, name.as_deref(), kind, self.f.span);
+                } else if let (Holder::Dotted(text), Some(name)) = (&holder, &name)
+                    && let Named::Outside(outside) = patches::named(self.cx.project, text)
+                {
+                    // Without contracts only the imports' facts read a decorator's patches.
+                    self.loads_dynamically |= imports::names_sys_modules(&outside, name);
+                }
             }
         }
     }
@@ -10684,9 +10697,9 @@ impl<'a> Extractor<'a> {
                 self.typed_site(class, name, key, kind, span, Written::default());
             }
             Named::Outside(holder) => {
-                let container = format!("{holder}.{name}");
-                self.loads_dynamically |= self.opt_in.imports && container == imports::SYS_MODULES;
-                self.external_write(container, None, kind, span)
+                self.loads_dynamically |=
+                    self.opt_in.imports && imports::names_sys_modules(&holder, name);
+                self.external_write(format!("{holder}.{name}"), None, kind, span)
             }
             Named::Unknown => {
                 self.unresolved(Unresolved::Receiver(name.to_owned()), None, kind, span)

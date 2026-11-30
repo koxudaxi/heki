@@ -1017,6 +1017,30 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             OPEN,
         ),
         (
+            "the table replaced",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef reset():\n    sys.modules = {}\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a patch of it decorating a function",
+            &[(
+                "pkg/registry.py",
+                "from unittest.mock import patch\n\n\n@patch.dict(\"sys.modules\", {\"pkg.a\": None})\ndef stubbed():\n    pass\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a patch of it by its holder decorating a function",
+            &[(
+                "pkg/registry.py",
+                "import sys\nfrom unittest import mock\n\n\n@mock.patch.object(sys, \"modules\", {})\ndef stubbed():\n    pass\n",
+            )],
+            OPEN,
+        ),
+        (
             "a module given another class",
             &[(
                 "pkg/lazy.py",
@@ -1079,6 +1103,14 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
                     "import sys\n\nsys.modules[\"pkg.a\"] = None\n",
                 ),
             ],
+            EXACT,
+        ),
+        (
+            "another attribute of `sys` replaced, and a decorator patching another table",
+            &[(
+                "pkg/registry.py",
+                "import sys\nfrom unittest.mock import patch\n\n\ndef reset():\n    sys.argv = []\n\n\n@patch.dict(\"os.environ\", {\"PKG\": \"1\"})\ndef stubbed():\n    pass\n",
+            )],
             EXACT,
         ),
         (

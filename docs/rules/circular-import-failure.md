@@ -85,11 +85,13 @@ Its premises:
   settings. Only there are heki's module names the ones an installation gives them; test data,
   examples, and scripts get names heki derives from their directories.
 - **No dynamic loading**: no code of the package, nor of a project module the package may import
-  (at any time, in a function too), changes `sys.modules` (an entry stored or deleted, a method
-  that changes it, a patch of it), calls `importlib.reload`, a function of `importlib.util` or
-  `importlib.machinery`, an entry point's `load`, `runpy.run_module`, `runpy.run_path`,
-  `pkgutil.walk_packages`, or `pkgutil.resolve_name`, or stores an object's `__class__`: an
-  import then finds the module object heki names, and its names are the ones its body binds.
+  (at any time, in a function too), changes `sys.modules` (the table replaced, an entry stored
+  or deleted, a method that changes it, a patch of it, also by a decorator), calls
+  `importlib.reload`, a function of `importlib.util` or `importlib.machinery`, an entry point's
+  `load`, `runpy.run_module`, `runpy.run_path`, `pkgutil.walk_packages`, or
+  `pkgutil.resolve_name`, or stores an object's `__class__`: an import then finds the module
+  object heki names, and its names are the ones its body binds. Past the budget of the walk
+  through what the package may import, the premise stays open.
 
 Every premise but **Installed names** and **No dynamic loading** is established for every
 report. A report in code heki cannot tell is package code leaves **Installed names** open

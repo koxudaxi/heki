@@ -27,6 +27,12 @@ fn slot(arg: &ArgSlot) -> Slot<'_> {
 /// The modules' table Python's imports look modules up in first.
 pub(super) const SYS_MODULES: &str = "sys.modules";
 
+/// Whether the name `name` of the module or class outside the project `holder` is
+/// [`SYS_MODULES`], whose replacement or patch changes the modules imports find.
+pub(super) fn names_sys_modules(holder: &str, name: &str) -> bool {
+    SYS_MODULES.split_once('.') == Some((holder, name))
+}
+
 /// The functions that load, run, or reload a module without an import statement or a by-name
 /// import the import graph follows, and the modules all of whose functions may
 /// ([`crate::imports::ModuleImports::loads_dynamically`]).
