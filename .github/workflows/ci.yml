@@ -15,7 +15,9 @@ concurrency:
   # Called from release.yml, `github.workflow` is the caller's: a push to main does not cancel
   # a release's checks.
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A push to main runs to the end, so the status badge and the check of each merge show its real
+  # result (a cancelled run shows as failing); a new push to a pull request still cancels the old run.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   CARGO_TERM_COLOR: always
