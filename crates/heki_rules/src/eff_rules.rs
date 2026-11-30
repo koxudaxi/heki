@@ -3447,12 +3447,14 @@ impl<'a> Reach<'a> {
     }
 
     /// The writes of node `i`'s own body under a name that is one of its parameters
-    /// ([`Self::keyed_names`]), judged under each name the followed calls pass.
+    /// ([`Self::keyed_names`]), judged under each name the followed calls pass. A write on an
+    /// object the route makes new is construction, as for every other write.
     fn collect_keyed_names(&mut self, cx: &CheckContext<'_>, i: usize, func: &FuncKey) {
         let writes = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
         for w in writes {
             if let Some(p) = w.name_param
                 && !self.outside_root(i, w.span)
+                && !matches!(self.handed(i, &w.construction), Some(Handed::New))
             {
                 self.keyed_names.push((i, p, w.clone()));
             }

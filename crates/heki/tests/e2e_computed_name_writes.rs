@@ -29,7 +29,7 @@ scopes = ["pkg.m:f*"]
 allow-writes = []
 "#;
 
-const MODEL: &str = r#"from typing import Annotated, Literal
+const MODEL: &str = r#"from typing import Annotated, Literal, Optional
 
 
 class Node:
@@ -47,6 +47,12 @@ class Node:
     def put(self, key: str, value: object) -> None:
         setattr(self, key, value)
 
+    def put_optional(self, key: Optional[str], value: object) -> None:
+        setattr(self, key, value)
+
+    def remember_quoted(self, key: Literal["_seen", "it's"], value: object) -> None:
+        self.__dict__[key] = value
+
     def forget(self, key: str) -> None:
         del self.__dict__[key]
 
@@ -61,9 +67,13 @@ def relay(node: Node, key: str) -> None:
 
 def put_any(obj: object, key: str, value: object) -> None:
     setattr(obj, key, value)
+
+
+def put_raw(obj, key, value):
+    setattr(obj, key, value)
 "#;
 
-const USE: &str = r#"from pkg.model import Node, put_any, relay
+const USE: &str = r#"from pkg.model import Node, put_any, put_raw, relay
 
 
 def f01_dict_key_from_a_constant(node: Node) -> None:
@@ -125,6 +135,22 @@ def f14_setattr_on_the_class(node: Node) -> None:
 def f15_two_calls_two_constants(node: Node) -> None:
     node.put("_seen", 1)  # write:_seen
     node.put("_other", 1)
+
+
+def f16_optional_is_no_literal(node: Node, key: str) -> None:
+    node.put_optional(key, 1)  # unknown:Node
+
+
+def f17_literal_with_a_quote_names_any(node: Node, key: str) -> None:
+    node.remember_quoted(key, 1)  # unknown:Node
+
+
+def f18_unannotated_object_named_target(thing) -> None:
+    put_raw(thing, "flag", 1)  # unknown:flag
+
+
+def f19_name_on_a_new_object(key: str) -> None:
+    Node().put(key, 1)
 "#;
 
 fn diagnostics(p: &Project) -> Vec<Value> {
