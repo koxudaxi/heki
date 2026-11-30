@@ -208,6 +208,17 @@ pub enum Reasons {
     Required,
 }
 
+/// Whether a Ratchet baseline may hold the findings of a contract (`baseline`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BaselineMode {
+    /// A baseline records the findings like any other report.
+    #[default]
+    Allow,
+    /// The findings stay out of a baseline: the contract lists every allowed site itself.
+    Never,
+}
+
 /// Whether `heki check` reports the entries of a contract's allowing keys that allowed no access
 /// in a run over the whole project (`unused-allowances`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,6 +438,10 @@ pub struct WriteOwnerRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
     /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
     pub unused_allowances: Option<UnusedAllowances>,
@@ -486,6 +501,10 @@ pub struct ReadOwnerRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
     /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
     pub unused_allowances: Option<UnusedAllowances>,
@@ -559,6 +578,10 @@ pub struct CallOwnerRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
     /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
     pub unused_allowances: Option<UnusedAllowances>,
@@ -617,6 +640,10 @@ pub struct ImportBoundaryRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
     /// allowing keys that allowed no import; `"ignore"` (default) does not.
     pub unused_allowances: Option<UnusedAllowances>,
@@ -772,6 +799,10 @@ pub struct EffectBoundaryRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
     /// allowing keys that allowed no effect the boundary forbids; `"ignore"` (default) does not.
     pub unused_allowances: Option<UnusedAllowances>,
@@ -818,6 +849,10 @@ pub struct PathBoundaryRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -839,6 +874,10 @@ pub struct ReadOnlyReturnRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -872,6 +911,10 @@ pub struct InvalidationRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of
     /// `exempt-writers` that let no write go unannounced; `"ignore"` (default) does not.
     pub unused_allowances: Option<UnusedAllowances>,
@@ -1817,6 +1860,7 @@ import-probes = "report"
                 protocol_subclasses: Some(false),
                 include_overrides: None,
                 fail: None,
+                baseline: None,
                 unused_allowances: None,
                 allowance_reasons: None,
                 exempt_decorators: Vec::new(),
@@ -1843,6 +1887,7 @@ import-probes = "report"
                 protocol_subclasses: None,
                 include_overrides: None,
                 fail: None,
+                baseline: None,
                 unused_allowances: None,
                 allowance_reasons: None,
                 exempt_decorators: Vec::new(),
@@ -1877,6 +1922,7 @@ import-probes = "report"
                 unresolved: None,
                 include_overrides: None,
                 fail: None,
+                baseline: None,
                 unused_allowances: None,
                 allowance_reasons: None,
                 exempt_decorators: Vec::new(),
@@ -1895,6 +1941,7 @@ import-probes = "report"
                 include_overrides: Some(true),
                 message: Some("announce the change to the store".into()),
                 fail: None,
+                baseline: None,
                 unused_allowances: None,
                 allowance_reasons: None,
                 exempt_decorators: Vec::new(),

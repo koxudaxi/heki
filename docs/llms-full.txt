@@ -220,6 +220,7 @@ in its instructions, but not a contract that `heki check` enforces:
   cannot come back unnoticed ([Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines)).
 - With `baseline-reasons = "required"`, every baseline entry is in a group that says why it is
   still there ([Reasons for entries](https://heki.koxudaxi.dev/adoption/#reasons-for-entries)).
+- With `baseline = "never"` in a contract, a baseline holds none of its reports: its allowance lists stay the only way to allow a site ([Keeping a contract out of the baseline](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline)).
 - With `unused-allowances = "error"`, an exception in an owner, `import-boundaries`,
   `invalidation`, or `effect-boundaries` contract that no longer allows any access fails the run, so it cannot hide a later break ([Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances)).
 - Run `heki check --report-suppressed <PATH>` in CI: it lists every inline `# heki: ignore` and `# noqa`
@@ -697,6 +698,7 @@ Some rules belong to your project, not to Python: only `app.store` may append to
 The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. Set `unresolved = "report"` in the contract to get it.
 
 A contract rule is on as soon as a contract table exists. Its reports are warnings until you set `fail = true` in the table. Record today's findings in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) first, so only new breaks fail.
+A contract that lists every allowed site itself can keep its reports out of the baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline).
 
 Each exception an `allowed-*` or `exempt-*` list grants can say why: list it in a [group with a `reason`](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`baseline-exact = true`](https://heki.koxudaxi.dev/adoption/#exact-baselines), a baseline entry that can shrink fails the run, so a fixed break cannot come back unnoticed.
 
@@ -738,7 +740,7 @@ A `call-owners` target can end in an argument list and then names only the calls
 
 A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method or in-place operator the class inherits (`imports |= other`), and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](https://heki.koxudaxi.dev/configuration/#items-of-a-container-class); `MUT201`, heuristic, contract). With `unlisted-attributes = "report"`, the contract also reports a write of an attribute that no `write-owners` target names on an object of a class its targets cover, under the same allowed writers, and with `unresolved = "report"` such an attribute written on an object of unknown class, and an item stored or deleted on one (`box["k"] = v`), which may be one of the items (`MUT205`, heuristic, contract). With `unlisted-attributes = "inventory"` it also reports the attributes the class body declares and the class's own initializers set, so a table of every attribute of the contract classes can be checked for completeness. `allowed-writers-marked-by` and `allowed-writers-decorated-by` restrict the functions `allowed-writers` may name to the ones a list or a decorator marks, and `lint.inherited-contract-entries` reports a `Class.attr` entry declared only on a base class ([Entries that match nothing](https://heki.koxudaxi.dev/configuration/#entries-that-match-nothing)).
 
-A `write-owners` or `read-owners` target can also name a name of a module's namespace: `app.api:run` is the `run` that `app.api` binds, and `app.api:*` every name it binds. An assignment, `del`, `setattr`, or `delattr` through the module object, and a store in a function that declares the name `global`, write it; `app.api.LIMIT`, `getattr(api, "LIMIT")`, and an import of the name with each use of what it binds read it ([Names of a module's namespace](https://heki.koxudaxi.dev/configuration/#names-of-a-modules-namespace); `MUT201`, `MUT203`, heuristic, contract). A `write-owners` target also names an attribute of a module or class outside the project by its full name, such as `sys.stdin`, `pathlib.Path.*`, or the entries `sys.modules["app.*"]`, so one contract keeps tests from patching them ([Symbols outside the project](https://heki.koxudaxi.dev/configuration/#symbols-outside-the-project)). A target without a key, such as `os.environ`, counts every change of the mapping in place: item stores and `del`, `os.environ.update(...)`, `pop`, `setdefault`, `clear`, and `popitem`, so `targets = ["os.environ"]` with `allowed-writers = ["app.cli:main"]` names the one function that sets environment variables. A patch call writes what it replaces, as the assignment it stands for: `monkeypatch.setattr(api, "run", f)`, `monkeypatch.setattr("pkg.api.run", f)`, `mock.patch("pkg.api.run")` in a `with` or as a decorator, `mocker.patch.object(api.Client, "send")`, `monkeypatch.setitem(sys.modules, "pkg.api", m)`, `monkeypatch.setenv("DEBUG", "1")` (writes `os.environ["DEBUG"]`) ([Patch calls](https://heki.koxudaxi.dev/configuration/#patch-calls); `MUT201`, heuristic, contract).
+A `write-owners` or `read-owners` target can also name a name of a module's namespace: `app.api:run` is the `run` that `app.api` binds, and `app.api:*` every name it binds. An assignment, `del`, `setattr`, or `delattr` through the module object, and a store in a function that declares the name `global`, write it; `app.api.LIMIT`, `getattr(api, "LIMIT")`, and an import of the name with each use of what it binds read it ([Names of a module's namespace](https://heki.koxudaxi.dev/configuration/#names-of-a-modules-namespace); `MUT201`, `MUT203`, heuristic, contract). A `write-owners` target also names an attribute of a module or class outside the project by its full name, such as `sys.stdin`, `pathlib.Path.*`, or the entries `sys.modules["app.*"]`, so one contract keeps tests from patching them ([Symbols outside the project](https://heki.koxudaxi.dev/configuration/#symbols-outside-the-project)). A target without a key, such as `os.environ`, counts every change of the mapping in place: item stores and `del`, `os.environ.update(...)`, `pop`, `setdefault`, `clear`, and `popitem`, so `targets = ["os.environ"]` with `allowed-writers = ["app.cli:main"]` names the one function that sets environment variables. A patch call writes what it replaces, as the assignment it stands for: `monkeypatch.setattr(api, "run", f)`, `monkeypatch.setattr("pkg.api.run", f)`, `mock.patch("pkg.api.run")` in a `with` or as a decorator, `mocker.patch.object(api.Client, "send")`, `monkeypatch.setitem(sys.modules, "pkg.api", m)`, `monkeypatch.setenv("DEBUG", "1")` (writes `os.environ["DEBUG"]`) ([Patch calls](https://heki.koxudaxi.dev/configuration/#patch-calls); `MUT201`, heuristic, contract). A store or deletion through a project class object writes the class attribute the same way: `Client.send = f`, `setattr(Client, "send", f)`, `del Client.send`, and `delattr(Client, "send")`, through an import or a local (`MUT201`, heuristic, contract).
 
 A `read-owners` target names an attribute outside the project the same way (`sys._getframe`): every load of it heki resolves reads it, and a name loaded only to be called there is a call (`MUT204`). Where a library object serves its attributes through `__getattr__` (heki's catalog lists them: `pytest.mark`, whose `MarkGenerator` makes a mark for any name not starting with an underscore), a name is read wherever it is loaded, also where it is called: `@pytest.mark.skip(reason="x")`, and `@mark.skipif(...)` after `from pytest import mark`, read `pytest.mark.skip` and `pytest.mark.skipif`, and the decorator call is a call of them too. A target without a glob that the analyzed files only call (`pytest.skip`) can never match a read: with `unmatched-contract-entries = "error"` it is reported, and the message says it names no read outside the project, only calls of it, and no library `__getattr__` heki knows serves it. Tier: heuristic, contract ([Symbols outside the project](https://heki.koxudaxi.dev/configuration/#symbols-outside-the-project); [`MUT203`](https://heki.koxudaxi.dev/rules/read-owner-violation/)).
 
@@ -1310,6 +1312,8 @@ message = "render from data the caller already loaded"
 fail = true
 ```
 
+A `effect-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline).
+
 `render_page` in `app/render.py` calls `load_title`, which calls `requests.get`:
 
 ```console
@@ -1340,6 +1344,8 @@ A `scopes` or `allowed-callees` entry naming a method (`Class.method`) names tha
 `read-universe` and `allow-reads` keep a scope's reads to a list, the way `write-universe` and `allow-writes` do for writes (opt-in, contract). A reached read of a `Class.attr` entry of `read-universe` that no `allow-reads` entry names is reported under `EFF201`, in every form `reads-targets` follows. With `unresolved = "report"` the boundary also reports a read it cannot tell: an attribute of an object of unknown class, or one under a name computed at run time (`getattr(x, name)`, `obj.__dict__[key]`, `vars(obj).pop(key)`, `obj.__dict__.popitem()`).
 
 With `unresolved = "report"`, a write or a read on an object of unknown class, or under a name computed at run time, is allowed when the allowances name it for every class it may be of, since it is then no forbidden access whatever the object is: `allow-writes = ["*.updated_at"]` allows `thing.updated_at = now` of an unannotated `thing` for every class, and `allow-writes = ["Model.updated_at"]` allows it where only `Model` entries name `updated_at` (`write-universe = ["Model.*"]`), not where `Other.*` names it too. Several allowances may cover the classes together. A name computed at run time (`setattr(model, name, v)`, `getattr(x, name)`) needs an allowance naming every attribute of each class (`Model.*`); `allow-reads` covers reads the same way (heuristic, contract).
+
+A write under a name that is a parameter of the function writing (`setattr(self, key, v)`, `self.__dict__[key] = v`, `del self.__dict__[key]`) writes the attribute each string constant the followed calls pass for it names, by position or keyword, also through helpers that hand the name on: on `self` of a method, that attribute of the class; on an object of unknown class, that attribute by name. A parameter annotated with a `Literal` of strings names those attributes. A name heki cannot read stays a write under a name computed at run time, and the report names the class when the object is an instance of a project class. A module read from `sys.modules` is a `ModuleType`, so a write on it under a constant or `Literal` name writes no project attribute; a store anywhere in the project under a name heki cannot read on an object of unknown class may rebind `sys.modules` itself, and then the modules read from it are of unknown class. A store through a project class object (`Client.send = f`, `setattr(Client, "send", f)`, `del Client.send`) is a write of the class attribute (`EFF201`, heuristic, contract).
 
 The boundary follows a function a worker runs like a call of it, since what the function does still happens, on another thread or process: `pool.submit(step.execute, x)`, `executor.map(f, xs)`, `loop.run_in_executor(None, f)`, `asyncio.to_thread(f)`, `anyio.to_thread.run_sync(f)`, and a call of a function `@sync_to_async` decorates (heuristic, contract). What the function writes, changes of its arguments, reads, calls, and its I/O count for the scope. Its blocking calls (`blocking`, `blocking-net`, `sleep`, ...) do not: they make the worker's thread wait, not the scope's. A process worker (`ProcessPoolExecutor`, `anyio.to_process.run_sync`) works on copies of its arguments and on module state of its own process, so what it writes and changes stays there and does not count either; what it runs (its reads, calls, I/O, and environment reads) does. `asyncio.to_thread(f)`, the `run_sync` APIs, and a call of a decorated function return a coroutine that starts the worker only once it runs: a scope that builds it without awaiting it, or only returns it, starts no worker, so `f` is not searched there, while one awaited, gathered (`asyncio.gather`), or made a task is. A pool's `submit` and `map` and `loop.run_in_executor` start the worker at the call. With `unresolved = "report"`, a function handed to a worker or to a builtin that calls it (`map(f, xs)`, `xs.sort(key=f)`) that heki resolves to no function is a call the boundary cannot judge, and `allowed-callees` naming the worker function stops the search there.
 
@@ -1504,6 +1510,8 @@ forbidden-imports = ["app.web", "app.web.*"]
 message = "the domain must not know the web layer"
 fail = true
 ```
+
+A `import-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline).
 
 `app/domain/orders.py` imports the web layer inside a function:
 
@@ -3660,6 +3668,7 @@ unresolved = "report"
 | `forbid-cached-property-on` | `[]` | Classes on which defining a `@cached_property` is itself reported. |
 | `message` | none | The help of every report of the contract: where to write instead. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-writers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no write; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason; see [Exempting decorators](https://heki.koxudaxi.dev/configuration/#exempting-decorators). |
@@ -3933,6 +3942,7 @@ report](https://heki.koxudaxi.dev/configuration/#how-contracts-report)).
 | `exempt-methods` | `[]` | Methods allowed to read the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-readers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no read; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason; see [Exempting decorators](https://heki.koxudaxi.dev/configuration/#exempting-decorators). |
@@ -3971,6 +3981,7 @@ The call side of `write-owners`.
 | `exempt-methods` | `[]` | Methods allowed to call the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-callers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason; see [Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no call; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason; see [Exempting decorators](https://heki.koxudaxi.dev/configuration/#exempting-decorators). |
@@ -4436,6 +4447,7 @@ import-probes = "report"
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain; the JSON output lists every site of a call or write report ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callees`, `allow-writes`, `allow-reads`, and `exempt-decorators` that allowed no effect the boundary forbids; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allow-writes` and `allowed-callees` comes from a group with a reason; see [Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances). |
 
@@ -4642,6 +4654,7 @@ deep = true
 | `producers` | `[]` | Functions, methods, external symbols, or attributes (`Class.attr`) whose result every caller shares. |
 | `deep` | `false` | Protect the values below the result too: its attributes, items, and elements. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline). |
 
 - Functions decorated with `@lru_cache` / `@cache` are protected without configuration, also
   through an import alias, but not a `cache` decorator the module defines itself.
@@ -4668,6 +4681,7 @@ message = "tell the store which models changed"
 | `include-overrides` | `false` | `true`: an `invalidators` or `exempt-writers` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](https://heki.koxudaxi.dev/configuration/#allowed-and-forbidden-functions). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-writers` and `exempt-decorators` that let no write go unannounced; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: they are exempt writers; see [Exempting decorators](https://heki.koxudaxi.dev/configuration/#exempting-decorators). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-writers` comes from a group with a reason; see [Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances). |
@@ -4732,6 +4746,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `module-reads` | `"ignore"` | `"ignore"` or `"report"`: whether a module an importer reaches by value, without importing it, counts as an import of it ([Modules reached by value](https://heki.koxudaxi.dev/configuration/#modules-reached-by-value)). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-importers`, `allowed-imports`, `ignored-imports`, and `exempt-decorators` that allowed no import; see [Unused allowances](https://heki.koxudaxi.dev/configuration/#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: the contract accepts the imports (and the reads of `module-reads`) in their bodies; see [Exempting decorators](https://heki.koxudaxi.dev/configuration/#exempting-decorators). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` comes from a group with a reason; see [Reasons for allowances](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances). |
@@ -4879,6 +4894,7 @@ or below a root: `__file__`, module constants (also imported ones), locals, `/`,
 | `unresolved` | `"ignore"` | `"report"`: also report a call on a path heki cannot place (a parameter, another call's result, a path relative to the working directory) |
 | `message` | none | the help of every report |
 | `fail` | `false` | as for the other contracts ([below](https://heki.koxudaxi.dev/configuration/#failing-on-a-contract)) |
+| `baseline` | `"allow"` | as for the other contracts ([below](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline)) |
 
 ### Failing on a contract
 
@@ -4915,6 +4931,36 @@ fail = true
 - `fail-on = "warning"` is still there for a project that wants every warning and heuristic
   report to fail the run. To fail the run on the reports of single rules that belong to no
   contract (`IMP101`), list them in [`lint.fail`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint).
+
+### Keeping a contract out of the baseline
+
+`baseline = "never"` in a contract table keeps the reports of that contract out of a
+[baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines), for a contract that lists every allowed site in its
+own allowance lists. A contract without the key, or with `baseline = "allow"`, keeps the default:
+a baseline records its reports like any other. Every kind of contract has the key.
+
+```toml
+[[tool.heki.write-owners]]
+name = "generation-store"
+targets = ["pkg.model.DataModel.fields"]
+allowed-writers = ["Store.*"]
+baseline = "never"
+```
+
+- `heki check --update-baseline` writes no entry for the reports of the contract, and says how
+  many it left out. Without an entry, the pooled count of a baseline entry cannot let a removed,
+  unrelated site pay for a new report of the contract.
+- A baseline entry that holds only reports of the contract is a configuration error: `heki check`
+  (and `--update-baseline`) exits with code 2 and names the entry, and the file is not changed.
+  An entry that also holds reports of another contract is fine, and counts only those.
+- The reports are reported, and fail the run as they do without a baseline, whatever the baseline
+  holds. `--watch`, the language server, and `heki check --generate-prompt` read the baseline the
+  same way.
+- A report that several contracts find stays out of the baseline when one of them has
+  `baseline = "never"`.
+- `baseline = "never"` in a [`<kind>-defaults` table](https://heki.koxudaxi.dev/configuration/#defaults-for-the-tables-of-a-kind) applies
+  to every table of the kind that does not set `baseline` itself. Any other value is a
+  configuration error.
 
 ### How contracts report
 
@@ -5562,6 +5608,10 @@ The recorded set can only shrink:
 | A file could not be analyzed (a syntax error, an unreadable file) | reports the error and the other files' findings (exit code 2); a run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 To record new findings on purpose, delete the baseline and record it again.
+
+A contract with [`baseline = "never"`](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline)
+keeps its reports out of the baseline: `--update-baseline` writes no entry for them, and an entry
+that holds only them is a configuration error.
 
 A run over part of the project (`heki check pkg_a --baseline heki-baseline.toml`) compares and
 updates only the entries of the files below its paths: the entries of the other files stay as
@@ -10493,7 +10543,9 @@ result (`cached(k)["rows"].append(x)`), an instance of a class, a value handed o
 other functions that return it on some path (a function returning a tuple hands out at each
 position what it holds there: `up, (down, _) = bundle(k)` reads only what the tuples `bundle`
 returns hold at `[1][0]`, while `bundle(k)[1][0]` also reads an item of what `bundle` returns
-where it hands out no such tuple, such as a cached dict), a change made by a helper the value is
+where it hands out no such tuple, such as a cached dict; `bundle(k)[-1]` counts from the end of
+tuples of one length, and `pair[i]` with an index computed at run time may be any element of a
+tuple the function builds), a change made by a helper the value is
 passed to, a function that returns its cached value on some paths only, a memo function that
 returns on some path a value the memo may not hold or changes the container between its store
 or read and the return, a memo that is not known to be a builtin `dict` or whose function has no
@@ -11853,7 +11905,8 @@ called, a function a worker or a builtin is handed to run, `pool.submit(job, x)`
 unannotated `job`), a function it does not model (`eval`, a body too large) or whose body only a
 stub declares, and a write of an attribute `write-targets` or `write-universe` names on an object of
 unknown class or under a name computed at run time (`thing.required = True` of an unannotated
-`thing`, `setattr(thing, name, v)`), an item stored or deleted with the subscript syntax on an
+`thing`, `setattr(thing, name, v)`; the report names the class when the object is an instance of
+a project class), an item stored or deleted with the subscript syntax on an
 object of unknown class where they name the items of a class (`box["k"] = v` for `Imports[*]`,
 target `unresolved-writes:[*]`), and a read of an attribute `read-targets` (with
 `reads-targets`) or `read-universe` names on an object of unknown class (`other.debug` of an
@@ -11884,6 +11937,14 @@ list holds the sites the scope function reaches, not the code behind them, which
 follow, and a site several scope functions reach is in each of their reports
 ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). Without it, the boundary is silent where heki
 cannot see, so no report does not mean the scope stays inside the boundary.
+
+A name that is a parameter of the function writing (`setattr(self, key, v)`,
+`self.__dict__[key] = v`, `del self.__dict__[key]`) is each string constant the calls in the reach
+pass for it, by position or keyword, also through helpers that hand it on: a write of that
+attribute of the object's class (of the class of `self` in a method), judged like any other, or
+of that attribute by name on an object of unknown class. A parameter annotated with a `Literal`
+of strings names each of them. A store or deletion through a project class object
+(`Node.flag = True`, `setattr(Node, "flag", True)`) writes that class attribute.
 
 `allow-writes` is only as precise as heki's view of which object each write changes. A write
 heki cannot tell apart from a write of the pass's input is reported: state that a property
@@ -15175,8 +15236,11 @@ position what it holds there. Unpacking its result (`s, (o, _) = wrapper()`) rea
 unpacked position of the tuples the returns build: when two returns put different values at that
 position, the result may be either, and a return that hands out no such tuple adds nothing. A
 constant index (`wrapper()[1][0]`) reads that position the same way and also takes an item of
-what the wrapper returns where it hands out no such tuple. In `s, *rest = wrapper()`, `s` reads
-its position and `rest` is a new list of the value's items, a shallow copy of the whole value.
+what the wrapper returns where it hands out no such tuple. A negative index (`wrapper()[-1]`)
+counts from the end of the tuples at that position when they all have one length, and reads no
+position otherwise. In `s, *rest, last = wrapper()`, `s` and `last` read their positions and
+`rest` is a new list of the value's items, a shallow copy of the whole value. An index computed
+at run time (`pair[i]`) of a tuple the function builds may read any of its elements.
 
 Filling a memo of the shared object, directly or in a method or helper it is handed to, is no
 mutation: an in-place change of an attribute named as a cache or memo (`self._style_cache[k] =
@@ -17080,6 +17144,9 @@ Checks writes to attributes and containers that a `[[tool.heki.write-owners]]` c
 reserves for a set of allowed writer functions. A write is reported when it happens outside the
 allowed writers:
 
+- through the class object of a project class, by name, through an import, or through a local
+  (`Client.send = fake`, `pkg.api.Client.send = fake`, `del Client.send`,
+  `setattr(Client, "send", fake)`, `delattr(Client, "send")`), as a patch of it is;
 - directly (`model.fields = [...]`, `model.fields.append(...)`, `del model.fields`), also by
   calling on the attribute's value a project method that changes its own `self` in place, in
   its body, through its calls on `self`, or through `super()` (`model.bag.add(x)` with
@@ -17123,7 +17190,8 @@ allowed writers:
   (`copy.__dict__.update((key, src.__dict__[key]) for key in RECORDS)`); the name a loop takes
   from the keys or items of a closed `TypedDict` (`closed=True`, or a base that is closed)
   writes each key the class and its bases declare, while an open `TypedDict` may hold more keys
-  (a subclass value) and its write stays one named at run time;
+  (a subclass value) and its write stays one named at run time; a parameter annotated with a
+  `Literal` of strings (`key: Literal["a", "b"]`) names each of them;
 - into the entries of the container the attribute holds (`model.meta["kw"][name] = v`,
   `model.meta["kw"].append(v)`, through a local alias of the entry, an entry `get` returns, and
   the entries a loop takes from `values()` or `items()`: `for names in model.meta.values():

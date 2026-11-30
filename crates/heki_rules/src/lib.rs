@@ -1878,6 +1878,7 @@ impl<'a> CheckContext<'a> {
             key_target: None,
             key_module: None,
             fails_run_by_config: false,
+            baseline_never: false,
         });
         out.last_mut()
     }

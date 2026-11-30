@@ -245,6 +245,10 @@ The recorded set can only shrink:
 
 To record new findings on purpose, delete the baseline and record it again.
 
+A contract with [`baseline = "never"`](configuration.md#keeping-a-contract-out-of-the-baseline)
+keeps its reports out of the baseline: `--update-baseline` writes no entry for them, and an entry
+that holds only them is a configuration error.
+
 A run over part of the project (`heki check pkg_a --baseline heki-baseline.toml`) compares and
 updates only the entries of the files below its paths: the entries of the other files stay as
 they are, since the run did not analyze them. A baseline written before version 3 is updated

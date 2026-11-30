@@ -11506,6 +11506,31 @@ fn tuple_ring(n: usize) -> String {
     )
 }
 
+/// A tuple display of `n` cached values returned on one exit and read by a computed index on the
+/// other (`MUT114`): the walk back from the returns follows each element once, whichever exit it
+/// meets first, and the element read is the cached value.
+#[test]
+fn a_wide_tuple_read_by_a_computed_index_takes_a_step_per_element() {
+    let found = check_linear(3_000, |n| {
+        let elems = vec!["table(0)"; n].join(", ");
+        let p = Project::new(&format!("bounds_wide_tuple_index_{n}"));
+        p.write(
+            "m.py",
+            &format!(
+                "from functools import cache\n\n\n@cache\ndef table(key):\n    return {{key: []}}\n\n\n\
+                 def wide(i, flag):\n    t = ({elems},)\n    if flag:\n        return t[i]\n    return t\n\n\n\
+                 def change(i):\n    wide(i, True).pop(0)\n    wide(i, False)[-1].pop(0)\n"
+            ),
+        );
+        p
+    });
+    let reported: Vec<u64> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT114")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(reported, [17, 18], "{found:#?}");
+}
+
 /// Each variable of a ring may be the tuple of every call, one more each time round: past the
 /// budget of the function the tuples are unknown: no position of a value is read, and unpacking
 /// reads nothing.

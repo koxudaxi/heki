@@ -156,6 +156,11 @@ scopes = ["pkg.extras_pass"]
 write-universe = ['Extras.values["init"]']
 allowed-callees = ["pkg.extras.trusted_value"]
 
+[[tool.heki.effect-boundaries]]
+name = "slot-pass"
+scopes = ["pkg.slot_pass"]
+write-universe = ["Slot.tag"]
+
 [[tool.heki.write-owners]]
 name = "rack"
 targets = ["Rack.items"]
@@ -288,6 +293,9 @@ const ASYNC_USER: &str = "from pkg.async_client import AsyncClient\n\n\nasync de
 // object its caller hands it; a helper writes a target on a parameter its caller types.
 // A store operation in another module writes the entry its caller passes (`set_value(e, "init", v)`).
 const EXTRAS: &str = "class Extras:\n    def __init__(self) -> None:\n        self.values: dict[str, object] = {}\n\n\ndef set_value(e: Extras, key: str, value: object) -> None:\n    e.values[key] = value\n";
+const SLOT: &str = "class Slot:\n    def put(self, key: str, value: object) -> None:\n        setattr(self, key, value)\n";
+const SLOT_PASS: &str =
+    "from pkg.slot import Slot\n\n\ndef prepare(s: Slot) -> None:\n    s.put(\"other\", 1)\n";
 const EXTRAS_PASS: &str = "from pkg.extras import Extras, set_value\n\n\ndef prepare(e: Extras) -> None:\n    set_value(e, \"init\", 1)\n";
 // Two routes to the store operation passing the same key: one through an allowed callee, one
 // through a relay that is not allowed.
@@ -523,6 +531,14 @@ const FIELDS_USER: &str = "from pkg.fields import fields\n\n\ndef extended(name)
 const PAIR: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, dict(**configs(-key))\n    return up\n";
 const PAIR_SHARED: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, configs(-key)\n    return up\n";
 const PAIR_USER: &str = "from pkg.pair import bundle\n\n\ndef use(key):\n    _, down = bundle(key, True)\n    down.pop(key)\n";
+// `MUT114` at a position counted from the end: the tuple a function in another module returns
+// grows by one element, so the caller's `[-2]` reads a fresh value instead of the cached one.
+const ENDS: &str =
+    "from pkg.pair import configs\n\n\ndef ends(key):\n    return configs(key), {}\n";
+const ENDS_LONGER: &str =
+    "from pkg.pair import configs\n\n\ndef ends(key):\n    return configs(key), {}, {}\n";
+const ENDS_USER: &str =
+    "from pkg.ends import ends\n\n\ndef last_but_one(key):\n    ends(key)[-2].pop(key)\n";
 // `MUT114`: a method in another module that fills a memo of its own hands out what the memo
 // keeps (`EffectSummary::result_cache`), then a copy of it.
 const MEMO_STORE: &str = "class Store:\n    def __init__(self):\n        self._cache = {}\n\n    def entry(self, key) -> dict:\n        if key not in self._cache:\n            self._cache[key] = {\"key\": key}\n        return self._cache[key]\n";
@@ -1401,6 +1417,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/tagger.py", TAGGER),
         ("pkg/pair.py", PAIR),
         ("pkg/pair_user.py", PAIR_USER),
+        ("pkg/ends.py", ENDS_LONGER),
+        ("pkg/ends_user.py", ENDS_USER),
         ("pkg/fields.py", FIELDS),
         ("pkg/fields_user.py", FIELDS_USER),
         ("pkg/memo_store.py", MEMO_STORE),
@@ -1437,6 +1455,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/stamped.py", STAMPED),
         ("pkg/extras.py", EXTRAS),
         ("pkg/extras_pass.py", EXTRAS_PASS),
+        ("pkg/slot.py", SLOT),
+        ("pkg/slot_pass.py", SLOT_PASS),
         ("pkg/conn_mixin.py", CONN_MIXIN),
         ("pkg/conn_client.py", CONN_CLIENT),
         ("pkg/conn_pooled.py", CONN_POOLED),
@@ -5601,7 +5621,27 @@ fn steps_small_displays() -> Vec<Step> {
 /// operation.
 fn steps_module_keys() -> Vec<Step> {
     let fixed_key = EXTRAS.replace("e.values[key]", "e.values[\"other\"]");
+    let tag_pass = SLOT_PASS.replace("\"other\"", "\"tag\"");
+    let fixed_name = SLOT.replace(
+        "setattr(self, key, value)",
+        "setattr(self, \"other\", value)",
+    );
     vec![
+        Step::new(
+            "a caller in another module passes the attribute name a write under that name targets",
+            vec![save("pkg/slot_pass.py", &tag_pass)],
+        )
+        .present(&[("pkg/slot_pass.py", "EFF201")]),
+        Step::new(
+            "the method of another module stops writing under the name its caller passes",
+            vec![save("pkg/slot.py", &fixed_name)],
+        )
+        .absent(&[("pkg/slot_pass.py", "EFF201")]),
+        Step::new(
+            "it writes under the name its caller passes again",
+            vec![save("pkg/slot.py", SLOT)],
+        )
+        .present(&[("pkg/slot_pass.py", "EFF201")]),
         Step::new(
             "a store operation in another module stops writing the entry its caller passes",
             vec![Action::Save("pkg/extras.py", fixed_key)],
@@ -6751,6 +6791,16 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
             vec![save("pkg/pair.py", PAIR)],
         )
         .absent(&[("pkg/pair_user.py", "MUT114")]),
+        Step::new(
+            "a tuple in another module loses its last element, so `[-2]` reads the cached value",
+            vec![save("pkg/ends.py", ENDS)],
+        )
+        .present(&[("pkg/ends_user.py", "MUT114")]),
+        Step::new(
+            "the tuple gets its last element back",
+            vec![save("pkg/ends.py", ENDS_LONGER)],
+        )
+        .absent(&[("pkg/ends_user.py", "MUT114")]),
         Step::new(
             "a helper in another module stops calling the invalidator",
             vec![save("pkg/announce.py", ANNOUNCE_SILENT)],

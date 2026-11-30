@@ -2023,6 +2023,14 @@ impl<'a> Extractor<'a> {
             .map_or(0, |c| c.bit(owner, param))
     }
 
+    /// The own parameter `var` is on every path, directly or through copies.
+    fn exact_param_index(&self, var: VarId) -> Option<u8> {
+        match self.param_alias.get(&var) {
+            Some((i, None)) => Some(*i),
+            _ => None,
+        }
+    }
+
     /// The parameter `var` is on every path, as a mask (`0`: none or not known): its own, or an
     /// enclosing function's that it reads through a closure cell, directly or through copies.
     fn exact_param(&self, var: VarId) -> u64 {
@@ -3296,20 +3304,25 @@ impl<'a> Extractor<'a> {
     fn write_named(
         &mut self,
         owner: Owner,
-        name: &AttrName<'_>,
+        (name, name_var): (&AttrName<'_>, Option<VarId>),
         removes: bool,
         kind: WriteKind,
         span: Span,
     ) {
+        let name_param = name_var.and_then(|v| self.exact_param_index(v));
+        let computed = |adds| (adds, name_param);
         let attrs: Vec<&str> = match name {
             AttrName::Named(attr) => vec![attr],
             AttrName::OneOf(attrs) => attrs.iter().map(String::as_str).collect(),
-            _ if removes => return self.computed_name(&owner, Adds::Nothing, kind, span),
+            _ if removes => {
+                return self.computed_name(&owner, computed(Adds::Nothing), kind, span);
+            }
             AttrName::KeyOf(sources) => {
-                return self.computed_name(&owner, Adds::UnlessKeysOf(sources), kind, span);
+                let adds = Adds::UnlessKeysOf(sources);
+                return self.computed_name(&owner, computed(adds), kind, span);
             }
             AttrName::Built { .. } | AttrName::Unknown => {
-                return self.computed_name(&owner, Adds::Any, kind, span);
+                return self.computed_name(&owner, computed(Adds::Any), kind, span);
             }
         };
         for attr in attrs {
@@ -4791,10 +4804,19 @@ impl<'a> Extractor<'a> {
             .and_then(|(holder, project)| (!project).then_some(holder))
     }
 
-    /// Record a write of `kind` of the name `attr` on `var`'s object, when it is a project
-    /// module or a module or class outside the project and a contract names the name. A
-    /// module's own body binding its names defines them: it writes through no module object.
+    /// Record a write of `kind` of the name `attr` on `var`'s object: of the class attribute
+    /// when it is a project class by name (`Client.send = f`, as a patch of it records), or of
+    /// the name when it is a project module or a module or class outside the project and a
+    /// contract names the name. A module's own body binding its names defines them: it writes
+    /// through no module object.
     fn named_write(&mut self, var: VarId, attr: &str, kind: WriteKind, span: Span) {
+        if let Some(Val::Ref(fqn)) = self.val(var)
+            && let resolver::Symbol::Class(_) = self.cx.project.symbol(fqn)
+        {
+            let class = self.cx.project.canonical(fqn);
+            let key = (None, EntryKey::Written);
+            return self.typed_site(class, attr, key, kind, span, Written::default());
+        }
         match self.named_holder(var) {
             Some((module, true)) => {
                 let module = module.to_owned();
@@ -7374,6 +7396,17 @@ impl<'a> Extractor<'a> {
     /// an object of an enclosing function, reached from a closure cell): the object counts as a
     /// parameter only when it is one on every path.
     fn unresolved(&mut self, what: Unresolved, obj: Option<VarId>, kind: WriteKind, span: Span) {
+        self.unresolved_named(what, obj, (kind, span), None);
+    }
+
+    /// [`Self::unresolved`] of a computed name that is the parameter `name_param`.
+    fn unresolved_named(
+        &mut self,
+        what: Unresolved,
+        obj: Option<VarId>,
+        (kind, span): (WriteKind, Span),
+        name_param: Option<u8>,
+    ) {
         if !self.ownership {
             return;
         }
@@ -7389,6 +7422,7 @@ impl<'a> Extractor<'a> {
             obj_params,
             construction: Construction::No,
             protocol,
+            name_param,
         };
         if let Some(obj) = obj.filter(|o| self.track && self.trackable(*o)) {
             let query = self.rec.query(self.at(), obj);
@@ -7401,8 +7435,14 @@ impl<'a> Extractor<'a> {
     /// A computed attribute name written on `owner`'s object (`setattr(obj, name, v)`,
     /// `obj.__dict__[name] = v`): unresolved when the object has a project class, or when heki
     /// knows nothing of its class. `adds` tells which of the classes it may add an attribute
-    /// to.
-    fn computed_name(&mut self, owner: &Owner, adds: Adds<'_>, kind: WriteKind, span: Span) {
+    /// to, and `name_param` the parameter the name is ([`UnresolvedWriteSite::name_param`]).
+    fn computed_name(
+        &mut self,
+        owner: &Owner,
+        (adds, name_param): (Adds<'_>, Option<u8>),
+        kind: WriteKind,
+        span: Span,
+    ) {
         if let Some(var) = owner.var {
             self.change_object(var, span);
         }
@@ -7418,10 +7458,10 @@ impl<'a> Extractor<'a> {
             } else {
                 Unresolved::Existing(class.clone())
             };
-            self.unresolved(what, owner.var, kind, span);
+            self.unresolved_named(what, owner.var, (kind, span), name_param);
         }
         if owner.typed_classes.is_empty() && owner.unknown_class {
-            self.unresolved(Unresolved::Anything, owner.var, kind, span);
+            self.unresolved_named(Unresolved::Anything, owner.var, (kind, span), name_param);
         }
     }
 
@@ -7953,7 +7993,8 @@ impl<'a> Extractor<'a> {
                 Some(k) => AttrName::Named(k.to_owned().into()),
                 None => self.key_name(index),
             };
-            self.write_named(owner, &name, is_delete, WriteKind::DictDirect, span);
+            let name = (&name, key_const.is_none().then_some(index));
+            self.write_named(owner, name, is_delete, WriteKind::DictDirect, span);
             return;
         }
         // The changed entry's key matters only for a typed attribute's container, the items of
@@ -8003,20 +8044,20 @@ impl<'a> Extractor<'a> {
                         .first()
                         .map_or(AttrName::Unknown, |a| self.key_name(*a));
                     let removes = matches!(method, "pop" | "__delitem__");
-                    self.write_named(owner, &name, removes, kind, span);
+                    self.write_named(owner, (&name, args.first().copied()), removes, kind, span);
                 }
                 ("update", [other]) if plain => {
                     let names = self.update_keys(*other);
-                    self.write_named(owner, &names, false, kind, span);
+                    self.write_named(owner, (&names, None), false, kind, span);
                 }
                 ("popitem" | "clear", _) => {
                     if method == "clear" && owner.is_self {
                         self.summary.invalidates_cached.insert("*".to_owned());
                     }
-                    self.computed_name(&owner, Adds::Nothing, kind, span);
+                    self.computed_name(&owner, (Adds::Nothing, None), kind, span);
                 }
                 // `update` of keywords, `|=` (`__ior__`): attributes heki cannot name.
-                _ => self.computed_name(&owner, Adds::Any, kind, span),
+                _ => self.computed_name(&owner, (Adds::Any, None), kind, span),
             }
             return;
         }
@@ -10459,13 +10500,13 @@ impl<'a> Extractor<'a> {
                 name,
                 ..
             } => {
-                let name = match name {
-                    Name::Arg(n) => self.key_name(n),
-                    Name::Named(n) => AttrName::Named(n.into()),
-                    Name::Unknown => AttrName::Unknown,
+                let (name, name_var) = match name {
+                    Name::Arg(n) => (self.key_name(n), Some(n)),
+                    Name::Named(n) => (AttrName::Named(n.into()), None),
+                    Name::Unknown => (AttrName::Unknown, None),
                 };
                 let owner = self.owner_of(obj);
-                self.write_named(owner, &name, deletes, kind, span);
+                self.write_named(owner, (&name, name_var), deletes, kind, span);
             }
             PatchWrite::Attr { holder, name, .. } => {
                 self.named_patch(&holder, name.named().as_deref(), kind, span);
@@ -10490,7 +10531,13 @@ impl<'a> Extractor<'a> {
                         .chain(keys)
                         .collect();
                     for name in names {
-                        self.write_named(owner.clone(), &name, false, WriteKind::DictDirect, span);
+                        self.write_named(
+                            owner.clone(),
+                            (&name, None),
+                            false,
+                            WriteKind::DictDirect,
+                            span,
+                        );
                     }
                 }
                 None => {
@@ -10596,14 +10643,16 @@ impl<'a> Extractor<'a> {
             let Some(obj) = args.first() else { return };
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
             let owner = self.owner_of(*obj);
-            self.write_named(owner, &name, false, WriteKind::SetAttr, span);
+            let name = (&name, args.get(1).copied());
+            self.write_named(owner, name, false, WriteKind::SetAttr, span);
             return;
         }
         if symbol == "builtins.delattr" || symbol == "builtins.object.__delattr__" {
             let Some(obj) = args.first() else { return };
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
             let owner = self.owner_of(*obj);
-            self.write_named(owner, &name, true, WriteKind::AttrDelete, span);
+            let name = (&name, args.get(1).copied());
+            self.write_named(owner, name, true, WriteKind::AttrDelete, span);
             return;
         }
         let read_kind = match symbol.as_str() {

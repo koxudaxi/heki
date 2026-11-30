@@ -179,7 +179,8 @@ called, a function a worker or a builtin is handed to run, `pool.submit(job, x)`
 unannotated `job`), a function it does not model (`eval`, a body too large) or whose body only a
 stub declares, and a write of an attribute `write-targets` or `write-universe` names on an object of
 unknown class or under a name computed at run time (`thing.required = True` of an unannotated
-`thing`, `setattr(thing, name, v)`), an item stored or deleted with the subscript syntax on an
+`thing`, `setattr(thing, name, v)`; the report names the class when the object is an instance of
+a project class), an item stored or deleted with the subscript syntax on an
 object of unknown class where they name the items of a class (`box["k"] = v` for `Imports[*]`,
 target `unresolved-writes:[*]`), and a read of an attribute `read-targets` (with
 `reads-targets`) or `read-universe` names on an object of unknown class (`other.debug` of an
@@ -210,6 +211,14 @@ list holds the sites the scope function reaches, not the code behind them, which
 follow, and a site several scope functions reach is in each of their reports
 ([Output Formats](../output-formats.md#what-an-effect-boundary-cannot-judge)). Without it, the boundary is silent where heki
 cannot see, so no report does not mean the scope stays inside the boundary.
+
+A name that is a parameter of the function writing (`setattr(self, key, v)`,
+`self.__dict__[key] = v`, `del self.__dict__[key]`) is each string constant the calls in the reach
+pass for it, by position or keyword, also through helpers that hand it on: a write of that
+attribute of the object's class (of the class of `self` in a method), judged like any other, or
+of that attribute by name on an object of unknown class. A parameter annotated with a `Literal`
+of strings names each of them. A store or deletion through a project class object
+(`Node.flag = True`, `setattr(Node, "flag", True)`) writes that class attribute.
 
 `allow-writes` is only as precise as heki's view of which object each write changes. A write
 heki cannot tell apart from a write of the pass's input is reported: state that a property

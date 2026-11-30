@@ -2529,7 +2529,18 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      The walk also keeps positions (`readonly::ItemPath`): an element of a returned tuple display
      is at its position of the returned value (`return up, (down, n)` holds `down` at `[1][0]`),
      and a constant subscript or an item of target unpacking reads a position of its operand,
-     which a tuple display answers with one of its elements (`readonly::Projection`). A call
+     which a tuple display answers with one of its elements (`readonly::Projection`). A negative
+     index counts from the end (`readonly::resolve_index`): a display by its own length, a
+     callee's tuple by the one length its displays there have (`ReturnedItems::position`; no
+     position where they differ). A tuple display reached as the returned value itself is
+     marked and its elements followed into their positions; reached as an element of the
+     returned value (`t[i]` with a computed index, an iteration), each element is followed at
+     the same position. An index computed at run time, an iteration, and an item of a slice or
+     of a display that only unpacks the value (`t[i][0]`, `t[1:][0]`, `[*t][0]`) read at an
+     unknown position: a display answers with each element and reads the rest below each, and
+     a callee's tuple is read by position only up to there (`Projection::cut_at_computed`).
+     A display may be reached both ways from different exits: the two parts
+     are taken from the joined step, so the order the exits are walked in changes nothing. A call
      whose result is returned at a position or read at one keeps those flows
      (`CallSite::returned_flows`), and the callee's tuple positions move along them
      (`readonly::returned_into`, the one transfer for the call edge, a declared producer's seed,
