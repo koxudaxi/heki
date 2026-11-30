@@ -99,30 +99,34 @@ fn project(name: &str, extra: &str) -> Project {
     p
 }
 
-/// `(line, target, message head)` of every `EFF201` report, sorted.
-fn reports(p: &Project) -> Vec<(u64, String)> {
+/// `(line, target, sites)` of every `EFF201` report, sorted. The lambdas of one module share
+/// one key, and a boundary reports a target once per key, at its first site, with the number
+/// of sites: a gate selected besides the first one reading a target adds a site.
+fn reports(p: &Project) -> Vec<(u64, String, u64)> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    let mut out: Vec<(u64, String)> = (diags.iter())
+    let mut out: Vec<(u64, String, u64)> = (diags.iter())
         .filter(|d| d["rule_code"] == "EFF201")
         .map(|d| {
             let target = d["target"].as_str().unwrap_or_default().to_owned();
-            (d["line"].as_u64().unwrap(), target)
+            let sites = d["sites"].as_u64().unwrap_or(1);
+            (d["line"].as_u64().unwrap(), target, sites)
         })
         .collect();
     out.sort();
     out
 }
 
-fn read(line: u64, target: &str) -> (u64, String) {
-    (line, format!("gate:reads:{target}"))
+fn read(line: u64, target: &str, sites: u64) -> (u64, String, u64) {
+    (line, format!("gate:reads:{target}"), sites)
 }
 
 /// The issue's tables: the field's `Callable[[P, S], bool]` gives the gates' parameters no
 /// class, `lambda-parameters` gives them one by position (the second by a pattern of the classes
 /// of `pkg.state`), and the gates of a subscripted class are selected like the others, through
-/// its module too. A subscript of a dict of classes calls an item and is not selected.
+/// its module too: the read of `Parser.results` has three sites (lines 13, 19, 20). A subscript
+/// of a dict of classes calls an item and is not selected, or it would be a fourth.
 #[test]
 fn lambda_parameters_type_the_gates_by_position() {
     let p = project(
@@ -132,18 +136,18 @@ fn lambda_parameters_type_the_gates_by_position() {
     assert_eq!(
         reports(&p),
         vec![
-            read(13, "pkg.host.Parser.results"),
-            read(15, "pkg.state.Snapshot.models"),
-            read(15, "pkg.state.State.models"),
-            read(19, "pkg.host.Parser.results"),
-            read(20, "pkg.host.Parser.results"),
+            read(13, "pkg.host.Parser.results", 3),
+            read(15, "pkg.state.Snapshot.models", 1),
+            read(15, "pkg.state.State.models", 1),
         ]
     );
 }
 
-/// A protocol types a parameter as its annotation would: the read of a member the boundary does
-/// not allow is reported, the allowed one is not. `_` leaves the second parameter as it is, so
-/// the state gate reading through it cannot tell.
+/// A protocol types a parameter as its annotation would: a read through it is judged by the one
+/// class implementing it, so the read of a member the boundary does not allow is reported as
+/// `Parser`'s (at the three gates reading it, the subscripted ones included), the allowed one is
+/// not. `_` leaves the second parameter as it is, so the state gate reading through it cannot
+/// tell.
 #[test]
 fn a_protocol_and_a_position_left_as_it_is() {
     let p = project(
@@ -151,19 +155,17 @@ fn a_protocol_and_a_position_left_as_it_is() {
         "lambda-parameters = [\"pkg.host.HostLike\", \"_\"]\n",
     );
     let found = reports(&p);
-    for line in [13, 19, 20] {
-        assert!(
-            found.contains(&read(line, "pkg.host.HostLike.results")),
-            "{found:?}"
-        );
-    }
+    assert!(
+        found.contains(&read(13, "pkg.host.Parser.results", 3)),
+        "{found:?}"
+    );
     for line in [12, 18] {
-        assert!(!found.iter().any(|(l, _)| *l == line), "{found:?}");
+        assert!(!found.iter().any(|(l, _, _)| *l == line), "{found:?}");
     }
     assert!(
         found
             .iter()
-            .any(|(l, t)| *l == 15 && !t.contains("State.models")),
+            .any(|(l, t, _)| *l == 15 && !t.contains("State.models")),
         "{found:?}"
     );
 }
@@ -188,7 +190,7 @@ fn untyped_gates_and_a_pattern_of_too_many_classes_cannot_tell() {
         assert!(
             found
                 .iter()
-                .any(|(l, t)| *l == 13 && !t.contains("Parser.results")),
+                .any(|(l, t, _)| *l == 13 && !t.contains("Parser.results")),
             "{found:?}"
         );
     }
