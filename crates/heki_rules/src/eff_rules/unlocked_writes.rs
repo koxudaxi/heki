@@ -333,7 +333,8 @@ pub(super) fn run(
             continue;
         }
         let key = CheckContext::key(unit, f);
-        if view.is_setup_only(&key) || code_kind::is_test_code(&key.qualname, &unit.rel_path) {
+        if view.is_setup_only(&key) || code_kind::is_test_code(&key.qualname, &unit.input.rel_path)
+        {
             continue;
         }
         let defs: FxHashMap<VarId, &Inst> = (f.blocks.iter().flat_map(|b| &b.insts))

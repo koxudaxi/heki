@@ -3504,6 +3504,9 @@ pub struct UnreadModule {
 /// One module handed to the analyzer. The IR is borrowed only during summarization.
 pub struct ModuleInput<'a> {
     pub path: PathBuf,
+    /// Project-relative POSIX path (`per-file-ignores`, test-path relaxation, the directory a
+    /// `conftest.py` covers).
+    pub rel_path: String,
     pub module_name: String,
     pub is_package: bool,
     /// [`ModuleLayout::root_is_package`] of the project.

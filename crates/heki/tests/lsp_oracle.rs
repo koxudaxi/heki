@@ -12853,6 +12853,82 @@ fn lsp_diagnostics_equal_a_full_check_for_fixtures_modules_bind() {
     s.lsp.stop(true);
 }
 
+const LOOKUP_DB: &str = "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n";
+const LOOKUP_OTHER: &str = "import pytest\n\nfrom pkg.db import Other\n\n\n@pytest.fixture\ndef db() -> Other:\n    return Other()\n";
+const LOOKUP_TEST: &str = "def test_a(db):\n    db.save()\n";
+const LOOKUP_ALIAS_TEST: &str =
+    "from pkg.bridge import exported as item\n\n\ndef test_b(item):\n    item.save()\n";
+
+/// The lookup across files in the shapes pytest decides by its own rules: a `conftest.py` of
+/// `src/` that reaches no test below `tests/`, a test module's `pytest_plugins` reaching
+/// another test module, the later of two plugins of one list winning, and a fixture bound
+/// through a module-level alias.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_fixture_lookup_rules() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/db.py", FIXTURES_DB.to_owned()),
+        ("pkg/bridge.py", "exported = make()\n".to_owned()),
+        ("src/conftest.py", LOOKUP_DB.to_owned()),
+        ("tests/test_a.py", LOOKUP_TEST.to_owned()),
+        ("tests/test_b.py", LOOKUP_ALIAS_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_fixture_lookup", FIXTURES_CONFIG, files, false);
+    let loader = |plugins: &str| format!("pytest_plugins = {plugins}\n");
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "another test module loads a plugin giving db",
+            vec![
+                Action::Create("pkg/plug.py", LOOKUP_DB.to_owned()),
+                Action::Create("tests/test_loader.py", loader("[\"pkg.plug\"]")),
+            ],
+        )
+        .present(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "an earlier plugin of the list gives another db",
+            vec![
+                Action::Create("pkg/plug_other.py", LOOKUP_OTHER.to_owned()),
+                save(
+                    "tests/test_loader.py",
+                    &loader("[\"pkg.plug_other\", \"pkg.plug\"]"),
+                ),
+            ],
+        )
+        .present(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "the list puts the other plugin last",
+            vec![save(
+                "tests/test_loader.py",
+                &loader("[\"pkg.plug\", \"pkg.plug_other\"]"),
+            )],
+        )
+        .absent(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "the bridge aliases the plugin's fixture",
+            vec![save(
+                "pkg/bridge.py",
+                "from pkg.plug import db\n\nexported = db\n",
+            )],
+        )
+        .present(&[("tests/test_b.py", "MUT204")]),
+        Step::new(
+            "the src conftest moves below tests",
+            vec![
+                Action::Delete("src/conftest.py"),
+                Action::Create("tests/conftest.py", LOOKUP_DB.to_owned()),
+            ],
+        )
+        .present(&[("tests/test_a.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
 const PYTEST_PLUGIN_TEST: &str =
     "def test_a(monkeypatch):\n    monkeypatch.setattr(object, \"x\", 1)\n";
 

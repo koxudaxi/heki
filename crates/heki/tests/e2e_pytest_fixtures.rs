@@ -260,8 +260,8 @@ fn test_and_fixture_parameters_get_their_fixtures_type() {
         .write("tests/sub/test_near.py", NEAR_TESTS);
     // Untyped: an unannotated generator and a fixture whose body gives no class, an async
     // fixture, an unknown name, a default, a decorator that is no mark, a function that is no
-    // test, a class with `__init__`, a `unittest.TestCase`, and every test of a module that
-    // parametrizes the name. A fixture's parameter is untyped when any test may parametrize it.
+    // test, a class with `__init__`, a `unittest.TestCase`, and a test a parametrize mark of the
+    // name decorates. A fixture's parameter is untyped when any test may parametrize it.
     let basic = "tests/test_basic.py";
     let near = "tests/sub/test_near.py";
     assert_eq!(
@@ -276,6 +276,7 @@ fn test_and_fixture_parameters_get_their_fixtures_type() {
             calls(basic, 17, "test_project", "pkg.db.Db.save"),
             calls(basic, 32, "test_annotated", "pkg.db.Other.save"),
             calls(basic, 50, "TestGroup.test_method", "pkg.db.Other.save"),
+            calls("tests/test_param.py", 12, "test_other", "pkg.db.Db.save"),
             calls(
                 "tests/test_param.py",
                 13,

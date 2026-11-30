@@ -3296,8 +3296,10 @@ pub struct ProjectDecls {
     /// declarations.
     modules: FxHashMap<String, Arc<ModuleDecls>>,
     /// Each name the modules' pytest declarations mention, with those modules, sorted
-    /// ([`fixtures::PytestDecls::names`]), and the modules whose calls of a name bound to
-    /// `parametrize` in another module name a parameter ([`fixtures::aliased_parametrize`]).
+    /// ([`fixtures::PytestDecls::names`]), the modules whose calls of a name bound to
+    /// `parametrize` in another module name a parameter ([`fixtures::aliased_parametrize`]),
+    /// and the modules registering a fixture of another module they bind
+    /// ([`ProjectDecls::fixture_binders`]).
     pytest_modules: FxHashMap<String, Vec<String>>,
     /// Class fqn -> direct project subclasses.
     subclasses: FxHashMap<String, Vec<String>>,
@@ -3982,6 +3984,9 @@ impl ProjectDecls {
             for key in fixtures::aliased_parametrize(m, |callee| self.object_named(callee)) {
                 (aliased.entry(key).or_default()).push(m.module_name.clone());
             }
+        }
+        for (key, modules) in self.fixture_binders() {
+            (aliased.entry(key).or_default()).extend(modules);
         }
         for (key, mut modules) in aliased {
             modules.sort();
