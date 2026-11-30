@@ -7057,11 +7057,14 @@ impl<'a> Extractor<'a> {
         span: Span,
     ) {
         for class in &iter.classes {
-            let Some((iterator, itself)) = self.cx.iterator_class(class) else {
+            let Some((iterator, is_operand)) = self.cx.iterator_class(class) else {
                 continue;
             };
-            let itself = itself.then(|| operand.clone());
-            let next = Val::Inst(iterator, false);
+            // The iterator that is the operand is of the operand's class, exactly when the
+            // operand is: `for _ in Cursor():` runs no subclass's `__next__`.
+            let exact = is_operand && matches!(self.val(operand.0), Some(Val::Inst(_, true)));
+            let itself = is_operand.then(|| operand.clone());
+            let next = Val::Inst(iterator, exact);
             for target in &self.cx.special_method_targets(&next, &["__next__"]) {
                 calls.push(self.special_call(target, itself.clone(), Some(Vec::new()), span));
             }

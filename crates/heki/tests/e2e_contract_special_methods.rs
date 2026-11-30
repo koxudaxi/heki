@@ -150,6 +150,19 @@ class Fresh(Base):
         return self.other.pop()
 
 
+class Ticker(Base):
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        raise StopIteration
+
+
+class Counted(Ticker):
+    def __next__(self):
+        return self.records.pop()
+
+
 class Logged(Base):
     def __setitem__(self, key, value):
         return None
@@ -186,6 +199,7 @@ const SITE: &str = r#"from pkg.core import (
     Resolver,
     Rows,
     Stored,
+    Ticker,
     Truthy,
 )
 
@@ -332,6 +346,11 @@ def unknown(value) -> int:
 
 def listed(values: Listed, item) -> bool:
     return item in values
+
+
+def ticked() -> None:
+    for _ in Ticker([]):
+        pass
 
 
 def renewed(fresh: Fresh) -> list:
