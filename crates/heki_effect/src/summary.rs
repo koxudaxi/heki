@@ -6488,6 +6488,7 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span,
+                member: None,
             };
             self.call_inst((bb, index), callee, target, &call);
             return;
@@ -6520,6 +6521,7 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span,
+                member: None,
             };
             self.call_inst((bb, index), &method, target, &call);
             return;
@@ -6573,6 +6575,7 @@ impl<'a> Extractor<'a> {
             per_item: None,
             held: &held,
             span,
+            member: None,
         };
         self.deep_copy(&target, call.passed(), span);
         let Some(alternatives) = alternatives else {
