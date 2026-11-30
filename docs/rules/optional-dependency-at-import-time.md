@@ -41,8 +41,9 @@ raises `ImportError` in an installation without the extras.
 Its premises, each established or no report:
 
 - **Base module**: the module whose load runs the import is a top-level package module of the
-  package code ([`IMP104`](development-code-import.md) says which code that is) that no plugin
-  entry point alone names, or a module a script entry point names, or a package holding one.
+  package code ([`IMP104`](development-code-import.md) says which code that is), unless a plugin
+  entry point names it and it is not the project's own import package, or a module a script entry
+  point names, or a package holding one.
 - **Chain**: the reported import, and each import leading to it from that module, is in a module
   body (or a class body it runs, or a constant by-name import there), runs on every path through
   the body, is no lazy import, and loads the module shown, its parent packages first.
@@ -54,7 +55,8 @@ Its premises, each established or no report:
   clauses after it. A clause whose body raises on every path takes nothing, but when the first
   clause that may match certainly matches, names `ImportError` or `ModuleNotFoundError`, and
   raises (`raise`, `raise ImportError("pip install acme[redis]") from e`, another error), the
-  project means the failure, and there is no report.
+  project means the failure, and there is no report. When that first clause names a type heki
+  cannot resolve, it does not certainly match, and the report stays.
 - **Distribution**: the distributions that may provide the imported module are found as for
   [`IMP301`](development-dependency-at-import-time.md), with its premise that the project holds no
   copy of the module. The project declares at least one of them, and each one it declares is in
