@@ -144,6 +144,9 @@ pub struct Fixture {
     /// An `async def`: only a plugin heki does not read runs it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_async: bool,
+    /// `scope=` is anything but the literal `"function"`: one value serves several tests.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared_scope: bool,
 }
 
 impl Fixture {
@@ -696,13 +699,22 @@ fn fixture_of(f: &IrFunction, decls: &ModuleDecls) -> Option<Fixture> {
     if !placed {
         return None;
     }
-    let renamed = decorator.split_once('(').and_then(|(_, args)| {
-        let args = args.trim_end().strip_suffix(')').unwrap_or(args);
-        split_top_level(args, ',').into_iter().find_map(|arg| {
-            let (key, value) = arg.split_once('=')?;
-            (key.trim() == "name").then(|| string_literal(value.trim()))?
-        })
-    });
+    let arguments = decorator
+        .split_once('(')
+        .map_or_else(Vec::new, |(_, args)| {
+            let args = args.trim_end().strip_suffix(')').unwrap_or(args);
+            split_top_level(args, ',')
+                .into_iter()
+                .filter_map(|arg| {
+                    let (key, value) = arg.split_once('=')?;
+                    Some((key.trim().to_owned(), value.trim().to_owned()))
+                })
+                .collect()
+        });
+    let argument = |key: &str| (arguments.iter()).find_map(|(k, v)| (k == key).then_some(v));
+    let renamed = argument("name").and_then(|value| string_literal(value));
+    let shared_scope = argument("scope")
+        .is_some_and(|value| string_literal(value).is_none_or(|scope| scope != "function"));
     Some(Fixture {
         name: renamed.clone().unwrap_or_else(|| f.name.clone()),
         function: f.qualname.clone(),
@@ -713,6 +725,7 @@ fn fixture_of(f: &IrFunction, decls: &ModuleDecls) -> Option<Fixture> {
             FunctionKind::Generator | FunctionKind::AsyncGenerator
         ),
         is_async: matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator),
+        shared_scope,
     })
 }
 
@@ -848,8 +861,33 @@ impl TypeCtx<'_> {
     /// nearest: the lookup from the fixture's own place, joined with every other fixture of
     /// the project with that name.
     pub(crate) fn fixture_param(&self, f: &IrFunction, i: usize) -> Option<Ty> {
+        if f.params[i].annotation.is_some() {
+            return None;
+        }
+        let (own, mut requester) = self.fixture_request(f, i)?;
+        let name = f.params[i].name.as_str();
+        requester.overriding = own.filter(|fixture| fixture.name == name);
+        let nearest = self.fixture_lookup(name, &requester)?;
+        let Some(own) = own else {
+            return Some(nearest);
+        };
+        // Any other fixture of the name may be the one a test requesting this fixture sees, and
+        // so may what the lookup finds from a module registering it by binding it.
+        let others = [self.fixtures_named(name)?, self.binders_lookup(own, name)?];
+        (others.into_iter().flatten()).try_fold(nearest, |joined, ty| joined.join(&ty))
+    }
+
+    /// The fixture `f` defines (`None` for a test) and who requests, for parameter `i` of `f`
+    /// when pytest binds that parameter to a fixture: the parameter has no default and is no
+    /// `*args` or `**kwargs`, and `f` is a collected test or a fixture, no parametrize mark
+    /// names the parameter.
+    fn fixture_request<'f>(
+        &'f self,
+        f: &'f IrFunction,
+        i: usize,
+    ) -> Option<(Option<&'f Fixture>, Requester<'f>)> {
         let p = &f.params[i];
-        if p.has_default || p.is_vararg || p.is_kwarg || p.annotation.is_some() {
+        if p.has_default || p.is_vararg || p.is_kwarg {
             return None;
         }
         if !self.kb.pytest_discovery_known() {
@@ -869,8 +907,8 @@ impl TypeCtx<'_> {
                 }
                 Requester {
                     module: self.module_name(),
-                    class: fixture.owner.as_deref(),
-                    overriding: (fixture.name == name).then_some(fixture),
+                    class: f.owner_class_qualname.as_deref(),
+                    overriding: None,
                 }
             }
             None => {
@@ -884,14 +922,18 @@ impl TypeCtx<'_> {
                 requester
             }
         };
-        let nearest = self.fixture_lookup(name, &requester)?;
-        let Some(own) = own else {
-            return Some(nearest);
-        };
-        // Any other fixture of the name may be the one a test requesting this fixture sees, and
-        // so may what the lookup finds from a module registering it by binding it.
-        let others = [self.fixtures_named(name)?, self.binders_lookup(own, name)?];
-        (others.into_iter().flatten()).try_fold(nearest, |joined, ty| joined.join(&ty))
+        Some((own, requester))
+    }
+
+    /// Whether pytest gives parameter `i` of `f` a fixture value each test builds itself: a
+    /// project fixture of that name exists, and every project fixture of the name, and every
+    /// one a module binds to it, has function scope. The parameter may carry an annotation.
+    /// What such a fixture returns is not read: one that hands out a global is still a new
+    /// value to this answer.
+    pub fn fixture_value_is_new(&self, f: &IrFunction, i: usize) -> bool {
+        self.fixture_request(f, i).is_some()
+            && self.fixtures_named_all(&f.params[i].name, |fixture| !fixture.shared_scope)
+                == Some(true)
     }
 
     /// The join of what the lookup of `name` finds from each module registering the fixture
@@ -949,6 +991,53 @@ impl TypeCtx<'_> {
         Some(joined)
     }
 
+    /// Visits each project fixture pytest may register as `name` (each fixture of that name,
+    /// and each fixture a module binds to the name, once per module); `None` when a visit
+    /// gives `None`, a binding is unreadable, or the budget is spent.
+    fn each_fixture_named(
+        &self,
+        name: &str,
+        visit: &mut dyn FnMut(&str, &Fixture) -> Option<()>,
+    ) -> Option<()> {
+        let budget = self.fixture_budget("fixture joins");
+        for module in self.project.pytest_modules(name) {
+            let decls = self.project.module(module)?;
+            let defined = (decls.pytest.iter().flat_map(|d| d.named(name))).map(Candidate::Defined);
+            let bound = binding(decls, name).map(|target| Candidate::Bound(target));
+            for candidate in defined.chain(bound) {
+                if !budget.take(1) {
+                    return None;
+                }
+                match candidate {
+                    Candidate::Defined(other) => visit(module, other)?,
+                    // A renamed fixture registers by its `name=`, under which its own module
+                    // is listed.
+                    Candidate::Bound(target) => match self.bound_fixture(target) {
+                        Bound::Fixture(source, other) if !other.renamed => {
+                            visit(&source, &other)?;
+                        }
+                        Bound::Fixture(..) | Bound::Nothing => {}
+                        Bound::Unknown => return None,
+                    },
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// Whether `test` holds for every project fixture pytest may register as `name`, and there
+    /// is one; `None` when the fixtures cannot be read.
+    fn fixtures_named_all(&self, name: &str, test: impl Fn(&Fixture) -> bool) -> Option<bool> {
+        let mut seen = false;
+        let mut all = true;
+        self.each_fixture_named(name, &mut |_, fixture| {
+            seen = true;
+            all &= test(fixture);
+            Some(())
+        })?;
+        Some(seen && all)
+    }
+
     /// The join of the types of every project fixture pytest may register as `name` (the
     /// fixture asking among them, which only widens it; `Some(None)` when there is none): each
     /// fixture of that name, and each fixture a module binds to the name ([`bindings`]), once
@@ -959,42 +1048,16 @@ impl TypeCtx<'_> {
         if let Some(joined) = self.fixture_joins.borrow().get(name) {
             return joined.clone();
         }
-        let budget = self.fixture_budget("fixture joins");
-        let joined = (|| {
-            let mut joined: Option<Ty> = None;
-            let mut join = |module: &str, fixture: &Fixture| {
-                let ty = self.fixture_ty(module, fixture)?;
-                joined = Some(match joined.take() {
-                    Some(before) => before.join(&ty)?,
-                    None => ty,
-                });
-                Some(())
-            };
-            for module in self.project.pytest_modules(name) {
-                let decls = self.project.module(module)?;
-                let defined =
-                    (decls.pytest.iter().flat_map(|d| d.named(name))).map(Candidate::Defined);
-                let bound = binding(decls, name).map(|target| Candidate::Bound(target));
-                for candidate in defined.chain(bound) {
-                    if !budget.take(1) {
-                        return None;
-                    }
-                    match candidate {
-                        Candidate::Defined(other) => join(module, other)?,
-                        // A renamed fixture registers by its `name=`, under which its own module
-                        // is listed.
-                        Candidate::Bound(target) => match self.bound_fixture(target) {
-                            Bound::Fixture(source, other) if !other.renamed => {
-                                join(&source, &other)?;
-                            }
-                            Bound::Fixture(..) | Bound::Nothing => {}
-                            Bound::Unknown => return None,
-                        },
-                    }
-                }
-            }
-            Some(joined)
-        })();
+        let mut joined: Option<Ty> = None;
+        let visited = self.each_fixture_named(name, &mut |module, fixture| {
+            let ty = self.fixture_ty(module, fixture)?;
+            joined = Some(match joined.take() {
+                Some(before) => before.join(&ty)?,
+                None => ty,
+            });
+            Some(())
+        });
+        let joined = visited.map(|()| joined);
         (self.fixture_joins.borrow_mut()).insert(name.to_owned(), joined.clone());
         joined
     }
