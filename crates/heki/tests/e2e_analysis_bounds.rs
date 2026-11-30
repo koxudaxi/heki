@@ -8231,6 +8231,32 @@ fn import_handlers_leading_on_to_the_rest_of_the_module_are_ended_once() {
     assert!(imports.iter().all(|s| s["guarded"] == true), "{report:#}");
 }
 
+/// The import of a `try` with many `except` clauses that do not match a missing module, the
+/// last one naming `ImportError` and raising again: the clauses are followed through the walk
+/// engine, one step each.
+#[test]
+fn import_handlers_with_many_nonmatching_clauses_are_followed_once() {
+    let n = 2_000;
+    let shape = |n: usize| {
+        let p = Project::new("bounds_import_clauses");
+        let clauses: String = (0..n)
+            .map(|_| "except KeyError:\n    pass\n".to_string())
+            .collect();
+        p.write(
+            "m.py",
+            &format!("try:\n    import optional\n{clauses}except ImportError:\n    raise\n"),
+        );
+        p
+    };
+    let owners = [
+        "heki_effect::summary::Extractor::path_facts",
+        "module bindings",
+    ];
+    let report = past_budgets(n, &owners, shape, |p| imports_counted(p, "m"));
+    let imports = report["modules"][0]["imports"].as_array().unwrap();
+    assert_eq!(imports.len(), 1);
+}
+
 /// Every module of a long chain asked at once: each walks the rest of the chain, so the walks
 /// share one budget, past which the rest answer open.
 #[test]

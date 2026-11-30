@@ -123,33 +123,47 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
         raised
     }
 
-    /// [`Self::raised_again_at`] of an import raising into `handler`.
+    /// [`Self::raised_again_at`] of an import raising into `handler`. The clauses are followed
+    /// through the walk engine, one step per clause test; an open answer reports nothing.
     fn raises_again(&self, handler: BlockId) -> bool {
         let f = self.shape.f;
-        let mut b = handler;
-        loop {
-            let Terminator::Branch {
+        let clause = |b: BlockId| match f.block(b).terminator {
+            Terminator::Branch {
                 then_bb, else_bb, ..
-            } = f.block(b).terminator
-            else {
-                return false;
-            };
-            let Some(InstKind::CatchException { exc_types, .. }) =
-                f.block(then_bb).insts.first().map(|i| &i.kind)
-            else {
-                return false;
-            };
-            let missing = Raised::Failure(ImportFailure::MissingModule);
-            match matches(exc_types, missing, self.shadowed) {
-                Match::Never => b = else_bb,
-                Match::May => return false,
-                Match::Always => {
-                    let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
-                    return names_import_failure(exc_types, self.shadowed)
-                        && !ends.completes[then_bb.0 as usize];
+            } => match f.block(then_bb).insts.first().map(|i| &i.kind) {
+                Some(InstKind::CatchException { exc_types, .. }) => {
+                    Some((then_bb, else_bb, exc_types))
                 }
-            }
-        }
+                _ => None,
+            },
+            _ => None,
+        };
+        let missing = Raised::Failure(ImportFailure::MissingModule);
+        reach(
+            &Budget::unmetered("import_handlers"),
+            [handler],
+            |b, out| {
+                if let Some((_, else_bb, _)) = clause(b) {
+                    out.push(else_bb);
+                }
+            },
+            |b| match clause(b) {
+                None => Visit::Stop(false),
+                Some((then_bb, _, exc_types)) => match matches(exc_types, missing, self.shadowed) {
+                    Match::Never => Visit::Expand,
+                    Match::May => Visit::Stop(false),
+                    Match::Always => {
+                        let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
+                        Visit::Stop(
+                            names_import_failure(exc_types, self.shadowed)
+                                && !ends.completes[then_bb.0 as usize],
+                        )
+                    }
+                },
+            },
+        )
+        .open_means(None)
+        .unwrap_or(false)
     }
 
     /// Whether `failure`, raised into `handler`, is taken there or by a handler it reaches
