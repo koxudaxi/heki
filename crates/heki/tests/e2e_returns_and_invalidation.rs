@@ -2415,6 +2415,10 @@ def unpacked_into_a_list():
     return [*(flat(), [])][0]
 
 
+def copied_by_list():
+    return list((flat(), []))[0]
+
+
 def deep_iterated(rows):
     for x in rows:
         return x[0][0][0]
@@ -2466,6 +2470,10 @@ def uses_starred_below():
 
 def uses_unpacked_into_a_list():
     unpacked_into_a_list().append(1)
+
+
+def uses_copied_by_list():
+    copied_by_list().append(1)
 "#;
 
 /// A computed index, an iteration, or an item of a slice or of `[*t]` of a tuple display reads
@@ -2489,7 +2497,8 @@ fn mut202_a_computed_index_keeps_the_reads_below_the_element() {
             "uses_iterated",
             "uses_other_exit",
             "uses_sliced",
-            "uses_unpacked_into_a_list"
+            "uses_unpacked_into_a_list",
+            "uses_copied_by_list"
         ],
         "{diags:#?}"
     );
