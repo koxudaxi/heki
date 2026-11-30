@@ -15,12 +15,24 @@ your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code.
 
 ## Highlights
 
-- With no configuration, heki reports cached results changed in place, database queries and new clients in loops, blocking calls in `async` code, and locks taken again while held ([Rules](https://heki.koxudaxi.dev/rules/)).
-- The default rules report only what they prove. Every report on 378 packages and a holdout of 100 more was checked by hand, and none was false ([Rule precision](https://heki.koxudaxi.dev/precision/#certifications)).
-- `heki check --fix` applies a rewrite only when it proves that the program behaves the same under CPython's semantics ([Fixes and safety](https://heki.koxudaxi.dev/fixes/)).
-- heki is a single binary with no Python dependencies, and it checks a 100,000-line project in a few seconds.
-- It runs in CI, in editors through its LSP server, and for coding agents as JSON. In our agent runs, it found an N+1 query that had passed the tests, Ruff, and strict mypy ([the measurements](https://heki.koxudaxi.dev/coding-agents/#what-agents-did-with-heki-measurements)).
-- Optional contracts in `heki.toml` say who may change, read, or call what, where I/O may happen, and which imports are allowed ([Contracts](https://heki.koxudaxi.dev/configuration/#contracts)).
+- [Bugs found with no configuration](https://heki.koxudaxi.dev/rules/)
+  - heki reports cached results changed in place, database queries and new clients in loops,
+    blocking calls in `async` code, and locks taken again while held.
+- [Reports only what it proves](https://heki.koxudaxi.dev/precision/#certifications)
+  - Every report of the default rules on 378 packages and a holdout of 100 more was checked by
+    hand, and none was false.
+- [Fixes that keep behavior](https://heki.koxudaxi.dev/fixes/)
+  - `heki check --fix` rewrites code only when it proves that the program behaves the same under
+    CPython's semantics.
+- [A single fast binary](https://heki.koxudaxi.dev/installation/)
+  - It has no Python dependencies and checks a 100,000-line project in a few seconds.
+- [CI, editors, and coding agents](https://heki.koxudaxi.dev/coding-agents/)
+  - It runs in CI, in editors through its LSP server, and for coding agents as JSON.
+  - In [our agent runs](https://heki.koxudaxi.dev/coding-agents/#what-agents-did-with-heki-measurements), it found an N+1 query that had passed the tests, Ruff, and
+    strict mypy.
+- [Optional contracts](https://heki.koxudaxi.dev/configuration/#contracts)
+  - Contracts in `heki.toml` say who may change, read, or call what, where I/O may happen, and
+    which imports are allowed.
 
 ## Quick start
 

@@ -13,12 +13,24 @@ your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code.
 
 ## Highlights
 
-- With no configuration, heki reports cached results changed in place, database queries and new clients in loops, blocking calls in `async` code, and locks taken again while held ([Rules](rules/index.md)).
-- The default rules report only what they prove. Every report on 378 packages and a holdout of 100 more was checked by hand, and none was false ([Rule precision](precision.md#certifications)).
-- `heki check --fix` applies a rewrite only when it proves that the program behaves the same under CPython's semantics ([Fixes and safety](fixes.md)).
-- heki is a single binary with no Python dependencies, and it checks a 100,000-line project in a few seconds.
-- It runs in CI, in editors through its LSP server, and for coding agents as JSON. In our agent runs, it found an N+1 query that had passed the tests, Ruff, and strict mypy ([the measurements](coding-agents.md#what-agents-did-with-heki-measurements)).
-- Optional contracts in `heki.toml` say who may change, read, or call what, where I/O may happen, and which imports are allowed ([Contracts](configuration.md#contracts)).
+- [Bugs found with no configuration](rules/index.md)
+  - heki reports cached results changed in place, database queries and new clients in loops,
+    blocking calls in `async` code, and locks taken again while held.
+- [Reports only what it proves](precision.md#certifications)
+  - Every report of the default rules on 378 packages and a holdout of 100 more was checked by
+    hand, and none was false.
+- [Fixes that keep behavior](fixes.md)
+  - `heki check --fix` rewrites code only when it proves that the program behaves the same under
+    CPython's semantics.
+- [A single fast binary](installation.md)
+  - It has no Python dependencies and checks a 100,000-line project in a few seconds.
+- [CI, editors, and coding agents](coding-agents.md)
+  - It runs in CI, in editors through its LSP server, and for coding agents as JSON.
+  - In [our agent runs](coding-agents.md#what-agents-did-with-heki-measurements), it found an N+1 query that had passed the tests, Ruff, and
+    strict mypy.
+- [Optional contracts](configuration.md#contracts)
+  - Contracts in `heki.toml` say who may change, read, or call what, where I/O may happen, and
+    which imports are allowed.
 
 ## Quick start
 
