@@ -1640,17 +1640,19 @@ impl RatchetBaseline {
         diags: &[Diagnostic],
         key_path: &dyn Fn(&Path) -> String,
     ) -> Vec<BaselineKey> {
-        let keys_of = |never: bool| -> Vec<BaselineKey> {
+        let keys_of = |never: bool| -> BTreeSet<BaselineKey> {
             (diags.iter())
                 .filter(|d| d.baseline_never == never)
                 .map(|d| self.key_of(d, key_path(&d.path)))
                 .collect()
         };
         let (never, ordinary) = (keys_of(true), keys_of(false));
-        let holds = |entry: &BaselineKey, key: &BaselineKey| entry == key || entry.holds(key);
+        // An entry holds a key as its own, or, a group entry, by listing its modules.
+        let holds = |entry: &BaselineKey, keys: &BTreeSet<BaselineKey>| {
+            keys.contains(entry) || (entry.is_group() && keys.iter().any(|k| entry.holds(k)))
+        };
         (self.counts.keys())
-            .filter(|entry| never.iter().any(|k| holds(entry, k)))
-            .filter(|entry| !ordinary.iter().any(|k| holds(entry, k)))
+            .filter(|entry| holds(entry, &never) && !holds(entry, &ordinary))
             .cloned()
             .collect()
     }

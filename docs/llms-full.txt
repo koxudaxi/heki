@@ -698,6 +698,7 @@ Some rules belong to your project, not to Python: only `app.store` may append to
 The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. Set `unresolved = "report"` in the contract to get it.
 
 A contract rule is on as soon as a contract table exists. Its reports are warnings until you set `fail = true` in the table. Record today's findings in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) first, so only new breaks fail.
+A contract that lists every allowed site itself can keep its reports out of the baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline).
 
 Each exception an `allowed-*` or `exempt-*` list grants can say why: list it in a [group with a `reason`](https://heki.koxudaxi.dev/configuration/#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`baseline-exact = true`](https://heki.koxudaxi.dev/adoption/#exact-baselines), a baseline entry that can shrink fails the run, so a fixed break cannot come back unnoticed.
 
@@ -1311,6 +1312,8 @@ message = "render from data the caller already loaded"
 fail = true
 ```
 
+A `effect-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline).
+
 `render_page` in `app/render.py` calls `load_title`, which calls `requests.get`:
 
 ```console
@@ -1505,6 +1508,8 @@ forbidden-imports = ["app.web", "app.web.*"]
 message = "the domain must not know the web layer"
 fail = true
 ```
+
+A `import-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/configuration/#keeping-a-contract-out-of-the-baseline).
 
 `app/domain/orders.py` imports the web layer inside a function:
 
