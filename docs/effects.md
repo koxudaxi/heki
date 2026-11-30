@@ -265,7 +265,7 @@ message = "render from data the caller already loaded"
 fail = true
 ```
 
-A scope can name only the lambdas passed to one parameter of a callable, `scopes = ["app.passes:PassSpec(when)<lambda>"]`: the `when=` gates of a table of `PassSpec(...)` calls are judged and the `run` lambdas beside them are not (heuristic, contract). Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; a lambda also called, returned, or passed where another annotation gives another class keeps none. See [Configuration: effect-boundaries](configuration.md#effect-boundaries).
+A scope can name only the lambdas passed to one parameter of a callable, `scopes = ["app.passes:PassSpec(when)<lambda>"]`: the `when=` gates of a table of `PassSpec(...)` calls are judged and the `run` lambdas beside them are not (heuristic, contract). Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. See [Configuration: effect-boundaries](configuration.md#effect-boundaries).
 
 A `effect-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](configuration.md#keeping-a-contract-out-of-the-baseline).
 
