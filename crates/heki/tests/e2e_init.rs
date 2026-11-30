@@ -621,6 +621,19 @@ fn a_root_file_that_does_not_parse_leaves_the_same_name_below_checked() {
 
 #[cfg(unix)]
 #[test]
+fn a_backslash_in_the_name_of_a_file_that_does_not_parse_is_escaped() {
+    let p = Project::new("init_backslash_exclude");
+    p.write("app.py", BLOCKING);
+    p.write("a\\b.py", "def (:\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(p.read("heki.toml").contains("extend-exclude"));
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_file_that_cannot_be_read_is_not_excluded_and_keeps_the_exit_code() {
     use std::os::unix::fs::PermissionsExt as _;
     let p = Project::new("init_unreadable");
