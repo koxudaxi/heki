@@ -147,6 +147,21 @@ impl Recorder {
     }
 }
 
+/// The special methods that give an instance attributes heki cannot list on a read.
+const DYNAMIC_ATTRS: &[&str] = &["__getattr__", "__getattribute__"];
+
+/// The bases outside the project that give the instances and class objects of their subclasses
+/// no name but dunder ones.
+const NAMELESS_BASES: &[&str] = &[
+    "object",
+    "builtins.object",
+    "abc.ABC",
+    "typing.Generic",
+    "typing_extensions.Generic",
+    "typing.Protocol",
+    "typing_extensions.Protocol",
+];
+
 /// The `DeclKeys::class_facts` key of whether project code calls `__setstate__` itself.
 pub(super) const SETSTATE_KEY: &str = "__setstate__";
 
@@ -4239,6 +4254,49 @@ impl ProjectDecls {
             held.contains(&target).then_some(fallback)
         });
         fallback.or_else(|| decl.stored(attr))
+    }
+
+    /// Whether an instance of the project class `class`, or its class object, may have the
+    /// attribute `attr`: a class of its family (its bases, and its project subclasses, which an
+    /// object typed with it may be) declares it ([`Self::declared_names`]) or the code of
+    /// another module stores it, or one gives names heki cannot list: `__getattr__` or
+    /// `__getattribute__`, a store under a name heki cannot read other than the `__setstate__`
+    /// restore ([`Self::stores_any_attr`]), a metaclass, or a base outside the project that may
+    /// give any. A dunder name may be `object`'s or `type`'s. Not a project class: any name.
+    pub(crate) fn may_have_attr(&self, class: &str, attr: &str) -> bool {
+        if attr.len() > 4 && attr.starts_with("__") && attr.ends_with("__") {
+            return true;
+        }
+        let class = self.canonical(class);
+        let Some(decl) = self.class(&class) else {
+            return true;
+        };
+        let gives = |c: &str, decl: &ClassDecl| {
+            let declares = |name: &str| {
+                decl.members.contains(name)
+                    || decl.attr_types.contains_key(name)
+                    || decl.attr_stores.iter().any(|(n, _)| &**n == name)
+                    || decl.rebound_attrs.contains(name)
+            };
+            declares(attr)
+                || DYNAMIC_ATTRS
+                    .iter()
+                    .any(|hook| decl.members.contains(*hook))
+                || decl.metaclass.is_some()
+                || self.stores_any_attr(c, decl)
+                || (self.elsewhere.attrs.get(c)).is_some_and(|a| a.contains_key(attr))
+        };
+        if gives(&class, decl) {
+            return true;
+        }
+        let bases = self.mro(&class);
+        let subclasses = self.subclasses_of(&class);
+        (bases.iter().filter(|c| **c != class))
+            .chain(&subclasses)
+            .any(|c| match self.class(c) {
+                Some(decl) => gives(c, decl),
+                None => !NAMELESS_BASES.contains(&c.as_str()),
+            })
     }
 
     /// Whether the code of the module of the canonical class `class` (`decl`) stores attributes

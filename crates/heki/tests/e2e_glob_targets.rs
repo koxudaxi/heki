@@ -494,3 +494,58 @@ fn a_class_given_names_computed_at_run_time_may_have_any_member() {
         ])
     );
 }
+
+/// A `__setstate__` restoring the namespace from its state puts back the attributes an instance
+/// had, so it gives its class no member: the glob target matches on an object of unknown class
+/// what it does without it. One storing under names computed otherwise gives any member.
+#[test]
+fn a_setstate_restore_gives_its_class_no_member() {
+    let globs = "[\"pkg.parser.base.Parser._*\"]";
+    let p = unknown_objects_project("unknown_objects_setstate_restore", (globs, globs));
+    let with_setstate = |body: &str| {
+        CONTEXTS.replace(
+            "        return 1\n",
+            &format!(
+                "        return 1\n\n    def __setstate__(self, state: dict) -> None:\n{body}"
+            ),
+        )
+    };
+    let lines = |p: &Project| -> Vec<(u64, String)> {
+        (reports(p).into_iter())
+            .map(|(line, code, _)| (line, code))
+            .collect()
+    };
+    let owned = |found: &[(u64, &str)]| -> Vec<(u64, String)> {
+        found.iter().map(|(l, c)| (*l, (*c).to_owned())).collect()
+    };
+    p.write(
+        "pkg/parser/base.py",
+        &with_setstate("        self.__dict__.update(state)\n"),
+    );
+    assert_eq!(
+        lines(&p),
+        owned(&[
+            (17, "MUT204"),
+            (21, "MUT207"),
+            (25, "MUT207"),
+            (29, "MUT206")
+        ])
+    );
+    p.write(
+        "pkg/parser/base.py",
+        &with_setstate("        for name in state:\n            setattr(self, name, None)\n"),
+    );
+    assert_eq!(
+        lines(&p),
+        owned(&[
+            (9, "MUT207"),
+            (13, "MUT207"),
+            (13, "MUT206"),
+            (17, "MUT204"),
+            (21, "MUT207"),
+            (25, "MUT207"),
+            (29, "MUT206"),
+            (33, "MUT207"),
+        ])
+    );
+}
