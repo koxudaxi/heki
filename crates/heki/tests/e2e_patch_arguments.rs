@@ -188,11 +188,21 @@ def test_display_changed(client: Client, name):
     with mock.patch.dict(client.__dict__, values):
         pass
     client.__dict__.update({"send": f})
+
+
+def test_wrapped_display_changed(client: Client):
+    values = dict({"send": f})
+    values.clear()
+    client.__dict__.update(values)
+
+
+def test_wrapped_display(client: Client):
+    client.__dict__.update(dict({"send": f}))
 "#;
 
 /// `patch.dict` takes the branches of a subscript store: a container of unknown class is an
 /// unresolved item write, a namespace dictionary writes the names its values and keywords give
-/// (an unresolved write when a decorator's text or a display changed after it is made does not
+/// (an unresolved write when a decorator's text, or a display or a copy of it changed after it is made, does not
 /// give them), and a builtin dictionary writes no name. A namespace's own `update` given a display
 /// writes its keys too.
 #[test]
@@ -213,6 +223,7 @@ fn patch_dict_writes_what_its_container_holds() {
         at(33, "MUT201", "test_module"),
         at(35, "MUT201", "test_module"),
         at(51, "MUT201", "test_display_changed"),
+        at(61, "MUT201", "test_wrapped_display"),
     ];
     assert_eq!(found(&p), names);
     let p = project("patch_dicts_report", &contract(true));
@@ -221,6 +232,7 @@ fn patch_dict_writes_what_its_container_holds() {
         at(14, "MUT205", "test_unknown"),
         at(41, "MUT205", "test_decorated_namespace"),
         at(49, "MUT205", "test_display_changed"),
+        at(57, "MUT205", "test_wrapped_display_changed"),
     ];
     strict.extend(names);
     strict.sort();
