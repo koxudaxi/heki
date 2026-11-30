@@ -7014,7 +7014,7 @@ impl<'a> Extractor<'a> {
                 }
                 let operand = (s.value, self.receiver(s.value, bb));
                 let args = special_method_args(kind, s.value, target.method);
-                calls.push(self.special_call(target, Some(operand), args, span));
+                calls.push(self.special_call(target, Some(operand.clone()), args, span));
                 if target.method == "__iter__" && s.methods.contains(&"__next__") {
                     self.iterator_steps(&mut calls, operand, target, span);
                 }
