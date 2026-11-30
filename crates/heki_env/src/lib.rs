@@ -748,6 +748,11 @@ pub struct EffectBoundaryRule {
     /// The class of the first parameter of the lambdas the lambda scopes select (`self` of
     /// `lambda self, _: ...`), as their module names it or by its full dotted name.
     pub self_type: Option<String>,
+    /// The classes of the parameters of the lambdas the lambda scopes select, by position: a
+    /// class or protocol as their module names it or by its full dotted name, or `MODULE.GLOB`,
+    /// any class of `MODULE` whose name the glob matches; `_` or an empty entry leaves a position
+    /// as it is.
+    pub lambda_parameters: Vec<String>,
     /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,
     /// `reads-targets`, `calls`, `reads-environment`, `writes-environment`.
@@ -820,6 +825,17 @@ pub struct EffectBoundaryRule {
     /// `source`), when the table holds entries of several origins: reports point there instead
     /// of at the entry. Metadata only.
     pub entry_sources: BTreeMap<String, String>,
+}
+
+impl EffectBoundaryRule {
+    /// The classes the boundary gives the parameters of its lambdas, by position:
+    /// `lambda-parameters`, or `self-type` as its first entry.
+    pub fn lambda_parameter_entries(&self) -> Vec<String> {
+        match &self.self_type {
+            Some(class) if self.lambda_parameters.is_empty() => vec![class.clone()],
+            _ => self.lambda_parameters.clone(),
+        }
+    }
 }
 
 /// `[[tool.heki.path-boundaries]]` contract for `EFF202` (experimental): the functions of `scopes`
@@ -1905,6 +1921,7 @@ import-probes = "report"
                 name: "pure-render".into(),
                 scopes: vec!["*.render".into()],
                 self_type: None,
+                lambda_parameters: Vec::new(),
                 forbid: vec![
                     "writes-targets".into(),
                     "blocking".into(),

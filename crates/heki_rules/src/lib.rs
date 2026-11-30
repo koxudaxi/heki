@@ -1032,11 +1032,14 @@ pub enum RuleConfigError {
     ImportProbesWithoutEnvironment(String),
     #[error("effect-boundaries `{boundary}` has the lambda scope `{entry}`, which names no module")]
     BadLambdaScope { boundary: String, entry: String },
-    #[error("effect-boundaries `{0}` sets `self-type` but has no lambda scope")]
-    SelfTypeWithoutLambdas(String),
-    #[error("`self-type` `{class}` of effect-boundaries `{boundary}` names no class in `{module}`")]
-    SelfTypeNamesNoClass {
+    #[error("effect-boundaries `{boundary}` sets `{key}` but has no lambda scope")]
+    LambdaTypesWithoutLambdas { boundary: String, key: &'static str },
+    #[error("effect-boundaries `{0}` sets both `self-type` and `lambda-parameters`")]
+    SelfTypeAndLambdaParameters(String),
+    #[error("`{key}` `{class}` of effect-boundaries `{boundary}` names no class in `{module}`")]
+    LambdaTypeNamesNoClass {
         boundary: String,
+        key: &'static str,
         class: String,
         module: String,
     },
@@ -1211,13 +1214,17 @@ impl Explain for RuleConfigError {
                 problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only, or a callable and its parameter for the lambdas passed there: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`, `\"pkg.gates:PassSpec(when)<lambda>\"`"),
                 boundary(name, "scopes", Some(entry)),
             ),
-            Self::SelfTypeWithoutLambdas(name) => (
-                problem.help("`self-type` types the first parameter of the lambdas the boundary's lambda scopes select: add one (`\"pkg.gates:<lambda>\"`), or remove `self-type`"),
-                boundary(name, "self-type", None),
+            Self::LambdaTypesWithoutLambdas { boundary: name, key } => (
+                problem.help(format!("`{key}` types parameters of the lambdas the boundary's lambda scopes select: add one (`\"pkg.gates:<lambda>\"`), or remove `{key}`")),
+                boundary(name, key, None),
             ),
-            Self::SelfTypeNamesNoClass { boundary: name, class, .. } => (
-                problem.help("name a project class as the lambdas' module names it, or by its full dotted name"),
-                boundary(name, "self-type", Some(class)),
+            Self::SelfTypeAndLambdaParameters(name) => (
+                problem.help("`self-type = \"Parser\"` is `lambda-parameters = [\"Parser\"]`: keep one of them"),
+                boundary(name, "lambda-parameters", None),
+            ),
+            Self::LambdaTypeNamesNoClass { boundary: name, key, class, .. } => (
+                problem.help("name a project class as the lambdas' module names it, or by its full dotted name, or the classes of a module by a pattern (`pkg.state.*`)"),
+                boundary(name, key, Some(class)),
             ),
             Self::UnknownMode { section, contract, key, value, values, .. } => (
                 problem.did_you_mean(near(value, values)),
