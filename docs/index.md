@@ -14,23 +14,17 @@ your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code.
 ## Highlights
 
 - [Bugs found with no configuration](rules/index.md)
-  - heki reports cached results changed in place, database queries and new clients in loops,
-    blocking calls in `async` code, and locks taken again while held.
+  - heki reports cached results changed in place, database queries and new clients in loops, blocking calls in `async` code, and locks taken again while held.
 - [Reports only what it proves](precision.md#certifications)
-  - Every report of the default rules on 378 packages and a holdout of 100 more was checked by
-    hand, and none was false.
+  - Every report of the default rules on 378 packages and a holdout of 100 more was checked by hand, and none was false.
 - [Fixes that keep behavior](fixes.md)
-  - `heki check --fix` rewrites code only when it proves that the program behaves the same under
-    CPython's semantics.
+  - `heki check --fix` rewrites code only when it proves that the program behaves the same under CPython's semantics.
 - [A single fast binary](installation.md)
   - It has no Python dependencies and checks a 100,000-line project in a few seconds.
 - [CI, editors, and coding agents](coding-agents.md)
-  - It runs in CI, in editors through its LSP server, and for coding agents as JSON.
-  - In [our agent runs](coding-agents.md#what-agents-did-with-heki-measurements), it found an N+1 query that had passed the tests, Ruff, and
-    strict mypy.
+  - It runs in CI, in editors through its LSP server, and for coding agents as JSON. In [our agent runs](coding-agents.md#what-agents-did-with-heki-measurements), it found an N+1 query that had passed the tests, Ruff, and strict mypy.
 - [Optional contracts](configuration.md#contracts)
-  - Contracts in `heki.toml` say who may change, read, or call what, where I/O may happen, and
-    which imports are allowed.
+  - Contracts in `heki.toml` say who may change, read, or call what, where I/O may happen, and which imports are allowed.
 
 ## Quick start
 
@@ -91,7 +85,6 @@ message = "change Order.items through app.store"
 fail = true
 ```
 
-A write through a helper in another file is then reported as `MUT201` ([the whole example](ownership.md#only-the-store-changes-the-order)).
-[Contracts](configuration.md#contracts) describes all eight contract tables.
+A write through a helper in another file is then reported as `MUT201` ([the whole example](ownership.md#only-the-store-changes-the-order)). [Contracts](configuration.md#contracts) describes all eight contract tables.
 
 [Scope and limitations](scope.md) · [Design philosophy](philosophy.md) · [Changelog](https://github.com/koxudaxi/heki/blob/main/CHANGELOG.md)
