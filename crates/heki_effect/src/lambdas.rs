@@ -194,11 +194,9 @@ pub fn self_type_class(project: &ProjectDecls, module: &ModuleDecls, text: &str)
 pub(crate) fn context_params(
     cx: &TypeCtx<'_>,
     f: &IrFunction,
+    (creator, made, captured): &(FunctionId, VarId, Vec<VarId>),
     types: &crate::infer::Inferred,
 ) -> Vec<(usize, Ty)> {
-    let Some((creator, made, captured)) = cx.lambda_sites().get(&f.id) else {
-        return Vec::new();
-    };
     let creator = cx.ir().function(*creator);
     let mut copies = rustc_hash::FxHashSet::default();
     copies.insert(*made);
@@ -283,13 +281,12 @@ pub(crate) fn context_params(
         })
         .map(|(i, _)| i)
         .collect();
-    if let Some(from) = captured.len().checked_sub(defaulted.len()) {
-        for (i, v) in defaulted.iter().zip(&captured[from..]) {
-            if let Some(t) = types.ty(*v)
-                && !out.iter().any(|(j, _)| j == i)
-            {
-                out.push((*i, t.clone()));
-            }
+    // The values a lambda captures for its defaults come last, in order.
+    for (i, v) in defaulted.iter().rev().zip(captured.iter().rev()) {
+        if let Some(t) = types.ty(*v)
+            && !out.iter().any(|(j, _)| j == i)
+        {
+            out.push((*i, t.clone()));
         }
     }
     out

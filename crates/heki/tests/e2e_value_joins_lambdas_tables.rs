@@ -214,6 +214,19 @@ def f39_lambda_default_given_a_dict_of_keywords(kwargs: dict[str, Any]) -> None:
     probe(**kwargs)  # unknown
 
 
+def f48_lambda_passed_by_keyword(nodes: list[Node]) -> list[bool]:
+    return apply_to_each(nodes, fn=lambda n: n.poke())
+
+
+def f49_project_and_library_functions_joined(node: Node, deep: bool) -> None:
+    step = keep if deep else len
+    step(node)  # unknown
+
+
+def f50_proxy_of_unpacked_arguments(arguments: list[Any], kind: str, node: Node) -> None:
+    MappingProxyType(*arguments)[kind](node)  # unknown
+
+
 _BASE: Final = {"int": int, "str": str}
 _SPREAD: Final[Mapping[str, Callable[[Any], object]]] = {**_BASE, "bytes": bytes}
 _PROXY: Final[Mapping[str, Callable[[Any], object]]] = MappingProxyType(

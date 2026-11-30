@@ -1133,12 +1133,13 @@ impl<'a> TypeCtx<'a> {
             .collect();
         // The function making a lambda is inferred first, and kept for the lambdas it makes.
         let params = match self.lambda_sites().get(&f.id) {
-            Some((creator, ..)) if is_plain_lambda(f) => {
-                let inferred = self.infer_types(self.ir().function(*creator));
+            Some(site) if is_plain_lambda(f) => {
+                let creator = site.0;
+                let inferred = self.infer_types(self.ir().function(creator));
                 (self.scopes.enclosing.borrow_mut())
-                    .entry(*creator)
+                    .entry(creator)
                     .or_insert_with(|| Rc::clone(&inferred));
-                crate::lambdas::context_params(self, f, &inferred)
+                crate::lambdas::context_params(self, f, site, &inferred)
             }
             _ => Vec::new(),
         };
