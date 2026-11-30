@@ -60,9 +60,7 @@ def request_headers(region: str, token: str) -> dict[str, str]:
     return headers
 ```
 
-Each file looks fine on its own, and the types are right. But `lru_cache` hands the same dict to
-every call with the same `region`, and `request_headers` writes a token into it, so a later caller
-of `base_headers` for that region sends the token of whoever called `request_headers` last.
+Each file looks fine on its own, and the types are right. But `lru_cache` hands the same dict to every call with the same `region`, and `request_headers` writes a token into it, so a later caller of `base_headers` for that region sends the token of whoever called `request_headers` last.
 
 Both files pass Ruff and strict type checking (mypy, Pyright, Pyrefly, and ty). `heki check`
 reports `MUT114`.
@@ -107,14 +105,15 @@ The release notes list every change. [Adopting heki](https://heki.koxudaxi.dev/a
 | Tool | Checks | heki adds |
 | --- | --- | --- |
 | Ruff | syntax and style | what a call does across files |
-| mypy, Pyright, Pyrefly, ty | declared types | in-place changes to read-only values through helpers |
+| Ruff's `ASYNC` rules | a blocking call written in an `async def` | blocking calls reached through helpers in other files |
+| Ruff's `PERF` rules | slow idioms, by syntax | quadratic patterns, rewritten only when the rewrite is proven |
+| mypy, Pyright, Pyrefly, ty | declared types | in-place changes to read-only, cached, or hashed values through helpers |
 | tach, import-linter | import layers | writes and calls that cross a layer through allowed imports |
-| Code review, `AGENTS.md` | ownership rules, read by people | the same rules as contracts, checked on every run |
+| Tests, profilers, query logs | the paths one run takes | queries and new clients in loops, and locks taken again while held, before the code runs |
+| Code review, `AGENTS.md` | ownership and I/O rules, read by people | the same rules as contracts, checked on every run |
 
 ## Documentation
 
-The documentation is at [heki.koxudaxi.dev](https://heki.koxudaxi.dev/), with an index for language models at
-[llms.txt](https://heki.koxudaxi.dev/llms.txt). [Design philosophy](https://heki.koxudaxi.dev/philosophy/) says why heki works
-the way it does and where its name comes from, and the [Changelog](https://github.com/koxudaxi/heki/blob/main/CHANGELOG.md) lists every release.
+The documentation is at [heki.koxudaxi.dev](https://heki.koxudaxi.dev/), with an index for language models at [llms.txt](https://heki.koxudaxi.dev/llms.txt). [Design philosophy](https://heki.koxudaxi.dev/philosophy/) says why heki works the way it does and where its name comes from, and the [Changelog](https://github.com/koxudaxi/heki/blob/main/CHANGELOG.md) lists every release.
 
 heki is licensed under the [MIT license](https://github.com/koxudaxi/heki/blob/main/LICENSE).
