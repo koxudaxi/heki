@@ -3260,9 +3260,8 @@ impl<'a> Reach<'a> {
             buckets.push((ReadBucket::Undeclared(text), Some(("read-universe", ui))));
         }
         if !allowing.is_empty() {
-            if !buckets.is_empty() {
-                allowing.into_iter().for_each(|k| b.marks.reads.set(k));
-            }
+            let exempts = !buckets.is_empty();
+            (allowing.into_iter().filter(|_| exempts)).for_each(|k| b.marks.reads.set(k));
             return;
         }
         for (bucket, entry) in buckets {
