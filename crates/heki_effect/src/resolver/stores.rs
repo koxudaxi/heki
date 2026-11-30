@@ -3845,6 +3845,9 @@ pub(super) struct Elsewhere {
     globals: FxHashMap<String, StoredElsewhere>,
     attrs: FxHashMap<String, FxHashMap<String, StoredElsewhere>>,
     unnamed: FxHashSet<String>,
+    /// The modules a test module stores into under a name heki cannot read: a rebinding for the
+    /// code of test modules alone ([`ProjectDecls::global_rebound_by_store`]).
+    unnamed_in_tests: FxHashSet<String>,
     held: FxHashMap<String, FxHashSet<StoreTarget>>,
     /// The attributes some module stores through a receiver of no class heki knows
     /// ([`StoresElsewhere::untyped_attrs`]).
@@ -3933,6 +3936,10 @@ impl Elsewhere {
             }
         }
         out.extend(self.unnamed.symmetric_difference(&after.unnamed).cloned());
+        let in_tests = self
+            .unnamed_in_tests
+            .symmetric_difference(&after.unnamed_in_tests);
+        out.extend(in_tests.cloned());
         let untyped = (self.untyped_attrs).symmetric_difference(&after.untyped_attrs);
         out.extend(untyped.map(|attr| untyped_key(attr)));
         if self.untyped_unnamed != after.untyped_unnamed {
@@ -4062,6 +4069,7 @@ impl ProjectDecls {
                 let fqn = self.canonical(fqn);
                 for (module, rest) in owner(&fqn, m).into_iter() {
                     if rest == 0 && m.test_module {
+                        out.unnamed_in_tests.insert(fqn.clone());
                         continue;
                     }
                     let into = touched.entry(module).or_default();
@@ -4150,12 +4158,15 @@ impl ProjectDecls {
 
     /// [`Self::global_stored_elsewhere`] for a store binding the name to an object
     /// ([`StoredElsewhere::binds`]): a change in place of the object (`lib.Client.register(x)`)
-    /// leaves the name bound to it.
-    pub(super) fn global_rebound_by_store(&self, m: &ModuleDecls, fqn: &str) -> bool {
+    /// leaves the name bound to it. A test module's store under a name heki cannot read counts
+    /// only for the code of test modules.
+    pub(super) fn global_rebound_by_store(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
         self.read(|k| note(&mut k.grown_globals, fqn));
         self.read(|k| note(&mut k.grown_globals, &m.module_name));
         let bound = self.elsewhere.globals.get(fqn);
-        bound.is_some_and(StoredElsewhere::binds) || self.elsewhere.unnamed.contains(&m.module_name)
+        bound.is_some_and(StoredElsewhere::binds)
+            || self.elsewhere.unnamed.contains(&m.module_name)
+            || (asker == Asker::Tests && self.elsewhere.unnamed_in_tests.contains(&m.module_name))
     }
 
     /// Whether another module stores into `attr` of the instances of the canonical class

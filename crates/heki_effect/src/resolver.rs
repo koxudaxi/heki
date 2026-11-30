@@ -4293,7 +4293,8 @@ impl ProjectDecls {
         // The stores are kept by the object a name gives (`ProjectDecls::canonical`); a name
         // the module binds to another module's object is looked up both ways.
         let stored = |fqn: &str| {
-            (self.split_module(fqn)).is_some_and(|(m, _)| self.global_rebound_by_store(m, fqn))
+            (self.split_module(fqn))
+                .is_some_and(|(m, _)| self.global_rebound_by_store(m, fqn, asker))
         };
         let canonical = self.canonical(&fqn);
         self.rebound_elsewhere(&fqn, asker)
@@ -4391,7 +4392,7 @@ impl ProjectDecls {
         if m.rebound_definitions.contains(name)
             || self.rebound_elsewhere_canonical(fqn, asker)
             || self.rebound_elsewhere_canonical(&format!("{fqn}.__code__"), asker)
-            || self.global_rebound_by_store(m, fqn)
+            || self.global_rebound_by_store(m, fqn, asker)
         {
             return Rebinding::Unknown;
         }

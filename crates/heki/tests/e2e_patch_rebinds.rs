@@ -850,3 +850,29 @@ fn a_test_rebinding_of_class_changes_what_class_reads_give_for_test_code_alone()
         assert!(!stale_in(&format!("{name}_test"), conftest, true), "{name}");
     }
 }
+
+#[test]
+fn a_test_store_under_an_unreadable_name_opens_every_global_for_test_code_alone() {
+    let stores: &[(&str, &str)] = &[
+        (
+            "computed_name",
+            "def test_it(name):\n    setattr(adapter, name, fake)\n",
+        ),
+        (
+            "helper_name",
+            "def swap(name):\n    setattr(adapter, name, fake)\n\n\ndef test_it():\n    swap(\"fetch\")\n",
+        ),
+    ];
+    // Production code keeps every report: the store runs only under the test runner. The test
+    // call that builds `Fetcher` may build another class, so it reports nothing.
+    let opened = [
+        SERVICE_RELAY,
+        HANDLER,
+        BUILD,
+        STAY,
+        ("tests/test_calls.py", 5, "heuristic"),
+    ];
+    for (name, test) in stores {
+        assert_eq!(found(&project(name, "", test)), eff101(&opened), "{name}");
+    }
+}
