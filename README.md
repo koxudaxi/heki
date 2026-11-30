@@ -108,8 +108,8 @@ The release notes list every change. [Adopting heki](https://heki.koxudaxi.dev/a
 | --- | --- | --- |
 | Ruff | style and syntax, one file at a time | what a call does across files |
 | mypy, Pyright, Pyrefly, ty | declared types | parameters typed read-only changed through helpers |
-| Borrowing (Rust) | a shared borrow cannot change the value | a shared cached result changed in place by its caller |
 | Tests, profilers, monitoring | problems on the paths that ran | `async def` reaching blocking calls, queries and new clients in loops, and locks taken again while held, before the code runs |
+| Borrowing (Rust) | a shared borrow cannot change the value | a shared cached result changed in place by its caller |
 
 ### With heki.toml
 
@@ -118,9 +118,9 @@ Each of these takes a contract. `heki init` writes the contracts it can propose 
 | If you know | It gives you | heki adds, with `heki.toml` |
 | --- | --- | --- |
 | tach, import-linter | which module may import which | writes, calls, and I/O that cross a layer even through allowed imports (a contract) |
+| Code review, `AGENTS.md` | rules people and agents have to remember | the same rules, checked on every run (contracts) |
 | Ownership (Rust) | one owner decides who may change a value | who may change, read, or call what (a contract) |
 | Haskell IO, Effect-TS | the type marks the functions that do I/O | any scope you mark pure, checked for I/O through helpers without rewriting your code (a contract) |
-| Code review, `AGENTS.md` | rules people and agents have to remember | the same rules, checked on every run (contracts) |
 
 ## Documentation
 
