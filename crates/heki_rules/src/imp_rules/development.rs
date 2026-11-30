@@ -71,7 +71,7 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
             );
             let help = "move what the package needs from it into the package, or import it only \
                 from tests and development scripts";
-            let Some(d) = cx.emit(
+            if let Some(d) = cx.emit(
                 out,
                 "IMP104",
                 unit,
@@ -81,15 +81,14 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 message,
                 Some(help.to_owned()),
                 &[],
-            ) else {
-                continue;
-            };
-            let on_load = site.always_imports_leaving(ImportFailure::MissingModule);
-            let tier = premises::tier("IMP104", on_load);
-            d.certainty = tier.at_most(d.certainty);
-            if cx.open_premises && tier == Certainty::Heuristic {
-                let open = premises::NOT_RUN_ON_LOAD.open_at(None, None);
-                d.open_records = vec![OpenRecord::from(open)];
+            ) {
+                let on_load = site.always_imports_leaving(ImportFailure::MissingModule);
+                let tier = premises::tier("IMP104", on_load);
+                d.certainty = tier.at_most(d.certainty);
+                if cx.open_premises && tier == Certainty::Heuristic {
+                    let open = premises::NOT_RUN_ON_LOAD.open_at(None, None);
+                    d.open_records = vec![OpenRecord::from(open)];
+                }
             }
         }
     }

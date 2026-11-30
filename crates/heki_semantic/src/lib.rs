@@ -973,32 +973,32 @@ impl<'a> Analyzer<'a> {
                         self.runtime_guard_value(t)
                     });
                     self.in_type_checking = prev_tc || !reached_at_runtime || value == Some(false);
-                    let body_span = body.first().zip(body.last()).map(|(first, last)| {
-                        Span::from(heki_ast::TextRange::new(
-                            first.range().start(),
-                            last.range().end(),
-                        ))
-                    });
-                    if let Some(span) = body_span {
-                        // A guard inside another of its kind adds nothing.
-                        let inside_main_guard = self
-                            .guards
-                            .iter()
-                            .rev()
-                            .find(|g| g.kind == GuardKind::MainGuard)
-                            .is_some_and(|g| g.span.end > span.start);
-                        if test.is_some_and(is_main_guard) && !inside_main_guard {
-                            self.guards.push(Guard {
-                                kind: GuardKind::MainGuard,
-                                span,
-                            });
-                        }
-                        if self.in_type_checking && !prev_tc {
-                            self.guards.push(Guard {
-                                kind: GuardKind::TypeChecking,
-                                span,
-                            });
-                        }
+                    // A suite is never empty.
+                    let range = body.first().zip(body.last()).map_or_else(
+                        heki_ast::TextRange::default,
+                        |(first, last)| {
+                            heki_ast::TextRange::new(first.range().start(), last.range().end())
+                        },
+                    );
+                    let span = Span::from(range);
+                    // A guard inside another of its kind adds nothing.
+                    let inside_main_guard = self
+                        .guards
+                        .iter()
+                        .rev()
+                        .find(|g| g.kind == GuardKind::MainGuard)
+                        .is_some_and(|g| g.span.end > span.start);
+                    if test.is_some_and(is_main_guard) && !inside_main_guard {
+                        self.guards.push(Guard {
+                            kind: GuardKind::MainGuard,
+                            span,
+                        });
+                    }
+                    if self.in_type_checking && !prev_tc {
+                        self.guards.push(Guard {
+                            kind: GuardKind::TypeChecking,
+                            span,
+                        });
                     }
                     self.visit_suite(body);
                     if value == Some(true) {
