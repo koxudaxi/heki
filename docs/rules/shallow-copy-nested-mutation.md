@@ -71,6 +71,13 @@ Its premises:
 - **Borrowed original**: on every path the copied value is state that outlives the call: a
   parameter, a global, a variable of an enclosing function, or what a plain attribute or item
   load reads from such state. Open: one path is enough. What a call returns is not followed.
+  A parameter of a test that pytest binds to a fixture is no such state when every project
+  fixture of its name has function scope (`@pytest.fixture` with no `scope=`, or
+  `scope="function"`): each test gets a value of its own. A wider scope, a `scope=` heki cannot
+  read or unpacked keyword arguments, a fixture of the name that is wider, or no project fixture
+  of the name leaves the parameter as state that outlives the call. So does a parameter of a
+  fixture: pytest keeps the value it gets for the rest of the test. What a function-scoped
+  fixture returns is not read, so one that returns a global is still taken as a new value.
 - **Still shared**: on every path to the line, the changed object is what the copy holds at one
   of its levels, read from the copy by a plain item or attribute load (an item of a builtin list
   or dict, a plain attribute of an instance), and nothing gives that level a value of its own:

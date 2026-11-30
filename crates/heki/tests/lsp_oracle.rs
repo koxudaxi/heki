@@ -156,6 +156,11 @@ scopes = ["pkg.extras_pass"]
 write-universe = ['Extras.values["init"]']
 allowed-callees = ["pkg.extras.trusted_value"]
 
+[[tool.heki.effect-boundaries]]
+name = "slot-pass"
+scopes = ["pkg.slot_pass"]
+write-universe = ["Slot.tag"]
+
 [[tool.heki.write-owners]]
 name = "rack"
 targets = ["Rack.items"]
@@ -288,6 +293,9 @@ const ASYNC_USER: &str = "from pkg.async_client import AsyncClient\n\n\nasync de
 // object its caller hands it; a helper writes a target on a parameter its caller types.
 // A store operation in another module writes the entry its caller passes (`set_value(e, "init", v)`).
 const EXTRAS: &str = "class Extras:\n    def __init__(self) -> None:\n        self.values: dict[str, object] = {}\n\n\ndef set_value(e: Extras, key: str, value: object) -> None:\n    e.values[key] = value\n";
+const SLOT: &str = "class Slot:\n    def put(self, key: str, value: object) -> None:\n        setattr(self, key, value)\n";
+const SLOT_PASS: &str =
+    "from pkg.slot import Slot\n\n\ndef prepare(s: Slot) -> None:\n    s.put(\"other\", 1)\n";
 const EXTRAS_PASS: &str = "from pkg.extras import Extras, set_value\n\n\ndef prepare(e: Extras) -> None:\n    set_value(e, \"init\", 1)\n";
 // Two routes to the store operation passing the same key: one through an allowed callee, one
 // through a relay that is not allowed.
@@ -523,6 +531,14 @@ const FIELDS_USER: &str = "from pkg.fields import fields\n\n\ndef extended(name)
 const PAIR: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, dict(**configs(-key))\n    return up\n";
 const PAIR_SHARED: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, configs(-key)\n    return up\n";
 const PAIR_USER: &str = "from pkg.pair import bundle\n\n\ndef use(key):\n    _, down = bundle(key, True)\n    down.pop(key)\n";
+// `MUT114` at a position counted from the end: the tuple a function in another module returns
+// grows by one element, so the caller's `[-2]` reads a fresh value instead of the cached one.
+const ENDS: &str =
+    "from pkg.pair import configs\n\n\ndef ends(key):\n    return configs(key), {}\n";
+const ENDS_LONGER: &str =
+    "from pkg.pair import configs\n\n\ndef ends(key):\n    return configs(key), {}, {}\n";
+const ENDS_USER: &str =
+    "from pkg.ends import ends\n\n\ndef last_but_one(key):\n    ends(key)[-2].pop(key)\n";
 // `MUT114`: a method in another module that fills a memo of its own hands out what the memo
 // keeps (`EffectSummary::result_cache`), then a copy of it.
 const MEMO_STORE: &str = "class Store:\n    def __init__(self):\n        self._cache = {}\n\n    def entry(self, key) -> dict:\n        if key not in self._cache:\n            self._cache[key] = {\"key\": key}\n        return self._cache[key]\n";
@@ -1403,6 +1419,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/tagger.py", TAGGER),
         ("pkg/pair.py", PAIR),
         ("pkg/pair_user.py", PAIR_USER),
+        ("pkg/ends.py", ENDS_LONGER),
+        ("pkg/ends_user.py", ENDS_USER),
         ("pkg/fields.py", FIELDS),
         ("pkg/fields_user.py", FIELDS_USER),
         ("pkg/memo_store.py", MEMO_STORE),
@@ -1439,6 +1457,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/stamped.py", STAMPED),
         ("pkg/extras.py", EXTRAS),
         ("pkg/extras_pass.py", EXTRAS_PASS),
+        ("pkg/slot.py", SLOT),
+        ("pkg/slot_pass.py", SLOT_PASS),
         ("pkg/conn_mixin.py", CONN_MIXIN),
         ("pkg/conn_client.py", CONN_CLIENT),
         ("pkg/conn_pooled.py", CONN_POOLED),
@@ -3499,6 +3519,43 @@ const TD_TYPES_BLOCKING: &str = "import time\nfrom typing import TypedDict\n\n\n
 const TD_TYPES_UNDECLARED: &str = "import time\nfrom typing import TypedDict\n\n\nclass Blocking:\n    def send(self) -> None:\n        time.sleep(1)\n\n\nclass Quiet:\n    def send(self) -> None:\n        pass\n\n\nclass Payload(TypedDict):\n    other: Blocking\n";
 const TD_USE: &str = "from pkg.td_types import Payload\n\n\nasync def use(payload: Payload) -> None:\n    payload[\"client\"].send()\n";
 
+/// A member a project class inherits from a standard-library class deriving from a builtin
+/// container (`OrderedDict.move_to_end`) is the library's while no class an instance may be
+/// overrides a member the library class declares: a subclass in another module gaining such an
+/// override, and losing it, changes whether a caller in a third module reaches a call heki cannot
+/// resolve.
+fn steps_stdlib_inherited_members() -> Vec<Step> {
+    const CACHE: &str = "from collections import OrderedDict\n\n\nclass Cache(OrderedDict[str, int]):\n    def touch(self, key: str) -> None:\n        self.move_to_end(key)\n";
+    const SUB: &str = "from pkg.inherit_cache import Cache\n\n\nclass Sub(Cache):\n    def size(self) -> int:\n        return 0\n";
+    const USE: &str = "from pkg.inherit_cache import Cache\n\n\ndef use(cache: Cache) -> None:\n    cache.touch(\"a\")\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"inherited-calls\"\nscopes = [\"pkg.inherit_use.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
+    );
+    let overriding = SUB.replace("def size(self) -> int:", "def __len__(self) -> int:");
+    vec![
+        Step::new(
+            "a caller reaches a member the class inherits from `OrderedDict`",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/inherit_cache.py", CACHE.to_owned()),
+                Action::Create("pkg/inherit_sub.py", SUB.to_owned()),
+                Action::Create("pkg/inherit_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/inherit_use.py", &[]),
+        Step::new(
+            "a subclass in another module overrides a member `OrderedDict` declares",
+            vec![save("pkg/inherit_sub.py", &overriding)],
+        )
+        .reported("pkg/inherit_use.py", &[(5, "EFF201")]),
+        Step::new(
+            "the override goes away",
+            vec![save("pkg/inherit_sub.py", SUB)],
+        )
+        .reported("pkg/inherit_use.py", &[]),
+    ]
+}
+
 /// An item of a `TypedDict` at a constant key has the class its annotation declares, in the
 /// module declaring the `TypedDict`: the annotation changing, the key going away and coming back
 /// changes what a caller in another module reaches.
@@ -3890,6 +3947,100 @@ fn steps_class_bodies() -> Vec<Step> {
         Step::new(
             "the class body is removed",
             vec![Action::Delete("pkg/receipt_holder.py")],
+        ),
+    ]
+}
+
+fn pass_spec(first: &str) -> String {
+    format!(
+        "from collections.abc import Callable\nfrom dataclasses import dataclass\n\nfrom pkg.gate_model import Options, Parser\n\n\n@dataclass(frozen=True)\nclass PassSpec:\n    name: str\n    when: Callable[[Options, {first}], bool] | None = None\n"
+    )
+}
+
+/// A boundary over the lambdas passed to one parameter of a dataclass of another file, their
+/// second parameter typed by the field's `Callable[[Options, Parser], bool] | None`: changing
+/// the annotation in the dataclass's file takes the report in the lambda's file away, and
+/// changing it back brings it back.
+fn steps_lambda_parameter_scopes() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+    );
+    let passes = "from pkg.pass_spec import PassSpec\n\nPASSES = (\n    PassSpec(\"option\", when=lambda _, parser: parser.config is None),\n    PassSpec(\"fact\", when=lambda _, parser: bool(parser.results)),\n)\n";
+    vec![
+        Step::new(
+            "a boundary over the lambdas passed to a dataclass field typed in another file",
+            vec![
+                Action::Create("pkg/gate_model.py", GATE_MODEL.to_owned()),
+                Action::Create("pkg/pass_spec.py", pass_spec("Parser")),
+                Action::Create("pkg/passes.py", passes.to_owned()),
+                Action::Configure(config),
+            ],
+        )
+        .present(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the field's annotation in the other file types the parameter with another class",
+            vec![save("pkg/pass_spec.py", &pass_spec("Options"))],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the annotation comes back",
+            vec![save("pkg/pass_spec.py", &pass_spec("Parser"))],
+        )
+        .present(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the lambda is passed to another keyword",
+            vec![save(
+                "pkg/passes.py",
+                &passes.replace("when=lambda _, parser: bool", "name=lambda _, parser: bool"),
+            )],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+    ]
+}
+
+fn gate_states(extra: &str) -> String {
+    format!("class State:\n    with_import = True\n    models: list[int] = []\n{extra}")
+}
+
+/// A boundary whose `lambda-parameters` types the second parameter of its lambdas by a pattern
+/// of the classes of another file: a class that file starts declaring joins the parameter's
+/// classes, so its read is reported in the lambda's file, and removing it takes the report away.
+fn steps_lambda_parameter_classes() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nlambda-parameters = [\"_\", \"pkg.gate_states.*\"]\nread-universe = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n"
+    );
+    let spec = "from collections.abc import Callable\nfrom dataclasses import dataclass\nfrom typing import Generic, TypeVar\n\nP = TypeVar(\"P\")\nS = TypeVar(\"S\")\n\n\n@dataclass(frozen=True)\nclass PassSpec(Generic[P, S]):\n    name: str\n    when: Callable[[P, S], bool] | None = None\n";
+    let passes = "from pkg.pass_spec import PassSpec\n\nPASSES = (PassSpec(\"fact\", when=lambda _, state: bool(state.models)),)\n";
+    let draft = "\n\nclass Draft:\n    models: list[int] = []\n";
+    vec![
+        Step::new(
+            "a boundary typing a lambda parameter by the classes of another file",
+            vec![
+                Action::Create("pkg/gate_states.py", gate_states("")),
+                Action::Create("pkg/pass_spec.py", spec.to_owned()),
+                Action::Create("pkg/passes.py", passes.to_owned()),
+                Action::Configure(config),
+            ],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the other file declares another class the pattern matches",
+            vec![save("pkg/gate_states.py", &gate_states(draft))],
+        )
+        .present(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the class is removed again",
+            vec![save("pkg/gate_states.py", &gate_states(""))],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the boundary and the files are removed",
+            vec![
+                Action::Configure(CONFIG.to_owned()),
+                Action::Delete("pkg/passes.py"),
+                Action::Delete("pkg/pass_spec.py"),
+                Action::Delete("pkg/gate_states.py"),
+            ],
         ),
     ]
 }
@@ -5584,7 +5735,27 @@ fn steps_small_displays() -> Vec<Step> {
 /// operation.
 fn steps_module_keys() -> Vec<Step> {
     let fixed_key = EXTRAS.replace("e.values[key]", "e.values[\"other\"]");
+    let tag_pass = SLOT_PASS.replace("\"other\"", "\"tag\"");
+    let fixed_name = SLOT.replace(
+        "setattr(self, key, value)",
+        "setattr(self, \"other\", value)",
+    );
     vec![
+        Step::new(
+            "a caller in another module passes the attribute name a write under that name targets",
+            vec![save("pkg/slot_pass.py", &tag_pass)],
+        )
+        .present(&[("pkg/slot_pass.py", "EFF201")]),
+        Step::new(
+            "the method of another module stops writing under the name its caller passes",
+            vec![save("pkg/slot.py", &fixed_name)],
+        )
+        .absent(&[("pkg/slot_pass.py", "EFF201")]),
+        Step::new(
+            "it writes under the name its caller passes again",
+            vec![save("pkg/slot.py", SLOT)],
+        )
+        .present(&[("pkg/slot_pass.py", "EFF201")]),
         Step::new(
             "a store operation in another module stops writing the entry its caller passes",
             vec![Action::Save("pkg/extras.py", fixed_key)],
@@ -6734,6 +6905,16 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
             vec![save("pkg/pair.py", PAIR)],
         )
         .absent(&[("pkg/pair_user.py", "MUT114")]),
+        Step::new(
+            "a tuple in another module loses its last element, so `[-2]` reads the cached value",
+            vec![save("pkg/ends.py", ENDS)],
+        )
+        .present(&[("pkg/ends_user.py", "MUT114")]),
+        Step::new(
+            "the tuple gets its last element back",
+            vec![save("pkg/ends.py", ENDS_LONGER)],
+        )
+        .absent(&[("pkg/ends_user.py", "MUT114")]),
         Step::new(
             "a helper in another module stops calling the invalidator",
             vec![save("pkg/announce.py", ANNOUNCE_SILENT)],
@@ -9176,6 +9357,43 @@ const MEMBER_HELPER: &str = "import time\n\n\ndef wait():\n    time.sleep(1)\n";
 const MEMBER_CALLER: &str = "from acme_core.io import wait\n\n\nasync def go():\n    wait()\n";
 const MEMBER_CALL: &[(&str, &str)] = &[("packages/api/acme_api/server.py", "EFF101")];
 
+const TEST_FILE_BLOCKING: &str = "import time\n\n\nasync def poll():\n    time.sleep(1)\n";
+const TEST_FILE_CHECK: &[(&str, &str)] = &[("shop/check_io.py", "EFF101")];
+
+/// Test code by name: an app's `tests.py`, and the files the `python_files` setting of the pytest
+/// settings file names, below its `testpaths`, as the settings file changes while the server
+/// runs.
+fn steps_test_files() -> Vec<Step> {
+    vec![
+        Step::new(
+            "an app's tests.py is test code, a check module is not yet",
+            vec![
+                Action::Create("shop/__init__.py", String::new()),
+                Action::Create("shop/tests.py", TEST_FILE_BLOCKING.to_owned()),
+                Action::Create("shop/check_io.py", TEST_FILE_BLOCKING.to_owned()),
+            ],
+        )
+        .present(TEST_FILE_CHECK)
+        .absent(&[("shop/tests.py", "EFF101")]),
+        Step::new(
+            "pytest.ini names check modules",
+            vec![Action::Write(
+                "pytest.ini",
+                "[pytest]\npython_files = check_*.py\n".to_owned(),
+            )],
+        )
+        .absent(TEST_FILE_CHECK),
+        Step::new(
+            "testpaths leave the app out",
+            vec![Action::Write(
+                "pytest.ini",
+                "[pytest]\npython_files = check_*.py\ntestpaths = suite\n".to_owned(),
+            )],
+        )
+        .present(TEST_FILE_CHECK),
+    ]
+}
+
 /// The members of a workspace are source roots: the workspace tables, a member's
 /// `pyproject.toml`, and a `hatch.toml` change while the server runs.
 fn steps_workspace_members() -> Vec<Step> {
@@ -10283,6 +10501,7 @@ sessions!(editing, Session::start, {
     exact_instances: steps_exact_instances,
     injected_receivers: steps_injected_receivers,
     typed_dict_items: steps_typed_dict_items,
+    stdlib_inherited_members: steps_stdlib_inherited_members,
     private_names: steps_private_names,
     exempt_decorators: steps_exempt_decorators,
     exempt_decorators_boundaries: steps_exempt_decorators_boundaries,
@@ -10293,6 +10512,8 @@ sessions!(editing, Session::start, {
     references: steps_references,
     class_bodies: steps_class_bodies,
     lambda_scopes: steps_lambda_scopes,
+    lambda_parameter_scopes: steps_lambda_parameter_scopes,
+    lambda_parameter_classes: steps_lambda_parameter_classes,
     bases_and_attribution: steps_bases_and_attribution,
     argument_lists: steps_argument_lists,
     callee_globs: steps_callee_globs,
@@ -10317,6 +10538,7 @@ sessions!(editing, Session::start, {
     files: steps_files,
     configuration: steps_configuration,
     workspace_members: steps_workspace_members,
+    test_files: steps_test_files,
     project_assumptions: steps_project_assumptions,
     declarations: steps_declarations,
     re_exports: steps_re_exports,
@@ -11780,6 +12002,16 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
             vec![Action::Create("tests/factories.py", String::new())],
         )
         .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "a setup script appears at the root and may ship any file",
+            vec![Action::Write("setup.py", "from setuptools import setup\n\nsetup()\n".to_owned())],
+        )
+        .absent(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the setup script is deleted",
+            vec![Action::Delete("setup.py")],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
     ];
     run_steps(s, &steps);
 }
@@ -12830,6 +13062,60 @@ fn lsp_diagnostics_equal_a_full_check_for_pytest_fixtures() {
     s.lsp.stop(true);
 }
 
+const FIXTURE_SCOPE_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT115"]
+"#;
+
+const FIXTURE_SCOPE_FRAME: &str = "from numpy import zeros\n\n\nclass Frame:\n    @property\n    def values(self):\n        return zeros(3)\n";
+const FIXTURE_SCOPE_CONFTEST: &str = "import pytest\n\nfrom pkg.frame import Frame\n\n\n@pytest.fixture\ndef frame() -> Frame:\n    return Frame()\n";
+const FIXTURE_SCOPE_TEST: &str = "from pkg.helpers import change_part\n\n\ndef test_a(frame):\n    values = frame.values.copy()\n    change_part(values)\n";
+
+/// A test's copy of a value read from a fixture follows the scope of the fixture another file
+/// defines: a conftest fixture widened to the session and made function-scoped again.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_fixture_scopes() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/frame.py", FIXTURE_SCOPE_FRAME.to_owned()),
+        (
+            "pkg/helpers.py",
+            "def change_part(x):\n    x.part[0] = 1\n".to_owned(),
+        ),
+        ("tests/conftest.py", FIXTURE_SCOPE_CONFTEST.to_owned()),
+        ("tests/test_a.py", FIXTURE_SCOPE_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with(
+        "lsp_oracle_fixture_scopes",
+        FIXTURE_SCOPE_CONFIG,
+        files,
+        false,
+    );
+    let session =
+        FIXTURE_SCOPE_CONFTEST.replace("@pytest.fixture\n", "@pytest.fixture(scope=\"session\")\n");
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(&[("tests/test_a.py", "MUT115")]),
+        Step::new(
+            "the conftest fixture serves the session",
+            vec![save("tests/conftest.py", &session)],
+        )
+        .present(&[("tests/test_a.py", "MUT115")]),
+        Step::new(
+            "the conftest fixture is function-scoped again",
+            vec![save("tests/conftest.py", FIXTURE_SCOPE_CONFTEST)],
+        )
+        .absent(&[("tests/test_a.py", "MUT115")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
 const PYTEST_BOUND_FIXTURES: &str = "import pytest\n\nfrom pkg.db import Db, Other\n\n\n@pytest.fixture\ndef made() -> Other:\n    return Other()\n\n\n@pytest.fixture\ndef mp() -> Db:\n    return Db()\n";
 const PYTEST_BOUND_CONFTEST: &str = "import pytest\n\nfrom pkg.db import Db\n\npytest_plugins = [\"pkg.fixtures\"]\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(db):\n    db.save()\n    return db\n";
 const PYTEST_BOUND_TEST: &str =
@@ -12874,6 +13160,127 @@ fn lsp_diagnostics_equal_a_full_check_for_fixtures_modules_bind() {
             vec![save("pkg/fixtures.py", &generating)],
         )
         .absent(&[("tests/test_a.py", "MUT204")]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+const LOOKUP_DB: &str = "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n";
+const LOOKUP_OTHER: &str = "import pytest\n\nfrom pkg.db import Other\n\n\n@pytest.fixture\ndef db() -> Other:\n    return Other()\n";
+const LOOKUP_TEST: &str = "def test_a(db):\n    db.save()\n";
+const LOOKUP_ALIAS_TEST: &str =
+    "from pkg.bridge import exported as item\n\n\ndef test_b(item):\n    item.save()\n";
+
+const NESTED_TEST: &str = "from pkg.bases import Base\n\n\nclass TestOuter(Base):\n    class TestInner:\n        def test_n(self, db):\n            db.save()\n";
+const MARKED_BASE_CLASS: &str =
+    "import pytest\n\n\n@pytest.mark.parametrize(\"db\", [1])\nclass Base:\n    pass\n";
+
+/// The lookup across files in the shapes pytest decides by its own rules: a `conftest.py` of
+/// `src/` that reaches no test below `tests/`, a test module's `pytest_plugins` reaching
+/// another test module, the later of two plugins of one list winning, a fixture bound through
+/// a module-level alias, the project root's `conftest.py` beside the one of `src/`, each
+/// edited while the other's tests keep their fixture, and a parametrize mark of another
+/// module's class reaching a test nested in a class deriving from it.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_fixture_lookup_rules() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/db.py", FIXTURES_DB.to_owned()),
+        ("pkg/bridge.py", "exported = make()\n".to_owned()),
+        ("src/conftest.py", LOOKUP_DB.to_owned()),
+        ("tests/test_a.py", LOOKUP_TEST.to_owned()),
+        ("tests/test_b.py", LOOKUP_ALIAS_TEST.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_fixture_lookup", FIXTURES_CONFIG, files, false);
+    let loader = |plugins: &str| format!("pytest_plugins = {plugins}\n");
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "another test module loads a plugin giving db",
+            vec![
+                Action::Create("pkg/plug.py", LOOKUP_DB.to_owned()),
+                Action::Create("tests/test_loader.py", loader("[\"pkg.plug\"]")),
+            ],
+        )
+        .present(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "an earlier plugin of the list gives another db",
+            vec![
+                Action::Create("pkg/plug_other.py", LOOKUP_OTHER.to_owned()),
+                save(
+                    "tests/test_loader.py",
+                    &loader("[\"pkg.plug_other\", \"pkg.plug\"]"),
+                ),
+            ],
+        )
+        .present(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "the list puts the other plugin last",
+            vec![save(
+                "tests/test_loader.py",
+                &loader("[\"pkg.plug\", \"pkg.plug_other\"]"),
+            )],
+        )
+        .absent(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "the bridge aliases the plugin's fixture",
+            vec![save(
+                "pkg/bridge.py",
+                "from pkg.plug import db\n\nexported = db\n",
+            )],
+        )
+        .present(&[("tests/test_b.py", "MUT204")]),
+        Step::new(
+            "the src conftest moves below tests",
+            vec![
+                Action::Delete("src/conftest.py"),
+                Action::Create("tests/conftest.py", LOOKUP_DB.to_owned()),
+            ],
+        )
+        .present(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "the root conftest and a src conftest give db, each to its own tests",
+            vec![
+                Action::Delete("tests/conftest.py"),
+                Action::Create("conftest.py", LOOKUP_DB.to_owned()),
+                Action::Create("src/conftest.py", LOOKUP_OTHER.to_owned()),
+                Action::Create("src/app/test_inside.py", LOOKUP_TEST.to_owned()),
+            ],
+        )
+        .present(&[("tests/test_a.py", "MUT204")])
+        .absent(&[("src/app/test_inside.py", "MUT204")]),
+        Step::new(
+            "the src conftest changes its db",
+            vec![save("src/conftest.py", LOOKUP_DB)],
+        )
+        .present(&[
+            ("tests/test_a.py", "MUT204"),
+            ("src/app/test_inside.py", "MUT204"),
+        ]),
+        Step::new(
+            "the root conftest changes its db",
+            vec![save("conftest.py", LOOKUP_OTHER)],
+        )
+        .present(&[("src/app/test_inside.py", "MUT204")])
+        .absent(&[("tests/test_a.py", "MUT204")]),
+        Step::new(
+            "a nested test class sits in a class deriving from another module's class",
+            vec![
+                Action::Create("pkg/bases.py", "class Base:\n    pass\n".to_owned()),
+                Action::Create("src/app/test_nested.py", NESTED_TEST.to_owned()),
+            ],
+        )
+        .present(&[("src/app/test_nested.py", "MUT204")]),
+        Step::new(
+            "the enclosing class's base gains a parametrize mark",
+            vec![save("pkg/bases.py", MARKED_BASE_CLASS)],
+        )
+        .present(&[("src/app/test_inside.py", "MUT204")])
+        .absent(&[("src/app/test_nested.py", "MUT204")]),
     ];
     let mut failures = Vec::new();
     for step in &steps {

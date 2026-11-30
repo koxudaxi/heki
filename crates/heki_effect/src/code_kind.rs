@@ -3,7 +3,7 @@
 //! itself.
 
 use crate::resolver::ModuleLayout;
-use heki_env::{HekiConfig, normalize_distribution};
+use heki_env::{HekiConfig, TestFiles, normalize_distribution};
 use serde::Serialize;
 
 /// The kind of code of a project module ([`code_kind`]).
@@ -35,17 +35,22 @@ impl CodeKind {
     }
 }
 
-/// Test code as pytest discovers it by default: a `test_*` function (a method of a test class
-/// included) and the functions nested in one, and every function of a test module
-/// ([`is_test_module`]), a `conftest.py` at any depth included.
-pub fn is_test_code(qualname: &str, rel_path: &str) -> bool {
-    is_test_module(rel_path) || qualname.split('.').any(|part| part.starts_with("test_"))
+/// Test code: a `test_*` function (a method of a test class included) and the functions nested
+/// in one, and every function of a test module ([`is_test_module`]), a `conftest.py` at any
+/// depth included.
+pub fn is_test_code(qualname: &str, rel_path: &str, configured: &TestFiles) -> bool {
+    is_test_module(rel_path, configured)
+        || qualname.split('.').any(|part| part.starts_with("test_"))
 }
 
 /// A test module: one of a file pytest collects tests from by default (under a `test/` or
-/// `tests/` directory, `test_*.py`, `*_test.py`) or reads fixtures from (`conftest.py`).
-pub fn is_test_module(rel_path: &str) -> bool {
-    in_test_location(rel_path) || file_stem(rel_path) == "conftest"
+/// `tests/` directory, `test_*.py`, `*_test.py`) or reads fixtures from (`conftest.py`), a
+/// `tests.py` (where Django's test runner, and pytest-django's usual settings, find an app's
+/// tests), or a file the project's pytest settings name (`configured`).
+pub fn is_test_module(rel_path: &str, configured: &TestFiles) -> bool {
+    in_test_location(rel_path)
+        || matches!(file_stem(rel_path), "conftest" | "tests")
+        || configured.contains(rel_path)
 }
 
 /// The kind of code of the module in the project file `rel_path` (POSIX, relative to the
@@ -54,17 +59,23 @@ pub fn is_test_module(rel_path: &str) -> bool {
 /// package is named like the project (`[project] name`, normalized) or named by the build
 /// backend's settings ([`heki_env::Declared::packages`]): it is the package's code, or, as a
 /// test module, [`CodeKind::PackageTest`]. Outside every source root of a src layout, and a
-/// test module outside the package's tree, it is development code. Anything else is open: a
-/// workspace's members, and a flat layout whose packages are named nowhere heki reads.
+/// test module outside the package's tree, it is development code, unless a `setup.py` at the
+/// project root ([`ModuleLayout::build_script`]) may ship it (`packages=find_packages()` finds
+/// `tests/`). Anything else is open: a workspace's members, and a flat layout whose packages
+/// are named nowhere heki reads.
 pub fn code_kind(
     rel_path: &str,
     module: &str,
     layout: &ModuleLayout,
     cfg: &HekiConfig,
 ) -> CodeKind {
-    let test = is_test_module(rel_path);
+    let test = is_test_module(rel_path, &cfg.test_files);
     let in_package = match package_tree(rel_path, module, layout, cfg) {
-        Some(in_package) => in_package,
+        Some(true) => true,
+        // heki does not read the script, so it cannot tell that the distribution leaves the
+        // file out.
+        _ if layout.build_script => return CodeKind::Open,
+        Some(false) => false,
         None if test => false,
         None => return CodeKind::Open,
     };
@@ -184,11 +195,19 @@ mod tests {
             ("run", "tests/conftest.py", true, true),
             ("run", "conftest_utils.py", false, false),
             ("run", "pkg/my_conftest.py", false, false),
-            ("run", "tests.py", false, false),
+            ("run", "tests.py", true, true),
+            ("run", "app/tests.py", true, true),
+            ("run", "app/contests.py", false, false),
+            ("run", "app/tests_utils.py", false, false),
             ("run", "testing/core.py", false, false),
         ] {
-            assert_eq!(is_test_code(qualname, path), test, "{qualname} {path}");
-            assert_eq!(is_test_module(path), module, "{path}");
+            let none = TestFiles::default();
+            assert_eq!(
+                is_test_code(qualname, path, &none),
+                test,
+                "{qualname} {path}"
+            );
+            assert_eq!(is_test_module(path, &none), module, "{path}");
         }
     }
 
@@ -198,6 +217,7 @@ mod tests {
             source_roots: roots.iter().map(|r| (*r).to_owned()).collect(),
             member_packages: members.iter().map(|r| (*r).to_owned()).collect(),
             root_is_package: false,
+            build_script: false,
         };
         let cfg = HekiConfig {
             project_name: Some("Acme-Core".to_owned()),
@@ -254,6 +274,29 @@ mod tests {
             code_kind("acme/io.py", "acme.io", &flat, &HekiConfig::default()),
             CodeKind::Open
         );
+        // A `setup.py` may ship anything outside the trees heki knows.
+        let scripted = |layout: &ModuleLayout| ModuleLayout {
+            build_script: true,
+            ..layout.clone()
+        };
+        for (path, module, layout, kind) in [
+            ("src/acme/io.py", "acme.io", &src, CodeKind::Package),
+            ("tests/test_io.py", "tests.test_io", &src, CodeKind::Open),
+            (
+                "scripts/release.py",
+                "scripts.release",
+                &src,
+                CodeKind::Open,
+            ),
+            ("acme_core/io.py", "acme_core.io", &flat, CodeKind::Package),
+            ("tests/helpers.py", "tests.helpers", &flat, CodeKind::Open),
+        ] {
+            assert_eq!(
+                code_kind(path, module, &scripted(layout), &cfg),
+                kind,
+                "{path}"
+            );
+        }
         assert_eq!(CodeKind::Development.as_str(), "development");
         assert_eq!(CodeKind::PackageTest.as_str(), "package test");
     }

@@ -15,6 +15,7 @@
 
 use crate::capacity::CapacityOf;
 use crate::decorators;
+use crate::library_types::view::LibraryTypes;
 use crate::only_read::{LiteralAnnotation, ParamAnnotation};
 use crate::ownership;
 use crate::patches;
@@ -28,6 +29,7 @@ use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, ConstLiteral, FnIndex, FunctionId, FunctionKind, GlobalStores,
     Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator, VarId,
 };
+use heki_kb::StubLayers;
 use heki_kb::{
     ArgFact, CopyDepth, EcosystemEntry, EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind,
     FieldItems, LiteralValue,
@@ -315,6 +317,10 @@ pub struct ModuleLayout {
     /// The project root is a package itself (`__init__.py`, and no other source root): heki names
     /// its modules top-level, and relative imports may climb to it.
     pub root_is_package: bool,
+    /// The project root holds a `setup.py`: a build script heki does not read decides which
+    /// files the distribution ships besides the packages heki knows
+    /// ([`crate::code_kind::code_kind`]).
+    pub build_script: bool,
 }
 
 impl ModuleLayout {
@@ -346,6 +352,7 @@ impl ModuleLayout {
             root_is_package: source_roots.is_empty()
                 && member_packages.is_empty()
                 && is_file(&root.join("__init__.py")),
+            build_script: is_file(&root.join("setup.py")),
             source_roots,
             member_packages,
         }
@@ -366,7 +373,11 @@ impl ModuleLayout {
             .and_then(|r| rel.strip_prefix(r).ok())
             .into_iter()
             .chain(below_member)
-            .min_by_key(|rest| rest.components().count());
+            .min_by_key(|rest| rest.components().count())
+            // pytest imports a `conftest.py` outside a package by the bare name `conftest`,
+            // which the project root's and the one directly in each source root share: such a
+            // file keeps its path below the project root (`src.conftest`), one module each.
+            .filter(|rest| *rest != Path::new("conftest.py"));
         module_name_for_path(below_root.unwrap_or(rel))
     }
 
@@ -1143,6 +1154,37 @@ pub enum Dataclass {
     Slots,
 }
 
+/// The class each parameter of a lambda takes where the lambda is passed to a parameter
+/// annotated `Callable[[A, B], R]`, by position, as the annotation's module resolves them
+/// (`None`: that position names no type).
+pub type CallableClasses = Box<[Option<Ty>]>;
+
+/// What a [`CallableAnnotation`] annotates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum CallableSite {
+    /// A parameter of a function, by its name.
+    Parameter,
+    /// A field a class's generated constructor binds ([`InitField`]), by its name.
+    Field,
+}
+
+/// The classes a `Callable[[A, B], R]` annotation of the module gives the parameters of a lambda
+/// passed for the parameter or field `name` of the function or class `owner` (a qualname).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallableAnnotation {
+    pub site: CallableSite,
+    pub owner: Box<str>,
+    pub name: Box<str>,
+    pub classes: CallableClasses,
+}
+
+/// Where a call passes an argument: at a position, or by a keyword.
+#[derive(Clone, Copy)]
+pub(crate) enum ArgSlot<'a> {
+    Position(usize),
+    Keyword(&'a str),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionDecl {
     pub is_async: bool,
@@ -1500,6 +1542,18 @@ impl FunctionDecl {
             .filter(|_| self.has_varargs)
     }
 
+    /// The name of the parameter a call binds its argument at `slot` to (the first position
+    /// binding parameter `first`).
+    fn parameter(&self, first: u8, slot: ArgSlot<'_>) -> Option<&str> {
+        let k = match slot {
+            ArgSlot::Position(i) => {
+                Some(usize::from(first) + i).filter(|k| *k < usize::from(self.positional_params))?
+            }
+            ArgSlot::Keyword(name) => self.keyword_param(name)?,
+        };
+        self.param_names.get(k).map(String::as_str)
+    }
+
     /// The parameter a keyword argument `name` binds: a named parameter past the
     /// positional-only ones. Any other keyword (one naming a positional-only parameter, `*args`,
     /// or `**kwargs`) lands in `**kwargs`, or the call raises `TypeError`.
@@ -1795,6 +1849,14 @@ pub struct ModuleDecls {
     /// knows nothing it defines ([`Self::unread_module`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
+    /// The parameters of the module's functions and the fields of its classes ([`InitField`])
+    /// annotated `Callable[[A, B], R]` (after `Optional` / `| None` and quotes), of the
+    /// definitions [`Self::functions`] and [`Self::classes`] keep, with the classes each gives
+    /// the parameters of a lambda passed there ([`Self::callable_classes`]), sorted by site,
+    /// owner, and name. Few declarations have one, so they live here rather than in a slot of
+    /// every declaration ([`Self::lambda_classes`] reads them). `None` when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callable_annotations: Option<Box<[CallableAnnotation]>>,
 }
 
 /// The entries of a table ([`ModuleDecls::tables`]): each string key with the type of its value
@@ -2178,15 +2240,15 @@ impl ModuleDecls {
         self.resolve_annotation_ty_in(text, &LocalNames::default())
     }
 
-    /// The first parameter of the `Callable[[P, ...], R]` that `annotation` gives the place
-    /// `path` of a display ([`crate::lambdas::Step`]): `tuple[A, B]` by position, `tuple[A,
-    /// ...]`, a list, set, or sequence by its item, a dict or mapping by its key or value, after
-    /// `Final`, `Annotated`, `ClassVar`, and quotes.
-    pub(crate) fn callable_first_param<'t>(
+    /// The parameters of the `Callable[[P, Q], R]` that `annotation` gives the place `path` of
+    /// a display ([`crate::lambdas::Step`]): `tuple[A, B]` by position, `tuple[A, ...]`, a list,
+    /// set, or sequence by its item, a dict or mapping by its key or value, after `Final`,
+    /// `Annotated`, `ClassVar`, `Optional`, `| None`, and quotes. `None` for `Callable[..., R]`.
+    pub(crate) fn callable_params<'t>(
         &self,
         annotation: &'t str,
         path: &[crate::lambdas::Step],
-    ) -> Option<&'t str> {
+    ) -> Option<Vec<&'t str>> {
         use crate::lambdas::Step;
         const ITEMS: &[&str] = &[
             "builtins.list",
@@ -2213,11 +2275,19 @@ impl ModuleDecls {
         };
         let unwrapped = |mut t: &'t str| loop {
             t = unquote(t);
+            let mut alternatives = split_top_level(t, '|');
+            alternatives.retain(|a| *a != "None");
+            if let [only] = alternatives.as_slice()
+                && *only != t
+            {
+                t = only;
+                continue;
+            }
             match subscript(t) {
                 Some((head, inner))
                     if matches!(
                         self.typing_name(head, &locals).as_deref(),
-                        Some("Final" | "Annotated" | "ClassVar")
+                        Some("Final" | "Annotated" | "ClassVar" | "Optional")
                     ) =>
                 {
                     t = first_arg(inner);
@@ -2250,8 +2320,47 @@ impl ModuleDecls {
         }
         let params = *split_top_level(inner, ',').first()?;
         let params = params.strip_prefix('[')?.strip_suffix(']')?;
-        let first = unquote(split_top_level(params, ',').first()?);
-        (!first.is_empty()).then_some(first)
+        let params: Vec<&str> = (split_top_level(params, ',').into_iter())
+            .map(unquote)
+            .filter(|p| !p.is_empty())
+            .collect();
+        (!params.is_empty()).then_some(params)
+    }
+
+    /// The classes the annotation `Callable[[A, B], R]` of a parameter gives the parameters of a
+    /// lambda passed there, by position ([`Self::callable_params`]): `None` where a position
+    /// names no type, and `None` for an annotation giving none.
+    pub(crate) fn callable_classes(&self, annotation: &str) -> Option<CallableClasses> {
+        let classes: CallableClasses = (self.callable_params(annotation, &[])?.into_iter())
+            .map(|p| self.resolve_annotation_ty(p))
+            .collect();
+        classes.iter().any(Option::is_some).then_some(classes)
+    }
+
+    /// The classes the `Callable[[A, B], R]` annotation of the parameter or field `name` of the
+    /// module's function or class `owner` gives the parameters of a lambda passed there (empty
+    /// for another annotation).
+    pub(crate) fn lambda_classes(
+        &self,
+        site: CallableSite,
+        owner: &str,
+        name: &str,
+    ) -> CallableClasses {
+        let annotations = self.callable_annotations.as_deref().unwrap_or_default();
+        let at = annotations
+            .binary_search_by(|a| (a.site, &*a.owner, &*a.name).cmp(&(site, owner, name)));
+        at.map_or_else(
+            |_| CallableClasses::default(),
+            |i| annotations[i].classes.clone(),
+        )
+    }
+
+    /// Add `found` to [`Self::callable_annotations`], keeping them sorted.
+    fn add_callable_annotations(&mut self, found: impl IntoIterator<Item = CallableAnnotation>) {
+        let mut all = (self.callable_annotations.take()).map_or_else(Vec::new, Vec::from);
+        all.extend(found);
+        all.sort_by(|a, b| (a.site, &a.owner, &a.name).cmp(&(b.site, &b.owner, &b.name)));
+        self.callable_annotations = (!all.is_empty()).then(|| all.into_boxed_slice());
     }
 
     /// [`Self::resolve_annotation_ty`] for an annotation of a local of a function that binds
@@ -2510,6 +2619,32 @@ fn annotation_allows_none(text: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// The strings an annotation `Literal["a", "b"]` allows (also a union of such, each maybe in
+/// `Annotated`), `None` when it allows anything else.
+pub(crate) fn literal_strings(text: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for part in split_top_level(text.trim(), '|') {
+        let mut t = part;
+        let items = loop {
+            let (head, inner) = subscript(t)?;
+            match head.rsplit('.').next().unwrap_or(head) {
+                "Annotated" => t = first_arg(inner),
+                "Literal" => break inner,
+                _ => return None,
+            }
+        };
+        for item in split_top_level(items, ',') {
+            let quote = item.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let text = item.strip_prefix(quote)?.strip_suffix(quote)?;
+            if text.contains(['"', '\'', '\\']) {
+                return None;
+            }
+            out.push(text.to_owned());
+        }
+    }
+    Some(out)
 }
 
 /// `Head[inner]` -> `(Head, inner)`.
@@ -3318,8 +3453,10 @@ pub struct ProjectDecls {
     /// declarations.
     modules: FxHashMap<String, Arc<ModuleDecls>>,
     /// Each name the modules' pytest declarations mention, with those modules, sorted
-    /// ([`fixtures::PytestDecls::names`]), and the modules whose calls of a name bound to
-    /// `parametrize` in another module name a parameter ([`fixtures::aliased_parametrize`]).
+    /// ([`fixtures::PytestDecls::names`]), the modules whose calls of a name bound to
+    /// `parametrize` in another module name a parameter ([`fixtures::aliased_parametrize`]),
+    /// and the modules registering a fixture of another module they bind
+    /// ([`ProjectDecls::fixture_binders`]).
     pytest_modules: FxHashMap<String, Vec<String>>,
     /// Class fqn -> direct project subclasses.
     subclasses: FxHashMap<String, Vec<String>>,
@@ -3943,6 +4080,9 @@ impl ProjectDecls {
             for name in fixtures::indexed_names(m, plugins.as_ref()) {
                 (pytest_modules.entry(name.to_owned()).or_default()).push(m.module_name.clone());
             }
+            if let Some(key) = fixtures::conftest_key(m) {
+                (pytest_modules.entry(key).or_default()).push(m.module_name.clone());
+            }
             for (qualname, class) in &m.classes {
                 let fqn = format!("{}.{qualname}", m.module_name);
                 for (attr, named) in &class.named_attrs {
@@ -4035,6 +4175,9 @@ impl ProjectDecls {
             for key in fixtures::aliased_parametrize(m, |callee| self.object_named(callee)) {
                 (aliased.entry(key).or_default()).push(m.module_name.clone());
             }
+        }
+        for (key, modules) in self.fixture_binders() {
+            (aliased.entry(key).or_default()).extend(modules);
         }
         for (key, mut modules) in aliased {
             modules.sort();
@@ -5602,7 +5745,7 @@ impl ProjectDecls {
         if self.in_project_module(fqn) || named {
             return None;
         }
-        let declared = crate::stub_types::module_variable(kb.stubs(), fqn)?;
+        let declared = crate::stub_types::module_variable(&LibraryTypes::of(kb), fqn)?;
         let (_, name) = fqn.rsplit_once('.')?;
         (!self.attr_stored_untyped(name)).then_some(declared)
     }
@@ -7748,7 +7891,10 @@ impl ProjectDecls {
             let own = (!TYPED_DICT_BASES.contains(&c.as_str())).then_some(c.as_str());
             for c in own.into_iter().chain(builtin) {
                 // An unknown base names no symbol, special methods included.
-                if !is_unknown_base(c) && external_defines(kb, c, name) {
+                if !is_unknown_base(c)
+                    && (external_defines(kb, c, name)
+                        || self.container_stub_member(mro, c, name, kb))
+                {
                     return Inherited::External(format!("{c}.{name}"));
                 }
                 // A base heki knows nothing of may define it, before any later base that does.
@@ -7762,6 +7908,44 @@ impl ProjectDecls {
             "__new__" => Inherited::External("builtins.object.__new__".to_owned()),
             _ => Inherited::Absent,
         }
+    }
+
+    /// Whether `base`, a standard-library class deriving from a builtin container
+    /// ([`FamilyLevel::Builtin`] of [`ContainerFamily`]: `OrderedDict`, `defaultdict`,
+    /// `Counter`), defines `name` for the project class with the MRO `mro` by its stubs: they
+    /// declare the member on it or along its MRO (`OrderedDict.move_to_end`), and no class an
+    /// instance may be ([`Self::value_classes`]) binds a member the stubs declare there or a
+    /// name starting with an underscore, in its body or after it. A member resolved from the
+    /// stubs carries no effects (ADR-005), so it stands only for code that runs no project
+    /// code: such a class calls the instance's own methods where the stubs declare them, and
+    /// its special methods and private helpers (`__missing__`, `StackSummary._should_show_carets`),
+    /// which the stubs may leave out and an override would replace. Another
+    /// library base may call any method of the instance (`Thread.start` runs `run`,
+    /// `NodeVisitor.visit` a `visit_*` method by its computed name); a bundled library's stubs
+    /// do not count.
+    fn container_stub_member(
+        &self,
+        mro: &[String],
+        base: &str,
+        name: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> bool {
+        let stubs = kb.stubs();
+        let derives_from_builtin =
+            ContainerFamily::of(base).is_some_and(|f| FamilyLevel::Builtin.admits(f.role));
+        if !derives_from_builtin || stubs.source(base).is_some() || !stubs.declares(base, name) {
+            return false;
+        }
+        let overrides = |c: &String| {
+            self.read(|k| note(&mut k.class_facts, c));
+            self.class(c).is_none_or(|d| {
+                (d.members.iter().chain(&d.rebound_attrs))
+                    .any(|m| m.starts_with('_') || stubs.declares(base, m))
+            })
+        };
+        mro.first().is_some_and(|class| {
+            !(self.value_classes(class).iter().any(overrides) || self.private_bound_on_classes())
+        })
     }
 
     /// The class the catalog gives reading `attr` on an instance of `class`
@@ -8572,6 +8756,56 @@ impl ProjectDecls {
             None => (self.inherited_external(&self.declared_mro(&class), method, false, kb))
                 .callee(self),
         }
+    }
+
+    /// The parameter of the project callable `callee` that a call binds its argument at `slot`
+    /// to, by name, with the classes its `Callable[[A,
+    /// B], R]` annotation gives the parameters of a lambda passed there (empty for another
+    /// annotation): a class's generated constructor binds its fields
+    /// ([`Self::constructor_fields`]), any other class its `__init__` along the MRO after the
+    /// receiver, a module function its own parameters.
+    pub(crate) fn callable_parameter(
+        &self,
+        callee: &str,
+        slot: ArgSlot<'_>,
+    ) -> Option<(String, CallableClasses)> {
+        let callee = self.canonical(callee);
+        if self.class(&callee).is_some() {
+            if let Some(fields) = self.constructor_fields(&callee) {
+                let field = match slot {
+                    ArgSlot::Position(i) => fields.iter().filter(|f| !f.kw_only).nth(i)?,
+                    ArgSlot::Keyword(k) => fields.iter().find(|f| f.keyword() == k)?,
+                };
+                let classes = self.field_lambda_classes(&callee, &field.name);
+                return Some((field.name.to_string(), classes));
+            }
+            let init = self.mro_method(&callee, "__init__")?;
+            let module = self.module(&init.module)?;
+            let name = module.functions.get(&init.qualname)?.parameter(1, slot)?;
+            let classes = module.lambda_classes(CallableSite::Parameter, &init.qualname, name);
+            return Some((name.to_owned(), classes));
+        }
+        let (module, qualname) = self.split_module(&callee)?;
+        let decl = module.functions.get(qualname)?;
+        let name = (!decl.is_method).then(|| decl.parameter(0, slot))??;
+        let classes = module.lambda_classes(CallableSite::Parameter, qualname, name);
+        Some((name.to_owned(), classes))
+    }
+
+    /// The classes the `Callable[[A, B], R]` annotation of the constructor field `field` of
+    /// the class `class` gives a lambda passed for it: the annotation of the class nearest
+    /// along the MRO that declares the field, whose declaration the constructor binds
+    /// ([`Self::constructor_fields`]).
+    fn field_lambda_classes(&self, class: &str, field: &str) -> CallableClasses {
+        let declares = |c: &&String| {
+            let fields = self.class(c).and_then(|d| d.init_fields.as_deref());
+            fields.is_some_and(|f| f.fields.iter().any(|f| &*f.name == field))
+        };
+        let owner = self.mro(class).iter().find(declares).cloned();
+        let module = owner.as_deref().and_then(|c| self.split_module(c));
+        module.map_or_else(CallableClasses::default, |(module, qualname)| {
+            module.lambda_classes(CallableSite::Field, qualname, field)
+        })
     }
 
     /// The project method `name` that the MRO of the class `class` finds first (what calling it
@@ -9404,6 +9638,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         .filter(|f| is_summarized_function(f) && is_overload(f))
         .map(|f| f.qualname.as_str())
         .collect();
+    // The `Callable[[A, B], R]` parameters of the last definition of each name, as its decl.
+    let mut callable_params: BTreeMap<&str, Vec<CallableAnnotation>> = BTreeMap::new();
     for f in &input.ir.functions {
         if !is_summarized_function(f) {
             continue;
@@ -9486,7 +9722,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             calls_members: None,
         };
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
+        callable_params.insert(&f.qualname, callable_params_of(f, &decls));
     }
+    decls.add_callable_annotations(callable_params.into_values().flatten());
     handed::record(input.ir, &mut decls, &captured_params);
     readonly_metadata(input, &mut decls);
     decls.small_globals = input.ir.constants.displays.clone();
@@ -10348,7 +10586,7 @@ fn external_defines(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> bool {
     };
     // The MRO entry of `base` its stubs find the member at (`builtins.dict[~0, ~1]`).
     let inherited_from_builtin = || {
-        let stubs = kb.stubs();
+        let stubs = LibraryTypes::of(kb);
         let found = (stubs.method(base, name).and_then(|m| m.base))
             .or_else(|| stubs.attribute(base, name).and_then(|m| m.base));
         found.is_some_and(|entry| builtin_member(entry.split_once('[').map_or(entry, |(c, _)| c)))
@@ -11582,6 +11820,22 @@ fn tuple_source(
         Err(fqn) => StrValue::Alias(fqn),
     };
     fixed_import.then(|| sources.into_iter().map(item).collect())
+}
+
+/// The parameters of `f` annotated `Callable[[A, B], R]`
+/// ([`ModuleDecls::callable_annotations`]).
+fn callable_params_of(f: &IrFunction, decls: &ModuleDecls) -> Vec<CallableAnnotation> {
+    (f.params.iter())
+        .filter(|p| !p.is_vararg && !p.is_kwarg)
+        .filter_map(|p| {
+            Some(CallableAnnotation {
+                site: CallableSite::Parameter,
+                owner: f.qualname.as_str().into(),
+                name: p.name.as_str().into(),
+                classes: decls.callable_classes(p.annotation.as_deref()?)?,
+            })
+        })
+        .collect()
 }
 
 /// `FunctionDecl::readonly_params` and `FunctionDecl::mutable_params` of `f`.
@@ -13044,9 +13298,9 @@ pub struct TypeCtx<'a> {
     /// The plugins pytest loads before it collects the module's tests, built on first use
     /// (`fixtures::TypeCtx::loaded_plugins`).
     loaded_plugins: OnceCell<FxHashSet<String>>,
-    /// The type of the first parameter of the module's lambdas that a lambda scope selects
-    /// ([`crate::lambdas::lambda_param_types`]).
-    pub(crate) lambda_params: FxHashMap<heki_ir::FunctionId, Ty>,
+    /// The types of the parameters of the module's lambdas that a lambda scope selects, by
+    /// lambda and position ([`crate::lambdas::lambda_param_types`]).
+    pub(crate) lambda_params: FxHashMap<(heki_ir::FunctionId, usize), Ty>,
 }
 
 /// The parameter types one registration context assumes, by function qualname and position.
@@ -13107,6 +13361,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     abc_registrations: BTreeMap::new(),
     global_capacities: BTreeMap::new(),
     unread: false,
+    callable_annotations: None,
 };
 
 impl<'a> TypeCtx<'a> {
@@ -13181,12 +13436,10 @@ impl<'a> TypeCtx<'a> {
         Self { seeded, ..self }
     }
 
-    /// The type a registration context gives parameter `i` of `f`, or a lambda scope the first
+    /// The type a registration context gives parameter `i` of `f`, or a lambda scope a
     /// parameter of a lambda.
     pub(crate) fn seeded_param(&self, f: &IrFunction, i: usize) -> Option<Ty> {
-        if i == 0
-            && let Some(t) = self.lambda_params.get(&f.id)
-        {
+        if let Some(t) = self.lambda_params.get(&(f.id, i)) {
             return Some(t.clone());
         }
         self.seeded?.get(&(f.qualname.clone(), i)).cloned()
@@ -13476,7 +13729,7 @@ impl<'a> TypeCtx<'a> {
         }
         // Layer 2 factory or constructor registered with a lowercase name (`sqlite3.connect`,
         // `boto3.client`, `open`), else what the standard library's stubs declare.
-        let declared = || crate::stub_types::function_result(self.kb.stubs(), fqn);
+        let declared = || crate::stub_types::function_result(&LibraryTypes::of(self.kb), fqn);
         let Some(entry) = self.catalog(fqn) else {
             return declared();
         };

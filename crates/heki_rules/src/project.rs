@@ -147,6 +147,7 @@ impl ParsedFile {
     pub fn input(&self) -> ModuleInput<'_> {
         ModuleInput {
             path: self.path.clone(),
+            rel_path: self.rel.clone(),
             module_name: self.module_name.clone(),
             is_package: self.is_package,
             root_is_package: self.root_is_package,
@@ -161,7 +162,6 @@ impl ParsedFile {
         ModuleUnit {
             input: self.input(),
             source: &self.source,
-            rel_path: self.rel.clone(),
             lines: LineIndex::from_source(&self.source),
         }
     }
@@ -975,6 +975,10 @@ impl ProjectEnv {
             (Some(path), Some(text)) => ConfigLayout::of(path).parse(path, text, &root)?,
             (Some(path), None) => HekiConfig::load_from_file(path, &root)?,
             (None, _) => HekiConfig::default(),
+        };
+        let cfg = HekiConfig {
+            test_files: heki_env::TestFiles::read(&root),
+            ..cfg
         };
         let runtime = match opts.target_version.or(cfg.target_version.as_deref()) {
             Some(t) => PythonVersion::parse_tag(t)
@@ -1881,6 +1885,7 @@ impl SuppressionReport {
             key_target: None,
             key_module: None,
             fails_run_by_config: false,
+            baseline_never: false,
         }
     }
 }

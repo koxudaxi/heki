@@ -16,7 +16,7 @@
 //!   them (`crate::recommend::premises`); no output format of `heki check` writes them. The
 //!   list grows with what the homes tell apart: a cause stands for the cases its facts cannot
 //!   separate yet, and says so, rather than guessing one of them. The rules recording causes so
-//!   far are `EFF101`, `EFF105`, `EFF102`, `EFF103`, the eight `OPT` rewrites (a cause of
+//!   far are `EFF101`, `EFF105`, `EFF102`, `EFF103`, `IMP104`, the eight `OPT` rewrites (a cause of
 //!   "Rewrite proven safe" per proof obligation, [`OBLIGATION_CAUSES`]), `OPT113`, `DATA101`,
 //!   `MUT110`, and `MUT114`.
 //! - The exact tier of a size-dependent `OPT` rewrite and of `OPT113` also asks for a
@@ -917,6 +917,46 @@ pub const NEVER_ITERATED: Premise = Premise {
     ],
 };
 
+pub const PACKAGE_CODE: Premise = Premise {
+    name: "Package code",
+    states: "the module of the import is code of a package the project distributes: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
+    decided_in: &["heki_effect::code_kind::code_kind"],
+};
+
+pub const DEVELOPMENT_CODE: Premise = Premise {
+    name: "Development code",
+    states: "the module imported is development code that the installed package does not hold: a test module outside the package's tree, or a module outside the source roots of a src layout, in a project without a `setup.py` at its root (heki does not read one, and it may ship any file)",
+    decided_in: &[
+        "heki_effect::resolver::ModuleLayout::detect_without",
+        "heki_effect::code_kind::code_kind",
+    ],
+};
+
+pub const IMPORTED_MODULE: Premise = Premise {
+    name: "Module",
+    states: "the import loads that module, its name resolved against the project's modules (for `from a import c`, the package `a`, which it loads in any case)",
+    decided_in: &["heki_effect::imports::ImportGraph::resolving"],
+};
+
+pub const RUNS_ON_LOAD: Premise = Premise {
+    name: "Runs on load",
+    states: "the import is in the module body, on every path through it, outside class bodies, and not lazy: importing the module runs it",
+    decided_in: &["heki_effect::imports::ImportSite::always_imports_leaving"],
+};
+
+pub const NOT_RUN_ON_LOAD: OpenCause = OpenCause {
+    id: "not-run-on-load",
+    premise: &RUNS_ON_LOAD,
+    states: "the import is in a function, a lazy import, or on a branch or in a class body of the module body: importing the module may not run it",
+    closer: Closer::None,
+};
+
+pub const NO_MISSING_MODULE_HANDLER: Premise = Premise {
+    name: "No handler",
+    states: "no handler may take the `ModuleNotFoundError` of the import, which an installation without the module raises",
+    decided_in: &["heki_effect::imports::ImportSite::handles"],
+};
+
 /// Every premise of the table, once.
 /// The premises of a `readonly-parameter` suggestion of `heki recommend`
 /// ([`crate::recommend::types`]), in order: the claim is the first four ("the function only
@@ -1048,6 +1088,11 @@ pub const ALL: &[&Premise] = &[
     &SAME_LOCK,
     &GENERATOR_FUNCTION,
     &NEVER_ITERATED,
+    &PACKAGE_CODE,
+    &DEVELOPMENT_CODE,
+    &IMPORTED_MODULE,
+    &RUNS_ON_LOAD,
+    &NO_MISSING_MODULE_HANDLER,
 ];
 
 const MUT101_CLAIM: &[&Premise] = &[
@@ -1117,6 +1162,7 @@ pub const CAUSES: &[&OpenCause] = &[
     &ADVANCING_RUNS_CODE,
     &COLLECTION_MAY_CHANGE,
     &KEYS_MAY_CHANGE,
+    &NOT_RUN_ON_LOAD,
 ];
 
 /// The cause `id` of the premise named `premise`.
@@ -1315,6 +1361,13 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &READS_THE_PROPERTY,
             &RUNS_THE_WRITER,
         ],
+        "IMP104" => &[
+            &PACKAGE_CODE,
+            &DEVELOPMENT_CODE,
+            &IMPORTED_MODULE,
+            &RUNS_ON_LOAD,
+            &NO_MISSING_MODULE_HANDLER,
+        ],
         "MUT114" => &[
             &CACHED,
             &KEYED,
@@ -1360,7 +1413,15 @@ mod tests {
     fn every_exact_rule_has_premises_and_every_premise_a_rule() {
         for rule in CORE_RULES {
             let exact = rule.certainty == Certainty::Exact;
-            assert_eq!(!of_rule(rule.code).is_empty(), exact, "{}", rule.code);
+            // An experimental rule decides the tier of the claim it awaits its certification
+            // for (docs/precision.md): its reports stay heuristic until then.
+            let awaiting = crate::experimental::experimental_rule(rule.code).is_some();
+            let premises = !of_rule(rule.code).is_empty();
+            assert!(
+                exact <= premises && premises <= (exact || awaiting),
+                "{}",
+                rule.code
+            );
         }
         for premise in ALL {
             assert!(

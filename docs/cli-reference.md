@@ -21,7 +21,7 @@ Commands:
   assumptions  List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project
   inspect      Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
   recommend    Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it writes no file)
-  init         Experimental: set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+  init         Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
   skill        Experimental: install heki's Agent Skill where a coding agent reads skills
   version      Print the version of this heki, and with `--changelog` what this release changed
   help         Print this message or the help of the given subcommand(s)
@@ -57,7 +57,7 @@ Examples:
   heki rule EFF101
       the documentation of one rule
   heki init
-      set up the configuration, a baseline, and the coding agents in a few questions (experimental)
+      set up the configuration, a baseline, and the coding agents in a few questions
   heki skill install --agent claude-code
       install the Agent Skill for Claude Code (experimental)
 
@@ -590,7 +590,7 @@ Output for programs:
 ## `heki init`
 
 ```text
-Experimental: set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
 
 Usage: heki init [OPTIONS]
 

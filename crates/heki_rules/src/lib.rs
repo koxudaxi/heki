@@ -984,8 +984,6 @@ pub fn reports_groups(code: &str) -> bool {
 pub struct ModuleUnit<'a> {
     pub input: ModuleInput<'a>,
     pub source: &'a str,
-    /// Project-relative POSIX path (`per-file-ignores`, test-path relaxation).
-    pub rel_path: String,
     pub lines: LineIndex,
 }
 
@@ -1034,11 +1032,14 @@ pub enum RuleConfigError {
     ImportProbesWithoutEnvironment(String),
     #[error("effect-boundaries `{boundary}` has the lambda scope `{entry}`, which names no module")]
     BadLambdaScope { boundary: String, entry: String },
-    #[error("effect-boundaries `{0}` sets `self-type` but has no lambda scope")]
-    SelfTypeWithoutLambdas(String),
-    #[error("`self-type` `{class}` of effect-boundaries `{boundary}` names no class in `{module}`")]
-    SelfTypeNamesNoClass {
+    #[error("effect-boundaries `{boundary}` sets `{key}` but has no lambda scope")]
+    LambdaTypesWithoutLambdas { boundary: String, key: &'static str },
+    #[error("effect-boundaries `{0}` sets both `self-type` and `lambda-parameters`")]
+    SelfTypeAndLambdaParameters(String),
+    #[error("`{key}` `{class}` of effect-boundaries `{boundary}` names no class in `{module}`")]
+    LambdaTypeNamesNoClass {
         boundary: String,
+        key: &'static str,
         class: String,
         module: String,
     },
@@ -1103,6 +1104,15 @@ pub enum RuleConfigError {
         "invalid {context} entry `{target}`: `<external>` stands for every module and class outside the project, followed by one name (`<external>._*`)"
     )]
     ExternalMembers {
+        target: String,
+        context: &'static str,
+    },
+    /// An entry naming `<any>` other than as a call target `<any>.<name>`, with or without an
+    /// argument list.
+    #[error(
+        "invalid {context} entry `{target}`: `<any>` stands for any receiver of a call target, followed by one attribute name and an optional argument list (`<any>.split(\"#\")`)"
+    )]
+    AnyReceiver {
         target: String,
         context: &'static str,
     },
@@ -1201,16 +1211,20 @@ impl Explain for RuleConfigError {
                 boundary(name, "import-probes", None),
             ),
             Self::BadLambdaScope { boundary: name, entry } => (
-                problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`"),
+                problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only, or a callable and its parameter for the lambdas passed there: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`, `\"pkg.gates:PassSpec(when)<lambda>\"`"),
                 boundary(name, "scopes", Some(entry)),
             ),
-            Self::SelfTypeWithoutLambdas(name) => (
-                problem.help("`self-type` types the first parameter of the lambdas the boundary's lambda scopes select: add one (`\"pkg.gates:<lambda>\"`), or remove `self-type`"),
-                boundary(name, "self-type", None),
+            Self::LambdaTypesWithoutLambdas { boundary: name, key } => (
+                problem.help(format!("`{key}` types parameters of the lambdas the boundary's lambda scopes select: add one (`\"pkg.gates:<lambda>\"`), or remove `{key}`")),
+                boundary(name, key, None),
             ),
-            Self::SelfTypeNamesNoClass { boundary: name, class, .. } => (
-                problem.help("name a project class as the lambdas' module names it, or by its full dotted name"),
-                boundary(name, "self-type", Some(class)),
+            Self::SelfTypeAndLambdaParameters(name) => (
+                problem.help("`self-type = \"Parser\"` is `lambda-parameters = [\"Parser\"]`: keep one of them"),
+                boundary(name, "lambda-parameters", None),
+            ),
+            Self::LambdaTypeNamesNoClass { boundary: name, key, class, .. } => (
+                problem.help("name a project class as the lambdas' module names it, or by its full dotted name, or the classes of a module by a pattern (`pkg.state.*`)"),
+                boundary(name, key, Some(class)),
             ),
             Self::UnknownMode { section, contract, key, value, values, .. } => (
                 problem.did_you_mean(near(value, values)),
@@ -1242,6 +1256,10 @@ impl Explain for RuleConfigError {
             ),
             Self::ExternalMembers { target, context } => (
                 problem.help("write `<external>.` and the last name of the symbols, a glob or a name: `\"<external>._*\"`"),
+                Setting::of_context(context, Some(target)),
+            ),
+            Self::AnyReceiver { target, context } => (
+                problem.help("write `<any>.`, the attribute's name, and the arguments in `call-owners.targets` or a boundary's `call-targets`: `\"<any>.split(\\\"#\\\")\"`"),
                 Setting::of_context(context, Some(target)),
             ),
             Self::ModulePattern { pattern, context } => (
@@ -1476,7 +1494,7 @@ pub fn check_project(
     };
     let guarded = selection
         .is_enabled("EFF117")
-        .then(|| GuardedView::of(index, decls, extras.layout.root));
+        .then(|| GuardedView::of(index, decls, extras.layout.root, &config.test_files));
     let per_unit: Vec<Vec<Diagnostic>> = units
         .par_iter()
         .map(|u| {
@@ -1570,6 +1588,13 @@ pub(crate) fn declared_contracts(
 }
 
 impl<'a> CheckContext<'a> {
+    /// The project's test files when `relax-async-in-tests` (on by default) leaves test code alone.
+    pub fn relax_tests(&self) -> Option<&'a heki_env::TestFiles> {
+        (self.config.lint.relax_async_in_tests)
+            .unwrap_or(true)
+            .then_some(&self.config.test_files)
+    }
+
     /// A context over the project's declarations and summaries, with no unit to check: what the
     /// rules' matchers compile from the configuration.
     fn of_declarations(
@@ -1631,7 +1656,7 @@ impl<'a> CheckContext<'a> {
             .expect("the rules run with the project's layout");
         match self.unit(path) {
             Some(unit) => heki_effect::code_kind::code_kind(
-                &unit.rel_path,
+                &unit.input.rel_path,
                 module,
                 layout.modules,
                 self.config,
@@ -1646,7 +1671,7 @@ impl<'a> CheckContext<'a> {
             .layout
             .expect("the rules run with the project's layout");
         match self.unit(path) {
-            Some(unit) => unit.rel_path.clone(),
+            Some(unit) => unit.input.rel_path.clone(),
             None => project::rel_posix(path, layout.root),
         }
     }
@@ -1657,7 +1682,7 @@ impl<'a> CheckContext<'a> {
 
     /// Whether `code` runs on `unit` (selection + `per-file-ignores`).
     pub fn enabled(&self, code: &str, unit: &ModuleUnit<'_>) -> bool {
-        self.selection.is_enabled_for(code, &unit.rel_path)
+        self.selection.is_enabled_for(code, &unit.input.rel_path)
     }
 
     /// `FuncKey` of an IR function of `unit`.
@@ -1878,6 +1903,7 @@ impl<'a> CheckContext<'a> {
             key_target: None,
             key_module: None,
             fails_run_by_config: false,
+            baseline_never: false,
         });
         out.last_mut()
     }

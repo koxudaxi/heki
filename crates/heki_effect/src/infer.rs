@@ -29,6 +29,7 @@
 //! callable returns: `await asyncio.to_thread(f, x)` gives what `f(x)` does.
 
 use crate::invokes;
+use crate::library_types::view::LibraryTypes;
 use crate::ownership::CASTS;
 use crate::partial::Partial;
 use crate::resolver::stores::Read;
@@ -448,8 +449,6 @@ pub(crate) struct Scopes {
     lambda_sites: OnceCell<FxHashMap<FunctionId, LambdaSite>>,
     /// The uses of the lambdas each function makes, from its final types.
     lambda_uses: RefCell<FxHashMap<FunctionId, Rc<crate::lambdas::LambdaUses>>>,
-    /// The functions outside classes by qualified name, the first of a name defined twice.
-    module_functions: OnceCell<FxHashMap<String, FunctionId>>,
     /// The types of functions whose types nested scopes read.
     enclosing: RefCell<FxHashMap<FunctionId, Rc<Inferred>>>,
     /// What a child scope produces in each run.
@@ -1111,19 +1110,6 @@ impl<'a> TypeCtx<'a> {
         let uses = Rc::new(crate::lambdas::lambda_uses(self, creator, types));
         (self.scopes.lambda_uses.borrow_mut()).insert(creator.id, Rc::clone(&uses));
         uses
-    }
-
-    /// The function of the module outside any class whose qualified name is `qualname`.
-    pub(crate) fn module_function(&self, qualname: &str) -> Option<&'a IrFunction> {
-        let ir = self.ir();
-        let by_name = self.scopes.module_functions.get_or_init(|| {
-            let mut by_name = FxHashMap::default();
-            for g in ir.functions.iter().filter(|g| g.owner_class.is_none()) {
-                (by_name.entry(crate::resolver::func_qualname(g).to_owned())).or_insert(g.id);
-            }
-            by_name
-        });
-        by_name.get(qualname).map(|id| ir.function(*id))
     }
 
     /// The types of `f`'s variables.
@@ -2421,7 +2407,14 @@ impl<'e, 'a> Engine<'e, 'a> {
             };
             let recv = Ty::Inst(o.clone());
             let view = cx.project.library_view(&o.class, name);
-            stub_types::method_result(cx.kb.stubs(), symbol, &recv, view.as_ref(), true, chosen)
+            stub_types::method_result(
+                &LibraryTypes::of(cx.kb),
+                symbol,
+                &recv,
+                view.as_ref(),
+                true,
+                chosen,
+            )
         })
     }
 
@@ -3623,7 +3616,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         // An instance of a library class: the attribute its stub declares. A project subclass
         // may bind the name itself, which the project's own facts above decide.
         Ok((!cx.project.is_project_class(class))
-            .then(|| stub_types::attribute_result(cx.kb.stubs(), class, attr, &self_ty))
+            .then(|| stub_types::attribute_result(&LibraryTypes::of(cx.kb), class, attr, &self_ty))
             .flatten())
     }
 
@@ -3681,8 +3674,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             let call = Passed::positional(std::slice::from_ref(&lhs_var));
             return Ok(self.member_call(&Ty::Inst(o.clone()), op.reflected_method(), call));
         }
-        let declared =
-            library(left, op.method()).is_some_and(|s| stub_types::types_call(cx.kb.stubs(), &s));
+        let declared = library(left, op.method())
+            .is_some_and(|s| stub_types::types_call(&LibraryTypes::of(cx.kb), &s));
         let handled =
             right_class.is_some_and(|o| o.class == "builtins.str" || o.class == left.class);
         Ok((declared && handled).then(left_result).flatten())
@@ -3827,7 +3820,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         };
                     }
                     stub_types::method_result(
-                        cx.kb.stubs(),
+                        &LibraryTypes::of(cx.kb),
                         symbol,
                         &self_ty,
                         view.as_ref(),

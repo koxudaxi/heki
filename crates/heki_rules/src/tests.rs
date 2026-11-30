@@ -46,6 +46,7 @@ fn check_with(files: &[(&str, &str)], config: &HekiConfig, select: &[&str]) -> V
         .map(|b| ModuleUnit {
             input: ModuleInput {
                 path: PathBuf::from(&b.rel),
+                rel_path: b.rel.clone(),
                 module_name: b.module_name.clone(),
                 is_package: b.is_package,
                 root_is_package: false,
@@ -55,7 +56,6 @@ fn check_with(files: &[(&str, &str)], config: &HekiConfig, select: &[&str]) -> V
                 ir: &b.ir,
             },
             source: &b.src,
-            rel_path: b.rel.clone(),
             lines: LineIndex::from_source(&b.src),
         })
         .collect();
@@ -63,6 +63,7 @@ fn check_with(files: &[(&str, &str)], config: &HekiConfig, select: &[&str]) -> V
         .iter()
         .map(|u| ModuleInput {
             path: u.input.path.clone(),
+            rel_path: u.input.rel_path.clone(),
             module_name: u.input.module_name.clone(),
             is_package: u.input.is_package,
             root_is_package: false,
@@ -445,6 +446,7 @@ fn mut201_glob_writers_and_bad_targets() {
     let unit = ModuleUnit {
         input: ModuleInput {
             path: PathBuf::from("app.py"),
+            rel_path: "app.py".into(),
             module_name: built.module_name.clone(),
             is_package: false,
             root_is_package: false,
@@ -454,12 +456,12 @@ fn mut201_glob_writers_and_bad_targets() {
             ir: &built.ir,
         },
         source: &built.src,
-        rel_path: "app.py".into(),
         lines: LineIndex::from_source(&built.src),
     };
     let index = analyze_project(
         &[ModuleInput {
             path: PathBuf::from("app.py"),
+            rel_path: "app.py".into(),
             module_name: built.module_name.clone(),
             is_package: false,
             root_is_package: false,
@@ -919,6 +921,7 @@ fn unit_of(b: &Built) -> ModuleUnit<'_> {
     ModuleUnit {
         input: ModuleInput {
             path: PathBuf::from(&b.rel),
+            rel_path: b.rel.clone(),
             module_name: b.module_name.clone(),
             is_package: b.is_package,
             root_is_package: false,
@@ -928,7 +931,6 @@ fn unit_of(b: &Built) -> ModuleUnit<'_> {
             ir: &b.ir,
         },
         source: &b.src,
-        rel_path: b.rel.clone(),
         lines: LineIndex::from_source(&b.src),
     }
 }
@@ -972,6 +974,7 @@ fn check_against(checked: &[Built], indexed: &[Built], select: &[&str]) -> Vec<D
 fn unit_of_input<'a>(u: &ModuleUnit<'a>) -> ModuleInput<'a> {
     ModuleInput {
         path: u.input.path.clone(),
+        rel_path: u.input.rel_path.clone(),
         module_name: u.input.module_name.clone(),
         is_package: u.input.is_package,
         root_is_package: false,

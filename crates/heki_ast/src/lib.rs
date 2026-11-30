@@ -404,9 +404,25 @@ pub fn parse_module(source: &str) -> Result<ParsedModule, Vec<ParseError>> {
     }
 }
 
+/// Parse one expression (a string annotation's text), or `None` when it is no expression.
+pub fn parse_expression(source: &str) -> Option<ruff_python_ast::Expr> {
+    ruff_python_parser::parse_expression(source)
+        .ok()
+        .map(ruff_python_parser::Parsed::into_expr)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_one_expression() {
+        assert!(matches!(
+            parse_expression("a | None"),
+            Some(ruff_python_ast::Expr::BinOp(_))
+        ));
+        assert!(parse_expression("def").is_none());
+    }
 
     #[test]
     fn parses_standard_and_pep810_lazy_imports() {

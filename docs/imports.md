@@ -84,7 +84,11 @@ pkg/fixtures.py:1:19: IMP301 [heuristic] `<module>` imports `faker` while `pkg.f
 Found 2 diagnostic(s) in 5 file(s).
 ```
 
+`IMP104` leaves out an import under `if __name__ == "__main__":`, which runs only when the module runs as a script, and gives no report in a project with a `setup.py` at its root, which may ship any file and which heki does not read. An import that importing the package module runs on every load (in the module body, on every path, not lazy) leaves no premise of its claim open; one in a function, a lazy import, or one on a branch stays heuristic for that reason. The message of one on a branch (or in a class body) says it "may run" while the module loads; a function import says when it runs and a lazy one at its first use.
+
 heki matches a module to its distribution by name (`PyYAML` provides `yaml`, `Pillow` provides `PIL`). For any other module, `module-distributions` in `[tool.heki.imports]` says which distribution provides it.
+
+`IMP104` takes the same files for test code as the async rules (see [Effects](effects.md)): pytest's default names, an app's `tests.py`, and the files `python_files` names in the pytest settings file in use, below its `testpaths` when it sets them. A package module that imports one of them is reported (heuristic, experimental, opt-in), and `tests.py` or a configured name is no longer treated as production code.
 
 ## 🧱 Architecture import boundaries
 
@@ -99,6 +103,8 @@ forbidden-imports = ["app.web", "app.web.*"]
 message = "the domain must not know the web layer"
 fail = true
 ```
+
+A `import-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](configuration.md#keeping-a-contract-out-of-the-baseline).
 
 `app/domain/orders.py` imports the web layer inside a function:
 

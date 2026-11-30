@@ -22,7 +22,7 @@ When a document and the implementation disagree, update the document in the same
      (Layer 1) and `RuntimeProfile`.
 2. **Parser isolation (ADR-009 / ADR-016)**:
    - Only `crates/heki_ast` depends on `ruff_python_parser` / `ruff_python_ast` /
-     `ruff_text_size` (pinned to `tag = "0.17.5"`, which parses Python 3.15 PEP 810
+     `ruff_text_size` (pinned to `tag = "0.17.6"`, which parses Python 3.15 PEP 810
      `lazy import`).
 3. **A pure Layer 1 and no dives into known packages (ADR-005)**:
    - `kb/soundness/` never holds advisory effects.
@@ -87,6 +87,8 @@ python3.15 tests/difftest/container_abc_counterexamples.py
 python3.15 tests/difftest/cached_result_counterexamples.py
 # Shapes the IR models (frames, bindings, paths); CPython 3.15 only (template strings, PEP 798)
 python3.15 tests/difftest/ir_counterexamples.py
+# The declaration reader against scripts/build_typeshed_kb.py on typeshed and the fixtures
+python3.15 tests/library_types/differential.py --heki target/debug/heki
 # Generated documentation
 cargo build --release -p heki
 python3.15 scripts/build_docs.py --heki target/release/heki --check
@@ -133,9 +135,11 @@ uvx --python 3.12 --from "pytest==8.4.2" --with "pyyaml==6.0.3" --with "jsonsche
   that adds or changes a feature, a rule, a contract kind or key, or a command or option, or
   that makes a rule default or exact, updates the page that covers it in the same change, with
   its tier (default, opt-in, experimental, heuristic) as `heki rule --all` prints it.
-- A new user-facing capability, contract kind, or default rule also updates the "What heki can
-  do" section of `README.md` and `docs/index.md` (the default-rules table, the contracts table,
-  or the links to the feature pages), and `zensical.toml` when it adds a page.
+- Documentation budget. `README.md` stays within 130 lines and `docs/index.md` within 90
+  (`scripts/build_docs.py --check` fails past them). A new feature, command, option, contract key,
+  rule, or knowledge-base detail goes only into the reference or guide page that covers it, never
+  as a new bullet or table row on the landing pages. They change only when the highlights
+  themselves change. Update `zensical.toml` when a change adds a page.
   Regenerate `docs/llms.txt` and `docs/llms-full.txt` with `scripts/build_llms_txt.py`. A new
   page opens with a sentence that says which problems, contracts, and commands it covers: that
   sentence is its line in `llms.txt`.

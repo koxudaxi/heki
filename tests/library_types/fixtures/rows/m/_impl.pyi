@@ -1,0 +1,13 @@
+from typing import Generic, TypeVar
+
+_K = TypeVar("_K")
+_V = TypeVar("_V")
+
+__all__ = ["Base", "Pair", "helper"]
+
+class Base:
+    def close(self) -> None: ...
+    def read(self, n: int = -1) -> bytes: ...
+class Pair(dict[_K, _V]):
+    def first(self) -> _K: ...
+def helper() -> Base: ...

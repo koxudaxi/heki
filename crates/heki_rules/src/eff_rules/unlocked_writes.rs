@@ -21,6 +21,7 @@ use heki_effect::guarded::{self, LockKey, LockPoints, StateKey, StateWrite, Writ
 use heki_effect::{
     FuncKey, ProjectDecls, ProjectIndex, TypeCtx, anchors_call_site, code_kind, ownership,
 };
+use heki_env::TestFiles;
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
 use heki_ir::{Inst, InstKind, IrFunction, VarId};
 use heki_kb::RunsOn;
@@ -80,8 +81,9 @@ fn is_constructor(f: &FuncKey) -> bool {
 }
 
 impl GuardedView {
-    /// The view of the project at `root`, whose files are classified by their paths below it.
-    pub fn of(index: &ProjectIndex, decls: &ProjectDecls, root: &Path) -> Self {
+    /// The view of the project at `root`, whose files are classified by their paths below it
+    /// (`tests`: the test files its pytest settings name).
+    pub fn of(index: &ProjectIndex, decls: &ProjectDecls, root: &Path, tests: &TestFiles) -> Self {
         // Without a write made holding a lock nothing is guarded, and nothing is reported.
         let writes_locked = (index.files.values())
             .flat_map(|file| file.functions.values())
@@ -167,7 +169,7 @@ impl GuardedView {
                     continue;
                 }
                 let rel_path = rel_path.get_or_insert_with(|| project::rel_posix(&file.path, root));
-                if code_kind::is_test_code(&key.qualname, rel_path) {
+                if code_kind::is_test_code(&key.qualname, rel_path, tests) {
                     continue;
                 }
                 for w in &facts.locked_writes {
@@ -333,7 +335,9 @@ pub(super) fn run(
             continue;
         }
         let key = CheckContext::key(unit, f);
-        if view.is_setup_only(&key) || code_kind::is_test_code(&key.qualname, &unit.rel_path) {
+        if view.is_setup_only(&key)
+            || code_kind::is_test_code(&key.qualname, &unit.input.rel_path, &cx.config.test_files)
+        {
             continue;
         }
         let defs: FxHashMap<VarId, &Inst> = (f.blocks.iter().flat_map(|b| &b.insts))

@@ -1,0 +1,3 @@
+class Enum: ...
+class Color(Enum):
+    RED: int

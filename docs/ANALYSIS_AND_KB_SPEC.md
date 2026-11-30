@@ -2529,7 +2529,18 @@ deep = true   # changes to attributes and nested containers below are forbidden 
      The walk also keeps positions (`readonly::ItemPath`): an element of a returned tuple display
      is at its position of the returned value (`return up, (down, n)` holds `down` at `[1][0]`),
      and a constant subscript or an item of target unpacking reads a position of its operand,
-     which a tuple display answers with one of its elements (`readonly::Projection`). A call
+     which a tuple display answers with one of its elements (`readonly::Projection`). A negative
+     index counts from the end (`readonly::resolve_index`): a display by its own length, a
+     callee's tuple by the one length its displays there have (`ReturnedItems::position`; no
+     position where they differ). A tuple display reached as the returned value itself is
+     marked and its elements followed into their positions; reached as an element of the
+     returned value (`t[i]` with a computed index, an iteration), each element is followed at
+     the same position. An index computed at run time, an iteration, and an item of a slice or
+     of a display that only unpacks the value (`t[i][0]`, `t[1:][0]`, `[*t][0]`) read at an
+     unknown position: a display answers with each element and reads the rest below each, and
+     a callee's tuple is read by position only up to there (`Projection::cut_at_computed`).
+     A display may be reached both ways from different exits: the two parts
+     are taken from the joined step, so the order the exits are walked in changes nothing. A call
      whose result is returned at a position or read at one keeps those flows
      (`CallSite::returned_flows`), and the callee's tuple positions move along them
      (`readonly::returned_into`, the one transfer for the call edge, a declared producer's seed,
@@ -3224,7 +3235,9 @@ an import itself.
   distributes when it is below a source root of the project's own src layout, or when its
   top-level package is named like `[project] name` (normalized) or by the build backend's
   settings (`heki_env::Declared::packages`). There it is the package's code, and a test module
-  (under `tests/` or `test/`, `test_*.py`, `*_test.py`, `conftest.py`) is package test code,
+  (under `tests/` or `test/`, `test_*.py`, `*_test.py`, `conftest.py`, `tests.py`, or a file
+  the `python_files` setting of the project's pytest settings names, below its `testpaths`) is
+  package test code,
   which installs with the package. A test module outside the package's tree, and in a src
   layout the code outside every root (`scripts/`, `tools/`), is development code, which no
   installed distribution holds; anything else is open.
@@ -3851,6 +3864,28 @@ signatures only; a library's effects come from the catalog alone (ADR-005), and 
 answers before them as before the standard library's. A name under a project module is the
 project's, whatever the stubs declare. `tests/sentinel/verify_typeshed_thirdparty.py` checks the
 layout in CI and, against a release in each range, that the names the rows declare are there.
+
+heki reads the same grammar from stub files itself: the declaration reader
+(`heki_effect::library_types::reader`) parses each `.pyi` module through `heki_ast` and gives the
+script's rows for the same files, which `tests/library_types/differential.py` checks on typeshed
+at the pinned revision (both tables, their comment and `D` rows left out) and on
+`tests/library_types/fixtures/`. A module that does not parse gives no rows and a note; a package
+shadows a module file of its name, as Python imports it, and a bundled module replaces the
+standard-library module of its name also when it does not parse. It follows a name through at
+most `MAX_REEXPORT_DEPTH` (32) re-exports, past which it names no definition; converts an
+annotation in at most `MAX_TYPE_STEPS` (16,384) steps (an alias is expanded where it is used),
+past which it has no type; and writes a `C` row only for a class with at most `MAX_MRO_ENTRIES`
+(64) classes past it, found by one walk over the bases (`heki_ir::walk::reach`), whose entries
+kept have arguments of at most `MAX_MRO_ARGUMENT_NODES` (256) nodes. Typeshed stays far within
+these bounds, so the tables are unchanged. The hidden
+`heki dump-library-types <stubs-dir>` prints the bundled namespaces' rows read from typeshed's
+layout, and `heki dump-library-types <dir> --stdlib` the standard library's. Rows read at run time
+are held by `heki_kb::OwnedStubTable`, beside the embedded tables, and the receiver typing reads
+every layer through one view (`heki_effect::library_types::view::LibraryTypes`, over
+`heki_kb::StubLayers`): rows read at run time answer for the namespaces they hold, a bundled
+namespace's rows for theirs, the standard library's for the rest, and each member found is
+answered with its origin (`TypeOrigin`). No input is read at run time yet, so the embedded tables
+answer alone.
 
 The Advisory lane reads the table (`heki_kb::StubTable`, reached only through
 `EffectiveEcosystemKb::stubs`; `heki_soundness` never sees it) after the hand catalog, whose

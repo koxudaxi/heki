@@ -1,0 +1,111 @@
+A	w.Deep	w.sub.Deep
+A	w.Listed	w.empty_all.Listed
+A	w.Starred	w.star_src.Starred
+A	w._private	w.empty_all._private
+A	w.visible	w.star_src.visible
+C	builtins.bool	builtins.int
+C	enum.Color	enum.Enum
+C	w.Called	builtins.dict[?, ~0]
+C	w.Fixed	w.Base[?]
+C	w.Listy	builtins.dict[?, builtins.int]
+C	w.Mid	w.Base[builtins.str|type[builtins.int]]
+C	w.Narrow	w.Wrapped[~0]	w.Base[?]
+C	w.Reached	w.Fixed[builtins.int]	w.Base[?]
+C	w.Spread	builtins.dict[?]
+C	w.Top	w.Mid[builtins.int]	w.Base[builtins.str|type[builtins.int]]
+C	w.Weird	builtins.dict[?, ?]
+C	w.Weirder	builtins.dict[?, builtins.int|~0]
+C	w.Wrapped	w.Base[?]
+F	builtins.list.__getitem__	m	i:~0	s:builtins.list[~0]
+F	builtins.list.pick	m	~0
+F	use.f	f	w.star_src.Starred
+F	use.g	f	w.star_src.Starred
+F	w.Idx2.__getitem__	m	builtins.int
+F	w.Index.__getattr__	m	builtins.int
+F	w.Index.__getitem__	m	builtins.int
+F	w.Mixed.__getitem__	m	builtins.int
+F	w.Mixed.indexed	m	builtins.int
+F	w.Mixed.mixed	m	builtins.int
+F	w.Mixed.no_self	m	builtins.int
+F	w.Mixed.other	m	builtins.int
+F	w.Mixed.pair	m	p1-1:builtins.int	p2-2:builtins.str
+F	w.aliased	f	enum.Color
+F	w.annotated	f	builtins.int
+F	w.bare_callable	f	collections.abc.Callable
+F	w.bare_guard	f	builtins.bool
+F	w.bare_list	f	builtins.list
+F	w.bare_tuple	f	builtins.tuple
+F	w.by_count	f	p1-1:builtins.int	p2-2:builtins.str	p0-:builtins.bytes
+F	w.callable_list	f	collections.abc.Callable[..., ?]
+F	w.guard	f	builtins.bool
+F	w.joined	f	builtins.int|builtins.str
+F	w.kind_of	f	type[builtins.int]
+F	w.listed	f	builtins.list[builtins.int]
+F	w.lit	f	builtins.str
+F	w.maybe	f	builtins.str
+F	w.nones	f	builtins.list[?]
+F	w.old	f	builtins.int
+F	w.one_callable	f	collections.abc.Callable[..., ?]
+F	w.opt	f	builtins.int
+F	w.reached	f	w.sub.Deep
+F	w.star_src.Starred.run	m	builtins.int
+F	w.starred	f	w.star_src.Starred
+F	w.sub.Deep.at	m	builtins.int
+F	w.union	f	builtins.int|builtins.str
+F	w.via_attr	f	w.sub.Deep
+P	builtins.list.pick	m
+P	typing.TypeVar	f	name
+P	typing.deprecated	f	message
+P	typing.overload	f	f
+P	use.f	f
+P	use.g	f
+P	w.Idx2.__getitem__	m	i
+P	w.Index.__getattr__	m	name
+P	w.Index.__getitem__	m	i
+P	w.Mixed.__getitem__	m
+P	w.Mixed.indexed	m	i
+P	w.Mixed.pair	m	a	b
+P	w.aliased	f
+P	w.annotated	f
+P	w.bare	f	x
+P	w.bare_callable	f
+P	w.bare_guard	f
+P	w.bare_list	f
+P	w.bare_tuple	f
+P	w.broken	f
+P	w.by_count	f	a	b
+P	w.callable_list	f
+P	w.deep	f
+P	w.die	f
+P	w.guard	f
+P	w.hidden	f
+P	w.ident	f	x
+P	w.joined	f
+P	w.kind_of	f
+P	w.kinds	f
+P	w.listed	f
+P	w.lit	f
+P	w.lits	f
+P	w.maybe	f
+P	w.never	f
+P	w.nones	f
+P	w.not_a_class	f
+P	w.number	f
+P	w.old	f
+P	w.one_callable	f
+P	w.only_never	f
+P	w.only_none	f
+P	w.opt	f
+P	w.reached	f
+P	w.star_src.Starred.run	m
+P	w.starred	f
+P	w.sub.Deep.at	m
+P	w.union	f
+P	w.unknown_head	f
+P	w.via_attr	f
+P	w.via_star	f
+R	enum.Color.RED	builtins.int
+R	w.Mixed.count	builtins.int
+V	w.empty_all._private	builtins.int
+V	w.star_src._hidden	builtins.int
+V	w.star_src.visible	builtins.str

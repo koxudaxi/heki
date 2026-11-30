@@ -340,6 +340,7 @@ mod tests {
             key_target: None,
             key_module: None,
             fails_run_by_config: false,
+            baseline_never: false,
         };
         let uri = Url::parse("file:///a.py").unwrap();
         let target = EditTarget {

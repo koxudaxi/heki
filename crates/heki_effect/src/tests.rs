@@ -38,6 +38,7 @@ fn build(rel: &str, src: &str) -> Built {
 fn input(b: &Built) -> ModuleInput<'_> {
     ModuleInput {
         path: b.path.clone(),
+        rel_path: b.path.to_string_lossy().replace('\\', "/"),
         module_name: b.module_name.clone(),
         is_package: b.is_package,
         root_is_package: false,
@@ -1150,6 +1151,7 @@ fn module_names_and_relative_imports() {
             source_roots: roots.iter().map(|r| (*r).to_owned()).collect(),
             member_packages: vec!["packages/b/beta".to_owned()],
             root_is_package: false,
+            build_script: false,
         };
         layout.module_name(Path::new(p))
     };
@@ -1798,6 +1800,7 @@ fn py_implementation_takes_precedence_over_sibling_pyi_stub() {
     let stub_ir = heki_ir::build_module_ir(&stub_parsed, stub_src, &stub_sem, profile);
     let stub_input = ModuleInput {
         path: PathBuf::from("pkg/util.pyi"),
+        rel_path: "pkg/util.pyi".into(),
         module_name: "pkg.util".into(),
         is_package: false,
         root_is_package: false,

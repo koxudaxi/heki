@@ -700,3 +700,162 @@ fn a_module_loaded_through_two_chains_keeps_the_help_of_its_import() {
          dependencies`"
     );
 }
+
+/// Each `IMP104` report as `path:line [open premises]` (`heki dump-open-premises`): a report
+/// with none open is in the exact tier.
+fn imp104_open_premises(p: &Project) -> Vec<String> {
+    let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", "IMP104", "."]);
+    assert_eq!(code, 0, "{stderr}");
+    let out: Value = serde_json::from_str(&stdout).unwrap();
+    let mut found: Vec<String> = (out["reports"].as_array().unwrap().iter())
+        .map(|r| {
+            let open: Vec<String> = (r["open_premises"].as_array().unwrap().iter())
+                .map(|o| {
+                    format!(
+                        "{}: {}",
+                        o["premise"].as_str().unwrap(),
+                        o["cause"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            format!(
+                "{}:{} [{}]",
+                r["path"].as_str().unwrap(),
+                r["line"],
+                open.join(", ")
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// A src layout whose package imports test code under `if __name__ == "__main__":` (also
+/// written the other way round, and nested in another statement there), on a branch of a
+/// module body, in a module body on every path, and in a function.
+fn timing_layout() -> Project {
+    project(
+        "import_dependencies_timing",
+        "[project]\nname = \"acme\"\nversion = \"0\"\n",
+        &[
+            ("src/acme/__init__.py", ""),
+            (
+                "src/acme/mainguard.py",
+                "def main() -> None:\n    print(\"run\")\n\n\nif __name__ == \"__main__\":\n    \
+                 from tests.helpers import helper\n\n    helper()\n    main()\n",
+            ),
+            (
+                "src/acme/branch.py",
+                "import os\n\nif os.environ.get(\"ACME_DEBUG\"):\n    from tests.helpers import helper\n",
+            ),
+            (
+                "src/acme/loader.py",
+                "from tests.helpers import helper\n\n\ndef run():\n    from tests.factories import \
+                 make\n\n    return make(helper)\n",
+            ),
+            (
+                "src/acme/reversed.py",
+                "if \"__main__\" == __name__:\n    if True:\n        import tests.helpers\n",
+            ),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "def helper():\n    return 1\n"),
+            ("tests/factories.py", "def make(f):\n    return f()\n"),
+        ],
+    )
+}
+
+/// An import under `if __name__ == "__main__":` never runs when the module is imported: no
+/// report. One on a branch of the module body may not run while the module loads, and its
+/// message does not say it does.
+#[test]
+fn a_main_guard_import_gives_no_report_and_a_branch_says_it_may_run() {
+    let p = timing_layout();
+    assert_eq!(
+        reports(&p),
+        [
+            "src/acme/branch.py:4 IMP104 [tests.helpers]",
+            "src/acme/loader.py:1 IMP104 [tests.helpers]",
+            "src/acme/loader.py:5 IMP104 [tests.factories]",
+        ]
+    );
+    let (message, _) = report_at(&p, "src/acme/branch.py");
+    assert_eq!(
+        message,
+        "`<module>` imports `tests.helpers` in code that may run while `acme.branch` loads, test \
+         code outside the package (`tests/helpers.py`) that the installed package does not \
+         include"
+    );
+}
+
+/// The exact tier: an import that importing the package module runs on every load leaves no
+/// premise open; one in a function or on a branch leaves "Runs on load" open.
+#[test]
+fn only_imports_that_run_on_load_leave_no_premise_open() {
+    let p = timing_layout();
+    assert_eq!(
+        imp104_open_premises(&p),
+        [
+            "src/acme/branch.py:4 [Runs on load: not-run-on-load]",
+            "src/acme/loader.py:1 []",
+            "src/acme/loader.py:5 [Runs on load: not-run-on-load]",
+        ]
+    );
+}
+
+/// A flat layout whose package imports its test helpers, with or without a `setup.py`.
+fn setup_script_layout(name: &str, setup_script: bool) -> Project {
+    let p = project(
+        name,
+        "[project]\nname = \"acme\"\nversion = \"0\"\n\n[build-system]\nrequires = \
+         [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n",
+        &[
+            (
+                "acme/__init__.py",
+                "from tests.helpers import helper\n\nVALUE = helper()\n",
+            ),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "def helper():\n    return 1\n"),
+        ],
+    );
+    if setup_script {
+        p.write(
+            "setup.py",
+            "from setuptools import find_packages, setup\n\nsetup(name=\"acme\", version=\"0\", \
+             packages=find_packages())\n",
+        );
+    }
+    p
+}
+
+/// A `setup.py` at the project root decides what the distribution ships, and heki does not
+/// read it (`packages=find_packages()` ships `tests/`): no claim that the installed package
+/// lacks the module.
+#[test]
+fn a_setup_script_leaves_the_shipped_files_unknown() {
+    let without = setup_script_layout("import_dependencies_no_setup", false);
+    assert_eq!(
+        reports(&without),
+        ["acme/__init__.py:1 IMP104 [tests.helpers]"]
+    );
+    let with = setup_script_layout("import_dependencies_setup", true);
+    assert_eq!(reports(&with), Vec::<String>::new());
+}
+
+/// A file the rule is ignored for gives no IMP104 report, while the same import in another file
+/// still does.
+#[test]
+fn a_per_file_ignore_silences_the_report_of_that_file_only() {
+    let p = project(
+        "import_dependencies_per_file_ignore",
+        "[project]\nname = \"acme\"\nversion = \"0\"\n\n[tool.heki.lint]\nper-file-ignores = { \
+         \"src/acme/quiet.py\" = [\"IMP104\"] }\n",
+        &[
+            ("src/acme/__init__.py", ""),
+            ("src/acme/quiet.py", "from tests.helpers import helper\n"),
+            ("src/acme/loud.py", "from tests.helpers import helper\n"),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "def helper():\n    return 1\n"),
+        ],
+    );
+    assert_eq!(reports(&p), ["src/acme/loud.py:1 IMP104 [tests.helpers]"]);
+}

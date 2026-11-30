@@ -7,11 +7,11 @@
 //! facts.
 
 use super::{
-    AccessGroups, Allowance, AllowanceKeys, DelegatedReport, FunctionMatcher, InsideAllowed,
-    MemberPattern, MergedReports, Named, Overrides, References, Sites, allows_own_receiver,
-    attribution, binds_receiver, counts_references, decorated_for, delegated_reports, escaping_for,
-    implemented_within, matched_name, named_protocols, place_functions, project_classes,
-    reports_unresolved, targets_call_each_other,
+    ANY_RECEIVER, AccessGroups, Allowance, AllowanceKeys, DelegatedReport, FunctionMatcher,
+    InsideAllowed, MemberPattern, MergedReports, Named, Overrides, References, Sites,
+    allows_own_receiver, attribution, binds_receiver, counts_references, decorated_for,
+    delegated_reports, escaping_for, implemented_within, matched_name, named_protocols,
+    place_functions, project_classes, reports_unresolved, targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::patterns::{ModuleIndex, PartIndex};
@@ -53,6 +53,9 @@ pub(crate) struct CallTargetPattern {
     /// The text is an argument list after the bare glob `*` ([`names_every_callee`]): it names
     /// every call passing the constants, whatever it calls.
     any_callee: bool,
+    /// The attribute the text names on any receiver (`split` of `<any>.split("#")`,
+    /// [`any_receiver_member`]): it names the calls written as calls of it, at their sites.
+    any_receiver: Option<String>,
 }
 
 /// The call targets of one contract (`call-owners.targets`, `effect-boundaries.call-targets`),
@@ -139,10 +142,15 @@ impl CallTargets {
     }
 
     /// The targets naming every callee that `call`, which heki binds to no project code,
-    /// passes the constants of, ascending.
+    /// passes the constants of, and those naming the attribute it calls on any receiver whose
+    /// constants it passes, ascending.
     pub(crate) fn called_unbound(&self, call: &UnboundCall) -> Vec<usize> {
+        let named = |p: &CallTargetPattern| match &p.any_receiver {
+            Some(member) => call.member.as_ref() == Some(member),
+            None => p.any_callee && !call.binds_project,
+        };
         (0..self.patterns.len())
-            .filter(|&i| self.patterns[i].any_callee && self.passes(i, |n| call.arguments.get(n)))
+            .filter(|&i| named(&self.patterns[i]) && self.passes(i, |n| call.arguments.get(n)))
             .collect()
     }
 
@@ -643,6 +651,12 @@ impl CallTargetPattern {
     pub(crate) fn names_every_callee(&self) -> bool {
         self.any_callee
     }
+
+    /// Whether the text names the calls of an attribute on any receiver ([`ANY_RECEIVER`]):
+    /// it names them at their sites, never by resolution.
+    pub(crate) fn names_any_receiver(&self) -> bool {
+        self.any_receiver.is_some()
+    }
 }
 
 /// The values an argument list names, by parameter or by position ([`is_position`]).
@@ -702,6 +716,26 @@ impl ArgPattern {
 pub(crate) fn names_every_callee(text: &str) -> bool {
     text.strip_prefix('*')
         .is_some_and(|rest| rest.starts_with('('))
+}
+
+/// The attribute the call target `name` (its text without the argument list) names on any
+/// receiver (`split` of `<any>.split`); `None` for a target not naming [`ANY_RECEIVER`].
+pub(crate) fn any_receiver_member<'t>(
+    name: &'t str,
+    context: &'static str,
+) -> Result<Option<&'t str>, RuleConfigError> {
+    if !name.contains(ANY_RECEIVER) {
+        return Ok(None);
+    }
+    let member = (name.strip_prefix(ANY_RECEIVER))
+        .and_then(|rest| rest.strip_prefix('.'))
+        .filter(|member| is_identifier(member));
+    member
+        .map(Some)
+        .ok_or_else(|| RuleConfigError::AnyReceiver {
+            target: name.to_owned(),
+            context,
+        })
 }
 
 /// A call target's text split into the name it matches and the values its argument list
@@ -888,8 +922,9 @@ pub(crate) fn parse_call_targets(
     let mut matchers = Vec::new();
     for text in texts {
         let (name, arguments) = split_arguments(text, context)?;
+        let any_receiver = any_receiver_member(name, context)?;
         let mut functions = FunctionMatcher::new(cx, all_classes, name, context)?;
-        if names_every_callee(text) {
+        if names_every_callee(text) || any_receiver.is_some() {
             functions = functions.naming_calls_only();
         }
         patterns.push(CallTargetPattern {
@@ -898,6 +933,7 @@ pub(crate) fn parse_call_targets(
             name: member_name(name, all_classes, context)?,
             list: text[name.len()..].to_owned(),
             any_callee: names_every_callee(text),
+            any_receiver: any_receiver.map(str::to_owned),
             arguments: arguments.unwrap_or_default(),
         });
         matchers.push(functions);

@@ -2,13 +2,15 @@
 //! body, lazily, or in a function) of a module of the package the project distributes, whose
 //! module is development code: a test module outside the package's tree or, in a src layout, a
 //! module outside the source roots. One report per function and module imported, at its first
-//! import: the names of one `from` statement are one import. Which module an import loads is
-//! decided by `heki_effect::imports`, and which kind of code a module is by
-//! `heki_effect::code_kind`.
+//! import: the names of one `from` statement are one import. An import under
+//! `if __name__ == "__main__":` runs only when the module runs as a script, never in an
+//! installation's imports, and gives none. Which module an import loads is decided by
+//! `heki_effect::imports`, and which kind of code a module is by `heki_effect::code_kind`. A
+//! report is exact when importing the package module runs the import (premise "Runs on load").
 
 use super::when_text;
-use crate::CheckContext;
-use heki_diagnostics::Diagnostic;
+use crate::{CheckContext, premises};
+use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::code_kind::{CodeKind, is_test_module};
 use heki_effect::imports::{ImportFailure, ImportGraph, ModuleRef, Timing};
 use heki_ir::walk::Answer;
@@ -43,7 +45,9 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
             );
             // A handler taking the missing module gives the package a fallback.
             let falls_back = site.handles(ImportFailure::MissingModule);
-            let Some(ModuleRef::Project(d)) = target.certain().filter(|_| runs && !falls_back)
+            let script_only = unit.input.semantic.in_main_guard(site.span.start);
+            let Some(ModuleRef::Project(d)) =
+                (target.certain()).filter(|_| runs && !falls_back && !script_only)
             else {
                 continue;
             };
@@ -54,7 +58,7 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 continue;
             }
             let rel = cx.rel_path(path);
-            let place = if is_test_module(&rel) {
+            let place = if is_test_module(&rel, &cx.config.test_files) {
                 "test code outside the package"
             } else {
                 "a module outside the source roots"
@@ -67,7 +71,7 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
             );
             let help = "move what the package needs from it into the package, or import it only \
                 from tests and development scripts";
-            cx.emit(
+            if let Some(d) = cx.emit(
                 out,
                 "IMP104",
                 unit,
@@ -77,7 +81,15 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 message,
                 Some(help.to_owned()),
                 &[],
-            );
+            ) {
+                let on_load = site.always_imports_leaving(ImportFailure::MissingModule);
+                let tier = premises::tier("IMP104", on_load);
+                d.certainty = tier.at_most(d.certainty);
+                if cx.open_premises && tier == Certainty::Heuristic {
+                    let open = premises::NOT_RUN_ON_LOAD.open_at(None, None);
+                    d.open_records = vec![OpenRecord::from(open)];
+                }
+            }
         }
     }
 }

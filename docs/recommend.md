@@ -257,8 +257,8 @@ Candidates are drawn from what the code does, never from names:
   would back the wall.
 
 No candidate is drawn from a module holding test code, as `relax-async-in-tests` finds it: a
-test file, or a file defining a `test_*` function or method (a test class in Django's
-`tests.py`, for one), nor from examples and documentation code or vendored code (as "What heki
+test file (Django's `tests.py` and the files the project's pytest `python_files` setting names
+included, below `testpaths` when it is set), or a file defining a `test_*` function or method, nor from examples and documentation code or vendored code (as "What heki
 cannot see" finds them): none of them is the program's code. Its classes get no ownership
 contract and its functions no boundary. Nor
 is one drawn from a module whose name, taken from its path, has a character a pattern cannot

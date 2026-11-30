@@ -32,7 +32,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
     if !cx.enabled("EFF106", unit) {
         return;
     }
-    let relax_tests = cx.config.lint.relax_async_in_tests.unwrap_or(true);
+    let relax_tests = cx.relax_tests();
     let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
     let mut sites = None;
     for f in unit.input.ir.functions.iter().filter(|f| !f.is_class_body) {

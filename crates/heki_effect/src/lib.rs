@@ -45,6 +45,7 @@ mod invalidation;
 mod invokes;
 pub mod iterations;
 pub mod lambdas;
+pub mod library_types;
 pub mod locks;
 pub mod one_at_a_time;
 mod only_read;
@@ -980,6 +981,11 @@ pub struct UnresolvedWriteSite {
     /// ([`UnresolvedAccessSite::protocol`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
+    /// For a computed name (`Name`, `Existing`, `Anything`): the parameter of the writing
+    /// function the name is, as itself. Each call decides the attribute: a string constant it
+    /// passes names it ([`BoundCallee::passed_key`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_param: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1074,6 +1080,11 @@ pub struct TypedFieldReadSite {
     /// instance holds (a `cached_property` gives its descriptor there).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub class_object: bool,
+    /// The class is the protocol `P` a class object read through is typed `type[P]` with
+    /// (`type(h)` of an `h: P`): the object is one of the classes implementing `P`, not `P`
+    /// itself, so the read is one of theirs, as one through an instance of `P` is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub implementer_class: bool,
 }
 
 impl TypedFieldReadSite {
@@ -3316,18 +3327,33 @@ pub struct OptInTables {
     /// [`FileSummary::lambda_holders`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub lambda_holders: BTreeSet<String>,
+    /// The parameters of callables the module's lambdas are passed to, as
+    /// `CALLEE_FQN(PARAM)` ([`lambdas::passed_entry`]; empty unless an effect boundary has a
+    /// lambda scope). Read through [`FileSummary::lambda_parameters`].
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub lambda_parameters: BTreeSet<String>,
 }
 
 /// A call heki binds to no project function or class: of a function or class outside the
 /// project, or of a value of unknown class (a parameter, an untyped value, a method of an
 /// object of unknown class). Only a keyword it writes, or an entry of a `**` mapping the
 /// function builds, binds a parameter of what it calls: a position or a default is no
-/// constant heki can tie to a name.
+/// constant heki can tie to a name. An attribute call whose name a call target names on any
+/// receiver (`<any>.split("#")`) is one too when heki binds it to project code
+/// ([`Self::binds_project`]), with the constants its site binds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnboundCall {
     pub span: Span,
     /// What it passes for the parameters and positions the argument lists of call targets name.
     pub arguments: ArgumentValues,
+    /// The attribute the call is written as a call of (`split` of `text.split("#")`), when a
+    /// call target names it on any receiver ([`Contracts::any_receiver_call`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
+    /// heki binds the call to project code: only a target naming [`Self::member`] on any
+    /// receiver judges it here, the others its call site.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binds_project: bool,
 }
 
 /// A project function handed to a library call that calls it as a plain function and never
@@ -3404,6 +3430,14 @@ impl FileSummary {
         self.opt_in_tables
             .iter()
             .flat_map(|t| &t.lambda_holders)
+            .map(String::as_str)
+    }
+
+    /// [`OptInTables::lambda_parameters`] (none while the facts are not computed).
+    pub fn lambda_parameters(&self) -> impl Iterator<Item = &str> {
+        self.opt_in_tables
+            .iter()
+            .flat_map(|t| &t.lambda_parameters)
             .map(String::as_str)
     }
 
@@ -3504,6 +3538,9 @@ pub struct UnreadModule {
 /// One module handed to the analyzer. The IR is borrowed only during summarization.
 pub struct ModuleInput<'a> {
     pub path: PathBuf,
+    /// Project-relative POSIX path (`per-file-ignores`, test-path relaxation, the directory a
+    /// `conftest.py` covers).
+    pub rel_path: String,
     pub module_name: String,
     pub is_package: bool,
     /// [`ModuleLayout::root_is_package`] of the project.

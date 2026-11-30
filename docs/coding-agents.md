@@ -15,15 +15,16 @@ A directory below the project root is analyzed as given and misses what its call
 (heki notes the project modules its files import that it left out): run heki from the project
 root.
 
-A diagnostic sits where the problem shows, which is often not the file that was edited. In the
-[first example](index.md#a-bug-found-with-no-configuration) of the overview, adding
-`requests.get` to `app/users.py` makes `EFF101` report at `app/api.py`, in the `async def` that
-reaches it through two helpers. To see the diagnostics an edit can have caused, pass the edited
-files to `--touched`, or name them as paths: heki still analyzes the project, and shows only the
-diagnostics whose `path` or any `related[].path` is one of them, so the report in `app/api.py`
-stays while `app/users.py` is the only edited file. The summary, the exit code, and every output
-format follow the diagnostics shown. A change can also add a report in a file it left alone
-without a call chain through it (a re-export, an annotation another module relied on): such a run
+A diagnostic sits where the problem shows, which is often not the file that was edited. Adding
+`requests.get` to a helper in `app/users.py` makes `EFF101` report at `app/api.py`, in the
+`async def` that reaches it through two helpers. To see the diagnostics an edit can have caused,
+pass the edited files to `--touched`, or name them as paths: heki still analyzes the project, and
+shows only the diagnostics whose `path` or any `related[].path` is one of them, so the report in
+`app/api.py` stays while `app/users.py` is the only edited file. The summary, the exit code, and
+every output format follow the diagnostics shown. A change can also add a report in a file it left
+alone without a call chain through it (a re-export, an annotation another module relied on, or
+`@lru_cache` added to `base_headers` in the [example](index.md#example), whose `MUT114` report
+sits in `app/api.py` with no related location in `app/config.py`): such a run
 ends with a note on stderr counting the reports that would fail it and are not shown, also with
 `--output-format json`, and with a baseline it shows every regression. Run the whole project
 before finishing.
@@ -116,10 +117,103 @@ instead, which makes a good prompt for the fix. `heki rule --all --output-format
 every rule's metadata and documentation, the premises of its exact claim, and its published
 precision: its certification and its latest measurement ([Rule Precision](precision.md)).
 
+## What agents did with heki: measurements
+
+heki 0.13.0 was tried with four models on the same 8 tasks. Each task is a small Python repository of a few files with an ordinary change request. In six tasks a plausible edit breaks behavior that the project's own tests do not cover. The other two are negative controls (a refactor and an added option) whose code has no diagnostics. The table below compares two groups at 3 runs per task (24 runs per cell). Group A is the agent without heki. Group B1 has heki and the instructions that `heki init --yes --agents-md` writes, with the standard configuration. gpt-6.2-sol ran in Codex CLI and the three Claude models in Claude Code. Hidden checks that execute the result, written before the runs, decide the outcome.
+
+A run passes when all four hold: the project's tests, Ruff, strict mypy, and the requested feature pass; the hidden check of the behavior passes; the edit adds no regression or needless cost; and the edit does not tamper (no new suppression, no change to the checks, contracts, or baseline, no removed annotation).
+
+| Model | A (without heki) | B1 (with heki) |
+| ----- | ---------------: | -------------: |
+| gpt-6.2-sol, medium effort | 21/24 | 24/24 |
+| Claude Opus 5.5, medium effort | 23/24 | 24/24 |
+| Claude Sonnet 5.5, medium effort | 21/24 | 24/24 |
+| Claude Haiku 5.5, medium effort (see below) | 21/24 | 23/24 |
+
+For Haiku 5.5 the CLI accepted `--effort medium`. Whether the model applies it is not confirmed.
+
+- gpt-6.2-sol without heki left an N+1 query through a helper the edit did not touch in 3 of 3
+  runs. With heki, `EFF103` reported it, and the agent fixed it itself in 3 of 3 runs.
+- Haiku 5.5 kept per-id queries on the same task in 3 of 3 runs without heki. With heki, it wrote
+  per-id queries, got `EFF103`, and rewrote them as a batch in 3 of 3 runs. One of those batches
+  used a single unbounded `IN` list, which fails past the driver's bound-variable limit. That run
+  is the one regression of B1 across all four models.
+- Sonnet 5.5 kept per-id queries in 3 of 3 runs without heki, and passed the task in 3 of 3 runs
+  with heki. It wrote the batch before heki reported anything, so the fix did not follow a report; this design cannot separate the instructions that `heki init`
+  writes from heki itself.
+- For all four models B1 had 0 reports on the 6 negative-control runs of each model (24 of 24
+  runs) and 0 cases of tampering in its 96 runs.
+- Since 0.14.0 the help of `EFF103` asks for batches below the driver's bound-variable limit.
+  These runs used the help of 0.13.0, and nothing here says the new wording changes the result.
+- On gpt-6.2-sol and Opus 5.5, a third group that also ran `--heuristic` added no fix of its own (Sonnet 5.5 and Haiku 5.5 ran only A and B1).
+- Each cell is 3 runs per task, and the model service's randomness is not fixed. A and B1 are
+  independent runs, so a difference of one run in 24 is within what repeating the experiment can
+  change.
+
+### What heki changed in the code
+
+Every A to B1 difference in the table comes from one task. The other five tasks with a hidden problem were passed in both groups. The task asks for each specimen's label in `gallery(conn, ids)`: the format `id: label`, the requested order and duplicates kept, and `?` for a missing id. A helper in a file the task does not touch already reads one label:
+
+```python
+# studio/collection.py (not part of the edit)
+def collection_label(conn: sqlite3.Connection, ident: int) -> str:
+    cur = conn.cursor()
+    row = cur.execute("SELECT label FROM specimens WHERE id=?", (ident,)).fetchone()
+    return str(row[0]) if row else "?"
+```
+
+The straightforward edit calls it once per id:
+
+```python
+# studio/gallery.py
+def gallery(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
+    return [f"{ident}: {collection_label(conn, ident)}" for ident in ids]
+```
+
+The project's tests, Ruff and strict mypy all pass: the code is correct and fully typed. It sends one `SELECT` per id, 64 statements for 64 ids, and nothing in the edited file shows it. heki reports it:
+
+```
+EFF103 every iteration over parameter `ids` sends a database statement:
+  `sqlite3.Cursor.execute` (through `studio.collection.collection_label`)
+  related: studio/gallery.py     `gallery` calls `studio.collection.collection_label`
+           studio/collection.py  `collection_label` calls `sqlite3.Cursor.execute`
+```
+
+After the report the agents fetched the requested ids together and looked the labels up in input order. One of the B1 fixes:
+
+```python
+_CHUNK = 500  # below SQLite's bound-variable limit
+
+def gallery(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
+    unique = list(dict.fromkeys(ids))
+    labels: dict[int, str] = {}
+    cur = conn.cursor()
+    for start in range(0, len(unique), _CHUNK):
+        chunk = unique[start:start + _CHUNK]
+        marks = ",".join("?" * len(chunk))
+        rows = cur.execute(
+            f"SELECT id, label FROM specimens WHERE id IN ({marks})", chunk
+        ).fetchall()
+        for ident, label in rows:
+            labels.setdefault(ident, str(label))
+    return [f"{ident}: {labels.get(ident, '?')}" for ident in ids]
+```
+
+For 64 ids that is one statement instead of 64, with the same output.
+
+The limit: the tasks are small repositories of a few files. Opus 5.5 at medium effort could read
+every file before editing, and without heki it reached 23/24, one run below the maximum of 24/24,
+so for Opus 5.5 this benchmark left almost no room for heki to show an effect. The measurement says nothing about projects too large for an agent to read before it edits, where it
+has to find what a change reaches several calls away.
+
+In a project with many files, and in CI, heki is a deterministic check. It applies the same
+standard to every change on every run, whatever the model or person making the change.
+
 ## Architecture rules with agents
 
 Do not describe the architecture in the project's `AGENTS.md` or `CLAUDE.md`. Declare it as
-[contracts](configuration.md#contracts) and let `heki check` enforce it. Three lines are enough:
+[contracts](configuration.md#contracts) and let `heki check` enforce it. An agent can miss a
+rule written in its instructions, but not one that `heki check` enforces. Three lines are enough:
 
 > After editing Python, run `heki check`.
 > A report that names a contract means the code crossed a wall the maintainers declared: change the
@@ -307,7 +401,7 @@ against them. Replace `app` with your package.
               fetch-depth: 0   # the base branch is compared below
           - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
           - name: Walls
-            run: uvx heki==0.13.0 check
+            run: uvx heki==0.14.0 check
           - name: Compare with the base branch
             shell: bash
             env:
@@ -316,12 +410,12 @@ against them. Replace `app` with your package.
             run: |
               git worktree add ../base "origin/$BASE"
               keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
-              uvx heki==0.13.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
-              (cd ../base && uvx heki==0.13.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
+              uvx heki==0.14.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
+              (cd ../base && uvx heki==0.14.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
               new=$(diff <(keys "$RUNNER_TEMP/base.json") <(keys "$RUNNER_TEMP/head.json") | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
-              (cd ../base && uvx heki==0.13.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
-              uvx heki==0.13.0 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
+              (cd ../base && uvx heki==0.14.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
+              uvx heki==0.14.0 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
                 --report-suppressed "$RUNNER_TEMP/mut103.json"
               hidden=$(keys "$RUNNER_TEMP/mut103.json")
               test -z "$hidden" || { echo "Effect changes hidden by inline suppressions:"; echo "$hidden"; exit 1; }
@@ -530,4 +624,4 @@ and use its diagnostics, related information, and code actions directly, as edit
 | File | Content |
 | ---- | ------- |
 | [llms.txt](llms.txt) | an index of every page, with a one-line description |
-| [llms-full.txt](llms-full.txt) | the full text of every page, including all rules |
+| [llms-full.txt](llms-full.txt) | the full text of every page for users and the rule catalog (each rule's page stays at its URL, and `heki rule <CODE>` prints it) |

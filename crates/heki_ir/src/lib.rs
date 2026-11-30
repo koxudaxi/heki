@@ -539,6 +539,10 @@ pub enum InstKind {
         is_awaited: bool,
         /// As for `Call`.
         star_from: Option<u8>,
+        /// The builder wrote the call for a comprehension element (`acc.append(elt)`): no
+        /// source text calls the method.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        synthesized: bool,
     },
     Await {
         dst: VarId,

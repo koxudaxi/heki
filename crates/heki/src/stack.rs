@@ -42,7 +42,8 @@ pub(crate) fn analyzes_source(command: &Commands) -> bool {
         | Commands::DumpIr(_)
         | Commands::DumpFacts(_)
         | Commands::DumpRecommendFacts(_)
-        | Commands::DumpOpenPremises(_) => true,
+        | Commands::DumpOpenPremises(_)
+        | Commands::DumpLibraryTypes(_) => true,
         Commands::Rule(_)
         | Commands::Skill(_)
         | Commands::Version(_)

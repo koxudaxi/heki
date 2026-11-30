@@ -458,6 +458,7 @@ struct Cx<'a> {
     decls: ProjectDecls,
     files: FxHashMap<&'a Path, &'a crate::project::ParsedFile>,
     shown: &'a dyn Fn(&Path) -> String,
+    tests: &'a heki_env::TestFiles,
     lines: std::cell::RefCell<FxHashMap<PathBuf, LineIndex>>,
     /// The modules a project module imports with `*`.
     star_imported: FxHashSet<String>,
@@ -514,6 +515,7 @@ pub fn suggest(
                 .map(|f| (f.path.as_path(), f))
                 .collect(),
             shown,
+            tests: &indexed.project.env.cfg.test_files,
             lines: std::cell::RefCell::default(),
             star_imported: (indexed.index.files.values())
                 .flat_map(|f| f.decls.star_imports.iter().flatten().cloned())
@@ -678,7 +680,7 @@ fn groups(cx: &Cx<'_>, current: &RuleSelection) -> Found {
                     continue;
                 };
                 let param = u8::try_from(i).expect("at most 64 positions");
-                if heki_effect::code_kind::is_test_code(&key.qualname, &parsed.rel) {
+                if heki_effect::code_kind::is_test_code(&key.qualname, &parsed.rel, cx.tests) {
                     left_out.test_code += 1;
                 } else if generated {
                     left_out.generated_files += 1;
@@ -1683,7 +1685,7 @@ fn reader_sites(cx: &Cx<'_>) -> ReaderSites {
     for (p, decls) in with_decls {
         let mut sites = 0;
         for f in &p.ir.functions {
-            if heki_effect::code_kind::is_test_code(&f.qualname, &p.rel) {
+            if heki_effect::code_kind::is_test_code(&f.qualname, &p.rel, cx.tests) {
                 continue;
             }
             for inst in f.blocks.iter().flat_map(|b| &b.insts) {

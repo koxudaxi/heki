@@ -3,7 +3,6 @@
 //! Produces the function's local `EffectSummary` plus the `CallSite`s the interprocedural
 //! fixpoint (`callgraph`) maps callee facts through. No IR survives this module.
 
-use crate::UnboundCall;
 use crate::blind_spots::{self, Blind, BlindCall, UnresolvedReason};
 use crate::cache_flow::{self, KeptRemovalKind};
 use crate::cancellation;
@@ -51,6 +50,7 @@ use crate::{
     TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite,
     WriteKind,
 };
+use crate::{ArgumentValues, UnboundCall};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
 use heki_ir::{
@@ -214,13 +214,20 @@ fn extract_module(
     };
     let lambda_scopes = contracts.map_or(&[][..], |c| c.lambda_scopes());
     if !lambda_scopes.is_empty() {
-        let held = crate::lambdas::held_lambdas(input.ir);
+        let held = crate::lambdas::held_lambdas(input.ir, Some((cx.project, cx.module)));
         cx.lambda_params = crate::lambdas::lambda_param_types(&cx, &held, lambda_scopes);
+        let parameters: BTreeSet<String> = (held.iter())
+            .flat_map(|l| &l.passed)
+            .map(|(callee, param)| crate::lambdas::passed_entry(callee, param))
+            .collect();
         let holders: BTreeSet<String> = (held.into_iter())
             .filter_map(|l| l.holder.map(|(name, _)| name))
             .collect();
         if !holders.is_empty() {
             file.opt_in_tables_mut().lambda_holders = holders;
+        }
+        if !parameters.is_empty() {
+            file.opt_in_tables_mut().lambda_parameters = parameters;
         }
     }
     // `typing.overload` signatures are replaced by the implementation when it is defined: only
@@ -954,6 +961,14 @@ struct PendingSite {
     rebinds: bool,
 }
 
+/// What one [`Extractor::library_marks`] answer was asked for (call span, receiver variable and
+/// held-keywords identity), its library symbol, and the marks.
+type LibraryMarks = (
+    (Span, Option<VarId>, *const HeldKeywords),
+    String,
+    Option<Box<ArgumentValues>>,
+);
+
 struct Extractor<'a> {
     f: &'a IrFunction,
     shape: &'a FnShape<'a>,
@@ -1093,6 +1108,8 @@ struct Extractor<'a> {
     /// [`Self::mapping`], [`Self::element_paths`], [`Self::entry_params`]) and of the mapping
     /// entries calls bind ([`Self::keyword_ways`]).
     walk_budget: Budget,
+    /// The call, library symbol and marks of the last [`Self::library_marks`].
+    last_library_marks: RefCell<Option<LibraryMarks>>,
     /// What the function may rebind (set by `build_aliases`).
     rebound: OnceCell<Rebound<'a>>,
     /// The parameter and copy aliases of the values whose items the function stores, deletes,
@@ -1558,6 +1575,7 @@ impl<'a> Extractor<'a> {
             roots: Closure::new(),
             mappings: RefCell::default(),
             walk_budget: Budget::of_function("summary::walks", f),
+            last_library_marks: RefCell::default(),
             rebound: OnceCell::new(),
             items_changed: OnceCell::new(),
             elements: ElementWalks::new(scopes),
@@ -2014,6 +2032,14 @@ impl<'a> Extractor<'a> {
             .function_decl(self.key)
             .and_then(|d| d.captured_params.as_deref())
             .map_or(0, |c| c.bit(owner, param))
+    }
+
+    /// The own parameter `var` is on every path, directly or through copies.
+    fn exact_param_index(&self, var: VarId) -> Option<u8> {
+        match self.param_alias.get(&var) {
+            Some((i, None)) => Some(*i),
+            _ => None,
+        }
     }
 
     /// The parameter `var` is on every path, as a mask (`0`: none or not known): its own, or an
@@ -3289,20 +3315,25 @@ impl<'a> Extractor<'a> {
     fn write_named(
         &mut self,
         owner: Owner,
-        name: &AttrName<'_>,
+        (name, name_var): (&AttrName<'_>, Option<VarId>),
         removes: bool,
         kind: WriteKind,
         span: Span,
     ) {
+        let name_param = name_var.and_then(|v| self.exact_param_index(v));
+        let computed = |adds| (adds, name_param);
         let attrs: Vec<&str> = match name {
             AttrName::Named(attr) => vec![attr],
             AttrName::OneOf(attrs) => attrs.iter().map(String::as_str).collect(),
-            _ if removes => return self.computed_name(&owner, Adds::Nothing, kind, span),
+            _ if removes => {
+                return self.computed_name(&owner, computed(Adds::Nothing), kind, span);
+            }
             AttrName::KeyOf(sources) => {
-                return self.computed_name(&owner, Adds::UnlessKeysOf(sources), kind, span);
+                let adds = Adds::UnlessKeysOf(sources);
+                return self.computed_name(&owner, computed(adds), kind, span);
             }
             AttrName::Built { .. } | AttrName::Unknown => {
-                return self.computed_name(&owner, Adds::Any, kind, span);
+                return self.computed_name(&owner, computed(Adds::Any), kind, span);
             }
         };
         for attr in attrs {
@@ -3921,6 +3952,7 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span: r.span,
+                member: None,
             };
             let callee = self.callable_targets(self.cx.resolve_call(self.val(r.class)), &call);
             self.call(r.at.0, &callee, &call);
@@ -4520,7 +4552,7 @@ impl<'a> Extractor<'a> {
         let protocol = self.receiver_protocol(recv, &callees);
         let dispatch = protocol.map(|(protocol, _)| {
             Box::new(Dispatch {
-                protocol: Some(protocol.clone()),
+                protocol: Some(protocol),
                 ..Dispatch::default()
             })
         });
@@ -4784,10 +4816,19 @@ impl<'a> Extractor<'a> {
             .and_then(|(holder, project)| (!project).then_some(holder))
     }
 
-    /// Record a write of `kind` of the name `attr` on `var`'s object, when it is a project
-    /// module or a module or class outside the project and a contract names the name. A
-    /// module's own body binding its names defines them: it writes through no module object.
+    /// Record a write of `kind` of the name `attr` on `var`'s object: of the class attribute
+    /// when it is a project class by name (`Client.send = f`, as a patch of it records), or of
+    /// the name when it is a project module or a module or class outside the project and a
+    /// contract names the name. A module's own body binding its names defines them: it writes
+    /// through no module object.
     fn named_write(&mut self, var: VarId, attr: &str, kind: WriteKind, span: Span) {
+        if let Some(Val::Ref(fqn)) = self.val(var)
+            && let resolver::Symbol::Class(_) = self.cx.project.symbol(fqn)
+        {
+            let class = self.cx.project.canonical(fqn);
+            let key = (None, EntryKey::Written);
+            return self.typed_site(class, attr, key, kind, span, Written::default());
+        }
         match self.named_holder(var) {
             Some((module, true)) => {
                 let module = module.to_owned();
@@ -6237,6 +6278,7 @@ impl<'a> Extractor<'a> {
                 kwargs,
                 is_awaited,
                 star_from,
+                synthesized,
             } => {
                 if crate::callgraph::is_private_name(method) {
                     self.summary.private_calls.insert(method.clone());
@@ -6322,6 +6364,9 @@ impl<'a> Extractor<'a> {
                     per_item: None,
                     held: &held,
                     span,
+                    member: (self.contracts)
+                        .is_some_and(|c| !synthesized && c.any_receiver_call(method))
+                        .then_some(method.as_str()),
                 };
                 self.deep_copy(&callee, call.passed(), span);
                 self.call_inst((bb, index), method, callee, &call);
@@ -6393,6 +6438,7 @@ impl<'a> Extractor<'a> {
                     per_item: None,
                     held: HeldKeywords::NONE,
                     span,
+                    member: None,
                 };
                 self.call(bb, &target, &call);
             }
@@ -6482,6 +6528,7 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span,
+                member: None,
             };
             self.call_inst((bb, index), callee, target, &call);
             return;
@@ -6514,6 +6561,7 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span,
+                member: None,
             };
             self.call_inst((bb, index), &method, target, &call);
             return;
@@ -6567,6 +6615,7 @@ impl<'a> Extractor<'a> {
             per_item: None,
             held: &held,
             span,
+            member: None,
         };
         self.deep_copy(&target, call.passed(), span);
         let Some(alternatives) = alternatives else {
@@ -6862,6 +6911,7 @@ impl<'a> Extractor<'a> {
             per_item: None,
             held: HeldKeywords::NONE,
             span,
+            member: None,
         };
         match dst {
             Some(_) => self.call_inst((bb, index), attr, callee, &call),
@@ -7140,16 +7190,20 @@ impl<'a> Extractor<'a> {
         let val = owner.var.and_then(|v| self.val(v));
         // A read through a protocol declaring the attribute is one of every class implementing
         // it; the read contracts judge it by the protocol, the type the code reads it through.
-        let protocol = match val {
-            Some(Val::Inst(p, _)) if self.cx.project.protocol_declares(p, attr) => Some(p.clone()),
-            _ => None,
-        };
+        let protocol = (owner.var.and_then(|v| self.typed_protocol(v)))
+            .filter(|p| self.cx.project.protocol_declares(p, attr));
         let class_object = val
             .and_then(|v| v.class_object(self.cx.project))
             .map(str::to_owned);
+        // A class object typed `type[P]` reads the attribute of the class implementing `P` it
+        // is, judged by `P` as a read through an instance of `P` is (an instance's classes
+        // hold `P` already).
+        let implemented = (protocol.clone()).filter(|_| class_object.is_some());
         let classes = owner.typed_classes.into_iter().map(|c| (c, false));
-        for (class, class_object) in classes.chain(class_object.map(|c| (c, true))) {
+        let class_objects = class_object.into_iter().chain(implemented.clone());
+        for (class, class_object) in classes.chain(class_objects.map(|c| (c, true))) {
             let through_protocol = protocol.as_ref().is_some_and(|p| *p != class);
+            let implementer_class = implemented.as_ref() == Some(&class);
             self.summary
                 .typed_field_read_sites
                 .insert(TypedFieldReadSite {
@@ -7160,6 +7214,7 @@ impl<'a> Extractor<'a> {
                     span,
                     through_protocol,
                     class_object,
+                    implementer_class,
                 });
         }
     }
@@ -7315,13 +7370,51 @@ impl<'a> Extractor<'a> {
 
     /// The project protocol `var`'s object is typed with although heki cannot tie it to a class
     /// ([`UnresolvedAccessSite::protocol`]): an instance of a protocol whose implementations
-    /// heki cannot list, or a class object whose annotation is `type[P]`
-    /// ([`ProjectDecls::protocol_class`]).
+    /// heki cannot list, or a class object typed `type[P]`: `type(v)` of an instance of `P`
+    /// ([`Self::protocol_type_of`]), or a place annotated so ([`ProjectDecls::protocol_class`]).
     fn unknown_protocol(&self, var: VarId) -> Option<String> {
         match self.val(var) {
             Some(Val::Inst(c, _)) if self.cx.project.protocol(c) == Some(None) => Some(c.clone()),
             Some(_) => None,
-            None => self.cx.project.protocol_class(&self.declared_type(var)?),
+            None => (self.protocol_type_of(var))
+                .or_else(|| self.cx.project.protocol_class(&self.declared_type(var)?)),
+        }
+    }
+
+    /// The project protocol `var`'s object is typed with: an instance of the protocol, or a
+    /// class object of classes implementing it ([`Self::protocol_type_of`]). `allowed-protocols`
+    /// judges an access through the object by it.
+    fn typed_protocol(&self, var: VarId) -> Option<String> {
+        match self.val(var) {
+            Some(Val::Inst(c, _)) => self.cx.project.is_protocol(c).then(|| c.clone()),
+            Some(Val::Class(_) | Val::OneOf(_)) => self.protocol_type_of(var),
+            _ => None,
+        }
+    }
+
+    /// The project protocol `P` when the value `var` copies is `type(v)` of an instance of `P`: a
+    /// class object typed `type[P]`, whatever classes implementing `P` heki ties it to.
+    fn protocol_type_of(&self, var: VarId) -> Option<String> {
+        let InstKind::Call {
+            callee_var: Some(f),
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } = &self.shape.inst(self.shape.copy_root(var))?.kind
+        else {
+            return None;
+        };
+        let [arg] = args[..] else {
+            return None;
+        };
+        let calls_type = matches!(self.val(*f), Some(Val::Ref(s)) if s == "builtins.type");
+        if !calls_type || !kwargs.is_empty() {
+            return None;
+        }
+        match self.val(arg) {
+            Some(Val::Inst(c, _)) if self.cx.project.is_protocol(c) => Some(c.clone()),
+            _ => None,
         }
     }
 
@@ -7367,6 +7460,17 @@ impl<'a> Extractor<'a> {
     /// an object of an enclosing function, reached from a closure cell): the object counts as a
     /// parameter only when it is one on every path.
     fn unresolved(&mut self, what: Unresolved, obj: Option<VarId>, kind: WriteKind, span: Span) {
+        self.unresolved_named(what, obj, (kind, span), None);
+    }
+
+    /// [`Self::unresolved`] of a computed name that is the parameter `name_param`.
+    fn unresolved_named(
+        &mut self,
+        what: Unresolved,
+        obj: Option<VarId>,
+        (kind, span): (WriteKind, Span),
+        name_param: Option<u8>,
+    ) {
         if !self.ownership {
             return;
         }
@@ -7382,6 +7486,7 @@ impl<'a> Extractor<'a> {
             obj_params,
             construction: Construction::No,
             protocol,
+            name_param,
         };
         if let Some(obj) = obj.filter(|o| self.track && self.trackable(*o)) {
             let query = self.rec.query(self.at(), obj);
@@ -7394,8 +7499,14 @@ impl<'a> Extractor<'a> {
     /// A computed attribute name written on `owner`'s object (`setattr(obj, name, v)`,
     /// `obj.__dict__[name] = v`): unresolved when the object has a project class, or when heki
     /// knows nothing of its class. `adds` tells which of the classes it may add an attribute
-    /// to.
-    fn computed_name(&mut self, owner: &Owner, adds: Adds<'_>, kind: WriteKind, span: Span) {
+    /// to, and `name_param` the parameter the name is ([`UnresolvedWriteSite::name_param`]).
+    fn computed_name(
+        &mut self,
+        owner: &Owner,
+        (adds, name_param): (Adds<'_>, Option<u8>),
+        kind: WriteKind,
+        span: Span,
+    ) {
         if let Some(var) = owner.var {
             self.change_object(var, span);
         }
@@ -7411,10 +7522,10 @@ impl<'a> Extractor<'a> {
             } else {
                 Unresolved::Existing(class.clone())
             };
-            self.unresolved(what, owner.var, kind, span);
+            self.unresolved_named(what, owner.var, (kind, span), name_param);
         }
         if owner.typed_classes.is_empty() && owner.unknown_class {
-            self.unresolved(Unresolved::Anything, owner.var, kind, span);
+            self.unresolved_named(Unresolved::Anything, owner.var, (kind, span), name_param);
         }
     }
 
@@ -7946,7 +8057,8 @@ impl<'a> Extractor<'a> {
                 Some(k) => AttrName::Named(k.to_owned().into()),
                 None => self.key_name(index),
             };
-            self.write_named(owner, &name, is_delete, WriteKind::DictDirect, span);
+            let name = (&name, key_const.is_none().then_some(index));
+            self.write_named(owner, name, is_delete, WriteKind::DictDirect, span);
             return;
         }
         // The changed entry's key matters only for a typed attribute's container, the items of
@@ -7996,20 +8108,20 @@ impl<'a> Extractor<'a> {
                         .first()
                         .map_or(AttrName::Unknown, |a| self.key_name(*a));
                     let removes = matches!(method, "pop" | "__delitem__");
-                    self.write_named(owner, &name, removes, kind, span);
+                    self.write_named(owner, (&name, args.first().copied()), removes, kind, span);
                 }
                 ("update", [other]) if plain => {
                     let names = self.update_keys(*other);
-                    self.write_named(owner, &names, false, kind, span);
+                    self.write_named(owner, (&names, None), false, kind, span);
                 }
                 ("popitem" | "clear", _) => {
                     if method == "clear" && owner.is_self {
                         self.summary.invalidates_cached.insert("*".to_owned());
                     }
-                    self.computed_name(&owner, Adds::Nothing, kind, span);
+                    self.computed_name(&owner, (Adds::Nothing, None), kind, span);
                 }
                 // `update` of keywords, `|=` (`__ior__`): attributes heki cannot name.
-                _ => self.computed_name(&owner, Adds::Any, kind, span),
+                _ => self.computed_name(&owner, (Adds::Any, None), kind, span),
             }
             return;
         }
@@ -8203,6 +8315,22 @@ impl<'a> Extractor<'a> {
         let constructs = (self.sites[sites_before..].iter()).any(|s| s.constructs.is_some());
         if !matches!(callee, Callee::Project(..)) && !constructs {
             self.unbound_call(&callee, call);
+        } else if let Some(member) = call.member {
+            // A target naming the attribute on any receiver judges the call by the constants
+            // the call's own site binds, agreed by its callees; the sites of the workers and
+            // callables it runs follow it and bind their own arguments.
+            let own = (made.as_ref().map(|(site, _)| *site)).or_else(|| {
+                (sites_before..self.sites.len()).find(|&i| self.sites[i].constructs.is_some())
+            });
+            let arguments = (own.and_then(|i| self.sites[i].arguments.as_deref()))
+                .cloned()
+                .unwrap_or_default();
+            self.unbound.push(UnboundCall {
+                span: call.span,
+                arguments,
+                member: Some(member.to_owned()),
+                binds_project: true,
+            });
         }
         if let Some((site, params)) = made
             && let Some(dst) = call.dst
@@ -8223,17 +8351,20 @@ impl<'a> Extractor<'a> {
     /// or class, when it passes a constant for a marked parameter or position and a call target
     /// names every callee.
     fn unbound_call(&mut self, callee: &Callee, call: &Call<'_>) {
-        if !self.contracts.is_some_and(|c| c.any_callee_arguments()) {
+        if call.member.is_none() && !self.contracts.is_some_and(|c| c.any_callee_arguments()) {
             return;
         }
         let arguments = match callee {
             Callee::External(symbol) => self.library_marks(call, symbol),
             _ => self.keyword_marks(call),
         };
-        if let Some(arguments) = arguments {
+        // A call of a named attribute is one whatever constants it passes.
+        if arguments.is_some() || call.member.is_some() {
             self.unbound.push(UnboundCall {
                 span: call.span,
-                arguments: *arguments,
+                arguments: arguments.map(|a| *a).unwrap_or_default(),
+                member: call.member.map(str::to_owned),
+                binds_project: false,
             });
         }
     }
@@ -8993,14 +9124,12 @@ impl<'a> Extractor<'a> {
         &self,
         recv: Option<VarId>,
         callees: &'b [BoundCallee],
-    ) -> Option<(&String, Cow<'b, str>)> {
-        let Some(Val::Inst(protocol, _)) = self.val(recv?) else {
-            return None;
-        };
+    ) -> Option<(String, Cow<'b, str>)> {
         let name = heki_semantic::mangling::member_name(&callees.first()?.callee.qualname);
+        let protocol = self.typed_protocol(recv?)?;
         self.cx
             .project
-            .protocol_declares(protocol, &name)
+            .protocol_declares(&protocol, &name)
             .then_some((protocol, name))
     }
 
@@ -9014,7 +9143,7 @@ impl<'a> Extractor<'a> {
     fn dispatch(&self, call: &Call<'_>, callees: &[BoundCallee]) -> Option<Box<Dispatch>> {
         let project = self.cx.project;
         let through = self.receiver_protocol(call.recv_var, callees);
-        let protocol = through.as_ref().map(|(p, _)| (*p).clone());
+        let protocol = through.as_ref().map(|(p, _)| p.clone());
         // A receiver of no project class (`class` unknown, or the `self` of a method of a class
         // heki keeps no line of) is typed with no project protocol either.
         let own;
@@ -9022,9 +9151,12 @@ impl<'a> Extractor<'a> {
             own = self.cx.owner_fqn(self.f)?;
             &own
         } else {
+            // A class object typed `type[P]` is of no one class: the call is judged by `P`, as
+            // one through an instance of it is.
             call.constructs
                 .as_deref()
-                .or_else(|| call.recv.as_ref()?.typed_instance.as_deref())?
+                .or_else(|| call.recv.as_ref()?.typed_instance.as_deref())
+                .or(protocol.as_deref())?
         };
         // The class of a method among the callees, as `(module, class qualname)`.
         fn class_of<'b>(project: &ProjectDecls, bc: &'b BoundCallee) -> Option<(&'b str, &'b str)> {
@@ -9076,7 +9208,7 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
-        let declared = through.and_then(|(p, name)| project.mro_method(p, &name));
+        let declared = through.and_then(|(p, name)| project.mro_method(&p, &name));
         (receiver.is_some() || !providers.is_empty() || protocol.is_some()).then(|| {
             Box::new(Dispatch {
                 receiver,
@@ -9331,6 +9463,7 @@ impl<'a> Extractor<'a> {
             per_item: items.as_ref(),
             held: &held,
             span: call.span,
+            member: None,
         };
         let per_item = per_item.map(|p| {
             Box::new(PerItem {
@@ -10415,13 +10548,13 @@ impl<'a> Extractor<'a> {
                 name,
                 ..
             } => {
-                let name = match name {
-                    Name::Arg(n) => self.key_name(n),
-                    Name::Named(n) => AttrName::Named(n.into()),
-                    Name::Unknown => AttrName::Unknown,
+                let (name, name_var) = match name {
+                    Name::Arg(n) => (self.key_name(n), Some(n)),
+                    Name::Named(n) => (AttrName::Named(n.into()), None),
+                    Name::Unknown => (AttrName::Unknown, None),
                 };
                 let owner = self.owner_of(obj);
-                self.write_named(owner, &name, deletes, kind, span);
+                self.write_named(owner, (&name, name_var), deletes, kind, span);
             }
             PatchWrite::Attr { holder, name, .. } => {
                 self.named_patch(&holder, name.named().as_deref(), kind, span);
@@ -10446,7 +10579,13 @@ impl<'a> Extractor<'a> {
                         .chain(keys)
                         .collect();
                     for name in names {
-                        self.write_named(owner.clone(), &name, false, WriteKind::DictDirect, span);
+                        self.write_named(
+                            owner.clone(),
+                            (&name, None),
+                            false,
+                            WriteKind::DictDirect,
+                            span,
+                        );
                     }
                 }
                 None => {
@@ -10552,14 +10691,16 @@ impl<'a> Extractor<'a> {
             let Some(obj) = args.first() else { return };
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
             let owner = self.owner_of(*obj);
-            self.write_named(owner, &name, false, WriteKind::SetAttr, span);
+            let name = (&name, args.get(1).copied());
+            self.write_named(owner, name, false, WriteKind::SetAttr, span);
             return;
         }
         if symbol == "builtins.delattr" || symbol == "builtins.object.__delattr__" {
             let Some(obj) = args.first() else { return };
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
             let owner = self.owner_of(*obj);
-            self.write_named(owner, &name, true, WriteKind::AttrDelete, span);
+            let name = (&name, args.get(1).copied());
+            self.write_named(owner, name, true, WriteKind::AttrDelete, span);
             return;
         }
         let read_kind = match symbol.as_str() {
@@ -11315,6 +11456,9 @@ struct Call<'c> {
     /// [`TypeCtx::called_keywords`]); one the call writes replaces it.
     held: &'c HeldKeywords,
     span: Span,
+    /// The attribute a call written as `obj.name(...)` calls, when a call target names it on
+    /// any receiver ([`UnboundCall::member`]).
+    member: Option<&'c str>,
 }
 
 impl<'c> Call<'c> {

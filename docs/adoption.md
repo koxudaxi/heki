@@ -11,9 +11,9 @@ this page shows how to adopt heki step by step:
    rules where they matter.
 4. For a library, save [effect snapshots](#effect-snapshots-mut103) of its public functions.
 
-`heki init` (experimental) does the first step in one command, and writes `heki.toml` with the
+`heki init` does the first step in one command, and writes `heki.toml` with the
 contract candidates of `heki recommend` commented out: see
-[Set up a repository](getting-started.md#set-up-a-repository-heki-init-experimental).
+[Set up a repository](getting-started.md#set-up-a-repository-heki-init).
 
 To have a coding agent do this, ask it to adopt heki: the [Agent Skill](coding-agents.md#agent-skill-experimental)
 carries a playbook that proposes the first one or two contracts, writes `heki.toml` with a
@@ -32,7 +32,7 @@ Record today's findings, so that only new ones fail, and commit `heki-baseline.t
 configuration, the hook, and the CI step:
 
 ```console
-$ uvx heki==0.13.0 check --baseline heki-baseline.toml --update-baseline
+$ uvx heki==0.14.0 check --baseline heki-baseline.toml --update-baseline
 ```
 
 ```toml
@@ -45,14 +45,14 @@ baseline = "heki-baseline.toml"
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.13.0
+    rev: v0.14.0
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
 
 ```yaml
 # A step of the CI job, with uv installed
-- run: uvx heki==0.13.0 check
+- run: uvx heki==0.14.0 check
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
@@ -182,7 +182,7 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.13.0 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.14.0 check --update-baseline`), so that only new ones fail.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]` or `# noqa` from hiding a report. In
   review and in CI, write `heki check --report-suppressed head.json` for the pull request and for
@@ -244,6 +244,10 @@ The recorded set can only shrink:
 | A file could not be analyzed (a syntax error, an unreadable file) | reports the error and the other files' findings (exit code 2); a run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 To record new findings on purpose, delete the baseline and record it again.
+
+A contract with [`baseline = "never"`](configuration.md#keeping-a-contract-out-of-the-baseline)
+keeps its reports out of the baseline: `--update-baseline` writes no entry for them, and an entry
+that holds only them is a configuration error.
 
 A run over part of the project (`heki check pkg_a --baseline heki-baseline.toml`) compares and
 updates only the entries of the files below its paths: the entries of the other files stay as
@@ -444,7 +448,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.13.0
+    rev: v0.14.0
     hooks:
       - id: heki
 ```
@@ -465,7 +469,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.13.0 check --touched
+            entry: uvx heki==0.14.0 check --touched
             language: system   # needs uv on PATH
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
@@ -485,7 +489,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.13.0]
+            additional_dependencies: [heki==0.14.0]
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
             pass_filenames: true
@@ -530,14 +534,14 @@ the run now.
 === "GitHub Actions annotations"
 
     ```yaml
-    - run: uvx heki==0.13.0 check --output-format github
+    - run: uvx heki==0.14.0 check --output-format github
     ```
 
 === "Code scanning (SARIF)"
 
     ```yaml
     # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.13.0 check --output-format sarif > heki.sarif || test "$?" -eq 1
+    - run: uvx heki==0.14.0 check --output-format sarif > heki.sarif || test "$?" -eq 1
     - uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: heki.sarif
@@ -570,7 +574,7 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.13.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.0 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
@@ -587,7 +591,7 @@ nothing.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
-request that deletes one should run the whole project (`uvx heki==0.13.0 check`). With
+request that deletes one should run the whole project (`uvx heki==0.14.0 check`). With
 `--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
 variable before it is tested, so the test holds under `set -o pipefail` too:
 
@@ -595,9 +599,9 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 - run: |
     deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml')
     if [ -n "$deleted" ]; then
-      uvx heki==0.13.0 check
+      uvx heki==0.14.0 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.13.0 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.0 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -684,10 +688,12 @@ code owners' to review.
 On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, the exact rules that
 run by default, the format of the Ratchet baseline, the contract tables `write-owners`,
 `read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and `effect-boundaries` with
-`fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats. A
-change to one of them is listed under "Breaking changes" in the release notes. The experimental
-features can change in any release: `heki recommend`, `heki inspect`, `heki skill`,
-`--generate-prompt`, and the rules marked experimental
+`fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats, and
+`heki init`: its questions, its options, the files it writes, its exit codes, and its refusal to
+replace a file without `--force`. A change to one of them is listed under "Breaking changes" in
+the release notes. The experimental features can change in any release: `heki recommend`,
+`heki inspect`, `heki skill`, `--generate-prompt`, the keys `heki init` proposes and the Agent
+Skill it installs, and the rules marked experimental
 ([Experimental Features](experimental.md) has the list).
 
 ## Rolling out rules

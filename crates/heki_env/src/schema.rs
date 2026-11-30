@@ -149,6 +149,14 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("targets", r#"["pkg.model.DataModel.fields"]"#),
     ("message", r#""use GenerationStore.set_fields() instead""#),
     ("fail", "true"),
+    ("write-owners.baseline", r#""never""#),
+    ("read-owners.baseline", r#""never""#),
+    ("call-owners.baseline", r#""never""#),
+    ("effect-boundaries.baseline", r#""never""#),
+    ("readonly-returns.baseline", r#""never""#),
+    ("invalidation.baseline", r#""never""#),
+    ("import-boundaries.baseline", r#""never""#),
+    ("path-boundaries.baseline", r#""never""#),
     ("source", r#""scripts/tables.py:120""#),
     (
         "entry-sources",
@@ -212,6 +220,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("effect-boundaries.read-universe", r#"["Config.*"]"#),
     ("effect-boundaries.allowed-callees", r#"["pkg.logging.*"]"#),
     ("effect-boundaries.self-type", r#""pkg.parser.Parser""#),
+    (
+        "effect-boundaries.lambda-parameters",
+        r#"["pkg.parser.Parser", "pkg.state.*"]"#,
+    ),
     ("effect-boundaries.import-probes", r#""report""#),
     (
         "readonly-returns.producers",

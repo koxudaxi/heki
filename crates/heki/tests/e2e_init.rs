@@ -11,8 +11,7 @@ use std::process::Stdio;
 
 /// An exact `EFF101` error: `heki check` fails on it.
 const BLOCKING: &str = "import time\n\nasync def handler():\n    time.sleep(1)\n";
-const DOCS: &str =
-    "https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init-experimental";
+const DOCS: &str = "https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init";
 const HEADER: &str = "# heki settings: https://heki.koxudaxi.dev/configuration/\n";
 const NEXT: &str = "Next: `heki check`, and `heki recommend` for what else fits the project.\n";
 /// The last line of the comment above the keys `heki recommend` proposes.
@@ -334,7 +333,7 @@ fn the_baseline_question_is_asked_only_when_heki_check_reports_something() {
     let (code, _, stderr) = answered(&p, &["--no-recommend"], "\n\n");
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("heki init (experimental) in .: Enter takes the answer in capitals.\nWrite the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] Set up coding agents (the Agent Skill, AGENTS.md)? [y/N] Created heki.toml\n"),
+        stderr.starts_with("heki init in .: Enter takes the answer in capitals.\nWrite the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] Set up coding agents (the Agent Skill, AGENTS.md)? [y/N] Created heki.toml\n"),
         "{stderr}"
     );
     assert!(!p.dir.join("heki-baseline.toml").exists());
@@ -347,7 +346,7 @@ fn the_baseline_question_is_asked_only_when_heki_check_reports_something() {
     let (code, _, stderr) = answered(&p, &["--no-recommend"], "\n");
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("heki init (experimental) in .: Enter takes the answer in capitals.\nSet up coding agents (the Agent Skill, AGENTS.md)? [y/N] Created heki.toml\n"),
+        stderr.starts_with("heki init in .: Enter takes the answer in capitals.\nSet up coding agents (the Agent Skill, AGENTS.md)? [y/N] Created heki.toml\n"),
         "{stderr}"
     );
 }
@@ -363,7 +362,7 @@ fn the_answers_choose_what_is_written() {
     let (code, stdout, stderr) = answered(&p, &[], "maybe\nn\nno\n\nY\n\n\nyes\n");
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
     let prompts = [
-        "heki init (experimental) in .: Enter takes the answer in capitals.\n",
+        "heki init in .: Enter takes the answer in capitals.\n",
         "Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] Answer y or n.\n",
         "Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] ",
         "Run heki recommend and add the keys it proposes to pyproject.toml, commented out? [Y/n] ",
@@ -720,4 +719,41 @@ fn a_module_heki_sees_none_of_gets_no_proposed_wall() {
     // commented keys propose no wall around it, only around the module heki sees whole.
     assert!(text.contains("app.pure"), "{text}");
     assert!(!text.contains("app.facade"), "{text}");
+}
+
+/// The console block of `doc` that runs `heki init`, without its command line and the indentation
+/// of the list item that may hold it.
+fn init_transcript(doc: &str) -> Vec<String> {
+    let lines: Vec<&str> = doc.lines().collect();
+    let command = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with("$ ") && line.ends_with(" heki init"))
+        .expect("the heki init command of the transcript");
+    let indent = &lines[command][..lines[command].len() - lines[command].trim_start().len()];
+    lines[command + 1..]
+        .iter()
+        .take_while(|line| line.trim_start() != "```")
+        .map(|line| line.strip_prefix(indent).unwrap_or(line).to_string())
+        .collect()
+}
+
+/// Counts in a line, so that a transcript of three reports matches a project with one.
+fn without_counts(line: &str) -> String {
+    line.chars()
+        .map(|c| if c.is_ascii_digit() { '#' } else { c })
+        .collect()
+}
+
+#[test]
+fn the_transcript_of_the_page_is_what_heki_init_prints() {
+    let transcript = init_transcript(&repo_file("docs/getting-started.md"));
+    // Every line is a prompt or a line of the summary, as heki prints them.
+    let p = sample_service("init_transcript");
+    p.write("handler.py", BLOCKING);
+    let (code, _, stderr) = answered(&p, &[], "\n\n\n\n");
+    assert_eq!(code, 0, "{stderr}");
+    let printed = without_counts(&stderr);
+    for line in &transcript {
+        assert!(printed.contains(&without_counts(line)), "{line}: {stderr}");
+    }
 }

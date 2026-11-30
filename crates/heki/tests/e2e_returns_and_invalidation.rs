@@ -2203,3 +2203,342 @@ fn a_declared_and_a_cached_value_at_one_place_keep_both_origins() {
         assert_eq!(lines(select, "MUT114"), at("cached_list"), "{select}");
     }
 }
+
+/// Functions returning a tuple display on one exit and an element of it read by a computed index
+/// on the other, in both orders, and tuples read at a position counted from the end.
+const POSITIONS_BY_EXIT: &str = r#"from functools import lru_cache
+
+
+@lru_cache
+def cached_list(k):
+    return [k]
+
+
+def tuple_first(i, flag):
+    t = (cached_list(0), [])
+    if flag:
+        return t
+    return t[i]
+
+
+def element_first(i, flag):
+    t = (cached_list(0), [])
+    if flag:
+        return t[i]
+    return t
+
+
+def pair():
+    return (cached_list(0), [])
+
+
+def reversed_pair():
+    return ([], cached_list(0))
+
+
+def from_end(k):
+    return (cached_list(k), [])[-2]
+
+
+def fresh_from_end(k):
+    return (cached_list(k), [])[-1]
+
+
+def out_of_range(k):
+    return (cached_list(k), [])[-3]
+
+
+def first_of_pair():
+    return pair()[-2]
+
+
+def last_of_pair():
+    return pair()[-1]
+
+
+def fresh_element(i):
+    return ([], [])[i]
+"#;
+
+const POSITIONS_BY_EXIT_USES: &str = r#"from positions import (
+    element_first,
+    first_of_pair,
+    fresh_element,
+    fresh_from_end,
+    from_end,
+    last_of_pair,
+    out_of_range,
+    pair,
+    reversed_pair,
+    tuple_first,
+)
+
+
+def tuple_first_root(i):
+    tuple_first(i, False).append(1)
+
+
+def tuple_first_unpacked(i):
+    shared, fresh = tuple_first(i, True)
+    shared.append(1)
+    fresh.append(1)
+
+
+def element_first_root(i):
+    element_first(i, True).append(1)
+
+
+def element_first_unpacked(i):
+    shared, fresh = element_first(i, False)
+    shared.append(1)
+    fresh.append(1)
+
+
+def negative_reads(i):
+    from_end(0).append(1)
+    fresh_from_end(0).append(1)
+    out_of_range(0).append(1)
+    first_of_pair().append(1)
+    last_of_pair().append(1)
+    pair()[-2].append(1)
+    pair()[-1].append(1)
+    fresh_element(i).append(1)
+
+
+def starred():
+    first, *_, last = pair()
+    first.append(1)
+    last.append(1)
+    *_, cached = reversed_pair()
+    cached.append(1)
+"#;
+
+/// The positions of a returned tuple do not depend on which exit the walk back from the returns
+/// meets first, an element read by a computed index of a tuple display is any of its elements,
+/// and a negative index reads the position counted from the end of the tuple (none past its
+/// start), in the function that builds the tuple and in its callers.
+#[test]
+fn mut114_positions_hold_in_every_exit_order_and_from_the_end() {
+    let p = Project::new("mut114_positions_by_exit");
+    p.write("positions.py", POSITIONS_BY_EXIT)
+        .write("uses.py", POSITIONS_BY_EXIT_USES);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let lines: Vec<(u64, String)> = (found(&diags).into_iter())
+        .map(|(path, line, _, qualname)| {
+            assert_eq!(path, "uses.py", "{diags:#?}");
+            (line, qualname)
+        })
+        .collect();
+    let expected = [
+        (16, "tuple_first_root"),
+        (21, "tuple_first_unpacked"),
+        (26, "element_first_root"),
+        (31, "element_first_unpacked"),
+        (36, "negative_reads"),
+        (39, "negative_reads"),
+        (41, "negative_reads"),
+        (48, "starred"),
+        (51, "starred"),
+    ]
+    .map(|(l, q)| (l, q.to_owned()));
+    assert_eq!(lines, expected, "{diags:#?}");
+}
+
+const FLAT_CONFIG: &str = r#"[project]
+name = "t"
+
+[[tool.heki.readonly-returns]]
+name = "flat"
+producers = ["lib.flat"]
+"#;
+
+const FLAT_LIB: &str = "def flat() -> list:\n    return []\n";
+
+/// Elements of a tuple display picked by an index computed at run time, by an iteration, or
+/// through a slice or a display unpacking it, with more read below the element.
+const FLAT_PICKS: &str = r#"from lib import flat
+
+
+def itself(i):
+    return (flat(), [])[i]
+
+
+def below(i):
+    return (flat(), [[]])[i][0]
+
+
+def below_by_negative_index(i):
+    return (flat(), [[]])[i][-1]
+
+
+def iterated():
+    for x in (flat(), []):
+        return x
+
+
+def iterated_below():
+    for x in (flat(), [[]]):
+        return x[0]
+
+
+def unpacked_below(i):
+    first, _ = (flat(), [[]])[i]
+    return first[0]
+
+
+def itself_in_another_exit(i, flag):
+    t = (flat(), [])
+    if flag:
+        return t[i]
+    return t[i][0]
+
+
+def sliced():
+    return (flat(), [])[:1][0]
+
+
+def sliced_below():
+    return (flat(), [[]])[:1][0][0]
+
+
+def unpacked_slice_below():
+    (first,) = (flat(), [[]])[:1]
+    return first[0]
+
+
+def starred_below():
+    _, *rest = ([[]], flat())
+    return rest[0][0]
+
+
+def unpacked_into_a_list():
+    return [*(flat(), [])][0]
+
+
+def copied_by_list():
+    return list((flat(), []))[0]
+
+
+def deep_iterated(rows):
+    for x in rows:
+        return x[0][0][0]
+
+
+def uses_itself(i):
+    itself(i).append(1)
+
+
+def uses_below(i):
+    below(i).append(1)
+
+
+def uses_below_by_negative_index(i):
+    below_by_negative_index(i).append(1)
+
+
+def uses_iterated():
+    iterated().append(1)
+
+
+def uses_iterated_below():
+    iterated_below().append(1)
+
+
+def uses_unpacked_below(i):
+    unpacked_below(i).append(1)
+
+
+def uses_other_exit(i, flag):
+    itself_in_another_exit(i, flag).append(1)
+
+
+def uses_sliced():
+    sliced().append(1)
+
+
+def uses_sliced_below():
+    sliced_below().append(1)
+
+
+def uses_unpacked_slice_below():
+    unpacked_slice_below().append(1)
+
+
+def uses_starred_below():
+    starred_below().append(1)
+
+
+def uses_unpacked_into_a_list():
+    unpacked_into_a_list().append(1)
+
+
+def uses_copied_by_list():
+    copied_by_list().append(1)
+"#;
+
+/// A computed index, an iteration, or an item of a slice or of `[*t]` of a tuple display reads
+/// each element, and what is read below the element is read of it: the shallow producer's value
+/// is protected where it is returned itself, not where one of its items is.
+#[test]
+fn mut202_a_computed_index_keeps_the_reads_below_the_element() {
+    let p = Project::new("mut202_computed_index_below");
+    p.write("pyproject.toml", FLAT_CONFIG)
+        .write("lib.py", FLAT_LIB)
+        .write("picks.py", FLAT_PICKS);
+    let diags = diagnostics(&p, &["--select", "MUT202"]);
+    let reported: Vec<&str> = diags
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            "uses_itself",
+            "uses_iterated",
+            "uses_other_exit",
+            "uses_sliced",
+            "uses_unpacked_into_a_list",
+            "uses_copied_by_list"
+        ],
+        "{diags:#?}"
+    );
+}
+
+const UNEVEN: &str = r#"from functools import lru_cache
+
+
+@lru_cache
+def cached_list(k):
+    return [k]
+
+
+def uneven(flag):
+    if flag:
+        return cached_list(0), []
+    return [], cached_list(1), []
+
+
+def first(flag):
+    uneven(flag)[0].append(1)
+
+
+def last(flag):
+    uneven(flag)[-1].append(1)
+
+
+def second_from_end(flag):
+    uneven(flag)[-2].append(1)
+"#;
+
+/// Tuples of different lengths at one position have a first element but no last one.
+#[test]
+fn mut114_tuples_of_different_lengths_read_no_position_from_the_end() {
+    let p = Project::new("mut114_uneven_tuples");
+    p.write("m.py", UNEVEN);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reported: Vec<&str> = diags
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["first"], "{diags:#?}");
+}

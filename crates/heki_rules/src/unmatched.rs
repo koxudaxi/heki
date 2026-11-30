@@ -16,9 +16,9 @@
 //! `import-boundaries`) are judged when an entry's first name is a module of the project.
 
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, FunctionMatcher, Overrides, Subclasses, class_set, is_position,
-    items_target, named_part, names_namespace, parse_targets, project_classes, split_arguments,
-    split_item,
+    Allowance, AllowanceKeys, FunctionMatcher, Overrides, Subclasses, any_receiver_member,
+    class_set, is_position, items_target, named_part, names_namespace, parse_targets,
+    project_classes, split_arguments, split_item,
 };
 use crate::selection::RuleSelection;
 use crate::{
@@ -1203,6 +1203,16 @@ fn judge<'a>(
         let selects = scope.is_none_or(|scope| selects_lambdas(cx, names, &scope));
         return Ok((!selects).then(|| Missing::new("lambda".to_owned(), Vec::new())));
     }
+    // A call target naming an attribute on any receiver names calls heki may bind to nothing;
+    // a malformed one is a configuration error of the rule of its contract.
+    if shape == Shape::Definition(Definition::CallTarget)
+        && !matches!(
+            any_receiver_member(split_arguments(entry, context)?.0, context),
+            Ok(None)
+        )
+    {
+        return Ok(None);
+    }
     let definition = match shape {
         // Each side is a module pattern, whose first name says whether it is judged.
         Shape::ModulePair => {
@@ -1268,12 +1278,17 @@ fn judge<'a>(
 /// Whether the lambda scope selects a lambda: one of its module, or one that the displays of the
 /// value it names hold ([`heki_effect::FileSummary::lambda_holders`]).
 fn selects_lambdas(cx: &CheckContext<'_>, names: &ProjectNames<'_>, scope: &LambdaScope) -> bool {
+    let files = || (cx.index.files.values()).filter(|f| f.module_name == scope.module);
+    if let Some(to) = &scope.passed_to {
+        let decls = cx.index.module_decls(&scope.module);
+        let callee = heki_effect::lambdas::scope_callable(cx.decls, decls.as_deref(), to);
+        let entry = heki_effect::lambdas::passed_entry(&callee, &to.param);
+        return files().any(|f| f.lambda_parameters().any(|p| p == entry));
+    }
     match &scope.holder {
         None => (names.functions.iter())
             .any(|k| k.module == scope.module && k.qualname.ends_with("<lambda>")),
-        Some(holder) => (cx.index.files.values())
-            .filter(|f| f.module_name == scope.module)
-            .any(|f| f.lambda_holders().any(|h| h == holder)),
+        Some(holder) => files().any(|f| f.lambda_holders().any(|h| h == holder)),
     }
 }
 

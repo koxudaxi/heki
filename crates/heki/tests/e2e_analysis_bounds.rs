@@ -24,7 +24,8 @@
 //! names from, the methods and parameters a private class's attributes are joined through, over a
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
 //! `raise` statements construct, the marks the class bodies around many nested methods pass on
-//! to them, and the receivers constructors inject, handed down a long chain of helpers.
+//! to them, the receivers constructors inject, handed down a long chain of helpers, and the
+//! re-exports and bases the declaration reader follows through library stubs.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -3561,6 +3562,37 @@ fn fixtures_joined_for_a_small_module_stop_at_its_budget() {
                 "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(fx):\n    fx.save()\n    return fx\n",
             )
             .write("tests/test_many.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Six hundred test modules eight directories deep, below a `conftest.py` in each directory,
+/// each importing a fixture `client(fx)` of a small module defining `fx` (which they do not
+/// import): the lookup from each module registering the fixture walks its conftests as steps of
+/// the small module's budget, past which `fx` stays open.
+#[test]
+fn modules_binding_a_fixture_stop_at_the_budget_of_its_module() {
+    let found = check_past_budgets(600, &["fixture binders"], |modules| {
+        let p = Project::new(&format!("bounds_fixture_binders_{modules}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "pkg/helpers.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(fx):\n    fx.save()\n    return fx\n",
+            );
+        p.write("conftest.py", "");
+        let mut dir = String::new();
+        for part in ["tests", "a", "b", "c", "d", "e", "f", "g", "h"] {
+            dir = format!("{dir}{part}/");
+            p.write(&format!("{dir}conftest.py"), "");
+        }
+        for i in 0..modules {
+            p.write(
+                &format!("tests/a/b/c/d/e/f/g/h/test_{i}.py"),
+                "from pkg.helpers import client\n\n\ndef test_one(client):\n    pass\n",
+            );
+        }
         p
     });
     assert!(found.is_empty(), "{found:#?}");
@@ -11506,6 +11538,31 @@ fn tuple_ring(n: usize) -> String {
     )
 }
 
+/// A tuple display of `n` cached values returned on one exit and read by a computed index on the
+/// other (`MUT114`): the walk back from the returns follows each element once, whichever exit it
+/// meets first, and the element read is the cached value.
+#[test]
+fn a_wide_tuple_read_by_a_computed_index_takes_a_step_per_element() {
+    let found = check_linear(3_000, |n| {
+        let elems = vec!["table(0)"; n].join(", ");
+        let p = Project::new(&format!("bounds_wide_tuple_index_{n}"));
+        p.write(
+            "m.py",
+            &format!(
+                "from functools import cache\n\n\n@cache\ndef table(key):\n    return {{key: []}}\n\n\n\
+                 def wide(i, flag):\n    t = ({elems},)\n    if flag:\n        return t[i]\n    return t\n\n\n\
+                 def change(i):\n    wide(i, True).pop(0)\n    wide(i, False)[-1].pop(0)\n"
+            ),
+        );
+        p
+    });
+    let reported: Vec<u64> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT114")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(reported, [17, 18], "{found:#?}");
+}
+
 /// Each variable of a ring may be the tuple of every call, one more each time round: past the
 /// budget of the function the tuples are unknown: no position of a value is read, and unpacking
 /// reads nothing.
@@ -11639,6 +11696,274 @@ fn allowed_helpers_calling_each_other_share_one_budget_for_the_searches_past_the
     );
 }
 
+/// A standard-library stub tree of `builtins` and `modules`, and the rows the declaration
+/// reader gives for it (`heki dump-library-types --stdlib`).
+fn library_rows(name: &str, modules: &[(String, String)]) -> Vec<String> {
+    let p = Project::new(name);
+    let mut versions = String::from("builtins: 3.0-\n");
+    p.write(
+        "stdlib/builtins.pyi",
+        "class object: ...\nclass int: ...\nclass tuple: ...\n",
+    );
+    for (module, source) in modules {
+        versions.push_str(&format!("{module}: 3.0-\n"));
+        p.write(&format!("stdlib/{module}.pyi"), source);
+    }
+    p.write("stdlib/VERSIONS", &versions);
+    let (code, out, err) = p.heki(&["dump-library-types", "stdlib", "--stdlib"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    out.lines().map(str::to_owned).collect()
+}
+
+/// `a` re-exports `b.X` and `b` re-exports `a.X`: the walk ends, and `X` names no class.
+#[test]
+fn a_re_export_cycle_across_two_stubs_gives_no_row() {
+    let rows = library_rows(
+        "reader_reexport_cycle",
+        &[
+            (
+                "a".to_owned(),
+                "from b import X as X\ndef make() -> X: ...\n".to_owned(),
+            ),
+            ("b".to_owned(), "from a import X as X\n".to_owned()),
+        ],
+    );
+    assert!(rows.iter().all(|r| !r.contains(".X")), "{rows:?}");
+    assert!(rows.contains(&"P\ta.make\tf".to_owned()), "{rows:?}");
+}
+
+/// A class re-exported down a chain of 64 modules: the spellings within
+/// `MAX_REEXPORT_DEPTH` (32) re-exports name it, the ones past it name nothing, whichever
+/// module is read first.
+#[test]
+fn a_re_export_chain_past_the_limit_gives_no_row() {
+    let mut modules = vec![("m0".to_owned(), "class X: ...\n".to_owned())];
+    for i in 1..=64 {
+        modules.push((
+            format!("m{i}"),
+            format!("from m{} import X as X\ndef make() -> X: ...\n", i - 1),
+        ));
+    }
+    let rows = library_rows("reader_reexport_chain", &modules);
+    for i in [1, 20, 32] {
+        assert!(rows.contains(&format!("A\tm{i}.X\tm0.X")), "m{i}: {rows:?}");
+        assert!(
+            rows.contains(&format!("F\tm{i}.make\tf\tm0.X")),
+            "m{i}: {rows:?}"
+        );
+    }
+    for i in [33, 40, 64] {
+        assert!(
+            !rows.iter().any(|r| r.starts_with(&format!("A\tm{i}.X\t"))),
+            "m{i}"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.starts_with(&format!("F\tm{i}.make\t"))),
+            "m{i}"
+        );
+    }
+}
+
+/// A chain of 80 classes each the base of the next: a class with at most `MAX_MRO_ENTRIES`
+/// (64) classes past it in its MRO has its `C` row, one with more none, and its members keep
+/// their rows.
+#[test]
+fn a_base_chain_past_the_limit_gives_no_mro_row() {
+    let mut source = String::from("class C0: ...\n");
+    for i in 1..=80 {
+        source.push_str(&format!(
+            "class C{i}(C{}):\n    def f{i}(self) -> int: ...\n",
+            i - 1
+        ));
+    }
+    let rows = library_rows("reader_base_chain", &[("m".to_owned(), source)]);
+    let mro = |i: usize| rows.iter().find(|r| r.starts_with(&format!("C\tm.C{i}\t")));
+    assert_eq!(mro(2).map(String::as_str), Some("C\tm.C2\tm.C1\tm.C0"));
+    assert_eq!(mro(64).map(|r| r.split('\t').count()), Some(66));
+    assert!(mro(65).is_none() && mro(80).is_none());
+    assert!(rows.contains(&"F\tm.C80.f80\tm\tbuiltins.int".to_owned()));
+}
+
+/// Each class of a chain of 30 passes its parameter twice to the next (`C{n}(C{n-1}[tuple[T, T]])`),
+/// which doubles the arguments per class: the read ends at once, the classes whose arguments stay
+/// within `MAX_MRO_ARGUMENT_NODES` (256) keep their `C` row and the deeper ones have none.
+#[test]
+fn doubling_base_arguments_past_the_limit_give_no_mro_row() {
+    let mut source = String::from(
+        "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass C0(Generic[T]): ...\n",
+    );
+    for i in 1..=30 {
+        source.push_str(&format!(
+            "class C{i}(C{}[tuple[T, T]]):\n    def f{i}(self) -> int: ...\n",
+            i - 1
+        ));
+    }
+    let started = std::time::Instant::now();
+    let typing =
+        "class _SpecialForm: ...\nGeneric: _SpecialForm\ndef TypeVar(name: str) -> object: ...\n";
+    let rows = library_rows(
+        "reader_doubling_bases",
+        &[
+            ("typing".to_owned(), typing.to_owned()),
+            ("m".to_owned(), source),
+        ],
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    let mro = |i: usize| rows.iter().any(|r| r.starts_with(&format!("C\tm.C{i}\t")));
+    assert!(mro(2));
+    assert!(!mro(12) && !mro(30), "{rows:?}");
+    assert!(rows.contains(&"F\tm.C30.f30\tm\tbuiltins.int".to_owned()));
+}
+
+/// Six aliases, each a tuple of 32 of the one before, which expanded where they are used would
+/// be 32^6 nodes: an annotation past `MAX_TYPE_STEPS` (16,384) steps has no type and a class
+/// with such a base no `C` row, the read ends at once, and the small alias keeps its rows.
+#[test]
+fn aliases_each_repeating_the_one_before_give_no_type_past_the_limit() {
+    let mut source = String::from(
+        "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass Base(Generic[T]): ...\n",
+    );
+    for i in 1..=6 {
+        let item = if i == 1 {
+            "int".to_owned()
+        } else {
+            format!("A{}", i - 1)
+        };
+        source.push_str(&format!("A{i} = tuple[{}]\n", vec![item; 32].join(", ")));
+    }
+    source.push_str("class Small(Base[A1]): ...\nclass Huge(Base[A6]): ...\n");
+    source.push_str("def small() -> A1: ...\ndef huge() -> A6: ...\n");
+    let started = std::time::Instant::now();
+    let typing =
+        "class _SpecialForm: ...\nGeneric: _SpecialForm\ndef TypeVar(name: str) -> object: ...\n";
+    let rows = library_rows(
+        "reader_alias_products",
+        &[
+            ("typing".to_owned(), typing.to_owned()),
+            ("m".to_owned(), source),
+        ],
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    let small = format!("builtins.tuple[{}]", vec!["builtins.int"; 32].join(", "));
+    assert!(
+        rows.contains(&format!("F\tm.small\tf\t{small}")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(&format!("C\tm.Small\tm.Base[{small}]")),
+        "{rows:?}"
+    );
+    assert!(
+        !(rows.iter()).any(|r| r.starts_with("F\tm.huge\t") || r.starts_with("C\tm.Huge\t")),
+        "{rows:?}"
+    );
+}
+
+/// `Both(Left, Right[X])` with `Left(Base[int])`, `Right(Base[tuple[T, T]])` and `X` of 150
+/// nodes: `Right` would place 301 nodes in `Base`, past `MAX_MRO_ARGUMENT_NODES` (256), but the
+/// walk keeps `Base` from `Left` (without arguments, as `Left` is written without them), so
+/// `Both` keeps its `C` row; `Only(Right[X])`, which keeps that entry, has none.
+#[test]
+fn an_entry_past_the_limit_the_walk_does_not_keep_leaves_the_mro() {
+    let x = format!("tuple[{}]", vec!["int"; 149].join(", "));
+    let source = format!(
+        "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass Base(Generic[T]): ...\n\
+         class Left(Base[int]): ...\nclass Right(Base[tuple[T, T]]): ...\n\
+         class Both(Left, Right[{x}]): ...\nclass Only(Right[{x}]): ...\n"
+    );
+    let typing =
+        "class _SpecialForm: ...\nGeneric: _SpecialForm\ndef TypeVar(name: str) -> object: ...\n";
+    let rows = library_rows(
+        "reader_mro_entry_again",
+        &[
+            ("typing".to_owned(), typing.to_owned()),
+            ("m".to_owned(), source),
+        ],
+    );
+    let placed_x = format!("builtins.tuple[{}]", vec!["builtins.int"; 149].join(", "));
+    let both = format!("C\tm.Both\tm.Left\tm.Base\tm.Right[{placed_x}]");
+    assert!(rows.contains(&both), "{rows:?}");
+    assert!(
+        !rows.iter().any(|r| r.starts_with("C\tm.Only\t")),
+        "{rows:?}"
+    );
+}
+
+/// A stub module of 10,000 classes, each with a method and an attribute: the rows grow
+/// linearly, and the read stays within a linear bound of the same module `SCALE` times smaller.
+#[test]
+fn a_ten_thousand_class_stub_module_is_read_linearly() {
+    let module = |n: usize| {
+        let mut source = String::from("class Base:\n    def get(self) -> int: ...\n");
+        for i in 0..n {
+            source.push_str(&format!(
+                "class K{i}(Base):\n    size: int\n    def f(self) -> K{i}: ...\n"
+            ));
+        }
+        vec![("m".to_owned(), source)]
+    };
+    let timed = |name: &str, n: usize| {
+        let started = std::time::Instant::now();
+        let rows = library_rows(name, &module(n));
+        (rows.len(), started.elapsed())
+    };
+    let (small_rows, small) = timed("reader_classes_small", 1_000);
+    let (big_rows, big) = timed("reader_classes_big", 10_000);
+    assert_eq!(big_rows - 2, 10 * (small_rows - 2));
+    assert!(
+        big < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {big:?}"
+    );
+}
+
+/// A hierarchy `depth` classes deep under `OrderedDict`, each class defining a method of its
+/// own, and a function calling members the deepest class inherits from `OrderedDict`.
+fn ordered_dict_hierarchy(depth: usize) -> String {
+    let mut lines = vec![
+        "from collections import OrderedDict".to_owned(),
+        String::new(),
+        String::new(),
+        "class C0(OrderedDict[str, int]):".to_owned(),
+        "    def m0(self) -> int:".to_owned(),
+        "        return 0".to_owned(),
+    ];
+    for i in 1..depth {
+        lines.push(String::new());
+        lines.push(String::new());
+        lines.push(format!("class C{i}(C{}):", i - 1));
+        lines.push(format!("    def m{i}(self) -> int:"));
+        lines.push(format!("        return {i}"));
+    }
+    lines.push(String::new());
+    lines.push(String::new());
+    lines.push(format!("def use(c: C{}) -> None:", depth - 1));
+    lines.push("    c.move_to_end(\"a\")".to_owned());
+    lines.push("    c.popitem()".to_owned());
+    lines.join("\n") + "\n"
+}
+
+/// Whether a class an instance may be overrides a member the library base declares is read
+/// along the hierarchy once per call: the members inherited from a standard-library container
+/// resolve at any depth, in time linear in it.
+#[test]
+fn members_inherited_from_a_stdlib_container_through_a_deep_hierarchy() {
+    let found = check_linear(200, |depth| {
+        let p = Project::new(&format!("bounds_stdlib_members_{depth}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m:use\"]\nwrite-universe = [\"C0.flag\"]\nallow-writes = []\nunresolved = \"report\"\n",
+        );
+        p.write("m.py", &ordered_dict_hierarchy(depth));
+        p
+    });
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "EFF201"),
+        "{found:?}"
+    );
+}
+
 /// One function making `lambdas` lambdas, each passed to `sorted` and given a default, and
 /// calling a value joined from `lambdas` conditionals.
 fn many_lambdas(lambdas: usize) -> String {
@@ -11681,6 +12006,59 @@ fn many_lambdas_in_a_coroutine(lambdas: usize) -> String {
         text.push_str("    nodes = sorted(nodes, key=lambda n, d=Node(): n.poke())\n");
     }
     text
+}
+
+fn many_lambdas_passed_to_a_field(lambdas: usize) -> String {
+    let mut text = String::from(
+        "import time\nfrom collections.abc import Callable\nfrom dataclasses import dataclass\n\n\nclass Node:\n    def poke(self) -> bool:\n        time.sleep(1)\n        return True\n\n\n@dataclass\nclass Spec:\n    name: str\n    when: Callable[[Node, Node], bool]\n\n\n",
+    );
+    text.push_str("def many() -> list[Spec]:\n    specs = []\n");
+    for _ in 0..lambdas {
+        text.push_str("    specs.append(Spec(\"x\", lambda a, b: b.poke()))\n");
+    }
+    text.push_str("    return specs\n");
+    text
+}
+
+/// The parameter each lambda of a module is passed to is found in one pass over each function
+/// and each parameter typed once: a search of the calls for each lambda, or of the lambdas for
+/// each call, grows faster than the function.
+#[test]
+fn the_parameters_many_lambdas_are_passed_to_are_found_in_one_pass() {
+    check_linear(LAMBDA_USES, |lambdas| {
+        let p = Project::new(&format!("bounds_lambda_parameters_{lambdas}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"m:Spec(when)<lambda>\"]\nforbid = [\"sleep\"]\n",
+        );
+        p.write("m.py", &many_lambdas_passed_to_a_field(lambdas));
+        p
+    });
+}
+
+/// A callee read through a chain of attribute aliases, called once per lambda: the callee's name
+/// is read within a bounded number of steps for each call, so a function with many calls through
+/// the end of a chain does not walk the chain for each of them.
+#[test]
+fn a_callee_behind_an_alias_chain_is_named_in_bounded_steps_per_call() {
+    check_linear(LAMBDA_USES, |lambdas| {
+        let p = Project::new(&format!("bounds_lambda_callee_chain_{lambdas}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"m:Spec(when)<lambda>\"]\nforbid = [\"sleep\"]\n",
+        );
+        let mut text = String::from(
+            "import time\n\n\nclass Spec:\n    def __init__(self, when):\n        self.when = when\n\n\ndef chain():\n    a0 = Spec\n",
+        );
+        for i in 1..=12 {
+            text.push_str(&format!("    a{i} = a{}.x\n", i - 1));
+        }
+        for _ in 0..lambdas {
+            text.push_str("    a12(lambda: time.sleep(1))\n");
+        }
+        p.write("m.py", &text);
+        p
+    });
 }
 
 /// The uses of the lambdas a function makes are found in one pass over the function and kept

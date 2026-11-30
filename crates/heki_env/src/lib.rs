@@ -15,7 +15,7 @@ pub use defaults::with_defaults;
 pub use fold::{ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedGroup, included_files};
 pub use problem::{Docs, Explain, Problem, Setting};
 pub use published::{SCHEMA_SITE, published_schema};
-pub use pytest_settings::{PYTEST_SETTINGS_FILES, pytest_discovery_open};
+pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
 pub use stdlib::is_stdlib_module;
 
 use serde::{Deserialize, Serialize};
@@ -206,6 +206,17 @@ pub enum Reasons {
     #[default]
     Optional,
     Required,
+}
+
+/// Whether a Ratchet baseline may hold the findings of a contract (`baseline`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BaselineMode {
+    /// A baseline records the findings like any other report.
+    #[default]
+    Allow,
+    /// The findings stay out of a baseline: the contract lists every allowed site itself.
+    Never,
 }
 
 /// Whether `heki check` reports the entries of a contract's allowing keys that allowed no access
@@ -427,6 +438,10 @@ pub struct WriteOwnerRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
     /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
     pub unused_allowances: Option<UnusedAllowances>,
@@ -486,6 +501,10 @@ pub struct ReadOwnerRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
     /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
     pub unused_allowances: Option<UnusedAllowances>,
@@ -559,6 +578,10 @@ pub struct CallOwnerRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
     /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
     pub unused_allowances: Option<UnusedAllowances>,
@@ -617,6 +640,10 @@ pub struct ImportBoundaryRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
     /// allowing keys that allowed no import; `"ignore"` (default) does not.
     pub unused_allowances: Option<UnusedAllowances>,
@@ -650,41 +677,62 @@ pub struct ImportsConfig {
     pub module_distributions: BTreeMap<String, Vec<String>>,
 }
 
-/// An effect-boundary scope naming lambdas: `MODULE:<lambda>`, every lambda of the module, or
+/// An effect-boundary scope naming lambdas: `MODULE:<lambda>`, every lambda of the module,
 /// `MODULE:VALUE:<lambda>`, the lambdas nested in the tuple, list, set, and dict displays of the
-/// value a module-level assignment binds to `VALUE`.
+/// value a module-level assignment binds to `VALUE`, or `MODULE:CALLABLE(PARAM)<lambda>`, the
+/// lambdas of the module passed to the parameter `PARAM` of the callable `CALLABLE`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LambdaScope {
     pub module: String,
     pub holder: Option<String>,
+    pub passed_to: Option<PassedTo>,
+}
+
+/// The parameter of a callable a lambda scope takes the lambdas passed to: `CALLABLE` as the
+/// scope's module names it (`PassSpec`, `specs.PassSpec`) or by its full dotted name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassedTo {
+    pub callable: String,
+    pub param: String,
 }
 
 impl LambdaScope {
-    /// The entry's lambda scope, when it ends in `:<lambda>`: `Some(None)` when what comes
-    /// before is no dotted module name, optionally followed by `:` and a name.
+    /// The entry's lambda scope, when it ends in `:<lambda>` or `)<lambda>`: `Some(None)` when
+    /// what comes before is no dotted module name, optionally followed by `:` and a name, or by
+    /// `:`, a dotted name, and a name in parentheses.
     pub fn parse(entry: &str) -> Option<Option<Self>> {
-        let rest = entry.strip_suffix(":<lambda>")?;
         let name = |s: &str| {
             s.chars()
                 .next()
                 .is_some_and(|c| c.is_alphabetic() || c == '_')
                 && s.chars().all(|c| c.is_alphanumeric() || c == '_')
         };
+        let dotted = |s: &str| s.split('.').all(name);
+        if let Some(rest) = entry.strip_suffix(")<lambda>") {
+            let parsed = rest.split_once(':').and_then(|(module, call)| {
+                let (callable, param) = call.split_once('(')?;
+                (dotted(module) && dotted(callable) && name(param)).then(|| Self {
+                    module: module.to_owned(),
+                    holder: None,
+                    passed_to: Some(PassedTo {
+                        callable: callable.to_owned(),
+                        param: param.to_owned(),
+                    }),
+                })
+            });
+            return Some(parsed);
+        }
+        let rest = entry.strip_suffix(":<lambda>")?;
         let (module, holder) = match rest.split_once(':') {
             Some((module, holder)) => (module, Some(holder)),
             None => (rest, None),
         };
-        let valid = module.split('.').all(name) && holder.is_none_or(name);
+        let valid = dotted(module) && holder.is_none_or(name);
         Some(valid.then(|| Self {
             module: module.to_owned(),
             holder: holder.map(str::to_owned),
+            passed_to: None,
         }))
-    }
-
-    /// Whether the scope selects a lambda of `module` that the value `holder` holds (`None`: no
-    /// module-level display holds it).
-    pub fn selects(&self, module: &str, holder: Option<&str>) -> bool {
-        self.module == module && (self.holder.is_none() || self.holder.as_deref() == holder)
     }
 }
 
@@ -700,6 +748,11 @@ pub struct EffectBoundaryRule {
     /// The class of the first parameter of the lambdas the lambda scopes select (`self` of
     /// `lambda self, _: ...`), as their module names it or by its full dotted name.
     pub self_type: Option<String>,
+    /// The classes of the parameters of the lambdas the lambda scopes select, by position: a
+    /// class or protocol as their module names it or by its full dotted name, or `MODULE.GLOB`,
+    /// any class of `MODULE` whose name the glob matches; `_` or an empty entry leaves a position
+    /// as it is.
+    pub lambda_parameters: Vec<String>,
     /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,
     /// `reads-targets`, `calls`, `reads-environment`, `writes-environment`.
@@ -751,6 +804,10 @@ pub struct EffectBoundaryRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
     /// allowing keys that allowed no effect the boundary forbids; `"ignore"` (default) does not.
     pub unused_allowances: Option<UnusedAllowances>,
@@ -768,6 +825,17 @@ pub struct EffectBoundaryRule {
     /// `source`), when the table holds entries of several origins: reports point there instead
     /// of at the entry. Metadata only.
     pub entry_sources: BTreeMap<String, String>,
+}
+
+impl EffectBoundaryRule {
+    /// The classes the boundary gives the parameters of its lambdas, by position:
+    /// `lambda-parameters`, or `self-type` as its first entry.
+    pub fn lambda_parameter_entries(&self) -> Vec<String> {
+        match &self.self_type {
+            Some(class) if self.lambda_parameters.is_empty() => vec![class.clone()],
+            _ => self.lambda_parameters.clone(),
+        }
+    }
 }
 
 /// `[[tool.heki.path-boundaries]]` contract for `EFF202` (experimental): the functions of `scopes`
@@ -797,6 +865,10 @@ pub struct PathBoundaryRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -818,6 +890,10 @@ pub struct ReadOnlyReturnRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// Where the contract is defined, as `"path:line"` with the path relative to the project
     /// root, when the table is generated from another file: reports point there instead of at
     /// the table. Metadata only.
@@ -851,6 +927,10 @@ pub struct InvalidationRule {
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
     /// (default): they fail the run only as `lint.fail-on` says.
     pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of
     /// `exempt-writers` that let no write go unannounced; `"ignore"` (default) does not.
     pub unused_allowances: Option<UnusedAllowances>,
@@ -999,6 +1079,10 @@ pub struct HekiConfig {
     /// by the loaders, not a `[tool.heki]` key).
     #[serde(skip)]
     pub declared: Option<Declared>,
+    /// The test files the project's pytest settings name ([`TestFiles::read`]; read at the
+    /// project root, not a `[tool.heki]` key).
+    #[serde(skip)]
+    pub test_files: TestFiles,
 }
 
 /// The members one workspace table lists (`[tool.uv.workspace]`, the `workspace` of a Hatch
@@ -1796,6 +1880,7 @@ import-probes = "report"
                 protocol_subclasses: Some(false),
                 include_overrides: None,
                 fail: None,
+                baseline: None,
                 unused_allowances: None,
                 allowance_reasons: None,
                 exempt_decorators: Vec::new(),
@@ -1822,6 +1907,7 @@ import-probes = "report"
                 protocol_subclasses: None,
                 include_overrides: None,
                 fail: None,
+                baseline: None,
                 unused_allowances: None,
                 allowance_reasons: None,
                 exempt_decorators: Vec::new(),
@@ -1835,6 +1921,7 @@ import-probes = "report"
                 name: "pure-render".into(),
                 scopes: vec!["*.render".into()],
                 self_type: None,
+                lambda_parameters: Vec::new(),
                 forbid: vec![
                     "writes-targets".into(),
                     "blocking".into(),
@@ -1856,6 +1943,7 @@ import-probes = "report"
                 unresolved: None,
                 include_overrides: None,
                 fail: None,
+                baseline: None,
                 unused_allowances: None,
                 allowance_reasons: None,
                 exempt_decorators: Vec::new(),
@@ -1874,6 +1962,7 @@ import-probes = "report"
                 include_overrides: Some(true),
                 message: Some("announce the change to the store".into()),
                 fail: None,
+                baseline: None,
                 unused_allowances: None,
                 allowance_reasons: None,
                 exempt_decorators: Vec::new(),
@@ -2101,6 +2190,7 @@ writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
             project_name: None,
             workspaces: Vec::new(),
             declared: None,
+            test_files: TestFiles::default(),
         };
         let table = toml::Table::try_from(&all).unwrap();
         let mut keys: Vec<&str> = table.keys().map(String::as_str).collect();

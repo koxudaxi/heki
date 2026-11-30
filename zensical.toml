@@ -1,6 +1,6 @@
 [project]
 site_name = "heki"
-site_description = "Static checker for Python that tracks side effects and mutations across function calls."
+site_description = "A static checker for Python, written in Rust, that follows calls across files and enforces the boundaries your project declares."
 site_url = "https://heki.koxudaxi.dev"
 repo_name = "koxudaxi/heki"
 repo_url = "https://github.com/koxudaxi/heki"

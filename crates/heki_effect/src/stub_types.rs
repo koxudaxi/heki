@@ -1,5 +1,5 @@
 //! The types the standard library's stubs declare for call results and attribute reads
-//! ([`heki_kb::StubTable`]), as receiver types: a row's type text with `Self` bound to the
+//! ([`LibraryTypes`]), as receiver types: a row's type text with `Self` bound to the
 //! receiver and `~N` to the receiver's N-th type argument. The hand catalog's result
 //! (`return_type`, its argument cases, `[[attributes]]`) answers first wherever it has one; this
 //! table answers what it leaves open. The overloads a call may run are chosen ([`Overloads`])
@@ -9,9 +9,10 @@
 //!
 //! [`MAX_UNION`]: crate::types::MAX_UNION
 
+use crate::library_types::view::LibraryTypes;
 use crate::resolver::{split_top_level, subscript};
 use crate::types::{Args, Elem, Generic, Obj, Ty, generic, generic_args};
-use heki_kb::{StubCall, StubKind, StubTable};
+use heki_kb::{StubCall, StubKind, StubLayers};
 
 /// Whether a subscript's index is a slice, which chooses among the overloads of `__getitem__`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,7 +137,7 @@ fn params(o: &Obj) -> Vec<Elem> {
 
 /// What a call `call` gives: the join of the results of the overloads `chosen` may call, of no
 /// type when it may call none of them.
-fn result(call: StubCall, binding: &Binding<'_>, chosen: Overloads) -> Option<Ty> {
+fn result(call: StubCall<'_>, binding: &Binding<'_>, chosen: Overloads) -> Option<Ty> {
     let mut joined: Option<Ty> = None;
     for alt in call.results() {
         let (condition, text) = alt.split_once(':').unwrap_or(("", alt));
@@ -159,7 +160,7 @@ fn result(call: StubCall, binding: &Binding<'_>, chosen: Overloads) -> Option<Ty
 ///
 /// [`ProjectDecls::library_view`]: crate::resolver::ProjectDecls::library_view
 fn binding<'r>(
-    stubs: &StubTable,
+    stubs: &LibraryTypes<'_>,
     class: &str,
     recv: &'r Ty,
     view: Option<&Obj>,
@@ -187,7 +188,7 @@ fn binding<'r>(
 /// What calling the library function `fqn` by name returns, or the class or static method
 /// `fqn` names on its class (`datetime.datetime.now`), `Self` being an instance of that class.
 /// An instance method is typed only with its receiver ([`method_result`]).
-pub(crate) fn function_result(stubs: &StubTable, fqn: &str) -> Option<Ty> {
+pub(crate) fn function_result(stubs: &LibraryTypes<'_>, fqn: &str) -> Option<Ty> {
     if let Some(call) = stubs.function(fqn)
         && call.kind == StubKind::Function
     {
@@ -215,7 +216,7 @@ pub(crate) fn function_result(stubs: &StubTable, fqn: &str) -> Option<Ty> {
 /// needs, `view` is the instance of a library class an instance of a project class is
 /// ([`binding`]), and `chosen` the overloads the call may run.
 pub(crate) fn method_result(
-    stubs: &StubTable,
+    stubs: &LibraryTypes<'_>,
     symbol: &str,
     recv: &Ty,
     view: Option<&Obj>,
@@ -235,7 +236,7 @@ pub(crate) fn method_result(
 }
 
 /// Whether the stubs declare what calling the library method `symbol` (`class.method`) returns.
-pub(crate) fn types_call(stubs: &StubTable, symbol: &str) -> bool {
+pub(crate) fn types_call(stubs: &LibraryTypes<'_>, symbol: &str) -> bool {
     symbol
         .rsplit_once('.')
         .is_some_and(|(class, name)| stubs.method(class, name).is_some())
@@ -246,7 +247,7 @@ pub(crate) fn types_call(stubs: &StubTable, symbol: &str) -> bool {
 /// [`ProjectDecls::followed_module_variable`], which decides when the annotation holds.
 ///
 /// [`ProjectDecls::followed_module_variable`]: crate::resolver::ProjectDecls::followed_module_variable
-pub(crate) fn module_variable(stubs: &StubTable, fqn: &str) -> Option<Obj> {
+pub(crate) fn module_variable(stubs: &LibraryTypes<'_>, fqn: &str) -> Option<Obj> {
     let unbound = Binding {
         self_ty: None,
         params: Vec::new(),
@@ -260,7 +261,7 @@ pub(crate) fn module_variable(stubs: &StubTable, fqn: &str) -> Option<Obj> {
 /// What reading the attribute or property `attr` on `recv`, an instance of the library class
 /// `class`, gives.
 pub(crate) fn attribute_result(
-    stubs: &StubTable,
+    stubs: &LibraryTypes<'_>,
     class: &str,
     attr: &str,
     recv: &Ty,
@@ -365,7 +366,7 @@ mod tests {
         let text = Ty::inst("builtins.str");
         let strip = |on_instance| {
             method_result(
-                kb.stubs(),
+                &LibraryTypes::of(&kb),
                 "builtins.str.strip",
                 &text,
                 None,
