@@ -3071,7 +3071,8 @@ pub(crate) fn names_members(text: &str) -> bool {
 }
 
 struct MergedReport<'u> {
-    unit: &'u ModuleUnit<'u>,
+    /// The file the report is in.
+    path: &'u Path,
     message: String,
     /// The target's place in its contract's configuration ([`Named::rank`]).
     rank: usize,
@@ -3105,7 +3106,7 @@ impl<'u, K: Ord> MergedReports<'u, K> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add(
         &mut self,
-        unit: &'u ModuleUnit<'u>,
+        file: &'u Path,
         func: &FuncKey,
         span: Span,
         (key, name): (K, Named<'_>),
@@ -3118,7 +3119,7 @@ impl<'u, K: Ord> MergedReports<'u, K> {
             .reports
             .entry((func.clone(), span, key, name.target.to_owned()))
             .or_insert_with(|| MergedReport {
-                unit,
+                path: file,
                 message: message(),
                 rank: name.rank,
                 named: name.named.to_owned(),
@@ -3246,10 +3247,10 @@ impl<'u, K: Ord> MergedReports<'u, K> {
                 .collect();
             let found = examples.found_for(key, target, &r.named);
             let (help, allowed) = contract_help(r.note.as_deref(), (who, &r.named), &found);
-            if let Some(d) = cx.emit(
+            if let Some(d) = cx.emit_in(
                 out,
                 code,
-                r.unit,
+                r.path,
                 *span,
                 &func.qualname,
                 target.clone(),
@@ -3753,7 +3754,7 @@ fn inventory_declarations<'c>(
                             &rule.label,
                         );
                         reports.add(
-                            unit,
+                            &unit.input.path,
                             &judged,
                             span,
                             (r, name),
@@ -3851,7 +3852,16 @@ fn named_writes<'c>(
                     let span = r.span(a.span);
                     let chain = || r.chain.clone();
                     let (n, note) = ((contract, name), rule.note);
-                    reports.add(unit, &r.func, span, n, sites, note, message, chain);
+                    reports.add(
+                        &unit.input.path,
+                        &r.func,
+                        span,
+                        n,
+                        sites,
+                        note,
+                        message,
+                        chain,
+                    );
                 };
                 let group = (contract, k, named.clone());
                 groups.report(reports, group, (key.fqn(), a.span), walk, add);
@@ -4153,7 +4163,7 @@ pub(crate) fn mut201(
                             contract: r,
                         };
                         reports.add(
-                            unit,
+                            &unit.input.path,
                             &judged,
                             span,
                             (r, name),
@@ -6359,7 +6369,7 @@ fn add_read_report<'c>(
     r: &DelegatedReport,
     sites: Sites,
 ) {
-    let Some(unit) = cx.index.file_of(&r.func).and_then(|p| cx.unit(p)) else {
+    let Some(file) = cx.index.file_of(&r.func) else {
         return;
     };
     let (contract, rank, target) = read.target;
@@ -6384,7 +6394,7 @@ fn add_read_report<'c>(
     };
     let chain = || r.chain.clone();
     reports.add(
-        unit,
+        file,
         &r.func,
         r.span(read.span),
         (contract, name),

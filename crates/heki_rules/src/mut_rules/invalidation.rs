@@ -115,7 +115,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
                     contract: usize::from(u.contract),
                 };
                 merged[usize::from(u.contract)].add(
-                    unit,
+                    &unit.input.path,
                     key,
                     u.span,
                     (report_target.clone(), name),

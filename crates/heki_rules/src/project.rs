@@ -1584,6 +1584,7 @@ impl Indexed {
             },
             runtime: env.runtime,
             allowance_uses,
+            project_reports: None,
         };
         check_project(units, cfg, &env.kb, index, &self.selection, &extras)
     }
