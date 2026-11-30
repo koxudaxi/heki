@@ -1098,6 +1098,7 @@ impl SourceRootTrial<'_> {
                 source_roots: with.clone(),
                 member_packages: Vec::new(),
                 root_is_package: false,
+                build_script: false,
             };
             let next = Names::under(self.tree, &layout);
             let prev = block.names.as_ref().unwrap_or(self.current);

@@ -179,6 +179,11 @@ pub struct SemanticModel {
     /// ([`Self::in_type_checking`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub type_checking: Vec<Span>,
+    /// The outermost bodies of `if __name__ == "__main__":` clauses, in source order: code
+    /// that runs only when the module runs as a script (`python -m`), never when it is
+    /// imported ([`Self::in_main_guard`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub main_guard: Vec<Span>,
 }
 
 /// The function scopes of a module by where the names of their parameters end, sorted
@@ -199,6 +204,13 @@ impl SemanticModel {
     pub fn in_type_checking(&self, at: u32) -> bool {
         let i = self.type_checking.partition_point(|s| s.end <= at);
         self.type_checking.get(i).is_some_and(|s| s.start <= at)
+    }
+
+    /// Whether the code at offset `at` stands under `if __name__ == "__main__":`
+    /// ([`Self::main_guard`]).
+    pub fn in_main_guard(&self, at: u32) -> bool {
+        let i = self.main_guard.partition_point(|s| s.end <= at);
+        self.main_guard.get(i).is_some_and(|s| s.start <= at)
     }
 
     fn scope(&self, id: ScopeId) -> Option<&Scope> {
@@ -449,6 +461,7 @@ struct Analyzer<'a> {
     has_star_import: bool,
     star_imports: Vec<StarImport>,
     type_checking: Vec<Span>,
+    main_guard: Vec<Span>,
     /// Target names of every PEP 709 inlined comprehension, by region index.
     comp_regions: Vec<FxHashSet<String>>,
     /// The parts of the `try` statements around the statement being visited.
@@ -507,6 +520,7 @@ impl<'a> Analyzer<'a> {
             has_star_import: false,
             star_imports: Vec::new(),
             type_checking: Vec::new(),
+            main_guard: Vec::new(),
             comp_regions: Vec::new(),
             try_parts: Vec::new(),
             lazy_listing: Vec::new(),
@@ -942,6 +956,15 @@ impl<'a> Analyzer<'a> {
                         self.runtime_guard_value(t)
                     });
                     self.in_type_checking = prev_tc || !reached_at_runtime || value == Some(false);
+                    let nested = |s: &Span| s.end > body_start(body);
+                    if test.is_some_and(is_main_guard)
+                        && !self.main_guard.last().is_some_and(nested)
+                        && let (Some(first), Some(last)) = (body.first(), body.last())
+                    {
+                        let (start, end) = (first.range().start(), last.range().end());
+                        self.main_guard
+                            .push(Span::from(heki_ast::TextRange::new(start, end)));
+                    }
                     if self.in_type_checking
                         && !prev_tc
                         && let (Some(first), Some(last)) = (body.first(), body.last())
@@ -1668,7 +1691,28 @@ impl<'a> Analyzer<'a> {
             classes: self.classes,
             star_imports: self.star_imports,
             type_checking: self.type_checking,
+            main_guard: self.main_guard,
         }
+    }
+}
+
+/// The start of the first statement of `body` (0 when it is empty).
+fn body_start(body: &[Stmt]) -> u32 {
+    body.first().map_or(0, |stmt| stmt.range().start().to_u32())
+}
+
+/// `__name__ == "__main__"`, either way round: true only when the module runs as a script.
+fn is_main_guard(test: &Expr) -> bool {
+    let Expr::Compare(compare) = test else {
+        return false;
+    };
+    let is_name = |e: &Expr| matches!(e, Expr::Name(n) if n.id.as_str() == "__name__");
+    let is_main = |e: &Expr| matches!(e, Expr::StringLiteral(s) if s.value.to_str() == "__main__");
+    match (&*compare.ops, &*compare.operands) {
+        ([ast::CmpOp::Eq], [left, right]) => {
+            (is_name(left) && is_main(right)) || (is_main(left) && is_name(right))
+        }
+        _ => false,
     }
 }
 

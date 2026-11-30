@@ -1340,6 +1340,8 @@ pkg/fixtures.py:1:19: IMP301 [heuristic] `<module>` imports `faker` while `pkg.f
 Found 2 diagnostic(s) in 5 file(s).
 ```
 
+`IMP104` leaves out an import under `if __name__ == "__main__":`, which runs only when the module runs as a script, and gives no report in a project with a `setup.py` at its root, which may ship any file and which heki does not read. An import that importing the package module runs on every load (in the module body, on every path, not lazy) leaves no premise of its claim open; one in a function, a lazy import, or one on a branch stays heuristic for that reason, and its message says it "may run" while the module loads.
+
 heki matches a module to its distribution by name (`PyYAML` provides `yaml`, `Pillow` provides `PIL`). For any other module, `module-distributions` in `[tool.heki.imports]` says which distribution provides it.
 
 ## 🧱 Architecture import boundaries

@@ -54,8 +54,10 @@ pub fn is_test_module(rel_path: &str) -> bool {
 /// package is named like the project (`[project] name`, normalized) or named by the build
 /// backend's settings ([`heki_env::Declared::packages`]): it is the package's code, or, as a
 /// test module, [`CodeKind::PackageTest`]. Outside every source root of a src layout, and a
-/// test module outside the package's tree, it is development code. Anything else is open: a
-/// workspace's members, and a flat layout whose packages are named nowhere heki reads.
+/// test module outside the package's tree, it is development code, unless a `setup.py` at the
+/// project root ([`ModuleLayout::build_script`]) may ship it (`packages=find_packages()` finds
+/// `tests/`). Anything else is open: a workspace's members, and a flat layout whose packages
+/// are named nowhere heki reads.
 pub fn code_kind(
     rel_path: &str,
     module: &str,
@@ -64,7 +66,11 @@ pub fn code_kind(
 ) -> CodeKind {
     let test = is_test_module(rel_path);
     let in_package = match package_tree(rel_path, module, layout, cfg) {
-        Some(in_package) => in_package,
+        Some(true) => true,
+        // heki does not read the script, so it cannot tell that the distribution leaves the
+        // file out.
+        _ if layout.build_script => return CodeKind::Open,
+        Some(false) => false,
         None if test => false,
         None => return CodeKind::Open,
     };
@@ -198,6 +204,7 @@ mod tests {
             source_roots: roots.iter().map(|r| (*r).to_owned()).collect(),
             member_packages: members.iter().map(|r| (*r).to_owned()).collect(),
             root_is_package: false,
+            build_script: false,
         };
         let cfg = HekiConfig {
             project_name: Some("Acme-Core".to_owned()),
@@ -254,6 +261,29 @@ mod tests {
             code_kind("acme/io.py", "acme.io", &flat, &HekiConfig::default()),
             CodeKind::Open
         );
+        // A `setup.py` may ship anything outside the trees heki knows.
+        let scripted = |layout: &ModuleLayout| ModuleLayout {
+            build_script: true,
+            ..layout.clone()
+        };
+        for (path, module, layout, kind) in [
+            ("src/acme/io.py", "acme.io", &src, CodeKind::Package),
+            ("tests/test_io.py", "tests.test_io", &src, CodeKind::Open),
+            (
+                "scripts/release.py",
+                "scripts.release",
+                &src,
+                CodeKind::Open,
+            ),
+            ("acme_core/io.py", "acme_core.io", &flat, CodeKind::Package),
+            ("tests/helpers.py", "tests.helpers", &flat, CodeKind::Open),
+        ] {
+            assert_eq!(
+                code_kind(path, module, &scripted(layout), &cfg),
+                kind,
+                "{path}"
+            );
+        }
         assert_eq!(CodeKind::Development.as_str(), "development");
         assert_eq!(CodeKind::PackageTest.as_str(), "package test");
     }
