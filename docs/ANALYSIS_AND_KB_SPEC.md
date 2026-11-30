@@ -3685,7 +3685,12 @@ test module (`code_kind::is_test_module`: under `tests/` or `test/`, `test_*.py`
 `resolver::Asker`), because a test's store or patch never runs in production. Its stores into
 another module's globals stay out of the production facts too (`StoresElsewhere`, the grown
 globals). A test calling a production function that calls the patched name gets that function's
-production summary. The receivers are typed there before inference: by an import, as the class of
+production summary. The values a module's code reads take the same `Asker`
+(`ProjectDecls::rebound_elsewhere`, `grown_elsewhere`, `changed_elsewhere`): a module constant (a
+string, a number, a file, a path), a small display, or a table that a test module rebinds is no
+constant for test code and stays one for production code. Facts the declarations keep for every
+reader at once (class constants and aliases, field values, stored capacities) count production
+rebindings only. The receivers are typed there before inference: by an import, as the class of
 the fixture a parameter of that name receives (`monkeypatch`, `mocker`), through the
 `[[attributes]]` rows on the way (`mocker.patch.object`), and a receiver of a class heki cannot
 name yet (`swap(mp)`, `MonkeyPatch.context() as mp`) by every row of the method's name, which

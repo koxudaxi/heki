@@ -334,3 +334,60 @@ fn a_patch_of_another_object_keeps_the_single_target() {
         assert_eq!(got, eff101(ALL), "{name}");
     }
 }
+
+/// `pkg.settings.QUIET` is `0`, a sleep of no time, until some module binds it again; the
+/// production coroutine reads it on line 7 of `pkg/use.py`, the test on line 7 of
+/// `tests/test_use.py`.
+fn constant_project(name: &str, conftest: &str, production: &str) -> Project {
+    let read = "import time\n\nfrom pkg import settings\n\n\nasync def ";
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"rebinds\"\nversion = \"0\"\ndependencies = [\"pytest\"]\n\n[tool.heki.lint]\nrelax-async-in-tests = false\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/settings.py", "QUIET = 0\n")
+    .write(
+        "pkg/use.py",
+        &format!("{read}quiet():\n    time.sleep(settings.QUIET)\n"),
+    )
+    .write("pkg/patching.py", &format!("from pkg import settings\n\n\n{production}"))
+    .write("tests/__init__.py", "")
+    .write("tests/conftest.py", &format!("from pkg import settings\n\n\n{conftest}"))
+    .write(
+        "tests/test_use.py",
+        &format!("{read}test_quiet():\n    time.sleep(settings.QUIET)\n"),
+    );
+    p
+}
+
+#[test]
+fn a_test_rebinding_changes_a_constant_for_test_code_alone() {
+    assert_eq!(found(&constant_project("constant_kept", "", "")), []);
+    let in_tests = eff101(&[("tests/test_use.py", 7, "exact")]);
+    for (name, conftest) in [
+        (
+            "constant_assigned_in_tests",
+            "def louder():\n    settings.QUIET = 1\n",
+        ),
+        (
+            "constant_patched_in_tests",
+            "def louder(monkeypatch):\n    monkeypatch.setattr(settings, \"QUIET\", 1)\n",
+        ),
+    ] {
+        assert_eq!(
+            found(&constant_project(name, conftest, "")),
+            in_tests,
+            "{name}"
+        );
+    }
+    let everywhere = eff101(&[
+        ("pkg/use.py", 7, "exact"),
+        ("tests/test_use.py", 7, "exact"),
+    ]);
+    let production = "def louder():\n    settings.QUIET = 1\n";
+    assert_eq!(
+        found(&constant_project("constant_assigned", "", production)),
+        everywhere
+    );
+}

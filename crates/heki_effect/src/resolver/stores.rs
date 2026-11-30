@@ -9,9 +9,9 @@
 //! joined where the type is read ([`ModuleDecls::stores_elsewhere`], [`Elsewhere`]).
 
 use super::{
-    AttrStore, ClassBinding, ClassDecl, ModuleDecls, ProjectDecls, StoreDependency, StoreFallbacks,
-    StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, aliases_of,
-    is_any_callable, is_summarized_function, kept_in_declarations, note, of_any_class,
+    Asker, AttrStore, ClassBinding, ClassDecl, ModuleDecls, ProjectDecls, StoreDependency,
+    StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx,
+    aliases_of, is_any_callable, is_summarized_function, kept_in_declarations, note, of_any_class,
     self_aliases,
 };
 use crate::ModuleInput;
@@ -631,7 +631,7 @@ impl<'p> Unfixed<'p> {
             .map(|star| {
                 let exports = super::star_import_module(input, star).and_then(|module| {
                     let all = format!("{module}.__all__");
-                    let fixed = !project.grown_elsewhere(&all);
+                    let fixed = !project.grown_elsewhere(&all, Asker::of(input.test_module));
                     project
                         .module(&module)?
                         .exports
@@ -4097,11 +4097,11 @@ impl ProjectDecls {
     /// The entries of the table the global `fqn` holds ([`ModuleDecls::tables`]), through
     /// re-exports, unless another module stores into the name or changes its object in place
     /// (`ModuleDecls::stores_elsewhere`), or rebinds it.
-    pub(crate) fn table(&self, fqn: &str) -> Option<&[(Box<str>, Option<Ty>)]> {
+    pub(crate) fn table(&self, fqn: &str, asker: Asker) -> Option<&[(Box<str>, Option<Ty>)]> {
         let fqn = self.canonical_value(fqn)?;
         let (m, name) = self.split_module(&fqn)?;
         let entries = m.tables.get(name)?;
-        let touched = self.global_stored_elsewhere(m, &fqn) || self.rebound_elsewhere(&fqn);
+        let touched = self.global_stored_elsewhere(m, &fqn) || self.rebound_elsewhere(&fqn, asker);
         (!touched).then_some(&**entries)
     }
 

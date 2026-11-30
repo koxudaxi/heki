@@ -355,9 +355,11 @@ impl<'a, 'c> Sizes<'a, 'c> {
                     Some(_) => self.import_of(inst)?.to_owned(),
                     None => format!("{}.{name}", self.tcx.module_name()),
                 };
-                decls.small_global(&fqn).cloned()
+                decls.small_global(&fqn, self.tcx.asker()).cloned()
             }
-            InstKind::Import { .. } => decls.small_global(self.import_of(inst)?).cloned(),
+            InstKind::Import { .. } => {
+                (decls.small_global(self.import_of(inst)?, self.tcx.asker())).cloned()
+            }
             InstKind::AttrLoad { obj, attr, .. } => {
                 match self.types.get(obj).cloned().or_else(|| self.imported(*obj)) {
                     // A class attribute read through the class (`cls.order`).
@@ -365,7 +367,8 @@ impl<'a, 'c> Sizes<'a, 'c> {
                         decls.small_attr(&class, attr)
                     }
                     Some(Val::Ref(module)) => {
-                        decls.small_global(&format!("{module}.{attr}")).cloned()
+                        let fqn = format!("{module}.{attr}");
+                        decls.small_global(&fqn, self.tcx.asker()).cloned()
                     }
                     Some(Val::Inst(class, _)) => decls.small_attr(&class, attr),
                     _ => None,

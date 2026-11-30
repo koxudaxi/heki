@@ -11,9 +11,9 @@ use super::binding::{self, Arguments, Bound};
 use super::sentinels::{init_left_on, module_read, named_value};
 use super::stores::{AttrName, AttrOp, attr_op};
 use super::{
-    CHA_CANDIDATE_LIMIT, ClassBinding, FunctionDecl, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES,
-    PassedFlag, ProjectDecls, ReadOnlyKind, Symbol, TypeCtx, dataclass_decorator, decorator_parts,
-    note, qualifiers, unquote,
+    Asker, CHA_CANDIDATE_LIMIT, ClassBinding, FunctionDecl, ModuleDecls, NAMED_TUPLE_BASES,
+    PLAIN_BASES, PassedFlag, ProjectDecls, ReadOnlyKind, Symbol, TypeCtx, dataclass_decorator,
+    decorator_parts, note, qualifiers, unquote,
 };
 use crate::ModuleInput;
 use crate::infer::Inferred;
@@ -696,7 +696,7 @@ impl ProjectDecls {
             (!d.members.contains(attr) || !d.properties.contains(attr) && binding_is_field())
                 && !stored
                 && !self.stores_any_attr(c, d)
-                && !self.rebound_elsewhere(&format!("{c}.{attr}"))
+                && !self.rebound_elsewhere(&format!("{c}.{attr}"), Asker::Production)
         })
     }
 
@@ -2899,7 +2899,7 @@ impl ProjectDecls {
                     && self.own_method(c, attr).is_none()
                     && self.class_aliases(c, attr).is_none()
                     && !self.stores_any_attr(c, d)
-                    && !self.rebound_elsewhere(&format!("{c}.{attr}"))
+                    && !self.rebound_elsewhere(&format!("{c}.{attr}"), Asker::Production)
             })
         })
     }

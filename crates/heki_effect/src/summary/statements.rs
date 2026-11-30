@@ -404,7 +404,7 @@ impl Extractor<'_> {
     fn fixed<'t, T>(&self, name: &str, table: &'t BTreeMap<String, T>) -> Option<&'t T> {
         let entry = table.get(name)?;
         let fqn = format!("{}.{name}", self.cx.module_name());
-        (!self.cx.project.rebound_elsewhere(&fqn)).then_some(entry)
+        (!self.cx.project.rebound_elsewhere(&fqn, self.cx.asker())).then_some(entry)
     }
 
     /// The constants of this module (`ModuleIr::constants`).

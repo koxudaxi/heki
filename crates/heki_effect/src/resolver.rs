@@ -1434,7 +1434,10 @@ impl FunctionDecl {
     /// rebinds a global it was inferred from ([`ReturnFact::ty_globals`]).
     pub(crate) fn inferred_return(&self, project: &ProjectDecls) -> Option<&Ty> {
         let r = self.returns.as_deref()?;
-        let rebound = r.ty_globals.iter().any(|g| project.rebound_elsewhere(g));
+        let rebound = r
+            .ty_globals
+            .iter()
+            .any(|g| project.rebound_elsewhere(g, Asker::Production));
         r.ty.as_ref().filter(|_| !rebound)
     }
 
@@ -3550,6 +3553,17 @@ pub enum Asker {
     Tests,
 }
 
+impl Asker {
+    /// The code of a module that is a test module as `test_module` says.
+    pub fn of(test_module: bool) -> Self {
+        if test_module {
+            Self::Tests
+        } else {
+            Self::Production
+        }
+    }
+}
+
 /// What a project name of a definition holds where code reads it ([`ProjectDecls::name_holds`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NameHolds {
@@ -4068,28 +4082,26 @@ impl ProjectDecls {
     }
 
     /// Whether another project module may grow or rebinds the module global `fqn` (a display
-    /// its own module fixes is then fixed no longer).
-    pub fn grown_elsewhere(&self, fqn: &str) -> bool {
+    /// its own module fixes is then fixed no longer), for a read in the code `asker` names.
+    pub fn grown_elsewhere(&self, fqn: &str, asker: Asker) -> bool {
         let fqn = self.canonical(fqn);
         self.read(|k| note(&mut k.grown_globals, &fqn));
-        self.grown_elsewhere.contains(&fqn) || self.rebound_by_getattr(&fqn)
+        self.grown_elsewhere.contains(&fqn) || self.rebound_elsewhere_canonical(&fqn, asker)
     }
 
     /// Whether another project module rebinds or deletes the module global `fqn` (a string
-    /// its own module binds once is then no constant).
-    pub fn rebound_elsewhere(&self, fqn: &str) -> bool {
-        let fqn = self.canonical(fqn);
-        self.read(|k| note(&mut k.grown_globals, &fqn));
-        self.rebound_elsewhere.contains(&fqn) || self.rebound_by_getattr(&fqn)
+    /// its own module binds once is then no constant), for a read in the code `asker` names.
+    pub fn rebound_elsewhere(&self, fqn: &str, asker: Asker) -> bool {
+        self.rebound_elsewhere_canonical(&self.canonical(fqn), asker)
     }
 
     /// Whether another project module may rebind the constant `fqn` of a module or a class:
     /// it rebinds the name, which type checkers hold a constant declared `Final` to
     /// (`rebindable`: not declared so), or calls the `__getattr__` of the constant's module,
     /// which binds any global it is given ([`Self::rebound_by_getattr`]).
-    pub fn constant_rebound(&self, fqn: &str, rebindable: bool) -> bool {
+    pub fn constant_rebound(&self, fqn: &str, rebindable: bool, asker: Asker) -> bool {
         if rebindable {
-            return self.rebound_elsewhere(fqn);
+            return self.rebound_elsewhere(fqn, asker);
         }
         self.rebound_by_getattr(&self.canonical(fqn))
     }
@@ -4115,7 +4127,9 @@ impl ProjectDecls {
             (self.split_module(fqn)).is_some_and(|(m, _)| self.global_rebound_by_store(m, fqn))
         };
         let canonical = self.canonical(&fqn);
-        self.rebound_elsewhere(&fqn) || stored(&fqn) || (canonical != fqn && stored(&canonical))
+        self.rebound_elsewhere(&fqn, Asker::Production)
+            || stored(&fqn)
+            || (canonical != fqn && stored(&canonical))
     }
 
     /// [`Self::rebound_elsewhere`] of `fqn`, canonical as it is (an attribute of a class along
@@ -4292,12 +4306,12 @@ impl ProjectDecls {
 
     /// Whether another project module may change what the module global `fqn` holds: grow it
     /// or rebind it, or only rebind it when it holds `display` and that is a tuple or a
-    /// string.
-    pub fn changed_elsewhere(&self, fqn: &str, display: &SmallDisplay) -> bool {
+    /// string. For a read in the code `asker` names.
+    pub fn changed_elsewhere(&self, fqn: &str, display: &SmallDisplay, asker: Asker) -> bool {
         if display.is_immutable() {
-            self.rebound_elsewhere(fqn)
+            self.rebound_elsewhere(fqn, asker)
         } else {
-            self.grown_elsewhere(fqn)
+            self.grown_elsewhere(fqn, asker)
         }
     }
 
@@ -5140,22 +5154,22 @@ impl ProjectDecls {
 
     /// The value of the number or boolean constant `fqn` (`pkg.settings.PAUSE`), through
     /// re-exports ([`Self::canonical_value`]), unless another module rebinds it.
-    pub fn literal_constant(&self, fqn: &str) -> Option<LiteralValue> {
+    pub fn literal_constant(&self, fqn: &str, asker: Asker) -> Option<LiteralValue> {
         let fqn = self.canonical_value(fqn)?;
         let (m, rest) = self.split_module(&fqn)?;
         let constant = m.literal_constants.get(rest)?;
-        (!self.constant_rebound(&fqn, constant.rebindable))
+        (!self.constant_rebound(&fqn, constant.rebindable, asker))
             .then(|| literal_value(&constant.value))
             .flatten()
     }
 
     /// Whether the module constant `fqn` names a file ([`ModuleDecls::file_constants`]),
     /// through re-exports, unless another module rebinds it.
-    pub fn file_constant(&self, fqn: &str) -> bool {
+    pub fn file_constant(&self, fqn: &str, asker: Asker) -> bool {
         self.canonical_value(fqn).is_some_and(|fqn| {
             self.split_module(&fqn)
                 .is_some_and(|(m, rest)| m.file_constants.contains(rest))
-                && !self.constant_rebound(&fqn, true)
+                && !self.constant_rebound(&fqn, true, asker)
         })
     }
 
@@ -5163,12 +5177,12 @@ impl ProjectDecls {
     /// re-exports, unless another module rebinds it.
     /// A constant built from another module's is placed on that one's path, through at most
     /// [`MAX_CONSTANT_HOPS`] constants.
-    pub fn path_constant(&self, fqn: &str) -> Option<SymPath> {
+    pub fn path_constant(&self, fqn: &str, asker: Asker) -> Option<SymPath> {
         let mut fqn = fqn.to_owned();
         let mut pending: Vec<SymPath> = Vec::new();
         for _ in 0..=MAX_CONSTANT_HOPS {
             let canonical = self.canonical_value(&fqn)?;
-            if self.constant_rebound(&canonical, true) {
+            if self.constant_rebound(&canonical, true, asker) {
                 return None;
             }
             let (m, rest) = self.split_module(&canonical)?;
@@ -5186,24 +5200,24 @@ impl ProjectDecls {
 
     /// The value of the string constant `fqn` (`pkg.keys.KEY`, `pkg.model.Model.KEY`), through
     /// re-exports and aliases ([`Self::constant_value`]).
-    pub fn str_constant(&self, fqn: &str) -> Option<&str> {
-        self.constant_value(fqn)?.text()
+    pub fn str_constant(&self, fqn: &str, asker: Asker) -> Option<&str> {
+        self.constant_value(fqn, asker)?.text()
     }
 
     /// The texts of the items of the tuple constant `fqn` (`pkg.keys.RECORDS`), through
     /// re-exports and aliases ([`Self::constant_value`]), when each item is a string constant.
-    pub fn str_tuple(&self, fqn: &str) -> Option<Vec<&str>> {
-        self.tuple_texts(self.constant_value(fqn)?)
+    pub fn str_tuple(&self, fqn: &str, asker: Asker) -> Option<Vec<&str>> {
+        self.tuple_texts(self.constant_value(fqn, asker)?, asker)
     }
 
     /// The texts of the items of `value` when it is a tuple of string constants.
-    fn tuple_texts<'s>(&'s self, value: &'s StrValue) -> Option<Vec<&'s str>> {
+    fn tuple_texts<'s>(&'s self, value: &'s StrValue, asker: Asker) -> Option<Vec<&'s str>> {
         let StrValue::Tuple(items) = value else {
             return None;
         };
         (items.iter())
             .map(|item| match item {
-                StrValue::Alias(fqn) => self.str_constant(fqn),
+                StrValue::Alias(fqn) => self.str_constant(fqn, asker),
                 item => item.text(),
             })
             .collect()
@@ -5212,12 +5226,12 @@ impl ProjectDecls {
     /// What the constant `fqn` is bound to, a text or a tuple, through re-exports
     /// ([`Self::canonical_value`]) and constants bound to other constants (at most
     /// `MAX_ALIAS_CHASE` steps).
-    fn constant_value(&self, fqn: &str) -> Option<&StrValue> {
+    fn constant_value(&self, fqn: &str, asker: Asker) -> Option<&StrValue> {
         let mut cur = self.canonical_value(fqn)?;
         for _ in 0..MAX_ALIAS_CHASE {
             let (m, rest) = self.split_module(&cur)?;
             let constant = m.str_constants.get(rest)?;
-            if self.constant_rebound(&cur, constant.rebindable) {
+            if self.constant_rebound(&cur, constant.rebindable, asker) {
                 return None;
             }
             match &constant.value {
@@ -5392,7 +5406,7 @@ impl ProjectDecls {
         for c in &family {
             let decl = self.class(c).expect("a project class has a declaration");
             let defined = decl.members.contains(attr) || decl.rebound_attrs.contains(attr);
-            let elsewhere = self.rebound_elsewhere(&format!("{c}.{attr}"));
+            let elsewhere = self.rebound_elsewhere(&format!("{c}.{attr}"), Asker::Production);
             match decl.attr_capacities.get(attr) {
                 Some(stored) if !elsewhere => out.push(stored.clone()),
                 None if !defined && !elsewhere => {}
@@ -5409,7 +5423,7 @@ impl ProjectDecls {
         let stored = self
             .split_module(&fqn)
             .and_then(|(m, rest)| m.global_capacities.get(rest))
-            .filter(|_| !self.rebound_elsewhere(&fqn));
+            .filter(|_| !self.rebound_elsewhere(&fqn, Asker::Production));
         stored.cloned().unwrap_or_else(CapacityOf::unknown)
     }
 
@@ -5423,12 +5437,12 @@ impl ProjectDecls {
         let defines = |c: &str| {
             self.class(c)
                 .is_some_and(|d| d.members.contains(attr) || d.rebound_attrs.contains(attr))
-                || self.rebound_elsewhere(&format!("{c}.{attr}"))
+                || self.rebound_elsewhere(&format!("{c}.{attr}"), Asker::Production)
         };
         let class = self.canonical(class);
         let owner = self.mro(&class).iter().find(|m| defines(m))?.clone();
         let fqn = format!("{owner}.{attr}");
-        let value = self.str_constant(&fqn)?;
+        let value = self.str_constant(&fqn, Asker::Production)?;
         let defaults = self.field_defaults(&owner);
         let field = self.declares_field(&fqn) && defaults != FieldDefaults::NoFields;
         if field && (read == ConstantRead::Instance || defaults == FieldDefaults::Replaced) {
@@ -5741,11 +5755,11 @@ impl ProjectDecls {
     /// (`ModuleDecls::small_globals`), through re-exports ([`Self::canonical_value`]), when no
     /// other module changes it
     /// ([`Self::changed_elsewhere`]).
-    pub fn small_global(&self, fqn: &str) -> Option<&SmallDisplay> {
+    pub fn small_global(&self, fqn: &str, asker: Asker) -> Option<&SmallDisplay> {
         let fqn = self.canonical_value(fqn)?;
         let (m, rest) = self.split_module(&fqn)?;
         let display = m.small_globals.get(rest)?;
-        (!self.changed_elsewhere(&fqn, display)).then_some(display)
+        (!self.changed_elsewhere(&fqn, display, asker)).then_some(display)
     }
 
     /// The small display attribute `attr` of an instance of the project class `class` holds:
@@ -5894,7 +5908,7 @@ impl ProjectDecls {
             if d.custom_metaclass
                 || d.members.contains("__call__")
                 || d.rebound_attrs.contains("__call__")
-                || self.rebound_elsewhere(&format!("{c}.__call__"))
+                || self.rebound_elsewhere(&format!("{c}.__call__"), Asker::Production)
             {
                 return true;
             }
@@ -6570,7 +6584,8 @@ impl ProjectDecls {
     pub fn object_sentinel(&self, fqn: &str) -> Option<String> {
         let fqn = self.canonical_value(fqn)?;
         let (m, rest) = self.split_module(&fqn)?;
-        (m.object_sentinels.contains(rest) && !self.rebound_elsewhere(&fqn)).then_some(fqn)
+        (m.object_sentinels.contains(rest) && !self.rebound_elsewhere(&fqn, Asker::Production))
+            .then_some(fqn)
     }
 
     /// The `object()` sentinels the code of the project class `class` itself puts in the
@@ -8133,7 +8148,7 @@ impl ProjectDecls {
             if named.annotated || !named.held.is_empty() || stored {
                 return None;
             }
-            if self.rebound_elsewhere(&format!("{c}.{attr}"))
+            if self.rebound_elsewhere(&format!("{c}.{attr}"), Asker::Production)
                 || self.attr_read(&class, attr).runs_hook(false)
             {
                 return None;
@@ -13091,12 +13106,8 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
 
 impl<'a> TypeCtx<'a> {
     /// The code the module's calls are in, for R1 ([`Asker`]).
-    pub(crate) fn asker(&self) -> Asker {
-        if self.module.test_module {
-            Asker::Tests
-        } else {
-            Asker::Production
-        }
+    pub fn asker(&self) -> Asker {
+        Asker::of(self.module.test_module)
     }
 
     /// Whether nested functions of the module's function `qualname` capture its variable
@@ -13316,7 +13327,7 @@ impl<'a> TypeCtx<'a> {
             Some(_) => self.module.fixed_import(name)?.clone(),
             None => format!("{}.{name}", self.module.module_name),
         };
-        self.project.literal_constant(&fqn)
+        self.project.literal_constant(&fqn, self.asker())
     }
 
     /// The value of the module-level string constant `name` read inside this module: one of
@@ -13329,7 +13340,8 @@ impl<'a> TypeCtx<'a> {
     /// The texts of the items of the module-level tuple constant `name` read inside this
     /// module, of its own or one it imports, as [`Self::global_str`] reads a string.
     pub fn global_str_tuple(&self, name: &str) -> Option<Vec<&'a str>> {
-        self.project.tuple_texts(self.global_constant(name)?)
+        self.project
+            .tuple_texts(self.global_constant(name)?, self.asker())
     }
 
     /// What the module-level constant `name` read inside this module is bound to
@@ -13337,19 +13349,21 @@ impl<'a> TypeCtx<'a> {
     fn global_constant(&self, name: &str) -> Option<&'a StrValue> {
         let Some(constant) = self.module.str_constants.get(name) else {
             return match self.project.star_binding(self.module, name) {
-                StarBinding::Bound { target, .. } => self.project.constant_value(&target),
+                StarBinding::Bound { target, .. } => {
+                    self.project.constant_value(&target, self.asker())
+                }
                 _ => self
                     .module
                     .fixed_import(name)
-                    .and_then(|fqn| self.project.constant_value(fqn)),
+                    .and_then(|fqn| self.project.constant_value(fqn, self.asker())),
             };
         };
         let fqn = || format!("{}.{name}", self.module.module_name);
-        if self.project.constant_rebound(&fqn(), constant.rebindable) {
+        if (self.project).constant_rebound(&fqn(), constant.rebindable, self.asker()) {
             return None;
         }
         match &constant.value {
-            StrValue::Alias(next) => self.project.constant_value(next),
+            StrValue::Alias(next) => self.project.constant_value(next, self.asker()),
             value => Some(value),
         }
     }
@@ -14379,7 +14393,7 @@ impl<'a> TypeCtx<'a> {
     fn global_read_str(&self, read: GlobalRead<'_>) -> Option<&'a str> {
         match read {
             GlobalRead::Own(name) => self.global_str(name),
-            GlobalRead::Other(fqn) => self.project.str_constant(&fqn),
+            GlobalRead::Other(fqn) => self.project.str_constant(&fqn, self.asker()),
         }
     }
 
@@ -14388,7 +14402,7 @@ impl<'a> TypeCtx<'a> {
     pub(crate) fn global_read_str_tuple(&self, read: GlobalRead<'_>) -> Option<Vec<&'a str>> {
         match read {
             GlobalRead::Own(name) => self.global_str_tuple(name),
-            GlobalRead::Other(fqn) => self.project.str_tuple(&fqn),
+            GlobalRead::Other(fqn) => self.project.str_tuple(&fqn, self.asker()),
         }
     }
 
@@ -14410,7 +14424,7 @@ impl<'a> TypeCtx<'a> {
             Some(GlobalRead::Other(fqn)) => Some(fqn),
             None => None,
         };
-        fqn.is_some_and(|fqn| self.project.file_constant(&fqn))
+        fqn.is_some_and(|fqn| self.project.file_constant(&fqn, self.asker()))
     }
 
     /// The path of the module constant the read `inst` gives (as for [`Self::module_constant`],
@@ -14427,7 +14441,7 @@ impl<'a> TypeCtx<'a> {
             },
             GlobalRead::Other(fqn) => fqn,
         };
-        self.project.path_constant(&fqn)
+        self.project.path_constant(&fqn, self.asker())
     }
 
     /// The text of the module string constant the read `inst` gives
@@ -14452,9 +14466,9 @@ impl<'a> TypeCtx<'a> {
             GlobalRead::Own(name) => self.global_literal(name),
             GlobalRead::Other(fqn) => self
                 .project
-                .str_constant(&fqn)
+                .str_constant(&fqn, self.asker())
                 .map(|text| LiteralValue::Str(text.to_owned()))
-                .or_else(|| self.project.literal_constant(&fqn)),
+                .or_else(|| self.project.literal_constant(&fqn, self.asker())),
         }
     }
 
@@ -14553,7 +14567,7 @@ impl<'a> TypeCtx<'a> {
             },
             GlobalRead::Other(fqn) => fqn,
         };
-        let entries = self.project.table(&fqn)?;
+        let entries = self.project.table(&fqn, self.asker())?;
         let (_, value) = entries.iter().find(|(k, _)| &**k == key)?;
         Some(value.as_ref().and_then(|t| self.project.declared_ty(t)))
     }
