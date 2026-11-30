@@ -8220,10 +8220,9 @@ impl<'a> Extractor<'a> {
                 .iter()
                 .map(|s| s.arguments.as_deref());
             let first = bound.next().flatten();
-            let arguments = match bound.all(|other| other == first) {
-                true => first.cloned().unwrap_or_default(),
-                false => crate::ArgumentValues::default(),
-            };
+            let arguments = (first.filter(|_| bound.all(|other| other == first)))
+                .cloned()
+                .unwrap_or_default();
             self.unbound.push(UnboundCall {
                 span: call.span,
                 arguments,
