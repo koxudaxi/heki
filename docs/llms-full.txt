@@ -7951,8 +7951,9 @@ Missed findings close as heki learns more:
   (`frozenset if a else set`, `frozenset.union if a else frozenset.intersection`) and bound methods
   count. The parameter of an unannotated lambda has the item class of the iterable a builtin
   hands it (`sorted`, `min`, `max`, `list.sort` by `key`, `map`, `filter`), the first parameter
-  type of a `Callable` annotation of a function of the module, and the class of its default value;
-  a caller passing another value for a parameter with a default is not followed.
+  type of a `Callable` annotation of a function of the module, and the class of its default value
+  where no use of the lambda passes another value for the parameter (a lambda that is stored,
+  returned, passed on, or called with the argument keeps it unresolved).
   Changing a dict, set, or list a global or an attribute holds in place joins what the change
   adds to its items when heki types it (`append(x)` with `x: Field`, `extend` or `+=` of a list
   of known items, `d[k] = v` with `v` of a known class), and leaves its items untyped otherwise.

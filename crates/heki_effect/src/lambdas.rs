@@ -186,10 +186,11 @@ pub fn self_type_class(project: &ProjectDecls, module: &ModuleDecls, text: &str)
 }
 
 /// The types the context of the lambda `f` gives its parameters, by position: the class of the
-/// value each default holds, and, for a lambda passed to a builtin that calls it with the items
+/// value each default holds where no use of the lambda in its creator passes another
+/// ([`supplied_arguments`]), and, for a lambda passed to a builtin that calls it with the items
 /// of an iterable it gets (`sorted`, `min`, `max` and `list.sort` by `key`, `map`, `filter`), or to
 /// a function of the module whose parameter is annotated `Callable[[T], ...]`, the class of the
-/// item or `T`. A call site giving the lambda an argument of its own may pass another class.
+/// item or `T`.
 pub(crate) fn context_params(
     cx: &TypeCtx<'_>,
     f: &IrFunction,
