@@ -3723,13 +3723,20 @@ pub(super) fn calls_setstate(input: &ModuleInput<'_>) -> bool {
         } => s == "__setstate__",
         _ => false,
     };
-    input
-        .ir
-        .functions
-        .iter()
-        .filter(|f| f.name != "__setstate__")
-        .flat_map(insts)
-        .any(|inst| names_it(&inst.kind))
+    input.ir.functions.iter().any(|f| {
+        let supers: FxHashSet<VarId> = insts(f)
+            .filter_map(|i| match &i.kind {
+                InstKind::Call { dst, callee, .. } if callee == "super" => Some(*dst),
+                _ => None,
+            })
+            .collect();
+        let hands_state_on = |kind: &InstKind| {
+            f.name == "__setstate__"
+                && matches!(kind, InstKind::MethodCall { recv, method, .. }
+                    if method == "__setstate__" && supers.contains(recv))
+        };
+        insts(f).any(|inst| names_it(&inst.kind) && !hands_state_on(&inst.kind))
+    })
 }
 
 /// [`super::FunctionDecl::state_of_self`] of the module's `__getstate__` methods. The methods
@@ -4304,22 +4311,18 @@ impl ProjectDecls {
         if gives(class, decl) {
             return true;
         }
-        let mut seen: FxHashSet<String> = FxHashSet::from_iter([class.to_owned()]);
-        for member in self.instance_family(class) {
-            for c in self.mro(&member).iter() {
-                if !seen.insert(c.clone()) {
-                    continue;
-                }
-                let may = match self.class(c) {
-                    Some(decl) => gives(c, decl),
-                    None => !NAMELESS_BASES.contains(&c.as_str()),
-                };
-                if may {
-                    return true;
-                }
-            }
-        }
-        false
+        // The family holds every project class along the MROs of its members: one pass over it
+        // and over each member's own bases reaches every class an instance may be of.
+        self.instance_family(class).iter().any(|member| {
+            let Some(decl) = self.class(member) else {
+                return false;
+            };
+            gives(member, decl)
+                || decl.bases.iter().any(|base| {
+                    let base = self.canonical(base);
+                    self.class(&base).is_none() && !NAMELESS_BASES.contains(&base.as_str())
+                })
+        })
     }
 
     /// Whether the only stores heki cannot name in instances of the project class `class` are

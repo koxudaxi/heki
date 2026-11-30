@@ -12215,3 +12215,24 @@ fn many_reads_of_an_absent_name_on_a_wide_class_family_walk_the_family_once() {
         p
     });
 }
+
+/// A chain of `n` classes, each the base of the next, and one typed read of a name none has.
+fn read_of_an_absent_name_on_a_deep_chain(n: usize) -> String {
+    let mut text = String::from("class C0:\n    pass\n\n\n");
+    for i in 1..=n {
+        text.push_str(&format!("class C{i}(C{}):\n    pass\n\n\n", i - 1));
+    }
+    text.push_str("def read(x: C0) -> None:\n    x.absent\n");
+    text
+}
+
+/// A read of a name on the root of a long chain of subclasses visits each class of the chain
+/// once, not each class's whole MRO.
+#[test]
+fn a_read_of_an_absent_name_on_a_deep_class_chain_visits_each_class_once() {
+    check_linear(2000, |n| {
+        let p = Project::new(&format!("bounds_absent_chain_{n}"));
+        p.write("m.py", &read_of_an_absent_name_on_a_deep_chain(n));
+        p
+    });
+}
