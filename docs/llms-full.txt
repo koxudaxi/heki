@@ -8042,6 +8042,17 @@ Missed findings close as heki learns more:
 - A module-level table of functions (`HANDLERS = {"create": create}`) gives the value of a key
   a string constant gives, and one of its values for any other key, only while no code changes
   it in place; a change through a call it is handed to (`register(HANDLERS)`) is not seen.
+  A table built as `{**OTHER, "k": v}` from another table of the module, or as
+  `MappingProxyType(<dict display or table>)`, keeps the rows of what it spreads or wraps; a
+  `Mapping` annotation on the global keeps the items the stored dict holds. A local bound to one of
+  several callables (`step = f if deep else obj.method`, `a or b`, an assignment expression of
+  them) is each of them, when heki resolves every one: library classes and unbound methods
+  (`frozenset if a else set`, `frozenset.union if a else frozenset.intersection`) and bound methods
+  count. The parameter of an unannotated lambda has the item class of the iterable a builtin
+  hands it (`sorted`, `min`, `max`, `list.sort` by `key`, `map`, `filter`), the first parameter
+  type of a `Callable` annotation of a function of the module, and the class of its default value
+  where no use of the lambda passes another value for the parameter (a lambda that is stored,
+  returned, passed on, or called with the argument keeps it unresolved).
   Changing a dict, set, or list a global or an attribute holds in place joins what the change
   adds to its items when heki types it (`append(x)` with `x: Field`, `extend` or `+=` of a list
   of known items, `d[k] = v` with `v` of a known class), and leaves its items untyped otherwise.

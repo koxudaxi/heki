@@ -727,6 +727,7 @@ fn names(found: &BTreeSet<(String, String)>) -> BTreeSet<String> {
 
 /// The shapes reported for every target version, and the ones that stay silent.
 const REPORTED_SHAPES: &[&str] = &[
+    "lambda_callback",
     "annotated_param",
     "local_ctor",
     "return_annotation",
@@ -770,13 +771,8 @@ const REPORTED_SHAPES: &[&str] = &[
     "untyped_return",
 ];
 
-/// Silent: an unannotated parameter (no class to go by), names computed at run time, and a
-/// lambda handed to `map` (its parameter has no type).
-const SILENT_SHAPES: &[&str] = &[
-    "unannotated_param",
-    "dunder_dict_computed_name",
-    "lambda_callback",
-];
+/// Silent: an unannotated parameter (no class to go by) and names computed at run time.
+const SILENT_SHAPES: &[&str] = &["unannotated_param", "dunder_dict_computed_name"];
 
 #[test]
 fn shapes_of_annotated_and_derived_receivers() {

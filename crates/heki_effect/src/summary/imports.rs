@@ -52,6 +52,16 @@ impl Extractor<'_> {
         else {
             return;
         };
+        // One of several values a call may run: the call may be another of them.
+        if self.alternative_calls.contains(&self.pos) {
+            self.push_import_site(
+                bb,
+                call,
+                ImportForm::MaybeByName,
+                (Answer::Open, Spelling::Absolute),
+            );
+            return;
+        }
         let (modules, spelling) = match self.imported_texts(
             &call.passed(),
             slot(&loads.name),

@@ -433,12 +433,23 @@ impl NarrowedVals {
     }
 }
 
+/// The function making a lambda, the variable holding it there, and the values it captures and
+/// keeps as defaults.
+pub(crate) type LambdaSite = (FunctionId, VarId, Vec<VarId>);
+
 /// Inference state shared by the functions of one module: a scope nested in a function needs
 /// the types of the functions enclosing it (the value a comprehension or generator expression
 /// iterates, and the closure cells it reads).
 #[derive(Default)]
 pub(crate) struct Scopes {
     nesting: OnceCell<Nesting>,
+    /// Each lambda of the module with the function making it, the variable holding it there,
+    /// and the values it captures and keeps as defaults ([`crate::lambdas::context_params`]).
+    lambda_sites: OnceCell<FxHashMap<FunctionId, LambdaSite>>,
+    /// The uses of the lambdas each function makes, from its final types.
+    lambda_uses: RefCell<FxHashMap<FunctionId, Rc<crate::lambdas::LambdaUses>>>,
+    /// The functions outside classes by qualified name, the first of a name defined twice.
+    module_functions: OnceCell<FxHashMap<String, FunctionId>>,
     /// The types of functions whose types nested scopes read.
     enclosing: RefCell<FxHashMap<FunctionId, Rc<Inferred>>>,
     /// What a child scope produces in each run.
@@ -450,6 +461,7 @@ impl Scopes {
     pub(crate) fn forget(&self) {
         self.enclosing.borrow_mut().clear();
         self.outputs.borrow_mut().clear();
+        self.lambda_uses.borrow_mut().clear();
     }
 }
 
@@ -1059,9 +1071,61 @@ struct Seed {
     /// The facts of the closure cells its inference reads, by the name it reads each with: every
     /// value the function binding a cell binds to it, a cell read being a phi of them all.
     cells: FxHashMap<String, Fact>,
+    /// The types the context of a lambda gives its parameters, by position.
+    params: Vec<(usize, Ty)>,
 }
 
 impl<'a> TypeCtx<'a> {
+    /// The functions making each lambda of the module ([`Scopes::lambda_sites`]).
+    pub(crate) fn lambda_sites(&self) -> &FxHashMap<FunctionId, (FunctionId, VarId, Vec<VarId>)> {
+        self.scopes.lambda_sites.get_or_init(|| {
+            let mut sites = FxHashMap::default();
+            for f in &self.ir().functions {
+                for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+                    if let InstKind::MakeClosure {
+                        dst,
+                        func_id: Some(id),
+                        captured,
+                    } = &inst.kind
+                        && self.ir().function(*id).name == "<lambda>"
+                    {
+                        sites
+                            .entry(*id)
+                            .or_insert_with(|| (f.id, *dst, captured.clone()));
+                    }
+                }
+            }
+            sites
+        })
+    }
+
+    /// The uses of the lambdas `creator` makes, whose types are `types`.
+    fn lambda_uses(
+        &self,
+        creator: &IrFunction,
+        types: &Inferred,
+    ) -> Rc<crate::lambdas::LambdaUses> {
+        if let Some(uses) = self.scopes.lambda_uses.borrow().get(&creator.id) {
+            return Rc::clone(uses);
+        }
+        let uses = Rc::new(crate::lambdas::lambda_uses(self, creator, types));
+        (self.scopes.lambda_uses.borrow_mut()).insert(creator.id, Rc::clone(&uses));
+        uses
+    }
+
+    /// The function of the module outside any class whose qualified name is `qualname`.
+    pub(crate) fn module_function(&self, qualname: &str) -> Option<&'a IrFunction> {
+        let ir = self.ir();
+        let by_name = self.scopes.module_functions.get_or_init(|| {
+            let mut by_name = FxHashMap::default();
+            for g in ir.functions.iter().filter(|g| g.owner_class.is_none()) {
+                (by_name.entry(crate::resolver::func_qualname(g).to_owned())).or_insert(g.id);
+            }
+            by_name
+        });
+        by_name.get(qualname).map(|id| ir.function(*id))
+    }
+
     /// The types of `f`'s variables.
     pub(crate) fn infer_types(&self, f: &IrFunction) -> Rc<Inferred> {
         if let Some(done) = self.scopes.enclosing.borrow().get(&f.id) {
@@ -1115,7 +1179,24 @@ impl<'a> TypeCtx<'a> {
                 (name.clone(), fact)
             })
             .collect();
-        Seed { iterated, cells }
+        // The function making a lambda is inferred first, and kept for the lambdas it makes.
+        let params = match self.lambda_sites().get(&f.id) {
+            Some(site) if is_plain_lambda(f) => {
+                let creator = self.ir().function(site.0);
+                let inferred = self.infer_types(creator);
+                (self.scopes.enclosing.borrow_mut())
+                    .entry(creator.id)
+                    .or_insert_with(|| Rc::clone(&inferred));
+                let uses = self.lambda_uses(creator, &inferred);
+                crate::lambdas::context_params(f, site, &uses, &inferred)
+            }
+            _ => Vec::new(),
+        };
+        Seed {
+            iterated,
+            cells,
+            params,
+        }
     }
 
     /// The cell the variable `name` that scope `f` reads from an enclosing function is, when the
@@ -1170,6 +1251,7 @@ impl<'a> TypeCtx<'a> {
         let seed = Seed {
             iterated: child.passed_from.map(|_| key.1.clone()),
             cells: key.2.iter().cloned().collect(),
+            params: Vec::new(),
         };
         let shape = FnShape::new(child);
         let inferred = Engine::new(self, &shape, seed).run();
@@ -1666,6 +1748,12 @@ impl<'e, 'a> Engine<'e, 'a> {
             child_stored_grew: Cell::new(false),
         };
         engine.seed_params();
+        for (i, t) in seed.params {
+            let var = f.params[i].var.0 as usize;
+            if engine.facts[var] == Fact::Unknown {
+                engine.facts[var] = Fact::Known(t);
+            }
+        }
         if let Some(seed) = seed.iterated {
             // The iterated value a child scope receives.
             let outer = (0u32..)
@@ -3205,6 +3293,14 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
                 Ty::container(fqn, args)
             }
+            // A read-only view of a mapping shows its keys and values.
+            "types.MappingProxyType" => match call.bound(0, None) {
+                BoundArg::Var(a) => match self.need(a)?.and_then(Ty::obj).map(|o| &o.args) {
+                    Some(Args::Map(k, v)) => Ty::container(fqn, Args::Map(k.clone(), v.clone())),
+                    _ => return Ok(result()),
+                },
+                _ => return Ok(result()),
+            },
             // `next(it, default)`: a `None` default adds nothing.
             "builtins.next" if !args.is_empty() => {
                 return item_ty(items(0).join(&self.passed_default(call, 1)));

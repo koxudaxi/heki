@@ -1577,8 +1577,9 @@ pub struct ModuleDecls {
     /// of the module (`stores::record`, [`kept_in_declarations`]).
     pub global_types: BTreeMap<String, Ty>,
     /// Module globals bound once, by the module body, to a dict display whose keys are string
-    /// literals and some of whose values are functions, classes, or instances whose fields hold
-    /// them, that nothing changes in
+    /// literals (or `**` of another table) and some of whose values are functions, classes, or
+    /// instances whose fields hold them, or to a `MappingProxyType` of such a display, that
+    /// nothing changes in
     /// place (`HANDLERS = {"create": create, "drop": drop}`): each key with its value's type
     /// (`None`: unknown), in order (`stores::record`). `HANDLERS["create"]` is that value
     /// ([`ProjectDecls::table`]).
@@ -7554,7 +7555,16 @@ impl ProjectDecls {
         let (Some(i), Some(d)) = (t.obj(), declared.obj()) else {
             return declared.clone();
         };
-        if i.class != d.class {
+        // A mapping stored where a read-only `Mapping` is declared is the declared class, with
+        // the items the store says.
+        let read_only_view = matches!(
+            d.class.as_str(),
+            "typing.Mapping" | "collections.abc.Mapping"
+        ) && (matches!(
+            crate::types::generic(&i.class),
+            Some(crate::types::Generic::Map)
+        ) || i.class == "types.MappingProxyType");
+        if i.class != d.class && !read_only_view {
             return declared.clone();
         }
         let slot = |a: &Elem, b: &Elem| match (a, b) {
@@ -13275,6 +13285,26 @@ impl<'a> TypeCtx<'a> {
             ),
             None => self.call_targets(callee.and_then(Val::recv)),
         }
+    }
+
+    /// The callees a call of `value` runs one of, when it is one of several library functions or
+    /// classes (`{"a": len, "b": sorted}[key]`, `frozenset if a else set`): each of them. `None`
+    /// when it is not such a value, or one of them is a project function or is unresolved (a
+    /// value set heki cannot list stays one call heki does not resolve).
+    pub(crate) fn alternative_callees(&self, value: &Val) -> Option<Vec<Callee>> {
+        let Val::OneOf(fqns) = value else {
+            return None;
+        };
+        let mut out: Vec<Callee> = Vec::new();
+        for fqn in fqns.iter() {
+            let external @ Callee::External(_) = self.call_targets(Some(Recv::Ref(fqn))) else {
+                return None;
+            };
+            if !out.contains(&external) {
+                out.push(external);
+            }
+        }
+        (out.len() > 1).then_some(out)
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the
