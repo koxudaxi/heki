@@ -125,6 +125,8 @@ pub struct ParsedFile {
     pub is_package: bool,
     /// [`ModuleLayout::root_is_package`] of the project.
     pub root_is_package: bool,
+    /// [`heki_effect::code_kind::is_test_module`] of the file under the project's pytest settings.
+    pub test_module: bool,
     pub source: String,
     pub semantic: SemanticModel,
     pub ir: ModuleIr,
@@ -151,7 +153,7 @@ impl ParsedFile {
             module_name: self.module_name.clone(),
             is_package: self.is_package,
             root_is_package: self.root_is_package,
-            test_module: heki_effect::code_kind::is_test_module(&self.rel),
+            test_module: self.test_module,
             content_hash: String::new(),
             semantic: &self.semantic,
             ir: &self.ir,
@@ -853,10 +855,12 @@ pub fn parse_source(
     source: String,
     layout: &ModuleLayout,
     runtime: RuntimeProfile,
+    tests: &heki_env::TestFiles,
 ) -> Result<ParsedFile, FileError> {
     let parsed =
         heki_ast::parse_module(&source).map_err(|errs| FileError::syntax(path, &source, &errs))?;
     let (rel, module_name, is_package) = module_identity(path, root, layout);
+    let test_module = heki_effect::code_kind::is_test_module(&rel, tests);
     let semantic = heki_semantic::analyze_module(&parsed, &source, runtime);
     let ir = heki_ir::build_module_ir(&parsed, &source, &semantic, runtime);
     Ok(ParsedFile {
@@ -865,6 +869,7 @@ pub fn parse_source(
         module_name,
         is_package,
         root_is_package: layout.root_is_package,
+        test_module,
         comments: parsed.comment_spans(),
         source,
         semantic,
@@ -1160,7 +1165,14 @@ impl Project {
                     None => heki_ast::read_source(p).map_err(|e| FileError::unreadable(p, &e)),
                 };
                 source
-                    .and_then(|source| parse_source(p, &env.root, source, &env.layout, env.runtime))
+                    .and_then(|source| parse_source(
+                        p,
+                        &env.root,
+                        source,
+                        &env.layout,
+                        env.runtime,
+                        &env.cfg.test_files,
+                    ))
             })
             .collect();
         let mut files = Vec::new();
