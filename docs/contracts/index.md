@@ -1,5 +1,7 @@
 # Contracts
 
+This page lists the contract kinds, the keys they share, and the settings that change what they
+report.
 Contracts declare what no type can say. Each kind is an array of tables with its own rule:
 
 | Contract | Declares | Rule | Certainty |

@@ -3086,6 +3086,8 @@ Source: https://heki.koxudaxi.dev/contracts/
 
 # Contracts
 
+This page lists the contract kinds, the keys they share, and the settings that change what they
+report.
 Contracts declare what no type can say. Each kind is an array of tables with its own rule:
 
 | Contract | Declares | Rule | Certainty |
@@ -4282,9 +4284,9 @@ Source: https://heki.koxudaxi.dev/contracts/effects/
 
 # Effect and path boundaries
 
-A boundary is drawn around the code its `scopes` name. `effect-boundaries` lists the I/O, writes,
-reads, and calls that code must not reach, and `path-boundaries` the files below a directory it must
-not read, copy, or list. [Contracts](https://heki.koxudaxi.dev/contracts/) lists every kind and the keys they share.
+`effect-boundaries` lists the I/O, writes, reads, and calls the code its `scopes` name must not
+reach, and `path-boundaries` the files below a directory that code must not read, copy, or list.
+[Contracts](https://heki.koxudaxi.dev/contracts/) lists every kind and the keys they share.
 
 ## `effect-boundaries`
 
@@ -4813,9 +4815,9 @@ Source: https://heki.koxudaxi.dev/contracts/governance/
 
 # Governance and baselines
 
-The settings on this page apply across contracts. They let several contracts share entries, record
-why an allowance exists, report what no longer matches, and keep a contract out of the baseline.
-[Contracts](https://heki.koxudaxi.dev/contracts/) lists every kind and the keys they share.
+Named groups, reasons for allowances, unused allowances, exempt decorators, included files, and
+baseline exclusions apply across contracts. [Contracts](https://heki.koxudaxi.dev/contracts/) lists every kind and the keys
+they share.
 
 ## Named groups
 

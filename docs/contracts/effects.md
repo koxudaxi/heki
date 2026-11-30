@@ -1,8 +1,8 @@
 # Effect and path boundaries
 
-A boundary is drawn around the code its `scopes` name. `effect-boundaries` lists the I/O, writes,
-reads, and calls that code must not reach, and `path-boundaries` the files below a directory it must
-not read, copy, or list. [Contracts](index.md) lists every kind and the keys they share.
+`effect-boundaries` lists the I/O, writes, reads, and calls the code its `scopes` name must not
+reach, and `path-boundaries` the files below a directory that code must not read, copy, or list.
+[Contracts](index.md) lists every kind and the keys they share.
 
 ## `effect-boundaries`
 

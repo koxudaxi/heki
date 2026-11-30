@@ -1,8 +1,8 @@
 # Governance and baselines
 
-The settings on this page apply across contracts. They let several contracts share entries, record
-why an allowance exists, report what no longer matches, and keep a contract out of the baseline.
-[Contracts](index.md) lists every kind and the keys they share.
+Named groups, reasons for allowances, unused allowances, exempt decorators, included files, and
+baseline exclusions apply across contracts. [Contracts](index.md) lists every kind and the keys
+they share.
 
 ## Named groups
 
