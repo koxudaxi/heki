@@ -194,11 +194,9 @@ pub fn self_type_class(project: &ProjectDecls, module: &ModuleDecls, text: &str)
 pub(crate) fn context_params(
     cx: &TypeCtx<'_>,
     f: &IrFunction,
+    (creator, made, captured): &(FunctionId, VarId, Vec<VarId>),
     types: &crate::infer::Inferred,
 ) -> Vec<(usize, Ty)> {
-    let Some((creator, made, captured)) = cx.lambda_sites().get(&f.id) else {
-        return Vec::new();
-    };
     let creator = cx.ir().function(*creator);
     let mut copies = rustc_hash::FxHashSet::default();
     copies.insert(*made);
@@ -218,6 +216,7 @@ pub(crate) fn context_params(
     };
     let is_lambda = |v: VarId| copies.contains(&v);
     let mut out: Vec<(usize, Ty)> = Vec::new();
+    let mut contexts: Vec<(usize, Ty)> = Vec::new();
     for inst in creator.blocks.iter().flat_map(|b| &b.insts) {
         match &inst.kind {
             InstKind::Call {
@@ -272,10 +271,19 @@ pub(crate) fn context_params(
             }
             _ => {}
         }
-        if !out.is_empty() {
-            break;
+        contexts.append(&mut out);
+    }
+    // A lambda used by several callbacks keeps a parameter's class only where they agree.
+    for (i, t) in &contexts {
+        let agree = contexts.iter().filter(|(j, _)| j == i).all(|(_, u)| u == t);
+        if agree && !out.iter().any(|(j, _)| j == i) {
+            out.push((*i, t.clone()));
         }
     }
+    // Only a declared parameter takes a class: a `*values` collects, and extra items go to it.
+    out.retain(|(i, _)| {
+        (f.params.get(*i)).is_some_and(|p| !p.is_vararg && !p.is_kwarg && !p.kw_only)
+    });
     let supplied = supplied_arguments(creator, &copies, types);
     let defaulted: Vec<usize> = (f.params.iter().enumerate())
         .filter(|(i, p)| {
@@ -283,13 +291,12 @@ pub(crate) fn context_params(
         })
         .map(|(i, _)| i)
         .collect();
-    if let Some(from) = captured.len().checked_sub(defaulted.len()) {
-        for (i, v) in defaulted.iter().zip(&captured[from..]) {
-            if let Some(t) = types.ty(*v)
-                && !out.iter().any(|(j, _)| j == i)
-            {
-                out.push((*i, t.clone()));
-            }
+    // The values a lambda captures for its defaults come last, in order.
+    for (i, v) in defaulted.iter().rev().zip(captured.iter().rev()) {
+        if let Some(t) = types.ty(*v)
+            && !out.iter().any(|(j, _)| j == i)
+        {
+            out.push((*i, t.clone()));
         }
     }
     out
