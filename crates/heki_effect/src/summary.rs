@@ -214,13 +214,20 @@ fn extract_module(
     };
     let lambda_scopes = contracts.map_or(&[][..], |c| c.lambda_scopes());
     if !lambda_scopes.is_empty() {
-        let held = crate::lambdas::held_lambdas(input.ir);
+        let held = crate::lambdas::held_lambdas(input.ir, Some((cx.project, cx.module)));
         cx.lambda_params = crate::lambdas::lambda_param_types(&cx, &held, lambda_scopes);
+        let parameters: BTreeSet<String> = (held.iter())
+            .filter_map(|l| l.passed.as_ref())
+            .map(|(callee, param)| crate::lambdas::passed_entry(callee, param))
+            .collect();
         let holders: BTreeSet<String> = (held.into_iter())
             .filter_map(|l| l.holder.map(|(name, _)| name))
             .collect();
         if !holders.is_empty() {
             file.opt_in_tables_mut().lambda_holders = holders;
+        }
+        if !parameters.is_empty() {
+            file.opt_in_tables_mut().lambda_parameters = parameters;
         }
     }
     // `typing.overload` signatures are replaced by the implementation when it is defined: only

@@ -1879,14 +1879,19 @@ pub(crate) fn eff201(
         if !selects_lambdas {
             continue;
         }
-        let held = heki_effect::lambdas::held_lambdas(unit.input.ir);
+        let module = &unit.input.module_name;
+        let decls = cx.index.module_decls(module);
+        let module_decls = decls.as_deref();
+        let held =
+            heki_effect::lambdas::held_lambdas(unit.input.ir, module_decls.map(|m| (cx.decls, m)));
         for (bi, b) in boundaries.iter().enumerate() {
             // The selected lambdas by key, with the first one's definition: a key a scope
             // naming a function selects whole is searched whole.
             let mut selected: BTreeMap<FuncKey, (&IrFunction, Vec<Span>)> = BTreeMap::new();
-            let module = &unit.input.module_name;
             for lambda in &held {
-                if !(b.lambda_scopes.iter()).any(|s| s.selects(module, lambda.holder_name())) {
+                if !(b.lambda_scopes.iter())
+                    .any(|s| lambda.selected_by(s, cx.decls, (module, module_decls)))
+                {
                     continue;
                 }
                 let f = unit.input.ir.function(lambda.func);
@@ -1905,9 +1910,7 @@ pub(crate) fn eff201(
                 continue;
             }
             if let Some(class) = b.self_type {
-                let decls = cx.index.module_decls(module);
-                let typed = decls
-                    .as_deref()
+                let typed = module_decls
                     .and_then(|m| heki_effect::lambdas::self_type_class(cx.decls, m, class));
                 if typed.is_none() {
                     return Err(RuleConfigError::SelfTypeNamesNoClass {

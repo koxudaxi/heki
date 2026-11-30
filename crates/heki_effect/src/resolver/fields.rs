@@ -72,6 +72,10 @@ pub struct InitField {
     /// to, which [`ProjectDecls::constructor_fields`] reads when the transform lists its callee.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub specifier: Option<Box<Specifier>>,
+    /// The classes the field's `Callable[[A, B], R]` annotation gives the parameters of a lambda
+    /// passed for it ([`ModuleDecls::callable_classes`]; empty for another annotation).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub callable: super::CallableClasses,
 }
 
 impl InitField {
@@ -335,6 +339,7 @@ fn class_fields(
             kw_only: kw_only || field_kw_only,
             default,
             specifier,
+            callable: (decls.callable_classes(&ann.annotation)).unwrap_or_default(),
         });
     }
     Some(InitFields {

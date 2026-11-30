@@ -1141,6 +1141,11 @@ pub enum Dataclass {
     Slots,
 }
 
+/// The class each parameter of a lambda takes where the lambda is passed to a parameter
+/// annotated `Callable[[A, B], R]`, by position, as the annotation's module resolves them
+/// (`None`: that position names no type).
+pub type CallableClasses = Box<[Option<Ty>]>;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionDecl {
     pub is_async: bool,
@@ -1214,6 +1219,11 @@ pub struct FunctionDecl {
     /// `bytearray`, `MutableSequence`, `MutableMapping`, `MutableSet`, `deque`, ...): a type
     /// checker reports a read-only argument passed there (`MUT108`).
     pub mutable_params: u64,
+    /// The parameters, by position, annotated `Callable[[A, B], R]` (after `Optional` / `| None`
+    /// and quotes), each with the classes it gives the parameters of a lambda passed there
+    /// ([`ModuleDecls::callable_classes`], [`ProjectDecls::callable_parameter`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub callable_params: Box<[(u8, CallableClasses)]>,
     /// `@dataclass_transform(...)` on some definition of this decorator function (PEP 681: an
     /// overload or the implementation) (`MUT108`).
     pub transform: Option<Transform>,
@@ -1498,6 +1508,31 @@ impl FunctionDecl {
     /// The parameter a keyword argument `name` binds: a named parameter past the
     /// positional-only ones. Any other keyword (one naming a positional-only parameter, `*args`,
     /// or `**kwargs`) lands in `**kwargs`, or the call raises `TypeError`.
+    /// The parameter a call binds its argument at position `at` (the first position binding
+    /// parameter `first`), or its keyword `keyword`, to, by name, with
+    /// [`Self::callable_params`] of it ([`ProjectDecls::callable_parameter`]).
+    fn parameter(
+        &self,
+        first: u8,
+        at: Option<usize>,
+        keyword: Option<&str>,
+    ) -> Option<(String, CallableClasses)> {
+        let k = match (at, keyword) {
+            (Some(i), _) => {
+                Some(usize::from(first) + i).filter(|k| *k < usize::from(self.positional_params))?
+            }
+            (None, Some(name)) => self.keyword_param(name)?,
+            (None, None) => return None,
+        };
+        let classes = (self.callable_params.iter())
+            .find(|(i, _)| usize::from(*i) == k)
+            .map(|(_, c)| c.clone());
+        Some((
+            self.param_names.get(k)?.clone(),
+            classes.unwrap_or_default(),
+        ))
+    }
+
     pub fn keyword_param(&self, name: &str) -> Option<usize> {
         let first = usize::from(self.positional_only);
         let named = self
@@ -2157,15 +2192,15 @@ impl ModuleDecls {
         self.resolve_annotation_ty_in(text, &LocalNames::default())
     }
 
-    /// The first parameter of the `Callable[[P, ...], R]` that `annotation` gives the place
-    /// `path` of a display ([`crate::lambdas::Step`]): `tuple[A, B]` by position, `tuple[A,
-    /// ...]`, a list, set, or sequence by its item, a dict or mapping by its key or value, after
-    /// `Final`, `Annotated`, `ClassVar`, and quotes.
-    pub(crate) fn callable_first_param<'t>(
+    /// The parameters of the `Callable[[P, Q], R]` that `annotation` gives the place `path` of
+    /// a display ([`crate::lambdas::Step`]): `tuple[A, B]` by position, `tuple[A, ...]`, a list,
+    /// set, or sequence by its item, a dict or mapping by its key or value, after `Final`,
+    /// `Annotated`, `ClassVar`, `Optional`, `| None`, and quotes. `None` for `Callable[..., R]`.
+    pub(crate) fn callable_params<'t>(
         &self,
         annotation: &'t str,
         path: &[crate::lambdas::Step],
-    ) -> Option<&'t str> {
+    ) -> Option<Vec<&'t str>> {
         use crate::lambdas::Step;
         const ITEMS: &[&str] = &[
             "builtins.list",
@@ -2192,11 +2227,19 @@ impl ModuleDecls {
         };
         let unwrapped = |mut t: &'t str| loop {
             t = unquote(t);
+            let mut alternatives = split_top_level(t, '|');
+            alternatives.retain(|a| *a != "None");
+            if let [only] = alternatives.as_slice()
+                && *only != t
+            {
+                t = only;
+                continue;
+            }
             match subscript(t) {
                 Some((head, inner))
                     if matches!(
                         self.typing_name(head, &locals).as_deref(),
-                        Some("Final" | "Annotated" | "ClassVar")
+                        Some("Final" | "Annotated" | "ClassVar" | "Optional")
                     ) =>
                 {
                     t = first_arg(inner);
@@ -2229,8 +2272,21 @@ impl ModuleDecls {
         }
         let params = *split_top_level(inner, ',').first()?;
         let params = params.strip_prefix('[')?.strip_suffix(']')?;
-        let first = unquote(split_top_level(params, ',').first()?);
-        (!first.is_empty()).then_some(first)
+        let params: Vec<&str> = (split_top_level(params, ',').into_iter())
+            .map(unquote)
+            .filter(|p| !p.is_empty())
+            .collect();
+        (!params.is_empty()).then_some(params)
+    }
+
+    /// The classes the annotation `Callable[[A, B], R]` of a parameter gives the parameters of a
+    /// lambda passed there, by position ([`Self::callable_params`]): `None` where a position
+    /// names no type, and `None` for an annotation giving none.
+    pub(crate) fn callable_classes(&self, annotation: &str) -> Option<CallableClasses> {
+        let classes: CallableClasses = (self.callable_params(annotation, &[])?.into_iter())
+            .map(|p| self.resolve_annotation_ty(p))
+            .collect();
+        classes.iter().any(Option::is_some).then_some(classes)
     }
 
     /// [`Self::resolve_annotation_ty`] for an annotation of a local of a function that binds
@@ -8495,6 +8551,36 @@ impl ProjectDecls {
         }
     }
 
+    /// The parameter of the project callable `callee` that a call binds its argument at
+    /// position `at`, or its keyword `keyword`, to, by name, with the classes its `Callable[[A,
+    /// B], R]` annotation gives the parameters of a lambda passed there (empty for another
+    /// annotation): a class's generated constructor binds its fields
+    /// ([`Self::constructor_fields`]), any other class its `__init__` along the MRO after the
+    /// receiver, a module function its own parameters.
+    pub(crate) fn callable_parameter(
+        &self,
+        callee: &str,
+        at: Option<usize>,
+        keyword: Option<&str>,
+    ) -> Option<(String, CallableClasses)> {
+        let callee = self.canonical(callee);
+        if self.class(&callee).is_some() {
+            if let Some(fields) = self.constructor_fields(&callee) {
+                let field = match (at, keyword) {
+                    (Some(i), _) => fields.iter().filter(|f| !f.kw_only).nth(i)?,
+                    (None, Some(k)) => fields.iter().find(|f| f.keyword() == k)?,
+                    (None, None) => return None,
+                };
+                return Some((field.name.to_string(), field.callable.clone()));
+            }
+            let init = self.mro_method(&callee, "__init__")?;
+            return self.function_decl(&init)?.parameter(1, at, keyword);
+        }
+        let (module, qualname) = self.split_module(&callee)?;
+        let decl = module.functions.get(qualname)?;
+        (!decl.is_method).then(|| decl.parameter(0, at, keyword))?
+    }
+
     /// The project method `name` that the MRO of the class `class` finds first (what calling it
     /// on an instance of exactly `class` runs; overrides of subclasses do not count).
     pub fn mro_method(&self, class: &str, name: &str) -> Option<FuncKey> {
@@ -9379,6 +9465,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             is_property: getters_only[f.qualname.as_str()],
             readonly_params,
             mutable_params,
+            callable_params: callable_params(f, &decls),
             transform: transforms[f.qualname.as_str()].clone(),
             offloaded_by: None,
             decorator_objects: (decorator_objects[f.qualname.as_str()].clone())
@@ -11375,6 +11462,17 @@ fn tuple_source(
 }
 
 /// `FunctionDecl::readonly_params` and `FunctionDecl::mutable_params` of `f`.
+/// `FunctionDecl::callable_params` of `f`.
+fn callable_params(f: &IrFunction, decls: &ModuleDecls) -> Box<[(u8, CallableClasses)]> {
+    (f.params.iter().enumerate())
+        .filter(|(_, p)| !p.is_vararg && !p.is_kwarg)
+        .filter_map(|(i, p)| {
+            let classes = decls.callable_classes(p.annotation.as_deref()?)?;
+            Some((u8::try_from(i).ok()?, classes))
+        })
+        .collect()
+}
+
 fn param_accesses(f: &IrFunction, decls: &ModuleDecls) -> (u64, u64) {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let (mut readonly, mut mutable) = (0, 0);

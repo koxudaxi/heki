@@ -1682,6 +1682,45 @@ writes, and changes of their parameters) counts for none. An entry whose module 
 whose value holds none, matches nothing ([Entries that match
 nothing](#entries-that-match-nothing)).
 
+`pkg.passes:PassSpec(when)<lambda>` names the lambdas of the module `pkg.passes` passed to the
+parameter `when` of the callable `PassSpec`, by keyword or at the position the callable's
+signature gives `when`, wherever the call is (in a display, a module constant, a function).
+`PassSpec` is named as the module names it (`PassSpec`, `specs.PassSpec`) or by its full dotted
+name, and the call names it directly; a lambda bound to a local first counts when the call passes
+that local. The parentheses tell this form from `MODULE:VALUE:<lambda>`, so no entry of that
+form changes meaning. Other lambdas of the call (`run` below) are not in the scope:
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["pkg.passes:PassSpec(when)<lambda>"]
+read-universe = ["Parser.*", "State.*"]
+allow-reads = ["Parser.config", "State.with_import"]
+```
+
+```python
+@dataclass(frozen=True)
+class PassSpec:
+    name: str
+    run: Callable[[Parser, State], object]
+    when: Callable[[Parser, State], bool] | None = None
+
+
+PASSES = (
+    PassSpec("option", lambda self, s: run_pass(self, s), when=lambda self, _: self.config.flag),
+    PassSpec("fact", lambda self, s: run_pass(self, s), when=lambda self, _: bool(self.results)),  # EFF201
+    PassSpec("state_fact", lambda self, s: run_pass(self, s), when=lambda _, state: bool(state.models)),  # EFF201
+)
+```
+
+Every parameter of a lambda passed to a parameter of a project callable annotated `Callable[[A, B],
+R]` takes its class from the annotation by position, scope or not: a module function's parameter,
+a dataclass or `NamedTuple` field (as the generated constructor binds it, a subclass's annotation
+of a field winning), and an `__init__` parameter; `X | None` and `Optional[X]` count as `X`, and
+`Callable[..., R]` types nothing. A lambda that its function also calls, returns, or passes on
+elsewhere keeps a class only where every use gives it the same one. `self-type`, when set, types
+the first parameter instead.
+
 ### `readonly-returns`
 
 ```toml

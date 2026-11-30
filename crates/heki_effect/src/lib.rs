@@ -3316,6 +3316,11 @@ pub struct OptInTables {
     /// [`FileSummary::lambda_holders`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub lambda_holders: BTreeSet<String>,
+    /// The parameters of callables the module's lambdas are passed to, as
+    /// `CALLEE_FQN(PARAM)` ([`lambdas::passed_entry`]; empty unless an effect boundary has a
+    /// lambda scope). Read through [`FileSummary::lambda_parameters`].
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub lambda_parameters: BTreeSet<String>,
 }
 
 /// A call heki binds to no project function or class: of a function or class outside the
@@ -3404,6 +3409,14 @@ impl FileSummary {
         self.opt_in_tables
             .iter()
             .flat_map(|t| &t.lambda_holders)
+            .map(String::as_str)
+    }
+
+    /// [`OptInTables::lambda_parameters`] (none while the facts are not computed).
+    pub fn lambda_parameters(&self) -> impl Iterator<Item = &str> {
+        self.opt_in_tables
+            .iter()
+            .flat_map(|t| &t.lambda_parameters)
             .map(String::as_str)
     }
 
