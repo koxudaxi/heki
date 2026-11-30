@@ -13991,6 +13991,34 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// What an operation running the special method `method` on `recv` runs (`len(x)` runs
+    /// `type(x).__len__`). Python looks the method up on the class of an instance, so a value
+    /// stored on the instance never counts, and a class object runs its metaclass's method,
+    /// which heki does not follow (unresolved).
+    pub(crate) fn resolve_special_method(&self, recv: Option<&Val>, method: &str) -> Callee {
+        let on_class = |recv: Recv<'_>| {
+            if let Some(callee) = self.alias_call_targets(recv, method) {
+                return callee;
+            }
+            match recv {
+                Recv::Exact(class) => self.project.class_targets(class, method, self.kb),
+                Recv::Inst(class) => self.project.method_targets(class, method, false, self.kb),
+                Recv::Ref(_) | Recv::Class(_) | Recv::Super(_) => Callee::Unresolved,
+            }
+        };
+        match recv {
+            Some(value @ (Val::Inst(..) | Val::Union(_))) => match self.dispatch_classes(recv) {
+                Some(classes) => union_targets(
+                    classes,
+                    |c| on_class(Recv::Inst(c)),
+                    |c| self.project.lacks_member(c, method, self.kb),
+                ),
+                None => value.recv().map_or(Callee::Unresolved, on_class),
+            },
+            _ => Callee::Unresolved,
+        }
+    }
+
     pub(crate) fn method_call_targets(&self, recv: Option<Recv<'_>>, method: &str) -> Callee {
         let recv = recv.filter(|r| !r.says_nothing());
         let declared = match recv {

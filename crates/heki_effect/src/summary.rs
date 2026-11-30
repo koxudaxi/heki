@@ -435,6 +435,33 @@ fn iteration_protocol(is_async: bool) -> &'static str {
     if is_async { "__aiter__" } else { "__iter__" }
 }
 
+/// A special method an operation may run, with the arguments it passes after the receiver.
+type SpecialMethod<'v> = (&'static str, &'v [VarId]);
+
+/// What iterating an instance runs: `__iter__`, or the sequence protocol's `__getitem__` of a
+/// class without one.
+const ITERATION_METHODS: &[SpecialMethod<'static>] = &[("__iter__", &[]), ("__getitem__", &[])];
+
+/// What a truth test of an instance runs (`if x:`, `not x`, `bool(x)`): `__bool__`, or `__len__`
+/// of a class without one.
+const TRUTH_TEST: &[SpecialMethod<'static>] = &[("__bool__", &[]), ("__len__", &[])];
+
+/// The special method a comparison runs on its left operand, and the reflected one it runs on
+/// its right operand.
+fn comparison_methods(op: CompareOpKind) -> Option<(&'static str, &'static str)> {
+    Some(match op {
+        CompareOpKind::Eq => ("__eq__", "__eq__"),
+        CompareOpKind::NotEq => ("__ne__", "__ne__"),
+        CompareOpKind::Lt => ("__lt__", "__gt__"),
+        CompareOpKind::LtE => ("__le__", "__ge__"),
+        CompareOpKind::Gt => ("__gt__", "__lt__"),
+        CompareOpKind::GtE => ("__ge__", "__le__"),
+        CompareOpKind::Is | CompareOpKind::IsNot | CompareOpKind::In | CompareOpKind::NotIn => {
+            return None;
+        }
+    })
+}
+
 fn class_bodies_run_by<'m>(ir: &'m ModuleIr, f: &'m IrFunction) -> Vec<&'m IrFunction> {
     let mut out: Vec<&IrFunction> = Vec::new();
     let mut made: FxHashSet<FunctionId> = FxHashSet::default();
@@ -1156,6 +1183,8 @@ struct Extractor<'a> {
     constructors: RefCell<FxHashMap<Box<str>, Constructor<'a>>>,
     /// [`Contracts::ownership`]: the facts only ownership contracts read are computed.
     ownership: bool,
+    /// [`Contracts::special_method_calls`]: the special methods operations run are call sites.
+    special_methods: bool,
     /// The opt-in facts the enabled rules read.
     opt_in: OptInFacts,
     /// Per call instruction, whether the function has made it whenever it returns normally
@@ -1592,6 +1621,7 @@ impl<'a> Extractor<'a> {
             added: FxHashMap::default(),
             constructors: RefCell::default(),
             ownership: false,
+            special_methods: false,
             opt_in,
             must_run: FxHashMap::default(),
             dead_blocks: FxHashSet::default(),
@@ -1614,6 +1644,7 @@ impl<'a> Extractor<'a> {
             unawaited: Vec::new(),
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
+        ex.special_methods = contracts.is_some_and(|c| c.special_method_calls());
         let handed = contracts.is_some_and(|c| c.judges_handed_objects()) && !f.params.is_empty();
         ex.track = ex.ownership && (ex.may_construct() || handed);
         ex.build_same_objects();
@@ -3527,6 +3558,10 @@ impl<'a> Extractor<'a> {
                 if computed_reads {
                     self.namespace_read(&inst.kind, inst.span);
                 }
+            }
+            if let (Terminator::Branch { cond, .. }, Some(span)) = (&bb.terminator, bb.term_span) {
+                self.pos = (bb.id, bb.insts.len());
+                self.special_method_call(bb.id, *cond, TRUTH_TEST, span);
             }
             // `return vars(self)` hands every attribute to the caller.
             if computed_reads
@@ -6139,6 +6174,7 @@ impl<'a> Extractor<'a> {
         if self.opt_in.exclusive {
             self.exclusive_use(bb, index, kind, span);
         }
+        self.operation_special_methods(bb, kind, span);
         match kind {
             InstKind::AttrLoad { dst, obj, attr } if attr != "__dict__" => {
                 if self.self_vars.contains(obj) {
@@ -6823,7 +6859,8 @@ impl<'a> Extractor<'a> {
     /// `list(...)` iterates it; `__enter__` when a `with` enters it): the catalog's entry for
     /// it is a call at `span` (`for row in session.query(User):` runs the query,
     /// `with fsspec.open(path):` opens the file; `__aenter__`, awaited, when an `async with`
-    /// enters it). Project classes' special methods are not followed. `own` as for
+    /// enters it). A project class's method is a call of it ([`Self::special_method_call`]);
+    /// the asynchronous protocols of project classes are not followed. `own` as for
     /// [`Self::external_call`].
     fn protocol_call(
         &mut self,
@@ -6834,6 +6871,11 @@ impl<'a> Extractor<'a> {
         span: Span,
         own: bool,
     ) {
+        match protocol {
+            "__iter__" => self.special_method_call(bb, value, ITERATION_METHODS, span),
+            "__enter__" => self.special_method_call(bb, value, &[("__enter__", &[])], span),
+            _ => {}
+        }
         let Some(Val::Inst(class, _)) = self.val(value) else {
             return;
         };
@@ -6843,6 +6885,145 @@ impl<'a> Extractor<'a> {
         let symbol = format!("{class}.{protocol}");
         if self.cx.catalog(&symbol).is_some() {
             self.external_call(bb, symbol, Passed::NOTHING, is_awaited, span, own);
+        }
+    }
+
+    /// The special methods instruction `kind` runs on its operands
+    /// ([`Self::special_method_call`]): a comparison's method of its left operand and the
+    /// reflected one of its right operand (either may run: the left one may return
+    /// `NotImplemented`, and a subclass's reflected one runs first), a membership test's of its
+    /// container, `not`'s truth test, an iteration step's `__next__`, a subscript's, and leaving
+    /// a `with` block's `__exit__`. Entering a `with` block and starting an iteration are
+    /// [`Self::protocol_call`]'s.
+    fn operation_special_methods(&mut self, bb: BlockId, kind: &InstKind, span: Span) {
+        if !self.special_methods {
+            return;
+        }
+        match kind {
+            InstKind::Compare { op, lhs, rhs, .. } => {
+                if let Some((own, reflected)) = comparison_methods(*op) {
+                    let (left, right) = (std::slice::from_ref(rhs), std::slice::from_ref(lhs));
+                    // `object.__ne__` inverts what `__eq__` gives.
+                    let eq_too = *op == CompareOpKind::NotEq;
+                    let methods = |method, args| {
+                        let mut methods = vec![(method, args)];
+                        if eq_too {
+                            methods.push(("__eq__", args));
+                        }
+                        methods
+                    };
+                    self.special_method_call(bb, *lhs, &methods(own, left), span);
+                    self.special_method_call(bb, *rhs, &methods(reflected, right), span);
+                } else if matches!(op, CompareOpKind::In | CompareOpKind::NotIn) {
+                    let contains = ("__contains__", std::slice::from_ref(lhs));
+                    let methods = [contains, ITERATION_METHODS[0], ITERATION_METHODS[1]];
+                    self.special_method_call(bb, *rhs, &methods, span);
+                }
+            }
+            InstKind::UnaryOp {
+                op: UnaryOpKind::Not,
+                operand,
+                ..
+            } => self.special_method_call(bb, *operand, TRUTH_TEST, span),
+            InstKind::IterNext {
+                iter,
+                is_async: false,
+                ..
+            } => self.special_method_call(bb, *iter, &[("__next__", &[])], span),
+            InstKind::SubscriptLoad { obj, index, .. } => {
+                let methods = [("__getitem__", std::slice::from_ref(index))];
+                self.special_method_call(bb, *obj, &methods, span);
+            }
+            InstKind::SubscriptStore {
+                obj, index, value, ..
+            } => {
+                let args = [*index, *value];
+                self.special_method_call(bb, *obj, &[("__setitem__", &args)], span);
+            }
+            InstKind::SubscriptDelete { obj, index, .. } => {
+                let methods = [("__delitem__", std::slice::from_ref(index))];
+                self.special_method_call(bb, *obj, &methods, span);
+            }
+            InstKind::ExitWith {
+                mgr,
+                is_async: false,
+            } => self.special_method_call(bb, *mgr, &[("__exit__", &[])], span),
+            _ => {}
+        }
+    }
+
+    /// The special method an operation runs on `value` at `span`, when `value` is an instance
+    /// of a project class and a contract follows calls ([`Contracts::special_method_calls`]):
+    /// the first of `methods` its class has, looked up on the class as Python does
+    /// ([`TypeCtx::resolve_special_method`]), is a call of it binding `value` and passing the
+    /// method's arguments. A later method is tried only when every class `value` may be
+    /// certainly lacks the earlier one; a method heki does not resolve to project functions
+    /// adds no call. A generator `__iter__` runs its body as the operation iterates what it
+    /// returns, as for `for x in rows()`.
+    fn special_method_call(
+        &mut self,
+        bb: BlockId,
+        value: VarId,
+        methods: &[SpecialMethod<'_>],
+        span: Span,
+    ) {
+        if !self.special_methods {
+            return;
+        }
+        let val = self.val(value).cloned();
+        let classes = match &val {
+            Some(Val::Inst(class, _)) => std::slice::from_ref(class),
+            Some(Val::Union(classes)) => &classes[..],
+            _ => return,
+        };
+        let mut found = None;
+        for &(method, args) in methods {
+            let callee = self.cx.resolve_special_method(val.as_ref(), method);
+            if matches!(&callee, Callee::Project(keys, _) if !keys.is_empty()) {
+                found = Some((method, args, callee));
+                break;
+            }
+            if !(classes.iter()).all(|c| self.cx.project.lacks_member(c, method, self.cx.kb)) {
+                break;
+            }
+        }
+        let Some((method, args, callee)) = found else {
+            return;
+        };
+        let (recv, recv_is_self) = self.receiver(value, bb);
+        let call = Call {
+            dst: None,
+            value: None,
+            recv: Some(recv),
+            recv_var: Some(value),
+            args,
+            kwargs: &[],
+            star_from: None,
+            args_at: None,
+            is_awaited: false,
+            recv_is_self,
+            constructs: None,
+            per_item: None,
+            held: HeldKeywords::NONE,
+            span,
+            member: None,
+        };
+        let before = self.sites.len();
+        self.call(bb, &callee, &call);
+        if method != "__iter__" {
+            return;
+        }
+        let depth = self.shape.loop_depth(bb);
+        let iterated: Vec<CallSite> = (self.sites[before..].iter())
+            .filter(|site| site.role == SiteRole::Call)
+            .map(|site| role_site(site, SiteRole::Iterate, span, depth, None))
+            .collect();
+        let (b, i) = self.pos;
+        for site in iterated {
+            if let Some(events) = self.events.as_mut() {
+                events.calls.push((b, i, self.sites.len()));
+            }
+            self.sites.push(site);
         }
     }
 
@@ -8714,6 +8895,15 @@ impl<'a> Extractor<'a> {
                     call.span,
                     true,
                 );
+                match (symbol.as_str(), call.args) {
+                    ("builtins.bool", [value]) => {
+                        self.special_method_call(bb, *value, TRUTH_TEST, call.span);
+                    }
+                    ("builtins.len", [value]) => {
+                        self.special_method_call(bb, *value, &[("__len__", &[])], call.span);
+                    }
+                    _ => {}
+                }
                 // `list(query)` iterates the query as a `for` loop does.
                 for iterable in crate::consumption::iterated_args(symbol, call.args) {
                     self.protocol_call(
