@@ -984,8 +984,6 @@ pub fn reports_groups(code: &str) -> bool {
 pub struct ModuleUnit<'a> {
     pub input: ModuleInput<'a>,
     pub source: &'a str,
-    /// Project-relative POSIX path (`per-file-ignores`, test-path relaxation).
-    pub rel_path: String,
     pub lines: LineIndex,
 }
 
@@ -1631,7 +1629,7 @@ impl<'a> CheckContext<'a> {
             .expect("the rules run with the project's layout");
         match self.unit(path) {
             Some(unit) => heki_effect::code_kind::code_kind(
-                &unit.rel_path,
+                &unit.input.rel_path,
                 module,
                 layout.modules,
                 self.config,
@@ -1646,7 +1644,7 @@ impl<'a> CheckContext<'a> {
             .layout
             .expect("the rules run with the project's layout");
         match self.unit(path) {
-            Some(unit) => unit.rel_path.clone(),
+            Some(unit) => unit.input.rel_path.clone(),
             None => project::rel_posix(path, layout.root),
         }
     }
@@ -1657,7 +1655,7 @@ impl<'a> CheckContext<'a> {
 
     /// Whether `code` runs on `unit` (selection + `per-file-ignores`).
     pub fn enabled(&self, code: &str, unit: &ModuleUnit<'_>) -> bool {
-        self.selection.is_enabled_for(code, &unit.rel_path)
+        self.selection.is_enabled_for(code, &unit.input.rel_path)
     }
 
     /// `FuncKey` of an IR function of `unit`.

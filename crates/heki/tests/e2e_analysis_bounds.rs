@@ -3566,6 +3566,37 @@ fn fixtures_joined_for_a_small_module_stop_at_its_budget() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Six hundred test modules eight directories deep, below a `conftest.py` in each directory,
+/// each importing a fixture `client(fx)` of a small module defining `fx` (which they do not
+/// import): the lookup from each module registering the fixture walks its conftests as steps of
+/// the small module's budget, past which `fx` stays open.
+#[test]
+fn modules_binding_a_fixture_stop_at_the_budget_of_its_module() {
+    let found = check_past_budgets(600, &["fixture binders"], |modules| {
+        let p = Project::new(&format!("bounds_fixture_binders_{modules}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/db.py", "class Db:\n    def save(self) -> None: ...\n")
+            .write(
+                "pkg/helpers.py",
+                "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef fx() -> Db:\n    return Db()\n\n\n@pytest.fixture\ndef client(fx):\n    fx.save()\n    return fx\n",
+            );
+        p.write("conftest.py", "");
+        let mut dir = String::new();
+        for part in ["tests", "a", "b", "c", "d", "e", "f", "g", "h"] {
+            dir = format!("{dir}{part}/");
+            p.write(&format!("{dir}conftest.py"), "");
+        }
+        for i in 0..modules {
+            p.write(
+                &format!("tests/a/b/c/d/e/f/g/h/test_{i}.py"),
+                "from pkg.helpers import client\n\n\ndef test_one(client):\n    pass\n",
+            );
+        }
+        p
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// A test module requesting a fixture renamed `fx` by `name=` from a conftest binding six
 /// thousand names: the names a module binds are read for a renamed fixture as steps of the
 /// requesting module's budget, past which `fx` stays open.

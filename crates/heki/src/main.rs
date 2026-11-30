@@ -760,6 +760,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     .file_stem()
                     .map_or_else(|| "m".to_owned(), |s| s.to_string_lossy().into_owned()),
                 path: args.file.clone(),
+                rel_path: args.file.to_string_lossy().replace('\\', "/"),
                 is_package: false,
                 root_is_package: false,
                 content_hash: String::new(),

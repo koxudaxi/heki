@@ -68,7 +68,7 @@ fn relaxed(s: &EffectSummary, key: &FuncKey, unit: &ModuleUnit<'_>, relax_tests:
     if has_decorator(s, "asynccontextmanager") && name.contains("lifespan") {
         return true;
     }
-    relax_tests && heki_effect::code_kind::is_test_code(&key.qualname, &unit.rel_path)
+    relax_tests && heki_effect::code_kind::is_test_code(&key.qualname, &unit.input.rel_path)
 }
 
 /// The code of a boundary report: `EFF105` for the file system, `EFF101` otherwise.
@@ -393,6 +393,7 @@ pub(crate) fn eff102_103(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut
             unit.input.module_name == *p || unit.input.module_name.starts_with(&format!("{p}."))
         })
         && !unit
+            .input
             .rel_path
             .split('/')
             .any(|c| c == "migrations" || c == "alembic");
