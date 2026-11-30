@@ -4214,6 +4214,13 @@ def test_other(run): ...
   `patch.dict` changes the container's items in place, and `setenv` and `delenv` write the
   entry of `os.environ` they name, as `setitem(os.environ, ...)` and `delitem(os.environ, ...)`
   do.
+- An argument passed by keyword counts as the one in its position
+  (`mock.patch(target="pkg.api.run")`, `monkeypatch.setattr(pkg.api, name="run", value=f)`,
+  `monkeypatch.setenv(name="DEBUG", value="1")`).
+- `patch.dict(d, values)` stores items into `d` as a subscript store does: into a namespace
+  (`vars(obj)`, `obj.__dict__`, `vars(module)`), the names the keys of `values` and the
+  keywords give; into a container of unknown class, items heki cannot tie (an unresolved
+  write).
 - A dotted string names its object by the longest prefix that is a module of the project, then
   attributes, as pytest and `mock` resolve it: `"pkg.api.run"` is the `run` of `pkg.api`, and
   `"pkg.api.Client.send"` the class attribute `send` of `pkg.api.Client`. A string whose
@@ -8054,6 +8061,17 @@ Missed findings close as heki learns more:
 - A module-level table of functions (`HANDLERS = {"create": create}`) gives the value of a key
   a string constant gives, and one of its values for any other key, only while no code changes
   it in place; a change through a call it is handed to (`register(HANDLERS)`) is not seen.
+  A table built as `{**OTHER, "k": v}` from another table of the module, or as
+  `MappingProxyType(<dict display or table>)`, keeps the rows of what it spreads or wraps; a
+  `Mapping` annotation on the global keeps the items the stored dict holds. A local bound to one of
+  several callables (`step = f if deep else obj.method`, `a or b`, an assignment expression of
+  them) is each of them, when heki resolves every one: library classes and unbound methods
+  (`frozenset if a else set`, `frozenset.union if a else frozenset.intersection`) and bound methods
+  count. The parameter of an unannotated lambda has the item class of the iterable a builtin
+  hands it (`sorted`, `min`, `max`, `list.sort` by `key`, `map`, `filter`), the first parameter
+  type of a `Callable` annotation of a function of the module, and the class of its default value
+  where no use of the lambda passes another value for the parameter (a lambda that is stored,
+  returned, passed on, or called with the argument keeps it unresolved).
   Changing a dict, set, or list a global or an attribute holds in place joins what the change
   adds to its items when heki types it (`append(x)` with `x: Field`, `extend` or `+=` of a list
   of known items, `d[k] = v` with `v` of a known class), and leaves its items untyped otherwise.
@@ -10455,7 +10473,9 @@ result (`cached(k)["rows"].append(x)`), an instance of a class, a value handed o
 other functions that return it on some path (a function returning a tuple hands out at each
 position what it holds there: `up, (down, _) = bundle(k)` reads only what the tuples `bundle`
 returns hold at `[1][0]`, while `bundle(k)[1][0]` also reads an item of what `bundle` returns
-where it hands out no such tuple, such as a cached dict), a change made by a helper the value is
+where it hands out no such tuple, such as a cached dict; `bundle(k)[-1]` counts from the end of
+tuples of one length, and `pair[i]` with an index computed at run time may be any element of a
+tuple the function builds), a change made by a helper the value is
 passed to, a function that returns its cached value on some paths only, a memo function that
 returns on some path a value the memo may not hold or changes the container between its store
 or read and the return, a memo that is not known to be a builtin `dict` or whose function has no
@@ -13800,19 +13820,24 @@ Use instead:
 ```python
 import sqlite3
 
+CHUNK = 500
+
 
 def names(cursor: sqlite3.Cursor, ids: list[int]) -> list[str]:
-    if not ids:
-        return []
-    marks = ",".join("?" * len(ids))
-    cursor.execute(f"SELECT id, name FROM users WHERE id IN ({marks})", ids)
-    name_of = dict(cursor.fetchall())
+    name_of: dict[int, str] = {}
+    for start in range(0, len(ids), CHUNK):
+        chunk = ids[start : start + CHUNK]
+        marks = ",".join("?" * len(chunk))
+        cursor.execute(f"SELECT id, name FROM users WHERE id IN ({marks})", chunk)
+        name_of.update(cursor.fetchall())
     return [name_of[i] for i in ids]  # `KeyError` for an unknown ID (the loop: `TypeError`)
 ```
 
-The query returns each matching row once and in no particular order, so the result is rebuilt
-from the IDs: in their order, with repeated IDs repeated. A database caps the number of
-parameters in one statement; split a long list of IDs into chunks.
+Fetch only the keys the loop asks for: not the whole table, also when the input is a single key.
+A database caps the number of parameters in one statement, so send the keys in
+chunks of a bounded size. A query returns each matching row once and in no particular order, so
+rebuild the result from the keys: in their order, with repeated keys repeated and missing keys
+handled as the loop handled them.
 
 ## Known limitations
 A call through a name the project binds to another object in a way `EFF101` lists among its
@@ -15132,8 +15157,11 @@ position what it holds there. Unpacking its result (`s, (o, _) = wrapper()`) rea
 unpacked position of the tuples the returns build: when two returns put different values at that
 position, the result may be either, and a return that hands out no such tuple adds nothing. A
 constant index (`wrapper()[1][0]`) reads that position the same way and also takes an item of
-what the wrapper returns where it hands out no such tuple. In `s, *rest = wrapper()`, `s` reads
-its position and `rest` is a new list of the value's items, a shallow copy of the whole value.
+what the wrapper returns where it hands out no such tuple. A negative index (`wrapper()[-1]`)
+counts from the end of the tuples at that position when they all have one length, and reads no
+position otherwise. In `s, *rest, last = wrapper()`, `s` and `last` read their positions and
+`rest` is a new list of the value's items, a shallow copy of the whole value. An index computed
+at run time (`pair[i]`) of a tuple the function builds may read any of its elements.
 
 Filling a memo of the shared object, directly or in a method or helper it is handed to, is no
 mutation: an in-place change of an attribute named as a cache or memo (`self._style_cache[k] =

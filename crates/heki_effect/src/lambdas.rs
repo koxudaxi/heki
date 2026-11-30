@@ -4,11 +4,12 @@
 //! lambda is told apart by its definition's span.
 
 use crate::resolver::{ModuleDecls, ProjectDecls, TypeCtx};
+use crate::types::Elem;
 use crate::types::Ty;
 use heki_ast::Span;
 use heki_env::LambdaScope;
 use heki_ir::walk::FnShape;
-use heki_ir::{BuiltinKind, DictEntry, FunctionId, InstKind, ModuleIr, VarId};
+use heki_ir::{BuiltinKind, DictEntry, FunctionId, InstKind, IrFunction, ModuleIr, VarId};
 use rustc_hash::FxHashMap;
 
 /// Where a display holds a value.
@@ -182,4 +183,304 @@ pub fn self_type_class(project: &ProjectDecls, module: &ModuleDecls, text: &str)
     named
         .filter(|t| t.obj().is_some())
         .or_else(|| project.class_decl(text).map(|_| Ty::inst(text)))
+}
+
+/// The types the context of the lambda `f` gives its parameters, by position: the class of the
+/// value each default holds where no use of the lambda in its creator passes another
+/// ([`Supplied`]), and, for a lambda passed to a builtin that calls it with the items of an
+/// iterable it gets (`sorted`, `min`, `max` and `list.sort` by `key`, `map`, `filter`), or to a
+/// function of the module whose parameter is annotated `Callable[[T], ...]`, the class of the
+/// item or `T`.
+pub(crate) fn context_params(
+    f: &IrFunction,
+    (_, made, captured): &(FunctionId, VarId, Vec<VarId>),
+    uses: &LambdaUses,
+    types: &crate::infer::Inferred,
+) -> Vec<(usize, Ty)> {
+    let unused = Uses::default();
+    let uses = uses.0.get(made).unwrap_or(&unused);
+    let mut out = uses.contexts.clone();
+    // Only a declared parameter takes a class: a `*values` collects, and extra items go to it.
+    out.retain(|(i, _)| {
+        (f.params.get(*i)).is_some_and(|p| !p.is_vararg && !p.is_kwarg && !p.kw_only)
+    });
+    let supplied = &uses.supplied;
+    let defaulted: Vec<usize> = (f.params.iter().enumerate())
+        .filter(|(i, p)| {
+            p.has_default && *i >= supplied.positional && !supplied.keywords.contains(&p.name)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    // The values a lambda captures for its defaults come last, in order.
+    for (i, v) in defaulted.iter().rev().zip(captured.iter().rev()) {
+        if let Some(t) = types.ty(*v)
+            && !out.iter().any(|(j, _)| j == i)
+        {
+            out.push((*i, t.clone()));
+        }
+    }
+    out
+}
+
+/// What the uses of each lambda a function makes give it, by the variable it is made in. One
+/// pass over the function finds the uses of all its lambdas: each value is traced to the lambda
+/// it copies, so a function making many lambdas is not walked once per lambda.
+#[derive(Default)]
+pub(crate) struct LambdaUses(FxHashMap<VarId, Uses>);
+
+#[derive(Default)]
+struct Uses {
+    /// The class the callbacks taking the lambda give a parameter, by position, kept only where
+    /// every such use agrees.
+    contexts: Vec<(usize, Ty)>,
+    supplied: Supplied,
+}
+
+/// What the uses of a lambda in its creator pass it: a parameter keeps its default's class only
+/// when no use may bind it to another value.
+#[derive(Default)]
+struct Supplied {
+    /// The number of leading parameters some use binds by position (`usize::MAX`: any).
+    positional: usize,
+    keywords: Vec<String>,
+}
+
+/// The uses of the lambdas `creator` makes, with `types` its variables' types.
+pub(crate) fn lambda_uses(
+    cx: &TypeCtx<'_>,
+    creator: &IrFunction,
+    types: &crate::infer::Inferred,
+) -> LambdaUses {
+    let insts = || creator.blocks.iter().flat_map(|b| &b.insts);
+    let mut made: FxHashMap<VarId, VarId> = FxHashMap::default();
+    for inst in insts() {
+        match &inst.kind {
+            InstKind::MakeClosure {
+                dst,
+                func_id: Some(id),
+                ..
+            } if cx.ir().function(*id).name == "<lambda>" => {
+                made.insert(*dst, *dst);
+            }
+            InstKind::Copy { dst, src } => {
+                if let Some(&lambda) = made.get(src) {
+                    made.insert(*dst, lambda);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut uses: FxHashMap<VarId, Uses> = FxHashMap::default();
+    let mut callbacks: FxHashMap<VarId, Vec<(usize, Ty)>> = FxHashMap::default();
+    for block in &creator.blocks {
+        let held = match &block.terminator {
+            heki_ir::Terminator::Return(Some(v))
+            | heki_ir::Terminator::Raise(Some(v))
+            | heki_ir::Terminator::Branch { cond: v, .. } => Some(v),
+            _ => None,
+        };
+        let incoming = (block.phis.iter()).flat_map(|p| p.incoming.iter().map(|(_, v)| v));
+        for lambda in held.into_iter().chain(incoming).filter_map(|v| made.get(v)) {
+            uses.entry(*lambda).or_default().supplied.positional = usize::MAX;
+        }
+        for inst in &block.insts {
+            let mut lambdas: Vec<VarId> = (inst.kind.operands().iter())
+                .filter_map(|v| made.get(v).copied())
+                .collect();
+            lambdas.sort_unstable();
+            lambdas.dedup();
+            for lambda in lambdas {
+                let is_lambda = |v: &VarId| made.get(v) == Some(&lambda);
+                let found = callbacks.entry(lambda).or_default();
+                found.extend(callback_contexts(cx, &inst.kind, &is_lambda, types));
+                let supplied = &mut uses.entry(lambda).or_default().supplied;
+                supply(supplied, &inst.kind, &is_lambda, types);
+            }
+        }
+    }
+    for (lambda, found) in callbacks {
+        uses.entry(lambda).or_default().contexts = agreed(found);
+    }
+    LambdaUses(uses)
+}
+
+/// The classes in `found` of the positions every entry of which gives one class, in the order
+/// the positions first occur: a lambda used by several callbacks keeps a parameter's class only
+/// where they agree.
+fn agreed(found: Vec<(usize, Ty)>) -> Vec<(usize, Ty)> {
+    let mut by_position: Vec<(usize, Option<Ty>)> = Vec::new();
+    for (i, t) in found {
+        match by_position.iter_mut().find(|(j, _)| *j == i) {
+            Some((_, kept)) => {
+                if kept.as_ref() != Some(&t) {
+                    *kept = None;
+                }
+            }
+            None => by_position.push((i, Some(t))),
+        }
+    }
+    (by_position.into_iter())
+        .filter_map(|(i, t)| Some((i, t?)))
+        .collect()
+}
+
+/// The classes the call `kind` gives the parameters of the lambda it takes as a callback.
+fn callback_contexts(
+    cx: &TypeCtx<'_>,
+    kind: &InstKind,
+    is_lambda: &dyn Fn(&VarId) -> bool,
+    types: &crate::infer::Inferred,
+) -> Vec<(usize, Ty)> {
+    let items = |v: VarId| match types.ty(v)? {
+        Ty::Inst(o) => match o.args.item() {
+            Elem::Of(t) => Some(t),
+            _ => None,
+        },
+        _ => None,
+    };
+    let keyed = |kwargs: &[(Option<String>, VarId)]| {
+        (kwargs.iter()).any(|(k, v)| k.as_deref() == Some("key") && is_lambda(v))
+    };
+    match kind {
+        InstKind::Call {
+            callee_var: Some(callee),
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } => {
+            let Some(Ty::Ref(fqn)) = types.ty(*callee) else {
+                return Vec::new();
+            };
+            match fqn.as_str() {
+                "builtins.sorted" | "builtins.min" | "builtins.max"
+                    if keyed(kwargs) && args.len() == 1 =>
+                {
+                    items(args[0]).map(|t| (0, t)).into_iter().collect()
+                }
+                "builtins.filter" if args.len() == 2 && is_lambda(&args[0]) => {
+                    items(args[1]).map(|t| (0, t)).into_iter().collect()
+                }
+                "builtins.map" if args.len() >= 2 && is_lambda(&args[0]) => {
+                    let rest = args[1..].iter().enumerate();
+                    rest.filter_map(|(i, a)| Some((i, items(*a)?))).collect()
+                }
+                _ => {
+                    let at = args.iter().position(is_lambda);
+                    let by_name = kwargs.iter().find(|(_, v)| is_lambda(v));
+                    let name = by_name.and_then(|(k, _)| k.as_deref());
+                    callable_param(cx, fqn, at, name).into_iter().collect()
+                }
+            }
+        }
+        InstKind::MethodCall {
+            recv,
+            method,
+            kwargs,
+            ..
+        } if method == "sort" && keyed(kwargs) => {
+            items(*recv).map(|t| (0, t)).into_iter().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// What the instruction `kind`, which uses the lambda, passes it. A call of the lambda supplies
+/// what it passes; `sorted`, `min`, `max` and `list.sort` by `key`, and `filter` pass one item,
+/// `map` one per iterable; every other use (stored, returned, joined, passed to another
+/// function, called with `*` or `**`) may pass anything.
+fn supply(
+    supplied: &mut Supplied,
+    kind: &InstKind,
+    is_lambda: &dyn Fn(&VarId) -> bool,
+    types: &crate::infer::Inferred,
+) {
+    match kind {
+        InstKind::Copy { .. } => {}
+        InstKind::Call {
+            callee_var: Some(callee),
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } if is_lambda(callee)
+            && !args.iter().any(is_lambda)
+            && !kwargs.iter().any(|(_, v)| is_lambda(v)) =>
+        {
+            supplied.positional = supplied.positional.max(args.len());
+            for (name, _) in kwargs {
+                match name {
+                    Some(name) => supplied.keywords.push(name.clone()),
+                    None => supplied.positional = usize::MAX,
+                }
+            }
+        }
+        InstKind::Call {
+            callee_var: Some(callee),
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } => {
+            let by_key = |only: &[VarId]| {
+                !only.iter().any(is_lambda)
+                    && kwargs.iter().filter(|(_, v)| is_lambda(v)).count() == 1
+                    && kwargs
+                        .iter()
+                        .any(|(k, v)| k.as_deref() == Some("key") && is_lambda(v))
+            };
+            let by_first = |args: &[VarId]| {
+                is_lambda(&args[0])
+                    && !args[1..].iter().any(is_lambda)
+                    && !kwargs.iter().any(|(_, v)| is_lambda(v))
+            };
+            let items = match types.ty(*callee) {
+                Some(Ty::Ref(fqn)) => match fqn.as_str() {
+                    "builtins.sorted" | "builtins.min" | "builtins.max" if by_key(args) => 1,
+                    "builtins.filter" if args.len() == 2 && by_first(args) => 1,
+                    "builtins.map" if args.len() >= 2 && by_first(args) => args.len() - 1,
+                    _ => usize::MAX,
+                },
+                _ => usize::MAX,
+            };
+            supplied.positional = supplied.positional.max(items);
+        }
+        InstKind::MethodCall {
+            method,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } if method == "sort"
+            && !args.iter().any(is_lambda)
+            && kwargs
+                .iter()
+                .all(|(k, v)| !is_lambda(v) || k.as_deref() == Some("key")) =>
+        {
+            supplied.positional = supplied.positional.max(1);
+        }
+        _ => supplied.positional = usize::MAX,
+    }
+}
+
+/// The type the first parameter of a lambda has where it is passed to the function `fqn` of
+/// the module, at position `at` or by keyword `name`, whose parameter is annotated
+/// `Callable[[T], ...]`.
+fn callable_param(
+    cx: &TypeCtx<'_>,
+    fqn: &str,
+    at: Option<usize>,
+    name: Option<&str>,
+) -> Option<(usize, Ty)> {
+    let local = fqn.strip_prefix(cx.module_name())?.strip_prefix('.')?;
+    let callee = cx.module_function(local)?;
+    let param = match (at, name) {
+        (Some(i), _) => callee.params.get(i)?,
+        (None, Some(n)) => callee.params.iter().find(|p| p.name == n)?,
+        (None, None) => return None,
+    };
+    let text = cx
+        .module
+        .callable_first_param(param.annotation.as_deref()?, &[])?;
+    Some((0, self_type_class(cx.project, cx.module, text)?))
 }

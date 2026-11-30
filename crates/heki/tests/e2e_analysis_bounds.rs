@@ -11506,6 +11506,31 @@ fn tuple_ring(n: usize) -> String {
     )
 }
 
+/// A tuple display of `n` cached values returned on one exit and read by a computed index on the
+/// other (`MUT114`): the walk back from the returns follows each element once, whichever exit it
+/// meets first, and the element read is the cached value.
+#[test]
+fn a_wide_tuple_read_by_a_computed_index_takes_a_step_per_element() {
+    let found = check_linear(3_000, |n| {
+        let elems = vec!["table(0)"; n].join(", ");
+        let p = Project::new(&format!("bounds_wide_tuple_index_{n}"));
+        p.write(
+            "m.py",
+            &format!(
+                "from functools import cache\n\n\n@cache\ndef table(key):\n    return {{key: []}}\n\n\n\
+                 def wide(i, flag):\n    t = ({elems},)\n    if flag:\n        return t[i]\n    return t\n\n\n\
+                 def change(i):\n    wide(i, True).pop(0)\n    wide(i, False)[-1].pop(0)\n"
+            ),
+        );
+        p
+    });
+    let reported: Vec<u64> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT114")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(reported, [17, 18], "{found:#?}");
+}
+
 /// Each variable of a ring may be the tuple of every call, one more each time round: past the
 /// budget of the function the tuples are unknown: no position of a value is read, and unpacking
 /// reads nothing.
@@ -11637,4 +11662,60 @@ fn allowed_helpers_calling_each_other_share_one_budget_for_the_searches_past_the
         found.iter().all(|d| d["rule_code"] != "EFF201"),
         "{found:?}"
     );
+}
+
+/// One function making `lambdas` lambdas, each passed to `sorted` and given a default, and
+/// calling a value joined from `lambdas` conditionals.
+fn many_lambdas(lambdas: usize) -> String {
+    let mut text =
+        String::from("class Node:\n    def poke(self) -> bool:\n        return True\n\n\n");
+    text.push_str("def keep(node: Node) -> None:\n    return None\n\n\n");
+    text.push_str("def many(nodes: list[Node], c: bool) -> None:\n    step = keep\n");
+    for _ in 0..lambdas {
+        text.push_str(
+            "    nodes = sorted(nodes, key=lambda n, d=Node(): n.poke())\n    step = keep if c else step\n",
+        );
+    }
+    text.push_str("    step(nodes[0])\n");
+    text
+}
+
+/// The context of a lambda is found from the function making it, which is walked once for each
+/// lambda it makes: a function with thousands of them finishes.
+#[test]
+fn many_lambdas_in_one_function_are_typed_from_their_context() {
+    check_linear(2000, |lambdas| {
+        let p = Project::new(&format!("bounds_lambdas_{lambdas}"));
+        p.write("m.py", &many_lambdas(lambdas));
+        p
+    });
+}
+
+/// The lambdas of [`the_uses_of_many_lambdas_in_one_function_are_found_in_one_pass`]: well
+/// below the size past which the function's budgets leave it unanalyzed.
+const LAMBDA_USES: usize = 6000;
+
+/// A coroutine making `lambdas` lambdas, each passed to `sorted` with a default, whose key
+/// blocks.
+fn many_lambdas_in_a_coroutine(lambdas: usize) -> String {
+    let mut text = String::from(
+        "import time\n\n\nclass Node:\n    def poke(self) -> bool:\n        time.sleep(1)\n        return True\n\n\n",
+    );
+    text.push_str("async def many(nodes: list[Node]) -> None:\n");
+    for _ in 0..lambdas {
+        text.push_str("    nodes = sorted(nodes, key=lambda n, d=Node(): n.poke())\n");
+    }
+    text
+}
+
+/// The uses of the lambdas a function makes are found in one pass over the function and kept
+/// for each lambda: a pass over the function for each lambda it makes, or a lookup of the
+/// called function among the module's for each call of it, grows faster than the function.
+#[test]
+fn the_uses_of_many_lambdas_in_one_function_are_found_in_one_pass() {
+    check_linear(LAMBDA_USES, |lambdas| {
+        let p = Project::new(&format!("bounds_lambda_uses_{lambdas}"));
+        p.write("m.py", &many_lambdas_in_a_coroutine(lambdas));
+        p
+    });
 }

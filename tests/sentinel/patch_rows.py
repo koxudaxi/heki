@@ -1,7 +1,8 @@
 """The check of a `[[patches]]` row, shared by the Layer 2 sentinels (`verify_stdlib_kb.py`, and
 the child interpreter of `verify_ecosystem_kb.py`, which receives this source): every position
 the row names is a positional parameter of the callable, named as the patching APIs name that
-role, and its value keyword and its options are parameters. A row naming its `container` takes
+role, its `parameters` are the callable's positional parameters in order and name every
+position, and its options are parameters. A row naming its `container` takes
 none as an argument, and the container is a mutable mapping."""
 
 import importlib
@@ -15,7 +16,7 @@ POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR
 ROLE_NAMES = {
     "object": {"target", "obj", "dic", "in_dict"},
     "name": {"name", "attribute"},
-    "value": {"value", "new"},
+    "value": {"value", "new", "values"},
     "dotted.target": {"target", "in_dict"},
     "dotted.value": None,
 }
@@ -46,9 +47,17 @@ def patch_row_failures(symbol, row, owner, name):
             )
         elif ROLE_NAMES[field] is not None and positional[at] not in ROLE_NAMES[field]:
             failures.append(f"{symbol}: `{field} = {at}` is the parameter `{positional[at]}`")
-    keyword = row.get("value-keyword")
-    if keyword is not None and keyword not in {p.name for p in parameters}:
-        failures.append(f"{symbol}: `value-keyword = {keyword!r}`, but it takes no such parameter")
+    named_positions = row.get("parameters", [])
+    if named_positions != positional[: len(named_positions)]:
+        failures.append(
+            f"{symbol}: `parameters = {named_positions!r}`, but its positional parameters are "
+            f"{positional!r}"
+        )
+    failures += [
+        f"{symbol}: `{field} = {at}` has no name in `parameters`"
+        for field, at in positions.items()
+        if at is not None and at >= len(named_positions)
+    ]
     named = {p.name for p in parameters if p.kind != inspect.Parameter.VAR_KEYWORD}
     failures += [
         f"{symbol}: the option `{option}` is no parameter of it"

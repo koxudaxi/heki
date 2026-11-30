@@ -16,6 +16,16 @@ mod common;
 use common::Project;
 use serde_json::Value;
 
+/// The advice of an `EFF103` report where a data-sized loop repeats the query.
+const QUERY_HELP_LOOP: &str = "before the loop, fetch only the keys it asks for, in batches below the driver's \
+     bound-variable limit, and look the rows up in input order, keeping duplicates and \
+     missing keys (never load the whole table for a few keys)";
+
+/// The advice of an `EFF103` report where a builtin calling the callee per item repeats the query.
+const QUERY_HELP_CALL: &str = "before the call, fetch only the keys it asks for, in batches below the driver's \
+     bound-variable limit, and look the rows up in input order, keeping duplicates and \
+     missing keys (never load the whole table for a few keys)";
+
 fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
     let mut all = vec!["--output-format", "json"];
     all.extend_from_slice(args);
@@ -1599,10 +1609,7 @@ fn builtins_call_a_callable_once_per_item() {
         "`pkg.per_item.lambda_sorted.<locals>.<lambda>` runs a database query \
          (`sqlite3.Connection.execute`) for every item `sorted` calls it with"
     );
-    assert_eq!(
-        help(sorted),
-        "batch the queries, or load the data once before the call"
-    );
+    assert_eq!(help(sorted), QUERY_HELP_CALL);
     assert_eq!(
         first_hop(&diags, "pkg/per_item.py", sorted),
         "`lambda_sorted` calls `pkg.per_item.lambda_sorted.<locals>.<lambda>`"
@@ -1619,10 +1626,7 @@ fn builtins_call_a_callable_once_per_item() {
         "`pkg.per_item.every_outer_iteration.<locals>.<lambda>` runs a database query \
          (`sqlite3.Connection.execute`) on every loop iteration"
     );
-    assert_eq!(
-        help(outer),
-        "batch the queries, or load the data once before the loop"
-    );
+    assert_eq!(help(outer), QUERY_HELP_LOOP);
     assert_eq!(
         message(&diags, "pkg/per_item.py", at("sorted(batch, key=lambda")),
         "`pkg.per_item.items_of_the_first_batch.<locals>.<lambda>` runs a database query \

@@ -4782,29 +4782,32 @@ versions = "CPython 3.11, 3.14"
 [[patches]]
 symbol = "unittest.mock.patch"
 writes = "attribute"
-value-keyword = "new"
+parameters = ["target", "new"]
 dotted = { target = 0, value = 1 }
 patcher = true
 
 [[patches]]
 symbol = "unittest.mock.patch.object"
 writes = "attribute"
+parameters = ["target", "attribute", "new"]
 object = 0
 name = 1
 value = 2
-value-keyword = "new"
 patcher = true
 
 [[patches]]
 symbol = "unittest.mock.patch.dict"
 writes = "items"
+parameters = ["in_dict", "values", "clear"]
 object = 0
-dotted = { target = 0 }
+value = 1
+dotted = { target = 0, value = 1 }
 patcher = true
 
 [[patches]]
 symbol = "unittest.mock.patch.multiple"
 writes = "attributes"
+parameters = ["target"]
 object = 0
 dotted = { target = 0 }
 patcher = true

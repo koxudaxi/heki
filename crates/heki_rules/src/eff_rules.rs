@@ -945,7 +945,9 @@ fn client_help(repeats: &Repeats<'_>) -> String {
 /// The advice of an `EFF103` report, which its message leaves out.
 fn query_help(repeats: &Repeats<'_>) -> String {
     format!(
-        "batch the queries, or load the data once before the {}",
+        "before the {}, fetch only the keys it asks for, in batches below the driver's \
+         bound-variable limit, and look the rows up in input order, keeping duplicates and \
+         missing keys (never load the whole table for a few keys)",
         repeats.ahead_of()
     )
 }

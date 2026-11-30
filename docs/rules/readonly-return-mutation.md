@@ -46,8 +46,11 @@ position what it holds there. Unpacking its result (`s, (o, _) = wrapper()`) rea
 unpacked position of the tuples the returns build: when two returns put different values at that
 position, the result may be either, and a return that hands out no such tuple adds nothing. A
 constant index (`wrapper()[1][0]`) reads that position the same way and also takes an item of
-what the wrapper returns where it hands out no such tuple. In `s, *rest = wrapper()`, `s` reads
-its position and `rest` is a new list of the value's items, a shallow copy of the whole value.
+what the wrapper returns where it hands out no such tuple. A negative index (`wrapper()[-1]`)
+counts from the end of the tuples at that position when they all have one length, and reads no
+position otherwise. In `s, *rest, last = wrapper()`, `s` and `last` read their positions and
+`rest` is a new list of the value's items, a shallow copy of the whole value. An index computed
+at run time (`pair[i]`) of a tuple the function builds may read any of its elements.
 
 Filling a memo of the shared object, directly or in a method or helper it is handed to, is no
 mutation: an in-place change of an attribute named as a cache or memo (`self._style_cache[k] =
