@@ -129,6 +129,16 @@ class Listed(Base, list):
         return iter(self.records)
 
 
+class Guarded(Base):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            self.records.clear()
+        return False
+
+
 class Parser:
     def __init__(self, resolver: Resolver):
         self.resolver = resolver
@@ -138,6 +148,7 @@ const SITE: &str = r#"from pkg.core import (
     Box,
     Closed,
     Cursor,
+    Guarded,
     Held,
     Key,
     Listed,
@@ -253,6 +264,28 @@ def overridden(q: Quiet) -> int:
     return len(q)
 
 
+def overridden_by_name(q: Quiet) -> int:
+    return q.__len__()
+
+
+def either(v: Truthy | Resolver) -> bool:
+    return bool(v)
+
+
+def header(r: Resolver) -> None:
+    for _ in [r]:
+        pass
+
+
+def left_wins(k: Key, p: Plain) -> bool:
+    return p == k
+
+
+def guarded(g: Guarded) -> None:
+    with g:
+        pass
+
+
 def held(h: Held) -> bool:
     return bool(h)
 
@@ -346,6 +379,8 @@ fn an_effect_boundary_follows_the_special_methods_operations_run() {
                 "stepped",
                 "entered",
                 "exited",
+                "either",
+                "guarded",
             ]
         )
     );
@@ -357,9 +392,10 @@ fn a_call_owners_contract_counts_a_special_method_an_operation_runs() {
         "special_methods_call_owners",
         "[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"sizes\"\ntargets = [\"pkg.core.Resolver.__len__\"]\nallowed-callers = [\"pkg.core:*\"]\nsubclasses = false\n",
     );
-    // `len(q)` of a `Quiet` runs its own `__len__`; a `Resolver` may be a `Quiet` too.
+    // `len(q)` of a `Quiet` runs its own `__len__`, as `q.__len__()` does; a `Resolver` may be
+    // a `Quiet` too, and a value that may be either runs the `__len__` of each.
     assert_eq!(
         reported(&p),
-        expected("MUT204", &["gate", "negated", "sized", "tested"])
+        expected("MUT204", &["either", "gate", "negated", "sized", "tested"])
     );
 }

@@ -12915,6 +12915,14 @@ impl Val {
     }
 }
 
+/// A special method an operation runs as project code ([`TypeCtx::special_method_targets`]):
+/// the functions it runs on the receiver classes `classes`.
+pub(crate) struct SpecialTarget {
+    pub(crate) method: &'static str,
+    pub(crate) callee: Callee,
+    pub(crate) classes: Vec<String>,
+}
+
 /// The targets of a call on a value of one of `classes` (`each` resolves it on one class): the
 /// project functions of every class resolving it, or the one external function they all
 /// resolve it to; a class not resolving it adds nothing when it has no such member (`absent`),
@@ -13991,31 +13999,76 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
-    /// What an operation running the special method `method` on `recv` runs (`len(x)` runs
-    /// `type(x).__len__`). Python looks the method up on the class of an instance, so a value
-    /// stored on the instance never counts, and a class object runs its metaclass's method,
-    /// which heki does not follow (unresolved).
-    pub(crate) fn resolve_special_method(&self, recv: Option<&Val>, method: &str) -> Callee {
-        let on_class = |recv: Recv<'_>| {
-            if let Some(callee) = self.alias_call_targets(recv, method) {
-                return callee;
-            }
-            match recv {
-                Recv::Exact(class) => self.project.class_targets(class, method, self.kb),
-                Recv::Inst(class) => self.project.method_targets(class, method, false, self.kb),
-                Recv::Ref(_) | Recv::Class(_) | Recv::Super(_) => Callee::Unresolved,
-            }
+    /// What an operation looking up the special methods `chain` on the class of `recv` runs
+    /// (`len(x)` runs `type(x).__len__`, a truth test `__bool__` or else `__len__`), class by
+    /// class: each class `recv` may be runs the first method of `chain` it has, and a later one
+    /// only when it certainly lacks the earlier ones ([`ProjectDecls::lacks_member`]). Python
+    /// looks the method up on the class, so a value stored on the instance never counts, and a
+    /// class object runs its metaclass's method, which heki does not follow. Each method some
+    /// class runs as project code, with the functions those classes run and the classes; a
+    /// class whose method is a library's adds nothing. `__next__` after `__iter__` in a chain is
+    /// the iterator's ([`Self::iterator_class`]).
+    pub(crate) fn special_method_targets(
+        &self,
+        recv: &Val,
+        chain: &[&'static str],
+    ) -> Vec<SpecialTarget> {
+        let classes: Vec<Recv<'_>> = match self.dispatch_classes(Some(recv)) {
+            Some(classes) => classes.iter().map(|c| Recv::Inst(c)).collect(),
+            None if matches!(recv, Val::Inst(..)) => recv.recv().into_iter().collect(),
+            None => Vec::new(),
         };
-        match recv {
-            Some(value @ (Val::Inst(..) | Val::Union(_))) => match self.dispatch_classes(recv) {
-                Some(classes) => union_targets(
-                    classes,
-                    |c| on_class(Recv::Inst(c)),
-                    |c| self.project.lacks_member(c, method, self.kb),
-                ),
-                None => value.recv().map_or(Callee::Unresolved, on_class),
-            },
-            _ => Callee::Unresolved,
+        let mut out: Vec<SpecialTarget> = Vec::new();
+        for recv in classes {
+            let (Recv::Inst(class) | Recv::Exact(class)) = recv else {
+                continue;
+            };
+            let steps = |i: usize| chain[i] == "__next__" && i > 0 && chain[i - 1] == "__iter__";
+            for (_, &method) in chain.iter().enumerate().filter(|(i, _)| !steps(*i)) {
+                let callee = self
+                    .alias_call_targets(recv, method)
+                    .unwrap_or_else(|| match recv {
+                        Recv::Exact(class) => self.project.class_targets(class, method, self.kb),
+                        _ => self.project.method_targets(class, method, false, self.kb),
+                    });
+                match callee {
+                    Callee::Project(keys, binds) if !keys.is_empty() => {
+                        match out.iter_mut().find(|t| t.method == method) {
+                            Some(SpecialTarget {
+                                callee: Callee::Project(known, _),
+                                classes,
+                                ..
+                            }) => {
+                                let new: Vec<FuncKey> =
+                                    keys.into_iter().filter(|k| !known.contains(k)).collect();
+                                known.extend(new);
+                                classes.push(class.to_owned());
+                            }
+                            _ => out.push(SpecialTarget {
+                                method,
+                                callee: Callee::Project(keys, binds),
+                                classes: vec![class.to_owned()],
+                            }),
+                        }
+                        break;
+                    }
+                    _ if self.project.lacks_member(class, method, self.kb) => {}
+                    _ => break,
+                }
+            }
+        }
+        out
+    }
+
+    /// The project class of the iterator the `__iter__` of the project class `class` returns,
+    /// when the return facts of every definition an instance may run agree on one
+    /// ([`Self::dispatched_return`]): `return self` gives `class`.
+    pub(crate) fn iterator_class(&self, class: &str) -> Option<String> {
+        let key = self.project.mro_definition(class, "__iter__", false)?;
+        let decl = self.project.function_decl(&key)?;
+        match self.dispatched_return(class, "__iter__", decl, &Ty::inst(class))? {
+            Ty::Inst(obj) if self.project.is_project_class(&obj.class) => Some(obj.class),
+            _ => None,
         }
     }
 

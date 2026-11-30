@@ -859,16 +859,18 @@ holds for `invalidation` too:
   (`self = other`, `nonlocal self`). A closure called away from the function (stored, then
   called later elsewhere) still reads the same object, but heki does not tie it to the
   parameter: no call of the function hands it over.
-- **An operation calls the special method it runs.** On an instance of a project class,
-  `bool(x)` and a truth test (`if x:`, `not x`) call `__bool__`, or `__len__` when the class has
-  no `__bool__`; `len(x)` calls `__len__`; a comparison calls the left operand's method and the
-  right operand's reflected one (`a < b`: `a.__lt__`, `b.__gt__`; `!=` also `__eq__` when the
-  class has no `__ne__`); `in` calls `__contains__`, or `__iter__`, then `__getitem__`;
-  iteration (`for`, a comprehension, `list(x)`) calls `__iter__` and the `__next__` of the
-  iterator it returns; a subscript calls `__getitem__`, `__setitem__`, or `__delitem__`; and
-  `with` calls `__enter__` and `__exit__`. The method is the one Python looks up on the class,
-  so a value stored on the instance calls nothing, and neither does an operation on a class
-  object (its metaclass's method) or on a value of unknown class. Effect boundaries follow
+- **An operation calls the special method it runs.** On an instance of a project class, an
+  operation calls the method Python looks up on the class: a truth test (`if x:`, `not x`,
+  `bool(x)`) calls `__bool__`, or `__len__` when the class has no `__bool__`; `len(x)` calls
+  `__len__`; an operator or a comparison calls the left operand's method (`a < b`: `a.__lt__`;
+  `!=` calls `__eq__` when the class has no `__ne__`), and the right operand's reflected one
+  (`b.__gt__`) when the left one is no project method or the right operand's class derives from
+  the left's; `in` calls `__contains__`, or else `__iter__`, then `__getitem__`; iteration
+  (`for`, a comprehension, `list(x)`) calls `__iter__` and the `__next__` of the iterator it
+  returns; a subscript calls `__getitem__`, `__setitem__`, or `__delitem__`; an f-string calls
+  `__format__`; and `with` calls `__enter__` and `__exit__`. Each class a value may be runs its
+  own method. A value stored on the instance calls nothing, and neither does an operation on a
+  class object (its metaclass's method) or on a value of unknown class. Effect boundaries follow
   these calls too. The asynchronous forms (`async for`, `async with`) are not followed.
 - **A function that only runs inside allowed functions is allowed.** Every path of project
   callers above it starts in an allowed function, an exempt method, or such an initialization.

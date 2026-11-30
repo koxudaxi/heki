@@ -22,6 +22,32 @@ pub struct SpecialMethods {
     pub keyed: bool,
 }
 
+impl SpecialMethods {
+    /// What iterating `value` looks up (a `for` loop, a comprehension, `list(value)`).
+    pub fn iteration(value: VarId) -> Self {
+        Self::on(value, ITERATED)
+    }
+
+    /// What a truth test of `value` looks up (`bool(value)`).
+    pub fn truth_test(value: VarId) -> Self {
+        Self::on(value, TRUTH)
+    }
+
+    /// What `len(value)` looks up.
+    pub fn size(value: VarId) -> Self {
+        Self::on(value, &["__len__"])
+    }
+
+    fn on(value: VarId, methods: &'static [&'static str]) -> Self {
+        Self {
+            value,
+            methods,
+            item_methods: &[],
+            keyed: false,
+        }
+    }
+}
+
 /// A key of a mapping or a set is hashed and compared with the keys stored.
 const HASHED: &[&str] = &["__hash__", "__eq__"];
 /// A subscript's key: hashed for a mapping, converted to an index for a sequence.
@@ -98,6 +124,11 @@ const OPERATORS: [[&str; 3]; 13] = [
 ];
 
 impl BinOpKind {
+    /// The in-place method, the method, and the reflected one, each passed the other operand.
+    pub fn operator_methods(self) -> &'static [&'static str; 3] {
+        &OPERATORS[self as usize]
+    }
+
     /// The methods the left operand's class runs: `__iadd__` then `__add__` for `x += y`,
     /// `__add__` for `x + y`; a sequence repeated by the left operand converts it to an index.
     fn left_methods(self, in_place: bool) -> &'static [&'static str] {
@@ -340,12 +371,7 @@ impl BasicBlock {
                     .insts
                     .iter()
                     .any(|i| matches!(i.kind, InstKind::IterNext { dst, .. } if dst == cond));
-                (!steps).then_some(SpecialMethods {
-                    value: cond,
-                    methods: TRUTH,
-                    item_methods: &[],
-                    keyed: false,
-                })
+                (!steps).then_some(SpecialMethods::truth_test(cond))
             }
             Terminator::Jump(_)
             | Terminator::Return(_)

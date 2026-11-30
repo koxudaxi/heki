@@ -64,14 +64,12 @@ heki_effect::summary::Extractor::hashed_whole_self_attrs  W2  worklist: reach, C
 heki_effect::summary::Extractor::lock_acquired  W1  stage-2 debt (EFF109): recursion (through TypeCtx::infer_types): Memo or Closure
 heki_effect::summary::Extractor::lock_held_at  W1  stage-2 debt (EFF110): recursion (through TypeCtx::infer_types): Memo or Closure
 heki_effect::summary::Extractor::name_rebound  W1  stage-2 debt (EFF109): recursion (through TypeCtx::infer_types): Memo or Closure
-heki_effect::summary::Extractor::operation_special_methods  W1  stage-2 debt (contracts): recursion (through TypeCtx::infer_types): Memo or Closure
 heki_effect::summary::Extractor::property_read  W1  stage-2 debt (EFF110): recursion (through TypeCtx::infer_types): Memo or Closure
 heki_effect::summary::Extractor::protocol_call  W1  stage-2 debt (EFF110): recursion (through TypeCtx::infer_types): Memo or Closure
 heki_effect::summary::Extractor::reference_site  W4  block_loop_depth: FnShape; stage-2 migration debt
 heki_effect::summary::Extractor::returned_origins  W2  worklist: reach, Closure, or fixpoint
 heki_effect::summary::Extractor::returned_self_attrs  W2  worklist: reach, Closure, or fixpoint
 heki_effect::summary::Extractor::site  W1  stage-2 debt (EFF110): recursion (through TypeCtx::infer_types): Memo or Closure
-heki_effect::summary::Extractor::special_method_call  W1  stage-2 debt (contracts): recursion (through TypeCtx::infer_types): Memo or Closure
 heki_effect::summary::Extractor::visit  W1  stage-2 debt (EFF109): recursion (through TypeCtx::infer_types): Memo or Closure
 heki_effect::summary::Extractor::worker_site  W1  stage-2 debt (EFF110): recursion (through TypeCtx::infer_types): Memo or Closure
 heki_effect::summary::class_bodies_run_by  W2  worklist: reach, Closure, or fixpoint
