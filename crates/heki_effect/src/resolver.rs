@@ -9612,7 +9612,7 @@ fn attr_calls<'f>(
             }
         }
     }
-    let class_of = |v: VarId| patch_receiver(ix, &names, kb, v, 0);
+    let class_of = |v: VarId| patch_receiver(ix, &names, kb, v);
     for inst in insts() {
         let (rows, args, kwargs): (Vec<&heki_kb::Patch>, _, _) = match &inst.kind {
             InstKind::Call {
@@ -9702,22 +9702,21 @@ fn patch_receiver(
     imports: &ImportNames<'_>,
     kb: &EffectiveEcosystemKb,
     v: VarId,
-    depth: u32,
 ) -> Option<String> {
-    if depth > 8 {
-        return None;
-    }
-    if let Some(fqn) = imported_fqn(ix, imports, v, depth) {
+    if let Some(fqn) = imported_fqn(ix, imports, v, 0) {
         return Some(fqn);
     }
-    let root = ix.shape.copy_root(v);
-    if let Some(param) = ix.f.params.iter().find(|p| p.var == root) {
-        return kb.fixture_class(&param.name).map(str::to_owned);
+    let fixture_class = |v: VarId| {
+        let root = ix.shape.copy_root(v);
+        let param = ix.f.params.iter().find(|p| p.var == root)?;
+        kb.fixture_class(&param.name)
+    };
+    if let Some(class) = fixture_class(v) {
+        return Some(class.to_owned());
     }
-    match &ix.shape.inst(root)?.kind {
+    match &ix.shape.inst(ix.shape.copy_root(v))?.kind {
         InstKind::AttrLoad { obj, attr, .. } => {
-            let class = patch_receiver(ix, imports, kb, *obj, depth + 1)?;
-            kb.attribute_type(&class, attr).map(str::to_owned)
+            (kb.attribute_type(fixture_class(*obj)?, attr)).map(str::to_owned)
         }
         _ => None,
     }
