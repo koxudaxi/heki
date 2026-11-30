@@ -13148,8 +13148,9 @@ pub struct TypeCtx<'a> {
     /// (`fixtures::TypeCtx::loaded_plugins`).
     loaded_plugins: OnceCell<FxHashSet<String>>,
     /// The types of the parameters of the module's lambdas that a lambda scope selects, by
-    /// lambda and position ([`crate::lambdas::lambda_param_types`]).
-    pub(crate) lambda_params: FxHashMap<(heki_ir::FunctionId, usize), Ty>,
+    /// lambda and position ([`crate::lambdas::lambda_param_types`]), and whether heki guessed
+    /// the classes rather than read them from an annotation.
+    pub(crate) lambda_params: FxHashMap<(heki_ir::FunctionId, usize), (Ty, bool)>,
 }
 
 /// The parameter types one registration context assumes, by function qualname and position.
@@ -13280,12 +13281,13 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// The type a registration context gives parameter `i` of `f`, or a lambda scope a
-    /// parameter of a lambda.
-    pub(crate) fn seeded_param(&self, f: &IrFunction, i: usize) -> Option<Ty> {
+    /// parameter of a lambda, and whether its classes are heki's guess rather than an
+    /// annotation's: a registration context's and a `lambda-parameters` pattern's are.
+    pub(crate) fn seeded_param(&self, f: &IrFunction, i: usize) -> Option<(Ty, bool)> {
         if let Some(t) = self.lambda_params.get(&(f.id, i)) {
             return Some(t.clone());
         }
-        self.seeded?.get(&(f.qualname.clone(), i)).cloned()
+        Some((self.seeded?.get(&(f.qualname.clone(), i))?.clone(), true))
     }
 
     pub fn with_layer1(self, layer1: Option<&'a EffectiveSoundnessKb>) -> Self {

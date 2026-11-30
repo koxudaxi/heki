@@ -783,6 +783,9 @@ struct Owner {
     /// Heki knows nothing of the object's class ([`Extractor::unknown_class`] of `var`): a write
     /// heki cannot name is unresolved.
     unknown_class: bool,
+    /// The object's classes are heki's guess at its type ([`Extractor::guessed_classes`]), not
+    /// what a declaration or a check states.
+    guessed: bool,
 }
 
 /// Which classes a write under a name heki cannot read may add an attribute to
@@ -3184,7 +3187,14 @@ impl<'a> Extractor<'a> {
             reach: self.reach_of(var),
             var: Some(var),
             unknown_class: self.unknown_class(var),
+            guessed: self.guessed_classes(var),
         }
+    }
+
+    /// Whether the classes of `var` are heki's guess ([`crate::infer::Inferred::holds_guess`]):
+    /// a check narrowing it to others states them.
+    fn guessed_classes(&self, var: VarId) -> bool {
+        self.inferred.holds_guess(var) && self.val(var) == self.types.get(&var)
     }
 
     /// [`ArgOrigin::held`] of `var`: of an instance of one class whose type carries what its
@@ -7201,17 +7211,14 @@ impl<'a> Extractor<'a> {
     /// class object of one (`Model.KIND`, `cls.KIND`, `kind.KIND` of a `kind: type[Model]`).
     fn typed_read(&mut self, owner: Owner, attr: &str, kind: ReadKind, span: Span) {
         let project = self.cx.project;
-        let class_object = (owner.var.and_then(|v| self.val(v)))
-            .and_then(|v| v.class_object(project))
-            .map(str::to_owned);
-        // The read is one of the classes that may have the name; when none of those the object
-        // may be can, heki cannot tell its class.
-        let typed = !owner.typed_classes.is_empty() || class_object.is_some();
-        let class_object = class_object.filter(|c| project.may_have_attr(c, attr));
+        // A read through classes heki guessed is one of those that may have the name; when none
+        // can, heki cannot tell the object's class. A declared class keeps the read: the
+        // declaration states what the object is.
+        let guessed = owner.guessed && !owner.typed_classes.is_empty();
         let typed_classes: Vec<String> = (owner.typed_classes.into_iter())
-            .filter(|c| project.may_have_attr(c, attr))
+            .filter(|c| !guessed || project.may_have_attr(c, attr))
             .collect();
-        let no_candidate = typed && typed_classes.is_empty() && class_object.is_none();
+        let no_candidate = guessed && typed_classes.is_empty();
         if let Some(var) = owner.var {
             if no_candidate || self.unknown_class(var) {
                 self.unresolved_access_site(attr, Access::Read(kind), var, span);
@@ -7225,6 +7232,9 @@ impl<'a> Extractor<'a> {
         // it; the read contracts judge it by the protocol, the type the code reads it through.
         let protocol = (owner.var.and_then(|v| self.typed_protocol(v)))
             .filter(|p| self.cx.project.protocol_declares(p, attr));
+        let class_object = (owner.var.and_then(|v| self.val(v)))
+            .and_then(|v| v.class_object(project))
+            .map(str::to_owned);
         // A class object typed `type[P]` reads the attribute of the class implementing `P` it
         // is, judged by `P` as a read through an instance of `P` is (an instance's classes
         // hold `P` already).
@@ -12166,6 +12176,8 @@ fn joined_owner<'m>(inputs: impl IntoIterator<Item = Option<&'m Owner>>) -> Opti
                     return None;
                 }
                 f.reach = f.reach.join(o.reach);
+                // One input of declared classes states them for the joined object.
+                f.guessed &= o.guessed;
             }
         }
     }

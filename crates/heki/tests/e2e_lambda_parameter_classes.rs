@@ -463,6 +463,64 @@ fn dynamic_attribute_sources_and_the_setstate_restore() {
     assert!(!found.iter().any(|t| t.contains("Restored")), "{found:?}");
 }
 
+const OPENED: &str = "
+
+class Meta(type):
+    pass
+
+
+class Metaed(metaclass=Meta):
+    with_import: bool = False
+
+
+def factory() -> type:
+    return object
+
+
+class Opaque(factory()):
+    with_import: bool = False
+
+
+OPTIONS: dict = {}
+
+
+class Unpacked(**OPTIONS):
+    with_import: bool = False
+";
+
+const UNTYPED_STORE: &str = "
+
+class Finished:
+    with_import: bool = False
+
+
+def put(target) -> None:
+    target.models = []
+";
+
+/// A metaclass of the project, a base heki names no class for, and a class statement unpacking
+/// keywords may give a class any name; a store through a receiver of no class heki knows may
+/// bind the name on any class.
+#[test]
+fn metaclasses_keyword_unpacking_and_untyped_stores_keep_a_class() {
+    let found = models_reads(
+        "lambda_parameter_classes_opened",
+        OPENED,
+        &["State", "Snapshot", "Metaed", "Opaque", "Unpacked"],
+    );
+    for class in ["Metaed", "Opaque", "Unpacked"] {
+        let target = format!("gate:reads:pkg.state.{class}.models");
+        assert!(found.contains(&target), "{class}: {found:?}");
+    }
+    let found = models_reads(
+        "lambda_parameter_classes_untyped_store",
+        UNTYPED_STORE,
+        &["State", "Snapshot", "Finished"],
+    );
+    let target = "gate:reads:pkg.state.Finished.models".to_owned();
+    assert!(found.contains(&target), "{found:?}");
+}
+
 /// A read of a name no class the parameter may be can have is one heki cannot tie to a class,
 /// as through a parameter it gives no class.
 #[test]
