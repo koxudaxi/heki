@@ -4271,7 +4271,18 @@ impl ProjectDecls {
             return true;
         }
         let class = self.canonical(class);
-        let Some(decl) = self.class(&class) else {
+        if self.class(&class).is_none() {
+            return true;
+        }
+        let key = (class.clone(), attr.to_owned());
+        self.kept(&self.attr_candidates, key, || {
+            self.family_may_have_attr(&class, attr)
+        })
+    }
+
+    /// [`Self::may_have_attr`] for the canonical project class `class`, walking its family.
+    fn family_may_have_attr(&self, class: &str, attr: &str) -> bool {
+        let Some(decl) = self.class(class) else {
             return true;
         };
         let gives = |c: &str, decl: &ClassDecl| {
@@ -4290,11 +4301,11 @@ impl ProjectDecls {
                 || self.stores_any_attr(c, decl)
                 || decl.restores_state && !self.restores_held_state(c)
         };
-        if gives(&class, decl) {
+        if gives(class, decl) {
             return true;
         }
-        let mut seen: FxHashSet<String> = FxHashSet::from_iter([class.clone()]);
-        for member in self.instance_family(&class) {
+        let mut seen: FxHashSet<String> = FxHashSet::from_iter([class.to_owned()]);
+        for member in self.instance_family(class) {
             for c in self.mro(&member).iter() {
                 if !seen.insert(c.clone()) {
                     continue;

@@ -12188,3 +12188,30 @@ fn the_uses_of_many_lambdas_in_one_function_are_found_in_one_pass() {
         p
     });
 }
+
+/// A base with `n` subclasses, and `n` functions each reading a name the base lacks from a typed
+/// parameter.
+fn reads_of_an_absent_name_on_a_wide_family(n: usize) -> String {
+    let mut text =
+        String::from("class Base:\n    def poke(self) -> bool:\n        return True\n\n\n");
+    for i in 0..n {
+        text.push_str(&format!("class Sub{i}(Base):\n    pass\n\n\n"));
+    }
+    for i in 0..n {
+        text.push_str(&format!(
+            "def read{i}(b: Base) -> None:\n    b.absent\n\n\n"
+        ));
+    }
+    text
+}
+
+/// Whether a class family can have a name is decided once for the class and the name: a typed
+/// read of a name the class lacks does not walk the family again for each read site.
+#[test]
+fn many_reads_of_an_absent_name_on_a_wide_class_family_walk_the_family_once() {
+    check_linear(2000, |n| {
+        let p = Project::new(&format!("bounds_absent_reads_{n}"));
+        p.write("m.py", &reads_of_an_absent_name_on_a_wide_family(n));
+        p
+    });
+}

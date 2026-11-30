@@ -3569,6 +3569,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::stored_attr_type`] so far, by class and attribute; cleared with
     /// the indexes.
     attr_joins: KeptAnswers<(String, String), Option<Ty>>,
+    /// The answers of [`Self::may_have_attr`] so far, by class and attribute; cleared with the
+    /// indexes.
+    attr_candidates: KeptAnswers<(String, String), bool>,
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
@@ -4029,6 +4032,7 @@ impl ProjectDecls {
             .clear();
         self.class_constants.clear();
         self.attr_joins.clear();
+        self.attr_candidates.clear();
         self.held_attrs.clear();
         self.constructed_values.clear();
         self.overriding.clear();
