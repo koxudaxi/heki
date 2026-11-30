@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 pub mod stubs;
-pub use stubs::{StubCall, StubKind, StubMember, StubSignature, StubTable};
+pub use stubs::{StubCall, StubKind, StubMember, StubSignature, StubSource, StubTable};
 
 /// Embedded Layer 1 files (`kb/soundness/*.toml`): `(path relative to the repository, contents)`.
 const SOUNDNESS_KB_FILES: &[(&str, &str)] = &[(
@@ -1902,7 +1902,11 @@ impl EffectiveEcosystemKb {
         let served = serde_json::to_string(&getattr_objects).unwrap_or_default();
         let patched = serde_json::to_string(&patches).unwrap_or_default();
         let provided = serde_json::to_string(&provides).unwrap_or_default();
-        let stubs = blake3::hash(StubTable::text().as_bytes()).to_hex();
+        let mut stub_digest = blake3::Hasher::new();
+        for text in StubTable::texts() {
+            stub_digest.update(text.as_bytes());
+        }
+        let stubs = stub_digest.finalize().to_hex();
         kb.digest = blake3::hash(
             format!(
                 "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{held}|{fixtures}|{served}|{patched}|{provided}|{stubs}",
@@ -1950,6 +1954,18 @@ impl EffectiveEcosystemKb {
 
     pub fn lookup(&self, symbol: &str) -> Option<&EcosystemEntry> {
         self.entries.get(symbol)
+    }
+
+    /// Whether any row of the catalog names the library name `symbol`: an entry, or a row of
+    /// one of the tables keyed by symbol ([`Patch`], [`Invokes`], [`CachedPropertyDecorator`],
+    /// [`UnawaitedCall`], [`HeldClass`]).
+    pub fn names_symbol(&self, symbol: &str) -> bool {
+        self.entries.contains_key(symbol)
+            || self.patches.contains_key(symbol)
+            || self.invokes.contains_key(symbol)
+            || self.cached_properties.contains_key(symbol)
+            || self.calls_unawaited.contains_key(symbol)
+            || self.held_classes.contains_key(symbol)
     }
 
     pub fn is_opaque_to_layer3(&self, top_level_package: &str) -> bool {
@@ -2118,8 +2134,8 @@ impl EffectiveEcosystemKb {
         })
     }
 
-    /// The types the standard library's stubs declare for call results and attribute reads
-    /// (Layer 2 only: the Soundness lane never reaches this table).
+    /// The types the stubs of the standard library and of the bundled libraries declare for call
+    /// results and attribute reads (Layer 2 only: the Soundness lane never reaches this table).
     pub fn stubs(&self) -> &'static StubTable {
         StubTable::embedded()
     }
@@ -3386,6 +3402,7 @@ mod tests {
             file_process_and_network_rows(),
             cancellation_rows(),
             sync_clients_recall(),
+            argument_and_api_leaves(),
         ]
         .into_iter()
         .flatten()
@@ -3413,6 +3430,14 @@ mod tests {
         vec![
             (s(ANYIO_CHECKPOINTS), checkpoint()),
             (s(TRIO_CHECKPOINTS), checkpoint()),
+            // Awaiting it gives the process it started.
+            (
+                s(&["anyio.open_process"]),
+                EcosystemEntry {
+                    return_type: Some("anyio.abc.Process".into()),
+                    ..checkpoint()
+                },
+            ),
             (
                 s(&["anyio.Lock"]),
                 EcosystemEntry {
@@ -3723,6 +3748,8 @@ mod tests {
     }
 
     const FAST_ACQUIRE_LOCK: &str = "anyio.Lock(fast_acquire=True)";
+    /// A zip archive over an `io.BytesIO` buffer, whose members are in memory.
+    const ZIP_BUFFER: &str = "zipfile.ZipFile(io.BytesIO)";
     const FAST_ACQUIRE_SEMAPHORE: &str = "anyio.Semaphore(fast_acquire=True)";
 
     /// The AnyIO awaits that check for cancellation; `to_thread.run_sync` and its siblings carry
@@ -3734,7 +3761,6 @@ mod tests {
         "anyio.lowlevel.checkpoint",
         "anyio.lowlevel.checkpoint_if_cancelled",
         "anyio.run_process",
-        "anyio.open_process",
         "anyio.open_file",
         "anyio.connect_tcp",
         "anyio.connect_unix",
@@ -3822,7 +3848,7 @@ mod tests {
         }
         assert_eq!(
             checkpoints.len(),
-            ANYIO_CHECKPOINTS.len() + TRIO_CHECKPOINTS.len() + 6
+            ANYIO_CHECKPOINTS.len() + TRIO_CHECKPOINTS.len() + 7
         );
     }
 
@@ -5734,6 +5760,258 @@ mod tests {
         ]
     }
 
+    /// Zip archives over a path or a buffer, curl_cffi and Playwright by API, anyio's memory
+    /// streams and process handles, loguru and rich as logging, and pydantic's dumps.
+    fn argument_and_api_leaves() -> Vec<(Vec<String>, EcosystemEntry)> {
+        const VERBS: &[&str] = &[
+            "get", "post", "put", "delete", "patch", "head", "options", "request",
+        ];
+        const LOG_LEVELS: &[&str] = &[
+            "trace",
+            "debug",
+            "info",
+            "success",
+            "warning",
+            "error",
+            "critical",
+            "exception",
+            "log",
+        ];
+        let excluded = EcosystemEntry {
+            excluded: true,
+            ..entry(&[])
+        };
+        let in_memory = |param: &str, classes: &[&str], return_type: Option<&str>| ArgCase {
+            arg: Some(0),
+            param: Some(param.into()),
+            instance_of: s(classes),
+            effects: Some(Vec::new()),
+            return_type: return_type.map(Into::into),
+            ..ArgCase::default()
+        };
+        let zip_members = ["read", "open", "writestr", "testzip"];
+        let zip_disk = ["extract", "extractall", "write"];
+        let mut out = vec![
+            (
+                s(&["zipfile.ZipFile"]),
+                EcosystemEntry {
+                    cases: vec![in_memory("file", &["io.BytesIO"], Some(ZIP_BUFFER))],
+                    exit_suppresses: Some(false),
+                    ..entry(&[BlockingFs])
+                },
+            ),
+            (
+                with_prefix("zipfile.ZipFile", &["open", "writestr", "testzip"]),
+                entry(&[BlockingFs]),
+            ),
+            (
+                s(&["zipfile.ZipFile.read"]),
+                returning("builtins.bytes", entry(&[BlockingFs])),
+            ),
+            (
+                with_prefix("zipfile.ZipFile", &zip_disk),
+                entry(&[BlockingFs]),
+            ),
+            (
+                with_prefix("curl_cffi.requests", VERBS),
+                entry(&[BlockingNet, UnpooledClientAlloc]),
+            ),
+            (
+                s(&["curl_cffi.requests.Session"]),
+                EcosystemEntry {
+                    exit_suppresses: Some(false),
+                    ..entry(&[UnpooledClientAlloc])
+                },
+            ),
+            (
+                with_prefix("curl_cffi.requests.Session", VERBS),
+                entry(&[BlockingNet]),
+            ),
+            (
+                s(&["curl_cffi.requests.AsyncSession"]),
+                EcosystemEntry {
+                    exit_suppresses: Some(false),
+                    ..async_safe(entry(&[UnpooledClientAlloc]))
+                },
+            ),
+            (
+                with_prefix("curl_cffi.requests.AsyncSession", VERBS),
+                async_safe(entry(&[])),
+            ),
+            (
+                s(&[
+                    "anyio.create_memory_object_stream",
+                    "anyio.streams.memory.MemoryObjectSendStream.send_nowait",
+                    "anyio.streams.memory.MemoryObjectSendStream.close",
+                    "anyio.streams.memory.MemoryObjectReceiveStream.receive_nowait",
+                    "anyio.streams.memory.MemoryObjectReceiveStream.close",
+                    "anyio.abc.Process.terminate",
+                    "anyio.abc.Process.kill",
+                    "anyio.abc.Process.send_signal",
+                ]),
+                entry(&[]),
+            ),
+            (
+                s(&["anyio.streams.memory.MemoryObjectSendStream.clone"]),
+                returning("anyio.streams.memory.MemoryObjectSendStream", entry(&[])),
+            ),
+            (
+                s(&["anyio.streams.memory.MemoryObjectReceiveStream.clone"]),
+                returning("anyio.streams.memory.MemoryObjectReceiveStream", entry(&[])),
+            ),
+            (
+                with_prefix("rich", &["print", "print_json"]),
+                excluded.clone(),
+            ),
+            (
+                with_prefix(
+                    "rich.console.Console",
+                    &["print", "log", "print_json", "rule", "out"],
+                ),
+                excluded.clone(),
+            ),
+            (
+                with_prefix(
+                    "rich.console.Console",
+                    &["save_html", "save_text", "save_svg"],
+                ),
+                entry(&[BlockingFs]),
+            ),
+            (
+                s(&["pydantic.BaseModel.model_dump"]),
+                returning("builtins.dict", entry(&[])),
+            ),
+            (
+                s(&["pydantic.BaseModel.model_dump_json"]),
+                returning("builtins.str", entry(&[])),
+            ),
+        ];
+        // The buffer's members are the archive's, under their own names.
+        for method in zip_members.into_iter().chain(zip_disk) {
+            let effects: &[ExecEffectKind] = if zip_disk.contains(&method) {
+                &[BlockingFs]
+            } else {
+                &[]
+            };
+            let e = EcosystemEntry {
+                return_type: (method == "read").then(|| "builtins.bytes".into()),
+                ..entry(effects)
+            };
+            out.push((vec![format!("{ZIP_BUFFER}.{method}")], e));
+        }
+        for logger in ["loguru.logger", "loguru._logger.Logger"] {
+            out.push((with_prefix(logger, LOG_LEVELS), excluded.clone()));
+            out.push((
+                with_prefix(logger, &["bind", "opt", "patch"]),
+                returning("loguru._logger.Logger", entry(&[])),
+            ));
+            let streams = [
+                "typing.TextIO",
+                "io.TextIOWrapper",
+                "io.StringIO",
+                "logging.Handler",
+                "logging.StreamHandler",
+            ];
+            // Only a sink heki establishes as a path opens the file on every call.
+            let opens = |case: ArgCase| ArgCase {
+                arg: Some(0),
+                param: Some("sink".into()),
+                emits: Some(Emits::Always),
+                ..case
+            };
+            out.push((
+                s(&[&format!("{logger}.add")]),
+                EcosystemEntry {
+                    cases: vec![
+                        in_memory("sink", &streams, None),
+                        opens(ArgCase {
+                            names_file: true,
+                            ..ArgCase::default()
+                        }),
+                        opens(ArgCase {
+                            instance_of: s(&[
+                                "builtins.str",
+                                "pathlib.Path",
+                                "pathlib.PosixPath",
+                                "pathlib.WindowsPath",
+                            ]),
+                            ..ArgCase::default()
+                        }),
+                    ],
+                    ..entry(&[BlockingFs])
+                },
+            ));
+        }
+        for (api, waits) in [("sync_api", true), ("async_api", false)] {
+            let call = |effects: &[ExecEffectKind]| {
+                if waits {
+                    entry(effects)
+                } else {
+                    async_safe(entry(&[]))
+                }
+            };
+            let class = |name: &str| format!("playwright.{api}.{name}");
+            let manager = class("_context_manager.PlaywrightContextManager");
+            let enter = if waits { "__enter__" } else { "__aenter__" };
+            let start = if waits {
+                "sync_playwright"
+            } else {
+                "async_playwright"
+            };
+            out.push((s(&[&class(start)]), returning(&manager, entry(&[]))));
+            out.push((
+                with_prefix(&manager, &[enter, "start"]),
+                returning(&class("Playwright"), call(&[BlockingSubprocess])),
+            ));
+            for (method, result) in [
+                ("BrowserType.launch", "Browser"),
+                ("BrowserType.connect", "Browser"),
+                ("BrowserType.launch_persistent_context", "BrowserContext"),
+                ("Browser.new_context", "BrowserContext"),
+                ("Browser.new_page", "Page"),
+                ("BrowserContext.new_page", "Page"),
+            ] {
+                out.push((
+                    s(&[&class(method)]),
+                    returning(&class(result), call(&[BlockingSubprocess])),
+                ));
+            }
+            let waiting = [
+                "Playwright.stop",
+                "Browser.close",
+                "BrowserContext.close",
+                "Page.goto",
+                "Page.reload",
+                "Page.set_content",
+                "Page.content",
+                "Page.title",
+                "Page.click",
+                "Page.fill",
+                "Page.evaluate",
+                "Page.screenshot",
+                "Page.wait_for_selector",
+                "Page.wait_for_load_state",
+                "Page.close",
+                "Locator.click",
+                "Locator.fill",
+                "Locator.text_content",
+                "Locator.inner_text",
+                "Locator.count",
+                "Locator.wait_for",
+            ];
+            out.push((
+                waiting.iter().map(|m| class(m)).collect(),
+                call(&[BlockingSubprocess]),
+            ));
+            out.push((s(&[&class("Page.wait_for_timeout")]), call(&[Sleep])));
+            out.push((
+                s(&[&class("Page.locator")]),
+                returning(&class("Locator"), entry(&[])),
+            ));
+        }
+        out
+    }
+
     fn data_libraries() -> Vec<(Vec<String>, EcosystemEntry)> {
         // polars downloads an `http(s)://` source itself; other URL schemes are not listed.
         let polars_url = ArgCase {
@@ -6303,6 +6581,8 @@ mod tests {
                     "pathlib.Path.iterdir",
                     "os.path.isjunction",
                     "pathlib.Path.is_junction",
+                    "loguru.logger.add",
+                    "loguru._logger.Logger.add",
                 ]
                 .contains(&symbol)
                 || symbol.starts_with("psutil.")
@@ -6981,6 +7261,10 @@ mod tests {
                                 let library = class.strip_suffix("(fast_acquire=True)")?;
                                 Some(format!("{library}.{method}"))
                             })
+                    })
+                    .or_else(|| {
+                        let method = symbol.strip_prefix(&format!("{ZIP_BUFFER}."))?;
+                        Some(format!("zipfile.ZipFile.{method}"))
                     });
                 let writes_in_order = ORDERED_OUTPUTS
                     .iter()

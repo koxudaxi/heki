@@ -11,9 +11,13 @@ Checks `async def` functions that reach blocking local filesystem I/O: `open(...
 `pathlib.Path.read_text` / `write_text` / `read_bytes` / `write_bytes` / `open`, `os.listdir`,
 `os.scandir`, iterating `os.walk(...)`, `shutil` copies and removals, file metadata (`os.stat`,
 `os.path.exists` / `isfile` / `isdir` / `realpath`, `pathlib.Path.exists` / `stat` / `is_file` /
-`is_dir` / `resolve`, Starlette's `StaticFiles.lookup_path`), and the pandas file readers
+`is_dir` / `resolve`, Starlette's `StaticFiles.lookup_path`), the pandas file readers
 (`pd.read_csv(path)`; one given a URL literal downloads it and is `EFF101`, one given an
-`io.StringIO` / `io.BytesIO` buffer does no I/O). It follows the same boundary,
+`io.StringIO` / `io.BytesIO` buffer does no I/O), zip archives (`zipfile.ZipFile(path)` and the
+reads of its members; over an `io.BytesIO` buffer only extracting a member touches the file
+system), a loguru sink naming a file (`logger.add("out.log")`; a stream such as `sys.stderr`, a
+buffer, or a `logging` handler opens nothing, and emitting a record is logging, which the
+rules leave out), and a rich console saving its recording (`Console.save_html(path)`). It follows the same boundary,
 offload, and guard rules as `EFF101`, generators, offloading decorators, and calls that cannot
 run (in a loop over an empty iterable, say) included: `await
 in_thread(self.open) if isinstance(self._input, PathLike) else self.open()` is not reported

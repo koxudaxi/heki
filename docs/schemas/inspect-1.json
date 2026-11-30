@@ -1836,7 +1836,7 @@
           "type": "string"
         },
         "param": {
-          "description": "The parameter the subclass's method is called on.",
+          "description": "The parameter the subclass's method is called on, or its attribute (`self.loader`).",
           "type": "string"
         }
       },

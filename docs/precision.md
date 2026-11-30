@@ -197,8 +197,11 @@ Exact claims hold in every run consistent with eight assumptions
 - **R6**: a library call's argument is a value it waits on (a nonzero sleep, a host name to look
   up) unless heki establishes otherwise, and so are the arguments that opened the connection it
   runs on (a SQLAlchemy engine or another DB-API connection opened from a URL heki does not
-  know waits). `sqlite3.connect` is the one exception, as its in-memory form is common: a SQLite
-  connection waits only when heki establishes that it was opened on a file. In the same way, an
+  know waits). `sqlite3.connect` is an exception, as its in-memory form is common: a SQLite
+  connection waits only when heki establishes that it was opened on a file. So is loguru's
+  `logger.add`: a sink opens a file on every call only when heki establishes a path (a string or
+  a path object), as a function, a lambda, or a stream of a class heki does not know opens none.
+  In the same way, an
   argument selects none of the cases of its call's catalog entry unless heki establishes
   otherwise, so the call has the entry's own effects: `open(name)` opens a path, not a file
   descriptor, and `openai.OpenAI(http_client=client)` makes a client of its own.
@@ -239,6 +242,12 @@ Exact claims hold in every run consistent with eight assumptions
   imported under any name), async tests and fixtures, a
   test with a decorator other than pytest's marks, a fixture whose declaration gives no class,
   and a name heki does not find.
+- **R10**: a library stub heki bundles (typeshed's stubs of `dateutil`, `docutils`, `jsonschema`,
+  `openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six` and `tensorflow`) describes the release
+  the project runs, within the version range its `D` row declares. The stubs type the results of
+  calls into the library and the reads of its attributes, as the standard library's stubs do;
+  they give no effect, a catalog row answers before them, and a project module of the same name
+  is the project's.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an
@@ -281,7 +290,7 @@ A rule is certified exact when all four hold:
    by hand by two reviewers. A false claim needs a minimal reproduction, and is fixed as a
    defect of a premise's fact, never by a list of exclusions.
 3. **Holdout**: one run on a frozen holdout corpus of 100 packages, never looked at while the
-   rule was designed or fixed, finds no false claim outside a violation of R1-R9.
+   rule was designed or fixed, finds no false claim outside a violation of R1-R10.
 4. **Run-time oracle**: the claimed events (the call that runs, the statement executed on each
    iteration) happen where the code ran, checked with `sys.monitoring` on the differential test
    suite and on datamodel-code-generator and, for a rule whose sites those do not have, on

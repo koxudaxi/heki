@@ -8,7 +8,7 @@
 //! holds it while no code of the project stores it ([`ProjectDecls::field_holds_given`]).
 
 use super::binding::{self, Arguments, Bound};
-use super::sentinels::{init_left_on, named_value};
+use super::sentinels::{init_left_on, module_read, named_value};
 use super::stores::{AttrName, AttrOp, attr_op};
 use super::{
     CHA_CANDIDATE_LIMIT, ClassBinding, FunctionDecl, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES,
@@ -165,6 +165,15 @@ pub(super) fn init_fields(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
 /// where the construction join reads it ([`field_values`]).
 fn init_params(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let mut found: BTreeMap<&str, BTreeMap<&str, Option<u8>>> = BTreeMap::new();
+    // Every attribute name the module stores (or deletes) through some receiver, with the
+    // count of such stores: an `__init__` store of a parameter is the only one when its name
+    // counts once.
+    let mut stored: FxHashMap<&str, usize> = FxHashMap::default();
+    for inst in (input.ir.functions.iter()).flat_map(|f| f.blocks.iter().flat_map(|b| &b.insts)) {
+        if let InstKind::AttrStore { attr, .. } | InstKind::AttrDelete { attr, .. } = &inst.kind {
+            *stored.entry(attr.as_str()).or_default() += 1;
+        }
+    }
     let inits = (input.ir.functions.iter())
         .filter(|f| !f.is_class_body && !f.is_module_body && f.name == "__init__")
         .filter(|f| !f.has_decorator(&["staticmethod", "classmethod"]));
@@ -210,6 +219,10 @@ fn init_params(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         if let Some(c) = decls.classes.get_mut(class)
             && !params.is_empty()
         {
+            c.init_alone = (params.iter())
+                .filter(|(attr, _)| stored.get(&**attr) == Some(&1))
+                .map(|(attr, _)| attr.clone())
+                .collect();
             c.init_params = params;
         }
     }
@@ -351,21 +364,35 @@ fn field_value(
     stores: &GlobalStores<'_>,
     by: Generated,
 ) -> Option<(FieldDefault, bool, Option<Box<Specifier>>)> {
-    let resolve = |name: &str| decls.resolve_dotted(name, true);
     let root = shape.inst(shape.copy_root(value)).map(|i| &i.kind);
-    let Some(InstKind::Call {
-        callee,
-        args,
-        kwargs,
-        star_from,
-        ..
-    }) = root
-    else {
-        let default = default_of(shape, value, decls, stores);
-        let read = by != Generated::Transform || default != FieldDefault::Other;
-        return read.then_some((default, false, None));
+    let (callee, args, kwargs, star_from) = match root {
+        Some(InstKind::Call {
+            callee,
+            args,
+            kwargs,
+            star_from,
+            ..
+        }) => (decls.resolve_dotted(callee, true), args, kwargs, star_from),
+        // `fields.model_field(...)`, `pkg.fields.model_field(...)`: a function of a module.
+        Some(InstKind::MethodCall {
+            recv,
+            method,
+            args,
+            kwargs,
+            star_from,
+            ..
+        }) => (
+            module_function(shape, *recv, method, decls),
+            args,
+            kwargs,
+            star_from,
+        ),
+        _ => {
+            let default = default_of(shape, value, decls, stores);
+            let read = by != Generated::Transform || default != FieldDefault::Other;
+            return read.then_some((default, false, None));
+        }
     };
-    let callee = resolve(callee);
     let transformed = by == Generated::Transform;
     let dataclass_field = callee.as_deref() == Some("dataclasses.field");
     if !transformed && !dataclass_field {
@@ -412,6 +439,31 @@ fn field_value(
         alias,
     };
     Some((default, false, Some(Box::new(specifier))))
+}
+
+/// The fqn of the function `method` of the module the global `recv` (a name or an attribute
+/// chain of one) an import binds names (`fields.model_field`, `pkg.fields.model_field`). Whether
+/// that is a module, and the function a project one, is for the readers of the fqn to say.
+fn module_function(
+    shape: &FnShape<'_>,
+    recv: VarId,
+    method: &str,
+    decls: &ModuleDecls,
+) -> Option<String> {
+    let mut attrs = Vec::new();
+    let mut at = recv;
+    while let Some(InstKind::AttrLoad { obj, attr, .. }) =
+        shape.inst(shape.copy_root(at)).map(|i| &i.kind)
+    {
+        attrs.push(attr.as_str());
+        at = *obj;
+    }
+    let mut fqn = decls.fixed_import(module_read(shape, at)?)?.clone();
+    for part in attrs.iter().rev().copied().chain([method]) {
+        fqn.push('.');
+        fqn.push_str(part);
+    }
+    Some(fqn)
 }
 
 /// What a field defaulting to `value` holds: `None`, a module-level name, a literal or a
@@ -546,8 +598,9 @@ impl ProjectDecls {
     /// `kw_only=`: the `True` / `False` literal default of its parameter of that name, as PEP 681
     /// lets a signature say (else the field is a parameter, keyword-only as the class says).
     /// `None` where heki does not read the signature: a project function with `typing.overload`
-    /// signatures (the one a call matches decides), definitions that differ, or a decorator that
-    /// may replace it; a class; and a callable outside the project other than
+    /// signatures (the one a call matches decides), definitions that differ or have other
+    /// literal `init` / `kw_only` defaults ([`FunctionDecl::flag_defaults_differ`]), a decorator
+    /// that may replace it, or a method (a specifier called through a class or an object); a class; and a callable outside the project other than
     /// `dataclasses.field`, whose `kw_only` default is no literal.
     fn specifier_defaults(&self, callee: &str) -> Option<OmittedFlags> {
         let decl = match self.symbol(callee) {
@@ -557,7 +610,12 @@ impl ProjectDecls {
             }
             _ => return None,
         };
-        if decl.overloaded || decl.definitions_differ || !decl.called_as_defined {
+        if decl.overloaded
+            || decl.definitions_differ
+            || decl.flag_defaults_differ
+            || decl.is_method
+            || !decl.called_as_defined
+        {
             return None;
         }
         let literal = |name: &str| {
@@ -587,7 +645,7 @@ impl ProjectDecls {
     /// stdlib dataclass: a transform's decorator is not known to guard its fields), no code of
     /// the project stores the field at all ([`Self::stored_outside_constructor`]).
     pub(crate) fn field_holds_given(&self, class: &str, attr: &str) -> bool {
-        self.field_binds(class, attr, OtherStores::None)
+        self.field_binds(class, attr, OtherStores::None) || self.init_holds_given(class, attr)
     }
 
     /// [`Self::field_holds_given`], where `others` says which stores outside the constructor
@@ -1317,12 +1375,12 @@ fn tracked_fields<'t>(
 /// A parameter of the constructor of a private project class that binds an attribute of the
 /// new instance to the argument as passed: a field of a generated constructor, or a parameter
 /// `__init__` stores ([`super::ClassDecl::init_params`]).
-struct HeldParam {
-    attr: Box<str>,
+pub(crate) struct HeldParam {
+    pub(crate) attr: Box<str>,
     /// The keyword binding it, if a keyword can.
-    keyword: Option<Box<str>>,
+    pub(crate) keyword: Option<Box<str>>,
     /// The position binding it, the receiver not counted, if a position can.
-    position: Option<usize>,
+    pub(crate) position: Option<usize>,
     /// What the attribute holds when the call binds nothing to the parameter.
     unbound: BoundObjects,
 }
@@ -1346,7 +1404,18 @@ fn held_params(project: &ProjectDecls, class: &str) -> Vec<HeldParam> {
     let Some((_, decl, init)) = project.constructor_init(class) else {
         return Vec::new();
     };
+    init_held_params(decl, init, |_| true)
+}
+
+/// The [`HeldParam`]s of the attributes of `decl` its `__init__` (`init`) stores a parameter in
+/// ([`super::ClassDecl::init_params`]) that `keep` keeps.
+fn init_held_params(
+    decl: &super::ClassDecl,
+    init: &FunctionDecl,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<HeldParam> {
     (decl.init_params.iter())
+        .filter(|(attr, _)| keep(attr))
         .filter_map(|(attr, at)| {
             let i = usize::from(*at);
             let name = init.param_names.get(i)?;
@@ -2727,6 +2796,35 @@ impl ProjectDecls {
             };
             Some(ConstructedValue::Of(value))
         })
+    }
+
+    /// The parameters of the hand-written `__init__` constructing an instance of exactly
+    /// `class` whose attribute holds the argument as passed while the instance lives
+    /// ([`Self::init_holds_given`]).
+    pub(crate) fn injected_params(&self, class: &str) -> Vec<HeldParam> {
+        let class = self.canonical(class);
+        let Some((_, decl, init)) = self.constructor_init(&class) else {
+            return Vec::new();
+        };
+        init_held_params(decl, init, |attr| self.init_holds_given(&class, attr))
+    }
+
+    /// Whether an instance of exactly the class `class` holds in `attr` what its construction
+    /// passed for the parameter the `__init__` it runs stores there as passed: that store is
+    /// the only one of the name in its module ([`super::ClassDecl::init_alone`]), no other class
+    /// along the MRO stores it, and no other code may ([`Self::only_seen_stores`],
+    /// [`Self::stored_outside_constructor`]).
+    fn init_holds_given(&self, class: &str, attr: &str) -> bool {
+        let class = self.canonical(class);
+        let Some((owner, decl, _)) = self.constructor_init(&class) else {
+            return false;
+        };
+        decl.init_alone.iter().any(|a| &**a == attr)
+            && self.only_seen_stores(&class, &owner, attr)
+            && !self.stored_outside_constructor(&class, attr)
+            && self.mro(&class).iter().all(|c| {
+                *c == owner || (self.class(c)).is_none_or(|d| self.attr_store(c, d, attr).is_none())
+            })
     }
 
     /// Whether an instance of exactly the class `class` holds in `attr` what its construction

@@ -27,7 +27,7 @@ opaque_packages = [
     "pandas", "numpy", "pydantic", "anyio", "trio", "starlette", "fastapi", "asgiref", "asyncer",
     "channels", "asyncpg", "websockets", "yaml", "motor", "duckdb", "celery", "openai",
     "anthropic", "google", "polars", "torch", "psutil", "fsspec", "xinference_client", "supabase",
-    "postgrest",
+    "postgrest", "curl_cffi", "playwright", "loguru", "rich",
 ]
 
 # --- Offloads blocking work (argument index of the offloaded callable) ---
@@ -141,6 +141,18 @@ opaque_to_layer3 = true
 symbol = "pydantic.BaseModel.model_copy"
 copy_sanitizer = "shallow"
 builds_receiver = { param = "update" }
+opaque_to_layer3 = true
+
+# `model_dump(...)` and `model_dump_json(...)` read the instance's fields into a new dict or a
+# new string; they change nothing.
+[[entries]]
+symbol = "pydantic.BaseModel.model_dump"
+return_type = "builtins.dict"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.BaseModel.model_dump_json"
+return_type = "builtins.str"
 opaque_to_layer3 = true
 
 # `copy.deepcopy` of a model runs `BaseModel.__deepcopy__`, which deep-copies the instance's
@@ -354,6 +366,149 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "requests.Session.send"
 effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+# --- HTTP: curl_cffi ---
+# `curl_cffi.requests.get(url)` and its siblings make a `Session` for the one request and wait
+# for the reply on the calling thread; a `Session`'s requests wait there too. An `AsyncSession`'s
+# requests are coroutines driven by the event loop.
+
+[[distributions]]
+name = "curl-cffi"
+packages = ["curl_cffi"]
+verified = ">=0.14,<0.18"
+
+[[entries]]
+symbol = "curl_cffi.requests.get"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.post"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.put"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.delete"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.patch"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.head"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.options"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.request"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.Session"
+effects = ["unpooled_client_alloc"]
+exit_suppresses = false
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.Session.get"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.Session.post"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.Session.put"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.Session.delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.Session.patch"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.Session.head"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.Session.options"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.Session.request"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.AsyncSession"
+effects = ["unpooled_client_alloc"]
+async_safe = true
+exit_suppresses = false
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.AsyncSession.get"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.AsyncSession.post"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.AsyncSession.put"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.AsyncSession.delete"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.AsyncSession.patch"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.AsyncSession.head"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.AsyncSession.options"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "curl_cffi.requests.AsyncSession.request"
+async_safe = true
 opaque_to_layer3 = true
 
 # --- HTTP: httpx ---
@@ -2444,6 +2599,7 @@ opaque_to_layer3 = true
 symbol = "anyio.open_process"
 effects = ["checkpoint"]
 async_safe = true
+return_type = "anyio.abc.Process"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2602,6 +2758,55 @@ opaque_to_layer3 = true
 symbol = "anyio.Semaphore(fast_acquire=True).__aenter__"
 async_safe = true
 api = "anyio.Semaphore.__aenter__"
+opaque_to_layer3 = true
+
+# --- Memory object streams and child processes: anyio ---
+# `create_memory_object_stream(max_buffer_size)` makes a pair of in-memory streams: sending and
+# receiving pass objects between tasks without I/O (`send` and `receive` are checkpoints above).
+# The pair is a tuple, which a catalog `return_type` does not describe: its streams are typed
+# where the code annotates them. `open_process` starts a child process and gives the process it
+# started; signalling it does not wait (`Process.wait` does, above).
+
+[[entries]]
+symbol = "anyio.create_memory_object_stream"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anyio.streams.memory.MemoryObjectSendStream.send_nowait"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anyio.streams.memory.MemoryObjectSendStream.close"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anyio.streams.memory.MemoryObjectReceiveStream.receive_nowait"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anyio.streams.memory.MemoryObjectReceiveStream.close"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anyio.streams.memory.MemoryObjectSendStream.clone"
+return_type = "anyio.streams.memory.MemoryObjectSendStream"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anyio.streams.memory.MemoryObjectReceiveStream.clone"
+return_type = "anyio.streams.memory.MemoryObjectReceiveStream"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anyio.abc.Process.terminate"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anyio.abc.Process.kill"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anyio.abc.Process.send_signal"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -8110,6 +8315,567 @@ distribution = "pytest"
 name = "doctest_namespace"
 type = "builtins.dict"
 distribution = "pytest"
+
+# --- Browser automation: playwright ---
+# Both APIs talk to a driver process Playwright starts. A call of the synchronous API sends its
+# message and waits on the calling thread for the driver's reply (`blocking_subprocess`), and
+# `Page.wait_for_timeout` waits out its delay there; entering `sync_playwright()` starts the
+# driver and waits for it. The asynchronous API's calls are coroutines the event loop drives.
+# `Page.locator` only builds a locator: its actions are the calls that wait.
+
+[[distributions]]
+name = "playwright"
+packages = ["playwright"]
+verified = ">=1.40,<2"
+
+[[entries]]
+symbol = "playwright.sync_api.sync_playwright"
+return_type = "playwright.sync_api._context_manager.PlaywrightContextManager"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api._context_manager.PlaywrightContextManager.__enter__"
+effects = ["blocking_subprocess"]
+return_type = "playwright.sync_api.Playwright"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api._context_manager.PlaywrightContextManager.start"
+effects = ["blocking_subprocess"]
+return_type = "playwright.sync_api.Playwright"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Playwright.stop"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.BrowserType.launch"
+effects = ["blocking_subprocess"]
+return_type = "playwright.sync_api.Browser"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.BrowserType.connect"
+effects = ["blocking_subprocess"]
+return_type = "playwright.sync_api.Browser"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.BrowserType.launch_persistent_context"
+effects = ["blocking_subprocess"]
+return_type = "playwright.sync_api.BrowserContext"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Browser.new_context"
+effects = ["blocking_subprocess"]
+return_type = "playwright.sync_api.BrowserContext"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Browser.new_page"
+effects = ["blocking_subprocess"]
+return_type = "playwright.sync_api.Page"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.BrowserContext.new_page"
+effects = ["blocking_subprocess"]
+return_type = "playwright.sync_api.Page"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Browser.close"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.BrowserContext.close"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.goto"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.reload"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.set_content"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.content"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.title"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.click"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.fill"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.evaluate"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.screenshot"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.wait_for_selector"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.wait_for_load_state"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.close"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Locator.click"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Locator.fill"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Locator.text_content"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Locator.inner_text"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Locator.count"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Locator.wait_for"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.wait_for_timeout"
+effects = ["sleep"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.sync_api.Page.locator"
+return_type = "playwright.sync_api.Locator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.async_playwright"
+return_type = "playwright.async_api._context_manager.PlaywrightContextManager"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api._context_manager.PlaywrightContextManager.__aenter__"
+async_safe = true
+return_type = "playwright.async_api.Playwright"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api._context_manager.PlaywrightContextManager.start"
+async_safe = true
+return_type = "playwright.async_api.Playwright"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Playwright.stop"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.BrowserType.launch"
+async_safe = true
+return_type = "playwright.async_api.Browser"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.BrowserType.connect"
+async_safe = true
+return_type = "playwright.async_api.Browser"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.BrowserType.launch_persistent_context"
+async_safe = true
+return_type = "playwright.async_api.BrowserContext"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Browser.new_context"
+async_safe = true
+return_type = "playwright.async_api.BrowserContext"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Browser.new_page"
+async_safe = true
+return_type = "playwright.async_api.Page"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.BrowserContext.new_page"
+async_safe = true
+return_type = "playwright.async_api.Page"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Browser.close"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.BrowserContext.close"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.goto"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.reload"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.set_content"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.content"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.title"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.click"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.fill"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.evaluate"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.screenshot"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.wait_for_selector"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.wait_for_load_state"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.close"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Locator.click"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Locator.fill"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Locator.text_content"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Locator.inner_text"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Locator.count"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Locator.wait_for"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.wait_for_timeout"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "playwright.async_api.Page.locator"
+return_type = "playwright.async_api.Locator"
+opaque_to_layer3 = true
+
+# --- Logging and console output: loguru, rich ---
+# Emitting a record or printing to a console is logging, excluded as `logging` is (ADR-008).
+# Adding a loguru sink that names a file opens it there (and makes its directories); a stream, an
+# in-memory buffer, a `logging` handler, or a function opens nothing. The kinds of sink that open
+# nothing are too many to list (a lambda, a function, a method, a coroutine function, a stream
+# of a class heki does not know), so the call opens the file on every call only where heki
+# establishes a path (a string or a path object): any other sink may be a file (`emits =
+# "may-avoid-the-file-system"`), which supports a heuristic report only. `bind`, `opt`, and
+# `patch` give a logger of the same class. A rich console saving what it recorded writes the
+# file it is given.
+
+[[distributions]]
+name = "loguru"
+packages = ["loguru"]
+verified = ">=0.6,<0.9"
+
+[[entries]]
+symbol = "loguru.logger.trace"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru.logger.debug"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru.logger.info"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru.logger.success"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru.logger.warning"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru.logger.error"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru.logger.critical"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru.logger.exception"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru.logger.log"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru.logger.bind"
+return_type = "loguru._logger.Logger"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru.logger.opt"
+return_type = "loguru._logger.Logger"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru.logger.patch"
+return_type = "loguru._logger.Logger"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru.logger.add"
+effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
+cases = [
+    { arg = 0, param = "sink", instance_of = ["typing.TextIO", "io.TextIOWrapper", "io.StringIO", "logging.Handler", "logging.StreamHandler"], effects = [] },
+    { arg = 0, param = "sink", names_file = true, emits = "always" },
+    { arg = 0, param = "sink", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.trace"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.debug"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.info"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.success"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.warning"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.error"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.critical"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.exception"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.log"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.bind"
+return_type = "loguru._logger.Logger"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.opt"
+return_type = "loguru._logger.Logger"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.patch"
+return_type = "loguru._logger.Logger"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "loguru._logger.Logger.add"
+effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
+cases = [
+    { arg = 0, param = "sink", instance_of = ["typing.TextIO", "io.TextIOWrapper", "io.StringIO", "logging.Handler", "logging.StreamHandler"], effects = [] },
+    { arg = 0, param = "sink", names_file = true, emits = "always" },
+    { arg = 0, param = "sink", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[distributions]]
+name = "rich"
+packages = ["rich"]
+verified = ">=12.2,<16"
+
+[[entries]]
+symbol = "rich.print"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "rich.print_json"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "rich.console.Console.print"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "rich.console.Console.log"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "rich.console.Console.print_json"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "rich.console.Console.rule"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "rich.console.Console.out"
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "rich.console.Console.save_html"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "rich.console.Console.save_text"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "rich.console.Console.save_svg"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
 
 [[distributions]]
 name = "pytest-mock"

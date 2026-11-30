@@ -150,5 +150,5 @@ pub(crate) fn held_fact<'i>(
     {
         return fact;
     }
-    crate::resolver::arg_fact(def, |_| None, name_of, globals, &|_| false, var)
+    crate::resolver::arg_fact(def, |_| None, name_of, &|_| None, globals, &|_| false, var)
 }

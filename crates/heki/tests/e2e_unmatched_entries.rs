@@ -1422,3 +1422,229 @@ fn a_dict_key_only_read_names_a_read_owners_target() {
         "{stderr}"
     );
 }
+
+const INHERITED_MODEL: &str = "\
+class Base:
+    def __init__(self) -> None:
+        self.name = \"\"
+        self.kind = \"\"
+
+
+class Child(Base):
+    def __init__(self) -> None:
+        super().__init__()
+        self.kind = \"child\"
+
+
+class Leaf(Child):
+    pass
+";
+
+fn inherited(name: &str, lint: &str, targets: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n{lint}\n\
+             [[tool.heki.write-owners]]\nname = \"names\"\ntargets = [{targets}]\n\
+             allowed-writers = [\"pkg.store:*\"]\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", INHERITED_MODEL)
+    // A class of the same name in another module is no candidate of the entries naming `Child`.
+    .write("pkg/other.py", "class Child:\n    pass\n")
+    .write("pkg/store.py", "");
+    p
+}
+
+/// `inherited-contract-entries = true` reports a `Class.attr` entry whose class declares nothing
+/// named `attr` itself while a base does, and names the base. An entry on the class that
+/// declares the attribute, one on a base, one that names no attribute at all, and a glob are
+/// judged as before; without the key the inherited attribute is named.
+#[test]
+fn an_entry_declared_only_on_a_base_is_reported_with_its_base() {
+    let targets = "\"pkg.model.Child.name\", \"pkg.model.Child.kind\", \"pkg.model.Base.name\", \
+                   \"pkg.model.Leaf.name\", \"pkg.model.Child.na*\", \"pkg.model.Child.nothing\"";
+    let p = inherited("inherited_off", "", targets);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        lines(&stderr, "warning: "),
+        vec![
+            "`targets` entry `pkg.model.Child.nothing` of write-owners `names` names no attribute, method, or `__dict__` key of `pkg.model.Child` in the analyzed files"
+        ],
+        "{stderr}"
+    );
+    let p = inherited(
+        "inherited_on",
+        "inherited-contract-entries = true\n",
+        targets,
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        lines(&stderr, "warning: "),
+        vec![
+            "`targets` entry `pkg.model.Child.name` of write-owners `names` names no attribute, method, or `__dict__` key declared on `pkg.model.Child` in the analyzed files (declared on `Base`); `Base.name` exists",
+            "`targets` entry `pkg.model.Leaf.name` of write-owners `names` names no attribute, method, or `__dict__` key declared on `pkg.model.Leaf` in the analyzed files (declared on `Base`); `Base.name` exists",
+            "`targets` entry `pkg.model.Child.nothing` of write-owners `names` names no attribute, method, or `__dict__` key of `pkg.model.Child` in the analyzed files",
+        ],
+        "{stderr}"
+    );
+    // An error with `unmatched-contract-entries = "error"`, none with `"ignore"`.
+    let lint = "inherited-contract-entries = true\nunmatched-contract-entries = \"error\"\n";
+    let (code, stdout, stderr) = inherited("inherited_error", lint, targets).heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stderr.contains("declared on `Base`"), "{stderr}");
+    let lint = "inherited-contract-entries = true\nunmatched-contract-entries = \"ignore\"\n";
+    let (code, stdout, stderr) = inherited("inherited_ignore", lint, targets).heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(!stderr.contains("declared on"), "{stderr}");
+}
+
+fn marked_writers(name: &str, keys: &str, writers: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+             [[tool.heki.write-owners]]\nname = \"fields\"\n\
+             targets = [\"pkg.model.Field.kind\"]\nallowed-writers = [{writers}]\n{keys}\n\
+             [[tool.heki.write-owners]]\nname = \"plain\"\n\
+             targets = [\"pkg.model.Field.kind\"]\nallowed-writers = [\"pkg.store.Store.model_key\"]\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "class Field:\n    kind: str = \"\"\n",
+    )
+    .write("pkg/ops.py", "def store_operation(f):\n    return f\n")
+    .write(
+        "pkg/store.py",
+        "\
+from pkg.model import Field
+from pkg.ops import store_operation
+
+
+class Store:
+    @store_operation
+    def set_kind(self, field: Field) -> None:
+        field.kind = \"a\"
+
+    def model_key(self, field: Field) -> None:
+        field.kind = \"b\"
+
+    def put_kind(self, field: Field) -> None:
+        field.kind = \"c\"
+",
+    );
+    p
+}
+
+/// `allowed-writers-marked-by` and `allowed-writers-decorated-by` restrict the functions the
+/// `allowed-writers` entries of a contract may name: an entry naming a function that is neither
+/// listed nor decorated is reported with the entries that match nothing, as one naming no
+/// function is. A contract without the keys is not restricted, a braces entry is judged name by
+/// name, and an entry naming no function at all is reported as before.
+#[test]
+fn allowed_writers_can_be_restricted_to_marked_functions() {
+    let writers = "\"pkg.store.Store.set_kind\", \"pkg.store.Store.model_key\", \
+                   \"pkg.store.Store.put_kind\", \"pkg.store.Store.{set_kind,model_key}\", \
+                   \"pkg.store.Store.*\", \"pkg.store.Store\", \"pkg.store.Store.gone\"";
+    let keys = "allowed-writers-marked-by = [\"pkg.store.Store.put_kind\"]\n\
+                allowed-writers-decorated-by = [\"pkg.ops.store_operation\"]\n";
+    let p = marked_writers("marked_writers", keys, writers);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let got = lines(&stderr, "warning: ");
+    let marked = "function or method marked by `allowed-writers-marked-by` or `allowed-writers-decorated-by`";
+    assert_eq!(
+        got,
+        vec![
+            format!("`allowed-writers` entry `pkg.store.Store.model_key` of write-owners `fields` names no {marked} in the analyzed files"),
+            format!("`allowed-writers` entry `pkg.store.Store.{{set_kind,model_key}}` of write-owners `fields` lists `pkg.store.Store.model_key`, which names no {marked} in the analyzed files"),
+            "`allowed-writers` entry `pkg.store.Store.gone` of write-owners `fields` names no function or method in the analyzed files".to_owned(),
+        ],
+        "{stderr}"
+    );
+    // Without the keys the entries are not restricted.
+    let p = marked_writers("marked_writers_off", "", writers);
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert_eq!(lines(&stderr, "warning: ").len(), 1, "{stderr}");
+}
+
+/// A pattern of `allowed-writers-marked-by` that is not a valid glob is a configuration error:
+/// no other rule reads the key, so the judgement would otherwise pass every entry.
+#[test]
+fn an_invalid_marked_by_pattern_is_a_configuration_error() {
+    let keys = "allowed-writers-marked-by = [\"pkg.store.Store.[\"]\n";
+    let p = marked_writers(
+        "marked_writers_invalid",
+        keys,
+        "\"pkg.store.Store.put_kind\"",
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(stderr.contains("allowed-writers-marked-by"), "{stderr}");
+}
+
+/// A decorator is resolved through the imports of the module that uses it, as in
+/// `exempt-decorators`: one defined in the module of the functions it marks marks nothing.
+#[test]
+fn a_decorator_defined_in_the_same_module_marks_nothing() {
+    let keys = "allowed-writers-decorated-by = [\"pkg.own.store_operation\"]\n";
+    let p = marked_writers("marked_writers_own", keys, "\"pkg.own.set_kind\"");
+    p.write(
+        "pkg/own.py",
+        "\
+def store_operation(f):
+    return f
+
+
+@store_operation
+def set_kind(field) -> None:
+    field.kind = \"a\"
+",
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let got = lines(&stderr, "warning: ");
+    assert_eq!(got.len(), 1, "{stderr}");
+    assert!(got[0].contains("`pkg.own.set_kind`"), "{stderr}");
+    assert!(
+        got[0].contains("names no function or method marked by"),
+        "{stderr}"
+    );
+}
+
+/// A target naming a module of a namespace package (`pkg:api` with no `pkg/__init__.py`)
+/// names it: the package has no file, so its submodules are the names it holds. A name that is
+/// neither a submodule nor defined is still reported, and the namespace package is a module
+/// part like any other.
+#[test]
+fn a_namespace_package_target_names_its_submodules() {
+    let p = Project::new("namespace_target");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\
+         unmatched-contract-entries = \"error\"\n\n\
+         [[tool.heki.write-owners]]\nname = \"limits\"\n\
+         targets = [\"pkg:api\", \"pkg.sub:leaf\", \"pkg:missing\", \"gone:api\"]\n\
+         allowed-writers = [\"pkg.store:*\"]\n",
+    )
+    .write("pkg/api.py", "LIMIT = 1\n")
+    .write("pkg/sub/leaf.py", "VALUE = 1\n")
+    .write("pkg/store.py", "");
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(
+        lines(&stderr, "error: "),
+        vec![
+            "`targets` entry `pkg:missing` of write-owners `limits` names no name of `pkg` in the analyzed files",
+            "`targets` entry `gone:api` of write-owners `limits` names no project module in the analyzed files",
+        ],
+        "{stderr}"
+    );
+}

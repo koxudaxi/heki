@@ -27,8 +27,8 @@ every exact group, and `--focus types --diff` prints them as a patch
 ## What it prints
 
 - **The project**: the root, and the files and functions analyzed.
-- **The takeaways**: at most three numbered lines, one of each kind: the quickest safety win,
-  the smallest wall for a coding agent, and the biggest blind spot. Each repeats what a part
+- **The takeaways**: at most four numbered lines, one of each kind: the quickest safety win,
+  the smallest wall for a coding agent, the types to apply, and the biggest blind spot. Each repeats what a part
   further down says, names that part, and ends with the command or the setting that acts on it.
   A kind with nothing behind it has no line ([below](#the-takeaways)).
 - **Reports now**: what `heki check` prints with the configuration, as exact and heuristic
@@ -118,10 +118,16 @@ with the same lines:
   into its scopes (`effect-boundaries`), then the one with the fewest targets. With
   `fail-on = "warning"`, its reports fail `heki check` without `fail = true`. Without a
   candidate (when the block sets `src`, for one), there is no line.
+- **Types to apply**: the exact groups of "Types the code already keeps", with
+  `heki recommend --focus types --diff | git apply`, the command that adds their annotations:
+  an annotation is an edit of the program, so it is never in the block, and this line is the way
+  to it.
 - **Biggest blind spot**: a source root the block adds, with its `src` key. Otherwise the part
   of "What heki cannot see" with the most calls among those something you can write removes:
   the calls of library names without a catalog entry (an `[[tool.heki.ecosystem]]` entry, for a
-  name whose effects you know), the calls of names heki's catalog lacks in packages it covers
+  name whose effects you know; the name it gives is one whose trial changes a report, of the
+  project's own code, called on an event loop, with the most calls, each key in turn), the calls
+  of names heki's catalog lacks in packages it covers
   (an entry in heki's catalog, asked for at its issue tracker), and the calls heki does not
   resolve through a parameter without annotation or a value annotated `Any` or `object` (an
   annotation naming the class). The other calls heki does not resolve, and the functions with
@@ -137,6 +143,17 @@ For each call it says how many are awaited, how many may hold up an event loop (
 an `async def` or in a function one runs on its thread), and how many run in a loop or below
 one.
 
+Calls in test code (as `relax-async-in-tests` finds it), in examples and documentation code (below
+an `examples/`, `example/`, `samples/`, `sample/`, `demos/`, `demo/`, `docs/`, or `doc/`
+directory), and in vendored code (below a `_vendor/`, `vendor/`, `_vendored/`, `vendored/`,
+`third_party/`, `_third_party/`, or `thirdparty/` directory) are listed apart, after the
+project's own code, and never dropped: the JSON gives each name and group its `code` (`own`,
+`test`, `sample`, `vendored`), and the text counts them on a line with the first few. The rows
+are ranked by keys that are counts or facts, each only breaking the ties of the one before,
+never by a weight: an execution boundary first (calls on an event loop), then the most
+receivers, then the most calls. A loop is no key for library names: a library call in a loop is
+as often in-memory work as a query.
+
 - **Calls of packages heki's catalog does not cover**, by the name an entry of
   `[[tool.heki.ecosystem]]` needs (entries are looked up by that exact name, without
   inheritance or aliases). heki takes such a call to have no effect. For the 64 names with the
@@ -144,10 +161,15 @@ one.
   database query (`effects = ["blocking_net", "db_query"]`) and says what `heki check` would
   then print through it, exact and heuristic: "if it waits" (`EFF101`) and "if it sends a query"
   (`EFF103`). heki cannot know what a library call does, so no entry enters the block, and the
-  trial's counts are kept out of every count of reports: add an entry if you know what the call
-  does. The text lists the names whose trial changes a report, the most exact reports first,
-  then the most heuristic ones, then by reach, and counts the others on a line each: the names
-  whose trial changes no report, with the first few by reach, and the names not tried.
+  trial's counts are kept out of every count of reports, and of the ranking: what heki would
+  report if the call waited says nothing of whether it does. Add an entry if you know what the
+  call does. The names the project's own code calls are tried first. The text lists the names
+  whose trial changes a report, one row per receiver (a class with the methods of it called, a
+  name another listed name extends being a class, or a module with the functions of it called;
+  a row of several names says how many, and the JSON lists them), those called on an event loop
+  first, then the most calls; the names only code listed apart calls are counted on a line. It
+  counts the others on a line each: the names whose trial changes no report, with the first few
+  by reach, and the names not tried.
 - **Names heki's catalog lacks in packages it covers**: the same, for the names the trial shows
   heki would report through. If such a call waits or sends a query, report it at heki's issue
   tracker: the catalog should list it.
@@ -156,8 +178,18 @@ one.
   name nothing heki sees binds, a protocol whose implementations heki cannot list, a call's
   result or an attribute heki gives no class, a method named at run time, more implementations
   than heki follows, or a member heki does not find. An annotation would resolve most of them;
-  an annotation is an edit of the program, so none enters the block. The text lists the calls in
-  test code, as `relax-async-in-tests` finds it, after the others, and counts those it leaves out.
+  an annotation is an edit of the program, so none enters the block. The list (the JSON's
+  `unresolved`, the first 50 of the project's own code, then the first 50 of the code listed
+  apart) holds the project's own code first, then by function: a function with calls on an
+  event loop first, then the one with the most calls in loops (heki resolves no function there,
+  so the loop rules cannot see what the call repeats per item), then the one with the most
+  groups (values heki gives no class, one per reason and parameter), then the most calls; a
+  function's groups stay together.
+  `reaches_blocking` says whether the function reaches a blocking effect heki sees. The text
+  prints one row per function, its reasons joined, and one row for the functions of one file
+  whose groups say the same (the same receiver, as far as heki can tell: `f and 2 more`), with a
+  `blocking` column for `reaches_blocking`; the rows of code listed apart are counted on a line,
+  and the groups past the list on another.
 - **Source roots**: a directory below the project root, neither a source root nor a regular
   package (a directory with `__init__.py` is imported by its own name, so heki never takes one
   for a source root), below which the dotted path of an import that names no project module is a
@@ -220,11 +252,15 @@ Candidates are drawn from what the code does, never from names:
   `forbid = ["blocking"]`; a package whose every module qualifies is one scope, which names the
   package's own module and the modules below it (`["pkg:*", "pkg.*:*"]`), also when it has no
   `__init__.py` yet. A scope has at least three functions. A package holding test code names its
-  other modules one by one, not by a wildcard.
+  other modules one by one, not by a wildcard. A module each function of which reaches code heki
+  does not see (a facade over a native extension, for one) does not qualify: nothing heki saw
+  would back the wall.
 
 No candidate is drawn from a module holding test code, as `relax-async-in-tests` finds it: a
 test file, or a file defining a `test_*` function or method (a test class in Django's
-`tests.py`, for one). Its classes get no ownership contract and its functions no boundary. Nor
+`tests.py`, for one), nor from examples and documentation code or vendored code (as "What heki
+cannot see" finds them): none of them is the program's code. Its classes get no ownership
+contract and its functions no boundary. Nor
 is one drawn from a module whose name, taken from its path, has a character a pattern cannot
 spell literally: a `:`, or glob syntax (`routes/[id].py`).
 
@@ -389,7 +425,8 @@ heki recommend (experimental) on .: 4 file(s), 13 function(s)
 
 1. Quickest safety win: fix EFF101 at app/api.py:5 (get_user), the one exact report of a bug shown now, through 4 place(s): heki check app (Reports now)
 2. Smallest wall for a coding agent: the effect-boundaries table "app.report without blocking calls" (medium): 3 function(s) of app.report reach no blocking call heki sees; with fail = true, heki check fails on an edit that makes one reach a blocking call (Contract candidates; the table is in the keys at the end)
-3. Biggest blind spot: 1 call(s) of 1 library name(s) without a catalog entry, which heki takes to have no effect, such as stripe.Charge.create; an [[tool.heki.ecosystem]] entry for a name whose effects you know removes it (What heki cannot see)
+3. Types to apply: 2 exact group(s) of read-only parameters whose annotation can say so; heki recommend app --focus types --diff | git apply adds them (Types the code already keeps)
+4. Biggest blind spot: 1 call(s) of 1 library name(s) without a catalog entry, which heki takes to have no effect, such as stripe.Charge.create; an [[tool.heki.ecosystem]] entry for a name whose effects you know removes it (What heki cannot see)
 
 Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld, 4 heuristic rule(s) off
 
@@ -557,7 +594,7 @@ changes meaning.
 | `runs` | the analyses the report was computed from: `discovery`, then `annotation-trial` (the files of the suggestions analyzed again with their edits) when there was a suggestion to try, `source-roots` (the source-root trial) and `hypothetical-catalog` (the trial of library names) when they ran, `contract-trial` when it tried a contract candidate (none when the block sets `src`, or when every candidate is past the places of its kind), `pattern-trial` when a block shown has a class pattern to try, and `verification` when the block adds rules or contracts and does not set `src` |
 | `reports_now` | the counts of "Reports now", and `failing`: the reports shown (with a baseline, the regressions) that make `heki check` fail at the configuration's `fail-on` |
 | `open_premises` | the counts of "What keeps reports heuristic": by code; by premise or condition and cause, with what the cause states, what closes it, the reports, the reports it is the only open cause of, and the first 50 reports; the sets of causes that reports leave open together |
-| `blind_spots` | the counts of "What heki cannot see": the calls of library names without a catalog entry, by package and name, with what the trial run found; the names heki's catalog lacks in packages it covers; the calls heki does not resolve, by function and reason; the source-root candidates and their trials; the functions with an A1 hazard; the totals |
+| `blind_spots` | the counts of "What heki cannot see": the calls of library names without a catalog entry, by package and name, with what the trial run found; the names heki's catalog lacks in packages it covers; the calls heki does not resolve, by function and reason; each name and group with its `code` (`own`, `test`, `sample`, `vendored`), and each group with `reaches_blocking`; the source-root candidates and their trials; the functions with an A1 hazard; the totals |
 | `rules` | each rule of "Rules worth enabling here": its metadata, the reports it would add, its published measurement, whether the block enables it, and why |
 | `contracts` | each block the configuration block declares, the first 3 of each kind (`--all`: every one): its kind, its targets (or the packages and modules of its scopes), the candidates it stands for, its entry, confidence, evidence, what the trial reported for its candidates, the class patterns tried with what the pattern trial reported and whether the block names them, and caveats |
 | `contracts_not_shown` | per kind, the blocks past the first 3 and the candidates they stand for |

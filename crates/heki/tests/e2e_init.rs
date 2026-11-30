@@ -697,3 +697,27 @@ fn each_question_needs_an_answer_or_an_option() {
         assert_eq!(p.read(file).matches(BEGIN).count(), 1);
     }
 }
+
+#[test]
+fn a_module_heki_sees_none_of_gets_no_proposed_wall() {
+    let p = Project::new("init_wall_basis");
+    let three = |call: &str| -> String {
+        ["a", "b", "c"]
+            .iter()
+            .map(|f| format!("def {f}(x):\n    return {call}\n\n\n"))
+            .collect()
+    };
+    p.write("app/__init__.py", "")
+        .write("app/pure.py", &three("x + 1"))
+        .write(
+            "app/facade.py",
+            &format!("import fastnative\n\n\n{}", three("fastnative.run(x)")),
+        );
+    let (code, _, stderr) = p.heki(&["init", "--yes"]);
+    assert_eq!(code, 0, "{stderr}");
+    let text = p.read("heki.toml");
+    // Each function of `app.facade` calls a library name heki has no catalog entry for: the
+    // commented keys propose no wall around it, only around the module heki sees whole.
+    assert!(text.contains("app.pure"), "{text}");
+    assert!(!text.contains("app.facade"), "{text}");
+}

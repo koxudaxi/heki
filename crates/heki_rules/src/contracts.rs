@@ -407,7 +407,15 @@ impl ConfigContracts {
             unresolved_calls: call_last_names(calls.flat_map(|r| &r.targets))?,
             references: counts_references(config),
             marked_params: marked_params(config),
-            exempt_decorators: heki_env::exempt_decorator_names(config).cloned().collect(),
+            exempt_decorators: heki_env::exempt_decorator_names(config)
+                .chain(
+                    config
+                        .write_owners
+                        .iter()
+                        .flat_map(|r| &r.allowed_writers_decorated_by),
+                )
+                .cloned()
+                .collect(),
             any_callee_arguments: call_target_texts(config).any(|t| names_every_callee(t)),
             module_members: call_target_texts(config).any(|t| {
                 split_arguments(t, "call-targets").is_ok_and(|(name, _)| name.contains(':'))

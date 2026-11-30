@@ -928,6 +928,10 @@ pub struct ClassDecl {
     /// ([`ProjectDecls::constructed_value`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub init_params: Box<[(Box<str>, u8)]>,
+    /// The attributes of [`Self::init_params`] that no other code of the module stores, through
+    /// any receiver or name (`ProjectDecls::init_holds_given`), sorted.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub init_alone: Box<[Box<str>]>,
     /// What the class's own body and methods store in its attributes (`attr = [...]` in the
     /// body, `self.attr = ...` in a method): `Some` when every store is a small display that
     /// none of them grows (`heki_ir::FnIndex::stored_display`), `None` when an attribute is
@@ -1185,6 +1189,12 @@ pub struct FunctionDecl {
     /// that bound the name, so the parameters listed here may not be those it binds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub definitions_differ: bool,
+    /// Another definition of the name (past the `typing.overload` signatures) has other literal
+    /// `True` / `False` defaults for `init` or `kw_only`: a call omitting one of them may take
+    /// either ([`ProjectDecls::specifier_defaults`] reads them; the parameters stay those of
+    /// the last definition for every other reader).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flag_defaults_differ: bool,
     /// The module has `typing.overload` signatures of the name: the parameters and defaults
     /// listed here are the implementation's, not those of the signature a call matches.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -5495,6 +5505,34 @@ impl ProjectDecls {
         kb.lookup(symbol)
     }
 
+    /// The instance the library module variable `fqn` holds for a read or a call of its member
+    /// `member` (`sys.stdout.write`), or, with no member, as the value passed on
+    /// (`logger.add(sys.stderr)`): one of the class its stub annotation declares
+    /// (`typing.TextIO`), followed once. The one rule of a module variable outside the project,
+    /// for result types, call targets, and argument classes alike. `None`, the variable staying
+    /// the object it names, under a project module; when the catalog names `fqn.member` in any
+    /// of its tables (`os.environ.copy`, `unittest.mock.patch.dict`), which answers first as for
+    /// any name; and when a project module stores
+    /// the variable's name through a receiver of no class heki knows (`sys.stdout = Tee()`),
+    /// which may bind it to an object of another class.
+    pub(crate) fn followed_module_variable(
+        &self,
+        fqn: &str,
+        member: Option<&str>,
+        kb: &EffectiveEcosystemKb,
+    ) -> Option<crate::types::Obj> {
+        let named = member.is_some_and(|member| {
+            let name = format!("{fqn}.{member}");
+            !self.under_unread(&name) && kb.names_symbol(&name)
+        });
+        if self.in_project_module(fqn) || named {
+            return None;
+        }
+        let declared = crate::stub_types::module_variable(kb.stubs(), fqn)?;
+        let (_, name) = fqn.rsplit_once('.')?;
+        (!self.attr_stored_untyped(name)).then_some(declared)
+    }
+
     fn class(&self, fqn: &str) -> Option<&ClassDecl> {
         match self.symbol(fqn) {
             Symbol::Class(c) => Some(c),
@@ -5584,6 +5622,30 @@ impl ProjectDecls {
         let mut outside = (mro.iter())
             .filter(|c| !self.is_project_class(c) && !PLAIN_BASES.contains(&c.as_str()));
         inherited && outside.next().is_some_and(|c| in_place(c))
+    }
+
+    /// What a value of the project `TypedDict` `class` holds at the constant key `key` gives, when
+    /// a class body along its MRO declares it: the key's annotation. A subclass cannot declare
+    /// the key again with another type (PEP 589), so a value with more keys, open classes
+    /// included, holds the same.
+    pub(crate) fn typed_dict_item(
+        &self,
+        class: &str,
+        key: impl FnOnce() -> Option<String>,
+    ) -> Option<Ty> {
+        let class = self.canonical(class);
+        if !self.is_typed_dict(&class) {
+            return None;
+        }
+        let key = key()?;
+        let declares = |c: &String| {
+            self.is_typed_dict(c) && self.class(c).is_some_and(|d| d.members.contains(&key))
+        };
+        if !self.mro(&class).iter().any(declares) {
+            return None;
+        }
+        self.member_type(&class, &key, false)
+            .and_then(|t| self.declared_ty(&t))
     }
 
     /// The keys a value of the project `TypedDict` `class` holds, sorted: the names the class
@@ -5746,7 +5808,8 @@ impl ProjectDecls {
     /// carries a transform or derives from a class carrying one, every class along M's MRO is a
     /// project class or `type`, `abc.ABCMeta`, `object`, and none defines or rebinds `__call__`
     /// (which runs instead of the generated constructor) or has a metaclass of its own (which may
-    /// add one).
+    /// add one), and no code binds `__call__` on a class object after its body
+    /// ([`Self::bound_after_body`]).
     pub(crate) fn metaclass_runs_code(&self, decl: &ClassDecl) -> bool {
         if !decl.custom_metaclass {
             return false;
@@ -5782,7 +5845,9 @@ impl ProjectDecls {
             }
             carries_transform |= d.transform.is_some();
         }
-        !carries_transform
+        // A store on a class object elsewhere (`cls.__call__ = hook` in a helper handed the
+        // metaclass) replaces the construction like a `__call__` the body defines.
+        !carries_transform || self.bound_after_body(&["__call__"])
     }
 
     /// Whether storing or deleting `attr` on an instance of the project class `class` may run
@@ -7352,11 +7417,13 @@ impl ProjectDecls {
                 Args::Returns(r) if r.obj().is_some_and(|r| self.nullable_type_name(&r.class)) => {
                     Args::None
                 }
-                // Arguments of a class no attribute of which a type parameter types.
+                // Arguments of a project class no attribute of which a type parameter types; a
+                // library class keeps them for what its stubs type with its parameters
+                // (`re.Match[str]`: `group()` gives a `str`, `crate::stub_types`).
                 Args::TypeArgs(_)
                     if self
                         .class(&class)
-                        .is_none_or(|decl| decl.param_attrs.is_empty()) =>
+                        .is_some_and(|decl| decl.param_attrs.is_empty()) =>
                 {
                     Args::None
                 }
@@ -7894,6 +7961,24 @@ impl ProjectDecls {
                     Inherited::Absent
                 )
         }
+    }
+
+    /// Whether an instance of the project class `class` (or, under R2, of a project subclass)
+    /// has no attribute `attr`: no class along its MRO or among the classes it may be binds the
+    /// name, every base outside the project is a plain base, and nothing may supply it on a
+    /// read (`__getattr__`, `__getattribute__`, a metaclass heki does not know, a store on a
+    /// class past its body). A value of a protocol may be of any class that has its members.
+    pub(crate) fn lacks_attribute(&self, class: &str, attr: &str) -> bool {
+        let class = self.canonical(class);
+        if !self.is_project_class(&class) || self.is_protocol(&class) {
+            return false;
+        }
+        let read = self.attr_read(&class, attr);
+        read.bases_known
+            && !read.declared
+            && read.binders.is_empty()
+            && !read.runs_hook(true)
+            && !self.bound_after_body(&[attr, "__getattr__", "__getattribute__"])
     }
 
     /// The function an instance of the project class `class` takes `name` from: along its MRO,
@@ -9224,6 +9309,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     }
     let captured_params = crate::infer::captured_params(input.ir);
     let differing = differing_definitions(input.ir, &decls);
+    let flags_differing = differing_flag_defaults(input.ir);
     let overloaded: FxHashSet<&str> = (input.ir.functions.iter())
         .filter(|f| is_summarized_function(f) && is_overload(f))
         .map(|f| f.qualname.as_str())
@@ -9278,6 +9364,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             is_generator: is_generator_function(f, &decls),
             called_as_defined: is_called_as_defined(f, &decls),
             definitions_differ: differing.contains(f.qualname.as_str()),
+            flag_defaults_differ: flags_differing.contains(f.qualname.as_str()),
             overloaded: overloaded.contains(f.qualname.as_str()),
             is_property: getters_only[f.qualname.as_str()],
             readonly_params,
@@ -11612,6 +11699,30 @@ fn differing_definitions<'i>(ir: &'i ModuleIr, decls: &ModuleDecls) -> FxHashSet
     out
 }
 
+/// The qualnames of `ir` with definitions whose literal `True` / `False` defaults of the
+/// parameters `init` and `kw_only` differ ([`FunctionDecl::flag_defaults_differ`]), past the
+/// `typing.overload` signatures. A parameter one definition lacks is no literal there.
+fn differing_flag_defaults(ir: &ModuleIr) -> FxHashSet<&str> {
+    let flags = |f: &IrFunction| {
+        ["init", "kw_only"].map(|name| {
+            let default = f.params.iter().find(|p| p.name == name)?.default.as_ref()?;
+            match crate::guards::literal_fact(default)?.literal {
+                Some(LiteralValue::Bool(flag)) => Some(flag),
+                _ => None,
+            }
+        })
+    };
+    let mut first: FxHashMap<&str, [Option<bool>; 2]> = FxHashMap::default();
+    let mut out = FxHashSet::default();
+    for f in (ir.functions.iter()).filter(|f| is_summarized_function(f) && !is_overload(f)) {
+        let seen = *first.entry(f.qualname.as_str()).or_insert_with(|| flags(f));
+        if seen != flags(f) {
+            out.insert(f.qualname.as_str());
+        }
+    }
+    out
+}
+
 /// Pass 2: Priority 3 class attribute types and module global instance types.
 fn complete_decls(
     input: &ModuleInput<'_>,
@@ -12086,11 +12197,13 @@ pub(crate) fn literal_value(literal: &ConstLiteral) -> Option<LiteralValue> {
 /// `globals` gives, [`TypeCtx::module_constant`]), the class `class_of` gives it, the flags it
 /// sets through the named objects `name_of` gives its operands, and whether it names a file
 /// ([`names_a_file`], `files` giving the module constants that do,
-/// [`TypeCtx::names_file_constant`]).
+/// [`TypeCtx::names_file_constant`]). A library module variable passed as it is has the class
+/// `variable_class` gives its name ([`ProjectDecls::followed_module_variable`]).
 pub(crate) fn arg_fact<'i>(
     def: impl Fn(VarId) -> Option<&'i Inst>,
     class_of: impl Fn(VarId) -> Option<String>,
     name_of: impl Fn(VarId) -> Option<String>,
+    variable_class: &dyn Fn(&str) -> Option<String>,
     globals: &dyn Fn(&Inst) -> Option<LiteralValue>,
     files: &dyn Fn(&Inst) -> bool,
     var: VarId,
@@ -12098,7 +12211,7 @@ pub(crate) fn arg_fact<'i>(
     ArgFact {
         literal: literal(&def, globals, var),
         names_file: names_a_file(&def, &name_of, globals, files, var),
-        class: class_of(var),
+        class: class_of(var).or_else(|| variable_class(&name_of(var)?)),
         flags: set_flags(&def, &name_of, var),
         ..ArgFact::default()
     }
@@ -13362,10 +13475,15 @@ impl<'a> TypeCtx<'a> {
             Recv::Ref(owner) if self.project.is_project_class(owner) => !self
                 .project
                 .call_rebound(&format!("{}.{method}", self.project.canonical(owner))),
-            Recv::Ref(owner) => {
-                let named = self.project.object_named(&format!("{owner}.{method}"));
-                self.name_targets_complete(&self.outside_object(named))
-            }
+            Recv::Ref(owner) => match self.followed_class(owner, method) {
+                Some(declared) => {
+                    (self.project).instance_targets_complete(&declared, method, callee, self.kb)
+                }
+                None => {
+                    let named = self.project.object_named(&format!("{owner}.{method}"));
+                    self.name_targets_complete(&self.outside_object(named))
+                }
+            },
             // The library method `super()` finds looks names up on the instance, of any class
             // the value may be (R2).
             Recv::Super(owner) => {
@@ -13498,10 +13616,30 @@ impl<'a> TypeCtx<'a> {
         })
     }
 
+    /// The class of the instance the library module variable `fqn` holds for a call of its
+    /// member `method` ([`ProjectDecls::followed_module_variable`]).
+    fn followed_class(&self, fqn: &str, method: &str) -> Option<String> {
+        let declared = self
+            .project
+            .followed_module_variable(fqn, Some(method), self.kb)?;
+        Some(declared.class)
+    }
+
     /// Resolve `recv.method(...)`.
     pub fn resolve_method(&self, recv: Option<&Val>, method: &str) -> Callee {
         if let Some(Val::OneOf(fqns)) = recv {
-            return named_targets(fqns, |f| {
+            // A project class with no such member adds no target, as in a union of instances
+            // (`union_targets`): the call fails on it and runs the others.
+            let with_member: Vec<String> = (fqns.iter())
+                .filter(|f| !self.project.lacks_member(f, method, self.kb))
+                .cloned()
+                .collect();
+            let among: &[String] = if with_member.is_empty() {
+                fqns
+            } else {
+                &with_member
+            };
+            return named_targets(among, |f| {
                 self.method_call_targets(Some(Recv::Ref(f)), method)
             });
         }
@@ -13517,6 +13655,11 @@ impl<'a> TypeCtx<'a> {
 
     pub(crate) fn method_call_targets(&self, recv: Option<Recv<'_>>, method: &str) -> Callee {
         let recv = recv.filter(|r| !r.says_nothing());
+        let declared = match recv {
+            Some(Recv::Ref(fqn)) => self.followed_class(fqn, method),
+            _ => None,
+        };
+        let recv = declared.as_deref().map(Recv::Inst).or(recv);
         if let Some(callee) = recv.and_then(|r| self.alias_call_targets(r, method)) {
             return callee;
         }

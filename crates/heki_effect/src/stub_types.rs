@@ -2,9 +2,10 @@
 //! ([`heki_kb::StubTable`]), as receiver types: a row's type text with `Self` bound to the
 //! receiver and `~N` to the receiver's N-th type argument. The hand catalog's result
 //! (`return_type`, its argument cases, `[[attributes]]`) answers first wherever it has one; this
-//! table answers what it leaves open. An overload is chosen only by whether a subscript's index
-//! is a slice; otherwise the result is the join of the overloads' results, of no type when one
-//! of them says nothing (`Any`, a function's own type variable) or past [`MAX_UNION`] classes.
+//! table answers what it leaves open. The overloads a call may run are chosen ([`Overloads`])
+//! by whether a subscript's index is a slice, or by how many arguments a method call passes by
+//! position; the result is the join of theirs, of no type when one of them says nothing (`Any`,
+//! a function's own type variable), when none may run, or past [`MAX_UNION`] classes.
 //!
 //! [`MAX_UNION`]: crate::types::MAX_UNION
 
@@ -17,6 +18,37 @@ use heki_kb::{StubCall, StubKind, StubTable};
 pub(crate) enum Index {
     Item,
     Slice,
+}
+
+/// What chooses among the overloads of a call: a subscript's kind of index, or how many
+/// arguments a call passes when it passes them all by position (a keyword or an unpacked
+/// argument could reach any overload, so such a call takes every one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Overloads {
+    Every,
+    Index(Index),
+    Positions(usize),
+}
+
+impl Overloads {
+    /// Whether an overload whose result has the row's condition `condition` (`i`, `s`,
+    /// `p<least>-<most>`) may be the one called.
+    fn hold(self, condition: &str) -> bool {
+        match (condition, self) {
+            ("i", Self::Index(Index::Slice)) | ("s", Self::Index(Index::Item)) => false,
+            (_, Self::Positions(n)) => match condition
+                .strip_prefix('p')
+                .and_then(|range| range.split_once('-'))
+            {
+                Some((least, most)) => {
+                    least.parse().is_ok_and(|least: usize| least <= n)
+                        && (most.is_empty() || most.parse().is_ok_and(|most: usize| n <= most))
+                }
+                None => true,
+            },
+            _ => true,
+        }
+    }
 }
 
 /// What a row's `Self` and type parameters stand for.
@@ -64,9 +96,9 @@ impl Binding<'_> {
                 |a| Elem::of(self.decode(a)),
                 |result| Args::returns(self.decode(result)),
             ),
-            // Arguments are tracked only for the generic containers, as for an annotation
-            // (`ProjectDecls::declared_ty`).
-            None => Args::None,
+            // Another library class's arguments by position (`re.Match[builtins.str]`), as for
+            // an annotation (`ProjectDecls::declared_ty`): its rows' `~N`.
+            None => Args::type_args(args.iter().map(|a| Elem::of(self.decode(a))).collect()),
         };
         Some(Ty::container(head, args))
     }
@@ -97,21 +129,18 @@ fn params(o: &Obj) -> Vec<Elem> {
         (Args::Map(key, _), Some(Generic::Counter)) => vec![(**key).clone()],
         (Args::Map(key, value), _) => vec![(**key).clone(), (**value).clone()],
         (Args::Tuple(items), _) => vec![items.iter().fold(Elem::Empty, |acc, e| acc.join(e))],
+        (Args::TypeArgs(args), _) => args.clone(),
         _ => Vec::new(),
     }
 }
 
-/// What a call `call` gives: the join of the results its overloads give for a subscript of
-/// kind `index` (every overload when the call is no subscript).
-fn result(call: StubCall, binding: &Binding<'_>, index: Option<Index>) -> Option<Ty> {
+/// What a call `call` gives: the join of the results of the overloads `chosen` may call, of no
+/// type when it may call none of them.
+fn result(call: StubCall, binding: &Binding<'_>, chosen: Overloads) -> Option<Ty> {
     let mut joined: Option<Ty> = None;
     for alt in call.results() {
-        let (chosen_for, text) = match alt.split_once(':') {
-            Some(("i", text)) => (Some(Index::Item), text),
-            Some(("s", text)) => (Some(Index::Slice), text),
-            _ => (None, alt),
-        };
-        if index.is_some() && chosen_for.is_some() && chosen_for != index {
+        let (condition, text) = alt.split_once(':').unwrap_or(("", alt));
+        if !chosen.hold(condition) {
             continue;
         }
         let t = binding.decode(text)?;
@@ -166,7 +195,7 @@ pub(crate) fn function_result(stubs: &StubTable, fqn: &str) -> Option<Ty> {
             self_ty: None,
             params: Vec::new(),
         };
-        return result(call, &unbound, None);
+        return result(call, &unbound, Overloads::Every);
     }
     let (class, name) = fqn.rsplit_once('.')?;
     let member = stubs.method(class, name)?;
@@ -177,21 +206,21 @@ pub(crate) fn function_result(stubs: &StubTable, fqn: &str) -> Option<Ty> {
     result(
         member.found,
         &binding(stubs, class, &instance, None, member.base),
-        None,
+        Overloads::Every,
     )
 }
 
 /// What calling the method `symbol` (`class.method`, the library method a call resolves to) on
 /// `recv` returns; `on_instance` tells whether `recv` is an instance, which an instance method
-/// needs, and `view` is the instance of a library class an instance of a project class is
-/// ([`binding`]).
+/// needs, `view` is the instance of a library class an instance of a project class is
+/// ([`binding`]), and `chosen` the overloads the call may run.
 pub(crate) fn method_result(
     stubs: &StubTable,
     symbol: &str,
     recv: &Ty,
     view: Option<&Obj>,
     on_instance: bool,
-    index: Option<Index>,
+    chosen: Overloads,
 ) -> Option<Ty> {
     let (class, name) = symbol.rsplit_once('.')?;
     let member = stubs.method(class, name)?;
@@ -201,8 +230,31 @@ pub(crate) fn method_result(
     result(
         member.found,
         &binding(stubs, class, recv, view, member.base),
-        index,
+        chosen,
     )
+}
+
+/// Whether the stubs declare what calling the library method `symbol` (`class.method`) returns.
+pub(crate) fn types_call(stubs: &StubTable, symbol: &str) -> bool {
+    symbol
+        .rsplit_once('.')
+        .is_some_and(|(class, name)| stubs.method(class, name).is_some())
+}
+
+/// The instance the library module variable `fqn` holds by its annotation (`sys.stdout`, a
+/// `typing.TextIO`), when it names one class. Read through
+/// [`ProjectDecls::followed_module_variable`], which decides when the annotation holds.
+///
+/// [`ProjectDecls::followed_module_variable`]: crate::resolver::ProjectDecls::followed_module_variable
+pub(crate) fn module_variable(stubs: &StubTable, fqn: &str) -> Option<Obj> {
+    let unbound = Binding {
+        self_ty: None,
+        params: Vec::new(),
+    };
+    match unbound.decode(stubs.variable(fqn)?)? {
+        Ty::Inst(o) => Some(o),
+        _ => None,
+    }
 }
 
 /// What reading the attribute or property `attr` on `recv`, an instance of the library class
@@ -282,6 +334,32 @@ mod tests {
     }
 
     #[test]
+    fn the_overloads_a_call_may_run() {
+        use Overloads::{Every, Positions};
+        let item = Overloads::Index(Index::Item);
+        let slice = Overloads::Index(Index::Slice);
+        for (chosen, condition, holds) in [
+            (Every, "i", true),
+            (Every, "p0-1", true),
+            (item, "i", true),
+            (item, "s", false),
+            (slice, "s", true),
+            (slice, "i", false),
+            (slice, "", true),
+            (Positions(0), "p0-1", true),
+            (Positions(1), "p0-1", true),
+            (Positions(2), "p0-1", false),
+            (Positions(1), "p2-", false),
+            (Positions(2), "p2-", true),
+            (Positions(9), "p2-", true),
+            (Positions(1), "", true),
+            (Positions(1), "i", true),
+        ] {
+            assert_eq!(chosen.hold(condition), holds, "{chosen:?} {condition}");
+        }
+    }
+
+    #[test]
     fn an_instance_method_needs_an_instance() {
         let kb = heki_kb::EffectiveEcosystemKb::load_builtin(&[]).unwrap();
         let text = Ty::inst("builtins.str");
@@ -292,7 +370,7 @@ mod tests {
                 &text,
                 None,
                 on_instance,
-                None,
+                Overloads::Every,
             )
         };
         assert_eq!(strip(true), Some(Ty::inst("builtins.str")));

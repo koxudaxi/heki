@@ -38,17 +38,18 @@ use crate::resolver::{
     self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, Recv, TypeCtx, Val,
     func_qualname, is_generator_function, is_overload, self_aliases,
 };
-use crate::types::{Held, HeldKeywords, Ty};
+use crate::types::{Args, Elem, Held, HeldKeywords, Ty};
 use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, ArgValue, AttrKeyPath, BoundCallee, CallHop,
     CallSite, CallTarget, CallTests, CellChange, ComputedRead, Construction, ContainerParams,
     ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, FileSummary, FuncKey,
-    GuardSubject, HandedBy, HandedState, Implementers, InputGuard, Items, KeptFacts, ListedCache,
-    MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts,
-    OverrideRoles, ParamCall, PerItem, ProjectDecls, ReadKind, ReturnsNew, Runner, SharedLine,
-    SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
-    UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
+    GuardSubject, HandedBy, HandedState, HeldClasses, Implementers, InputGuard, Items, KeptFacts,
+    ListedCache, MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn,
+    OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls, ReadKind, ReturnsNew, Runner,
+    SharedLine, SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite,
+    TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite,
+    WriteKind,
 };
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
@@ -1774,6 +1775,11 @@ impl<'a> Extractor<'a> {
             |d| self.defs.get(&d).copied(),
             |c| self.instance_of(c),
             name_of,
+            &|fqn| {
+                (self.cx.project)
+                    .followed_module_variable(fqn, None, self.cx.kb)
+                    .map(|o| o.class)
+            },
             &|inst| self.cx.module_constant(inst, &name_of),
             &|inst| self.cx.names_file_constant(inst, &name_of),
             var,
@@ -2116,7 +2122,14 @@ impl<'a> Extractor<'a> {
             if let Ok(i) = u8::try_from(i)
                 && i < 64
             {
-                self.param_alias.insert(p.var, (i, None));
+                // `**kwargs` is a new dict each call builds, holding the caller's values: a
+                // shallow copy, whose own changes no caller sees.
+                let aliases = if p.is_kwarg {
+                    &mut self.param_copy_alias
+                } else {
+                    &mut self.param_alias
+                };
+                aliases.insert(p.var, (i, None));
             }
         }
         let rebound = Rebound::of(self.f, |kind| self.namespace_load(kind));
@@ -2251,7 +2264,7 @@ impl<'a> Extractor<'a> {
     /// leaves those items as the original's ([`Rebound::keeps_items`]). Empty past the function's
     /// budget.
     fn element_paths(&self, var: VarId) -> Vec<(u8, String)> {
-        if self.param_alias.is_empty() {
+        if self.param_alias.is_empty() && self.param_copy_alias.is_empty() {
             return Vec::new();
         }
         let own = |(v, step): (VarId, ItemStep)| {
@@ -3144,6 +3157,38 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// [`ArgOrigin::held`] of `var`: of an instance of one class whose type carries what its
+    /// construction bound (`Args::Fields`), the attributes holding instances of project
+    /// classes, where no other store changes the attribute ([`ProjectDecls::field_holds_given`]).
+    fn held_classes(&self, var: VarId) -> Vec<HeldClasses> {
+        let Some(Ty::Inst(o)) = self.inferred.ty(var) else {
+            return Vec::new();
+        };
+        let Args::Fields(fields) = &o.args else {
+            return Vec::new();
+        };
+        let mut out: Vec<HeldClasses> = (fields.iter())
+            .filter(|(attr, _)| self.cx.project.field_holds_given(&o.class, attr))
+            .filter_map(|(attr, held)| match held {
+                // An object typed as a protocol may be of a class that does not derive from it.
+                Elem::Of(t @ (Ty::Inst(_) | Ty::Union(_)))
+                    if (t.members().iter())
+                        .all(|m| self.cx.project.protocol(&m.class).is_none()) =>
+                {
+                    Some(HeldClasses {
+                        attr: attr.clone(),
+                        classes: (t.members().iter())
+                            .map(|m| self.cx.project.lineage(&m.class, false))
+                            .collect(),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        out.sort_unstable_by(|a, b| a.attr.cmp(&b.attr));
+        out
+    }
+
     fn origin(&self, var: VarId) -> ArgOrigin {
         let (class, exact) = self.class_line(var);
         let field = self.obj_attr_alias.get(&var);
@@ -3183,6 +3228,7 @@ impl<'a> Extractor<'a> {
             retyped: self.retyped.contains(&var),
             fresh: self.is_fresh(var) || field.or(items.as_ref()).is_some_and(|a| a.fresh),
             class,
+            held: self.held_classes(var),
             exact,
             reach: self.reach_of(var),
             binding: None,
@@ -6203,17 +6249,23 @@ impl<'a> Extractor<'a> {
                 // class defines the method itself: then what that method does is in its
                 // summary (`Stats.clear()` may change nothing).
                 let changes_recv = !calls_property && !matches!(callee, Callee::Project(..));
-                if container_mutator(method) && changes_recv {
+                let handed = self.unbound_receiver(*recv, args, *star_from);
+                let changed = handed.filter(|_| changes_recv);
+                if let Some((obj, obj_args)) = changed
+                    && container_mutator(method)
+                {
                     let plain = kwargs.is_empty() && star_from.is_none();
-                    self.container_method(*recv, method, args, plain, span);
-                    for a in args {
+                    self.container_method(obj, method, obj_args, plain, span);
+                    for a in obj_args {
                         if matches!(method.as_str(), "append" | "insert" | "add" | "setdefault") {
                             self.note_escape(*a);
                         }
                     }
                 }
-                if changes_recv && let Some(change) = iterations::method_change(method) {
-                    self.container_change(*recv, change, span);
+                if let Some((obj, _)) = changed
+                    && let Some(change) = iterations::method_change(method)
+                {
+                    self.container_change(obj, change, span);
                 }
                 // `obj.__dict__.get("attr"[, default])`, `.pop(key)`, `.setdefault(key, v)` and
                 // `.popitem()` return a value of the namespace: a read of that key, or of a name
@@ -6224,10 +6276,13 @@ impl<'a> Extractor<'a> {
                     "pop" | "setdefault" | "popitem" => !self.shape.readers(*dst).is_empty(),
                     _ => false,
                 };
-                if returns_entry && let Some(owner) = self.dict_of.get(recv).cloned() {
+                if returns_entry
+                    && let Some((obj, obj_args)) = handed
+                    && let Some(owner) = self.dict_of.get(&obj).cloned()
+                {
                     let key = match method.as_str() {
                         "popitem" => None,
-                        _ => args.first().and_then(|a| self.resolved_str(*a)),
+                        _ => obj_args.first().and_then(|a| self.resolved_str(*a)),
                     };
                     match key {
                         Some(k) => self.typed_read(owner, &k, ReadKind::DictDirect, span),
@@ -7282,6 +7337,12 @@ impl<'a> Extractor<'a> {
         if let Some(var) = owner.var {
             self.change_object(var, span);
         }
+        // A name heki cannot read may be any attribute of the object.
+        match owner.param.clone() {
+            Some((i, None)) => self.mutate_param(i, crate::COMPUTED_ATTR_PATH.to_owned(), span),
+            Some((i, Some(path))) => self.change_below_param_attr(i, path, span),
+            None => self.change_param_element(owner.var, owner.typed_classes.is_empty(), span),
+        }
         for class in &owner.typed_classes {
             let what = if adds.to(self.cx.project, class) {
                 Unresolved::Name(class.clone())
@@ -7642,6 +7703,28 @@ impl<'a> Extractor<'a> {
                 .or_default()
                 .insert(span);
         }
+    }
+
+    /// The object a method call on `recv` with the positional arguments `args` (unpacked from
+    /// `star_from` on) works on, and the arguments it is handed: the receiver, or, for a method
+    /// looked up on a builtin container class (`list.append(obj, v)`, `dict.update(obj, other)`),
+    /// the first argument, which the unbound method takes as its `self`; `None` when that
+    /// argument is not one heki sees (`list.append(*pair)`, `list.clear()`).
+    fn unbound_receiver<'v>(
+        &self,
+        recv: VarId,
+        args: &'v [VarId],
+        star_from: Option<u8>,
+    ) -> Option<(VarId, &'v [VarId])> {
+        let on_class = matches!(
+            self.val(recv),
+            Some(Val::Ref(class) | Val::Class(class)) if BUILTIN_CONTAINERS.contains(&class.as_str())
+        );
+        if !on_class {
+            return Some((recv, args));
+        }
+        let (first, rest) = args.split_first()?;
+        (star_from != Some(0)).then_some((*first, rest))
     }
 
     /// [`ProjectDecls::method_not_overridden`], asked once per function for each class, method,
@@ -8916,11 +8999,12 @@ impl<'a> Extractor<'a> {
             .any(|c| !is(c, class) && in_line(c))
             .then(|| Arc::clone(&line));
         let mut providers: Vec<(u16, SharedLine)> = Vec::new();
-        let receiver_param = match call.recv.as_ref().and_then(|r| r.param.as_ref()) {
-            _ if call.recv_is_self => Some(0),
-            Some(&(param, None)) => Some(param),
-            _ => None,
-        };
+        let (receiver_param, receiver_field) =
+            match call.recv.as_ref().and_then(|r| r.param.as_ref()) {
+                _ if call.recv_is_self => (Some(0), None),
+                Some((param, field)) => (Some(*param), field.as_deref().map(Box::from)),
+                None => (None, None),
+            };
         if receiver_param.is_some() {
             for (i, bc) in callees.iter().enumerate() {
                 if let Some(c) = class_of(bc).filter(|c| !in_line(*c))
@@ -8937,6 +9021,7 @@ impl<'a> Extractor<'a> {
                 receiver_param: receiver_param
                     .filter(|_| !providers.is_empty())
                     .unwrap_or(0),
+                receiver_field: receiver_field.filter(|_| !providers.is_empty()),
                 providers,
                 declared,
                 protocol,

@@ -178,6 +178,10 @@ alias, and up to three that different assignments join), and project `Protocol`s
 A call on what a builtin or standard-library call returns resolves too, so `text.strip().lower()`,
 `shlex.split(line)[0].upper()`, and `datetime.now().date().isoformat()` are followed to the end.
 The result types come from typeshed's stubs, read when heki is built, so a run needs no stubs.
+The stubs of a few libraries are bundled the same way (`dateutil`, `docutils`, `jsonschema`,
+`openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six`, `tensorflow`), for the releases their
+stubs describe (assumption R10), so `parser.isoparse(text).isoformat()` and
+`load_workbook(path).copy_worksheet(sheet).title` resolve too; they give types only, never effects.
 heki infers:
 
 - the result of a method or function (`str.strip` returns `str`, `shlex.split` a `list[str]`),
@@ -186,6 +190,14 @@ heki infers:
 - a standard-library attribute, property, or named-tuple field (`datetime.year`,
   `shutil.disk_usage(path).free`), and a method a base class declares (`bool.bit_length`, from
   `int`; `asyncio.Task.done`, from `asyncio.Future`);
+- a module variable of the standard library as an instance of the class its stub annotation
+  declares, followed once to that class's members (`sys.stdout.write(...)` calls
+  `typing.TextIO.write`, `logging.root.getChild(...)` gives a `Logger`, `sys.modules[name]` a
+  module) and, passed on as it is, to the catalog's tests of an argument's class
+  (`logger.add(sys.stderr)`), unless the catalog lists the member under the variable's own name
+  (`os.environ.copy`), which answers first, or a project module stores the variable's name
+  through a receiver of no class heki knows (`sys.stdout = Tee()`); a variable of either of two
+  classes, or annotated with no class (`Final` alone), stays the object it names;
 - `bytes[0]` as an `int`, a member of a project enumeration as an instance of it, and its `value`
   as the data type the enumeration mixes in (`class Version(str, Enum)`), or, without one, as the
   classes of the constants and displays its body binds the members to (`A = "3.12"`, `B = 1`),
@@ -202,9 +214,13 @@ heki infers:
 
 Its limits: a method with several overloads gets the join of their results, and no result when
 one is `Any`, `object`, or a type variable of the function itself, so `d.get(key).upper()` on a
-`dict` stays unresolved, as does `json.loads(text).get(...)`. Module-level variables of the
-standard library are not typed yet, and neither is anything from a package outside the standard
-library. An instance of a project class keeps the project's own facts; only library classes read
+`dict` stays unresolved, as does `json.loads(text).get(...)`. Apart from the nine libraries
+whose stubs are bundled, nothing from a package outside the standard library is typed.
+
+A call the stubs resolve is a call of a library function by name: the catalog answers for the
+method of the declared class by its exact name (`typing.TextIO.write`), and a method it does not
+list has no known effect, as any library call it does not list. The stubs give types and
+parameters, never an effect. An instance of a project class keeps the project's own facts; only library classes read
 the stubs, and the container base of a project class. A method a standard-library class declares
 itself (`OrderedDict.popitem`) stays unresolved on a project subclass, as does one the stubs give
 the builtin type no result for (`dict.setdefault` on a `defaultdict` subclass).

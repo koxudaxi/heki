@@ -8,8 +8,10 @@ A call in `async def` that always runs a network, database, subprocess, or sleep
 
 ## What it does
 Checks `async def` functions that reach a blocking call on the event loop, directly or through
-synchronous helpers: network I/O (`requests`, `httpx.Client`, `urllib`, the synchronous `xinference_client.RESTfulClient`
-and its model handles, the `execute()` of a supabase-py / postgrest query), host name lookups
+synchronous helpers: network I/O (`requests`, `httpx.Client`, `urllib`, `curl_cffi.requests` and its
+`Session`, the synchronous `xinference_client.RESTfulClient`
+and its model handles, the `execute()` of a supabase-py / postgrest query), the synchronous
+Playwright API, which waits for its driver process (`sync_playwright()`, `Page.goto(...)`), host name lookups
 (`socket.getaddrinfo` / `gethostbyname` / `getfqdn`; the event loop has `loop.getaddrinfo()`;
 `getaddrinfo` with the `AI_NUMERICHOST` flag only parses an address and is not reported),
 database drivers
@@ -106,7 +108,8 @@ It does not report:
   analyzed);
 - `async` APIs, also where they are not awaited directly (`async with`, `asyncio.gather`,
   `asyncio.wait_for`): `httpx.AsyncClient`, `aiohttp`, `redis.asyncio`, SQLAlchemy's
-  `AsyncSession`, psycopg's `AsyncConnection`, pymongo's `AsyncMongoClient`, ...;
+  `AsyncSession`, psycopg's `AsyncConnection`, pymongo's `AsyncMongoClient`, curl_cffi's
+  `AsyncSession`, the asynchronous Playwright API, ...;
 - clients that connect on first use (`redis.Redis(...)`, `pymongo.MongoClient(...)`, except
   that a `mongodb+srv://` URI literal is resolved in the constructor unless `connect=False`,
   `pymysql.connect(..., defer_connect=True)`, `sqlalchemy.create_engine(...)`) and calls that
@@ -128,7 +131,8 @@ It does not report:
   a loop over a list or another container that code elsewhere may fill or empty;
 - CLI commands (`@click.command`, `@app.command`), ASGI lifespan handlers, and tests
   (as pytest finds them: `test_*` functions and the functions nested in them, `test_*.py` and
-  `*_test.py` files, and files under `test/` or `tests/`; see the option below).
+  `*_test.py` files, `conftest.py` files, and files under `test/` or `tests/`; see the option
+  below).
 
 A report is exact when the call, whenever it returns, has run a call that waits for input or
 output on the event loop's thread: a network request, a database operation, a child process, or a
