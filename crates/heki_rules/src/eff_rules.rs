@@ -6,9 +6,9 @@ use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
     CallTargets, ContractTarget, FunctionMatcher, FunctionMatchers, GlobFamilies, Overrides,
     References, SiteId, Subclasses, allows_fresh, call_verb, contract_places, counts_references,
-    decorated_for, group_texts, helper_changes_field, initializes_itself, parse_call_targets,
-    parse_read_targets, parse_targets, project_classes, reports_import_probes, reports_unresolved,
-    site_callee, split_item, write_hits,
+    decorated_for, group_texts, helper_changes_field, initializes_itself, module_name_entry,
+    parse_call_targets, parse_read_targets, parse_targets, project_classes, reports_import_probes,
+    reports_unresolved, site_callee, split_item, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
@@ -35,6 +35,7 @@ use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint
 use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
 use heki_kb::{EcosystemEntry, EnvironmentAccess, EnvironmentWrite, ExecEffectKind, WaitKind};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -1628,6 +1629,7 @@ impl<'r> Boundary<'r> {
             // The catalog tags no write, and a project module's names are no environment.
             AccessKind::Write(_)
             | AccessKind::NamespaceRead(_)
+            | AccessKind::OwnGlobalRead
             | AccessKind::NamespaceWrite(_)
             | AccessKind::ModuleRead(_) => None,
         }
@@ -1656,6 +1658,7 @@ impl<'r> Boundary<'r> {
             AccessKind::Read
             | AccessKind::ImportProbe
             | AccessKind::NamespaceRead(_)
+            | AccessKind::OwnGlobalRead
             | AccessKind::NamespaceWrite(_)
             | AccessKind::ModuleRead(_) => None,
         }
@@ -1778,8 +1781,18 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
         let write_targets = targets(&b.write_targets, "effect-boundaries.write-targets")?;
         let write_universe = targets(&b.write_universe, "effect-boundaries.write-universe")?;
         let allow_writes = targets(&b.allow_writes, "effect-boundaries.allow-writes")?;
+        // A read entry naming a name of a module's namespace is parsed in its `module:name`
+        // form and reported as configured.
         let read_targets = |texts: &[String], context: &'static str| {
-            parse_read_targets(cx, &all_classes, texts, context, context)
+            let forms: Vec<String> = (texts.iter())
+                .map(|t| {
+                    module_name_entry(cx, &all_classes, t)
+                        .map_or_else(|| t.clone(), Cow::into_owned)
+                })
+                .collect();
+            let mut parsed = parse_read_targets(cx, &all_classes, &forms, context, context)?;
+            (parsed.iter_mut().zip(texts)).for_each(|(target, text)| target.text.clone_from(text));
+            Ok::<_, RuleConfigError>(parsed)
         };
         let read_targets_of = read_targets(&b.read_targets, "effect-boundaries.read-targets")?;
         let read_universe = read_targets(&b.read_universe, "effect-boundaries.read-universe")?;
@@ -3232,6 +3245,58 @@ impl<'a> Reach<'a> {
         }
     }
 
+    /// A read of a name of a project module's namespace in node `i`'s own body (`a`, through the
+    /// module object, an import, or a load in the module's own code) that a read entry names,
+    /// as [`Self::collect_reads`] judges an attribute read: by `read-targets` (with
+    /// `reads-targets`), or else by `read-universe`, unless `allow-reads` names it.
+    fn collect_name_read(&mut self, b: &Boundary<'_>, i: usize, site: SiteId, a: &ExternalAccess) {
+        if !matches!(
+            a.kind,
+            AccessKind::NamespaceRead(_) | AccessKind::OwnGlobalRead
+        ) {
+            return;
+        }
+        let hits = |entries: &[ContractTarget]| -> Vec<usize> {
+            (entries.iter().enumerate())
+                .filter(|(_, t)| t.names_module_name(&a.name))
+                .map(|(k, _)| k)
+                .collect()
+        };
+        let allowing = hits(&b.allow_reads);
+        if !allowing.is_empty() && !b.marks.reads.is_on() {
+            return;
+        }
+        let mut buckets: Vec<(ReadBucket, Option<(&'static str, usize)>)> = Vec::new();
+        if b.reads_targets {
+            buckets.extend(
+                (hits(&b.read_targets).into_iter()).map(|ti| (ReadBucket::Target(ti), None)),
+            );
+        }
+        if buckets.is_empty()
+            && let Some(&ui) = hits(&b.read_universe).first()
+        {
+            let entry = &b.read_universe[ui].text;
+            // A glob entry stands for the name read, written as a dotted name.
+            let text = match has_glob_syntax(entry) {
+                true => a.name.replacen(':', ".", 1),
+                false => entry.clone(),
+            };
+            buckets.push((ReadBucket::Undeclared(text), Some(("read-universe", ui))));
+        }
+        if !allowing.is_empty() {
+            let exempts = !buckets.is_empty();
+            (allowing.into_iter().filter(|_| exempts)).for_each(|k| b.marks.reads.set(k));
+            return;
+        }
+        for (bucket, entry) in buckets {
+            let nodes = &self.nodes;
+            let found = note(&mut self.reads, bucket, site.clone(), || {
+                (chain_to(nodes, i), a.span, a.kind.describe())
+            });
+            found.entry = found.entry.or(entry);
+        }
+    }
+
     /// The reads the boundary cannot judge in node `i`'s own body (`unresolved = "report"`): a
     /// read of a name its read entries name on an object of unknown class
     /// (`EffectSummary::unresolved_access_sites`, as `MUT206` reads them), and a read under a
@@ -3624,6 +3689,9 @@ impl<'a> Reach<'a> {
                 continue;
             }
             let site: SiteId = (func.fqn(), a.span);
+            if b.checks_reads() {
+                self.collect_name_read(b, i, site.clone(), a);
+            }
             let nodes = &self.nodes;
             // A call's chain ends with the hop to the function called; node `i` reads or
             // imports itself.

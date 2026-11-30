@@ -4107,6 +4107,46 @@ fn gates(body: &str) -> String {
     )
 }
 
+/// A boundary whose `read-universe` names a project module's variable by its dotted name: a
+/// scope in another file reading it through the module is reported while the module binds the
+/// name, not once the module stops binding it (the entry then names a class's attribute, which
+/// no class has), and again when the name comes back.
+fn steps_boundary_module_names() -> Vec<Step> {
+    let boundary = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.mv_gate:gate\"]\nread-universe = [\"pkg.mv_tables.REGISTRY\"]\n"
+    );
+    let gate = "from pkg import mv_tables\n\n\ndef gate():\n    return bool(mv_tables.REGISTRY)\n";
+    vec![
+        Step::new(
+            "a scope reads a module variable a read-universe entry names",
+            vec![
+                Action::Create("pkg/mv_tables.py", "REGISTRY = {}\n".to_owned()),
+                Action::Create("pkg/mv_gate.py", gate.to_owned()),
+                Action::Configure(boundary),
+            ],
+        )
+        .present(&[("pkg/mv_gate.py", "EFF201")]),
+        Step::new(
+            "the module stops binding the name",
+            vec![save("pkg/mv_tables.py", "TABLE = {}\n")],
+        )
+        .absent(&[("pkg/mv_gate.py", "EFF201")]),
+        Step::new(
+            "the name comes back",
+            vec![save("pkg/mv_tables.py", "REGISTRY = {}\n")],
+        )
+        .present(&[("pkg/mv_gate.py", "EFF201")]),
+        Step::new(
+            "the boundary and the files are removed",
+            vec![
+                Action::Configure(CONFIG.to_owned()),
+                Action::Delete("pkg/mv_gate.py"),
+                Action::Delete("pkg/mv_tables.py"),
+            ],
+        ),
+    ]
+}
+
 /// A boundary over the lambdas of a module-level value, their first parameter typed by
 /// `self-type`: editing a lambda's body to read an attribute the boundary does not allow is
 /// reported in the lambda's file, and editing it back, or renaming the value, takes the report
@@ -10603,6 +10643,7 @@ sessions!(editing, Session::start, {
     references: steps_references,
     class_bodies: steps_class_bodies,
     lambda_scopes: steps_lambda_scopes,
+    boundary_module_names: steps_boundary_module_names,
     lambda_parameter_scopes: steps_lambda_parameter_scopes,
     lambda_parameter_classes: steps_lambda_parameter_classes,
     bases_and_attribution: steps_bases_and_attribution,

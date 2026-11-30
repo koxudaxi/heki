@@ -37,6 +37,11 @@ pub enum AccessKind {
     /// `vars(m)["LIMIT"]`), or, `None`, through an import of the name: at the import and at each
     /// load of the name it binds.
     NamespaceRead(Option<ReadKind>),
+    /// Loads a name of its own module's namespace (`module:name`) in a function or lambda of
+    /// the module binding it (`REGISTRY` in a function of `pkg.tables`), not to call it there,
+    /// when an effect boundary's read entry names it. A `read-owners` contract counts no read
+    /// of a module's own code.
+    OwnGlobalRead,
     /// Binds or deletes a name of a project module's namespace through the module object, or,
     /// `None`, in a function declaring it `global`. The module body's own bindings define the
     /// name and are no access.
@@ -58,6 +63,7 @@ impl AccessKind {
             Self::Write(kind) | Self::NamespaceWrite(Some(kind)) => kind.describe(),
             Self::NamespaceRead(Some(kind)) => kind.describe(),
             Self::NamespaceRead(None) => "through an import",
+            Self::OwnGlobalRead => "as a global of its module",
             Self::NamespaceWrite(None) => "under `global`",
             Self::ModuleRead(_) => "by value",
         }
