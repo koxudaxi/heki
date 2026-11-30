@@ -531,9 +531,7 @@ fn add<'u>(
     note: Option<&str>,
     message: impl FnOnce() -> String,
 ) {
-    let Some(unit) = cx.index.file_of(key).and_then(|p| cx.unit(p)) else {
-        return;
-    };
+    let file = cx.index.file_of(key).expect("summarized");
     let quoted = format!("`{target}`");
     let name = Named {
         target,
@@ -542,7 +540,7 @@ fn add<'u>(
         contract,
     };
     reports.add(
-        unit,
+        file,
         key,
         span,
         (target.to_owned(), name),

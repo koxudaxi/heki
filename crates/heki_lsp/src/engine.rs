@@ -17,10 +17,11 @@ use heki_rules::project::{
 };
 use heki_rules::{
     CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, MemberName, ProjectLayout,
-    RuleSelection, SNAPSHOT_FILE, SelectionError, SentinelTestKey, SnapshotError, StaleWriteKey,
-    SummarySnapshot, chain_facts, check_project, circular_failure_files, class_member_names,
-    deep_copy_files, dependency_report_files, example_digest, family_readers, import_cycle_files,
-    kept_removals_in, lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
+    ProjectReports, RuleSelection, SNAPSHOT_FILE, SelectionError, SentinelTestKey, SnapshotError,
+    StaleWriteKey, SummarySnapshot, chain_facts, check_project, circular_failure_files,
+    class_member_names, deep_copy_files, dependency_report_files, example_digest, family_readers,
+    import_cycle_files, kept_removals_in, lazy_setup_files, sentinel_tests_in,
+    stale_writes_by_file,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
@@ -284,6 +285,9 @@ pub struct Workspace {
     index: ProjectIndex,
     /// Declarations of every indexed module (both passes), updated in place by edits.
     decls: DeclPasses,
+    /// The reports of the rules judged over the whole index, for the current index and
+    /// declarations: replaced by every change of either.
+    project_reports: ProjectReports,
     /// The other files the latest diagnostics of each file point into (related locations):
     /// when an edit moves call sites of one of them, those diagnostics change.
     shown: FxHashMap<PathBuf, FxHashSet<PathBuf>>,
@@ -632,6 +636,7 @@ impl Workspace {
             },
             runtime: env.runtime,
             allowance_uses: None,
+            project_reports: None,
         };
         check_project(&[], &env.cfg, &env.kb, &index, &selection, &extras)
             .map_err(EngineError::Rules)?;
@@ -687,6 +692,7 @@ impl Workspace {
                 files,
                 index,
                 decls,
+                project_reports: ProjectReports::default(),
                 shown: FxHashMap::default(),
                 chain_reports: FxHashSet::default(),
                 example_owners,
@@ -769,6 +775,7 @@ impl Workspace {
             },
             runtime: self.env.runtime,
             allowance_uses: None,
+            project_reports: Some(&self.project_reports),
         };
         let (mut diags, reads) = self.decls.completed().record(|| {
             let mut diags = check_project(
@@ -1144,6 +1151,7 @@ impl Workspace {
         &mut self,
         parsed: &ParsedFile,
     ) -> (heki_effect::IncrementalUpdate, DeclKeys, bool, bool) {
+        let summary_before = self.index.files.get(&parsed.path).cloned();
         let out = self.index.reanalyze_module_cached(
             &parsed.input(),
             &self.env.kb,
@@ -1171,6 +1179,17 @@ impl Workspace {
             .is_none_or(|b| b.shown_places != self.files[&parsed.path].shown_places);
         let examples_moved = before.map_or(0, |b| b.example_digest) != example_digest;
         self.stats.indexed_files = self.index.files.len();
+        let update = &out.0;
+        let index_changed = update.summary_changed
+            || update.imports_changed
+            || !update.changed.is_empty()
+            || !update.affected_callers.is_empty()
+            || !out.1.is_empty()
+            || self.index.files.get(&parsed.path) != summary_before.as_ref();
+        // Moved lines move the positions the reports of other files show in this one.
+        if index_changed || moved {
+            self.project_reports = ProjectReports::default();
+        }
         (out.0, out.1, moved, examples_moved)
     }
 
@@ -1517,6 +1536,7 @@ impl Workspace {
             Some(m) => self.index.update_file(FileSummary::unread(m)),
             None => self.index.remove_file(path),
         };
+        self.project_reports = ProjectReports::default();
         let change = match self.index.module_decls(&module_name) {
             Some(owner) => self.decls.replace(owner),
             None => self.decls.remove(&module_name),

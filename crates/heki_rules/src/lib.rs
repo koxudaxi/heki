@@ -76,7 +76,8 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use thiserror::Error;
 
 /// The family a rule belongs to, which its code starts with.
@@ -988,7 +989,7 @@ pub struct ModuleUnit<'a> {
     pub lines: LineIndex,
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum RuleConfigError {
     /// A `targets` / `write-targets` entry of `section` that is not `Class.attr`.
     #[error("invalid {section} target `{target}` (expected `Class.attr`)")]
@@ -1315,6 +1316,9 @@ pub struct CheckExtras<'a> {
     /// Where the rules mark the allowance entries that allow an access (`unused-allowances`);
     /// `None` when no contract judges its allowances.
     pub allowance_uses: Option<&'a AllowanceUses>,
+    /// The reports of the rules judged over the whole index, kept by a caller that checks one
+    /// file at a time against the same index (the LSP engine); `None`: judged for this check.
+    pub project_reports: Option<&'a ProjectReports>,
 }
 
 /// The project root and how module names derive from the paths below it.
@@ -1424,56 +1428,124 @@ pub fn fixes_unconditionally(d: &Diagnostic) -> bool {
 /// A rule over the whole project, which reports into the list it is given.
 type ProjectRule = fn(&CheckContext<'_>, &mut Vec<Diagnostic>) -> Result<(), RuleConfigError>;
 
+/// How a rule over the whole project runs in a check.
+#[derive(Clone, Copy)]
+enum ProjectRun {
+    /// Over the checked files, in every check.
+    PerCheck(ProjectRule),
+    /// Over the index alone, reporting in every file it finds: the reports of one state of the
+    /// index and the declarations are judged once, and the check of each file takes its own
+    /// ([`ProjectReports`]). The rule reads no checked file.
+    Shared(ProjectRule),
+}
+
+/// The reports of the [`ProjectRun::Shared`] rules (in the table's order) by file.
+type SharedReports = Vec<Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigError>>;
+
+/// The reports of the rules judged over the whole index ([`ProjectRun::Shared`]), kept across
+/// the checks of one state of the index and the declarations: a caller checking one file at a
+/// time (the LSP engine) keeps one and replaces it whenever an edit changes either. They are
+/// kept with what judging them read of the declarations, which every check taking them records.
+#[derive(Debug, Default)]
+pub struct ProjectReports {
+    kept: heki_ir::walk::SharedMemo<(), Arc<SharedReports>, heki_effect::DeclKeys>,
+}
+
+impl ProjectReports {
+    fn of(&self, cx: &CheckContext<'_>) -> Arc<SharedReports> {
+        self.kept.ask(cx.decls, (), || {
+            let judge = |run: &ProjectRun| match run {
+                ProjectRun::Shared(rule) => {
+                    let mut d = Vec::new();
+                    Some(rule(cx, &mut d).map(|()| by_file(d)))
+                }
+                ProjectRun::PerCheck(_) => None,
+            };
+            // As the rules of a check: a recording keeps one log of reads.
+            let reports = if cx.decls.recording() {
+                PROJECT_RULES.iter().filter_map(judge).collect()
+            } else {
+                PROJECT_RULES.par_iter().filter_map(judge).collect()
+            };
+            Arc::new(reports)
+        })
+    }
+}
+
+fn by_file(reports: Vec<Diagnostic>) -> FxHashMap<PathBuf, Vec<Diagnostic>> {
+    let mut out: FxHashMap<PathBuf, Vec<Diagnostic>> = FxHashMap::default();
+    for d in reports {
+        out.entry(d.path.clone()).or_default().push(d);
+    }
+    out
+}
+
+/// The reports `shared` holds in the file of `unit`, positioned in its lines (a report judged
+/// while another file was checked was placed without them).
+fn shared_reports_in(
+    shared: &FxHashMap<PathBuf, Vec<Diagnostic>>,
+    unit: &ModuleUnit<'_>,
+) -> Vec<Diagnostic> {
+    let mut out = shared.get(&unit.input.path).cloned().unwrap_or_default();
+    for d in &mut out {
+        (d.line, d.column) = unit.lines.line_col(d.span.start);
+        for r in d.related.iter_mut().filter(|r| r.path == unit.input.path) {
+            (r.line, r.column) = unit.lines.line_col(r.span.start);
+        }
+    }
+    out
+}
+
 /// The rules over the whole project, in the order their reports are joined. They only read the
 /// check's shared state, so they run in parallel.
-const PROJECT_RULES: &[ProjectRule] = &[
-    |cx, out| {
+const PROJECT_RULES: &[ProjectRun] = &[
+    ProjectRun::PerCheck(|cx, out| {
         mut_rules::mut101_mut111(cx, out);
         Ok(())
-    },
-    |cx, out| {
+    }),
+    ProjectRun::PerCheck(|cx, out| {
         mut_rules::mut107(cx, out);
         Ok(())
-    },
-    |cx, out| {
+    }),
+    ProjectRun::PerCheck(|cx, out| {
         mut_rules::mut113(cx, out);
         Ok(())
-    },
-    |cx, out| {
+    }),
+    ProjectRun::PerCheck(|cx, out| {
         mut_rules::readonly_rules(cx, out);
         Ok(())
-    },
-    |cx, out| {
+    }),
+    ProjectRun::PerCheck(|cx, out| {
         mut_rules::mut112(cx, out);
         Ok(())
-    },
-    |cx, out| {
+    }),
+    ProjectRun::PerCheck(|cx, out| {
         mut_rules::mut118(cx, out);
         Ok(())
-    },
-    mut_rules::mut208,
-    mut_rules::mut201,
-    mut_rules::mut203,
-    mut_rules::mut204,
-    imp_rules::imp101,
-    |cx, out| {
+    }),
+    ProjectRun::PerCheck(mut_rules::mut208),
+    ProjectRun::PerCheck(mut_rules::mut201),
+    ProjectRun::Shared(mut_rules::mut203),
+    ProjectRun::Shared(mut_rules::mut204),
+    ProjectRun::PerCheck(imp_rules::imp101),
+    ProjectRun::PerCheck(|cx, out| {
         imp_rules::imp102(cx, out);
         Ok(())
-    },
-    |cx, out| {
+    }),
+    ProjectRun::PerCheck(|cx, out| {
         imp_rules::imp104(cx, out);
         Ok(())
-    },
-    |cx, out| {
+    }),
+    ProjectRun::PerCheck(|cx, out| {
         imp_rules::imp301_imp302(cx, out);
         Ok(())
-    },
-    imp_rules::imp201_imp202,
-    |cx, out| {
+    }),
+    ProjectRun::PerCheck(imp_rules::imp201_imp202),
+    ProjectRun::PerCheck(|cx, out| {
         eff_rules::eff101_105(cx, out);
         Ok(())
-    },
-    eff_rules::eff201,
+    }),
+    ProjectRun::PerCheck(eff_rules::eff201),
 ];
 
 /// Run every enabled rule over an analyzed project.
@@ -1516,24 +1588,47 @@ pub fn check_project(
         runtime: extras.runtime,
         allowance_uses: extras.allowance_uses,
     };
+    let judged_here;
+    let shared = match extras.project_reports {
+        Some(kept) => kept,
+        None => {
+            judged_here = ProjectReports::default();
+            &judged_here
+        }
+    };
+    let shared = shared.of(&cx);
     // Each rule reports into a list of its own, and the lists are joined in the table's order:
     // the reports, and the configuration error returned, are those of the rules run one after
-    // another.
-    let report = |rule: &ProjectRule| {
-        let mut d = Vec::new();
-        rule(&cx, &mut d).map(|()| d)
+    // another. A rule over the checked files reports in them only.
+    let report = |run: &ProjectRun| match run {
+        ProjectRun::PerCheck(rule) => {
+            let mut d = Vec::new();
+            Some(rule(&cx, &mut d).map(|()| {
+                d.retain(|d| cx.unit(&d.path).is_some());
+                d
+            }))
+        }
+        ProjectRun::Shared(_) => None,
     };
     // A recording (the language server's check of a file) keeps the declarations' reads in one
     // log, which a lookup swaps for its own while it computes an answer to keep with its reads:
     // rules running at once would take each other's reads, so they run one after another.
-    let reported: Vec<Result<Vec<Diagnostic>, RuleConfigError>> = if decls.recording() {
+    let reported: Vec<Option<Result<Vec<Diagnostic>, RuleConfigError>>> = if decls.recording() {
         PROJECT_RULES.iter().map(&report).collect()
     } else {
         PROJECT_RULES.par_iter().map(&report).collect()
     };
     let mut out = Vec::new();
+    let mut shared_lists = shared.iter();
     for d in reported {
-        out.extend(d?);
+        match d {
+            Some(d) => out.extend(d?),
+            None => {
+                let by_file = shared_lists.next().expect("a list per shared rule");
+                let by_file = by_file.as_ref().map_err(Clone::clone)?;
+                out.extend(units.iter().flat_map(|u| shared_reports_in(by_file, u)));
+            }
+        }
     }
     if let Some(snap) = extras.snapshot {
         snapshot::mut103(&cx, snap, &mut out);
@@ -1918,7 +2013,53 @@ impl<'a> CheckContext<'a> {
         help: Option<String>,
         chain: &[CallHop],
     ) -> Option<&'o mut Diagnostic> {
-        if !self.enabled(code, unit) {
+        let place = (unit.input.path.as_path(), unit.lines.line_col(span.start));
+        let enabled = self.enabled(code, unit);
+        self.report_at(
+            out, code, place, enabled, span, qualname, target, message, help, chain,
+        )
+    }
+
+    /// [`Self::emit`] in the project file `path`, checked or not: a report in a file that is not
+    /// checked has no position until the check of its file places it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_in<'o>(
+        &self,
+        out: &'o mut Vec<Diagnostic>,
+        code: &'static str,
+        path: &Path,
+        span: Span,
+        qualname: &str,
+        target: String,
+        message: String,
+        help: Option<String>,
+        chain: &[CallHop],
+    ) -> Option<&'o mut Diagnostic> {
+        let position = self
+            .unit(path)
+            .map_or((0, 0), |u| u.lines.line_col(span.start));
+        let enabled = self.selection.is_enabled_for(code, &self.rel_path(path));
+        let place = (path, position);
+        self.report_at(
+            out, code, place, enabled, span, qualname, target, message, help, chain,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn report_at<'o>(
+        &self,
+        out: &'o mut Vec<Diagnostic>,
+        code: &'static str,
+        (path, (line, column)): (&Path, (u32, u32)),
+        enabled: bool,
+        span: Span,
+        qualname: &str,
+        target: String,
+        message: String,
+        help: Option<String>,
+        chain: &[CallHop],
+    ) -> Option<&'o mut Diagnostic> {
+        if !enabled {
             return None;
         }
         let meta = find_rule(code).expect("emitted rules are registered");
@@ -1930,9 +2071,8 @@ impl<'a> CheckContext<'a> {
             .find(|(k, _)| k.eq_ignore_ascii_case(meta.code) || k.eq_ignore_ascii_case(meta.slug))
             .map(|(_, v)| *v)
             .unwrap_or(meta.default_severity());
-        let (line, column) = unit.lines.line_col(span.start);
         out.push(Diagnostic {
-            path: unit.input.path.clone(),
+            path: path.to_path_buf(),
             line,
             column,
             span,
