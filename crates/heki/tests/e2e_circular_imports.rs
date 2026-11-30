@@ -1305,6 +1305,14 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             OPEN,
         ),
         (
+            "a module taken by the dunder lookup and replaced",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef patch(replacement):\n    sys.modules.__getitem__(\"builtins\").__import__ = replacement\n",
+            )],
+            OPEN,
+        ),
+        (
             "a copy of sys.modules only read",
             &[(
                 "pkg/registry.py",

@@ -276,6 +276,8 @@ impl Extractor<'_> {
             Use::Terminator(b) => {
                 return match f.block(b).terminator {
                     Terminator::Branch { .. } => ImportUse::Keeps,
+                    // A copy handed on is a dict of the same modules, which `sys.modules` stays.
+                    _ if object == ImportObject::Held => ImportUse::Keeps,
                     _ => ImportUse::Escapes,
                 };
             }
@@ -291,6 +293,11 @@ impl Extractor<'_> {
         match (object, kind) {
             // A class body's binding is an attribute of the class, which any code may read.
             (_, InstKind::Copy { dst, .. }) if !f.is_class_body => ImportUse::Follows(*dst, object),
+            // Changing, storing, or handing on the copy leaves `sys.modules` as it is.
+            (ImportObject::Held, kind) => match self.table_use(SYS_MODULES, true, var, kind) {
+                ImportUse::Escapes => ImportUse::Keeps,
+                used => used,
+            },
             (
                 _,
                 InstKind::Copy { .. } | InstKind::StoreGlobal { .. } | InstKind::StoreDeref { .. },
@@ -301,7 +308,6 @@ impl Extractor<'_> {
             ),
             (_, InstKind::Delete { .. }) => ImportUse::Keeps,
             (ImportObject::Table(table), kind) => self.table_use(table, false, var, kind),
-            (ImportObject::Held, kind) => self.table_use(SYS_MODULES, true, var, kind),
             (ImportObject::Module(module), kind) => self.module_use(module, var, kind),
             (
                 ImportObject::Importer,
@@ -334,7 +340,7 @@ impl Extractor<'_> {
                 method,
                 args,
                 ..
-            } if *recv == var && method == "get" => (args.first())
+            } if *recv == var && matches!(method.as_str(), "get" | "__getitem__") => (args.first())
                 .and_then(|&key| self.shape.str_const(key))
                 .map(|key| (*dst, key)),
             _ => None,
