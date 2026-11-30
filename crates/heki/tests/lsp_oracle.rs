@@ -3464,6 +3464,48 @@ fn steps_injected_receivers() -> Vec<Step> {
     ]
 }
 
+const TD_TYPES: &str = "import time\nfrom typing import TypedDict\n\n\nclass Blocking:\n    def send(self) -> None:\n        time.sleep(1)\n\n\nclass Quiet:\n    def send(self) -> None:\n        pass\n\n\nclass Payload(TypedDict):\n    client: Quiet\n";
+const TD_TYPES_BLOCKING: &str = "import time\nfrom typing import TypedDict\n\n\nclass Blocking:\n    def send(self) -> None:\n        time.sleep(1)\n\n\nclass Quiet:\n    def send(self) -> None:\n        pass\n\n\nclass Payload(TypedDict):\n    client: Blocking\n";
+const TD_TYPES_UNDECLARED: &str = "import time\nfrom typing import TypedDict\n\n\nclass Blocking:\n    def send(self) -> None:\n        time.sleep(1)\n\n\nclass Quiet:\n    def send(self) -> None:\n        pass\n\n\nclass Payload(TypedDict):\n    other: Blocking\n";
+const TD_USE: &str = "from pkg.td_types import Payload\n\n\nasync def use(payload: Payload) -> None:\n    payload[\"client\"].send()\n";
+
+/// An item of a `TypedDict` at a constant key has the class its annotation declares, in the
+/// module declaring the `TypedDict`: the annotation changing, the key going away and coming back
+/// changes what a caller in another module reaches.
+fn steps_typed_dict_items() -> Vec<Step> {
+    const BLOCKING: &str = "EFF101";
+    vec![
+        Step::new(
+            "an item declared as a quiet class, read in another module",
+            vec![
+                Action::Create("pkg/td_types.py", TD_TYPES.to_owned()),
+                Action::Create("pkg/td_use.py", TD_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/td_use.py", BLOCKING)]),
+        Step::new(
+            "the item is declared as the blocking class",
+            vec![save("pkg/td_types.py", TD_TYPES_BLOCKING)],
+        )
+        .present(&[("pkg/td_use.py", BLOCKING)]),
+        Step::new(
+            "the class no longer declares the key",
+            vec![save("pkg/td_types.py", TD_TYPES_UNDECLARED)],
+        )
+        .absent(&[("pkg/td_use.py", BLOCKING)]),
+        Step::new(
+            "the key is declared as the blocking class again",
+            vec![save("pkg/td_types.py", TD_TYPES_BLOCKING)],
+        )
+        .present(&[("pkg/td_use.py", BLOCKING)]),
+        Step::new(
+            "the item is declared as the quiet class again",
+            vec![save("pkg/td_types.py", TD_TYPES)],
+        )
+        .absent(&[("pkg/td_use.py", BLOCKING)]),
+    ]
+}
+
 const PV: &str = "class Pv:\n    def __run(self) -> int:\n        return 1\n\n    def go(self) -> int:\n        return self.__run()\n";
 const PV_USE: &str = "from pkg.pv import Pv\n\n\ndef use(p: Pv) -> int:\n    return p._Pv__run()\n";
 const PV_SUB: &str = "from pkg.pv import Pv\n\n\nclass Sub(Pv):\n    def __run(self) -> int:\n        return 2\n\n    def own(self) -> int:\n        return self.__run()\n\n    def peek(self) -> int:\n        return self._Pv__run()\n";
@@ -10194,6 +10236,7 @@ sessions!(editing, Session::start, {
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
     injected_receivers: steps_injected_receivers,
+    typed_dict_items: steps_typed_dict_items,
     private_names: steps_private_names,
     exempt_decorators: steps_exempt_decorators,
     exempt_decorators_boundaries: steps_exempt_decorators_boundaries,
