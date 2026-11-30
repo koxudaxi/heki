@@ -1189,6 +1189,12 @@ pub struct FunctionDecl {
     /// that bound the name, so the parameters listed here may not be those it binds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub definitions_differ: bool,
+    /// Another definition of the name (past the `typing.overload` signatures) has other literal
+    /// `True` / `False` defaults for `init` or `kw_only`: a call omitting one of them may take
+    /// either ([`ProjectDecls::specifier_defaults`] reads them; the parameters stay those of
+    /// the last definition for every other reader).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flag_defaults_differ: bool,
     /// The module has `typing.overload` signatures of the name: the parameters and defaults
     /// listed here are the implementation's, not those of the signature a call matches.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -5798,7 +5804,8 @@ impl ProjectDecls {
     /// carries a transform or derives from a class carrying one, every class along M's MRO is a
     /// project class or `type`, `abc.ABCMeta`, `object`, and none defines or rebinds `__call__`
     /// (which runs instead of the generated constructor) or has a metaclass of its own (which may
-    /// add one).
+    /// add one), and no code binds `__call__` on a class object after its body
+    /// ([`Self::bound_after_body`]).
     pub(crate) fn metaclass_runs_code(&self, decl: &ClassDecl) -> bool {
         if !decl.custom_metaclass {
             return false;
@@ -5834,7 +5841,9 @@ impl ProjectDecls {
             }
             carries_transform |= d.transform.is_some();
         }
-        !carries_transform
+        // A store on a class object elsewhere (`cls.__call__ = hook` in a helper handed the
+        // metaclass) replaces the construction like a `__call__` the body defines.
+        !carries_transform || self.bound_after_body(&["__call__"])
     }
 
     /// Whether storing or deleting `attr` on an instance of the project class `class` may run
@@ -9296,6 +9305,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     }
     let captured_params = crate::infer::captured_params(input.ir);
     let differing = differing_definitions(input.ir, &decls);
+    let flags_differing = differing_flag_defaults(input.ir);
     let overloaded: FxHashSet<&str> = (input.ir.functions.iter())
         .filter(|f| is_summarized_function(f) && is_overload(f))
         .map(|f| f.qualname.as_str())
@@ -9350,6 +9360,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             is_generator: is_generator_function(f, &decls),
             called_as_defined: is_called_as_defined(f, &decls),
             definitions_differ: differing.contains(f.qualname.as_str()),
+            flag_defaults_differ: flags_differing.contains(f.qualname.as_str()),
             overloaded: overloaded.contains(f.qualname.as_str()),
             is_property: getters_only[f.qualname.as_str()],
             readonly_params,
@@ -11678,6 +11689,30 @@ fn differing_definitions<'i>(ir: &'i ModuleIr, decls: &ModuleDecls) -> FxHashSet
     for f in (ir.functions.iter()).filter(|f| is_summarized_function(f) && !is_overload(f)) {
         let seen = *first.entry(f.qualname.as_str()).or_insert(f);
         if !std::ptr::eq(seen, f) && !alike(seen, f) {
+            out.insert(f.qualname.as_str());
+        }
+    }
+    out
+}
+
+/// The qualnames of `ir` with definitions whose literal `True` / `False` defaults of the
+/// parameters `init` and `kw_only` differ ([`FunctionDecl::flag_defaults_differ`]), past the
+/// `typing.overload` signatures. A parameter one definition lacks is no literal there.
+fn differing_flag_defaults(ir: &ModuleIr) -> FxHashSet<&str> {
+    let flags = |f: &IrFunction| {
+        ["init", "kw_only"].map(|name| {
+            let default = f.params.iter().find(|p| p.name == name)?.default.as_ref()?;
+            match crate::guards::literal_fact(default)?.literal {
+                Some(LiteralValue::Bool(flag)) => Some(flag),
+                _ => None,
+            }
+        })
+    };
+    let mut first: FxHashMap<&str, [Option<bool>; 2]> = FxHashMap::default();
+    let mut out = FxHashSet::default();
+    for f in (ir.functions.iter()).filter(|f| is_summarized_function(f) && !is_overload(f)) {
+        let seen = *first.entry(f.qualname.as_str()).or_insert_with(|| flags(f));
+        if seen != flags(f) {
             out.insert(f.qualname.as_str());
         }
     }

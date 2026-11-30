@@ -141,7 +141,7 @@ pub(super) fn named_value(
 /// has not bound on the way to the read, or deleted (`copy = staticmethod(partial(copy))`).
 /// A class body looks such a name up in the module's globals, then the builtins, never in an
 /// enclosing function. In a function body the same read is of an unbound local.
-fn module_read<'s>(shape: &FnShape<'s>, var: VarId) -> Option<&'s str> {
+pub(super) fn module_read<'s>(shape: &FnShape<'s>, var: VarId) -> Option<&'s str> {
     match shape.inst(shape.copy_root(var)).map(|i| &i.kind) {
         Some(InstKind::LoadGlobal { name, .. }) => Some(name.as_str()),
         Some(InstKind::LoadName { name, .. }) if shape.f.is_class_body => Some(name.as_str()),
