@@ -3401,9 +3401,9 @@ pub struct ProjectDecls {
     mros: KeptAnswers<(Chase, String), Arc<[String]>>,
     /// One shared [`crate::ClassLine`] per class (`Self::lineage`); cleared with the indexes.
     lines: RwLock<FxHashMap<String, crate::SharedLine>>,
-    /// The answers of [`Self::class_str_constant`] so far, by class, name, and whether the
-    /// object may be of a subclass; cleared with the indexes.
-    class_constants: KeptAnswers<(String, String, ConstantRead), Option<String>>,
+    /// The answers of [`Self::class_str_constant`] so far, by class, name, whether the object
+    /// may be of a subclass, and the code that asks; cleared with the indexes.
+    class_constants: KeptAnswers<(String, String, ConstantRead, Asker), Option<String>>,
     /// The answers of [`Self::stored_attr_type`] so far, by class and attribute; cleared with
     /// the indexes.
     attr_joins: KeptAnswers<(String, String), Option<Ty>>,
@@ -3545,7 +3545,7 @@ pub(crate) enum StarBinding {
 /// The code that asks what a project name holds (R1). A test module's stores and patches
 /// ([`ModuleDecls::test_module`]) run only while the test runner runs the tests, never in
 /// production, so they bind the name again for the code of test modules alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Asker {
     /// The code of a module that is no test module, and every fact of the declarations.
     Production,
@@ -5254,7 +5254,9 @@ impl ProjectDecls {
     /// class object only while the default stays its class attribute along the way: no class
     /// with `slots=True` or built by a `dataclass_transform`. An instance of a protocol is one
     /// of its structural implementations, which define the name themselves: each must hold the
-    /// same constant.
+    /// same constant. A store or patch of a test module counts only for the code of test
+    /// modules (`asker`): there the class it stores on defines `attr`, and a constant it
+    /// rebinds is none.
     ///
     /// The answer is kept for the life of the indexes: a read of it while recording reads
     /// what computing it read.
@@ -5263,10 +5265,11 @@ impl ProjectDecls {
         class: &str,
         attr: &str,
         read: ConstantRead,
+        asker: Asker,
     ) -> Option<String> {
-        let key = (class.to_owned(), attr.to_owned(), read);
+        let key = (class.to_owned(), attr.to_owned(), read, asker);
         self.kept(&self.class_constants, key, || {
-            self.find_class_str_constant(class, attr, read)
+            self.find_class_str_constant(class, attr, read, asker)
         })
     }
 
@@ -5433,16 +5436,17 @@ impl ProjectDecls {
         class: &str,
         attr: &str,
         read: ConstantRead,
+        asker: Asker,
     ) -> Option<String> {
         let defines = |c: &str| {
             self.class(c)
                 .is_some_and(|d| d.members.contains(attr) || d.rebound_attrs.contains(attr))
-                || self.rebound_elsewhere(&format!("{c}.{attr}"), Asker::Production)
+                || self.rebound_elsewhere(&format!("{c}.{attr}"), asker)
         };
         let class = self.canonical(class);
         let owner = self.mro(&class).iter().find(|m| defines(m))?.clone();
         let fqn = format!("{owner}.{attr}");
-        let value = self.str_constant(&fqn, Asker::Production)?;
+        let value = self.str_constant(&fqn, asker)?;
         let defaults = self.field_defaults(&owner);
         let field = self.declares_field(&fqn) && defaults != FieldDefaults::NoFields;
         if field && (read == ConstantRead::Instance || defaults == FieldDefaults::Replaced) {
@@ -5469,8 +5473,9 @@ impl ProjectDecls {
         if read != ConstantRead::Class
             && let Some(implementers) = self.protocol(&class)
         {
-            let same =
-                |i: &String| self.class_str_constant(i, attr, read).as_deref() == Some(value);
+            let same = |i: &String| {
+                self.class_str_constant(i, attr, read, asker).as_deref() == Some(value)
+            };
             if !implementers?.iter().all(same) {
                 return None;
             }
@@ -14517,7 +14522,7 @@ impl<'a> TypeCtx<'a> {
                         }
                         _ => return None,
                     };
-                    return project.class_str_constant(class, attr, read);
+                    return project.class_str_constant(class, attr, read, self.asker());
                 }
                 _ => return None,
             }

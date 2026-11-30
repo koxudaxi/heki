@@ -391,3 +391,88 @@ fn a_test_rebinding_changes_a_constant_for_test_code_alone() {
         everywhere
     );
 }
+
+/// `Keys.KEY` names the guarded attribute `Model.guarded` until some module binds it again;
+/// `model.__dict__[...]` writes through it on the class (line 5), on a subclass (line 6), and on
+/// an instance that may be of a subclass (line 7), in `pkg/use.py` and in `tests/test_use.py`.
+fn class_constant_project(name: &str, conftest: &str, production: &str) -> Project {
+    let model = "from typing import ClassVar\n\n\nclass Model:\n    def __init__(self) -> None:\n        self.guarded = 0\n\n\nclass Keys:\n    KEY: ClassVar[str] = \"guarded\"\n\n\nclass Child(Keys):\n    pass\n";
+    let imports = "from pkg.model import Child, Keys, Model\n\n\n";
+    let writes = "(model: Model, keys: Keys) -> None:\n    model.__dict__[Keys.KEY] = 1\n    model.__dict__[Child.KEY] = 1\n    model.__dict__[keys.KEY] = 1\n";
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"rebinds\"\nversion = \"0\"\ndependencies = [\"pytest\"]\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n[[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"Model.guarded\"]\nunresolved = \"report\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", model)
+    .write("pkg/use.py", &format!("{imports}def write{writes}"))
+    .write("pkg/patching.py", &format!("{imports}{production}"))
+    .write("tests/__init__.py", "")
+    .write("tests/conftest.py", &format!("{imports}{conftest}"))
+    .write("tests/test_use.py", &format!("{imports}def test_write{writes}"));
+    p
+}
+
+/// `(file, line, code, certainty)` of each write of `lines`, `MUT201` where the key names the
+/// guarded attribute and `MUT205` where heki cannot tell the key.
+fn writes(file: &str, codes: [&str; 3]) -> Vec<(String, u64, String, String)> {
+    (5..)
+        .zip(codes)
+        .map(|(line, code)| {
+            (
+                file.to_owned(),
+                line,
+                code.to_owned(),
+                "heuristic".to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// A test module storing on a class or patching it binds the class's string constant again
+/// for test code alone: there a key read through it is unknown (`MUT205`), never the class
+/// body's value, while production code keeps the constant (`MUT201`). A store on a subclass
+/// changes what the subclass and an instance that may be of it read, not the base class. A
+/// production store changes the constant for every reader.
+#[test]
+fn a_test_rebinding_changes_a_class_constant_for_test_code_alone() {
+    let guarded = ["MUT201"; 3];
+    let unknown = ["MUT205"; 3];
+    let expect = |production: [&str; 3], tests: [&str; 3]| {
+        let mut out = writes("pkg/use.py", production);
+        out.extend(writes("tests/test_use.py", tests));
+        out.sort();
+        out
+    };
+    assert_eq!(
+        found(&class_constant_project("class_constant_kept", "", "")),
+        expect(guarded, guarded)
+    );
+    for (name, conftest, tests) in [
+        (
+            "class_constant_assigned_in_tests",
+            "def rebind():\n    Keys.KEY = \"other\"\n",
+            unknown,
+        ),
+        (
+            "class_constant_patched_in_tests",
+            "def rebind(monkeypatch):\n    monkeypatch.setattr(Keys, \"KEY\", \"other\")\n",
+            unknown,
+        ),
+        (
+            "subclass_constant_assigned_in_tests",
+            "def rebind():\n    Child.KEY = \"other\"\n",
+            ["MUT201", "MUT205", "MUT205"],
+        ),
+    ] {
+        assert_eq!(
+            found(&class_constant_project(name, conftest, "")),
+            expect(guarded, tests),
+            "{name}"
+        );
+    }
+    let production = "def rebind():\n    Keys.KEY = \"other\"\n";
+    let p = class_constant_project("class_constant_assigned", "", production);
+    assert_eq!(found(&p), expect(unknown, unknown));
+}

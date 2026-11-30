@@ -3688,8 +3688,10 @@ globals). A test calling a production function that calls the patched name gets 
 production summary. The values a module's code reads take the same `Asker`
 (`ProjectDecls::rebound_elsewhere`, `grown_elsewhere`, `changed_elsewhere`): a module constant (a
 string, a number, a file, a path), a small display, or a table that a test module rebinds is no
-constant for test code and stays one for production code. Facts the declarations keep for every
-reader at once (class constants and aliases, field values, stored capacities) count production
+constant for test code and stays one for production code. So is a class's string constant
+(`ProjectDecls::class_str_constant`, kept per asker): for test code a class a test module stores
+the name on defines it, and a constant a test module rebinds is none. Facts the declarations keep
+for every reader at once (class aliases, field values, stored capacities) count production
 rebindings only. The receivers are typed there before inference: by an import, as the class of
 the fixture a parameter of that name receives (`monkeypatch`, `mocker`), through the
 `[[attributes]]` rows on the way (`mocker.patch.object`), and a receiver of a class heki cannot
