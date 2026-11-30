@@ -1150,6 +1150,7 @@ fn module_names_and_relative_imports() {
             source_roots: roots.iter().map(|r| (*r).to_owned()).collect(),
             member_packages: vec!["packages/b/beta".to_owned()],
             root_is_package: false,
+            build_script: false,
         };
         layout.module_name(Path::new(p))
     };

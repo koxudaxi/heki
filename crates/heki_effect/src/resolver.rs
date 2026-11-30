@@ -315,6 +315,10 @@ pub struct ModuleLayout {
     /// The project root is a package itself (`__init__.py`, and no other source root): heki names
     /// its modules top-level, and relative imports may climb to it.
     pub root_is_package: bool,
+    /// The project root holds a `setup.py`: a build script heki does not read decides which
+    /// files the distribution ships besides the packages heki knows
+    /// ([`crate::code_kind::code_kind`]).
+    pub build_script: bool,
 }
 
 impl ModuleLayout {
@@ -346,6 +350,7 @@ impl ModuleLayout {
             root_is_package: source_roots.is_empty()
                 && member_packages.is_empty()
                 && is_file(&root.join("__init__.py")),
+            build_script: is_file(&root.join("setup.py")),
             source_roots,
             member_packages,
         }

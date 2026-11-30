@@ -1662,16 +1662,22 @@ fn hop_text<'g>(
 }
 
 /// How the import at `site` is made, and when it runs: in the module body of `module` when it
-/// is named (`None`: of the module the related location is in).
+/// is named (`None`: of the module the related location is in). A site of the module body that
+/// may not run on every load (on a branch, in a class body) says so.
 fn when_text(site: &ImportSite, module: Option<&str>) -> String {
     let by_name = if site.form == ImportForm::ByName {
         " by name"
     } else {
         ""
     };
+    let may = if site.unconditional {
+        ""
+    } else {
+        " in code that may run"
+    };
     let when = match (site.timing, module) {
-        (Answer::Known(Timing::Body), Some(module)) => format!(" while `{module}` loads"),
-        (Answer::Known(Timing::Body), None) => " while it loads".to_owned(),
+        (Answer::Known(Timing::Body), Some(module)) => format!("{may} while `{module}` loads"),
+        (Answer::Known(Timing::Body), None) => format!("{may} while it loads"),
         (Answer::Known(Timing::Lazy), _) => " at its first use".to_owned(),
         (Answer::Known(Timing::Function), Some(_)) => " when it runs".to_owned(),
         (Answer::Known(Timing::Function), None) => format!(" in `{}`", site.qualname),
