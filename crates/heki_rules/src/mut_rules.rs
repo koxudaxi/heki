@@ -6053,6 +6053,19 @@ impl DelegatedReport {
     pub(crate) fn span(&self, access: Span) -> Span {
         self.chain.first().map_or(access, |hop| hop.span)
     }
+
+    /// The file holding [`Self::span`]: `accessor`'s, or `func`'s, which makes the call of the
+    /// first hop. At the access itself `func` is the code judged to make it, which need not be
+    /// a summarized function (a class body whose class only a stub declares, as the module's
+    /// declarations are its implementation's).
+    pub(crate) fn file<'i>(
+        &self,
+        index: &'i heki_effect::ProjectIndex,
+        accessor: &FuncKey,
+    ) -> &'i Path {
+        let holder = self.chain.first().map_or(accessor, |_| &self.func);
+        index.file_of(holder).expect("summarized")
+    }
 }
 
 /// The reports of the accesses of one function, by groups of accesses that [`delegated_reports`]
@@ -6387,7 +6400,7 @@ fn add_read_report<'c>(
     r: &DelegatedReport,
     sites: Sites,
 ) {
-    let file = cx.index.file_of(&r.func).expect("summarized");
+    let file = r.file(cx.index, read.reader);
     let (contract, rank, target) = read.target;
     let quoted = format!("`{}`", read.named);
     let name = Named {
