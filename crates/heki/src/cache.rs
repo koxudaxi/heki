@@ -434,11 +434,17 @@ pub(crate) fn clean(args: &CleanArgs) -> Result<ExitCode> {
         ..ProjectOptions::default()
     };
     let (root, _, cfg) = options.settings()?;
-    let cache = Cache::root_of(&args.dir, &root, &cfg);
+    let link = Cache::root_of(&args.dir, &root, &cfg);
     let shown = |path: &Path| crate::check::shown_text(path);
-    if !cache.is_dir() {
+    if !link.is_dir() {
         return Ok(ExitCode::SUCCESS);
     }
+    // A link to a cache moved elsewhere is followed once; the link is the user's and stays.
+    let cache = if link.is_symlink() {
+        std::fs::canonicalize(&link)?
+    } else {
+        link.clone()
+    };
     if !made_by_heki(&cache) {
         eprintln!(
             "Not removing {}: heki did not make this folder (it has no CACHEDIR.TAG of heki)",
@@ -446,7 +452,15 @@ pub(crate) fn clean(args: &CleanArgs) -> Result<ExitCode> {
         );
         return Ok(ExitCode::SUCCESS);
     }
-    eprintln!("Removing cache at: {}", shown(&cache));
+    if cache == link {
+        eprintln!("Removing cache at: {}", shown(&cache));
+    } else {
+        eprintln!(
+            "Removing cache at: {} (linked from {})",
+            shown(&cache),
+            shown(&link)
+        );
+    }
     let (mut kept, mut markers) = (Vec::new(), Vec::new());
     for entry in std::fs::read_dir(&cache)? {
         let entry = entry?;

@@ -676,6 +676,36 @@ fn clean_leaves_a_folder_heki_did_not_make() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn clean_follows_a_link_to_a_cache_and_keeps_the_link() {
+    let p = project();
+    p.write("heki.toml", "cache-dir = \"build\"\n");
+    check(&p.dir, &[], &[]);
+    let moved = p.dir.join("elsewhere");
+    std::fs::rename(p.dir.join("build"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, p.dir.join("build")).unwrap();
+    assert_eq!(packs(&moved).len(), 1);
+    let (code, _, stderr) = clean(&p.dir, &[], &[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains("elsewhere"), "{stderr}");
+    assert!(stderr.contains("(linked from build)"), "{stderr}");
+    assert!(p.dir.join("build").is_symlink());
+    assert!(!moved.exists());
+
+    // A link to a folder without the marker is left, as the folder itself is.
+    let theirs = p.dir.join("theirs");
+    std::fs::create_dir(&theirs).unwrap();
+    std::fs::write(theirs.join("out.txt"), "mine").unwrap();
+    std::fs::remove_file(p.dir.join("build")).unwrap();
+    std::os::unix::fs::symlink(&theirs, p.dir.join("build")).unwrap();
+    let (code, _, stderr) = clean(&p.dir, &[], &[]);
+    assert_eq!(code, 0);
+    assert!(stderr.starts_with("Not removing "), "{stderr}");
+    assert!(p.dir.join("build").is_symlink());
+    assert_eq!(p.read("theirs/out.txt"), "mine");
+}
+
 #[test]
 fn clean_removes_a_cache_made_before_the_tag_named_heki() {
     let p = project();
