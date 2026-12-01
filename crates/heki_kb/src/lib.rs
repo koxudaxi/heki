@@ -4649,11 +4649,20 @@ mod tests {
                 with_cases(vec![ends_wait(0, None, zero.clone())], entry(&[Sleep])),
             ),
             (
-                with_prefix(
-                    "subprocess",
-                    &["call", "check_call", "check_output", "Popen.communicate"],
-                ),
+                with_prefix("subprocess", &["call", "check_call", "check_output"]),
                 entry(&[BlockingSubprocess]),
+            ),
+            (
+                s(&["subprocess.Popen.communicate"]),
+                with_cases(
+                    vec![ArgCase {
+                        arg: Some(1),
+                        param: Some("timeout".into()),
+                        emits: Some(Emits::UnlessConfiguredOtherwise),
+                        ..zero.clone()
+                    }],
+                    entry(&[BlockingSubprocess]),
+                ),
             ),
             (
                 s(&["subprocess.run"]),
@@ -4779,6 +4788,14 @@ mod tests {
                 with_cases(
                     [
                         local_host(Some("host")),
+                        vec![ends_wait(
+                            0,
+                            Some("host"),
+                            ArgCase {
+                                instance_of: s(&["builtins.NoneType"]),
+                                ..ArgCase::default()
+                            },
+                        )],
                         vec![ArgCase {
                             arg: Some(5),
                             param: Some("flags".into()),

@@ -65,12 +65,13 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "subprocess.Popen.communicate"
 effects = ["blocking_subprocess"]
-# A zero timeout never reaches the single-stream path (`timeout is None` only): `_communicate`
-# reads and writes only the pipes `select` reports ready, and `wait(timeout=...)` polls once, so
-# the call returns or raises `TimeoutExpired` at once (CPython Lib/subprocess.py, `communicate`,
-# `_communicate`, `_remaining_time`, `_check_timeout`).
+# A zero timeout returns or raises `TimeoutExpired` at once when the child has no data to send,
+# but not always: on POSIX `_communicate` calls `self.stdin.flush()` before it checks the
+# deadline (CPython Lib/subprocess.py, `Popen._communicate`), and that flush blocks while the
+# child's stdin pipe is full. heki keeps no fact about a pipe, so the zero-timeout call is a
+# heuristic wait: `emits = "unless-configured-otherwise"` allows heuristic reports only.
 cases = [
-    { arg = 1, param = "timeout", equals = 0, effects = [] },
+    { arg = 1, param = "timeout", equals = 0, emits = "unless-configured-otherwise" },
 ]
 opaque_to_layer3 = true
 

@@ -2288,9 +2288,10 @@ async def tp_fetch():
 }
 
 #[test]
-fn a_lookup_without_a_host_and_a_zero_timeout_communicate_are_not_reported() {
-    // No host builds the wildcard or loopback address; a zero timeout polls the pipes and the
-    // child once. A host that may be a name, no timeout, and a timeout with time left wait.
+fn a_lookup_without_a_host_is_not_reported_and_a_zero_timeout_communicate_is_heuristic() {
+    // No host builds the wildcard or loopback address. A zero timeout may still block flushing a
+    // full stdin pipe, so it is a heuristic wait; a host that may be a name, no timeout, and a
+    // timeout with time left wait.
     assert_eq!(
         check(
             "cat_no_host_and_zero_timeout",
@@ -2304,9 +2305,8 @@ async def tn_no_host():
     socket.getaddrinfo(host=None, port=80)
 
 
-async def tn_zero_timeout(child: subprocess.Popen):
+async def tp_zero_timeout(child: subprocess.Popen):
     child.communicate(timeout=0)
-    child.communicate(b"input", 0)
 
 
 async def tp_host(name):
@@ -2327,15 +2327,21 @@ async def tp_timeout(child: subprocess.Popen):
             "EFF101",
         ),
         vec![
-            d(16, "EFF101 [heuristic]", "tp_host", "socket.getaddrinfo"),
-            d(20, "EFF101", "tp_name", "socket.getaddrinfo"),
             d(
-                24,
+                11,
+                "EFF101 [heuristic]",
+                "tp_zero_timeout",
+                "subprocess.Popen.communicate"
+            ),
+            d(15, "EFF101 [heuristic]", "tp_host", "socket.getaddrinfo"),
+            d(19, "EFF101", "tp_name", "socket.getaddrinfo"),
+            d(
+                23,
                 "EFF101",
                 "tp_no_timeout",
                 "subprocess.Popen.communicate"
             ),
-            d(28, "EFF101", "tp_timeout", "subprocess.Popen.communicate"),
+            d(27, "EFF101", "tp_timeout", "subprocess.Popen.communicate"),
         ]
     );
 }
