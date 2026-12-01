@@ -293,6 +293,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
     for (i, r) in write_owners.iter().enumerate() {
         let lists = [
             ("write-owners.targets", &r.targets[..], Attribute),
+            ("write-owners.universe", &r.universe[..], Def(Class)),
             (
                 "write-owners.allowed-writers",
                 &r.allowed_writers[..],
@@ -1276,10 +1277,13 @@ fn judge<'a>(
             .collect(),
         _ => names.nearest_functions(name),
     };
-    Ok(Some(Missing::new(
-        definition.names_no().to_owned(),
-        nearest,
-    )))
+    let names_no = match definition {
+        Definition::Class if context == "write-owners.universe" && name.ends_with('+') => {
+            "class (subclasses are already covered, so drop the trailing `+`)"
+        }
+        _ => definition.names_no(),
+    };
+    Ok(Some(Missing::new(names_no.to_owned(), nearest)))
 }
 
 /// Whether the lambda scope selects a lambda: one of its module, or one that the displays of the

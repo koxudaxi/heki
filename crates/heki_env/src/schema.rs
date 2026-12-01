@@ -186,6 +186,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("write-owners.forbid-cached-property-on", r#"["DataModel"]"#),
     ("write-owners.unlisted-dict-keys", r#""report""#),
     ("write-owners.unlisted-attributes", r#""inventory""#),
+    ("write-owners.universe", r#"["pkg.model.DataModel"]"#),
     (
         "write-owners.allowed-writers-marked-by",
         r#"["pkg.store.*"]"#,
