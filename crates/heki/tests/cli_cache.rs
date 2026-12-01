@@ -208,6 +208,8 @@ fn clean_removes_every_cache_folder_below_the_working_directory() {
 #[test]
 fn a_fix_with_nothing_to_fix_writes_the_pack_a_later_check_takes() {
     let p = project();
+    let preview = check(&p.dir, &["--diff"], &[]);
+    assert!(!p.dir.join(".heki_cache").exists(), "{preview:?}");
     let fixed = check(&p.dir, &["--fix"], &[]);
     assert_eq!(fixed.0, 1, "{fixed:?}");
     let written = packs(&p.dir.join(".heki_cache"));

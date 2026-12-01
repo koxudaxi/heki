@@ -177,8 +177,8 @@ impl Analyzed {
 }
 
 /// [`Analyzed`] for one pass. `overrides` holds the text a fix pass of `--fix` / `--diff` gives
-/// files. An analysis of the files on disk (without `overrides`, or a fix pass before any fix) is
-/// the one a plain check reports: it judges the whole-run reports and writes its findings to the
+/// files. The analysis a run may report (without `overrides`, or the first pass of `--fix`) is the
+/// one a plain check reports: it judges the whole-run reports and writes its findings to the
 /// cache. Only the analysis without `overrides` takes its findings from the cache.
 fn analyze(
     args: &CheckArgs,
@@ -192,10 +192,11 @@ fn analyze(
         args.output_format,
         overrides,
     )?;
-    // `check --fix` reports its first pass when no fix applies.
-    let on_disk = overrides.is_none_or(|o| o.is_empty());
-    let judges_unmatched = on_disk && judges_unmatched(&project)?;
-    let cache = (on_disk.then(|| Cache::of(args, &project.env)).flatten()).map(|cache| {
+    // `check --fix` reports its first pass when no fix applies; `--diff` is a preview that
+    // writes nothing.
+    let reportable = overrides.is_none_or(|o| o.is_empty() && !args.diff);
+    let judges_unmatched = reportable && judges_unmatched(&project)?;
+    let cache = (reportable.then(|| Cache::of(args, &project.env)).flatten()).map(|cache| {
         let key = Key::of(&project, &selection, snapshot.as_ref(), judges_unmatched);
         (cache, key)
     });

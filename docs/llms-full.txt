@@ -6321,10 +6321,10 @@ again and replaces the result.
   ignored and written again. Each version folder keeps its 8 most recent results.
 - In CI, keep the folder between runs to reuse it, or leave it out: a run without it analyzes
   the project, as with `--no-cache`.
-- `--report-suppressed` and `--walk-steps` analyze the project each time, and so does `--watch`.
-  `--fix` and `--diff` analyze the project each time to find fixes and store the result of the
-  files as they are, so a check after a run that fixed nothing prints it; `--fix` that changes
-  files reports and stores the result of the fixed files.
+- `--report-suppressed` and `--walk-steps` analyze the project each time, and so do `--watch`
+  and `--diff`. `--fix` analyzes the project each time to find fixes and stores the result of the
+  files as they are, so a check after a `--fix` that fixed nothing prints it; a `--fix` that
+  changes files reports and stores the result of the fixed files.
 
 ## Rule selection: `[tool.heki.lint]`
 
