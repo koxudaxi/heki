@@ -283,6 +283,40 @@ fn accumulator_after(lines: usize) -> String {
     out.join("\n") + "\n"
 }
 
+/// A popped item added to itself `doublings` times, then queued: every step reads one value
+/// twice.
+fn doubled_popped_item(doublings: usize) -> String {
+    let mut out = vec![
+        "def drain(n):".to_owned(),
+        "    src = [1, 2]".to_owned(),
+        "    a0 = src.pop()".to_owned(),
+    ];
+    for i in 1..=doublings {
+        out.push(format!("    a{i} = a{p} + a{p}", p = i - 1));
+    }
+    out.push("    q = [1, 2]".to_owned());
+    out.push("    for i in range(n):".to_owned());
+    out.push(format!("        q.append(a{doublings})"));
+    out.push("        q.pop(0)".to_owned());
+    out.push("    q.clear()".to_owned());
+    out.join("\n") + "\n"
+}
+
+/// The kind of a value built by a chain of expressions that each read one operand twice is
+/// answered once per value: a chain of 40 finishes at once and gets the verdict of a chain of 2.
+#[test]
+fn doubled_operands_are_walked_once_per_value() {
+    let opt120 = |doublings: usize| {
+        let p = Project::new(&format!("bounds_doubled_{doublings}"));
+        p.write("m.py", &doubled_popped_item(doublings));
+        check(&p)
+            .iter()
+            .filter(|d| d["rule_code"] == "OPT120")
+            .count()
+    };
+    assert_eq!(opt120(40), opt120(2));
+}
+
 /// The proof state holds a fact per variable per block: a function whose state would pass its
 /// budget gets no `OPT` finding, and a small one keeps its finding.
 #[test]
@@ -8073,7 +8107,7 @@ fn front_inserts_then_rebindings(inserts: usize) -> String {
     let mut lines = vec![
         "def fill(items):".to_owned(),
         "    q = []".to_owned(),
-        "    for x in items:".to_owned(),
+        "    for x in range(items):".to_owned(),
     ];
     lines.extend((0..inserts).map(|_| "        q.insert(0, x)".to_owned()));
     for _ in 0..16 * inserts {

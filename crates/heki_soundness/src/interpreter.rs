@@ -547,19 +547,43 @@ impl<'a> FnCtx<'a> {
 
     /// Element kinds a value may have, when known (`Some(EMPTY)`: it never has a value).
     pub fn possible_kinds(&self, st: &FrameState, v: VarId) -> Option<KindMask> {
-        self.possible_kinds_depth(st, v, 0)
+        self.possible_kinds_depth(st, v, 0, &mut FxHashMap::default())
     }
 
-    fn possible_kinds_depth(&self, st: &FrameState, v: VarId, depth: u32) -> Option<KindMask> {
+    /// `memo` keeps one answer per value, so operands shared between the two sides of an
+    /// expression are walked once. A value first reached at the depth limit keeps its unknown
+    /// answer for the rest of the walk, which can only block a rewrite.
+    fn possible_kinds_depth(
+        &self,
+        st: &FrameState,
+        v: VarId,
+        depth: u32,
+        memo: &mut FxHashMap<VarId, Option<KindMask>>,
+    ) -> Option<KindMask> {
         if let Some(k) = st.exact_type(v) {
             return Some(KindMask::of(k));
+        }
+        if let Some(&known) = memo.get(&v) {
+            return known;
         }
         if depth > 8 {
             return None;
         }
+        let answer = self.derived_kinds(st, v, depth, memo);
+        memo.insert(v, answer);
+        answer
+    }
+
+    fn derived_kinds(
+        &self,
+        st: &FrameState,
+        v: VarId,
+        depth: u32,
+        memo: &mut FxHashMap<VarId, Option<KindMask>>,
+    ) -> Option<KindMask> {
         let inst = self.shape.inst(v)?;
         match &inst.kind {
-            InstKind::Copy { src, .. } => self.possible_kinds_depth(st, *src, depth + 1),
+            InstKind::Copy { src, .. } => self.possible_kinds_depth(st, *src, depth + 1, memo),
             InstKind::IterNext { iter, .. } => self.yielded_kinds(st, *iter),
             InstKind::SubscriptLoad {
                 obj,
@@ -581,8 +605,9 @@ impl<'a> FnCtx<'a> {
             }
             // The operator of two exact builtins of one kind each is the builtin's own.
             InstKind::BinOp { op, lhs, rhs, .. } => {
-                let kind = |v| self.possible_kinds_depth(st, v, depth + 1)?.single();
-                binop_result(*op, kind(*lhs)?, kind(*rhs)?).map(KindMask::of)
+                let mut kind = |v| self.possible_kinds_depth(st, v, depth + 1, memo)?.single();
+                let lhs = kind(*lhs)?;
+                binop_result(*op, lhs, kind(*rhs)?).map(KindMask::of)
             }
             _ => None,
         }

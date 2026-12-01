@@ -141,16 +141,18 @@ adds the import:
 $ heki check --diff --include-size-dependent jobs.py
 --- a/jobs.py
 +++ b/jobs.py
-@@ -1,11 +1,12 @@
+@@ -1,13 +1,14 @@
  """Job queue."""
  
 +import collections
  import os
  
  
- def drain(jobs: list[int]) -> int:
--    queue: list[int] = list(jobs)
-+    queue: collections.deque[int] = collections.deque(list(jobs))
+ def drain(count: int) -> int:
+-    queue: list[int] = []
++    queue: collections.deque[int] = collections.deque([])
+     for _ in range(count):
+         queue.append(1)
      total = 0
      while queue:
 -        total += queue.pop(0)
@@ -159,6 +161,11 @@ $ heki check --diff --include-size-dependent jobs.py
 Would fix 1 issue(s) in 1 file(s).
 ```
 
+- Every item the list holds must be of a kind heki knows: an `int`, `str`, `bytes`, `bool`, or
+  `float` from a literal or a builtin operator on such values. A list and a deque release the
+  items they still hold in opposite orders, and an item of another kind may run a finalizer. A
+  queue filled from a parameter (`queue = list(jobs)`, or `queue.append(job)` for a parameter's
+  item) keeps its report and gets no fix: annotations such as `list[int]` are not trusted.
 - An annotation the fix cannot rewrite (`Sequence[int]`, a union), or another annotated
   declaration of the variable, blocks the fix.
 - So does a variable the list reaches that is also bound to another object (`s = [...]` before
