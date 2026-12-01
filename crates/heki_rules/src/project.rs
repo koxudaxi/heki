@@ -2103,8 +2103,9 @@ fn retain_unsuppressed_recording<'f>(
     }
     for (file, ign, suppressed) in ignores.values() {
         let lines = LineIndex::from_source(&file.source);
+        let functions = std::cell::LazyCell::new(|| FunctionLines::of(&file.ir, &lines));
         for (s, suppressed) in ign.suppressions().iter().zip(suppressed) {
-            if let Some(d) = suppression_report(file, &lines, s, suppressed, run) {
+            if let Some(d) = suppression_report(file, &lines, &functions, s, suppressed, run) {
                 diags.push(d);
             }
         }
@@ -2120,6 +2121,7 @@ fn retain_unsuppressed_recording<'f>(
 fn suppression_report(
     file: &ParsedFile,
     lines: &LineIndex,
+    functions: &FunctionLines<'_>,
     s: &Suppression,
     suppressed: &FxHashSet<String>,
     run: &RulesRun<'_>,
@@ -2179,7 +2181,7 @@ fn suppression_report(
         )
     };
     let line = lines.line_col(s.span.start).0;
-    let qualname = enclosing_function(&file.ir, lines, line);
+    let qualname = functions.innermost(line);
     let report = SuppressionReport {
         code,
         setting,
@@ -2271,6 +2273,7 @@ pub(crate) fn exemption_without_reason(
         .filter(|(_, _, e)| e.requires_reason())
         .map(|(_, _, e)| e.name.as_str())
         .collect();
+    let functions = FunctionLines::of(unit.input.ir, &unit.lines);
     for ((start, end), decorator) in reasonless {
         if !asking.contains(decorator) {
             continue;
@@ -2285,18 +2288,48 @@ pub(crate) fn exemption_without_reason(
             help: format!("pass the reason as its one argument: `@{decorator}(\"...\")`"),
             fix: None,
         };
-        let qualname = enclosing_function(unit.input.ir, &unit.lines, line);
+        let qualname = functions.innermost(line);
         out.push(report.at(&unit.input.path, &unit.lines, span, qualname));
     }
 }
 
-/// The qualified name of the innermost function of `ir` whose lines hold `line`.
-fn enclosing_function<'f>(ir: &'f ModuleIr, lines: &LineIndex, line: u32) -> &'f str {
-    ir.functions
-        .iter()
-        .filter(|f| (lines.line(f.span.start)..=lines.line(f.span.end)).contains(&line))
-        .min_by_key(|f| f.span.end - f.span.start)
-        .map_or("<module>", heki_effect::func_qualname)
+/// The qualified name of the innermost function of a module at each line, built once per file.
+/// Of the functions whose lines hold a line, the one with the shortest span wins; the first
+/// listed wins a tie.
+struct FunctionLines<'f> {
+    by_line: Vec<Option<&'f str>>,
+}
+
+impl<'f> FunctionLines<'f> {
+    fn of(ir: &'f ModuleIr, lines: &LineIndex) -> Self {
+        let mut ranges: Vec<(u32, u32, u32, usize)> = ir
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let (first, last) = (lines.line(f.span.start), lines.line(f.span.end));
+                (first, last, f.span.end - f.span.start, i)
+            })
+            .collect();
+        // The best candidate paints last: longest spans first, the later of equal ones first.
+        ranges
+            .sort_unstable_by_key(|&(_, _, len, i)| (std::cmp::Reverse(len), std::cmp::Reverse(i)));
+        let end = ranges.iter().map(|r| r.1 as usize + 1).max().unwrap_or(0);
+        let mut by_line = vec![None; end];
+        for (first, last, _, i) in ranges {
+            let name = heki_effect::func_qualname(&ir.functions[i]);
+            by_line[first as usize..=last as usize].fill(Some(name));
+        }
+        Self { by_line }
+    }
+
+    fn innermost(&self, line: u32) -> &'f str {
+        self.by_line
+            .get(line as usize)
+            .copied()
+            .flatten()
+            .unwrap_or("<module>")
+    }
 }
 
 #[cfg(all(test, windows))]

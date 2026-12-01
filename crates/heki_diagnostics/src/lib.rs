@@ -1730,16 +1730,18 @@ impl RatchetBaseline {
         current: &BTreeMap<BaselineKey, Tally>,
     ) -> Vec<(BaselineKey, BaselineKey, Tally)> {
         let found = |key: &BaselineKey| current.get(key).copied().unwrap_or_default();
-        let mut spare: BTreeMap<&BaselineKey, u32> = (self.counts.iter())
-            .map(|(entry, allowed)| (entry, allowed.count.saturating_sub(found(entry).count)))
-            .collect();
+        // An entry's room is set up when a report first considers it.
+        let mut spare: BTreeMap<&BaselineKey, u32> = BTreeMap::new();
         let mut out = Vec::new();
         for (key, &reports) in current {
             let own = self.counts.get(key).copied().unwrap_or_default();
             let mut past = reports.count.saturating_sub(own.count);
             let mut heuristic = reports.heuristic;
             for entry in self.counterpart_entries(key) {
-                let room = spare.get_mut(entry).expect("an entry of this baseline");
+                let room = spare.entry(entry).or_insert_with(|| {
+                    let allowed = self.counts.get(entry).copied().unwrap_or_default();
+                    allowed.count.saturating_sub(found(entry).count)
+                });
                 let count = past.min(*room);
                 if count > 0 {
                     let moved = Tally {
