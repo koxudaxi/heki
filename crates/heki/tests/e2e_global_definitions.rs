@@ -498,7 +498,8 @@ _define(Engine())
 
 /// Two classes making each other through `global` declarations (`class A` holding `global B;
 /// class B`, whose body holds `global A; class A`): with `attribution = "lexical"`, the walk
-/// from a lambda in the inner class body to the code running it ends at the module body.
+/// from a lambda in the inner class body to the code running it ends at that class, `A`: the
+/// module body runs all three class statements once, so no function owns their code.
 #[test]
 fn lexical_attribution_ends_at_classes_making_each_other() {
     let p = Project::new("global_definitions_lexical_cycle");
@@ -529,7 +530,7 @@ class A:
     let (code, stdout, stderr) = p.heki(&["check", "--fail-on", "warning", "."]);
     assert_eq!(code, 1, "{stdout}\n{stderr}");
     assert!(
-        stdout.contains("`<module>` calls `pkg.base.Engine._run` outside the call owners"),
+        stdout.contains("`A` calls `pkg.base.Engine._run` outside the call owners"),
         "{stdout}"
     );
 }

@@ -189,6 +189,47 @@ class Outer:
     );
 }
 
+/// A class made under a `global` declaration in a class body that a function makes runs once per
+/// call of that function, as the maker does: its code, in a lambda too, is the function's.
+#[test]
+fn a_class_made_by_a_class_body_a_function_makes_is_judged_in_the_function() {
+    let source = r#"from pkg.facts import FinalFacts
+
+
+def make() -> None:
+    global Outer
+
+    class Outer:
+        global Inner
+
+        class Inner:
+            held = FinalFacts(())
+            kept = (lambda: FinalFacts(()))()
+
+
+make()
+"#;
+    let allowed_function = final_facts(
+        "class_bodies_global_in_made_class",
+        r#"["pkg.body:make", "pkg.facts:seal"]"#,
+        source,
+    );
+    assert_eq!(found(&allowed_function), vec![]);
+
+    let allowed_class = final_facts(
+        "class_bodies_global_in_made_class_inner",
+        r#"["pkg.body:Inner", "pkg.body:Outer", "pkg.facts:seal"]"#,
+        source,
+    );
+    assert_eq!(
+        found(&allowed_class),
+        vec![
+            d("src/pkg/body.py", 11, 20, "MUT204", "make"),
+            d("src/pkg/body.py", 12, 29, "MUT204", "make"),
+        ]
+    );
+}
+
 /// What a class body at module level reads and writes is the class's; what it reaches stays the
 /// module body's for effect boundaries.
 #[test]

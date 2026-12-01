@@ -2292,7 +2292,8 @@ impl Allowance {
     /// written in. A class body's code is the class's when the module body runs its class
     /// statement (`ProjectIndex::owner_at`), and otherwise the function's that runs it once per
     /// call: the function holding a local class, or the function declaring the class's name
-    /// `global` for a class named as a module-level one (`ModuleDecls::made_in`).
+    /// `global` for a class named as a module-level one, itself or through the class bodies
+    /// making it in turn (`ModuleDecls::made_in`).
     pub(crate) fn judged<'k>(
         &self,
         decls: &ProjectDecls,
@@ -2302,16 +2303,11 @@ impl Allowance {
             return std::borrow::Cow::Borrowed(func);
         }
         let mut qualname = func.qualname.as_str();
-        // `global` declarations in class bodies can make two classes each other's maker
-        // (`class A` holding `global B; class B`, whose body holds `global A; class A`): a maker
-        // passed already is not taken again, and the code goes to the class's holder instead.
-        let mut passed: Vec<&str> = Vec::new();
-        let module = decls.module(&func.module);
+        let made_in = decls
+            .module(&func.module)
+            .and_then(|m| m.made_in.as_deref());
         loop {
-            let (holder, last) = match qualname.rsplit_once('.') {
-                Some((holder, last)) => (Some(holder), last),
-                None => (None, qualname),
-            };
+            let last = qualname.rsplit_once('.').map_or(qualname, |(_, last)| last);
             let synthetic = last.starts_with('<') && qualname != "<module>";
             if !synthetic
                 && (!decls.is_project_class(&format!("{}.{qualname}", func.module))
@@ -2319,14 +2315,7 @@ impl Allowance {
             {
                 break;
             }
-            passed.push(qualname);
-            let runner = module
-                .and_then(|m| m.made_in.as_deref()?.get(qualname))
-                .filter(|runner| !synthetic && !passed.contains(&runner.as_str()));
-            qualname = match runner {
-                Some(runner) => runner,
-                None => holder.map_or("<module>", |h| h.strip_suffix(".<locals>").unwrap_or(h)),
-            };
+            qualname = runner_of(made_in, qualname).unwrap_or("<module>");
         }
         if qualname == func.qualname {
             return std::borrow::Cow::Borrowed(func);
@@ -2381,17 +2370,42 @@ impl Allowance {
     }
 }
 
-/// Whether a function runs the `class` statement of the class `qualname` of `module`, once per
-/// call: the class is local to a function, or it or a class holding it is made under a `global`
-/// declaration in a function (`ModuleDecls::made_in`). A class body that makes the class is no
-/// function: the module body runs both class statements.
+/// Whether a function runs the `class` statement of the class `qualname` of `module_name`, once
+/// per call: the code running it ([`runner_of`]), followed through the class bodies that run it
+/// in turn, is a function. A chain ending at the module body is run once, and so is one coming
+/// back to a class passed already: `global` declarations in class bodies can make two classes
+/// each other's maker (`class A` holding `global B; class B`, whose body holds `global A;
+/// class A`), and only the module body runs the outer statement.
 fn made_in_function(decls: &ProjectDecls, module_name: &str, qualname: &str) -> bool {
     let made_in = decls.module(module_name).and_then(|m| m.made_in.as_deref());
-    qualname.contains("<locals>")
-        || std::iter::successors(Some(qualname), |q| Some(q.rsplit_once('.')?.0)).any(|q| {
-            made_in
-                .and_then(|m| m.get(q))
-                .is_some_and(|maker| !decls.is_project_class(&format!("{module_name}.{maker}")))
+    let mut passed: Vec<&str> = Vec::new();
+    let mut class = qualname;
+    while let Some(runner) = runner_of(made_in, class) {
+        if !decls.is_project_class(&format!("{module_name}.{runner}")) {
+            return true;
+        }
+        if passed.contains(&runner) {
+            return false;
+        }
+        passed.push(class);
+        class = runner;
+    }
+    false
+}
+
+/// The scope whose run makes the definition or synthetic scope `qualname` and holds its code: the
+/// function or class body declaring its name `global` (`ModuleDecls::made_in`), else the scope it
+/// is written in (the function of `f.<locals>.C`); `None` for the module body.
+fn runner_of<'q>(
+    made_in: Option<&'q std::collections::BTreeMap<String, String>>,
+    qualname: &'q str,
+) -> Option<&'q str> {
+    made_in
+        .and_then(|m| m.get(qualname))
+        .map(String::as_str)
+        .or_else(|| {
+            let (holder, _) = qualname.rsplit_once('.')?;
+            Some(holder.strip_suffix(".<locals>").unwrap_or(holder))
         })
 }
 
