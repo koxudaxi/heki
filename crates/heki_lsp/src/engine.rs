@@ -262,8 +262,9 @@ struct Checked {
 /// What [`Workspace::speculate`] computed for one file.
 struct Speculated {
     parsed: ParsedFile,
-    summary: Option<FileSummary>,
-    checked: Checked,
+    /// The file's summary and check, when the passes hold its declarations: otherwise the
+    /// refresh updates them and checks the file again.
+    held: Option<(FileSummary, Checked)>,
 }
 
 /// What [`Workspace::summarize`] changed.
@@ -1515,8 +1516,7 @@ impl Workspace {
     ) -> (EditOutcome, Option<Reanalyzed>) {
         let (outcome, update) = match held {
             Some(s) => {
-                let (outcome, update) =
-                    self.analyze_parsed(&s.parsed, Some((s.summary, s.checked)));
+                let (outcome, update) = self.analyze_parsed(&s.parsed, s.held);
                 (outcome, Some(update))
             }
             None => self.analyze(path, text),
@@ -1547,15 +1547,14 @@ impl Workspace {
     }
 
     /// [`Self::analyze`] of a parsed file. `held` is the summary and the check computed for it
-    /// against the state before this re-analysis ([`Self::speculate`]): the summary is used
-    /// when there is one, the check when the re-analysis changes nothing it reads.
+    /// against the state before this re-analysis ([`Self::speculate`]): the summary is used, and
+    /// the check when the re-analysis changes nothing it reads.
     fn analyze_parsed(
         &mut self,
         parsed: &ParsedFile,
-        held: Option<(Option<FileSummary>, Checked)>,
+        held: Option<(FileSummary, Checked)>,
     ) -> (EditOutcome, Reanalyzed) {
         let (held_summary, held_check) = held.unzip();
-        let held_summary = held_summary.flatten();
         // Declarations updated in place may change what other files' summaries read even when
         // no key changed (`DeclPasses` pass 1).
         let decls_kept = held_summary.is_some();
@@ -1691,9 +1690,9 @@ impl Workspace {
         out
     }
 
-    /// The summary (when the passes hold the file's declarations) and the check of each of
-    /// `files`, computed side by side against the current state; `None` for a file that does not
-    /// read as text or parse.
+    /// Each of `files` parsed, with its summary and check when the passes hold its declarations,
+    /// computed side by side against the current state; `None` for a file that does not read as
+    /// text or parse.
     fn speculate(
         &self,
         files: &[PathBuf],
@@ -1711,12 +1710,8 @@ impl Workspace {
                     let (kb, soundness) = (&self.env.kb, Some(&self.env.soundness_kb));
                     let summary =
                         (self.index).summarize_held(&parsed.input(), kb, soundness, &self.decls);
-                    let checked = self.checked(&parsed);
-                    Speculated {
-                        parsed,
-                        summary,
-                        checked,
-                    }
+                    let held = summary.map(|summary| (summary, self.checked(&parsed)));
+                    Speculated { parsed, held }
                 });
                 (path.clone(), speculated)
             })
