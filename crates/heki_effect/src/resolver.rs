@@ -2136,7 +2136,8 @@ impl ModuleDecls {
     /// An approximation of the pass-1 declarations these were completed from
     /// (`project_decls_for`): without the inferred instance attribute and module global types,
     /// the queue capacities, and the offloading decorators resolved through the project
-    /// (`FunctionDecl::offloaded_by`). The parameters the functions call
+    /// (`FunctionDecl::offloaded_by`), and with the bases completion named through it (a
+    /// catalog class a project module re-exports). The parameters the functions call
     /// (`FunctionDecl::calls_params`, `awaits_params`, `calls_members`) and the annotated stores
     /// of the classes (`ClassDecl::annotated_stores`) stay as completion left them: pass 1 of
     /// the module's text has only the functions' own calls and no annotated stores.
@@ -9111,33 +9112,51 @@ impl DeclPasses {
             return DeclKeys::default();
         }
         let before = self.structural.indexes();
+        let before_completed = self.completed.indexes();
         let before_stores = self.completed.completed_joins();
         self.structural.replace(completed.structural());
         self.completed.replace(completed);
-        self.changed(&name, Some(&before), &before_stores)
+        self.changed(
+            &name,
+            Some(&before),
+            Some(&before_completed),
+            &before_stores,
+        )
     }
 
     /// Forget a deleted module; returns what changed.
     pub fn remove(&mut self, module: &str) -> DeclKeys {
         let before = self.structural.indexes();
+        let before_completed = self.completed.indexes();
         let before_stores = self.completed.completed_joins();
         self.structural.remove(module);
         self.completed.remove(module);
-        self.changed(module, Some(&before), &before_stores)
+        self.changed(
+            module,
+            Some(&before),
+            Some(&before_completed),
+            &before_stores,
+        )
     }
 
-    /// What changed when `module`'s declarations did: the module, the hierarchy indexes that
-    /// differ from `before` (unchanged without it: the module's structure stayed), and what
-    /// the joins of the completed declarations give that differs from `before_stores`: what
-    /// other modules' stores change (`ProjectDecls::elsewhere`), and what the modules bind to
-    /// read-only container fields (`ProjectDecls::field_values`).
+    /// What changed when `module`'s declarations did: the module, the hierarchy indexes of
+    /// pass 1 that differ from `before` (unchanged without it: the module's structure stayed)
+    /// and those of the completed declarations that differ from `before_completed` (unchanged
+    /// without it: completion named the module's bases as before), and what the joins of the
+    /// completed declarations give that differs from `before_stores`: what other modules'
+    /// stores change (`ProjectDecls::elsewhere`), and what the modules bind to read-only
+    /// container fields (`ProjectDecls::field_values`).
     fn changed(
         &self,
         module: &str,
         before: Option<&Indexes>,
+        before_completed: Option<&Indexes>,
         before_stores: &CompletedJoins,
     ) -> DeclKeys {
         let mut out = before.map_or_else(DeclKeys::default, |b| self.structural.index_changes(b));
+        if let Some(b) = before_completed {
+            out.extend(self.completed.index_changes(b));
+        }
         out.modules.insert(module.to_owned());
         let (elsewhere, field_values, held_values) = before_stores;
         out.grown_globals
@@ -9184,11 +9203,29 @@ pub(crate) fn update_module_decls(
         }
     };
     let restructured = before.is_some();
+    // Completion names a base through the project (`complete_decls`), so the same pass 1 can
+    // give a class other bases once a module it imports through changes: the hierarchy of the
+    // completed declarations, which rules read, moves without pass 1's.
+    let before_completed = (passes.completed.module(name))
+        .is_none_or(|held| !same_bases(held, &completed))
+        .then(|| passes.completed.indexes());
     let completed = Arc::new(completed);
     let before_stores = passes.completed.completed_joins();
     passes.completed.replace(Arc::clone(&completed));
-    let changed = passes.changed(name, before.as_ref(), &before_stores);
+    let changed = passes.changed(
+        name,
+        before.as_ref(),
+        before_completed.as_ref(),
+        &before_stores,
+    );
     (changed, completed, reads, restructured)
+}
+
+/// Whether two declarations of one module give each of its classes the same bases.
+fn same_bases(a: &ModuleDecls, b: &ModuleDecls) -> bool {
+    a.classes.len() == b.classes.len()
+        && (a.classes.iter())
+            .all(|(name, c)| b.classes.get(name).is_some_and(|d| d.bases == c.bases))
 }
 
 /// A module's declarations compared with the ones the passes hold.
@@ -12450,6 +12487,17 @@ fn complete_decls(
     kb: &EffectiveEcosystemKb,
 ) -> ModuleDecls {
     let cx = TypeCtx::new(input, project, kb);
+    // A base imported from a project module that re-exports a library class is known only now
+    // that the project is: its chase ends at the name the re-export imported
+    // (`django.db.models.QuerySet`), which names the class the catalog lists as it does when a
+    // module imports that name itself (`structural_decls`).
+    for class in decls.classes.values_mut() {
+        for base in &mut class.bases {
+            if let Some(listed) = kb.class_aliases.get(&project.canonical(base)) {
+                base.clone_from(listed);
+            }
+        }
+    }
     for d in decls.functions.values_mut() {
         d.offloaded_by = d.offloading(project, kb);
     }
