@@ -110,6 +110,31 @@ pub struct Request<'a> {
     pub focus: Option<Focus>,
     /// Also apply the exact suggestion groups to the files' text ([`Advice::edited`]).
     pub diff: bool,
+    /// What the advice reads of the disk besides the project.
+    pub surroundings: Surroundings,
+}
+
+/// What the advice reads of the disk besides the project's files and configuration, read before
+/// it: the same project, request, and surroundings give the same advice.
+#[derive(Debug)]
+pub struct Surroundings {
+    /// The Python files below the root the paths leave out, and their paths.
+    left_out: (LeftOut, Vec<PathBuf>),
+    /// Whether a summary snapshot is saved at the project root.
+    snapshot_saved: bool,
+    /// The type checker the project configures.
+    type_checker: types::TypeChecker,
+}
+
+impl Surroundings {
+    /// The surroundings of `project`, with paths written by `shown`.
+    pub fn read(project: &Project, shown: &dyn Fn(&Path) -> String) -> Result<Self, ProjectError> {
+        Ok(Self {
+            left_out: left_out(project, shown)?,
+            snapshot_saved: project.env.root.join(crate::SNAPSHOT_FILE).is_file(),
+            type_checker: types::type_checker(&project.env.root, shown),
+        })
+    }
 }
 
 /// The section `heki recommend --focus` prints in full, alone. The analysis is the same: the
@@ -355,21 +380,25 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         all,
         focus,
         diff,
+        surroundings,
     } = request;
+    let Surroundings {
+        left_out: (left_out, left_out_paths),
+        snapshot_saved,
+        type_checker,
+    } = surroundings;
     let listing = match (all, focus) {
         (true, _) => types::Listing::Every,
         (false, Some(Focus::Types)) => types::Listing::Exact,
         (false, None) => types::Listing::First,
     };
     let env = &project.env;
-    let snapshot_saved = env.root.join(crate::SNAPSHOT_FILE).is_file();
     // Without a configuration file, the keys go into a new `pyproject.toml`.
     let layout = env
         .config_file
         .as_deref()
         .map_or(ConfigLayout::PyProject, ConfigLayout::of);
     let config_file = env.config_file.as_deref().map(shown);
-    let (left_out, left_out_paths) = left_out(&project, shown)?;
     let functions = project.files.iter().map(|f| f.ir.functions.len()).sum();
     let files = project.files.len();
     let selection = discovery_selection(&env.cfg.lint, &current)?;
@@ -436,7 +465,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     drop((tests, apart));
     // The annotation trial builds its index from the discovery index's files: the discovery
     // index is gone afterwards.
-    let suggestions = types::suggest(&mut discovery, &current, diags, shown)?;
+    let suggestions = types::suggest(&mut discovery, &current, diags, type_checker, shown)?;
     if suggestions.tried {
         runs.push(Run {
             label: RunLabel::AnnotationTrial,

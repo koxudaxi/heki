@@ -96,8 +96,8 @@ impl Project {
         std::fs::read_to_string(self.dir.join(rel)).unwrap()
     }
 
-    /// Run `heki <args>` in the project directory: `(exit code, stdout, stderr)`. A `heki check`
-    /// that takes the cache ([`takes_the_cache`]) runs twice with a fresh cache folder, cold and
+    /// Run `heki <args>` in the project directory: `(exit code, stdout, stderr)`. A run that
+    /// takes the cache ([`takes_the_cache`]) runs twice with a fresh cache folder, cold and
     /// then warm: the warm run must take the pack the cold run wrote, leave it as it is, and print
     /// the same bytes.
     pub fn heki(&self, args: &[&str]) -> (i32, String, String) {
@@ -180,11 +180,12 @@ pub fn output(command: &mut Command) -> (i32, String, String) {
     )
 }
 
-/// Whether `heki <args>` is a `heki check` that reads and writes the cache and writes no other
-/// file: not one with `--fix`, `--update-baseline`, `--report-suppressed`, `--walk-steps`, or
-/// `--watch`, nor one with an option of the cache itself.
+/// Whether `heki <args>` reads and writes the cache and writes no other file: a `heki check`
+/// without `--fix`, `--update-baseline`, `--report-suppressed`, `--walk-steps`, or `--watch`, or
+/// a `heki recommend` that prints its report; neither with an option of the cache itself.
 fn takes_the_cache(args: &[&str]) -> bool {
-    const OTHERS: &[&str] = &[
+    const CACHE: &[&str] = &["--no-cache", "-n", "--cache-dir"];
+    const NOT_CHECK: &[&str] = &[
         "--fix",
         "--diff",
         "--update-baseline",
@@ -193,15 +194,18 @@ fn takes_the_cache(args: &[&str]) -> bool {
         "--watch",
         "--generate-prompt",
         "--output-format-json-schema",
-        "--no-cache",
-        "-n",
-        "--cache-dir",
     ];
+    const NOT_RECOMMEND: &[&str] = &["--output-format-json-schema"];
+    let others = match args.first() {
+        Some(&"check") => NOT_CHECK,
+        Some(&"recommend") => NOT_RECOMMEND,
+        _ => return false,
+    };
     let other = |arg: &str| {
         let name = arg.split_once('=').map_or(arg, |(name, _)| name);
-        OTHERS.contains(&name)
+        CACHE.contains(&name) || others.contains(&name)
     };
-    args.first() == Some(&"check") && !args.iter().any(|arg| other(arg))
+    !args.iter().any(|arg| other(arg))
 }
 
 /// The packs in the version folders of the cache folder `cache`.

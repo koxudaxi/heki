@@ -1,17 +1,22 @@
 //! `heki recommend [PATHS]...` (experimental): advice on the configuration of a project, from the
 //! analysis `heki check` runs on it ([`heki_rules::recommend`]). Exit codes: 0 the report was
 //! printed, 2 configuration, I/O, or syntax errors (the report of the other files is still
-//! printed). It writes no file.
+//! printed). It changes no file of the project; a run over unchanged files prints the report kept
+//! in the cache ([`crate::cache`]).
 
+use crate::cache::{Cache, Command, Key, Printed};
 use crate::check::{
-    baseline_path, finish, load, print_diff, selectors, shown_dir, shown_errors, shown_text,
+    baseline_path, finish, load, selectors, shown_dir, shown_errors, shown_text,
     warn_files_not_analyzed,
 };
 use crate::{AnalysisArgs, OutputFormat, RecommendArgs, RecommendFocus, ReportFormat};
 use anyhow::Result;
-use heki_diagnostics::{RatchetBaseline, Stylesheet};
-use heki_rules::project::CommandPaths;
-use heki_rules::recommend::{Advice, Focus, Request, recommend};
+use heki_diagnostics::{RatchetBaseline, Stylesheet, unified_diff};
+use heki_rules::SummarySnapshot;
+use heki_rules::project::{CommandPaths, Project};
+use heki_rules::recommend::{Advice, Focus, Request, Surroundings, recommend};
+use heki_rules::selection::RuleSelection;
+use std::io::Write;
 use std::process::ExitCode;
 
 pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
@@ -33,8 +38,60 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
         Some(path) => Some(RatchetBaseline::load(&path, heki_rules::reports_groups)?),
         None => None,
     };
-    let errors = shown_errors(&project.errors);
     let problems = crate::failure::of_files(&project.errors);
+    let surroundings = Surroundings::read(&project, &shown_text)?;
+    let cache = Cache::of(&args.cache, &project.env).map(|cache| {
+        let varies = varies(args, baseline.as_ref(), &surroundings);
+        let key = Key::of(
+            &project,
+            &current,
+            snapshot.as_ref(),
+            &Command::Recommend { varies },
+        );
+        (cache, key)
+    });
+    let cached = (cache.as_ref()).and_then(|(cache, key)| cache.read::<Printed>(key));
+    let printed = match cached {
+        Some(printed) => printed,
+        None => {
+            let analysis = Analysis {
+                project,
+                current,
+                snapshot,
+                baseline,
+                surroundings,
+            };
+            let printed = advise(args, &paths, analysis)?;
+            if let Some((cache, key)) = &cache {
+                cache.write(key, &printed, OutputFormat::Full);
+            }
+            printed
+        }
+    };
+    std::io::stdout().write_all(&printed.stdout)?;
+    eprint!("{}", printed.stderr);
+    finish(OutputFormat::Full, &problems, ExitCode::SUCCESS)
+}
+
+/// What the advice is on: the loaded project, and what the run reads besides it.
+struct Analysis {
+    project: Project,
+    current: RuleSelection,
+    snapshot: Option<SummarySnapshot>,
+    baseline: Option<RatchetBaseline>,
+    surroundings: Surroundings,
+}
+
+/// The advice on `analysis` as `args` print it.
+fn advise(args: &RecommendArgs, paths: &CommandPaths, analysis: Analysis) -> Result<Printed> {
+    let Analysis {
+        project,
+        current,
+        snapshot,
+        baseline,
+        surroundings,
+    } = analysis;
+    let errors = shown_errors(&project.errors);
     let root = shown_dir(&project.env.root);
     let request = Request {
         root,
@@ -46,17 +103,18 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
         analyzed_paths: &paths.analyzed,
         check_options: check_options(&args.analysis),
         shown: &shown_text,
-        errors: errors.clone(),
+        errors,
         all: args.all,
         focus: args.focus.map(|RecommendFocus::Types| Focus::Types),
         diff: args.diff,
+        surroundings,
     };
     let Advice { report, edited, .. } = recommend(request)?;
     if args.diff {
         // A patch tool reads stdout: no color, and the summary on stderr.
-        for f in &edited {
-            print_diff(&f.path, &f.text, &f.edited, &Stylesheet::plain())?;
-        }
+        let stdout = (edited.iter())
+            .flat_map(|f| unified_diff(&f.path, &f.text, &f.edited, &Stylesheet::plain()))
+            .collect();
         let (exact, heuristic) = report.suggestions.totals();
         let left_out = match heuristic {
             0 => String::new(),
@@ -65,17 +123,43 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
                 heki_rules::recommend::analysis_command(&report.analyzed, "recommend")
             ),
         };
-        eprintln!(
-            "The diff holds {exact} exact suggestion group(s) in {} file(s){left_out}.",
+        let stderr = format!(
+            "The diff holds {exact} exact suggestion group(s) in {} file(s){left_out}.\n",
             edited.len()
         );
-    } else {
-        match args.output_format {
-            ReportFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
-            ReportFormat::Text => print!("{}", report.content),
-        }
+        return Ok(Printed { stdout, stderr });
     }
-    finish(OutputFormat::Full, &problems, ExitCode::SUCCESS)
+    let stdout = match args.output_format {
+        ReportFormat::Json => serde_json::to_string_pretty(&report)? + "\n",
+        ReportFormat::Text => report.content,
+    };
+    Ok(Printed {
+        stdout: stdout.into_bytes(),
+        stderr: String::new(),
+    })
+}
+
+/// What changes the report of `args` besides the analysis of the project: the options, the
+/// baseline, and the surroundings.
+fn varies(
+    args: &RecommendArgs,
+    baseline: Option<&RatchetBaseline>,
+    surroundings: &Surroundings,
+) -> String {
+    // Every option by name: one added to the command decides here whether it changes the report.
+    let RecommendArgs {
+        paths,
+        output_format,
+        output_format_json_schema: _,
+        all,
+        focus,
+        diff,
+        analysis,
+        cache: _,
+    } = args;
+    format!(
+        "{paths:?}|{output_format:?}|{all}|{focus:?}|{diff}|{analysis:?}|{baseline:?}|{surroundings:?}"
+    )
 }
 
 /// The options of `heki check` that make it analyze and select as this run did, as the words of

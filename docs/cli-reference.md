@@ -20,11 +20,11 @@ Commands:
   snapshot     Manage interprocedural effect summary snapshots (`MUT103`)
   assumptions  List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project
   inspect      Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
-  recommend    Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it writes no file)
+  recommend    Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
   init         Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
   skill        Experimental: install heki's Agent Skill where a coding agent reads skills
   version      Print the version of this heki, and with `--changelog` what this release changed
-  clean        Remove the caches of `heki check` (`.heki_cache` folders) in the current directory and below it
+  clean        Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the current directory and below it
   help         Print this message or the help of the given subcommand(s)
 
 Options:
@@ -509,7 +509,7 @@ Output for programs:
 ## `heki recommend`
 
 ```text
-Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it writes no file)
+Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
 
 Usage: heki recommend [OPTIONS] [PATHS]...
 
@@ -566,6 +566,16 @@ Options:
 
       --snapshot <PATH>
           Summary snapshot (`heki snapshot` output) that `MUT103` compares with, in place of `.heki-summary-snapshot.json` at the project root. A file that is missing, unreadable, malformed or of an unsupported version is an error (exit code 2), and so is a run in which `MUT103` is not enabled
+
+  -n, --no-cache
+          Read and write no cache: analyze the project again, and keep nothing of the run
+          
+          [env: HEKI_NO_CACHE=]
+
+      --cache-dir <CACHE_DIR>
+          The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the project root)
+          
+          [env: HEKI_CACHE_DIR=]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -670,7 +680,7 @@ Examples:
 ## `heki clean`
 
 ```text
-Remove the caches of `heki check` (`.heki_cache` folders) in the current directory and below it
+Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the current directory and below it
 
 Usage: heki clean
 

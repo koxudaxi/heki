@@ -18,7 +18,7 @@ use heki_env::{ConfigLayout, Docs, HekiConfig, Problem, PythonVersion};
 use heki_rules::project::{
     Facts, FileError, Indexed, Project, ProjectOptions, baseline_key, find_root, rel_posix,
 };
-use heki_rules::recommend::{Advice, Request, block::Block, recommend};
+use heki_rules::recommend::{Advice, Request, Surroundings, block::Block, recommend};
 use heki_rules::{RuleSelection, Selectors};
 use std::cell::Cell;
 use std::fmt::Write as _;
@@ -852,6 +852,7 @@ fn with_section(text: &str, force: bool, shown: &Path) -> Result<Option<String>>
 fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
     let paths = [root.to_path_buf()];
     let errors = shown_errors(&analysis.project.errors);
+    let surroundings = Surroundings::read(&analysis.project, &shown_text)?;
     Ok(recommend(Request {
         project: analysis.project,
         root: shown_dir(root),
@@ -866,6 +867,7 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
         all: false,
         focus: None,
         diff: false,
+        surroundings,
     })?)
 }
 
