@@ -23,6 +23,24 @@ fn check(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String, Strin
     output(&mut command)
 }
 
+/// The tag heki writes into a cache folder it makes.
+const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55
+# This file is a cache directory tag created by heki (cache layout 1).
+# For information about cache directory tags, see https://bford.info/cachedir/
+";
+
+/// `heki clean <args>` in `dir` with the environment `env`.
+fn clean(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
+    let mut command = heki_command();
+    command
+        .arg("clean")
+        .args(args)
+        .current_dir(dir)
+        .env_remove("HEKI_CACHE_DIR")
+        .envs(env.iter().copied());
+    output(&mut command)
+}
+
 fn project() -> Project {
     let p = Project::new("cache");
     p.write("pkg/__init__.py", "").write("pkg/mod.py", BLOCKS);
@@ -39,10 +57,7 @@ fn the_cache_is_in_the_project_root_marked_and_ignored_by_git() {
         p.read(".heki_cache/.gitignore"),
         "# Automatically created by heki.\n*\n"
     );
-    assert!(
-        p.read(".heki_cache/CACHEDIR.TAG")
-            .starts_with("Signature: 8a477f597d28d172789f06886806bc55")
-    );
+    assert_eq!(p.read(".heki_cache/CACHEDIR.TAG"), TAG);
     assert_eq!(packs(&cache).len(), 1);
     // From a subdirectory the project root is the same, and so is the folder.
     let below = check(&p.dir.join("pkg"), &["."], &[]);
@@ -457,8 +472,8 @@ fn a_read_only_cache_preserves_the_report_and_can_be_cleaned_after_repair() {
     let cold = check(&p.dir, &[], &[]);
     let pack = packs(&p.dir.join(".heki_cache")).remove(0);
     let folder = pack.parent().unwrap();
-    std::fs::remove_file(&pack).unwrap();
-    std::fs::write(folder.join("keep"), "").unwrap();
+    // A pack of another key: the run misses and cannot write its own.
+    std::fs::rename(&pack, folder.join(format!("{}.pack", "0".repeat(64)))).unwrap();
     let permissions = std::fs::metadata(folder).unwrap().permissions();
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
     if std::fs::write(folder.join("probe"), "").is_ok() {
@@ -476,8 +491,9 @@ fn a_read_only_cache_preserves_the_report_and_can_be_cleaned_after_repair() {
         "{blocked:?}"
     );
     assert_eq!(code, 2, "{error}");
-    assert!(folder.join("keep").is_file());
+    assert_eq!(packs(&p.dir.join(".heki_cache")).len(), 1);
     assert_eq!(p.heki(&["clean"]).0, 0);
+    assert!(!p.dir.join(".heki_cache").exists());
 }
 
 #[test]
@@ -494,23 +510,191 @@ fn a_version_folder_keeps_the_most_recent_packs() {
 }
 
 #[test]
-fn clean_removes_every_cache_folder_below_the_working_directory() {
+fn clean_removes_the_project_s_cache_and_no_folder_found_by_its_name() {
+    let p = project();
+    p.write("asset/.heki_cache/notes.txt", "mine")
+        .write("pkg/.heki_cache/CACHEDIR.TAG", TAG);
+    check(&p.dir, &[], &[]);
+    // From a subdirectory the folder is the project's, as for `heki check`.
+    let (code, stdout, stderr) = clean(&p.dir.join("pkg"), &[], &[]);
+    assert_eq!((code, stdout.as_str()), (0, ""));
+    let shown = stderr.strip_prefix("Removing cache at: ");
+    assert!(shown.is_some_and(|s| s.ends_with("/.heki_cache\n") && s.lines().count() == 1));
+    assert!(!p.dir.join(".heki_cache").exists());
+    assert_eq!(p.read("asset/.heki_cache/notes.txt"), "mine");
+    assert_eq!(p.read("pkg/.heki_cache/CACHEDIR.TAG"), TAG);
+    assert_eq!(clean(&p.dir, &[], &[]), (0, String::new(), String::new()));
+}
+
+#[test]
+fn clean_removes_the_configured_cache_dir() {
+    let p = project();
+    p.write("heki.toml", "cache-dir = \".cache/heki\"\n")
+        .write(".cache/other.txt", "mine")
+        .write(".heki_cache/notes.txt", "mine");
+    check(&p.dir, &[], &[]);
+    assert_eq!(p.read(".cache/heki/CACHEDIR.TAG"), TAG);
+    assert_eq!(packs(&p.dir.join(".cache/heki")).len(), 1);
+    let (code, _, stderr) = clean(&p.dir, &[], &[]);
+    assert_eq!(
+        (code, stderr.as_str()),
+        (0, "Removing cache at: .cache/heki\n")
+    );
+    assert!(!p.dir.join(".cache/heki").exists());
+    assert_eq!(p.read(".cache/other.txt"), "mine");
+    assert_eq!(p.read(".heki_cache/notes.txt"), "mine");
+
+    // `--config` names the configuration whose `cache-dir` is the folder.
+    p.write("alt.toml", "cache-dir = \"alt-cache\"\n");
+    check(&p.dir, &["--config", "alt.toml"], &[]);
+    assert_eq!(packs(&p.dir.join("alt-cache")).len(), 1);
+    assert_eq!(clean(&p.dir, &[], &[]).0, 0);
+    assert!(p.dir.join("alt-cache").is_dir());
+    let (code, _, stderr) = clean(&p.dir, &["--config", "alt.toml"], &[]);
+    assert_eq!(
+        (code, stderr.as_str()),
+        (0, "Removing cache at: alt-cache\n")
+    );
+    assert!(!p.dir.join("alt-cache").exists());
+}
+
+#[test]
+fn clean_removes_a_cache_dir_outside_the_project() {
+    let p = project();
+    let outside = Project::new("cache-outside");
+    let cache = outside.dir.join("cache");
+    let named = cache.to_str().unwrap();
+    check(&p.dir, &[], &[("HEKI_CACHE_DIR", named)]);
+    assert_eq!(packs(&cache).len(), 1);
+    assert_eq!(clean(&p.dir, &[], &[("HEKI_CACHE_DIR", named)]).0, 0);
+    assert!(!cache.exists());
+    assert!(outside.dir.join("pyproject.toml").is_file());
+
+    // The command line names the folder before the configuration does.
+    p.write("heki.toml", "cache-dir = \"in-project\"\n");
+    check(&p.dir, &["--cache-dir", named], &[]);
+    assert_eq!(packs(&cache).len(), 1);
+    assert_eq!(clean(&p.dir, &["--cache-dir", named], &[]).0, 0);
+    assert!(!cache.exists());
+}
+
+#[test]
+fn clean_keeps_what_heki_did_not_write_in_its_cache() {
     let p = project();
     check(&p.dir, &[], &[]);
-    std::fs::create_dir_all(p.dir.join("pkg/.heki_cache/1")).unwrap();
-    p.write("pkg/.heki_cache/1/inner/.heki_cache/x", "");
-    std::fs::create_dir(p.dir.join("plain")).unwrap();
-    let (code, stdout, stderr) = p.heki(&["clean"]);
+    let pack = packs(&p.dir.join(".heki_cache")).remove(0);
+    let folder = pack.parent().unwrap();
+    let aside = pack.with_extension("pack.4242.tmp");
+    std::fs::write(&aside, "").unwrap();
+    p.write(".heki_cache/notes.txt", "mine")
+        .write(".heki_cache/0/mine.pack", "mine")
+        .write(".heki_cache/old/x.pack", "mine");
+    std::fs::write(folder.join("mine.txt"), "mine").unwrap();
+    let (code, _, stderr) = clean(&p.dir, &[], &[]);
+    assert_eq!(code, 0, "{stderr}");
+    let version = folder.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        stderr,
+        format!(
+            "Removing cache at: .heki_cache\n\
+             Kept .heki_cache/0/mine.pack: heki did not write it\n\
+             Kept .heki_cache/{version}/mine.txt: heki did not write it\n\
+             Kept .heki_cache/notes.txt: heki did not write it\n\
+             Kept .heki_cache/old: heki did not write it\n"
+        )
+    );
+    assert!(!pack.exists() && !aside.exists());
+    assert_eq!(p.read(".heki_cache/notes.txt"), "mine");
+    assert_eq!(p.read(".heki_cache/old/x.pack"), "mine");
+    // The markers stay with them, and the folder is still heki's cache.
+    assert_eq!(p.read(".heki_cache/CACHEDIR.TAG"), TAG);
+    check(&p.dir, &[], &[]);
+    let written = packs(&p.dir.join(".heki_cache"));
+    assert_eq!(
+        written
+            .iter()
+            .filter(|w| w.parent() == Some(folder))
+            .count(),
+        1
+    );
+    // A `.gitignore` the user changed is theirs.
+    p.write(".heki_cache/.gitignore", "*\n!notes.txt\n");
+    for mine in ["notes.txt", "0/mine.pack", "old/x.pack"] {
+        std::fs::remove_file(p.dir.join(".heki_cache").join(mine)).unwrap();
+    }
+    std::fs::remove_file(folder.join("mine.txt")).unwrap();
+    let (code, _, stderr) = clean(&p.dir, &[], &[]);
+    assert_eq!(
+        (code, stderr.as_str()),
+        (
+            0,
+            "Removing cache at: .heki_cache\n\
+             Kept .heki_cache/.gitignore: heki did not write it\n\
+             Kept .heki_cache/old: heki did not write it\n"
+        )
+    );
+    // An emptied version folder goes with the packs.
+    assert!(!p.dir.join(".heki_cache/0").exists());
+    assert!(!folder.exists());
+}
+
+#[test]
+fn clean_leaves_a_folder_heki_did_not_make() {
+    let p = project();
+    p.write("heki.toml", "cache-dir = \"build\"\n")
+        .write("build/out.txt", "mine");
+    check(&p.dir, &[], &[]);
+    assert_eq!(packs(&p.dir.join("build")).len(), 1);
+    assert!(!p.dir.join("build/CACHEDIR.TAG").exists());
+    let before = stored(&p.dir.join("build"));
+    let (code, stdout, stderr) = clean(&p.dir, &[], &[]);
     assert_eq!((code, stdout.as_str()), (0, ""));
     assert_eq!(
         stderr,
-        "Removing cache at: .heki_cache\nRemoving cache at: pkg/.heki_cache\n"
+        "Not removing build: heki did not make this folder (it has no CACHEDIR.TAG of heki)\n"
+    );
+    assert_eq!(stored(&p.dir.join("build")), before);
+
+    // Another tool's cache: the bare signature with a `.gitignore` that does not name heki.
+    p.write("heki.toml", "cache-dir = \".other_cache\"\n")
+        .write(
+            ".other_cache/CACHEDIR.TAG",
+            "Signature: 8a477f597d28d172789f06886806bc55",
+        )
+        .write(
+            ".other_cache/.gitignore",
+            "# Automatically created by ruff.\n*\n",
+        )
+        .write(&format!(".other_cache/1/{}.pack", "a".repeat(64)), "theirs");
+    let (code, _, stderr) = clean(&p.dir, &[], &[]);
+    assert_eq!(code, 0);
+    assert!(stderr.starts_with("Not removing .other_cache:"), "{stderr}");
+    assert!(
+        p.dir
+            .join(format!(".other_cache/1/{}.pack", "a".repeat(64)))
+            .is_file()
+    );
+}
+
+#[test]
+fn clean_removes_a_cache_made_before_the_tag_named_heki() {
+    let p = project();
+    let pack = format!(".heki_cache/1/{}.pack", "b".repeat(64));
+    p.write(
+        ".heki_cache/CACHEDIR.TAG",
+        "Signature: 8a477f597d28d172789f06886806bc55",
+    )
+    .write(
+        ".heki_cache/.gitignore",
+        "# Automatically created by heki.\n*\n",
+    )
+    .write(&pack, "HEKICACHE");
+    let (code, _, stderr) = clean(&p.dir, &[], &[]);
+    assert_eq!(
+        (code, stderr.as_str()),
+        (0, "Removing cache at: .heki_cache\n")
     );
     assert!(!p.dir.join(".heki_cache").exists());
-    assert!(!p.dir.join("pkg/.heki_cache").exists());
-    assert!(p.dir.join("pkg/mod.py").exists());
-    assert!(p.dir.join("plain").is_dir());
-    assert_eq!(p.heki(&["clean"]), (0, String::new(), String::new()));
 }
 
 #[test]

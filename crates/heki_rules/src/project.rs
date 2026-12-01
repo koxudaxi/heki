@@ -1068,6 +1068,18 @@ impl ProjectOptions<'_> {
             .map(Path::to_path_buf)
             .or_else(|| HekiConfig::file_in(root))
     }
+
+    /// The project root, the file its configuration is read from, and the configuration.
+    pub fn settings(&self) -> Result<(PathBuf, Option<PathBuf>, HekiConfig), ProjectError> {
+        let root = self.root();
+        let config_file = self.config_file_at(&root);
+        let cfg = match (&config_file, self.config_text) {
+            (Some(path), Some(text)) => ConfigLayout::of(path).parse(path, text, &root)?,
+            (Some(path), None) => HekiConfig::load_from_file(path, &root)?,
+            (None, _) => HekiConfig::default(),
+        };
+        Ok((root, config_file, cfg))
+    }
 }
 
 /// Configuration and knowledge bases of a project root.
@@ -1139,13 +1151,7 @@ impl<C> ProjectEnv<C> {
 
 impl ProjectEnv<CatalogInputs> {
     fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
-        let root = opts.root();
-        let config_file = opts.config_file_at(&root);
-        let cfg = match (&config_file, opts.config_text) {
-            (Some(path), Some(text)) => ConfigLayout::of(path).parse(path, text, &root)?,
-            (Some(path), None) => HekiConfig::load_from_file(path, &root)?,
-            (None, _) => HekiConfig::default(),
-        };
+        let (root, config_file, cfg) = opts.settings()?;
         let cfg = HekiConfig {
             test_files: heki_env::TestFiles::read(&root),
             ..cfg
