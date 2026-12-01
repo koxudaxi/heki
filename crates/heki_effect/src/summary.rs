@@ -307,10 +307,13 @@ fn extract_module(
         // the body's effects, calls (a class attribute's value, a decorator, a default
         // argument), and accesses are that code's (its methods run only when they are called).
         for body in class_bodies_run_by(input.ir, f) {
-            if f.is_module_body && contracts.is_some_and(|c| c.ownership()) {
+            if f.is_module_body && opt_in.class_owners {
                 file.opt_in_tables_mut().class_owners.push(ClassOwner {
                     span: body.undecorated,
-                    qualname: body.qualname.clone(),
+                    class: FuncKey {
+                        module: input.module_name.clone(),
+                        qualname: body.qualname.clone(),
+                    },
                 });
             }
             let ran = class_runs.get(&body.id).copied().unwrap_or_default();

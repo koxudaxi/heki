@@ -152,7 +152,7 @@ impl<'i> Census<'i> {
             for &(function, local) in &functions {
                 let binds = decls.function_decl(function).is_some_and(binds_receiver);
                 let at = (module, path, function, binds);
-                gather(&mut attributes, &mut classes, at, local);
+                gather(index, &mut attributes, &mut classes, at, local);
                 if function.qualname == "<module>" {
                     continue;
                 }
@@ -224,8 +224,10 @@ impl<'i> Census<'i> {
 }
 
 /// Add the typed accesses of `function` (in `module`, file `path`; `binds_receiver`: it is a
-/// method binding a receiver; `local` its own summary).
+/// method binding a receiver; `local` its own summary). An access in a class statement the
+/// module body runs is the class's ([`ProjectIndex::owner_at`]), as the contracts judge it.
 fn gather<'i>(
+    index: &'i ProjectIndex,
     attributes: &mut BTreeMap<(&'i str, &'i str), Gathered<'i>>,
     classes: &mut BTreeMap<&'i str, FxHashSet<&'i str>>,
     (module, path, function, binds_receiver): (&'i str, &'i Path, &'i FuncKey, bool),
@@ -234,7 +236,7 @@ fn gather<'i>(
     // As the owner contracts judge `own-receiver`: an object that may be the receiver gets the
     // benefit of the doubt.
     let through_receiver = |obj_params: u64| binds_receiver && obj_params & 1 != 0;
-    let access = |span, obj_params| Accesses {
+    let access = |function: &'i FuncKey, span, obj_params| Accesses {
         function,
         path,
         first: span,
@@ -254,7 +256,7 @@ fn gather<'i>(
             match gathered.initializers.get_mut(function) {
                 Some(a) => add(a, site.span, site.obj_params),
                 None => {
-                    let first = access(site.span, site.obj_params);
+                    let first = access(function, site.span, site.obj_params);
                     gathered.initializers.insert(function, first);
                 }
             }
@@ -263,7 +265,8 @@ fn gather<'i>(
         // A local summary holds no `IndirectHelper` site: propagation makes those.
         let rebinds = site.kind.rebinds();
         let in_place = !rebinds;
-        match gathered.writers.get_mut(function) {
+        let owner = index.owner_at(function, site.span);
+        match gathered.writers.get_mut(owner) {
             Some(w) => {
                 add(&mut w.accesses, site.span, site.obj_params);
                 w.rebinds |= rebinds;
@@ -272,9 +275,9 @@ fn gather<'i>(
             }
             None => {
                 gathered.writers.insert(
-                    function,
+                    owner,
                     Writes {
-                        accesses: access(site.span, site.obj_params),
+                        accesses: access(owner, site.span, site.obj_params),
                         rebinds,
                         in_place,
                         fresh: site.fresh,
@@ -291,12 +294,13 @@ fn gather<'i>(
         let class = site.class_qualname.as_str();
         classes.entry(class).or_default().insert(module);
         let gathered = attributes.entry((class, site.attr.as_str())).or_default();
-        match gathered.readers.get_mut(function) {
+        let owner = index.owner_at(function, site.span);
+        match gathered.readers.get_mut(owner) {
             Some(a) => add(a, site.span, site.obj_params),
             None => {
                 gathered
                     .readers
-                    .insert(function, access(site.span, site.obj_params));
+                    .insert(owner, access(owner, site.span, site.obj_params));
             }
         }
     }

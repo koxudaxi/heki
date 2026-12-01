@@ -4603,6 +4603,49 @@ fn steps_namespace_targets() -> Vec<Step> {
     ]
 }
 
+/// The code of a class statement the module body runs is its class's: a read the class may make
+/// is allowed in the class body, reported once it moves out into the module body, and allowed
+/// again when it moves back.
+fn steps_class_statement_owners() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"held\"\ntargets = [\"CoBox.items\"]\nallowed-readers = [\"pkg.co_use:Holder\"]\nattribution = \"lexical\"\n"
+    );
+    let store = "class CoBox:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n\nBOX = CoBox()\n";
+    let in_class = "from pkg.co_store import BOX\n\n\nclass Holder:\n    kept = BOX.items\n";
+    let in_module =
+        "from pkg.co_store import BOX\n\n\nclass Holder:\n    pass\n\n\nkept = BOX.items\n";
+    vec![
+        Step::new(
+            "the class body reads the item list",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/co_store.py", store.to_owned()),
+                Action::Create("pkg/co_use.py", in_class.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/co_use.py", "MUT203")]),
+        Step::new(
+            "the read moves out into the module body",
+            vec![save("pkg/co_use.py", in_module)],
+        )
+        .reported("pkg/co_use.py", &[(8, "MUT203")]),
+        Step::new(
+            "the read moves back into the class body",
+            vec![save("pkg/co_use.py", in_class)],
+        )
+        .absent(&[("pkg/co_use.py", "MUT203")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/co_use.py"),
+                Action::Delete("pkg/co_store.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/co_use.py", "MUT203")]),
+    ]
+}
+
 /// A patch call's dotted target names a project module only while that module exists
 /// (`patches::named`, by the project's modules): `mock.patch("pkg.patched_api.run")` writes the
 /// guarded `pkg.patched_api:run` once `pkg/patched_api.py` is created, and stops when it is
@@ -10687,6 +10730,7 @@ sessions!(editing, Session::start, {
     unstarted_workers: steps_unstarted_workers,
     module_members: steps_module_members,
     namespace_targets: steps_namespace_targets,
+    class_statement_owners: steps_class_statement_owners,
     patch_targets: steps_patch_targets,
     enum_facts: steps_enum_facts,
     container_items: steps_container_items,

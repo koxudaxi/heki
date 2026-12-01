@@ -1007,3 +1007,160 @@ fn an_unknown_attribution_or_own_receiver_value_is_a_configuration_error() {
         );
     }
 }
+
+const CLASS_STORE: &str = r#"class Store:
+    def __init__(self) -> None:
+        self.children: dict[str, int] = {}
+
+    def register(self, name: str) -> str:
+        return name
+
+
+DEFAULT = Store()
+"#;
+
+const CLASS_STATEMENTS: &str = r#"from __future__ import annotations
+from pkg.store import DEFAULT
+
+
+def _peek():
+    return DEFAULT.children
+
+
+def tag(value):
+    def wrap(cls):
+        return cls
+
+    return wrap
+
+
+@tag(DEFAULT.register("decorated"))
+class Cls(dict, extra=DEFAULT.children):
+    table = DEFAULT.children
+    key = DEFAULT.register("cls")
+    peeked = _peek()
+    pick = lambda self: DEFAULT.children
+    rows = [DEFAULT.children for _ in range(2)]
+    count = len(DEFAULT.children)
+
+    class Inner:
+        nested = DEFAULT.children
+
+    def method(self):
+        return DEFAULT.children
+
+
+top = DEFAULT.children
+DEFAULT.register("top")
+_peek()
+
+
+def make():
+    class Local:
+        made = DEFAULT.children
+
+    return Local
+
+
+def install():
+    global Made
+
+    class Made:
+        built = DEFAULT.children
+"#;
+
+/// `(line, code, owner)` of every report of `p`: the owner is the function or class a report
+/// names first.
+fn owners(p: &Project) -> Vec<(u64, String, String)> {
+    let named = |m: &str| m.split('`').nth(1).unwrap().to_owned();
+    (reports(p).into_iter())
+        .map(|(_, line, _, code, message)| (line, code, named(&message)))
+        .collect()
+}
+
+fn owned(rows: &[(u64, &str, &str)]) -> Vec<(u64, String, String)> {
+    let mut rows: Vec<_> = (rows.iter())
+        .map(|&(line, code, owner)| (line, code.to_owned(), owner.to_owned()))
+        .collect();
+    rows.sort();
+    rows
+}
+
+#[test]
+fn the_code_of_a_class_statement_the_module_body_runs_is_the_classs() {
+    // Module code of another file at the offsets of `Cls`'s statement in `pkg/m.py`.
+    let padding: Vec<String> = (CLASS_STATEMENTS.lines().take(17))
+        .map(|l| format!("#{l}"))
+        .collect();
+    let other = format!(
+        "{}\nfrom pkg.store import DEFAULT\nvalue = DEFAULT.children\n",
+        padding.join("\n")
+    );
+    let run = |attribution: &str, allowed: &str| {
+        let name = format!("class_statements_{}_{}", attribution.len(), allowed.len());
+        let p = Project::new(&name);
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT204\", \"MUT206\", \"MUT207\"]\n\n[[tool.heki.read-owners]]\nname = \"store\"\ntargets = [\"Store.children\"]\nallowed-readers = [\"pkg.store:*\"{allowed}]\nunresolved = \"report\"\n{attribution}\n[[tool.heki.call-owners]]\nname = \"registry\"\ntargets = [\"Store.register\"]\nallowed-callers = [\"pkg.store:*\"{allowed}]\nunresolved = \"report\"\n{attribution}"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_STORE)
+        .write("pkg/m.py", CLASS_STATEMENTS)
+        .write("pkg/other.py", &other);
+        owners(&p)
+    };
+    let lexical = "attribution = \"lexical\"\n";
+    // The decorator is the module body's, as a function's decorator is; the bases, keywords and
+    // body are the class's (a lambda and a comprehension in it too), a nested class's its own,
+    // and a class made per call (local, or under `global`) its function's.
+    let module_and_functions = [
+        (16, "MUT204", "<module>"),
+        (19, "MUT203", "<module>"),
+        (29, "MUT203", "Cls.method"),
+        (32, "MUT203", "<module>"),
+        (33, "MUT204", "<module>"),
+        (39, "MUT203", "make"),
+        (48, "MUT203", "install"),
+    ];
+    let class_code = [
+        (17, "MUT203", "Cls"),
+        (18, "MUT203", "Cls"),
+        (19, "MUT204", "Cls"),
+        (22, "MUT203", "Cls"),
+        (23, "MUT203", "Cls"),
+        (26, "MUT203", "Cls.Inner"),
+    ];
+    let with = |extra: &[(u64, &'static str, &'static str)]| {
+        let rows: Vec<_> = (module_and_functions.iter().chain(extra))
+            .copied()
+            .collect();
+        owned(&rows)
+    };
+    // Judged lexically, `_peek` keeps its read and the lambda's is the class's; by the call graph
+    // `_peek`'s callers take its read over (the class at its call in the class body, the module
+    // body at its own call), and the lambda, which no code calls, keeps its own.
+    let lexical_peek = [(6, "MUT203", "_peek"), (21, "MUT203", "Cls")];
+    let lambda = (21, "MUT203", "Cls.<locals>.<lambda>");
+    let call_graph_peek = [(20, "MUT203", "Cls"), (34, "MUT203", "<module>"), lambda];
+    let all = |peek: &[(u64, &'static str, &'static str)]| {
+        let rows: Vec<_> = (class_code.iter().chain(peek)).copied().collect();
+        with(&rows)
+    };
+    assert_eq!(run(lexical, ""), all(&lexical_peek));
+    assert_eq!(run("", ""), all(&call_graph_peek));
+    // Naming the class allows the code of its statement, and neither the module body's nor its
+    // methods'.
+    let allowed = ", \"pkg.m:Cls\"";
+    assert_eq!(
+        run(lexical, allowed),
+        with(&[(6, "MUT203", "_peek"), (26, "MUT203", "Cls.Inner")])
+    );
+    let call_graph_allowed = [
+        (26, "MUT203", "Cls.Inner"),
+        (34, "MUT203", "<module>"),
+        lambda,
+    ];
+    assert_eq!(run("", allowed), with(&call_graph_allowed));
+}

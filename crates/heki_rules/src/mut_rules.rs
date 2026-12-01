@@ -2521,8 +2521,10 @@ fn callers_of<'a>(
                     Facts::Result => Facts::Result,
                 };
                 out.push(Caller {
-                    caller: &site.caller,
+                    // A call in a class statement the module body runs is the class's.
+                    caller: cx.index.owner_at(&site.caller, site.span),
                     path,
+
                     site,
                     bc,
                     into,
@@ -3837,13 +3839,12 @@ fn named_writes<'c>(
                 let (t, inside) = (&rule.targets[k], &mut inside[k]);
                 let named = matched_name(&t.text, || a.shown());
                 let owner = cx.index.owner_at(key, a.span);
-                let class = class_owner(&owner);
                 let walk = || {
                     let family = (&rule.allowance, &t.classes);
                     delegated_reports(cx, sites, family, (owner, 0, 0), inside)
                 };
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
-                    let Some(unit) = cx.index.file_of(&r.func).and_then(|p| cx.unit(p)) else {
+                    let Some(unit) = cx.unit(r.file(cx.index, key)) else {
                         return;
                     };
                     let quoted = format!("`{named}`");
@@ -3881,7 +3882,7 @@ fn named_writes<'c>(
                         chain,
                     );
                 };
-                let group = (class, contract, k, named.clone());
+                let group = (owner, contract, k, named.clone());
                 groups.report(reports, group, (key.fqn(), a.span), walk, add);
             }
         }
@@ -4081,6 +4082,8 @@ pub(crate) fn mut201(
                 FxHashMap::default()
             };
             for site in &s.typed_field_write_sites {
+                let span = site.via_chain.first().map_or(site.span, |h| h.span);
+                let owner = cx.index.owner_at(key, span);
                 for (r, rule) in rules.iter().enumerate() {
                     // Constructing an object is no write of its owners' state.
                     if rule.allow_fresh && site.construction == Construction::Yes {
@@ -4095,7 +4098,8 @@ pub(crate) fn mut201(
                         continue;
                     }
                     let (judged, obj_params) =
-                        rule.allowance.judged_access(cx.decls, key, site.obj_params);
+                        rule.allowance
+                            .judged_access(cx.decls, owner, site.obj_params);
                     for (ti, written) in rule.written(site, &named_members) {
                         // Asked for a written target only: it marks the protocol's entries.
                         if site.through_protocol
@@ -4153,7 +4157,7 @@ pub(crate) fn mut201(
                                 .iter()
                                 .any(|k| is_private(&k.qualname) && keeps(k))
                         };
-                        if !lexical && (kept_below() || !keeps(key))
+                        if !lexical && (kept_below() || !keeps(owner))
                             || rule
                                 .allowance
                                 .owns(cx, &judged, family, (obj_params, obj_params))
@@ -4178,19 +4182,18 @@ pub(crate) fn mut201(
                         }
                         // A function that only runs inside the owner's operations (every caller
                         // path starts in an allowed context) writes inside them.
-                        if !rule.allowance.escapes(key)
+                        if !rule.allowance.escapes(owner)
                             && judged_inside_allowed(
                                 cx,
                                 sites,
                                 &rule.allowance,
                                 family,
-                                (key, site.obj_params),
+                                (owner, site.obj_params),
                                 &mut inside[r][slot],
                             )
                         {
                             continue;
                         }
-                        let span = site.via_chain.first().map_or(site.span, |h| h.span);
                         let writer = site
                             .via_chain
                             .last()
@@ -6074,12 +6077,6 @@ struct ReadOwnerRule<'r> {
     report_unresolved: bool,
 }
 
-/// The class [`heki_effect::ProjectIndex::owner_at`] names in place of the module body, which
-/// keeps the accesses of different owners in different [`AccessGroups`].
-pub(crate) fn class_owner(owner: &std::borrow::Cow<'_, FuncKey>) -> Option<String> {
-    matches!(owner, std::borrow::Cow::Owned(_)).then(|| owner.qualname.clone())
-}
-
 /// Where one access (a read, a call) is reported.
 pub(crate) struct DelegatedReport {
     pub func: FuncKey,
@@ -6104,7 +6101,7 @@ impl DelegatedReport {
         accessor: &FuncKey,
     ) -> &'i Path {
         let holder = self.chain.first().map_or(accessor, |_| &self.func);
-        index.file_of(holder).expect("summarized")
+        index.file_of_owner(holder).expect("summarized")
     }
 }
 
@@ -6318,7 +6315,6 @@ pub(crate) fn mut203<'c>(
                 }
                 let named = read_member(t, read);
                 let owner = cx.index.owner_at(key, read.span);
-                let class = class_owner(&owner);
                 let walk = || {
                     delegated_reports(
                         cx,
@@ -6338,7 +6334,7 @@ pub(crate) fn mut203<'c>(
                     };
                     add_read_report(cx, reports, rule, &made, r, sites);
                 };
-                let group = (class, read.obj_params, contract, k, named.clone());
+                let group = (owner, read.obj_params, contract, k, named.clone());
                 groups.report(&mut reports, group, (reader.clone(), read.span), walk, add);
             }
         }
@@ -6350,7 +6346,6 @@ pub(crate) fn mut203<'c>(
                     let (t, inside) = (&rule.targets[k], &mut inside[k]);
                     let named = matched_name(&t.text, || a.shown());
                     let owner = cx.index.owner_at(key, a.span);
-                    let class = class_owner(&owner);
                     let walk = || {
                         delegated_reports(
                             cx,
@@ -6371,7 +6366,7 @@ pub(crate) fn mut203<'c>(
                             };
                             add_read_report(cx, reports, rule, &read, r, sites);
                         };
-                    let group = (class, 0, contract, k, named.clone());
+                    let group = (owner, 0, contract, k, named.clone());
                     groups.report(&mut reports, group, (reader.clone(), a.span), walk, add);
                 }
             }
@@ -6518,23 +6513,9 @@ pub(crate) fn delegated_reports<'k>(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
     (allowance, family): (&Allowance, &FxHashSet<String>),
-    (func, obj, looked_up): (std::borrow::Cow<'k, FuncKey>, u64, u64),
+    (func, obj, looked_up): (&'k FuncKey, u64, u64),
     inside: &mut InsideAllowed<'k>,
 ) -> Vec<DelegatedReport> {
-    let func = match func {
-        std::borrow::Cow::Borrowed(func) => func,
-        // The code of a class statement the module body runs (`ProjectIndex::owner_at`): no call
-        // runs it, so no caller makes it run inside an allowed context.
-        std::borrow::Cow::Owned(class) => {
-            let reported = !allowance.allows(&class) && allowance.in_scope(&class);
-            return (reported.then_some(DelegatedReport {
-                func: class,
-                chain: Vec::new(),
-            }))
-            .into_iter()
-            .collect();
-        }
-    };
     if allowance.is_lexical() {
         let (judged, (judged_obj, judged_looked_up)) =
             allowance.judged_access(cx.decls, func, (obj, looked_up));

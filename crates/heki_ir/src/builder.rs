@@ -1800,7 +1800,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             private_class: self.private_class.clone(),
             body: FunctionBody::Suite(&func.body),
         });
-        self.module.mark_undecorated(child_id, Span::from(func.name.range), span);
+        self.module
+            .mark_undecorated(child_id, Span::from(func.name.range), span);
 
         let mut captured_names = self.collect_child_captures(child_id);
         captured_names.extend(self.capture_free_names(lazily_read));
@@ -1933,7 +1934,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             private_class: Some(cls.name.to_string()),
             body: FunctionBody::Suite(&cls.body),
         });
-        self.module.mark_undecorated(child_id, Span::from(cls.name.range), span);
+        self.module
+            .mark_undecorated(child_id, Span::from(cls.name.range), span);
 
         let mut captured_names = self.collect_child_captures(child_id);
         captured_names.extend(self.capture_type_param_reads(cls.type_params.as_deref()));

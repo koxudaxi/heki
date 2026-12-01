@@ -3350,9 +3350,8 @@ pub struct OptInTables {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub lambda_parameters: BTreeSet<String>,
     /// The classes whose `class` statement the module body runs, nested classes included, in
-    /// source order: the owners the contracts name for the code of their statements (empty
-    /// unless an ownership contract is configured, [`Contracts::ownership`]). Read through
-    /// [`FileSummary::class_owner_at`].
+    /// source order: the owners the contracts name for the code of their statements
+    /// ([`OptInFacts::class_owners`]). Read through [`FileSummary::class_owner_at`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub class_owners: Vec<ClassOwner>,
 }
@@ -3363,7 +3362,7 @@ pub struct ClassOwner {
     /// The statement without its decorators ([`heki_ir::IrFunction::undecorated`]): its bases,
     /// keywords, type parameters, and body.
     pub span: Span,
-    pub qualname: String,
+    pub class: FuncKey,
 }
 
 /// A call heki binds to no project function or class: of a function or class outside the
@@ -3441,12 +3440,12 @@ impl FileSummary {
 
     /// The innermost class of [`OptInTables::class_owners`] whose statement holds `span`, the
     /// code of the module body at `span` belongs to.
-    pub fn class_owner_at(&self, span: Span) -> Option<&str> {
+    pub fn class_owner_at(&self, span: Span) -> Option<&FuncKey> {
         let owners = self.opt_in_tables.iter().flat_map(|t| &t.class_owners);
         owners
             .filter(|c| c.span.start <= span.start && span.end <= c.span.end)
             .min_by_key(|c| c.span.end - c.span.start)
-            .map(|c| c.qualname.as_str())
+            .map(|c| &c.class)
     }
 
     /// The opt-in tables of the file, made when it first has one of their facts.
@@ -3882,11 +3881,16 @@ pub struct OptInFacts {
     /// [`EffectSummary::dispatch`], which `heki inspect`'s registration contexts read and the
     /// language server keeps current.
     pub dispatch: bool,
+    /// [`OptInTables::class_owners`], which the contracts naming owners and `heki recommend`'s
+    /// contract candidates read.
+    pub class_owners: bool,
 }
 
 impl OptInFacts {
     /// Every opt-in fact a rule or `heki inspect` reads. The blind spots, which neither reads,
-    /// are left out, and so are the registration facts, which summary snapshots do not record.
+    /// are left out, and so are the registration facts, which summary snapshots do not record,
+    /// and the class owners, which an index holds only for contracts naming owners.
+
     pub const ALL: Self = Self {
         return_origins: true,
         iterations: true,
@@ -3906,6 +3910,7 @@ impl OptInFacts {
         only_read: true,
         suggestions: false,
         dispatch: false,
+        class_owners: false,
     };
 
     /// Whether the call sites carry [`CallSite::complete`] and [`CallSite::on_every_return`]
@@ -4574,17 +4579,27 @@ impl ProjectIndex {
     /// `class` statement the module body runs and that holds `span` (its bases, keywords, and
     /// body, not its decorators; [`FileSummary::class_owner_at`]), or `func` itself. A class
     /// statement in a function runs once per call, so its code stays that function's.
-    pub fn owner_at<'k>(&self, func: &'k FuncKey, span: Span) -> std::borrow::Cow<'k, FuncKey> {
-        let class = (func.qualname == "<module>")
-            .then(|| self.files.get(self.func_files.get(func)?)?.class_owner_at(span))
-            .flatten();
-        match class {
-            Some(qualname) => std::borrow::Cow::Owned(FuncKey {
-                module: func.module.clone(),
-                qualname: qualname.to_owned(),
-            }),
-            None => std::borrow::Cow::Borrowed(func),
-        }
+    pub fn owner_at<'a>(&'a self, func: &'a FuncKey, span: Span) -> &'a FuncKey {
+        (func.qualname == "<module>")
+            .then(|| {
+                self.files
+                    .get(self.func_files.get(func)?)?
+                    .class_owner_at(span)
+            })
+            .flatten()
+            .unwrap_or(func)
+    }
+
+    /// The file holding the code of `owner`: a summarized function's ([`Self::file_of`]), or
+    /// for a class [`Self::owner_at`] names, the file of the module body running its statement.
+    pub fn file_of_owner(&self, owner: &FuncKey) -> Option<&Path> {
+        self.file_of(owner).or_else(|| {
+            let module = FuncKey {
+                module: owner.module.clone(),
+                qualname: "<module>".to_owned(),
+            };
+            self.file_of(&module)
+        })
     }
 
     /// The declaration of a summarized function, from its file's declarations.

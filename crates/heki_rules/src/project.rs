@@ -1367,6 +1367,9 @@ impl IndexFacts {
                 .any(|b| b.unresolved.as_deref() == Some("report"));
         // `IMP201` and `IMP202` read the import facts of every file once a contract is declared.
         opt_in.imports |= crate::judges_imports(config, selection);
+        // The contracts naming owners judge the code of a class statement in its class.
+        opt_in.class_owners |= crate::declares_ownership(config) || !config.call_owners.is_empty();
+
         Ok(Self {
             contracts: crate::summary_contracts(config, kb)?,
             typed_writes: crate::typed_writes(config, selection),
