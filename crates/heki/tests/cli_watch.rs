@@ -667,6 +667,26 @@ fn watch_compares_with_the_ratchet_baseline_like_check() {
 }
 
 #[test]
+fn watch_resumes_when_the_baseline_the_configuration_names_is_created() {
+    let p = Project::new("watch_missing_baseline");
+    let blocking = "import time\n\n\nasync def handler():\n    time.sleep(1)\n";
+    p.write("a.py", blocking).write("heki.toml", "");
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 1 file(s)");
+    // The configuration now names a baseline that does not exist: nothing is checked.
+    p.write("heki.toml", "baseline = \"b.toml\"\n");
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 0 file(s)");
+    // Creating it resumes the reports without touching `heki.toml`.
+    p.write(
+        "b.toml",
+        "version = 2\n\n[[entries]]\npath = \"a.py\"\nqualname = \"other\"\nrule_code = \"EFF101\"\ntarget = \"time.sleep\"\ncount = 1\n",
+    );
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 1 file(s)");
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
 fn watch_keeps_reporting_errors_of_unchanged_files_and_forgets_unreadable_ones() {
     let p = Project::new("watch_persistent_errors");
     p.write("pkg/__init__.py", "")

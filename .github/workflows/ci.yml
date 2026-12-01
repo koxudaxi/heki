@@ -692,7 +692,8 @@ jobs:
     # `.pre-commit-hooks.yaml` as a project's configuration uses it: the project's
     # `.pre-commit-config.yaml` names this checkout and its commit as `repo` and `rev`, pre-commit
     # builds heki from it once, and runs the hook on a project with one report, then on its
-    # configuration file alone, and on a file the configuration includes alone.
+    # configuration file alone, on a file the configuration includes alone, on a broken
+    # `heki.toml` alone, and on a stub alone.
     name: pre-commit hook
     needs: changes
     if: *full-run
@@ -764,6 +765,22 @@ jobs:
             exit 1
           fi
           grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" ../output.txt
+          # A commit that stages only a broken `heki.toml` runs the hook (it is not skipped) and
+          # fails on the configuration.
+          printf 'not valid = [toml\n' > heki.toml
+          git add .
+          if hook --files heki.toml; then
+            echo "the hook passed on a broken heki.toml" >&2
+            exit 1
+          fi
+          grep -qF "the configuration file is not valid TOML" ../output.txt
+          ! grep -qF "Skipped" ../output.txt
+          rm heki.toml
+          # A stub alone runs the hook too.
+          printf 'def handler() -> None: ...\n' > app/handler.pyi
+          git add .
+          hook --files app/handler.pyi
+          grep -qE "^heki\.+Passed" ../output.txt
 
   workflow-lint:
     name: workflow lint
