@@ -50,12 +50,32 @@ pub fn part_names_file(text: &str) -> bool {
         && sqlite_opens(&format!("file:{text}"), true) == SqliteOpens::Disk
 }
 
-/// Whether an argument passed as `uri` turns URI names on: a true literal.
-pub fn turns_uri_on(fact: &ArgFact) -> bool {
+/// What a call's `uri` argument says about reading `file:` names as URIs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UriFlag {
+    /// Absent, or a false literal.
+    Off,
+    /// A true literal.
+    On,
+    /// A value heki cannot read.
+    Unknown,
+}
+
+/// Reads the argument passed as `uri` (`None`: not passed).
+pub fn uri_flag(fact: Option<&ArgFact>) -> UriFlag {
+    let Some(fact) = fact else {
+        return UriFlag::Off;
+    };
     match fact.literal {
-        Some(LiteralValue::Bool(on)) => on,
-        Some(LiteralValue::Int(n)) => n != 0,
-        _ => false,
+        Some(LiteralValue::Bool(on)) => on.into(),
+        Some(LiteralValue::Int(n)) => (n != 0).into(),
+        _ => UriFlag::Unknown,
+    }
+}
+
+impl From<bool> for UriFlag {
+    fn from(on: bool) -> Self {
+        if on { Self::On } else { Self::Off }
     }
 }
 

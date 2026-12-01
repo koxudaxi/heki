@@ -927,7 +927,7 @@ pub struct ArgCase {
     /// literal, or for `disk` also a value established to name a file.
     pub sqlite_database: Option<sqlite::SqliteOpens>,
     /// The keyword whose argument turns URI names on for `sqlite_database`
-    /// ([`sqlite::turns_uri_on`]).
+    /// ([`sqlite::uri_flag`]).
     pub uri: Option<String>,
     pub effects: Option<Vec<ExecEffectKind>>,
     pub return_type: Option<String>,
@@ -1046,9 +1046,9 @@ impl std::hash::Hash for LiteralValue {
 }
 
 impl ArgCase {
-    /// Whether an argument `fact` describes passes every test the case sets, on a call that
-    /// turns URI names on (`uri`) or may not.
-    pub fn holds(&self, fact: &ArgFact, uri: bool) -> bool {
+    /// Whether an argument `fact` describes passes every test the case sets, on a call whose
+    /// `uri` argument is `uri`.
+    pub fn holds(&self, fact: &ArgFact, uri: sqlite::UriFlag) -> bool {
         let literal = fact.literal.as_ref();
         let text = match literal {
             Some(LiteralValue::Str(s)) => Some(s.as_str()),
@@ -1077,8 +1077,14 @@ impl ArgCase {
         let numeric =
             !self.numeric_address || text.is_some_and(|t| t.parse::<std::net::IpAddr>().is_ok());
         let database = self.sqlite_database.is_none_or(|opens| match text {
-            Some(t) => sqlite::sqlite_opens(t, uri) == opens,
-            None => opens == sqlite::SqliteOpens::Disk && fact.names_file,
+            Some(t) => sqlite::sqlite_opens(t, uri == sqlite::UriFlag::On) == opens,
+            // A name heki cannot read as one literal is composed of parts. Where `file:` names
+            // are URIs (or may be) a part may carry `mode=memory`, so no part proves a file;
+            // otherwise the plain reading holds, as it does for the parts it proves to name
+            // files (this does not exclude a SQLite built with `SQLITE_USE_URI`).
+            None => {
+                opens == sqlite::SqliteOpens::Disk && fact.names_file && uri == sqlite::UriFlag::Off
+            }
         });
         equals
             && prefix
@@ -1121,7 +1127,7 @@ impl EcosystemEntry {
                     .uri
                     .as_deref()
                     .and_then(|keyword| arg(None, Some(keyword)));
-                case.holds(&fact, uri.as_ref().is_some_and(sqlite::turns_uri_on))
+                case.holds(&fact, sqlite::uri_flag(uri.as_ref()))
             })
         })
     }
@@ -7997,7 +8003,11 @@ mod tests {
             (&numeric, flags(&["socket.AI_PASSIVE"]), false),
             (&numeric, lit(LiteralValue::Int(4)), false),
         ] {
-            assert_eq!(case.holds(&fact, false), holds, "{case:?} {fact:?}");
+            assert_eq!(
+                case.holds(&fact, sqlite::UriFlag::Off),
+                holds,
+                "{case:?} {fact:?}"
+            );
         }
         let e = EcosystemEntry {
             cases: vec![off.clone(), url.clone()],

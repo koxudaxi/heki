@@ -192,7 +192,7 @@ pub(crate) fn fact_outcome(fact: &ArgFact, test: &GuardTest, of_param: bool) -> 
         GuardTest::Value(t)
             if of_param
                 && matches!(&**t, ValueTest::Cases { cases, .. }
-                    if !cases.iter().any(|(case, _)| case.holds(fact, false))) =>
+                    if !cases.iter().any(|(case, _)| case.holds(fact, heki_kb::sqlite::UriFlag::Off))) =>
         {
             None
         }
@@ -238,7 +238,9 @@ impl ValueTest {
             Self::Cases { cases, otherwise } => Some(
                 cases
                     .iter()
-                    .find(|(case, _)| heki_kb::ArgCase::holds(case, fact, false))
+                    .find(|(case, _)| {
+                        heki_kb::ArgCase::holds(case, fact, heki_kb::sqlite::UriFlag::Off)
+                    })
                     .map_or(*otherwise, |(_, outcome)| *outcome),
             ),
             Self::States(states) => {

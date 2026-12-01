@@ -1649,7 +1649,15 @@ fn only_a_named_file_makes_a_sqlite_connection_wait() {
     let file = |line: u64| ("ondisk.py".to_owned(), line);
     assert_eq!(
         got,
-        vec![file(10), file(14), file(18), file(22), file(26), file(30)]
+        vec![
+            file(10),
+            file(14),
+            file(18),
+            file(22),
+            file(26),
+            file(30),
+            file(42)
+        ]
     );
 }
 
@@ -1888,6 +1896,21 @@ async def tn_query_added_to_a_constant() -> None:
     sqlite3.connect(BASE + "?mode=memory", uri=True).execute("SELECT 1")
 
 
+COMPOSED = "file:shared.db?"
+
+
+async def tn_composed_uri_with_a_mode() -> None:
+    sqlite3.connect(COMPOSED + "mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tn_fstring_uri_with_a_mode(name: str) -> None:
+    sqlite3.connect(f"file:{name}?mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tn_composed_uri_flag_unknown(flag: bool) -> None:
+    sqlite3.connect(COMPOSED + "mode=memory", uri=flag).execute("SELECT 1")
+
+
 async def tn_uri_without_the_flag() -> None:
     sqlite3.connect("file::memory:").execute("SELECT 1")
 
@@ -2046,6 +2069,10 @@ def join(*parts: str) -> str:
 
 async def tn_project_function_named_like_a_path_function() -> None:
     sqlite3.connect(join("data", "app.db")).execute("SELECT 1")
+
+
+async def tp_composed_plain_path_without_uri() -> None:
+    sqlite3.connect(os.path.join(HERE, "data.db"), uri=False).execute("SELECT 1")
 
 
 async def tn_path_method_on_a_parameter(base: Path) -> None:
