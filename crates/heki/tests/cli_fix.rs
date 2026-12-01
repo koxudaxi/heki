@@ -151,10 +151,11 @@ fn fix_without_applicable_fixes_reports_as_check_does() {
         "from functools import cached_property\n\n\nclass Cart:\n    def __init__(self):\n        self.items = []\n\n    @cached_property\n    def total(self):\n        return len(self.items)\n\n    def drop(self):\n        del self.items\n",
     );
     for format in ["full", "json"] {
-        let (code, stdout, stderr) = p.check(&["--output-format", format]);
+        let (code, stdout, stderr) = p.check(&["--select", "MUT101", "--output-format", format]);
         assert_eq!(code, 1, "{stderr}");
         assert!(stdout.contains("MUT101"), "{stdout}");
-        let (fix_code, fix_stdout, fix_stderr) = p.check(&["--fix", "--output-format", format]);
+        let (fix_code, fix_stdout, fix_stderr) =
+            p.check(&["--fix", "--select", "MUT101", "--output-format", format]);
         assert_eq!((fix_code, &fix_stdout), (code, &stdout));
         assert!(
             fix_stderr.contains("Fixed 0 issue(s) in 0 file(s)."),
