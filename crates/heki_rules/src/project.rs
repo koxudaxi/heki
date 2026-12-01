@@ -2118,10 +2118,10 @@ fn retain_unsuppressed_recording<'f>(
 /// reports, or a `# heki: ignore` naming no rule. A bare `# noqa` belongs to Ruff as much as to
 /// heki, and a code that names no heki rule (`F401` in `# noqa: F401, EFF101`) is another
 /// tool's; neither is reported.
-fn suppression_report(
-    file: &ParsedFile,
+fn suppression_report<'f>(
+    file: &'f ParsedFile,
     lines: &LineIndex,
-    functions: &FunctionLines<'_>,
+    functions: &std::cell::LazyCell<FunctionLines<'f>, impl FnOnce() -> FunctionLines<'f>>,
     s: &Suppression,
     suppressed: &FxHashSet<String>,
     run: &RulesRun<'_>,
@@ -2293,42 +2293,42 @@ pub(crate) fn exemption_without_reason(
     }
 }
 
-/// The qualified name of the innermost function of a module at each line, built once per file.
-/// Of the functions whose lines hold a line, the one with the shortest span wins; the first
-/// listed wins a tie.
+/// The qualified name of the innermost function of a module at a line, from one range per
+/// function built once per file. Of the functions whose lines hold a line, the one with the
+/// shortest span wins; the first listed wins a tie.
 struct FunctionLines<'f> {
-    by_line: Vec<Option<&'f str>>,
+    ranges: Vec<FunctionRange<'f>>,
+}
+
+struct FunctionRange<'f> {
+    first: u32,
+    last: u32,
+    len: u32,
+    name: &'f str,
 }
 
 impl<'f> FunctionLines<'f> {
     fn of(ir: &'f ModuleIr, lines: &LineIndex) -> Self {
-        let mut ranges: Vec<(u32, u32, u32, usize)> = ir
+        let ranges = ir
             .functions
             .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                let (first, last) = (lines.line(f.span.start), lines.line(f.span.end));
-                (first, last, f.span.end - f.span.start, i)
+            .map(|f| FunctionRange {
+                first: lines.line(f.span.start),
+                last: lines.line(f.span.end),
+                len: f.span.end - f.span.start,
+                name: heki_effect::func_qualname(f),
             })
             .collect();
-        // The best candidate paints last: longest spans first, the later of equal ones first.
-        ranges
-            .sort_unstable_by_key(|&(_, _, len, i)| (std::cmp::Reverse(len), std::cmp::Reverse(i)));
-        let end = ranges.iter().map(|r| r.1 as usize + 1).max().unwrap_or(0);
-        let mut by_line = vec![None; end];
-        for (first, last, _, i) in ranges {
-            let name = heki_effect::func_qualname(&ir.functions[i]);
-            by_line[first as usize..=last as usize].fill(Some(name));
-        }
-        Self { by_line }
+        Self { ranges }
     }
 
     fn innermost(&self, line: u32) -> &'f str {
-        self.by_line
-            .get(line as usize)
-            .copied()
-            .flatten()
-            .unwrap_or("<module>")
+        // `min_by_key` keeps the first of equal keys.
+        self.ranges
+            .iter()
+            .filter(|r| r.first <= line && line <= r.last)
+            .min_by_key(|r| r.len)
+            .map_or("<module>", |r| r.name)
     }
 }
 
