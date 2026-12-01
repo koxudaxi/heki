@@ -17,9 +17,8 @@ use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{Diagnostic, fix_python_source};
 use heki_env::Severity;
 use heki_rules::project::is_suppression_report;
-use heki_rules::{find_rule, fixes_unconditionally};
+use heki_rules::{FileText, RunTexts, find_rule, fixes_unconditionally};
 use std::collections::HashMap;
-use std::path::Path;
 use tower_lsp::lsp_types::{
     CodeAction, CodeActionKind, CodeDescription, DiagnosticRelatedInformation, DiagnosticSeverity,
     DocumentChanges, Location, NumberOrString, OneOf, OptionalVersionedTextDocumentIdentifier,
@@ -77,15 +76,14 @@ fn line_position(text: Option<&str>, line: u32, column: u32) -> Position {
     }
 }
 
-/// Convert one diagnostic of a document with text `text`. `text_of` gives the text of other
-/// files (related call-chain hops, the configuration).
+/// Convert one diagnostic of the document `own`. `texts` gives the texts of other files (related
+/// call-chain hops, the configuration).
 pub fn diagnostic(
     d: &Diagnostic,
-    text: &str,
-    lines: &LineIndex,
-    text_of: &dyn Fn(&Path) -> Option<String>,
+    own: &FileText,
+    texts: &RunTexts<'_>,
 ) -> tower_lsp::lsp_types::Diagnostic {
-    let own_range = range(text, lines, d.span);
+    let own_range = range(&own.text, &own.lines, d.span);
     let help = d.help.as_ref().and_then(|help| {
         Some(DiagnosticRelatedInformation {
             location: Location {
@@ -100,18 +98,19 @@ pub fn diagnostic(
         .iter()
         .filter_map(|r| {
             let uri = Url::from_file_path(&r.path).ok()?;
-            let other = text_of(&r.path)?;
+            let other = texts.get(&r.path)?;
             Some(DiagnosticRelatedInformation {
                 location: Location {
                     uri,
-                    range: range(&other, &LineIndex::from_source(&other), r.span),
+                    range: range(&other.text, &other.lines, r.span),
                 },
                 message: r.message.clone(),
             })
         })
         .chain(d.contract_locations.iter().filter_map(|c| {
             let uri = Url::from_file_path(&c.path).ok()?;
-            let at = line_position(text_of(&c.path).as_deref(), c.line, c.column);
+            let file = texts.get(&c.path);
+            let at = line_position(file.as_ref().map(|f| f.text.as_str()), c.line, c.column);
             Some(DiagnosticRelatedInformation {
                 location: Location {
                     uri,
@@ -359,10 +358,13 @@ mod tests {
             version: None,
         };
         let actions = |d: &Diagnostic| {
-            let lines = LineIndex::from_source(text);
-            let lsp = diagnostic(d, text, &lines, &|_| None);
+            let own = FileText {
+                text: text.to_owned(),
+                lines: LineIndex::from_source(text),
+            };
+            let lsp = diagnostic(d, &own, &RunTexts::new(&|_: &std::path::Path| None));
             let titles: Vec<String> =
-                code_actions(&target, text, &lines, &[d], std::slice::from_ref(&lsp))
+                code_actions(&target, text, &own.lines, &[d], std::slice::from_ref(&lsp))
                     .into_iter()
                     .map(|a| a.title)
                     .collect();
