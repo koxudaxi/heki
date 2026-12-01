@@ -235,3 +235,19 @@ fn a_callee_changing_its_parameter_gives_no_exact_origin() {
     let tiers: Vec<String> = eff103(&p).into_iter().map(|r| r.1).collect();
     assert_eq!(tiers, vec!["heuristic", "heuristic"]);
 }
+
+/// A function whose every return is a filtered comprehension over its parameter hands on the
+/// argument's own items, so the loop over its result is over the caller's data.
+#[test]
+fn a_comprehension_over_the_parameter_gives_an_exact_origin() {
+    let p = Project::new("passed_items_filtered");
+    p.write(
+        "app.py",
+        "import sqlite3\n\n\n\
+         def load(items):\n    return [i for i in items if i]\n\n\n\
+         def process(conn: sqlite3.Connection, items: list[str]):\n    \
+         for x in load(items):\n        conn.execute(\"SELECT ?\", (x,))\n",
+    );
+    let tiers: Vec<String> = eff103(&p).into_iter().map(|r| r.1).collect();
+    assert_eq!(tiers, vec!["exact"]);
+}
