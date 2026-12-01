@@ -3,6 +3,7 @@
 //! build backend ships. These are facts about the project, read next to `requires-python`, not
 //! heki settings; a malformed entry only loses what heki reads from it.
 
+use crate::markers::Supported;
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
 
@@ -75,8 +76,11 @@ impl Declared {
             return None;
         }
         let mut declared = Self::default();
+        let requires_python = project.and_then(|p| p.get("requires-python")?.as_str());
+        let supported = Supported::of(requires_python);
+        let supported = supported.as_ref();
         if let Some(project) = project {
-            declared.read_project(project);
+            declared.read_project(project, supported);
         }
         if let Some(poetry) = poetry {
             declared.read_poetry(poetry);
@@ -84,12 +88,12 @@ impl Declared {
         if let Some(groups) = table.get("dependency-groups").and_then(Value::as_table) {
             let groups = DependencyGroups::of(groups);
             for name in groups.entries.keys() {
-                declared.add_group(name, groups.members(name));
+                declared.add_group(name, groups.members(name, supported));
             }
         }
         let tool_table = |name: &str| tool.and_then(|t| t.get(name)).and_then(Value::as_table);
         if let Some(uv) = tool_table("uv") {
-            declared.add_group("dev", requirements(uv.get("dev-dependencies")));
+            declared.add_group("dev", requirements(uv.get("dev-dependencies"), supported));
             let backend = uv.get("build-backend").and_then(|b| b.get("module-name"));
             declared
                 .packages
@@ -97,7 +101,7 @@ impl Declared {
         }
         if let Some(pdm) = tool_table("pdm").and_then(|p| p.get("dev-dependencies")) {
             for (group, list) in pdm.as_table().into_iter().flatten() {
-                declared.add_group(group, requirements(Some(list)));
+                declared.add_group(group, requirements(Some(list), supported));
             }
         }
         let setuptools = tool_table("setuptools").and_then(|s| s.get("packages"));
@@ -120,15 +124,15 @@ impl Declared {
         Some(declared)
     }
 
-    fn read_project(&mut self, project: &Table) {
+    fn read_project(&mut self, project: &Table, supported: Option<&Supported>) {
         self.dependencies
-            .extend(requirements(project.get("dependencies")));
+            .extend(requirements(project.get("dependencies"), supported));
         for (extra, list) in table_entries(project.get("optional-dependencies")) {
             (self
                 .extras
                 .entry(normalize_distribution(extra))
                 .or_default())
-            .extend(requirements(Some(list)));
+            .extend(requirements(Some(list), supported));
         }
         self.dynamic
             .extend(strings(project.get("dynamic")).map(str::to_owned));
@@ -246,7 +250,7 @@ impl<'t> DependencyGroups<'t> {
 
     /// The members of the group `name` and of the groups it includes. Each group is read once,
     /// so an include cycle ends and groups included along several paths cost nothing more.
-    fn members(&self, name: &str) -> BTreeSet<String> {
+    fn members(&self, name: &str, supported: Option<&Supported>) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut pending = vec![normalize_distribution(name)];
@@ -256,7 +260,9 @@ impl<'t> DependencyGroups<'t> {
             }
             for entry in self.entries.get(&group).into_iter().flatten() {
                 match entry {
-                    Value::String(requirement) => out.extend(requirement_name(requirement)),
+                    Value::String(requirement) => {
+                        out.extend(installed_name(requirement, supported))
+                    }
                     other => pending.extend(
                         (other.get("include-group").and_then(Value::as_str))
                             .map(normalize_distribution),
@@ -268,9 +274,31 @@ impl<'t> DependencyGroups<'t> {
     }
 }
 
-/// The distributions an array of PEP 508 requirements names.
-fn requirements(list: Option<&Value>) -> BTreeSet<String> {
-    strings(list).filter_map(requirement_name).collect()
+/// The distributions an array of PEP 508 requirements names, without those whose environment
+/// marker is false on every Python `supported` admits.
+fn requirements(list: Option<&Value>, supported: Option<&Supported>) -> BTreeSet<String> {
+    strings(list)
+        .filter_map(|requirement| installed_name(requirement, supported))
+        .collect()
+}
+
+/// The distribution `requirement` names, unless its marker never holds on a supported Python.
+fn installed_name(requirement: &str, supported: Option<&Supported>) -> Option<String> {
+    let marker = requirement_marker(requirement);
+    let dropped = (supported.zip(marker)).is_some_and(|(s, marker)| s.never_holds(marker));
+    requirement_name(requirement).filter(|_| !dropped)
+}
+
+/// The environment marker after the `;` of a PEP 508 requirement. In the URL form
+/// (`name @ url ; marker`) the `;` must follow whitespace, as a URL may hold one.
+fn requirement_marker(requirement: &str) -> Option<&str> {
+    let at = match requirement.find('@') {
+        Some(url) if requirement.find(';').is_none_or(|semi| url < semi) => {
+            requirement[url..].find(" ;").map(|i| url + i + 1)
+        }
+        _ => requirement.find(';'),
+    }?;
+    Some(&requirement[at + 1..])
 }
 
 /// The strings of an array value, or the string itself.
@@ -331,6 +359,49 @@ mod tests {
                 "{reference}"
             );
         }
+    }
+
+    #[test]
+    fn markers_split_from_requirements() {
+        for (requirement, marker) in [
+            ("requests", None),
+            (
+                "requests>=2; python_version < '3.12'",
+                Some(" python_version < '3.12'"),
+            ),
+            ("pkg @ https://example.com/a;b.whl", None),
+            (
+                "pkg @ https://example.com/a;b.whl ; python_version < '3'",
+                Some(" python_version < '3'"),
+            ),
+            ("pkg ; python_version < '3'", Some(" python_version < '3'")),
+        ] {
+            assert_eq!(requirement_marker(requirement), marker, "{requirement}");
+        }
+    }
+
+    #[test]
+    fn requirements_whose_marker_never_holds_are_not_declared() {
+        let parse = |text: &str| Declared::of(&toml::from_str::<Table>(text).unwrap()).unwrap();
+        let declared = parse(
+            r#"
+[project]
+name = "acme"
+requires-python = ">=3.12"
+dependencies = ["typing-extensions; python_version < '3.12'", "tomli; python_version < '3.11' and sys_platform == 'win32'", "colorama; sys_platform == 'win32'", "six"]
+[project.optional-dependencies]
+old = ["tomli; python_version < '3.11'"]
+[dependency-groups]
+dev = ["typing-extensions", "exceptiongroup; python_version < '3.11'"]
+"#,
+        );
+        let names = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>();
+        assert_eq!(names(&declared.dependencies), ["colorama", "six"]);
+        assert!(declared.extras["old"].is_empty());
+        assert_eq!(names(&declared.groups["dev"]), ["typing-extensions"]);
+        let declared =
+            parse("[project]\nname = \"a\"\ndependencies = [\"x; python_version < '3.12'\"]\n");
+        assert_eq!(names(&declared.dependencies), ["x"]);
     }
 
     #[test]

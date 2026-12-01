@@ -4,6 +4,7 @@ mod declared;
 mod defaults;
 mod fold;
 pub mod glob;
+mod markers;
 pub mod problem;
 mod published;
 mod pytest_settings;
