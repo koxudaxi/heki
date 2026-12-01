@@ -5463,7 +5463,7 @@ fn a_universe_judges_the_targets_of_its_contracts() {
         vec![
             "warning: `targets` entry `pkg.model.Other.other_attr` of write-owners `fields` (from pyproject.toml:13; contract at pyproject.toml:11) names no class of the contract's `universe` in the analyzed files",
             "warning: `targets` entry `pkg.model.Field.typo` of write-owners `fields` (from pyproject.toml:13; contract at pyproject.toml:11) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files",
-            "warning: `universe` entry `pkg.model.Other+` of write-owners `fields` and `flags` (from pyproject.toml:8; contracts at pyproject.toml:11, pyproject.toml:16) names no class in the analyzed files; `pkg.model.Other` exists",
+            "warning: `universe` entry `pkg.model.Other+` of write-owners `fields` and `flags` (from pyproject.toml:8; contracts at pyproject.toml:11, pyproject.toml:16) names no class (subclasses are already covered, so drop the trailing `+`) in the analyzed files; `pkg.model.Other` exists",
         ],
         "{stderr}"
     );

@@ -128,6 +128,14 @@ of such a class declares (`seed: int = 0`, `seed = 0`, `seed: int`) and the ones
 initializers set are reported as well, so a table of every attribute of the contract classes can be
 checked for completeness.
 
+With `universe` (class patterns, their subclasses included) and `unlisted-attributes` set to
+`"report"` or `"inventory"`, each attribute a class of the universe declares itself (in its body,
+or on `self` in its own initializer, also by a constant `setattr`) that no target of any
+`write-owners` contract names is reported at its declaration
+(`` `Field` declares `pkg.model.Field.alias` (in the class body), an attribute no target names, of a class in the universe of `fields` ``).
+A target of such a contract that names none of the universe's classes is an entry that matches
+nothing.
+
 A target can also name the items of the instances of a project class deriving from a builtin
 `dict`, `list`, or `set` (`collections.defaultdict` and the other standard-library classes
 deriving from one included): `Class[*]` all of them, `Class["key"]` the entry of one constant key,
@@ -412,6 +420,9 @@ No automatic fix.
   - `unlisted-attributes`: `"ignore"` (default), `"report"`, or `"inventory"`: also report an
     attribute of a target's class that no target of any `write-owners` contract names;
     `"inventory"` also the attributes the class body declares and the class's own initializers set.
+  - `universe`: class patterns (subclasses included, no `+` suffix): with `unlisted-attributes`
+    set to `"report"` or `"inventory"`, also report each attribute these classes declare
+    themselves that no target of any `write-owners` contract names.
   - `allowed-writers-marked-by`, `allowed-writers-decorated-by`: restrict the functions
     `allowed-writers` may name to the ones a list of patterns or a list of decorators marks;
     `heki check` over the whole project reports an entry that names no marked function.

@@ -43,6 +43,7 @@ unresolved = "report"
 | `include-overrides` | `false` | `true`: an entry naming a method (`Class.method`, `module:Class.method`) in `allowed-writers`, `forbidden-writers`, and the `exempt-methods` patterns also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `unlisted-dict-keys` | `"ignore"` | `"ignore"` or `"report"`: whether a `__dict__` key of a target's class that no `write-owners` target names is reported when it is written; with `unresolved = "report"`, also on an object of unknown class (`MUT205`). |
 | `unlisted-attributes` | `"ignore"` | `"ignore"`, `"report"`, or `"inventory"`: whether an attribute of a target's class that no `write-owners` target names is reported when it is written (any write but a `__dict__` key, which is `unlisted-dict-keys`'s); with `unresolved = "report"`, also on an object of unknown class (`MUT205`). `"inventory"` also reports the attributes the class body declares and the class's own initializers set. |
+| `universe` | `[]` | Class patterns (subclasses included, so no `+` suffix): with `unlisted-attributes = "report"` or `"inventory"`, each attribute one of these classes declares itself that no `write-owners` target names is reported (`MUT201`), and a `targets` entry of the contract that names none of these classes is an [entry that matches nothing](governance.md#entries-that-match-nothing). See [Unlisted attributes of a universe](#unlisted-attributes-of-a-universe). |
 
 A container entry (`Class.attr["key"]`):
 
@@ -241,6 +242,32 @@ A class covered by the targets includes its subclasses, whose own declarations c
 class the targets do not cover is not inventoried. Methods and nested classes, dunder names
 (`__slots__`), an attribute some target of any contract names, and writes by allowed writers are
 not reported. Writes of an object the writer just built (`fresh-objects`) stay allowed.
+
+### Unlisted attributes of a universe
+
+A project that keeps one table of the attributes of a set of classes can ask for every attribute
+those classes declare that the table lacks. `universe` lists the classes; with
+`unlisted-attributes = "report"` or `"inventory"`, `MUT201` reports, at its declaration, each
+attribute a universe class declares itself (a class body name, or an attribute the class's own
+initializer sets on `self`, or by a constant `setattr`) that no target of any `write-owners`
+contract names:
+
+```toml
+[[tool.heki.write-owners]]
+name = "fields"
+universe = ["pkg.model.Field"]
+unlisted-attributes = "report"
+targets = ["pkg.model.Field.listed"]
+allowed-writers = ["pkg.model.Field.__init__"]
+```
+
+An attribute a base class outside the universe declares is not reported, and a declaration in
+a subclass of a universe class counts as the subclass's own. An attribute declared in the class
+body and again in `__init__` is reported at each declaration. A declaration is reported once, by
+the first contract whose universe holds the class. A `targets` entry of such a contract is judged
+on the classes of its family that the universe holds: one that names none of them, or an
+attribute none of them has, is an entry that matches nothing. A write of an unlisted attribute
+outside the initializer is reported as with `unlisted-attributes = "report"` alone.
 
 With `unresolved = "report"`, `MUT205` reports:
 

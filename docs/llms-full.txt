@@ -2228,7 +2228,7 @@ A `call-owners` target may also name a class outside the project. With `referenc
 
 A `call-owners` target can end in an argument list and then names only the calls passing its constants (`MUT204`, heuristic, contract). An entry names a parameter (`DataType(is_dict=True)`), a position (`0="#"`, the receiver of a method not counted), or is a bare value for the next position: `builtins.str.split("#")` names `text.split("#")`, `text.split(sep="#")`, and `str.split(text, "#")` alike, since the stubs declare `sep` at position 0, and `*(0="#")` names every call passing `"#"` first, whatever it calls. A function outside the project takes an argument list too (`os.getenv("HOME")`); where heki knows no signature, a position is the one written ([`call-owners`](https://heki.koxudaxi.dev/contracts/ownership/#call-owners)).
 
-A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method or in-place operator the class inherits (`imports |= other`), and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](https://heki.koxudaxi.dev/contracts/ownership/#items-of-a-container-class); `MUT201`, heuristic, contract). With `unlisted-attributes = "report"`, the contract also reports a write of an attribute that no `write-owners` target names on an object of a class its targets cover, under the same allowed writers, and with `unresolved = "report"` such an attribute written on an object of unknown class, and an item stored or deleted on one (`box["k"] = v`), which may be one of the items (`MUT205`, heuristic, contract). With `unlisted-attributes = "inventory"` it also reports the attributes the class body declares and the class's own initializers set, so a table of every attribute of the contract classes can be checked for completeness. `allowed-writers-marked-by` and `allowed-writers-decorated-by` restrict the functions `allowed-writers` may name to the ones a list or a decorator marks, and `lint.inherited-contract-entries` reports a `Class.attr` entry declared only on a base class ([Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)).
+A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method or in-place operator the class inherits (`imports |= other`), and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](https://heki.koxudaxi.dev/contracts/ownership/#items-of-a-container-class); `MUT201`, heuristic, contract). With `unlisted-attributes = "report"`, the contract also reports a write of an attribute that no `write-owners` target names on an object of a class its targets cover, under the same allowed writers, and with `unresolved = "report"` such an attribute written on an object of unknown class, and an item stored or deleted on one (`box["k"] = v`), which may be one of the items (`MUT205`, heuristic, contract). With `unlisted-attributes = "inventory"` it also reports the attributes the class body declares and the class's own initializers set, so a table of every attribute of the contract classes can be checked for completeness. With `universe`, the same reports cover the attributes the classes it lists declare, whether or not a target covers the class (`MUT201`). `allowed-writers-marked-by` and `allowed-writers-decorated-by` restrict the functions `allowed-writers` may name to the ones a list or a decorator marks, and `lint.inherited-contract-entries` reports a `Class.attr` entry declared only on a base class ([Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)).
 
 A `write-owners` or `read-owners` target can also name a name of a module's namespace: `app.api:run` is the `run` that `app.api` binds, and `app.api:*` every name it binds. An assignment, `del`, `setattr`, or `delattr` through the module object, and a store in a function that declares the name `global`, write it; `app.api.LIMIT`, `getattr(api, "LIMIT")`, and an import of the name with each use of what it binds read it ([Names of a module's namespace](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace); `MUT201`, `MUT203`, heuristic, contract). A `write-owners` target also names an attribute of a module or class outside the project by its full name, such as `sys.stdin`, `pathlib.Path.*`, or the entries `sys.modules["app.*"]`, so one contract keeps tests from patching them ([Symbols outside the project](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). A target without a key, such as `os.environ`, counts every change of the mapping in place: item stores and `del`, `os.environ.update(...)`, `pop`, `setdefault`, `clear`, and `popitem`, so `targets = ["os.environ"]` with `allowed-writers = ["app.cli:main"]` names the one function that sets environment variables. A patch call writes what it replaces, as the assignment it stands for: `monkeypatch.setattr(api, "run", f)`, `monkeypatch.setattr("pkg.api.run", f)`, `mock.patch("pkg.api.run")` in a `with` or as a decorator, `mocker.patch.object(api.Client, "send")`, `monkeypatch.setitem(sys.modules, "pkg.api", m)`, `monkeypatch.setenv("DEBUG", "1")` (writes `os.environ["DEBUG"]`) ([Patch calls](https://heki.koxudaxi.dev/contracts/ownership/#patch-calls); `MUT201`, heuristic, contract). A store or deletion through a project class object writes the class attribute the same way: `Client.send = f`, `setattr(Client, "send", f)`, `del Client.send`, and `delattr(Client, "send")`, through an import or a local (`MUT201`, heuristic, contract).
 
@@ -3376,6 +3376,7 @@ unresolved = "report"
 | `include-overrides` | `false` | `true`: an entry naming a method (`Class.method`, `module:Class.method`) in `allowed-writers`, `forbidden-writers`, and the `exempt-methods` patterns also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions). |
 | `unlisted-dict-keys` | `"ignore"` | `"ignore"` or `"report"`: whether a `__dict__` key of a target's class that no `write-owners` target names is reported when it is written; with `unresolved = "report"`, also on an object of unknown class (`MUT205`). |
 | `unlisted-attributes` | `"ignore"` | `"ignore"`, `"report"`, or `"inventory"`: whether an attribute of a target's class that no `write-owners` target names is reported when it is written (any write but a `__dict__` key, which is `unlisted-dict-keys`'s); with `unresolved = "report"`, also on an object of unknown class (`MUT205`). `"inventory"` also reports the attributes the class body declares and the class's own initializers set. |
+| `universe` | `[]` | Class patterns (subclasses included, so no `+` suffix): with `unlisted-attributes = "report"` or `"inventory"`, each attribute one of these classes declares itself that no `write-owners` target names is reported (`MUT201`), and a `targets` entry of the contract that names none of these classes is an [entry that matches nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing). See [Unlisted attributes of a universe](https://heki.koxudaxi.dev/contracts/ownership/#unlisted-attributes-of-a-universe). |
 
 A container entry (`Class.attr["key"]`):
 
@@ -3574,6 +3575,32 @@ A class covered by the targets includes its subclasses, whose own declarations c
 class the targets do not cover is not inventoried. Methods and nested classes, dunder names
 (`__slots__`), an attribute some target of any contract names, and writes by allowed writers are
 not reported. Writes of an object the writer just built (`fresh-objects`) stay allowed.
+
+### Unlisted attributes of a universe
+
+A project that keeps one table of the attributes of a set of classes can ask for every attribute
+those classes declare that the table lacks. `universe` lists the classes; with
+`unlisted-attributes = "report"` or `"inventory"`, `MUT201` reports, at its declaration, each
+attribute a universe class declares itself (a class body name, or an attribute the class's own
+initializer sets on `self`, or by a constant `setattr`) that no target of any `write-owners`
+contract names:
+
+```toml
+[[tool.heki.write-owners]]
+name = "fields"
+universe = ["pkg.model.Field"]
+unlisted-attributes = "report"
+targets = ["pkg.model.Field.listed"]
+allowed-writers = ["pkg.model.Field.__init__"]
+```
+
+An attribute a base class outside the universe declares is not reported, and a declaration in
+a subclass of a universe class counts as the subclass's own. An attribute declared in the class
+body and again in `__init__` is reported at each declaration. A declaration is reported once, by
+the first contract whose universe holds the class. A `targets` entry of such a contract is judged
+on the classes of its family that the universe holds: one that names none of them, or an
+attribute none of them has, is an entry that matches nothing. A write of an unlisted attribute
+outside the initializer is reported as with `unlisted-attributes = "report"` alone.
 
 With `unresolved = "report"`, `MUT205` reports:
 
