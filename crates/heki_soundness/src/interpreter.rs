@@ -573,6 +573,17 @@ impl<'a> FnCtx<'a> {
             {
                 self.elems_of(st, *obj)
             }
+            // `list.pop` returns one of the list's elements.
+            InstKind::MethodCall { recv, method, .. }
+                if method == "pop" && st.exact_type(*recv) == Some(BuiltinKind::List) =>
+            {
+                self.elems_of(st, *recv)
+            }
+            // The operator of two exact builtins of one kind each is the builtin's own.
+            InstKind::BinOp { op, lhs, rhs, .. } => {
+                let kind = |v| self.possible_kinds_depth(st, v, depth + 1)?.single();
+                binop_result(*op, kind(*lhs)?, kind(*rhs)?).map(KindMask::of)
+            }
             _ => None,
         }
     }
@@ -798,8 +809,13 @@ impl<'a> FnCtx<'a> {
             }
             InstKind::AllocBuiltin { dst, kind, elems } => {
                 let mut kinds = ElemKinds::Known(KindMask::EMPTY);
-                for &e in elems {
-                    kinds = kinds.join(self.value_kinds(st, e));
+                for (i, &e) in elems.iter().enumerate() {
+                    // `*xs` adds the elements of `xs`, not `xs` itself.
+                    kinds = kinds.join(if self.f.is_starred(*dst, i) {
+                        self.iterable_elems(st, e)
+                    } else {
+                        self.value_kinds(st, e)
+                    });
                 }
                 for &e in elems {
                     st.mark_escaped(e, EscapeWitness::StoredInContainerOrAttr(span), span);

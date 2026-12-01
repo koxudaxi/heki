@@ -1564,7 +1564,25 @@ const COUNTEREXAMPLES: &[Expect] = &[
             ),
         )],
     ),
+    (
+        "cx_front_insert_cleared",
+        &[("OPT121", V::Blocked(RELEASED_IN_OTHER_ORDER))],
+    ),
+    (
+        "cx_popped_then_cleared",
+        &[("OPT120", V::Blocked(RELEASED_IN_OTHER_ORDER))],
+    ),
+    (
+        "cx_left_with_items",
+        &[("OPT120", V::Blocked(RELEASED_IN_OTHER_ORDER))],
+    ),
+    (
+        "cx_released_before_new_list",
+        &[("OPT121", V::Blocked(RELEASED_IN_OTHER_ORDER))],
+    ),
 ];
+
+const RELEASED_IN_OTHER_ORDER: &str = "EvalOrderPreserved(release): a `list` releases the items it still holds from the last to the first and a `collections.deque` from the first to the last, and an item of `q`";
 
 #[test]
 fn counterexamples_found_in_m8_stay_unrewritten() {
@@ -1579,7 +1597,7 @@ fn counterexamples_found_in_m8_stay_unrewritten() {
     let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
     assert!(stderr.contains("Fixed 0 issue(s)"), "{stderr}");
     assert_eq!(p.read("cases.py"), original);
-    assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 50/50"));
+    assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 54/54"));
 }
 
 // ======================================================================== module-level facts
