@@ -150,7 +150,7 @@ fn fix_without_applicable_fixes_reports_as_check_does() {
         "a.py",
         "def sd_membership(probes):\n    allowed = list(range(0, 50, 3))\n    hits = []\n    for p in range(probes):\n        if p in allowed:\n            hits.append(p)\n    return hits\n",
     );
-    for format in ["text", "json"] {
+    for format in ["full", "json"] {
         let (code, stdout, stderr) = p.check(&["--output-format", format]);
         assert_eq!(code, 1, "{stderr}");
         assert!(stdout.contains("OPT"), "{stdout}");
