@@ -37,7 +37,8 @@ pub(crate) fn selectors(args: &AnalysisArgs) -> Selectors {
         select: args.select.clone(),
         extend_select: args.extend_select.clone(),
         ignore: args.ignore.clone(),
-        heuristic: args.heuristic.value(),
+        heuristic: args.modes.heuristic(),
+        preview: args.modes.preview(),
         size_dependent_rewrites: false,
     }
 }
@@ -141,6 +142,7 @@ pub(crate) fn read(
         ..ProjectOptions::default()
     })?;
     let selection = selection(selectors, &project)?;
+    warn_each(format, selection.warnings());
     let snapshot = snapshot_for(
         &selection,
         &project.env.root,
@@ -640,9 +642,14 @@ impl Touched {
 
     /// Warn once about the given paths that name no analyzed file.
     pub(crate) fn warn(&self, format: OutputFormat) {
-        for sentence in self.unmatched() {
-            log!(format, "warning: {sentence}");
-        }
+        warn_each(format, self.unmatched());
+    }
+}
+
+/// Print each of `sentences` as a warning of a run in `format`.
+pub(crate) fn warn_each(format: OutputFormat, sentences: Vec<String>) {
+    for sentence in sentences {
+        log!(format, "warning: {sentence}");
     }
 }
 

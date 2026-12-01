@@ -122,6 +122,9 @@ pub enum Activation {
     /// Selected as an exact `Default` rule is, whatever its certainty: it reports only what a
     /// declared contract asks for, so declaring the contract is what selects it.
     Contract,
+    /// A candidate for the default set: with `lint.preview` it is selected as a `Default` rule
+    /// is, and without it not at all, not even by its exact code or name.
+    Preview,
 }
 
 impl Activation {
@@ -131,8 +134,22 @@ impl Activation {
             Self::Default => "default",
             Self::OptIn => "opt-in",
             Self::Contract => "contract",
+            Self::Preview => "preview",
         }
     }
+}
+
+/// How settled a rule is, as `heki rule --output-format json` writes it (`stage`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Stage {
+    /// Its behavior is settled.
+    Stable,
+    /// Its behavior is settled, and it is a candidate for the default set
+    /// ([`Activation::Preview`]).
+    Preview,
+    /// Its behavior may still change ([`experimental`]).
+    Experimental,
 }
 
 /// What `heki rule` knows about a rule.
@@ -170,12 +187,31 @@ pub struct RuleMeta {
 
 impl RuleMeta {
     /// Whether the rule runs without being named: in the default selection and for a prefix or
-    /// `ALL`. `heuristic` is `lint.heuristic`.
-    pub const fn runs_unnamed(&self, heuristic: bool) -> bool {
+    /// `ALL`. `heuristic` is `lint.heuristic` and `preview` is `lint.preview`.
+    pub const fn runs_unnamed(&self, heuristic: bool, preview: bool) -> bool {
+        let default = heuristic || matches!(self.certainty, Certainty::Exact);
         match self.activation {
-            Activation::Default => heuristic || matches!(self.certainty, Certainty::Exact),
+            Activation::Default => default,
+            Activation::Preview => preview && default,
             Activation::Contract => true,
             Activation::OptIn => false,
+        }
+    }
+
+    /// Whether the rule runs when `select` or `extend-select` names its code or name: a preview
+    /// rule only with `lint.preview` (`preview`).
+    pub const fn runs_named(&self, preview: bool) -> bool {
+        preview || !matches!(self.activation, Activation::Preview)
+    }
+
+    /// The rule's stage: experimental while the registry lists it ([`experimental`]).
+    pub fn stage(&self) -> Stage {
+        if experimental::experimental_rule(self.code).is_some() {
+            Stage::Experimental
+        } else if self.activation == Activation::Preview {
+            Stage::Preview
+        } else {
+            Stage::Stable
         }
     }
 
@@ -185,7 +221,7 @@ impl RuleMeta {
     /// `select` / `extend-select` names its code or name (`named`), or for a contract rule.
     pub const fn shows_heuristic_reports(&self, named: bool, heuristic: bool) -> bool {
         match self.activation {
-            Activation::Default => {
+            Activation::Default | Activation::Preview => {
                 heuristic || named || matches!(self.certainty, Certainty::Heuristic)
             }
             Activation::OptIn | Activation::Contract => true,
@@ -208,6 +244,11 @@ impl RuleMeta {
                 "It runs only when `select` or `extend-select` names its code or name."
             }
             Activation::Contract => "It runs when its contract is declared.",
+            Activation::Preview => {
+                "It runs only with `lint.preview = true` (`--preview`): then when `select` or \
+                 `extend-select` names its code or name, and with `lint.heuristic = true` \
+                 (`--heuristic`) also by default and for its prefixes and `ALL`."
+            }
         };
         Some(format!(
             "This rule is heuristic: a premise of its claim can be open (\"What a report \
@@ -2659,7 +2700,7 @@ mod registry_tests {
             activation,
             ..*find_rule("EFF102").unwrap()
         };
-        use Activation::{Contract, OptIn};
+        use Activation::{Contract, OptIn, Preview};
         use Certainty::{Exact, Heuristic};
         let on = Activation::Default;
         // Whether it runs without being named, and whether it shows its heuristic reports when
@@ -2671,11 +2712,38 @@ mod registry_tests {
             (Heuristic, Contract, true, true, true),
             (Exact, OptIn, false, false, true),
             (Heuristic, OptIn, false, false, true),
+            (Exact, Preview, true, true, false),
+            (Heuristic, Preview, false, true, true),
         ] {
             let r = rule(certainty, activation);
+            // A preview rule runs as a default one with `lint.preview`, and never without it.
+            let preview = activation == Preview;
             assert_eq!(
-                (r.runs_unnamed(false), r.runs_unnamed(true)),
+                (r.runs_unnamed(false, true), r.runs_unnamed(true, true)),
                 (plain, with_heuristic),
+                "{certainty:?} {activation:?}"
+            );
+            assert_eq!(
+                (r.runs_unnamed(false, false), r.runs_unnamed(true, false)),
+                if preview {
+                    (false, false)
+                } else {
+                    (plain, with_heuristic)
+                },
+                "{certainty:?} {activation:?}"
+            );
+            assert_eq!(
+                (r.runs_named(false), r.runs_named(true)),
+                (!preview, true),
+                "{certainty:?} {activation:?}"
+            );
+            assert_eq!(
+                r.stage(),
+                if preview {
+                    Stage::Preview
+                } else {
+                    Stage::Stable
+                },
                 "{certainty:?} {activation:?}"
             );
             assert_eq!(
@@ -2691,6 +2759,18 @@ mod registry_tests {
                 r.heuristic_note().is_some(),
                 certainty == Heuristic,
                 "{certainty:?} {activation:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_preview_rule_is_not_experimental() {
+        // Preview says the behavior is settled; experimental says it may still change.
+        for r in CORE_RULES {
+            assert!(
+                r.activation != Activation::Preview || r.stage() == Stage::Preview,
+                "{} is preview and experimental",
+                r.code
             );
         }
     }

@@ -195,10 +195,6 @@ fn check_options(args: &AnalysisArgs) -> Vec<String> {
     if let Some(version) = &args.target_version {
         option("--target-version", version.clone());
     }
-    match args.heuristic.value() {
-        Some(true) => words.push("--heuristic".to_owned()),
-        Some(false) => words.push("--no-heuristic".to_owned()),
-        None => {}
-    }
+    words.extend(args.modes.words());
     words
 }

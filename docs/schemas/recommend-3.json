@@ -40,6 +40,11 @@
           "const": "contract",
           "description": "Selected as an exact `Default` rule is, whatever its certainty: it reports only what a\ndeclared contract asks for, so declaring the contract is what selects it.",
           "type": "string"
+        },
+        {
+          "const": "preview",
+          "description": "A candidate for the default set: with `lint.preview` it is selected as a `Default` rule\nis, and without it not at all, not even by its exact code or name.",
+          "type": "string"
         }
       ]
     },

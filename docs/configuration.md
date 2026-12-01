@@ -284,6 +284,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task) | Rule → `"error"` or `"warning"`. It changes the output and the SARIF level. By default only exact errors make `heki check` fail: a heuristic report counts as a warning, whatever its severity; `fail-on = "warning"` makes warnings and heuristic reports fail it too. |
 | `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: `test_*` functions and the functions nested in them, `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
 | `heuristic` | `false` | Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`, as the exact rules do. `--heuristic` and `--no-heuristic` override it. |
+| `preview` | `false` | Whether the preview rules run, as the rules on by default do. Without it a preview rule does not run even when its code or name is selected. `--preview` and `--no-preview` override it. |
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report counts as a warning, whatever its severity: it can be wrong about the code, so at `"error"` only exact errors fail the run. Warnings and heuristic reports are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](contracts/index.md#failing-on-a-contract) fails the run at either value. |
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier and severity, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](contracts/index.md#failing-on-a-contract) on a contract, it leaves `fail-on`, the severities, and the tiers as they are, and a report a [baseline](adoption.md#ratchet-baselines) records or an inline [suppression](#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, the baseline entries that matched none, and the exempting decorators that hid none. See [Unused suppressions](#unused-suppressions). |
@@ -298,9 +299,14 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error.
 - Every rule is exact or heuristic ([Rule Precision](precision.md)). The defaults, a prefix, and
   `ALL` enable the exact rules that are not opt-in, and the contract rules; with
-  `heuristic = true` they also enable the heuristic rules that are not opt-in, as Ruff's
-  `preview` does. Its code or name enables a
-  heuristic rule either way.
+  `heuristic = true` they also enable the heuristic rules that are not opt-in. Its code or name
+  enables a heuristic rule either way.
+- A rule is `stable`, `preview`, or `experimental` (its `stage` in
+  `heki rule --output-format json`). An experimental rule's behavior may still change
+  ([Experimental Features](experimental.md)). A preview rule's behavior is stable, and it is a
+  candidate for the default set: it runs only with `preview = true`, then as a rule on by
+  default does, as Ruff's `lint.preview`. Without it, a `select` or `extend-select` entry that
+  would select only preview rules has no effect, and `heki check` warns about it.
 - An exact rule's report that did not establish every premise of its claim (an `OPT` report
   whose rewrite is not proven) is heuristic, and is shown where a heuristic rule would run: with
   `heuristic = true`, or when its code or name is selected.

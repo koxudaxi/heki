@@ -115,6 +115,12 @@ Options:
       --no-heuristic
           Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
 
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
 
@@ -246,6 +252,12 @@ Options:
 
       --no-heuristic
           Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
+
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -462,6 +474,12 @@ Options:
       --no-heuristic
           Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
 
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
 
@@ -554,6 +572,12 @@ Options:
 
       --no-heuristic
           Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
+
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`

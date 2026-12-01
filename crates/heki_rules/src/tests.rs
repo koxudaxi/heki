@@ -103,6 +103,7 @@ fn with_heuristic_rules(select: &[&str]) -> Selectors {
     Selectors {
         select: select.iter().map(|s| (*s).to_owned()).collect(),
         heuristic: Some(true),
+        preview: None,
         ..Selectors::default()
     }
 }
