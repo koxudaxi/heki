@@ -1377,6 +1377,30 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             OPEN,
         ),
         (
+            "a class attribute patched by a decorator",
+            &[(
+                "pkg/hooks.py",
+                "from unittest import mock\n\n\nclass Thing:\n    size = 1\n\n\n@mock.patch(\"pkg.hooks.Thing.size\", 2)\ndef run():\n    pass\n",
+            )],
+            EXACT,
+        ),
+        (
+            "a search path joined into a new list",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef paths(extra):\n    return sys.path + [extra]\n",
+            )],
+            EXACT,
+        ),
+        (
+            "sys.modules handed to a callable instance",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\nclass Hook:\n    def __call__(self, table):\n        return table\n\n\ndef run():\n    hook = Hook()\n    return hook(sys.modules)\n",
+            )],
+            OPEN,
+        ),
+        (
             "a copy of sys.modules only read",
             &[(
                 "pkg/registry.py",
