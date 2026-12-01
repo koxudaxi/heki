@@ -971,14 +971,8 @@ fn hoisting_rules() {
 const NOT_EMPTY: &str = "DequeEquivalentOps(q): `q[1:]` of an empty list is `[]`, but `q.popleft()` raises `IndexError`: only `while q:` right before it proves `q` non-empty";
 
 const DEQUE: &[Expect] = &[
-    (
-        "drain_del",
-        &[("OPT120", V::Fix(&["deque(list(items))", "q.popleft()"]))],
-    ),
-    (
-        "drain_slice",
-        &[("OPT120", V::Fix(&["deque(list(items))", "q.popleft()"]))],
-    ),
+    ("drain_del", RELEASED_120),
+    ("drain_slice", RELEASED_120),
     (
         "drain_slice_after_change",
         &[("OPT120", V::Blocked(NOT_EMPTY))],
@@ -999,13 +993,10 @@ const DEQUE: &[Expect] = &[
         )],
     ),
     ("parameter_queue", &[]),
-    (
-        "drain_then_alias",
-        &[("OPT120", V::Fix(&["deque(list(items))", "q.popleft()"]))],
-    ),
+    ("drain_then_alias", RELEASED_120),
     // The statement text is not `del q[0]` / `q = q[1:]`: rewritten by hand.
-    ("drain_del_parenthesized", &[("OPT120", V::Hand)]),
-    ("drain_slice_parenthesized", &[("OPT120", V::Hand)]),
+    ("drain_del_parenthesized", RELEASED_120),
+    ("drain_slice_parenthesized", RELEASED_120),
     (
         "deque_uses",
         &[("OPT120", V::Fix(&["deque([0])", "q.popleft()"]))],
@@ -1021,22 +1012,13 @@ const DEQUE: &[Expect] = &[
         "deque_more_uses",
         &[("OPT121", V::Fix(&["deque([5, 4, 3])", "q.appendleft(i)"]))],
     ),
-    (
-        "extended_by_builtins",
-        &[("OPT120", V::Fix(&["deque(range(n))", "q.popleft()"]))],
-    ),
+    ("extended_by_builtins", RELEASED_120),
     (
         "caught_errors",
         &[("OPT120", V::Fix(&["deque(range(n))", "q.popleft()"]))],
     ),
-    (
-        "alias_after_site",
-        &[("OPT120", V::Fix(&["deque([1, 2, 3])", "q.popleft()"]))],
-    ),
-    (
-        "formatted_items",
-        &[("OPT120", V::Fix(&["deque(list(items))", "q.popleft()"]))],
-    ),
+    ("alias_after_site", RELEASED_120),
+    ("formatted_items", RELEASED_120),
     (
         "middle_index",
         &[(
@@ -1140,31 +1122,16 @@ const DEQUE: &[Expect] = &[
             V::Blocked("DequeEquivalentOps(q): `s` is also bound to another object at line 373:"),
         )],
     ),
-    (
-        "alias_of_queue_only",
-        &[("OPT121", V::Fix(&["deque([])", "q.appendleft(x)"]))],
-    ),
-    (
-        "alias_maybe_unbound",
-        &[("OPT121", V::Fix(&["deque([])", "q.appendleft(x)"]))],
-    ),
+    ("alias_of_queue_only", RELEASED_121),
+    ("alias_maybe_unbound", RELEASED_121),
     ("dict_pop", &[]),
     ("dict_del", &[]),
     ("bounded", &[]),
     // A small display the loop only drains, a list rebuilt in every iteration: not profitable.
     ("drained_small", &[]),
     ("rebuilt_per_iteration", &[]),
-    (
-        "drain_and_test",
-        &[("OPT120", V::Fix(&["deque(list(items))", "q.popleft()"]))],
-    ),
-    (
-        "annotated_queue",
-        &[(
-            "OPT120",
-            V::Fix(&["deque(list(items))", "q.popleft()", "deque[int]"]),
-        )],
-    ),
+    ("drain_and_test", RELEASED_120),
+    ("annotated_queue", RELEASED_120),
     (
         "fill_front_with_comment",
         &[(
@@ -1600,7 +1567,9 @@ fn counterexamples_found_in_m8_stay_unrewritten() {
     assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 54/54"));
 }
 
-const RELEASED: &[(&str, V)] = &[("OPT120", V::Blocked(RELEASED_IN_OTHER_ORDER))];
+const RELEASED_120: &[(&str, V)] = &[("OPT120", V::Blocked(RELEASED_IN_OTHER_ORDER))];
+
+const RELEASED_121: &[(&str, V)] = &[("OPT121", V::Blocked(RELEASED_IN_OTHER_ORDER))];
 
 const POPPED_ITEMS: &str = r#"
 class Released:
@@ -1671,18 +1640,18 @@ fn release_order_needs_the_kind_of_every_item() {
         "sound_release_popped",
         &[("cases.py", POPPED_ITEMS)],
         &[
-            ("popped_then_rebound", RELEASED),
-            ("popped_then_replaced", RELEASED),
-            ("popped_then_cleared", RELEASED),
-            ("sum_with_unknown", RELEASED),
-            ("starred_objects", RELEASED),
+            ("popped_then_rebound", RELEASED_120),
+            ("popped_then_replaced", RELEASED_120),
+            ("popped_then_cleared", RELEASED_120),
+            ("sum_with_unknown", RELEASED_120),
+            ("starred_objects", RELEASED_120),
         ],
         false,
     );
     check_module(
         "sound_release_builtins_imported",
         &[("cases.py", DRAIN), ("helpers.py", "import builtins\n")],
-        &[("drain", RELEASED)],
+        &[("drain", RELEASED_120)],
         false,
     );
 }
@@ -1734,7 +1703,7 @@ fn dynamic_module_namespaces_distrust_builtins_and_imports() {
         ("drain_list", &[]),
         // `range` may name something else by the time the function runs, so the kinds of the
         // items the list releases are unknown.
-        ("drain", RELEASED),
+        ("drain", RELEASED_120),
     ];
     // A module-level `exec` (an A1 hazard of the module body), a star import, `globals()`.
     for (i, head) in [
