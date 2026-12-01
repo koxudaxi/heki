@@ -427,11 +427,11 @@ impl Entry {
         }
     }
 
-    /// The keys the entry sets but its name and subjects: entries with the same ones merge into
-    /// one block.
+    /// The keys the entry sets but its name, its subjects, and `unresolved`: entries with the
+    /// same ones, the same allowances, merge into one block ([`Block::of`] sets `unresolved`).
     fn merge_key(&self) -> String {
         let mut keys = self.keys();
-        for key in ["name", "targets", "scopes"] {
+        for key in ["name", "targets", "scopes", "unresolved"] {
             keys.remove(key);
         }
         serde_json::Value::Object(keys).to_string()
@@ -1675,6 +1675,9 @@ impl Block {
         shown: &dyn Fn(&Path) -> String,
     ) -> Self {
         let mut entry = members[0].candidate.entry.clone();
+        // A member of medium confidence may leave accesses of unknown class unseen: the block
+        // reports them only when every member does.
+        entry.set_unresolved(members.iter().all(|m| m.candidate.entry.reports_unresolved()));
         let mut subjects: Vec<String> = Vec::new();
         let mut seen = Seen::default();
         let mut classes: BTreeMap<String, Vec<String>> = BTreeMap::new();
