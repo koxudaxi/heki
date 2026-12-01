@@ -1676,11 +1676,13 @@ impl Workspace {
                 }
                 Source::Unreadable(_) => {
                     speculated.clear();
+                    wave = 1;
                     queue.extend(self.unreadable(&path));
                     None
                 }
                 Source::Gone => {
                     speculated.clear();
+                    wave = 1;
                     queue.extend(self.remove(&path));
                     None
                 }
