@@ -1020,6 +1020,52 @@ impl BaselineKey {
     }
 }
 
+impl BaselineKey {
+    /// Whether this key, of an unresolved code, may be the report of `resolved`, of the resolved
+    /// code of its family, before heki resolved it: in the same function, naming the target of
+    /// `resolved` or its member.
+    fn may_resolve_to(&self, resolved: &BaselineKey) -> bool {
+        self.path == resolved.path
+            && self.qualname == resolved.qualname
+            && (self.target == resolved.target || self.target == resolved.member())
+    }
+
+    /// The member the target names: the last name of its dotted path, without the arguments
+    /// a target may require (`plain` for `m.plain(kind=True)`).
+    fn member(&self) -> &str {
+        let name = (self.target.split_once('(')).map_or(self.target.as_str(), |(name, _)| name);
+        name.rsplit_once('.').map_or(name, |(_, member)| member)
+    }
+}
+
+/// The codes a Ratchet baseline matches as one family, which the rules declare: each code of
+/// reports heki could not resolve with the code its reports take once heki resolves them
+/// (`MUT207` with `MUT204`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeFamilies {
+    /// The resolved code of each unresolved code.
+    resolved: BTreeMap<String, String>,
+}
+
+impl<'a> FromIterator<(&'a str, &'a str)> for CodeFamilies {
+    /// The families of the pairs of an unresolved code and its resolved code.
+    fn from_iter<I: IntoIterator<Item = (&'a str, &'a str)>>(pairs: I) -> Self {
+        let resolved = (pairs.into_iter())
+            .map(|(unresolved, resolved)| (unresolved.to_owned(), resolved.to_owned()))
+            .collect();
+        Self { resolved }
+    }
+}
+
+impl CodeFamilies {
+    /// The unresolved code of the family whose resolved code is `code`.
+    fn unresolved_of(&self, code: &str) -> Option<&str> {
+        (self.resolved.iter())
+            .find(|(_, resolved)| *resolved == code)
+            .map(|(unresolved, _)| unresolved.as_str())
+    }
+}
+
 impl std::fmt::Display for BaselineKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if !self.is_group() {
@@ -1179,6 +1225,10 @@ pub struct RatchetBaseline {
     pub counts: BTreeMap<BaselineKey, Tally>,
     pub version: BaselineVersion,
     pub groups: BaselineGroups,
+    /// The codes whose entries match each other's reports ([`Self::with_families`]); no part
+    /// of the file.
+    #[serde(skip)]
+    pub families: CodeFamilies,
 }
 
 /// The groups of a baseline of version 4: each says why its entries are allowed. They are no
@@ -1484,7 +1534,15 @@ impl RatchetBaseline {
             counts: counts.into_iter().filter(|(_, c)| c.count > 0).collect(),
             version: BaselineVersion::V5,
             groups: BaselineGroups::default(),
+            families: CodeFamilies::default(),
         }
+    }
+
+    /// This baseline matching the codes of each of `families` as one family: an entry of either
+    /// code holds the reports of the other at its site ([`BaselineKey::may_resolve_to`]), and
+    /// the entries of a family at one site share their allowance ([`Self::key_of`]).
+    pub fn with_families(self, families: CodeFamilies) -> Self {
+        Self { families, ..self }
     }
 
     /// This baseline rewritten to allow `counts` ([`Self::from_counts`]), each entry in the group
@@ -1548,7 +1606,7 @@ impl RatchetBaseline {
             regressions: self.regressions(current),
             stale_entries: Vec::new(),
         };
-        for (key, &allowed) in &self.counts {
+        for (key, allowed) in self.family_counts() {
             let found = key.found_in(current);
             let (stale, within) = if key.is_group() {
                 let members = key.members();
@@ -1563,7 +1621,7 @@ impl RatchetBaseline {
             };
             if stale {
                 out.stale_entries.push(StaleEntry {
-                    key: key.clone(),
+                    key,
                     allowed,
                     found,
                     within,
@@ -1576,6 +1634,7 @@ impl RatchetBaseline {
     /// The regressions of [`Self::compare`]: the keys of `current` past their entries. Each key
     /// looks up its own entry, and a group the entries of its rule sharing a module with it.
     fn regressions(&self, current: &BTreeMap<BaselineKey, Tally>) -> Vec<Regression> {
+        let allowances = self.family_counts();
         let mut out = Vec::new();
         for (key, &cur) in current {
             // A group is held by its modules: its rule has one tier (`IMP101` is heuristic), so
@@ -1593,7 +1652,7 @@ impl RatchetBaseline {
                 }
                 continue;
             }
-            let allowed = self.counts.get(key).copied().unwrap_or_default();
+            let allowed = allowances.get(key).copied().unwrap_or_default();
             if allowed.exceeded_by(cur) {
                 out.push(Regression {
                     key: key.clone(),
@@ -1614,30 +1673,87 @@ impl RatchetBaseline {
         entry.key.is_group() || entry.allowed.shrinks_to(found, self.version)
     }
 
-    /// The key this baseline holds the report `d` under: its own, or, for a report of a name an
+    /// The entry of this baseline the report `d` comes from: its own; for a report of a name an
     /// import takes (`Diagnostic::key_module`) that this baseline has no entry for, the entry of
-    /// the module, as baselines wrote it before reports named the import.
-    pub fn key_of(&self, d: &Diagnostic, path: String) -> BaselineKey {
+    /// the module, as baselines wrote it before reports named the import; else the entry of the
+    /// other code of its family it matches ([`Self::counterpart_entry`]); else its own key, of
+    /// no entry.
+    fn entry_of(&self, d: &Diagnostic, path: String) -> BaselineKey {
         let key = baseline_key(d, path, self.version);
-        match &d.key_module {
-            Some(module) if !self.counts.contains_key(&key) => {
-                let of_module = BaselineKey {
-                    target: module.clone(),
-                    ..key.clone()
-                };
-                if self.counts.contains_key(&of_module) {
-                    of_module
-                } else {
-                    key
-                }
-            }
-            _ => key,
+        if self.counts.contains_key(&key) {
+            return key;
         }
+        if let Some(module) = &d.key_module {
+            let of_module = BaselineKey {
+                target: module.clone(),
+                ..key.clone()
+            };
+            if self.counts.contains_key(&of_module) {
+                return of_module;
+            }
+        }
+        self.counterpart_entry(&key).unwrap_or(key)
     }
 
-    /// The entry of this baseline ([`Self::key_of`]) that each key of `diags` in the written
+    /// The entry of the other code of the family of `key` at its site that `key` matches: for a
+    /// key of a resolved code, the entry of the unresolved code it may have been; for a key of an
+    /// unresolved code, the first entry of the resolved code it may become.
+    fn counterpart_entry(&self, key: &BaselineKey) -> Option<BaselineKey> {
+        if let Some(resolved) = self.families.resolved.get(&key.rule_code) {
+            let first = BaselineKey {
+                rule_code: resolved.clone(),
+                target: String::new(),
+                ..key.clone()
+            };
+            let entry = (self.counts.range(first..).map(|(entry, _)| entry))
+                .take_while(|entry| entry.path == key.path && entry.qualname == key.qualname)
+                .find(|entry| entry.rule_code == *resolved && key.may_resolve_to(entry))?;
+            return Some(entry.clone());
+        }
+        self.unresolved_entry(key)
+    }
+
+    /// The entry of the unresolved code of the family of `key`, of a resolved code, that may be
+    /// its report before heki resolved it.
+    fn unresolved_entry(&self, key: &BaselineKey) -> Option<BaselineKey> {
+        let unresolved = self.families.unresolved_of(&key.rule_code)?;
+        [key.target.as_str(), key.member()]
+            .into_iter()
+            .map(|target| BaselineKey {
+                rule_code: unresolved.to_owned(),
+                target: target.to_owned(),
+                ..key.clone()
+            })
+            .find(|entry| self.counts.contains_key(entry))
+    }
+
+    /// The entry that holds the allowance of the family of `entry` at its site: the entry of the
+    /// unresolved code a resolved entry matches, else `entry` itself.
+    fn family_entry(&self, entry: BaselineKey) -> BaselineKey {
+        self.unresolved_entry(&entry).unwrap_or(entry)
+    }
+
+    /// The allowances of this baseline per key of the comparison: those of the entries of a
+    /// family at one site added up under its entry ([`Self::family_entry`]).
+    fn family_counts(&self) -> BTreeMap<BaselineKey, Tally> {
+        let mut out: BTreeMap<BaselineKey, Tally> = BTreeMap::new();
+        for (entry, &allowed) in &self.counts {
+            let tally = out.entry(self.family_entry(entry.clone())).or_default();
+            *tally = *tally + allowed;
+        }
+        out
+    }
+
+    /// The key a comparison counts the report `d` under: the entry it comes from
+    /// ([`Self::entry_of`]), or the entry holding the allowance of that entry's family.
+    pub fn key_of(&self, d: &Diagnostic, path: String) -> BaselineKey {
+        self.family_entry(self.entry_of(d, path))
+    }
+
+    /// The entry of this baseline ([`Self::entry_of`]) that each key of `diags` in the written
     /// format comes from, where the two differ: the entry of a module, for the reports of the
-    /// names it covers, which `--update-baseline` writes per name.
+    /// names it covers, which `--update-baseline` writes per name, and the entry of the other
+    /// code of a report's family, which it writes under the report's code.
     pub fn entries_of(
         &self,
         diags: &[Diagnostic],
@@ -1647,7 +1763,7 @@ impl RatchetBaseline {
             .filter_map(|d| {
                 let path = key_path(&d.path);
                 let written = baseline_key(d, path.clone(), BaselineVersion::V3);
-                let entry = self.key_of(d, path);
+                let entry = self.entry_of(d, path);
                 (entry != written).then_some((written, entry))
             })
             .collect()
@@ -1722,7 +1838,10 @@ impl RatchetBaseline {
             keys.contains(entry) || (entry.is_group() && keys.iter().any(|k| entry.holds(k)))
         };
         (self.counts.keys())
-            .filter(|entry| holds(entry, &never) && !holds(entry, &ordinary))
+            .filter(|entry| {
+                let family = self.family_entry((*entry).clone());
+                holds(&family, &never) && !holds(&family, &ordinary)
+            })
             .cloned()
             .collect()
     }
@@ -1814,6 +1933,7 @@ impl RatchetBaseline {
             counts,
             version,
             groups,
+            families: CodeFamilies::default(),
         })
     }
 
@@ -2050,6 +2170,7 @@ mod tests {
             counts: BTreeMap::from([(k1.clone(), sites(1, 0)), (k2.clone(), sites(2, 0))]),
             version: BaselineVersion::V3,
             groups: BaselineGroups::default(),
+            families: CodeFamilies::default(),
         };
         let current = BTreeMap::from([(k1.clone(), sites(2, 0)), (k2.clone(), sites(1, 0))]);
         let cmp = baseline.compare(&current);
@@ -2081,6 +2202,7 @@ mod tests {
                 counts: BTreeMap::from([(k.clone(), allowed)]),
                 version,
                 groups: BaselineGroups::default(),
+                families: CodeFamilies::default(),
             };
             let cmp = baseline.compare(&BTreeMap::from([(k.clone(), found)]));
             (!cmp.regressions.is_empty(), !cmp.stale_entries.is_empty())

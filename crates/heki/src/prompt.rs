@@ -11,7 +11,7 @@ use crate::check::{
 };
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
-use heki_diagnostics::{Diagnostic, RatchetBaseline, Stylesheet, render};
+use heki_diagnostics::{Diagnostic, Stylesheet, render};
 use heki_env::{HekiConfig, Severity};
 use heki_rules::project::{CommandPaths, Facts, ProjectEnv, baseline_key};
 use heki_rules::{
@@ -168,7 +168,7 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     let project = &indexed.project;
     let baseline = baseline_path(&args.analysis, &project.env);
     if let Some(path) = &baseline {
-        RatchetBaseline::load(path, heki_rules::reports_groups)?
+        heki_rules::load_baseline(path)?
             .keep_regressions(&mut diags, &baseline_key(&project.files));
     }
     let touched = Touched::of_run(args, &paths, project)?;

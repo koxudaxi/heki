@@ -1079,9 +1079,7 @@ fn report(
     // `--update-baseline` records the current findings into a missing baseline, and otherwise
     // only lets it shrink: it compares like a check first.
     let recorded = match &baseline_path {
-        Some(bp) if !args.update_baseline || bp.exists() => {
-            Some(RatchetBaseline::load(bp, heki_rules::reports_groups)?)
-        }
+        Some(bp) if !args.update_baseline || bp.exists() => Some(heki_rules::load_baseline(bp)?),
         _ => None,
     };
     // A contract with `baseline = "never"` lists every allowed site itself: no entry may hold only

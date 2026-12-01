@@ -9,7 +9,7 @@ use crate::check::{
 };
 use crate::{InspectArgs, OutputFormat, ReportFormat};
 use anyhow::{Context, Result};
-use heki_diagnostics::{Diagnostic, RatchetBaseline, path_text};
+use heki_diagnostics::{Diagnostic, path_text};
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{Docs, Problem};
 use heki_rules::import_view::{ImportsFailure, imports_report, render_imports_text};
@@ -629,7 +629,7 @@ fn with_baseline(
     let Some(path) = baseline_path(&args.analysis, &indexed.project.env) else {
         return Ok(diags.into_iter().map(|d| (d, None)).collect());
     };
-    let baseline = RatchetBaseline::load(&path, heki_rules::reports_groups)?;
+    let baseline = heki_rules::load_baseline(&path)?;
     let regressed = regressed(&baseline, &diags, &indexed.project.files);
     Ok(diags
         .into_iter()

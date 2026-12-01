@@ -10701,7 +10701,62 @@ fn steps_mut110_reexports() -> Vec<Step> {
     steps_from(steps_mut110(), MUT110_SPLIT)
 }
 
+const FAMILY_SEAL: &str = "class Seal:\n    def break_open(self) -> None:\n        pass\n";
+const FAMILY_OPEN: &str = "def open_it(s):\n    s.break_open()\n";
+const FAMILY_OPEN_TYPED: &str =
+    "from pkg.family_seal import Seal\n\n\ndef open_it(s: Seal):\n    s.break_open()\n";
+
+/// A Ratchet baseline entry of a call on an object of unknown class (`MUT207`) holds the call
+/// once heki resolves it (`MUT204`) in the editor as in `heki check`; a second call on top of
+/// it, or the call in another function, is a regression.
+fn steps_baseline_code_families() -> Vec<Step> {
+    let configured = CONFIG.replace(
+        "[tool.heki.lint]",
+        "[tool.heki]\nbaseline = \"heki-baseline.toml\"\n\n[tool.heki.lint]",
+    );
+    let baseline = "version = 5\nentries = [\n  { rule_code = \"MUT207\", path = \"pkg/family_open.py\", qualname = \"open_it\", target = \"break_open\", heuristic = 1 },\n]\n";
+    vec![
+        Step::new(
+            "a baseline records a call on an object of unknown class",
+            vec![
+                Action::Write("heki-baseline.toml", baseline.to_owned()),
+                Action::Configure(configured),
+                Action::Create("pkg/family_seal.py", FAMILY_SEAL.to_owned()),
+                Action::Create("pkg/family_open.py", FAMILY_OPEN.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/family_open.py", "MUT207")]),
+        Step::new(
+            "the object's class is declared: the resolved call matches the entry",
+            vec![save("pkg/family_open.py", FAMILY_OPEN_TYPED)],
+        )
+        .absent(&[("pkg/family_open.py", "MUT204")]),
+        Step::new(
+            "a second call on top of it",
+            vec![save(
+                "pkg/family_open.py",
+                &format!("{FAMILY_OPEN_TYPED}    Seal().break_open()\n"),
+            )],
+        )
+        .present(&[("pkg/family_open.py", "MUT204")]),
+        Step::new(
+            "the second call moves to another function",
+            vec![save(
+                "pkg/family_open.py",
+                &format!("{FAMILY_OPEN_TYPED}\n\ndef other(s: Seal):\n    s.break_open()\n"),
+            )],
+        )
+        .present(&[("pkg/family_open.py", "MUT204")]),
+        Step::new(
+            "the other function goes: the entry holds the resolved call again",
+            vec![save("pkg/family_open.py", FAMILY_OPEN_TYPED)],
+        )
+        .absent(&[("pkg/family_open.py", "MUT204")]),
+    ]
+}
+
 sessions!(editing, Session::start, {
+    baseline_code_families: steps_baseline_code_families,
     initial_index: steps_initial_index,
     blocking_chain: steps_blocking_chain,
     property_getters: steps_property_getters,
