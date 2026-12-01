@@ -1636,9 +1636,12 @@ impl Workspace {
         // The next files in the queue are re-analyzed side by side against the state before
         // them, then taken one at a time in the queue's order. A refresh that changes what
         // the others read drops the rest, so each outcome is the one-at-a-time outcome; the
-        // next file is then refreshed alone. A wave used to its end doubles the next one.
+        // next file is then refreshed alone. A wave used to its end doubles the next one, up to
+        // twice the threads: a wave holds its files parsed until they are taken, so what it holds
+        // stays a fixed number of files per thread whatever the queue's length.
         let threads = rayon::current_num_threads();
-        let mut speculated: FxHashMap<PathBuf, Speculated> = FxHashMap::default();
+        let most = 2 * threads;
+        let mut speculated: FxHashMap<PathBuf, Option<Speculated>> = FxHashMap::default();
         let mut wave = threads;
         while let Some(path) = queue.pop_first() {
             if wave > 1 && !queue.is_empty() && !speculated.contains_key(&path) {
@@ -1646,10 +1649,12 @@ impl Workspace {
                 let files: Vec<PathBuf> = std::iter::once(&path).chain(next).cloned().collect();
                 speculated = self.speculate(&files, source_of);
             }
+            // A file the wave tried and could not parse is not tried again in it.
+            let in_wave = speculated.remove(&path);
             let outcome = match source_of(&path) {
                 Source::Text(text) => {
-                    let held = (speculated.remove(&path)).filter(|s| s.parsed.source == text);
-                    let speculating = held.is_some();
+                    let speculating = in_wave.is_some();
+                    let held = in_wave.flatten().filter(|s| s.parsed.source == text);
                     let (outcome, quiet) = self.refresh_held(&path, &text, held);
                     if !quiet {
                         speculated.clear();
@@ -1657,7 +1662,7 @@ impl Workspace {
                     if speculating && !quiet {
                         wave = 1;
                     } else if speculated.is_empty() {
-                        wave = wave.saturating_mul(2).max(threads);
+                        wave = (wave * 2).clamp(threads, most);
                     }
                     queue.extend(outcome.affected.iter().cloned());
                     Some(outcome)
@@ -1679,35 +1684,39 @@ impl Workspace {
     }
 
     /// The summary (when the passes hold the file's declarations) and the check of each of
-    /// `files` that reads as text and parses, computed side by side against the current state.
+    /// `files`, computed side by side against the current state; `None` for a file that does not
+    /// read as text or parse.
     fn speculate(
         &self,
         files: &[PathBuf],
         source_of: &dyn Fn(&Path) -> Source,
-    ) -> FxHashMap<PathBuf, Speculated> {
+    ) -> FxHashMap<PathBuf, Option<Speculated>> {
         let mut texts = Vec::new();
         for path in files {
             if let Source::Text(text) = source_of(path) {
                 texts.push((path, text));
             }
         }
-        (texts.into_par_iter())
-            .filter_map(|(path, text)| {
-                let parsed = self.parse(path, &text).ok()?;
-                let (kb, soundness) = (&self.env.kb, Some(&self.env.soundness_kb));
-                let summary =
-                    (self.index).summarize_held(&parsed.input(), kb, soundness, &self.decls);
-                let checked = self.checked(&parsed);
-                Some((
-                    path.clone(),
+        let mut speculated: FxHashMap<PathBuf, Option<Speculated>> = (texts.into_par_iter())
+            .map(|(path, text)| {
+                let speculated = self.parse(path, &text).ok().map(|parsed| {
+                    let (kb, soundness) = (&self.env.kb, Some(&self.env.soundness_kb));
+                    let summary =
+                        (self.index).summarize_held(&parsed.input(), kb, soundness, &self.decls);
+                    let checked = self.checked(&parsed);
                     Speculated {
                         parsed,
                         summary,
                         checked,
-                    },
-                ))
+                    }
+                });
+                (path.clone(), speculated)
             })
-            .collect()
+            .collect();
+        for path in files {
+            speculated.entry(path.clone()).or_insert(None);
+        }
+        speculated
     }
 
     /// Drop a deleted file; returns the files it affects.
