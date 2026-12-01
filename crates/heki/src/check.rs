@@ -18,9 +18,9 @@ use heki_env::{Docs, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedE
 use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::exempted::DecoratorAt;
 use heki_rules::project::{
-    CommandPaths, Facts, FileError, FileErrorKind, Hidden, IndexFacts, Indexed, ParsedFile,
-    Project, ProjectEnv, ProjectOptions, RulesRun, baseline_key, canonical,
-    canonical_allowing_missing, imports_left_out, paths_leave_out, rel_posix,
+    CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedFile, Project, ProjectEnv,
+    ProjectOptions, RulesRun, baseline_key, canonical, canonical_allowing_missing,
+    imports_left_out, paths_leave_out, rel_posix,
 };
 use heki_rules::{
     RuleSelection, SNAPSHOT_FILE, Selectors, SummarySnapshot, find_rule, fixes_unconditionally,
@@ -1293,18 +1293,18 @@ fn report(
     Ok(code)
 }
 
-/// The last line of a run without `--touched` that met files that do not parse, in every format: the
-/// way out is `heki init`, or `extend-exclude`. An unreadable file is not one `heki init`
-/// excludes, so it is not counted.
+/// The last line of a run without `--touched` that met files that do not parse or decode, in every
+/// format: the way out is `heki init`, or `extend-exclude`. An unreadable file is not one
+/// `heki init` excludes, so it is not counted.
 fn unparsable_note(errors: &[&FileError], fmt: OutputFormat) {
     let count = errors
         .iter()
-        .filter(|e| e.kind == FileErrorKind::Syntax)
+        .filter(|e| e.kind.is_excluded_by_init())
         .count();
     if count > 0 {
         log!(
             fmt,
-            "{count} file(s) could not be parsed; run `heki init` to exclude them in a project without a configuration, or add them to `extend-exclude`"
+            "{count} file(s) could not be parsed or decoded; run `heki init` to exclude them in a project without a configuration, or add them to `extend-exclude`"
         );
     }
 }

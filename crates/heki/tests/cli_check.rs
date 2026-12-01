@@ -1965,7 +1965,7 @@ fn a_run_of_everything_ends_with_the_way_out_of_files_that_do_not_parse() {
         .write("src/p/a.py", "def f():\n    return 1\n")
         .write("tests/data/bad1.py", "def f(:\n")
         .write("tests/data/bad2.py", "x = = 1\n");
-    let line = "2 file(s) could not be parsed; run `heki init` to exclude them in a project without a configuration, or add them to `extend-exclude`";
+    let line = "2 file(s) could not be parsed or decoded; run `heki init` to exclude them in a project without a configuration, or add them to `extend-exclude`";
     for format in ["full", "concise", "json"] {
         let (code, stdout, stderr) = p.heki(&["--output-format", format]);
         assert_eq!(code, 2, "{format}: {stderr}");
@@ -1979,17 +1979,21 @@ fn a_run_of_everything_ends_with_the_way_out_of_files_that_do_not_parse() {
     for args in [&["src/p/a.py"][..], &["--touched", "src/p/a.py"]] {
         let (_, _, stderr) = p.heki(args);
         assert!(
-            !stderr.contains("could not be parsed"),
+            !stderr.contains("could not be parsed or decoded"),
             "{args:?}: {stderr}"
         );
     }
-    // An unreadable file is not one `heki init` excludes.
-    let q = Project::new("fixture_errors_way_out_unreadable");
-    q.write("a.py", "x = 1\n");
+    // A file that does not decode is counted with them.
+    let q = Project::new("fixture_errors_way_out_undecodable");
+    q.write("a.py", "x = 1\n").write("bad.py", "def f(:\n");
     std::fs::write(q.dir.join("b.py"), b"x = '\xff'\n").unwrap();
     let (code, _, stderr) = q.heki(&[]);
     assert_eq!(code, 2, "{stderr}");
-    assert!(!stderr.contains("could not be parsed"), "{stderr}");
+    assert!(
+        stderr.contains("error: b.py: cannot read the file"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.lines().last(), Some(line), "{stderr}");
 }
 
 #[test]

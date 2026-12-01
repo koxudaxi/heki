@@ -1066,18 +1066,34 @@ pub struct FileError {
 pub enum FileErrorKind {
     Syntax,
     Unreadable,
+    /// The bytes of the file are not text in its declared encoding.
+    Undecodable,
     /// The file changed on disk while `--fix` was fixing it: its fixes were not written.
     ChangedWhileFixing,
 }
 
+impl FileErrorKind {
+    /// Files `heki init` excludes: heki cannot analyze them, and no setting of the machine
+    /// changes that. An unreadable file may be readable on the next run.
+    pub fn is_excluded_by_init(self) -> bool {
+        matches!(self, Self::Syntax | Self::Undecodable)
+    }
+}
+
 impl FileError {
-    /// A read error of the file at `path`.
-    pub fn unreadable(path: &Path, cause: &impl std::fmt::Display) -> Self {
+    /// A read error of the file at `path`: bytes that are not text in the file's encoding
+    /// (`InvalidData`) make it undecodable, any other error leaves it unreadable.
+    pub fn unreadable(path: &Path, cause: &std::io::Error) -> Self {
+        let kind = if cause.kind() == std::io::ErrorKind::InvalidData {
+            FileErrorKind::Undecodable
+        } else {
+            FileErrorKind::Unreadable
+        };
         Self {
             path: display_path(path),
             position: None,
             message: cause.to_string(),
-            kind: FileErrorKind::Unreadable,
+            kind,
         }
     }
 
@@ -1116,7 +1132,9 @@ impl FileError {
 impl Explain for FileError {
     fn explain(&self) -> Problem {
         let message = match self.kind {
-            FileErrorKind::Unreadable => format!("cannot read the file: {}", self.message),
+            FileErrorKind::Unreadable | FileErrorKind::Undecodable => {
+                format!("cannot read the file: {}", self.message)
+            }
             _ => self.message.clone(),
         };
         let problem = Problem::new(message);
@@ -1128,7 +1146,7 @@ impl Explain for FileError {
             FileErrorKind::Syntax => problem
                 .help("fix the syntax error, or exclude the file with `extend-exclude`")
                 .docs(Docs::CheckedFiles),
-            FileErrorKind::Unreadable => problem
+            FileErrorKind::Unreadable | FileErrorKind::Undecodable => problem
                 .help("make the file readable UTF-8 text, or exclude it with `extend-exclude`")
                 .docs(Docs::CheckedFiles),
             FileErrorKind::ChangedWhileFixing => problem
