@@ -295,8 +295,9 @@ $ python3 scripts/check_memory.py --heki target/release/heki
 - Each budget is the peak on CI's Linux runner when it was set, plus 25 %, except those of
   `heki recommend`, an experimental command that runs several analyses and that no editor waits
   on: the owner set them to 100 MiB. Another machine reads a few hundred bytes more or less,
-  from the length of the generated project's path. The `check`, `watch`, and `owners` budgets
-  were last set from main at 410c17b2 (57.48, 55.73, and 70.79 MiB on the runner). The margin
+  from the length of the generated project's path. The `check` and `owners` budgets
+  were last set from main at 410c17b2 (57.48 and 70.79 MiB on the runner); the `watch` budget
+  from 81.25 MiB, the engine holding pass 1 of every module next to the completed declarations. The margin
   is 25 % because a few percent made every change to the analysis fail the gate on noise; the gate
   is there for a large regression. The release
   build's budgets were set from the same commit (Linux 90.3, 102.4, and 106.3 MiB; macOS 75.4,

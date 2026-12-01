@@ -64,7 +64,7 @@ COPIES_DEPTH = 16
 # (docs/development.md, Memory).
 HEAP_BUDGETS_MIB = {
     "check": 71.9,
-    "watch": 69.7,
+    "watch": 101.6,
     "owners": 88.5,
     "recommend": 100.0,
     "recommend-owners": 100.0,
@@ -76,7 +76,7 @@ RSS_BUDGETS_MIB = {
     # Peak physical footprint.
     "darwin": {"check": 95, "watch": 104, "owners": 119},
     # Peak resident set size on the CI runner.
-    "linux": {"check": 113, "watch": 128, "owners": 133},
+    "linux": {"check": 113, "watch": 168, "owners": 133},
 }
 RSS_RUNS = 3
 
