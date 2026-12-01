@@ -186,6 +186,21 @@ fn src_lists_the_source_roots() {
 }
 
 #[test]
+fn a_src_entry_naming_a_missing_directory_is_ignored_without_a_message() {
+    // Ruff takes `src = ["scr"]` (a typo) without a message and checks the project; so does heki.
+    let p = Project::new("disc_src_missing");
+    p.write("pkg/net.py", CLIENT_HELPER)
+        .write("heki.toml", "src = [\"scr\"]\n");
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(!stderr.contains("scr"), "{stderr}");
+    p.write("heki.toml", "src = [\"scr\", \".\"]\n");
+    let (code, _, stderr) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 0);
+    assert!(!stderr.contains("scr"), "{stderr}");
+}
+
+#[test]
 fn python_and_project_name_directories_are_detected_source_roots() {
     // A maturin layout (`python/acme`) and a directory named after the project holding the
     // package (`kit/kit`), as ty detects them; neither when it is a package.
