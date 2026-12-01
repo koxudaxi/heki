@@ -1450,8 +1450,8 @@ type SharedReports = Vec<Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigE
 struct Judged {
     reports: SharedReports,
     /// `EFF117`'s view of the project while the rule is selected, with what building it read of
-    /// the declarations: each check counts those reads as its own, as it did when it built the
-    /// view itself, so what a check records stays the same.
+    /// the declarations in a kept state: each check counts those reads as its own, so it records
+    /// what it would record had it built the view itself.
     guarded: Option<(GuardedView, Arc<DeclKeys>)>,
 }
 
@@ -1491,6 +1491,7 @@ impl ProjectShared {
         self.of(
             &check_context(units, config, kb, index, selection, extras, (decls, self)),
             extras.layout.root,
+            true,
         );
     }
 
@@ -1537,8 +1538,10 @@ impl ProjectShared {
             .flatten()
     }
 
-    /// Judge this state for the project at `root` ([`GuardedView::of`]), once.
-    fn of(&self, cx: &CheckContext<'_>, root: &Path) -> &Judged {
+    /// Judge this state for the project at `root` ([`GuardedView::of`]), once. `kept`: a caller
+    /// keeps the state for checks that record what they read (the LSP engine's), so what
+    /// building the view reads is recorded for them.
+    fn of(&self, cx: &CheckContext<'_>, root: &Path, kept: bool) -> &Judged {
         self.kept.get_or_init(|| {
             let (owners, boundaries, imports) = (
                 || mut_rules::prepare_owner_rules(cx),
@@ -1556,9 +1559,12 @@ impl ProjectShared {
             // its file checks, so no recording (one log of reads) is running here.
             rayon::join(owners, || rayon::join(boundaries, imports));
             let guarded = cx.selection.is_enabled("EFF117").then(|| {
-                let tests = &cx.config.test_files;
-                let (view, reads) =
-                    (cx.decls).record(|| GuardedView::of(cx.index, cx.decls, root, tests));
+                let view = || GuardedView::of(cx.index, cx.decls, root, &cx.config.test_files);
+                let (view, reads) = if kept {
+                    cx.decls.record(view)
+                } else {
+                    (view(), DeclKeys::default())
+                };
                 (view, Arc::new(reads))
             });
             let reports = PROJECT_RULES.par_iter().filter_map(judge).collect();
@@ -1709,7 +1715,7 @@ pub fn check_project(
         }
     };
     let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
-    let judged = shared.of(&cx, extras.layout.root);
+    let judged = shared.of(&cx, extras.layout.root, extras.project_shared.is_some());
     // Each rule reports into a list of its own, and the lists are joined in the table's order:
     // the reports, and the configuration error returned, are those of the rules run one after
     // another. A rule over the checked files reports in them only.
