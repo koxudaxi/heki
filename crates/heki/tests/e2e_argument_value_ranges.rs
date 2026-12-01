@@ -250,7 +250,7 @@ def through_open(options: dict) -> None:
         let expected = vec![
             calls(9, "plain", level),
             calls(13, "shifted", level),
-            calls(21, "<module>", dynamic),
+            calls(21, "Emitter", dynamic),
             calls(25, "through_partial", held),
             calls(32, "float_shifted", dynamic),
             calls(36, "through_open", held),

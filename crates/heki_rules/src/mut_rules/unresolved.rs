@@ -99,12 +99,13 @@ pub(super) fn mut205(
                         Callers::LeaveTargetClasses(&writes_target),
                     ),
                 };
+                let owner = cx.index.owner_at(key, w.span);
                 let access = Unseen {
-                    func: key,
+                    func: owner,
                     obj: w.obj_params,
                 };
                 let counts = *classified
-                    .entry((r, key, w.obj_params, &w.what))
+                    .entry((r, owner, w.obj_params, &w.what))
                     .or_insert_with(|| access.counts(cx, &sites, &rule.allowance, family, callers));
                 if !counts {
                     continue;
@@ -148,7 +149,7 @@ pub(super) fn mut205(
                         w.kind.describe()
                     ),
                 };
-                let judged = rule.allowance.judged(cx.decls, key);
+                let judged = rule.allowance.judged(cx.decls, owner);
                 add(
                     cx,
                     &mut reports,
@@ -283,8 +284,9 @@ pub(super) fn mut206(
                     (hits, family)
                 });
                 let reads_target = |class: &str| family.contains(class);
+                let owner = cx.index.owner_at(key, a.span);
                 let access = Unseen {
-                    func: key,
+                    func: owner,
                     obj: a.obj_params,
                 };
                 let callers = Callers::LeaveTargetClasses(&reads_target);
@@ -292,7 +294,7 @@ pub(super) fn mut206(
                 if hits.is_empty()
                     || through_allowed_protocol(cx, &rule.allowance, a.protocol.as_deref(), &a.name)
                     || !*classified
-                        .entry((r, key, a.obj_params, a.name.as_str()))
+                        .entry((r, owner, a.obj_params, a.name.as_str()))
                         .or_insert_with(|| {
                             access.counts(cx, &sites, &rule.allowance, &no_class, callers)
                         })
@@ -300,7 +302,7 @@ pub(super) fn mut206(
                     continue;
                 }
                 let guarded = listed(hits.iter().map(|t| t.text.as_str()));
-                let judged = rule.allowance.judged(cx.decls, key);
+                let judged = rule.allowance.judged(cx.decls, owner);
                 add(
                     cx,
                     &mut reports,
@@ -395,14 +397,15 @@ pub(super) fn mut207(
                 {
                     continue;
                 }
+                let owner = cx.index.owner_at(key, a.span);
                 let access = Unseen {
-                    func: key,
+                    func: owner,
                     obj: a.obj_params,
                 };
                 // The targets the call may reach that the contract does not allow it to: each
                 // group is judged on its own, as a contract of just that group would judge it.
                 let counted = classified
-                    .entry((r, key, a.obj_params, a.name.as_str()))
+                    .entry((r, owner, a.obj_params, a.name.as_str()))
                     .or_insert_with(|| {
                         let mut counted = Vec::new();
                         for group in rule.target_groups(hits) {
@@ -427,7 +430,7 @@ pub(super) fn mut207(
                         .iter()
                         .map(|&i| rule.targets.patterns[i].text.as_str()),
                 );
-                let judged = rule.allowance.judged(cx.decls, key);
+                let judged = rule.allowance.judged(cx.decls, owner);
                 add(
                     cx,
                     &mut reports,
@@ -659,18 +662,21 @@ fn unknown_above(
         let mut callers: Vec<&FuncKey> = callers.iter().collect();
         callers.sort();
         for caller in callers {
-            // A path through an allowed caller runs inside it; judged lexically, the access stays
-            // the function's own, and the caller only tells the object's class.
-            if allowance.allows_callees(caller) {
-                allowed_on_paths.push(caller);
-                continue;
-            }
             for (_, site) in sites.get(caller).into_iter().flatten() {
+                // A call in a class statement the module body runs is the class's.
+                let caller = cx.index.owner_at(caller, site.span);
                 for bc in site
                     .project_callees()
                     .iter()
                     .filter(|bc| bc.callee == callee)
                 {
+                    // A path through an allowed caller runs inside it; judged lexically, the
+                    // access stays the function's own, and the caller only tells the object's
+                    // class.
+                    if allowance.allows_callees(caller) {
+                        allowed_on_paths.push(caller);
+                        continue;
+                    }
                     for k in (0..64).filter(|k| obj & (1u64 << k) != 0) {
                         // No origin (trailing empty origins are dropped, a parameter may be left
                         // to its default): an object of unknown class.

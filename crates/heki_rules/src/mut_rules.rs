@@ -2289,9 +2289,11 @@ impl Allowance {
     /// The function an access made in `func` is judged in: `func`, or with `attribution =
     /// "lexical"` the function whose code holds it. A lambda, comprehension, or generator
     /// expression has no name a pattern could give, so its code belongs to the function it is
-    /// written in, and a class body's to the function running the class statement (the module
-    /// body at module level, and the function declaring the class's name `global` for a class
-    /// named as a module-level one, `ModuleDecls::made_in`).
+    /// written in. A class body's code is the class's when the module body runs its class
+    /// statement (`ProjectIndex::owner_at`), and otherwise the function's that runs it once per
+    /// call: the function holding a local class, or the function declaring the class's name
+    /// `global` for a class named as a module-level one, itself or through the class bodies
+    /// making it in turn (`ModuleDecls::made_in`).
     pub(crate) fn judged<'k>(
         &self,
         decls: &ProjectDecls,
@@ -2301,27 +2303,19 @@ impl Allowance {
             return std::borrow::Cow::Borrowed(func);
         }
         let mut qualname = func.qualname.as_str();
-        // `global` declarations in class bodies can make two classes each other's maker
-        // (`class A` holding `global B; class B`, whose body holds `global A; class A`): a maker
-        // passed already is not taken again, and the code goes to the class's holder instead.
-        let mut passed: Vec<&str> = Vec::new();
+        let made_in = decls
+            .module(&func.module)
+            .and_then(|m| m.made_in.as_deref());
         loop {
-            let (holder, last) = match qualname.rsplit_once('.') {
-                Some((holder, last)) => (Some(holder), last),
-                None => (None, qualname),
-            };
+            let last = qualname.rsplit_once('.').map_or(qualname, |(_, last)| last);
             let synthetic = last.starts_with('<') && qualname != "<module>";
-            if !synthetic && !decls.is_project_class(&format!("{}.{qualname}", func.module)) {
+            if !synthetic
+                && (!decls.is_project_class(&format!("{}.{qualname}", func.module))
+                    || !made_in_function(decls, &func.module, qualname))
+            {
                 break;
             }
-            passed.push(qualname);
-            let runner = (decls.module(&func.module))
-                .and_then(|m| m.made_in.as_deref()?.get(qualname))
-                .filter(|runner| !synthetic && !passed.contains(&runner.as_str()));
-            qualname = match runner {
-                Some(runner) => runner,
-                None => holder.map_or("<module>", |h| h.strip_suffix(".<locals>").unwrap_or(h)),
-            };
+            qualname = runner_of(made_in, qualname).unwrap_or("<module>");
         }
         if qualname == func.qualname {
             return std::borrow::Cow::Borrowed(func);
@@ -2374,6 +2368,45 @@ impl Allowance {
             format!("outside the {owners} of {label}")
         }
     }
+}
+
+/// Whether a function runs the `class` statement of the class `qualname` of `module_name`, once
+/// per call: the code running it ([`runner_of`]), followed through the class bodies that run it
+/// in turn, is a function. A chain ending at the module body is run once, and so is one coming
+/// back to a class passed already: `global` declarations in class bodies can make two classes
+/// each other's maker (`class A` holding `global B; class B`, whose body holds `global A;
+/// class A`), and only the module body runs the outer statement.
+fn made_in_function(decls: &ProjectDecls, module_name: &str, qualname: &str) -> bool {
+    let made_in = decls.module(module_name).and_then(|m| m.made_in.as_deref());
+    let mut passed: Vec<&str> = Vec::new();
+    let mut class = qualname;
+    while let Some(runner) = runner_of(made_in, class) {
+        if !decls.is_project_class(&format!("{module_name}.{runner}")) {
+            return true;
+        }
+        if passed.contains(&runner) {
+            return false;
+        }
+        passed.push(class);
+        class = runner;
+    }
+    false
+}
+
+/// The scope whose run makes the definition or synthetic scope `qualname` and holds its code: the
+/// function or class body declaring its name `global` (`ModuleDecls::made_in`), else the scope it
+/// is written in (the function of `f.<locals>.C`); `None` for the module body.
+fn runner_of<'q>(
+    made_in: Option<&'q std::collections::BTreeMap<String, String>>,
+    qualname: &'q str,
+) -> Option<&'q str> {
+    made_in
+        .and_then(|m| m.get(qualname))
+        .map(String::as_str)
+        .or_else(|| {
+            let (holder, _) = qualname.rsplit_once('.')?;
+            Some(holder.strip_suffix(".<locals>").unwrap_or(holder))
+        })
 }
 
 /// A private helper delegates responsibility to its project callers: the call sites that run
@@ -2506,8 +2539,10 @@ fn callers_of<'a>(
                     Facts::Result => Facts::Result,
                 };
                 out.push(Caller {
-                    caller: &site.caller,
+                    // A call in a class statement the module body runs is the class's.
+                    caller: cx.index.owner_at(&site.caller, site.span),
                     path,
+
                     site,
                     bc,
                     into,
@@ -3739,8 +3774,8 @@ fn class_body_names<'f>(f: &'f IrFunction, semantic: &'f SemanticModel) -> BTree
 
 /// `unlisted-attributes = "inventory"`: the attributes the body of a class some targets cover
 /// declares that no `write-owners` target names are `MUT201` writes of the class body, judged
-/// as the writes of the contract are (a class body belongs to the function running the class
-/// statement) and reported at the declaration.
+/// as the writes of the contract are ([`Allowance::judged`]: the code of a class statement the
+/// module body runs is its class's) and reported at the declaration.
 fn inventory_declarations<'c>(
     cx: &CheckContext<'c>,
     rules: &[OwnerRule],
@@ -3895,22 +3930,23 @@ fn universe_declarations<'c>(
 /// (`self.x = v`, `setattr(self, "x", v)`) that no `write-owners` target names
 /// ([`universe_contract`]). A write a callee hands up is the callee's (the initializer of a
 /// base the universe may not hold), and a change of a container the attribute holds declares
-/// nothing. Whether it reported one.
+/// nothing. `owner` holds the write (`ProjectIndex::owner_at`): the code of a class statement
+/// is its class's, never an initializer. Whether it reported one.
 fn universe_initializer_write<'c>(
     cx: &CheckContext<'c>,
     rules: &[OwnerRule],
     named: &NamedMembers<'_>,
-    (unit, key, site): (&'c ModuleUnit<'c>, &FuncKey, &TypedFieldWriteSite),
+    (unit, owner, site): (&'c ModuleUnit<'c>, &FuncKey, &TypedFieldWriteSite),
     reports: &mut MergedReports<'c, usize>,
 ) -> bool {
     let binds = matches!(site.kind, WriteKind::DirectAttr | WriteKind::SetAttr);
     if let Some((r, universe)) = universe_contract(rules, &site.class_qualname)
         && binds
         && site.via_chain.is_empty()
-        && initializes_itself(cx, key, universe, site.obj_params)
+        && initializes_itself(cx, owner, universe, site.obj_params)
         && !named.names(&site.class_qualname, &site.attr)
     {
-        let at = (unit.input.path.as_path(), key, site.span);
+        let at = (unit.input.path.as_path(), owner, site.span);
         let how = "in its own initializer";
         add_universe_declaration(
             cx,
@@ -3969,12 +4005,13 @@ fn named_writes<'c>(
             for k in access_hits(&rule.targets, &rule.external, a, true) {
                 let (t, inside) = (&rule.targets[k], &mut inside[k]);
                 let named = matched_name(&t.text, || a.shown());
+                let owner = cx.index.owner_at(key, a.span);
                 let walk = || {
                     let family = (&rule.allowance, &t.classes);
-                    delegated_reports(cx, sites, family, (key, 0, 0), inside)
+                    delegated_reports(cx, sites, family, (owner, 0, 0), inside)
                 };
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
-                    let Some(unit) = cx.index.file_of(&r.func).and_then(|p| cx.unit(p)) else {
+                    let Some(unit) = cx.unit(r.file(cx.index, key)) else {
                         return;
                     };
                     let quoted = format!("`{named}`");
@@ -4012,7 +4049,7 @@ fn named_writes<'c>(
                         chain,
                     );
                 };
-                let group = (contract, k, named.clone());
+                let group = (owner, contract, k, named.clone());
                 groups.report(reports, group, (key.fqn(), a.span), walk, add);
             }
         }
@@ -4234,11 +4271,13 @@ pub(crate) fn mut201(
                 FxHashMap::default()
             };
             for site in &s.typed_field_write_sites {
+                let span = site.via_chain.first().map_or(site.span, |h| h.span);
+                let owner = cx.index.owner_at(key, span);
                 let declared = universe_initializer_write(
                     cx,
                     &rules,
                     &named_members,
-                    (unit, key, site),
+                    (unit, owner, site),
                     &mut reports,
                 );
                 for (r, rule) in rules.iter().enumerate() {
@@ -4255,7 +4294,8 @@ pub(crate) fn mut201(
                         continue;
                     }
                     let (judged, obj_params) =
-                        rule.allowance.judged_access(cx.decls, key, site.obj_params);
+                        rule.allowance
+                            .judged_access(cx.decls, owner, site.obj_params);
                     for (ti, written) in rule.written(site, &named_members) {
                         // Asked for a written target only: it marks the protocol's entries.
                         if site.through_protocol
@@ -4317,7 +4357,7 @@ pub(crate) fn mut201(
                                 .iter()
                                 .any(|k| is_private(&k.qualname) && keeps(k))
                         };
-                        if !lexical && (kept_below() || !keeps(key))
+                        if !lexical && (kept_below() || !keeps(owner))
                             || rule
                                 .allowance
                                 .owns(cx, &judged, family, (obj_params, obj_params))
@@ -4342,19 +4382,18 @@ pub(crate) fn mut201(
                         }
                         // A function that only runs inside the owner's operations (every caller
                         // path starts in an allowed context) writes inside them.
-                        if !rule.allowance.escapes(key)
+                        if !rule.allowance.escapes(owner)
                             && judged_inside_allowed(
                                 cx,
                                 sites,
                                 &rule.allowance,
                                 family,
-                                (key, site.obj_params),
+                                (owner, site.obj_params),
                                 &mut inside[r][slot],
                             )
                         {
                             continue;
                         }
-                        let span = site.via_chain.first().map_or(site.span, |h| h.span);
                         let writer = site
                             .via_chain
                             .last()
@@ -6263,7 +6302,7 @@ impl DelegatedReport {
         accessor: &FuncKey,
     ) -> &'i Path {
         let holder = self.chain.first().map_or(accessor, |_| &self.func);
-        index.file_of(holder).expect("summarized")
+        index.file_of_owner(holder).expect("summarized")
     }
 }
 
@@ -6476,12 +6515,13 @@ pub(crate) fn mut203<'c>(
                     continue;
                 }
                 let named = read_member(t, read);
+                let owner = cx.index.owner_at(key, read.span);
                 let walk = || {
                     delegated_reports(
                         cx,
                         &sites,
                         (&rule.allowance, &t.classes),
-                        (key, read.obj_params, read.obj_params),
+                        (owner, read.obj_params, read.obj_params),
                         inside,
                     )
                 };
@@ -6495,7 +6535,7 @@ pub(crate) fn mut203<'c>(
                     };
                     add_read_report(cx, reports, rule, &made, r, sites);
                 };
-                let group = (read.obj_params, contract, k, named.clone());
+                let group = (owner, read.obj_params, contract, k, named.clone());
                 groups.report(&mut reports, group, (reader.clone(), read.span), walk, add);
             }
         }
@@ -6506,12 +6546,13 @@ pub(crate) fn mut203<'c>(
                 for k in access_hits(&rule.targets, &rule.external, a, false) {
                     let (t, inside) = (&rule.targets[k], &mut inside[k]);
                     let named = matched_name(&t.text, || a.shown());
+                    let owner = cx.index.owner_at(key, a.span);
                     let walk = || {
                         delegated_reports(
                             cx,
                             &sites,
                             (&rule.allowance, &t.classes),
-                            (key, 0, 0),
+                            (owner, 0, 0),
                             inside,
                         )
                     };
@@ -6526,7 +6567,7 @@ pub(crate) fn mut203<'c>(
                             };
                             add_read_report(cx, reports, rule, &read, r, sites);
                         };
-                    let group = (0, contract, k, named.clone());
+                    let group = (owner, 0, contract, k, named.clone());
                     groups.report(&mut reports, group, (reader.clone(), a.span), walk, add);
                 }
             }

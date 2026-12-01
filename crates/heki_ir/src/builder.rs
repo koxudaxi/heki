@@ -402,6 +402,15 @@ impl<'a> ModuleLowerer<'a> {
         id
     }
 
+    /// Set [`IrFunction::undecorated`] of the `def` or `class` statement at `span`, whose name
+    /// is at `name`.
+    fn mark_undecorated(&mut self, id: FunctionId, name: Span, span: Span) {
+        self.functions[id.0 as usize].undecorated = Span {
+            start: name.start,
+            end: span.end,
+        };
+    }
+
     fn lower_function_body(&mut self, spec: FunctionSpec<'a>) -> FunctionId {
         // A `finally` body is lowered once per way out of its `try`; a definition in it is
         // still one function.
@@ -493,6 +502,7 @@ impl<'a> ModuleLowerer<'a> {
             loop_carried: Vec::new(),
             a1_hazards: Vec::new(),
             span: spec.span,
+            undecorated: spec.span,
             is_module_body: spec.is_module_body,
             is_class_body: spec.is_class_body,
             stub_body: false,
@@ -1790,6 +1800,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             private_class: self.private_class.clone(),
             body: FunctionBody::Suite(&func.body),
         });
+        self.module
+            .mark_undecorated(child_id, Span::from(func.name.range), span);
 
         let mut captured_names = self.collect_child_captures(child_id);
         captured_names.extend(self.capture_free_names(lazily_read));
@@ -1922,6 +1934,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             private_class: Some(cls.name.to_string()),
             body: FunctionBody::Suite(&cls.body),
         });
+        self.module
+            .mark_undecorated(child_id, Span::from(cls.name.range), span);
 
         let mut captured_names = self.collect_child_captures(child_id);
         captured_names.extend(self.capture_type_param_reads(cls.type_params.as_deref()));
@@ -4312,6 +4326,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             loop_carried,
             a1_hazards: self.a1_hazards,
             span: self.span,
+            undecorated: self.span,
             is_module_body: self.is_module_body,
             is_class_body: self.is_class_body,
             stub_body: false,
