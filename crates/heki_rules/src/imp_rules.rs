@@ -12,8 +12,8 @@ mod development;
 
 pub use circular::circular_failure_files;
 pub(crate) use circular::imp102;
-pub(crate) use cycles::imp101;
 pub use cycles::import_cycle_files;
+pub(crate) use cycles::{ClosedCycles, imp101};
 pub use dependencies::dependency_report_files;
 pub(crate) use dependencies::imp301_imp302;
 pub(crate) use development::imp104;
@@ -28,10 +28,11 @@ use heki_effect::imports::{
     ChainStep, ImportForm, ImportGraph, ImportSite, ImportTargets, ModuleRef, Named, ReadTime,
     Target, Timing, path_cuts,
 };
-use heki_effect::{AccessKind, FuncKey};
+use heki_effect::{AccessKind, DeclKeys, FuncKey};
 use heki_env::{HekiConfig, ImportBoundaryRule};
-use heki_ir::walk::{Answer, Budget, Visit, reach_breadth_first};
+use heki_ir::walk::{Answer, Budget, ReadLog, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
 
 const SECTION: &str = "import-boundaries";
 
@@ -930,27 +931,38 @@ struct Run<'r, 'c, 'g> {
     out: &'r mut Vec<Diagnostic>,
 }
 
+/// The targets of the whole project's imports, with what resolving them read of the
+/// declarations in a kept state ([`crate::ProjectShared`]).
+pub(crate) type KeptTargets = (ImportTargets, Arc<DeclKeys>);
+
 /// The import graph of the whole project, its targets resolved once per state of the index and
 /// the declarations ([`crate::ProjectShared`]): a check reads no declarations for it, and the
 /// language server compares the targets instead.
 pub(crate) fn project_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
-    ImportGraph::with_targets(cx.index.files.values(), import_targets(cx))
+    ImportGraph::with_targets(cx.index.files.values(), &import_targets(cx).0)
 }
 
-fn import_targets<'a>(cx: &CheckContext<'a>) -> &'a ImportTargets {
+fn import_targets<'a>(cx: &CheckContext<'a>) -> &'a KeptTargets {
     (cx.shared_tables().import_targets)
-        .get_or_init(|| ImportGraph::build(cx.index.files.values(), cx.decls).targets())
+        .get()
+        .expect("the targets are resolved before a rule over the import graph runs")
 }
 
 /// Resolve the targets of the whole project's imports before the rules run when a rule over
 /// its graph will take them ([`crate::ProjectShared`]): no check then reads what resolving them
-/// reads.
-pub(crate) fn prepare_import_targets(cx: &CheckContext<'_>) {
+/// reads. `kept`: the checks of the state record what they read, and an `import-boundaries`
+/// contract walking imports takes what resolving them read as the check's own.
+pub(crate) fn prepare_import_targets(cx: &CheckContext<'_>, kept: bool) {
     if ["IMP101", "IMP102", "IMP301", "IMP302"]
         .iter()
         .any(|code| cx.selection.is_enabled(code))
+        || walks_imports(cx.config, cx.selection)
     {
-        import_targets(cx);
+        (cx.shared_tables().import_targets).get_or_init(|| {
+            crate::recorded(cx.decls, kept, || {
+                ImportGraph::build(cx.index.files.values(), cx.decls).targets()
+            })
+        });
     }
 }
 
@@ -978,11 +990,16 @@ pub(crate) fn imp201_imp202(
     let checked: FxHashSet<&str> = (cx.units.iter())
         .map(|u| u.input.module_name.as_str())
         .collect();
-    // A walk reads the imports of every module it reaches; the statements of a check, only
-    // those of the checked modules.
-    let graph = ImportGraph::resolving(cx.index.files.values(), cx.decls, |m| {
-        walks || checked.contains(m)
-    });
+    // A walk reads the imports of every module it reaches, resolved once per state: what
+    // resolving them read is the check's own. The statements of a check read only those of the
+    // checked modules.
+    let graph = if walks {
+        let (targets, reads) = import_targets(cx);
+        ReadLog::replay(cx.decls, Arc::clone(reads));
+        ImportGraph::with_targets(cx.index.files.values(), targets)
+    } else {
+        ImportGraph::resolving(cx.index.files.values(), cx.decls, |m| checked.contains(m))
+    };
     // The checked modules, ascending: a module several files define is checked in its owner.
     let mut ids: Vec<u32> = (cx.units.iter())
         .filter_map(|u| {

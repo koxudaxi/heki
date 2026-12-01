@@ -1537,9 +1537,12 @@ struct Judged {
 
 /// What the checks of one state of the index and the declarations share: the reports of the
 /// rules judged over the whole index ([`ProjectRun::Shared`]), the contracts parsed against the
-/// project's classes and functions, `EFF117`'s view of the project ([`GuardedView`]), and what
-/// `MUT202` reads of every function (`ReadOnlyReturns`). A caller checking one file at a time
-/// (the LSP engine) keeps one and replaces it whenever an edit changes either. What judging the reports and parsing the contracts read is the whole
+/// project's classes and functions, `EFF117`'s view of the project ([`GuardedView`]), and the
+/// tables the rules over the checked files would otherwise build from the whole index in every
+/// check. A table whose building reads the declarations keeps those reads, and each check taking
+/// it counts them as its own, so it records what it would record had it built the table. A
+/// caller checking one file at a time (the LSP engine) keeps one and replaces it whenever an
+/// edit changes either. What judging the reports and parsing the contracts read is the whole
 /// index, which no check records: the keeper makes both apart from its checks ([`Self::judge`])
 /// and, when it replaces them, checks again the files whose reports changed
 /// ([`Self::files_changed_from`]), and every file when the parsed contracts differ
@@ -1549,7 +1552,13 @@ pub struct ProjectShared {
     kept: OnceLock<Judged>,
     pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
     pub(crate) boundaries: OnceLock<eff_rules::ParsedBoundaries>,
-    pub(crate) import_targets: OnceLock<heki_effect::imports::ImportTargets>,
+    pub(crate) import_targets: OnceLock<imp_rules::KeptTargets>,
+    /// `MUT201`'s project functions by fully qualified name (read from the index alone).
+    pub(crate) function_keys: OnceLock<FxHashMap<String, FuncKey>>,
+    /// The functions `MUT201`'s reports can name as allowed writers.
+    pub(crate) write_examples: OnceLock<mut_rules::KeptWriteExamples>,
+    /// `IMP101`'s groups of modules importing each other.
+    pub(crate) cycle_groups: OnceLock<imp_rules::ClosedCycles>,
 }
 
 impl ProjectShared {
@@ -1601,7 +1610,7 @@ impl ProjectShared {
     pub fn import_targets_differ_from(&self, before: &Self) -> bool {
         matches!(
             (self.import_targets.get(), before.import_targets.get()),
-            (Some(now), Some(then)) if now != then
+            (Some((now, _)), Some((then, _))) if now != then
         )
     }
 
@@ -1626,7 +1635,7 @@ impl ProjectShared {
             let (owners, boundaries, imports) = (
                 || mut_rules::prepare_owner_rules(cx),
                 || eff_rules::prepare_boundaries(cx),
-                || imp_rules::prepare_import_targets(cx),
+                || imp_rules::prepare_import_targets(cx, kept),
             );
             let judge = |run: &ProjectRun| match run {
                 ProjectRun::Shared(rule) => {
@@ -1654,8 +1663,9 @@ impl ProjectShared {
     }
 }
 
-/// What `build` makes of one state, with what it read of `decls` when the state is `kept`
-/// ([`ProjectShared::of`]): each check replays those reads as its own.
+/// What `build` makes of one state of the index and the declarations, with what it read of
+/// `decls` when the state is `kept` ([`ProjectShared`]): each check taking it replays those reads
+/// as its own.
 fn recorded<T>(decls: &ProjectDecls, kept: bool, build: impl FnOnce() -> T) -> (T, Arc<DeclKeys>) {
     let (built, reads) = if kept {
         decls.record(build)

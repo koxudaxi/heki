@@ -15,14 +15,16 @@ use heki_effect::readonly::{
 };
 use heki_effect::{
     AccessKind, ArgOrigin, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop, CallSite,
-    CallTarget, Callee, Construction, ContractClass, ContractSharing, Delivery, ELEMENTS_PATH,
-    EffectSummary, ExternalAccess, Facts, FuncKey, ITEMS_ATTR, ProjectDecls, ProjectIndex,
-    ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx, TypedFieldReadSite,
-    TypedFieldWriteSite, Unresolved, Val, WriteKind, attr_writes, container_mutator,
-    initializes_own_self, is_initializer, self_attr_writes,
+    CallTarget, Callee, Construction, ContractClass, ContractSharing, DeclKeys, Delivery,
+    ELEMENTS_PATH, EffectSummary, ExternalAccess, Facts, FuncKey, ITEMS_ATTR, ProjectDecls,
+    ProjectIndex, ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx,
+    TypedFieldReadSite, TypedFieldWriteSite, Unresolved, Val, WriteKind, attr_writes,
+    container_mutator, initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::HekiConfig;
-use heki_ir::walk::{self, Answer, Budget, FnShape, Join, Sparse, Use, Visit, fixpoint, reach};
+use heki_ir::walk::{
+    self, Answer, Budget, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint, reach,
+};
 use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::{ClassInfo, SemanticModel, mangling};
@@ -876,7 +878,7 @@ mod lost_changes;
 mod sentinel_copies;
 mod stale_reads;
 
-use allowed_examples::{AllowedExamples, contract_help, place_functions};
+use allowed_examples::{AllowedExamples, ExampleTable, contract_help, place_functions};
 pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest};
 pub use kept_values::{kept_removals_in, lazy_setup_files};
 pub(crate) use lost_changes::mut119;
@@ -4223,6 +4225,64 @@ pub(crate) fn mut205(
     Ok(())
 }
 
+/// The functions doing what a `MUT201` report can show, from places their contracts allow, kept
+/// for one state of the index with what finding them read of the declarations
+/// ([`crate::ProjectShared`]).
+pub(crate) type KeptWriteExamples = (ExampleTable<usize>, std::sync::Arc<DeclKeys>);
+
+/// Every function doing what a `MUT201` report of the contracts `rules` can show from a place its
+/// contract allows: the external writes and the own typed field writes of the places.
+fn write_examples<'a>(
+    cx: &CheckContext<'a>,
+    rules: &[OwnerRule],
+    examples: &mut AllowedExamples<'a, usize>,
+) {
+    let owners = |k: &FuncKey| rules.iter().any(|r| r.allowance.names_place(k));
+    for (key, path, s) in place_functions(cx, owners) {
+        for (_, a) in cx.external_accesses(key) {
+            for (r, rule) in rules.iter().enumerate() {
+                if !rule.allowance.names_place(key) {
+                    continue;
+                }
+                for ti in access_hits(&rule.targets, &rule.external, a, true) {
+                    let t = &rule.targets[ti];
+                    let named = format!("`{}`", matched_name(&t.text, || a.shown()));
+                    let name = Named {
+                        target: &t.text,
+                        named: &named,
+                        rank: ti,
+                        contract: r,
+                    };
+                    examples.add((&r, name), key, path);
+                }
+            }
+        }
+        for site in s
+            .typed_field_write_sites
+            .iter()
+            .filter(|w| w.via_chain.is_empty())
+        {
+            for (r, rule) in rules.iter().enumerate() {
+                if !rule.allowance.names_place(key)
+                    || rule.allow_fresh && site.construction == Construction::Yes
+                {
+                    continue;
+                }
+                for (ti, t) in write_hits(&rule.targets, site) {
+                    let named = format!("`{}`", written_member(t, site));
+                    let name = Named {
+                        target: &t.text,
+                        named: &named,
+                        rank: ti,
+                        contract: r,
+                    };
+                    examples.add((&r, name), key, path);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn mut201(
     cx: &CheckContext<'_>,
     out: &mut Vec<Diagnostic>,
@@ -4233,12 +4293,15 @@ pub(crate) fn mut201(
     let rules = owner_rules(cx)?;
     let named_members = NamedMembers::new(&rules);
 
-    let mut keys_by_fqn: FxHashMap<String, FuncKey> = FxHashMap::default();
-    for file in cx.index.files.values() {
-        for k in file.local_functions.keys() {
-            keys_by_fqn.insert(k.fqn(), k.clone());
+    let keys_by_fqn = (cx.shared_tables().function_keys).get_or_init(|| {
+        let mut keys = FxHashMap::default();
+        for file in cx.index.files.values() {
+            for k in file.local_functions.keys() {
+                keys.insert(k.fqn(), k.clone());
+            }
         }
-    }
+        keys
+    });
 
     let mut paths: Vec<_> = cx.index.files.keys().collect();
     paths.sort();
@@ -4455,50 +4518,13 @@ pub(crate) fn mut201(
     inventory_declarations(cx, &rules, &named_members, &mut reports);
     universe_declarations(cx, &rules, &named_members, &mut reports);
     reports.emit(cx, ("MUT201", "allowed writers"), out, |examples| {
-        let owners = |k: &FuncKey| rules.iter().any(|r| r.allowance.names_place(k));
-        for (key, path, s) in place_functions(cx, owners) {
-            for (_, a) in cx.external_accesses(key) {
-                for (r, rule) in rules.iter().enumerate() {
-                    if !rule.allowance.names_place(key) {
-                        continue;
-                    }
-                    for ti in access_hits(&rule.targets, &rule.external, a, true) {
-                        let t = &rule.targets[ti];
-                        let named = format!("`{}`", matched_name(&t.text, || a.shown()));
-                        let name = Named {
-                            target: &t.text,
-                            named: &named,
-                            rank: ti,
-                            contract: r,
-                        };
-                        examples.add((&r, name), key, path);
-                    }
-                }
-            }
-            for site in s
-                .typed_field_write_sites
-                .iter()
-                .filter(|w| w.via_chain.is_empty())
-            {
-                for (r, rule) in rules.iter().enumerate() {
-                    if !rule.allowance.names_place(key)
-                        || rule.allow_fresh && site.construction == Construction::Yes
-                    {
-                        continue;
-                    }
-                    for (ti, t) in write_hits(&rule.targets, site) {
-                        let named = format!("`{}`", written_member(t, site));
-                        let name = Named {
-                            target: &t.text,
-                            named: &named,
-                            rank: ti,
-                            contract: r,
-                        };
-                        examples.add((&r, name), key, path);
-                    }
-                }
-            }
-        }
+        let (found, reads) = (cx.shared_tables().write_examples).get_or_init(|| {
+            ReadLog::isolated(cx.decls, || {
+                AllowedExamples::every(|every| write_examples(cx, &rules, every))
+            })
+        });
+        ReadLog::replay(cx.decls, std::sync::Arc::clone(reads));
+        examples.take_from(found);
     });
 
     // `forbid-cached-property-on`: a `@cached_property` defined on a guarded class.

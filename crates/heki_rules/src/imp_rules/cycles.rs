@@ -4,13 +4,14 @@
 //! `heki_effect::imports` ([`ImportGraph::cycle_groups`]).
 
 use super::{chosen_cut, cut_help, hop_text, when_text};
-use crate::{CheckContext, RuleConfigError};
+use crate::{CheckContext, ModuleUnit, RuleConfigError};
 use heki_diagnostics::Diagnostic;
 use heki_effect::ProjectIndex;
 use heki_effect::imports::{CycleGroup, ImportGraph, ImportSite, ModuleRef, Timing};
 use heki_effect::resolver::ProjectDecls;
 use heki_env::HekiConfig;
 use heki_ir::walk::Answer;
+use std::cell::OnceCell;
 use std::path::PathBuf;
 
 /// The timing classes of the imports `IMP101` follows (`imports.cycle-edges`): by default the
@@ -45,6 +46,11 @@ fn groups(graph: &ImportGraph<'_>, edges: &[Timing]) -> Vec<CycleGroup> {
     graph.cycle_groups(|site| counted(edges, site))
 }
 
+/// The cycle groups of the whole project's import graph, each with the file of the module whose
+/// import closes its cycle: found once per state of the index from its shared targets
+/// ([`crate::ProjectShared`]), which no check records.
+pub(crate) type ClosedCycles = Vec<(CycleGroup, PathBuf)>;
+
 /// `IMP101`: each group of modules importing each other, at the import closing its cycle when
 /// that import's module is checked.
 pub(crate) fn imp101(
@@ -55,9 +61,25 @@ pub(crate) fn imp101(
     if !cx.selection.is_enabled("IMP101") || cx.units.is_empty() {
         return Ok(());
     }
-    let graph = super::project_graph(cx);
-    for group in groups(&graph, &edges) {
-        report(cx, &graph, &edges, &group, out);
+    let cycles = (cx.shared_tables().cycle_groups).get_or_init(|| {
+        let graph = super::project_graph(cx);
+        let closing = |group: &CycleGroup| {
+            let (closing, _) = group.cycle.split_last().expect("a cycle has hops");
+            graph.path(closing.from).to_path_buf()
+        };
+        let groups = groups(&graph, &edges).into_iter();
+        groups
+            .map(|group| {
+                let path = closing(&group);
+                (group, path)
+            })
+            .collect()
+    });
+    // The graph names the modules and sites of a report: a check where no cycle closes needs none.
+    let graph = OnceCell::new();
+    for (group, unit) in (cycles.iter()).filter_map(|(group, path)| Some((group, cx.unit(path)?))) {
+        let graph = graph.get_or_init(|| super::project_graph(cx));
+        report(cx, (graph, unit), &edges, group, out);
     }
     Ok(())
 }
@@ -65,16 +87,13 @@ pub(crate) fn imp101(
 /// The report of `group` at the last hop of its cycle, which closes it.
 fn report(
     cx: &CheckContext<'_>,
-    graph: &ImportGraph<'_>,
+    (graph, unit): (&ImportGraph<'_>, &ModuleUnit<'_>),
     edges: &[Timing],
     group: &CycleGroup,
     out: &mut Vec<Diagnostic>,
 ) {
     let (members, cycle) = (&group.members, &group.cycle);
     let (closing, steps) = cycle.split_last().expect("a cycle has hops");
-    let Some(unit) = cx.unit(graph.path(closing.from)) else {
-        return;
-    };
     let (site, target) =
         &graph.sites(closing.from).expect("a cycle steps from sites")[closing.site];
     let name = |m: u32| graph.name(ModuleRef::Project(m));

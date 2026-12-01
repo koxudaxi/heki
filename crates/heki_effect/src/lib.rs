@@ -3945,9 +3945,8 @@ pub fn summarize_project_with_reads(
     summarize_recording_reads(modules, unread, kb, soundness, contracts, opt_in)
 }
 
-/// The summaries of `modules`, each recording what it read of the project declarations (one
-/// module at a time: every read goes to the one recorder of the declarations), then one per
-/// `unread` module.
+/// The summaries of `modules`, each recording what it read of the project declarations, then one
+/// per `unread` module.
 fn summarize_recording_reads(
     modules: &[ModuleInput<'_>],
     unread: &[UnreadModule],
@@ -3958,8 +3957,10 @@ fn summarize_recording_reads(
 ) -> (Vec<FileSummary>, DeclPasses) {
     let (unread, known) = unread_summaries(unread);
     let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), true);
+    // A module's local summary depends on it and the declarations only (indexed collect: input
+    // order); a recording keeps the reads of the thread it runs on.
     let mut files: Vec<FileSummary> = modules
-        .iter()
+        .par_iter()
         .zip(own)
         .map(|(m, own)| {
             let completed = decls.completed();

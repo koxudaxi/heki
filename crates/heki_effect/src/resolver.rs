@@ -9243,11 +9243,23 @@ pub(crate) fn own_module_decls(
     track: bool,
 ) -> (Arc<ModuleDecls>, DeclKeys) {
     let structural = structural_decls(input, kb);
+    complete_tracked(input, structural, &passes.structural, kb, track)
+}
+
+/// A module's `structural` declarations completed against `pass1`, with what the completion
+/// read when `track` is set.
+fn complete_tracked(
+    input: &ModuleInput<'_>,
+    structural: ModuleDecls,
+    pass1: &ProjectDecls,
+    kb: &EffectiveEcosystemKb,
+    track: bool,
+) -> (Arc<ModuleDecls>, DeclKeys) {
     let (completed, reads) = if track {
-        complete_against(input, structural, &passes.structural, kb)
+        complete_against(input, structural, pass1, kb)
     } else {
         // Without `track` the completion records nothing.
-        let completed = complete_decls(input, structural, &passes.structural, kb);
+        let completed = complete_decls(input, structural, pass1, kb);
         (completed, DeclKeys::default())
     };
     (Arc::new(completed), reads)
@@ -9284,16 +9296,10 @@ pub(crate) fn project_decls_for(
     };
     // A module's structural declarations depend on it and the catalog only (indexed collect:
     // input order).
-    let structural_of = |m: &ModuleInput<'_>| (m.path.clone(), Arc::new(structural_decls(m, kb)));
-    // A recording run completes and summarizes one module at a time on this thread, so it makes
-    // these here too: made on the pool's threads, they would leave the memory those threads
-    // allocated and freed with them, which nothing after them reuses, and the peak memory of the
-    // language server's engine would grow by that much per thread.
-    let structural: Vec<(PathBuf, Arc<ModuleDecls>)> = if track {
-        modules.iter().map(structural_of).collect()
-    } else {
-        modules.par_iter().map(structural_of).collect()
-    };
+    let structural: Vec<(PathBuf, Arc<ModuleDecls>)> = modules
+        .par_iter()
+        .map(|m| (m.path.clone(), Arc::new(structural_decls(m, kb))))
+        .collect();
     let others = others.unwrap_or_default();
     let pass1 = ProjectDecls::new(order(
         others
@@ -9302,27 +9308,13 @@ pub(crate) fn project_decls_for(
             .chain(structural.iter().cloned())
             .collect(),
     ));
-    let own: Vec<(Arc<ModuleDecls>, DeclKeys)> = if track {
-        // Every module's reads go to the one recorder of `pass1`: one module at a time.
-        modules
-            .iter()
-            .zip(&structural)
-            .map(|(m, (_, d))| {
-                let (completed, reads) = complete_against(m, ModuleDecls::clone(d), &pass1, kb);
-                (Arc::new(completed), reads)
-            })
-            .collect()
-    } else {
-        // A module's completion depends on it and pass 1 only (indexed collect: input order).
-        modules
-            .par_iter()
-            .zip(&structural)
-            .map(|(m, (_, d))| {
-                let completed = complete_decls(m, ModuleDecls::clone(d), &pass1, kb);
-                (Arc::new(completed), DeclKeys::default())
-            })
-            .collect()
-    };
+    // A module's completion depends on it and pass 1 only (indexed collect: input order); a
+    // recording keeps the reads of the thread it runs on, so each module records its own.
+    let own: Vec<(Arc<ModuleDecls>, DeclKeys)> = modules
+        .par_iter()
+        .zip(&structural)
+        .map(|(m, (_, d))| complete_tracked(m, ModuleDecls::clone(d), &pass1, kb, track))
+        .collect();
     let completed = structural
         .iter()
         .zip(&own)
