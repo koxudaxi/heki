@@ -12357,11 +12357,16 @@ fn edits_of_a_module_many_import_publish_the_same_on_one_thread_and_on_four() {
         let mut published_after = Vec::new();
         for step in steps_fan() {
             s.lsp.settle();
+            let first = s.lsp.publications.len();
             for action in &step.actions {
                 s.apply(action);
             }
             s.lsp.settle();
-            published_after.push((step.name, published(&s.lsp, &s.root)));
+            let order: Vec<String> = s.lsp.publications[first..]
+                .iter()
+                .map(|u| u.strip_prefix(s.root.as_str()).unwrap().to_owned())
+                .collect();
+            published_after.push((step.name, order, published(&s.lsp, &s.root)));
         }
         s.lsp.stop(true);
         published_after
