@@ -115,6 +115,44 @@ fn codes_that_suppressed_nothing_are_reported_only_when_asked() {
     );
 }
 
+/// A suppression comment is reported in the innermost function whose lines hold it, whether the
+/// definitions nest or share a line, and at module level when none does.
+#[test]
+fn an_unused_suppression_is_reported_in_the_innermost_function() {
+    let source = "\
+x = 1  # heki: ignore[EFF101]
+def outer():
+    a = 1  # heki: ignore[EFF101]
+    def inner():
+        b = 2  # heki: ignore[EFF101]
+        def innermost():
+            c = 3  # heki: ignore[EFF101]
+    d = 4  # heki: ignore[EFF101]
+class K:
+    def m(self):
+        e = 5  # heki: ignore[EFF101]
+";
+    let p = project("unused_nested", UNUSED, source);
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    let reports = json_reports(&stdout);
+    let owners: Vec<(u64, &str)> = (reports.iter())
+        .map(|d| (d["line"].as_u64().unwrap(), d["qualname"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        owners,
+        [
+            (1, "<module>"),
+            (3, "outer"),
+            (5, "outer.<locals>.inner"),
+            (7, "outer.<locals>.inner.<locals>.innermost"),
+            (8, "outer"),
+            (11, "K.m"),
+        ],
+        "{stdout}"
+    );
+}
+
 #[test]
 fn only_codes_of_rules_that_ran_on_the_file_are_judged() {
     // `--select` leaves `EFF101` off; `per-file-ignores` turns it off in `a.py`; a heuristic
