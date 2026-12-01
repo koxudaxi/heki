@@ -3283,6 +3283,17 @@ mod tests {
         ]
     }
 
+    /// [`path_cases`] of a source a string may also name as a URL: a file name or a path object
+    /// establishes a local path, any other string does not.
+    fn local_path_cases(arg: u8, param: &str) -> [ArgCase; 2] {
+        path_cases(arg, param, None).map(|case| ArgCase {
+            instance_of: (case.instance_of.into_iter())
+                .filter(|class| class != "builtins.str")
+                .collect(),
+            ..case
+        })
+    }
+
     fn source_case(param: &str, url: bool) -> ArgCase {
         ArgCase {
             arg: Some(0),
@@ -6147,10 +6158,13 @@ mod tests {
             (
                 s(&["pandas.read_sas"]),
                 with_cases(
-                    [source_case("filepath_or_buffer", false)]
-                        .into_iter()
-                        .chain(path_cases(0, "filepath_or_buffer", None))
-                        .collect(),
+                    [
+                        source_case("filepath_or_buffer", true),
+                        source_case("filepath_or_buffer", false),
+                    ]
+                    .into_iter()
+                    .chain(local_path_cases(0, "filepath_or_buffer"))
+                    .collect(),
                     entry(&[BlockingFs]),
                 ),
             ),

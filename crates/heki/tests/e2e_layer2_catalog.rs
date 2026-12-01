@@ -5104,7 +5104,7 @@ fn numpy_r_and_c_concatenations_accumulate() {
 
 /// Files that open zip archives and load or save torch and SAS data over paths, buffers, and
 /// file objects heki cannot type.
-const FILES_OR_FILE_OBJECTS: [(&str, &str); 4] = [
+const FILES_OR_FILE_OBJECTS: [(&str, &str); 5] = [
     (
         "app.py",
         r#"import io
@@ -5232,6 +5232,7 @@ async def tp_save(model, f, path: Path):
     (
         "tables.py",
         r#"import io
+from pathlib import Path
 
 import pandas as pd
 
@@ -5241,6 +5242,33 @@ async def tp_sas(path: str, upload, data: bytes):
     pd.read_sas(upload.file)
     pd.read_sas(io.BytesIO(data))
     pd.read_sas("a.sas7bdat")
+    pd.read_sas("https://example.com/a.sas7bdat")
+    pd.read_sas(input())
+    pd.read_sas(Path(input()))
+"#,
+    ),
+    (
+        "members.py",
+        r#"import io
+import zipfile
+from pathlib import Path
+
+
+async def tp_path_archive_members():
+    root = Path("out")
+    with zipfile.ZipFile(Path("upload.zip"), "r") as archive:
+        for info in archive.infolist():
+            (root / info.filename).resolve()
+        for name in archive.namelist():
+            (root / name).is_symlink()
+        (root / archive.not_a_member).resolve()
+
+
+async def tp_buffer_archive_members(data: bytes):
+    root = Path("out")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for info in archive.infolist():
+            (root / info.filename).unlink()
 "#,
     ),
 ];
@@ -5461,6 +5489,34 @@ fn files_are_touched_on_every_call_only_through_a_path() {
                 "tp_path_or_binary",
                 "zipfile.ZipFile.read"
             ),
+            certain(
+                "members.py",
+                8,
+                "exact",
+                "tp_path_archive_members",
+                "zipfile.ZipFile"
+            ),
+            certain(
+                "members.py",
+                10,
+                "exact",
+                "tp_path_archive_members",
+                "pathlib.Path.resolve"
+            ),
+            certain(
+                "members.py",
+                12,
+                "exact",
+                "tp_path_archive_members",
+                "pathlib.Path.is_symlink"
+            ),
+            certain(
+                "members.py",
+                20,
+                "exact",
+                "tp_buffer_archive_members",
+                "pathlib.Path.unlink"
+            ),
             certain("models.py", 8, "heuristic", "tp_load_path", "torch.load"),
             certain(
                 "models.py",
@@ -5473,9 +5529,11 @@ fn files_are_touched_on_every_call_only_through_a_path() {
             certain("models.py", 24, "heuristic", "tp_save", "torch.save"),
             certain("models.py", 25, "heuristic", "tp_save", "torch.save"),
             certain("models.py", 26, "exact", "tp_save", "torch.save"),
-            certain("tables.py", 7, "heuristic", "tp_sas", "pandas.read_sas"),
             certain("tables.py", 8, "heuristic", "tp_sas", "pandas.read_sas"),
-            certain("tables.py", 10, "exact", "tp_sas", "pandas.read_sas"),
+            certain("tables.py", 9, "heuristic", "tp_sas", "pandas.read_sas"),
+            certain("tables.py", 11, "exact", "tp_sas", "pandas.read_sas"),
+            certain("tables.py", 13, "heuristic", "tp_sas", "pandas.read_sas"),
+            certain("tables.py", 14, "exact", "tp_sas", "pandas.read_sas"),
         ]
     );
 }

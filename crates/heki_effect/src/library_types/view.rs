@@ -9,6 +9,7 @@ use heki_kb::{EffectiveEcosystemKb, OwnedStubTable, StubLayers, StubRows, StubTa
 pub struct LibraryTypes<'k> {
     embedded: &'k StubTable,
     read: Option<&'k OwnedStubTable>,
+    catalog: &'k EffectiveEcosystemKb,
 }
 
 impl<'k> LibraryTypes<'k> {
@@ -17,6 +18,7 @@ impl<'k> LibraryTypes<'k> {
         LibraryTypes {
             embedded: kb.stubs(),
             read: None,
+            catalog: kb,
         }
     }
 
@@ -25,6 +27,7 @@ impl<'k> LibraryTypes<'k> {
         LibraryTypes {
             embedded: kb.stubs(),
             read: Some(read),
+            catalog: kb,
         }
     }
 }
@@ -35,6 +38,12 @@ impl StubLayers for LibraryTypes<'_> {
             Some(read) if read.answers_for(name) => (read.rows(), TypeOrigin::Configured),
             _ => self.embedded.layer(name),
         }
+    }
+
+    /// A catalog class has the members of the library class it is a state of
+    /// ([`EffectiveEcosystemKb::api_class`]).
+    fn instance_class<'a>(&'a self, class: &'a str) -> &'a str {
+        self.catalog.api_class(class).unwrap_or(class)
     }
 }
 
