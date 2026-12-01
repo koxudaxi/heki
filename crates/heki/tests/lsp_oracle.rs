@@ -12197,6 +12197,10 @@ fn steps_completed_facts() -> Vec<Step> {
     const RELAYED: &[(&str, &str)] = &[("pkg/relay_use.py", "EFF101")];
     let kept = relay_module(2).replace("return relay1(fn)", "KEPT.append(fn)");
     let unstored = relay_module(2).replace("self.name = name", "print(name)");
+    let awaited = relay_module(2).replace(
+        "    return await wait1(fn)",
+        "    await fn()\n    return await wait1(fn)",
+    );
     vec![
         Step::new(
             "a loaded relay keeps the function instead of handing it on",
@@ -12205,6 +12209,16 @@ fn steps_completed_facts() -> Vec<Step> {
         .absent(RELAYED),
         Step::new(
             "the relay hands the function on again",
+            vec![save(RELAYS[2], &relay_module(2))],
+        )
+        .present(RELAYED),
+        Step::new(
+            "the relay also awaits the function itself, which its completion already holds",
+            vec![save(RELAYS[2], &awaited)],
+        )
+        .present(RELAYED),
+        Step::new(
+            "the relay leaves the awaiting to the next one again",
             vec![save(RELAYS[2], &relay_module(2))],
         )
         .present(RELAYED),
