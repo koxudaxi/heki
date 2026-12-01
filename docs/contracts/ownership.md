@@ -269,6 +269,10 @@ on the classes of its family that the universe holds: one that names none of the
 attribute none of them has, is an entry that matches nothing. A write of an unlisted attribute
 outside the initializer is reported as with `unlisted-attributes = "report"` alone.
 
+Set `universe` on the contract that holds the table, not in `write-owners-defaults`: a key of the
+defaults table is a key of every contract, so every contract's `targets` would be judged against
+the universe.
+
 With `unresolved = "report"`, `MUT205` reports:
 
 - an attribute named like a target, written on an object of unknown class;
