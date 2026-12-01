@@ -8976,14 +8976,23 @@ pub(crate) fn update_module_decls(
 }
 
 /// A module's completed declarations against pass 1 without updating it (a `.pyi` stub next to
-/// its `.py` implementation, whose declarations win), and what the completion read.
+/// its `.py` implementation, whose declarations win), and, with `track`, what the completion
+/// read.
 pub(crate) fn own_module_decls(
     input: &ModuleInput<'_>,
     kb: &EffectiveEcosystemKb,
     passes: &DeclPasses,
+    track: bool,
 ) -> (Arc<ModuleDecls>, DeclKeys) {
-    let (completed, reads) =
-        complete_against(input, structural_decls(input, kb), &passes.structural, kb);
+    let structural = structural_decls(input, kb);
+    let (completed, reads) = if track {
+        complete_against(input, structural, &passes.structural, kb)
+    } else {
+        // A recording turns on the one recorder of pass 1, and every thread reading pass 1
+        // then waits on its lock: modules completed side by side record nothing.
+        let completed = complete_decls(input, structural, &passes.structural, kb);
+        (completed, DeclKeys::default())
+    };
     (Arc::new(completed), reads)
 }
 
