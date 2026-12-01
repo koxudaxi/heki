@@ -160,7 +160,10 @@ fn lsp_session_publishes_fixes_and_cuts_off_unchanged_summaries() {
         "textDocument/didOpen",
         json!({"textDocument": {"uri": util, "languageId": "python", "version": 2, "text": blocking}}),
     );
-    let stats = lsp.request("heki/stats", Value::Null);
+    // The open is analyzed before the next edit is sent: an analysis reads the document as it
+    // is when it runs, so an edit sent sooner can be analyzed with the open, and the edit's own
+    // analysis then finds no declaration changed.
+    let stats = lsp.settle();
     assert!(
         stats["dependent_reanalyses"].as_u64().unwrap() >= 1,
         "{stats}"
