@@ -11314,10 +11314,11 @@ impl<'a> Extractor<'a> {
     /// The `effects` of a call of `entry` it has whatever the state and the arguments it does
     /// not show (`CallTarget::Layer2::unconditional`, for a call whose only target is the
     /// catalogued one): a database effect only where the entry
-    /// `emits` it on every call, and none when a case of the entry tests an argument that may be
-    /// computed from a parameter of the function (`resolver::from_parameter`), which its callers
-    /// may pass a value selecting the case. An argument heki cannot evaluate otherwise is one the
-    /// call waits on (R6).
+    /// `emits` it on every call, and none when a case of the entry that sets effects or when
+    /// they wait tests an argument that may be computed from a parameter of the function
+    /// (`resolver::from_parameter`), which its callers may pass a value selecting the case. A case
+    /// that only types the result leaves the call's effects as they are. An argument heki cannot
+    /// evaluate otherwise is one the call waits on (R6).
     fn unconditional(
         &self,
         entry: &heki_kb::EcosystemEntry,
@@ -11325,7 +11326,8 @@ impl<'a> Extractor<'a> {
         passed: Passed<'_>,
         effects: &BTreeSet<ExecEffectKind>,
     ) -> u16 {
-        let from_caller = entry.cases.iter().any(|c| {
+        let deciding = |c: &&heki_kb::ArgCase| c.effects.is_some() || c.emits.is_some();
+        let from_caller = entry.cases.iter().filter(deciding).any(|c| {
             passed.var((c.arg, c.param.as_deref())).is_some_and(|v| {
                 resolver::from_parameter(
                     &|d| self.defs.get(&d).copied(),

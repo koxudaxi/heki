@@ -922,6 +922,8 @@ pub struct ArgCase {
     pub contains: Vec<String>,
     /// A value established to name a file ([`ArgFact::names_file`]).
     pub names_file: bool,
+    /// Any value: after the cases that test the values heki can tell, the case of the others.
+    pub passed: bool,
     pub effects: Option<Vec<ExecEffectKind>>,
     pub return_type: Option<String>,
     /// When the call waits in this case, instead of the entry's `emits`.
@@ -2589,6 +2591,8 @@ mod tests {
     const HTTPX_CLIENT_VERBS: &[&str] = &[
         "get", "post", "put", "delete", "patch", "head", "options", "request", "send", "stream",
     ];
+    const HTTPX_LOCAL_TRANSPORT: &str = "httpx.Client(local transport)";
+    const HTTPX_OTHER_TRANSPORT: &str = "httpx.Client(other transport)";
     const SQLITE3_EXECUTES: &[&str] = &["execute", "executemany", "executescript"];
     /// DB-API cursor methods that send a statement.
     const DBAPI_EXECUTES: &[&str] = &["execute", "executemany", "callproc"];
@@ -3286,7 +3290,12 @@ mod tests {
     fn shared_http_client() -> ArgCase {
         ArgCase {
             param: Some("http_client".into()),
-            instance_of: s(&["httpx.Client", "httpx.AsyncClient"]),
+            instance_of: s(&[
+                "httpx.Client",
+                HTTPX_LOCAL_TRANSPORT,
+                HTTPX_OTHER_TRANSPORT,
+                "httpx.AsyncClient",
+            ]),
             effects: Some(vec![]),
             ..ArgCase::default()
         }
@@ -5107,6 +5116,12 @@ mod tests {
     }
 
     fn http_clients() -> Vec<(Vec<String>, EcosystemEntry)> {
+        let transport = |classes: &[&str], return_type: &str| ArgCase {
+            param: Some("transport".into()),
+            instance_of: s(classes),
+            return_type: Some(return_type.into()),
+            ..ArgCase::default()
+        };
         vec![
             (
                 [
@@ -5153,7 +5168,6 @@ mod tests {
                 // Constructors that do no I/O until the client is used.
                 s(&[
                     "requests.Session",
-                    "httpx.Client",
                     "urllib3.PoolManager",
                     "urllib3.ProxyManager",
                     "urllib3.HTTPConnectionPool",
@@ -5170,6 +5184,41 @@ mod tests {
                     "google.genai.Client",
                 ]),
                 entry(&[UnpooledClientAlloc]),
+            ),
+            (
+                s(&["httpx.Client"]),
+                with_cases(
+                    vec![
+                        transport(&["httpx.HTTPTransport"], "httpx.Client"),
+                        transport(
+                            &[
+                                "httpx.WSGITransport",
+                                "httpx.ASGITransport",
+                                "httpx.MockTransport",
+                            ],
+                            HTTPX_LOCAL_TRANSPORT,
+                        ),
+                        ArgCase {
+                            passed: true,
+                            ..transport(&[], HTTPX_OTHER_TRANSPORT)
+                        },
+                        ArgCase {
+                            param: Some("mounts".into()),
+                            passed: true,
+                            return_type: Some(HTTPX_OTHER_TRANSPORT.into()),
+                            ..ArgCase::default()
+                        },
+                    ],
+                    entry(&[UnpooledClientAlloc]),
+                ),
+            ),
+            (
+                with_prefix(HTTPX_LOCAL_TRANSPORT, HTTPX_CLIENT_VERBS),
+                entry(&[]),
+            ),
+            (
+                with_prefix(HTTPX_OTHER_TRANSPORT, HTTPX_CLIENT_VERBS),
+                entry(&[BlockingNet]),
             ),
             (
                 s(&["openai.OpenAI", "openai.AzureOpenAI", "anthropic.Anthropic"]),
@@ -6691,6 +6740,16 @@ mod tests {
                 "celery.Celery.send_task",
                 "celery.Task.delay",
                 "celery.Task.apply_async",
+                "httpx.Client(other transport).get",
+                "httpx.Client(other transport).post",
+                "httpx.Client(other transport).put",
+                "httpx.Client(other transport).delete",
+                "httpx.Client(other transport).patch",
+                "httpx.Client(other transport).head",
+                "httpx.Client(other transport).options",
+                "httpx.Client(other transport).request",
+                "httpx.Client(other transport).send",
+                "httpx.Client(other transport).stream",
             ],
         ),
         (
@@ -7285,6 +7344,14 @@ mod tests {
                     .or_else(|| {
                         let method = symbol.strip_prefix(&format!("{ZIP_BUFFER}."))?;
                         Some(format!("zipfile.ZipFile.{method}"))
+                    })
+                    .or_else(|| {
+                        [HTTPX_LOCAL_TRANSPORT, HTTPX_OTHER_TRANSPORT]
+                            .iter()
+                            .find_map(|class| {
+                                let method = symbol.strip_prefix(&format!("{class}."))?;
+                                Some(format!("httpx.Client.{method}"))
+                            })
                     });
                 let writes_in_order = ORDERED_OUTPUTS
                     .iter()
@@ -7597,7 +7664,8 @@ mod tests {
                         || !case.one_of.is_empty()
                         || case.numeric_address
                         || !case.contains.is_empty()
-                        || case.names_file,
+                        || case.names_file
+                        || case.passed,
                     "{symbol}"
                 );
                 assert!(
