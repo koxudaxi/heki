@@ -905,7 +905,6 @@ impl LanguageServer for Backend {
                 version,
                 hits,
                 texts,
-                on_disk,
             )
         };
         if hits.is_empty() {
