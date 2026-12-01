@@ -1430,7 +1430,7 @@ running.
 | A save | the saved file, and the files whose results depend on the edit (below) |
 | A file created, changed, or deleted outside the editor (`git checkout`, code generators) | as for a save; needs a client that supports watching files |
 | A change to the configuration or to an ignore file | the whole workspace, indexed again |
-| A change to the baseline file | every file |
+| A change to the baseline file or an `include`d file | every file |
 | Closing a document with unsaved changes | the file as it is on the disk (or it leaves the project when it was never saved), and everything that affects |
 
 On a save, the edit reaches other files only through what it changes:
@@ -1474,8 +1474,9 @@ When the client supports watching files, the server registers for
   `MUT103`;
 - the ignore files: `.gitignore`, `.ignore`, `.hekiignore`;
 - TOML files, for the Ratchet baseline;
-- the baseline file `baseline` names in the configuration, whatever its name (the server asks the
-  client to watch that one path, and again when the configuration names another file).
+- the baseline file `baseline` names in the configuration and the files it pulls in with
+  `include`, whatever their names and places, inside the workspace or outside (the server asks the
+  client to watch those paths, and again when the configuration names other files).
 
 An open document stays the file's text until it is closed:
 

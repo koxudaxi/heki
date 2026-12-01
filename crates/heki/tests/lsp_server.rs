@@ -1025,7 +1025,7 @@ fn lsp_watches_the_baseline_file_whatever_its_name() {
     lsp.notify("initialized", json!({}));
     let registration = lsp.wait("the registration of the baseline", |m| {
         m["method"] == "client/registerCapability"
-            && m["params"]["registrations"][0]["id"] == "heki-baseline"
+            && m["params"]["registrations"][0]["id"] == "heki-loaded-files"
     });
     let glob =
         registration["params"]["registrations"][0]["registerOptions"]["watchers"][0]["globPattern"]
@@ -1040,6 +1040,79 @@ fn lsp_watches_the_baseline_file_whatever_its_name() {
         "workspace/didChangeWatchedFiles",
         json!({"changes": [{"uri": baseline, "type": 2}]}),
     );
+    lsp.diagnostics(&a, <[Value]>::is_empty);
+    lsp.stop(true);
+}
+
+#[test]
+fn lsp_watches_the_included_files_wherever_they_are() {
+    let p = Project::new("lsp_included_watch");
+    let text = "class Model:\n    def __init__(self) -> None:\n        self.fields: list[int] = []\n\n\ndef ok_write(m: Model) -> None:\n    m.fields = [1]\n\n\ndef bad_write(m: Model) -> None:\n    m.fields = [2]\n";
+    p.write("ws/pkg/__init__.py", "")
+        .write("ws/pkg/m.py", text)
+        .write(
+            "ws/heki.toml",
+            "include = [\"../policy/contracts.toml\", \"team.rules\"]\n",
+        )
+        .write("policy/contracts.toml", "")
+        .write("ws/team.rules", "");
+    let root = p.dir.join("ws");
+    let a = uri(&root.join("pkg/m.py"));
+    let policy = uri(&p.dir.join("policy/contracts.toml"));
+    let team = uri(&root.join("team.rules"));
+    let mut lsp = Lsp::start(&root, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": uri(&root),
+            "capabilities": {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}},
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    let registration = lsp.wait("the registration of the included files", |m| {
+        m["method"] == "client/registerCapability"
+            && m["params"]["registrations"][0]["id"] == "heki-loaded-files"
+    });
+    let globs: Vec<String> =
+        registration["params"]["registrations"][0]["registerOptions"]["watchers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["globPattern"].as_str().unwrap().to_owned())
+            .collect();
+    assert!(
+        globs.iter().any(|g| g.ends_with("/policy/contracts.toml")),
+        "{globs:?}"
+    );
+    assert!(
+        globs.iter().any(|g| g.ends_with("/ws/team.rules")),
+        "{globs:?}"
+    );
+    assert!(globs.iter().all(|g| !g.contains("..")), "{globs:?}");
+    lsp.open(&a, text);
+    lsp.settle();
+    assert_eq!(lsp.latest[&a], Vec::<Value>::new());
+    let changed = |uri: &str| json!({"changes": [{"uri": uri, "type": 2}]});
+    p.write(
+        "ws/team.rules",
+        "[groups]\nwriters = [\"pkg.m:ok_write\"]\n",
+    );
+    lsp.notify("workspace/didChangeWatchedFiles", changed(&team));
+    p.write(
+        "policy/contracts.toml",
+        "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m:Model.fields\"]\nallowed-writers = [\"@writers\"]\n",
+    );
+    lsp.notify("workspace/didChangeWatchedFiles", changed(&policy));
+    assert_eq!(
+        codes(&lsp.diagnostics(&a, |d| !d.is_empty())),
+        vec!["MUT201"]
+    );
+    p.write(
+        "ws/team.rules",
+        "[groups]\nwriters = [\"pkg.m:ok_write\", \"pkg.m:bad_write\"]\n",
+    );
+    lsp.notify("workspace/didChangeWatchedFiles", changed(&team));
     lsp.diagnostics(&a, <[Value]>::is_empty);
     lsp.stop(true);
 }

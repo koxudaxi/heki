@@ -72,8 +72,10 @@ struct State {
     /// The Ratchet baseline the configuration names, as the last load resolved it, also when
     /// that load failed on it: its repair reloads the workspace.
     baseline: Option<PathBuf>,
-    /// The baseline path the client was asked to watch (see [`State::baseline_watch_change`]).
-    watched_baseline: Option<PathBuf>,
+    /// The files pulled in with `include`, as the last load resolved them.
+    included: Vec<PathBuf>,
+    /// The paths the client was asked to watch (see [`State::loaded_watch_change`]).
+    watched_loaded: Vec<PathBuf>,
     /// Workspace folders after the first: one folder is checked per server.
     unchecked_folders: Vec<String>,
     docs: FxHashMap<PathBuf, Doc>,
@@ -262,6 +264,7 @@ impl State {
             ..ProjectOptions::default()
         };
         let loaded = Workspace::load(&opts, &self.selectors, None, Facts::Inspect);
+        self.included = self.included_config_files();
         self.pending.clear();
         let mut files: BTreeSet<PathBuf> =
             self.docs.keys().chain(self.diags.keys()).cloned().collect();
@@ -388,12 +391,7 @@ impl State {
         let config_root = find_root(workspace_root, workspace_root);
         // A file the configuration includes is part of it, also when the configuration as
         // loaded last was invalid.
-        let included = heki_env::HekiConfig::file_in(&config_root)
-            .map(|main| heki_env::included_files(&main))
-            .unwrap_or_default()
-            .iter()
-            .map(|i| file_path(i))
-            .collect::<Vec<_>>();
+        let included = self.included_config_files();
         let reloads = |p: &Path| {
             CONFIG_FILES.iter().any(|n| config_root.join(n) == p)
                 || included.iter().any(|i| i == p)
@@ -446,16 +444,33 @@ impl State {
     /// change with it.
     /// What the client has to be told so that it watches the baseline the last load named: the
     /// registration made for another baseline is withdrawn, then the new one is made.
-    fn baseline_watch_change(&mut self) -> Option<(bool, Option<Registration>)> {
-        if !self.watch_files || self.watched_baseline == self.baseline {
+    fn loaded_watch_change(&mut self) -> Option<(bool, Option<Registration>)> {
+        let loaded: Vec<PathBuf> = self
+            .baseline
+            .iter()
+            .chain(&self.included)
+            .cloned()
+            .collect();
+        if !self.watch_files || self.watched_loaded == loaded {
             return None;
         }
-        let withdraw = self.watched_baseline.is_some();
-        self.watched_baseline.clone_from(&self.baseline);
-        Some((
-            withdraw,
-            self.baseline.as_deref().map(baseline_registration),
-        ))
+        let withdraw = !self.watched_loaded.is_empty();
+        let register = (!loaded.is_empty()).then(|| loaded_files_registration(&loaded));
+        self.watched_loaded = loaded;
+        Some((withdraw, register))
+    }
+
+    /// The files the main configuration of the workspace pulls in with `include`, at their
+    /// resolved paths, from the file on the disk.
+    fn included_config_files(&self) -> Vec<PathBuf> {
+        let workspace_root = self.root.as_deref().unwrap_or(Path::new("."));
+        let config_root = find_root(workspace_root, workspace_root);
+        heki_env::HekiConfig::file_in(&config_root)
+            .map(|main| heki_env::included_files(&main))
+            .unwrap_or_default()
+            .iter()
+            .map(|i| file_path(i))
+            .collect()
     }
 
     fn layout_changed(&self) -> bool {
@@ -540,7 +555,7 @@ fn source_of(docs: &FxHashMap<PathBuf, Doc>, deleted: &FxHashSet<PathBuf>, path:
     }
 }
 
-const BASELINE_WATCH_ID: &str = "heki-baseline";
+const LOADED_WATCH_ID: &str = "heki-loaded-files";
 
 /// `path` as a glob that matches only that path: the glob metacharacters of a directory or file
 /// name are put in a character class, and `\\` becomes `/`.
@@ -554,17 +569,20 @@ fn literal_glob(path: &str) -> String {
         .collect()
 }
 
-/// `workspace/didChangeWatchedFiles` registration for the one file the loaded baseline is read
-/// from, whatever its name.
-fn baseline_registration(path: &Path) -> Registration {
+/// `workspace/didChangeWatchedFiles` registration for the files the last load read besides
+/// the project (the baseline, the `include`d files), whatever their names and places.
+fn loaded_files_registration(paths: &[PathBuf]) -> Registration {
     let options = DidChangeWatchedFilesRegistrationOptions {
-        watchers: vec![FileSystemWatcher {
-            glob_pattern: GlobPattern::String(literal_glob(&path.to_string_lossy())),
-            kind: None,
-        }],
+        watchers: paths
+            .iter()
+            .map(|path| FileSystemWatcher {
+                glob_pattern: GlobPattern::String(literal_glob(&path.to_string_lossy())),
+                kind: None,
+            })
+            .collect(),
     };
     Registration {
-        id: BASELINE_WATCH_ID.into(),
+        id: LOADED_WATCH_ID.into(),
         method: "workspace/didChangeWatchedFiles".into(),
         register_options: serde_json::to_value(options).ok(),
     }
@@ -600,7 +618,7 @@ pub struct Backend {
     shut_down: Arc<AtomicBool>,
     /// Held while the client's registration of the baseline is replaced, so that two changes of
     /// the baseline never interleave their unregister and register requests.
-    baseline_registration: Arc<tokio::sync::Mutex<()>>,
+    loaded_registration: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Backend {
@@ -613,7 +631,7 @@ impl Backend {
             })),
             activity: Arc::default(),
             shut_down: Arc::default(),
-            baseline_registration: Arc::default(),
+            loaded_registration: Arc::default(),
         }
     }
 
@@ -645,22 +663,21 @@ impl Backend {
         drop(gate);
     }
 
-    /// Make the client watch the baseline file the last load read, when its name is not one of
-    /// the watched patterns. The client's answers are not awaited.
-    fn watch_baseline(&self) {
+    /// Make the client watch the baseline and the `include`d files the last load read. The client's answers are not awaited.
+    fn watch_loaded_files(&self) {
         let state = self.state.clone();
         let client = self.client.clone();
-        let one_at_a_time = self.baseline_registration.clone();
+        let one_at_a_time = self.loaded_registration.clone();
         tokio::spawn(async move {
             // What to register is decided once the turn comes, from the newest load, so a task
             // that ran late finds the work done.
             let _turn = one_at_a_time.lock().await;
-            let change = lock(&state).baseline_watch_change();
+            let change = lock(&state).loaded_watch_change();
             if let Some((withdraw, register)) = change {
                 if withdraw {
                     let _ = client
                         .unregister_capability(vec![Unregistration {
-                            id: BASELINE_WATCH_ID.into(),
+                            id: LOADED_WATCH_ID.into(),
                             method: "workspace/didChangeWatchedFiles".into(),
                         }])
                         .await;
@@ -811,7 +828,7 @@ impl LanguageServer for Backend {
                 .await;
         }
         Self::send(&work, &self.client, gate, pubs, errors).await;
-        self.watch_baseline();
+        self.watch_loaded_files();
         let unchecked = lock(&self.state).unchecked_folders.join(", ");
         if !unchecked.is_empty() {
             self.client
@@ -936,7 +953,7 @@ impl LanguageServer for Backend {
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
-        self.watch_baseline();
+        self.watch_loaded_files();
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
