@@ -98,12 +98,15 @@ const BUILD: &str = "from pkg.model import Node\n\n\ndef make() -> Node:\n    n 
 
 const OWNERS: &str = "[[write-owners]]\nname = \"flag\"\ntargets = [\"pkg.model:Node.flag\"]\nallowed-writers = [\"pkg.model:Node.__init__\"]\nfresh-objects = \"allow\"\n";
 
+/// `(path, line)` of each `MUT201` report.
+type Reported = &'static [(&'static str, u64)];
+
 /// A `__new__` a test module stores on a class runs only under the test runner: production code
 /// keeps the new object its call makes, the code of test modules may get an existing one. The
 /// same store in production code makes every call one that may reuse an instance.
 #[test]
 fn a_test_modules_store_of_new_counts_for_test_code_alone() {
-    let cases: &[(&str, &str, &[(&str, u64)])] = &[
+    let cases: &[(&str, &str, Reported)] = &[
         (
             "in_a_test_module",
             "tests/conftest.py",
