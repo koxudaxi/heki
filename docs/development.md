@@ -104,6 +104,8 @@ python3.15 tests/difftest/cached_result_counterexamples.py
 python3.15 tests/difftest/ir_counterexamples.py
 # The declaration reader against scripts/build_typeshed_kb.py on typeshed and the fixtures
 python3.15 tests/library_types/differential.py --heki target/debug/heki
+# The checked-in typeshed tables against the generator at its pinned typeshed revision
+python3.15 scripts/build_typeshed_kb.py --check
 # Generated documentation
 cargo build --release -p heki
 python3.15 scripts/build_docs.py --heki target/release/heki --check

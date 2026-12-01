@@ -94,9 +94,10 @@ does.
 
 - An edit (`didChange`, 250 ms debounce) parses and analyzes only the edited file and reports
   from the cached summaries of the others.
-- When the file's summaries are equal before and after the edit (Early Cutoff), no other file is
-  checked again. Otherwise the callers on the reverse call graph are re-evaluated, and so are
-  the files that read a changed declaration.
+- When the file's summaries are equal before and after the edit (Early Cutoff), no other file's
+  facts are computed again; a call site that only moved still updates the positions that other
+  files' diagnostics show. Otherwise the callers on the reverse call graph are re-evaluated, and
+  so are the files that read a changed declaration.
 - `crates/heki/tests/lsp_oracle.rs` compares the server with `heki check` after every step of
   an editing session, so the incremental index always equals a full build.
 
