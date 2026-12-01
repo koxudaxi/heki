@@ -1965,7 +1965,7 @@ fn a_run_of_everything_ends_with_the_way_out_of_files_that_do_not_parse() {
         .write("src/p/a.py", "def f():\n    return 1\n")
         .write("tests/data/bad1.py", "def f(:\n")
         .write("tests/data/bad2.py", "x = = 1\n");
-    let line = "2 file(s) could not be parsed; run `heki init` to exclude them, or add them to `extend-exclude`";
+    let line = "2 file(s) could not be parsed; run `heki init` to exclude them in a project without a configuration, or add them to `extend-exclude`";
     for format in ["full", "concise", "json"] {
         let (code, stdout, stderr) = p.heki(&["--output-format", format]);
         assert_eq!(code, 2, "{format}: {stderr}");
