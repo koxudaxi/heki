@@ -29,7 +29,10 @@ mod write_limit {
 
     /// `heki check --heuristic --fail-on warning <args>` in `p` with every file it writes limited
     /// to one block of the shell (512 or 1024 bytes) and `SIGXFSZ` ignored, so that a write past
-    /// the limit fails with an error instead of ending the process.
+    /// the limit fails with an error instead of ending the process. An instrumented build writes
+    /// its coverage profile when the process exits, and the limit would cut that file, so the
+    /// profile of this run goes to `/dev/null`: the save's lines are covered by the runs without
+    /// a limit.
     fn check_with_small_files(p: &Project, args: &[&str]) -> (i32, String, String) {
         let heki = heki_command();
         let mut command = Command::new("sh");
@@ -39,6 +42,7 @@ mod write_limit {
             .args(["check", "--heuristic", "--fail-on", "warning"])
             .args(args)
             .current_dir(&p.dir);
+        command.env("LLVM_PROFILE_FILE", "/dev/null");
         for (key, value) in heki.get_envs() {
             match value {
                 Some(value) => command.env(key, value),
