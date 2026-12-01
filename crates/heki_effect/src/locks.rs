@@ -36,7 +36,8 @@ use crate::{callgraph, owned_chain};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, FnShape};
 use heki_ir::{
-    BlockId, ConstLiteral, DominatorTree, Inst, InstKind, IrFunction, Terminator, VarId,
+    BlockId, ConstLiteral, DominatorTree, Inst, InstKind, IrFunction, Terminator, UnaryOpKind,
+    VarId,
 };
 use heki_kb::ExecEffectKind;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -640,7 +641,8 @@ pub enum LockStep {
 
 /// The lock step of `kind`, when its value is a non-reentrant lock (`class_of` gives the
 /// catalog class of a value, [`lock_class`]). A sync `acquire()` counts only where the catalog
-/// says it blocks (`threading.Lock.acquire`), with no argument or `blocking=True`: a timeout or
+/// says it blocks (`threading.Lock.acquire`) and its arguments normalize to `blocking=True,
+/// timeout=-1` ([`acquire_waits_without_limit`]): a timeout or
 /// `blocking=False` returns.
 pub fn lock_step<'i>(
     tcx: &TypeCtx<'_>,
@@ -672,21 +674,7 @@ pub fn lock_step<'i>(
                         .kb
                         .lookup(&format!("{class}.acquire"))
                         .is_some_and(|e| e.effects.contains(&ExecEffectKind::BlockingSync));
-                    let is_true = |v: &VarId| {
-                        matches!(
-                            def(*v).map(|i| &i.kind),
-                            Some(InstKind::Const {
-                                literal: ConstLiteral::Bool(true),
-                                ..
-                            })
-                        )
-                    };
-                    let waits = match (args.as_slice(), kwargs.as_slice()) {
-                        ([], []) => true,
-                        ([b], []) => is_true(b),
-                        ([], [(Some(k), b)]) => k == "blocking" && is_true(b),
-                        _ => false,
-                    };
+                    let waits = acquire_waits_without_limit(def, args, kwargs);
                     (blocks && waits).then_some(LockStep::Acquire(*recv))
                 }
                 _ => None,
@@ -694,6 +682,46 @@ pub fn lock_step<'i>(
         }
         _ => None,
     }
+}
+
+/// Whether `acquire(blocking=True, timeout=-1)`, called with `args` and `kwargs` (the
+/// documented signature of `threading.Lock.acquire`), waits without limit: `blocking` is true
+/// and `timeout` is -1, each given or defaulted. An argument that is not a literal, a wrong
+/// number or an unknown keyword is unknown, so no wait is reported.
+fn acquire_waits_without_limit<'i>(
+    def: &dyn Fn(VarId) -> Option<&'i Inst>,
+    args: &[VarId],
+    kwargs: &[(Option<String>, VarId)],
+) -> bool {
+    if args.len() > 2 {
+        return false;
+    }
+    let mut slots = [args.first().copied(), args.get(1).copied()];
+    for (name, arg) in kwargs {
+        let index = match name.as_deref() {
+            Some("blocking") => 0,
+            Some("timeout") => 1,
+            _ => return false,
+        };
+        if slots[index].replace(*arg).is_some() {
+            return false;
+        }
+    }
+    let [blocking, timeout] = slots;
+    let literal = |v: VarId| match def(v).map(|i| &i.kind) {
+        Some(InstKind::Const { literal, .. }) => Some(literal),
+        _ => None,
+    };
+    let blocks = blocking.is_none_or(|v| matches!(literal(v), Some(ConstLiteral::Bool(true))));
+    let unlimited = timeout.is_none_or(|v| match def(v).map(|i| &i.kind) {
+        Some(InstKind::UnaryOp {
+            op: UnaryOpKind::USub,
+            operand,
+            ..
+        }) => matches!(literal(*operand), Some(ConstLiteral::Int(1))),
+        _ => matches!(literal(v), Some(ConstLiteral::Int(-1))),
+    });
+    blocks && unlimited
 }
 
 /// The catalog class of `var` when it is an instance of a non-reentrant lock: from its inferred
