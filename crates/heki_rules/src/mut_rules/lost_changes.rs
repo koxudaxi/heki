@@ -211,6 +211,8 @@ fn changed(
                     }
                     InstKind::SubscriptLoad { obj, .. } => class_of(*obj)
                         .is_none_or(|c| decls.method_not_overridden(c, "__getitem__", false)),
+                    // A copy function called by its own name (`deepcopy(x)`) has no receiver
+                    // whose class may replace it; `hooks_kept` covers the hooks it runs.
                     _ => true,
                 };
             Changed {

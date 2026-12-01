@@ -286,9 +286,11 @@ fn tiers(diags: &[Value]) -> Vec<(u64, String)> {
 }
 
 /// A deep copy runs the copy hooks of every object it reaches after the copy is in its `memo`:
-/// an item whose `__deepcopy__` keeps the copy it finds there keeps the appended value readable.
-/// A shallow copy runs no hook of an item, and the items of a `bytearray` are integers.
+/// an item whose `__deepcopy__` keeps the copy it finds there keeps the appended value readable,
+/// whether `deepcopy` is called through its module or by its own name. A shallow copy runs no
+/// hook of an item, and the items of a `bytearray` are integers.
 const ITEM_HOOKS: &str = r#"import copy
+from copy import deepcopy
 
 REGISTRY = []
 
@@ -308,6 +310,8 @@ def run(parent: list[Item], data: bytearray, d: dict):
     copy.copy(parent).append("lost")
     copy.deepcopy(data).extend(b"c")
     copy.deepcopy(d).clear()
+    deepcopy(parent).append("registered")
+    deepcopy(data).extend(b"c")
 "#;
 
 /// A project subclass whose `__setstate__` or `__new__` keeps the object rebuilding a copy keeps
@@ -345,16 +349,18 @@ fn a_copy_is_exact_only_when_no_hook_handed_the_copy_may_keep_it() {
     assert_eq!(
         tiers(&diagnostics(&p)),
         [
-            (17, tier("heuristic")),
-            (18, tier("exact")),
+            (18, tier("heuristic")),
             (19, tier("exact")),
-            (20, tier("heuristic")),
+            (20, tier("exact")),
+            (21, tier("heuristic")),
+            (22, tier("heuristic")),
+            (23, tier("exact")),
         ]
     );
     // A plain run leaves out the deep copies whose items may keep the copy.
     let (_, stdout, _) = p.heki(&["check", "--output-format", "json"]);
     let plain: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(reported(&plain), at("items.py", &[18, 19]));
+    assert_eq!(reported(&plain), at("items.py", &[19, 20, 23]));
 
     let p = Project::new("mut119_rebuilt");
     p.write("pkg/__init__.py", "")
