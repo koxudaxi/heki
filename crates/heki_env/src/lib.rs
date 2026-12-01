@@ -430,6 +430,12 @@ pub struct WriteOwnerRule {
     /// class body declares and the class's own initializers set, which `"report"` leaves out;
     /// `"ignore"` (default) reports none.
     pub unlisted_attributes: Option<String>,
+    /// Class patterns, their subclasses included, as `forbid-cached-property-on` takes them:
+    /// with `unlisted-attributes` set to `"report"` or `"inventory"`, each attribute one of
+    /// these classes declares itself (in its class body, or on `self` in its own initializer)
+    /// that no target of any `write-owners` contract names is reported (`MUT201`), and a target
+    /// of the contract that names none of these classes matches nothing. Empty by default.
+    pub universe: Vec<String>,
     /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.
