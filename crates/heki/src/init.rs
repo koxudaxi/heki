@@ -16,8 +16,7 @@ use anyhow::Result;
 use heki_diagnostics::{BaselineVersion, Diagnostic, RatchetBaseline, baseline_counts};
 use heki_env::{ConfigLayout, Docs, HekiConfig, Problem, PythonVersion};
 use heki_rules::project::{
-    Facts, FileError, FileErrorKind, Indexed, Project, ProjectOptions, baseline_key, find_root,
-    rel_posix,
+    Facts, FileError, Indexed, Project, ProjectOptions, baseline_key, find_root, rel_posix,
 };
 use heki_rules::recommend::{Advice, Request, block::Block, recommend};
 use heki_rules::{RuleSelection, Selectors};
@@ -90,7 +89,7 @@ struct Plan {
     advice: Option<Advice>,
     /// The instruction files that keep the section they have.
     kept: Vec<PathBuf>,
-    /// The files that do not parse, which the configuration excludes (`extend-exclude`).
+    /// The files that do not parse or decode, which the configuration excludes (`extend-exclude`).
     excluded: Vec<String>,
     /// What makes the run exit with 2 though it writes the rest: files that cannot be read.
     problems: Vec<Problem>,
@@ -224,19 +223,19 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     })
 }
 
-/// The errors of files that could not be read, which stay reported: only a syntax error is a
-/// reason to exclude a file.
+/// The errors of files that could not be read, which stay reported: only a file that does not
+/// parse or decode is a reason to exclude it.
 fn unread(errors: &[FileError]) -> impl Iterator<Item = &FileError> {
-    errors.iter().filter(|e| e.kind != FileErrorKind::Syntax)
+    errors.iter().filter(|e| !e.kind.is_excluded_by_init())
 }
 
-/// The project-relative paths of the files that do not parse, sorted, as the glob patterns that
+/// The project-relative paths of the files that do not parse or decode, sorted, as the glob patterns that
 /// name exactly them. The leading `./` anchors a pattern to the project root, so that `./app.py`
 /// does not also exclude `pkg/app.py`.
 fn unparsable(root: &Path, errors: &[FileError]) -> Vec<String> {
     let names: std::collections::BTreeSet<String> = errors
         .iter()
-        .filter(|e| e.kind == FileErrorKind::Syntax)
+        .filter(|e| e.kind.is_excluded_by_init())
         .map(|e| {
             let rel = rel_posix(&e.path, root);
             let mut pattern = String::from("./");
@@ -354,7 +353,7 @@ fn summarize(plan: &Plan, dry_run: bool) {
     let shown_config = shown_text(&plan.root.join(plan.file));
     if !plan.excluded.is_empty() {
         lines.push(format!(
-            "{shown_config} excludes {} file(s) that do not parse (`extend-exclude`): {}",
+            "{shown_config} excludes {} file(s) that cannot be parsed or decoded (`extend-exclude`): {}",
             plan.excluded.len(),
             plan.excluded.join(", ")
         ));
@@ -638,7 +637,7 @@ impl Config<'_> {
                 .collect();
             let _ = writeln!(
                 out,
-                "# files that do not parse\nextend-exclude = [{}]",
+                "# files that cannot be parsed or decoded\nextend-exclude = [{}]",
                 names.join(", ")
             );
         }
