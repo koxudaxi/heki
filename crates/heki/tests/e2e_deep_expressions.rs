@@ -10,7 +10,7 @@ mod common;
 use common::Project;
 use common::lsp::{Lsp, uri, uri_in};
 use serde_json::{Value, json};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// The stack `heki` starts with: the main thread's on Windows, and less than the 2 MiB threads
 /// have by default.
@@ -144,8 +144,9 @@ fn deep_expressions_of_a_project_are_reported_as_short_ones() {
 }
 
 /// The same through the language server, started with a stack of [`STACK`] for the threads
-/// spawned without a size: the module is indexed from the disk and checked once opened, on the
-/// threads of the server.
+/// spawned without a size, the threads that handle the protocol among them: the module is
+/// indexed from the disk and checked once opened, and its code actions, whose edits are checked
+/// by parsing the module, are computed, on the analysis threads of the server.
 #[test]
 fn deep_expressions_in_the_language_server_are_reported_as_short_ones() {
     let report = |n: usize| {
@@ -167,7 +168,22 @@ fn deep_expressions_in_the_language_server_are_reported_as_short_ones() {
         let m = uri_in(&p.dir, "m.py");
         lsp.open(&m, &text);
         let found = lsp.diagnostics(&m, |d| !d.is_empty());
+        let actions = lsp.request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": {"uri": m},
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": {"line": text.lines().count(), "character": 0},
+                },
+                "context": {"diagnostics": []},
+            }),
+        );
         lsp.stop(true);
+        let mut titles: Vec<String> = (actions.as_array().unwrap().iter())
+            .map(|a| a["title"].as_str().unwrap().to_owned())
+            .collect();
+        titles.sort();
         let mut places: Vec<String> = found
             .iter()
             .map(|d| {
@@ -179,11 +195,66 @@ fn deep_expressions_in_the_language_server_are_reported_as_short_ones() {
             })
             .collect();
         places.sort();
-        places
+        (places, titles)
     };
     let short = report(3);
-    assert_eq!(short.len(), 5, "{short:#?}");
+    assert_eq!(short.0.len(), 5, "{short:#?}");
+    assert!(!short.1.is_empty(), "{short:#?}");
     assert_eq!(report(DEEP), short);
+}
+
+/// A many-core host under a limit on virtual memory (`ulimit -v` of 8 GiB, with the thread
+/// counts of 24 cores): the threads that handle the protocol, on the platform's default stack,
+/// start beside the analysis threads, and the server answers and checks the module.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_language_server_answers_under_a_limit_on_virtual_memory() {
+    let p = Project::new("deep_expressions_server_memory_limit");
+    let text = deep_module(3);
+    p.write("m.py", &text);
+    let mut server = Command::new("sh");
+    server
+        .arg("-c")
+        .arg("ulimit -v 8388608 && exec \"$0\" server --stdio")
+        .arg(env!("CARGO_BIN_EXE_heki"))
+        .envs([("TOKIO_WORKER_THREADS", "24"), ("RAYON_NUM_THREADS", "24")])
+        .current_dir(&p.dir);
+    let mut lsp = Lsp::spawn(server);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+    let m = uri_in(&p.dir, "m.py");
+    lsp.open(&m, &text);
+    let found = lsp.diagnostics(&m, |d| !d.is_empty());
+    lsp.stop(true);
+    assert_eq!(found.len(), 5, "{found:#?}");
+}
+
+/// A host that cannot create the analysis threads with either stack (here stacks larger than
+/// any address space, through `HEKI_ANALYSIS_STACK` and `RUST_MIN_STACK`): the server says so
+/// and ends before reading a message, instead of leaving the client without an answer.
+#[test]
+fn a_language_server_without_its_threads_ends_with_an_error() {
+    let p = Project::new("deep_expressions_server_no_threads");
+    let stack = (1usize << 62).to_string();
+    let out = Command::new(env!("CARGO_BIN_EXE_heki"))
+        .args(["server", "--stdio"])
+        .env("HEKI_ANALYSIS_STACK", &stack)
+        .env("RUST_MIN_STACK", &stack)
+        .current_dir(&p.dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("error: cannot create the threads that analyze source"),
+        "{stderr}"
+    );
+    assert!(out.stdout.is_empty());
 }
 
 /// A host that refuses the analysis stack (a limit on virtual memory; here a stack larger than

@@ -34,6 +34,7 @@ use heki_env::Explain as _;
 use heki_rules::project::{Facts, IGNORE_FILES, ProjectOptions, canonical, find_root};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -593,14 +594,15 @@ impl Backend {
         drop(gate);
     }
 
-    /// Run the analysis `f` on the state in a blocking task, once the analyses asked for before
-    /// it have run. A panic in `f` yields `T::default()` (nothing to publish). Returns its
-    /// result and the gate its publications go out through ([`Self::send`]).
+    /// Run the analysis `f` on the state on the analysis threads ([`analyze`]), once the
+    /// analyses asked for before it have run. A panic in `f` yields `T::default()` (nothing to
+    /// publish). Returns its result and the gate its publications go out through
+    /// ([`Self::send`]).
     ///
     /// Each analysis leaves the index the next one reads, and the files it affects wait for a
     /// save, so the order of the analyses decides what is published: a document opened after a
-    /// module it imports has to be analyzed after that module entered the index. The blocking
-    /// pool takes the state lock in no particular order; the turn is a fair lock that a handler
+    /// module it imports has to be analyzed after that module entered the index. The pool's
+    /// threads take the state lock in no particular order; the turn is a fair lock that a handler
     /// queues for before its first other `await`, and handlers are first polled in message order
     /// (a debounced edit queues when its delay ends). The turn is held until `f` has returned
     /// and the handler has queued for the gate, also a fair lock, so batches go out in the order
@@ -612,7 +614,7 @@ impl Backend {
     ) -> (T, tokio::sync::MutexGuard<'w, ()>) {
         let turn = Arc::clone(&work.0.turn).lock_owned().await;
         let state = Arc::clone(state);
-        let out = tokio::task::spawn_blocking(move || f(&mut lock(&state)))
+        let out = analyze(move || f(&mut lock(&state)))
             .await
             .unwrap_or_default();
         let gate = work.0.gate.lock().await;
@@ -896,14 +898,19 @@ impl LanguageServer for Backend {
         if hits.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        let lines = LineIndex::from_source(&text);
-        let lsp: Vec<_> = hits
-            .iter()
-            .map(|d| convert::diagnostic(d, &text, &lines, &|p| related_text(&texts, p)))
-            .collect();
-        let target = convert::EditTarget { uri: &uri, version };
-        let refs: Vec<_> = hits.iter().collect();
-        let actions = convert::code_actions(&target, &text, &lines, &refs, &lsp);
+        // The edits are checked by parsing the document, which needs the analysis stack.
+        let actions = analyze(move || {
+            let lines = LineIndex::from_source(&text);
+            let lsp: Vec<_> = hits
+                .iter()
+                .map(|d| convert::diagnostic(d, &text, &lines, &|p| related_text(&texts, p)))
+                .collect();
+            let target = convert::EditTarget { uri: &uri, version };
+            let refs: Vec<_> = hits.iter().collect();
+            convert::code_actions(&target, &text, &lines, &refs, &lsp)
+        })
+        .await
+        .unwrap_or_default();
         Ok(Some(
             actions
                 .into_iter()
@@ -939,6 +946,18 @@ impl<S: tower_service::Service<Request>> tower_service::Service<Request> for End
     }
 }
 
+/// Runs `work` on the global thread pool, whose threads the command gives the stack that the
+/// parser and the walks over a syntax tree need, as deep as the source is long; the runtime's
+/// threads, which handle the protocol, have the platform's default. `None` when `work` panicked.
+async fn analyze<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, result) = tokio::sync::oneshot::channel();
+    rayon::spawn(move || {
+        // The handler waiting for the result is gone when the session ended first.
+        let _ = done.send(std::panic::catch_unwind(AssertUnwindSafe(work)));
+    });
+    result.await.ok()?.ok()
+}
+
 /// How much of the client's input the server reads ahead of the protocol loop. A handler that
 /// needs the state waits while an analysis holds it, and the loop waits with it; stdin is read
 /// apart from the loop so that its end is seen at once. Past this much unread input the client
@@ -949,14 +968,11 @@ const INPUT_READ_AHEAD: usize = 8 << 20;
 /// `exit` or the end of stdin (the client closed it or went away), whatever analysis is in
 /// flight: tower-lsp's `Server::serve` would first finish every handler it has started. Returns
 /// whether the session ended as the protocol asks, after `shutdown`: the exit code is then 0,
-/// else 1. Every thread of the server (the handlers' and the analyses') gets a stack of
-/// `thread_stack` bytes, or the platform's default.
-pub fn run_stdio(selectors: Selectors, thread_stack: Option<usize>) -> std::io::Result<bool> {
-    let mut runtime = tokio::runtime::Builder::new_multi_thread();
-    if let Some(size) = thread_stack {
-        runtime.thread_stack_size(size);
-    }
-    let runtime = runtime.enable_all().build()?;
+/// else 1. The analyses run on the global thread pool ([`analyze`]).
+pub fn run_stdio(selectors: Selectors) -> std::io::Result<bool> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
     let shut_down = runtime.block_on(async {
         let (service, socket) = LspService::build(|client| Backend::new(client, selectors))
             .custom_method("heki/stats", Backend::stats)

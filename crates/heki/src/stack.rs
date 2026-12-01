@@ -55,16 +55,17 @@ pub(crate) fn analyzes_source(command: &Commands) -> bool {
 
 /// Runs `command`: one that analyzes source on a thread of [`thread_stack`], after building
 /// there the global pool of the parallel work, whose threads get the same stack; any other on
-/// the calling thread, with no pool.
+/// the calling thread, with no pool. A host that cannot create the pool's threads, even with
+/// the default stack, gets an error before the command starts.
 pub(crate) fn run<R: Send + 'static>(
     analyzes_source: bool,
-    command: impl FnOnce() -> R + Send + 'static,
-) -> R {
+    command: impl FnOnce() -> anyhow::Result<R> + Send + 'static,
+) -> anyhow::Result<R> {
     if !analyzes_source {
         return command();
     }
     let command = move || {
-        build_thread_pool();
+        build_thread_pool()?;
         command()
     };
     match spawn_sized(Some("heki".to_owned()), command) {
@@ -77,7 +78,7 @@ pub(crate) fn run<R: Send + 'static>(
 
 /// The stack of the threads that parse or walk source: [`ANALYSIS_STACK`], or the platform's
 /// default (`None`) once the host refused it.
-pub(crate) fn thread_stack() -> Option<usize> {
+fn thread_stack() -> Option<usize> {
     let size = std::env::var(STACK_ENV)
         .ok()
         .and_then(|size| size.parse().ok())
@@ -127,10 +128,10 @@ fn take<F>(slot: &Mutex<Option<F>>) -> F {
         .expect("the work of a thread is taken once")
 }
 
-/// The global pool `par_iter` runs on, of threads of [`thread_stack`]. A counting build
-/// (`count-alloc`) runs the parallel work on the calling thread alone: a second thread's timing
-/// would move the peak between runs.
-fn build_thread_pool() {
+/// The global pool `par_iter` and the language server's analyses run on, of threads of
+/// [`thread_stack`]. A counting build (`count-alloc`) runs the parallel work on the calling
+/// thread alone: a second thread's timing would move the peak between runs.
+fn build_thread_pool() -> anyhow::Result<()> {
     let pool = rayon::ThreadPoolBuilder::new().spawn_handler(|worker| {
         match spawn_sized(worker.name().map(str::to_owned), move || worker.run()) {
             Ok(_) => Ok(()),
@@ -140,5 +141,5 @@ fn build_thread_pool() {
     #[cfg(feature = "count-alloc")]
     let pool = pool.num_threads(1).use_current_thread();
     pool.build_global()
-        .expect("the global thread pool is built before any parallel work");
+        .map_err(|e| anyhow::anyhow!("cannot create the threads that analyze source: {e}"))
 }
