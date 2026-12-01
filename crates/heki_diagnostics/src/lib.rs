@@ -1818,7 +1818,20 @@ impl RatchetBaseline {
 
     /// The body of a version 5 file: one inline table per group and per entry.
     fn inline_body(&self) -> String {
-        let quote = |text: &str| toml::Value::String(text.to_owned()).to_string();
+        // A basic string on one line: the inline tables of a version 5 file do not span lines.
+        let quote = |text: &str| {
+            let mut out = String::from("\"");
+            for c in text.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        };
         let mut out = format!("version = {}\n", self.version.number());
         if !self.groups.reasons.is_empty() {
             out.push_str("groups = [\n");

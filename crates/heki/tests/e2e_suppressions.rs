@@ -528,7 +528,7 @@ fn baseline_entries_keep_their_groups_through_an_update() {
         "b.toml",
         "version = 5\ngroups = [\n  { name = \"legacy\", reason = \"Predates the rule.\" },\n]\nentries = [\n  { rule_code = \"EFF101\", path = \"a.py\", qualname = \"handler\", target = \"time.sleep\", count = 2, group = \"legacy\" },\n  { rule_code = \"EFF101\", path = \"a.py\", qualname = \"other\", target = \"time.sleep\" },\n]\n",
     );
-    let grouped_inline = p.read("b.toml");
+    let grouped_inline = format!("{HEADER}{}", p.read("b.toml"));
     assert_eq!(p.heki(&update).0, 0);
     assert_eq!(p.read("b.toml"), grouped_inline);
     // Only version 5 leaves a `count` out.

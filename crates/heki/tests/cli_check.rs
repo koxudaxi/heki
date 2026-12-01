@@ -276,7 +276,7 @@ fn ratchet_baseline_update_and_compare() {
         "{text}"
     );
     assert!(
-        text.contains("path = \"a.py\"") && !text.contains("count"),
+        text.contains("path = \"a.py\"") && !text.contains("count ="),
         "{text}"
     );
 
@@ -807,7 +807,7 @@ fn an_exact_report_that_turns_heuristic_passes_and_its_entry_can_shrink() {
     assert_eq!(p.heki(&update).0, 0);
     let recorded = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
     assert!(
-        recorded.contains("target = \"subprocess.check_call\"\ncount = 1\n")
+        recorded.contains("target = \"subprocess.check_call\" }")
             && !recorded.contains("heuristic ="),
         "{recorded}"
     );
@@ -857,8 +857,9 @@ fn version_2_baselines_are_compared_as_before_until_they_are_rewritten() {
     // As heki wrote it before entries recorded their heuristic sites.
     let v2 = std::fs::read_to_string(p.dir.join("b.toml"))
         .unwrap()
-        .replace("version = 3", "version = 2")
-        .replace("heuristic = 1\n", "");
+        .replace("version = 5", "version = 2")
+        .replace(", heuristic = 1", "")
+        .replace(" },", ", count = 1 },");
     p.write("b.toml", &v2);
     p.write("a.py", &unguarded(GUARDED_TOOL));
     let note = "note: baseline b.toml does not record which sites were heuristic (written before version 3), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them";
@@ -906,7 +907,8 @@ fn a_version_2_entry_of_an_exact_report_keeps_the_call_the_report_names() {
     let v3 = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
     assert!(v3.contains("target = \"subprocess.check_call\""), "{v3}");
     let v2 = v3
-        .replace("version = 3", "version = 2")
+        .replace("version = 5", "version = 2")
+        .replace(" },", ", count = 1 },")
         .replace("subprocess.check_call", "subprocess.run");
     p.write("b.toml", &v2);
     let (code, stdout, stderr) = p.heki(&check);

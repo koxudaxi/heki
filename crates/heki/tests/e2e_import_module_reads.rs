@@ -209,9 +209,7 @@ fn an_import_and_a_read_share_one_baseline_entry() {
     assert_eq!(code, 0, "{err}");
     let recorded = p.read("b.toml");
     assert!(
-        recorded.contains(
-            "qualname = \"f\"\nrule_code = \"IMP201\"\ntarget = \"pkg._impl\"\ncount = 2\n"
-        ),
+        recorded.contains("qualname = \"f\", target = \"pkg._impl\", count = 2"),
         "{recorded}"
     );
     assert_eq!(recorded.matches("rule_code").count(), 1, "{recorded}");
