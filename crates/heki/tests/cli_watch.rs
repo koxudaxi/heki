@@ -659,10 +659,7 @@ fn watch_compares_with_the_ratchet_baseline_like_check() {
     p.write("a.py", &format!("{blocking}    time.sleep(2)\n"));
     wait_for(&rx, "[heki watch] 2 diagnostic(s) in 1 file(s)");
     // Allowing both in the baseline file reloads the workspace.
-    p.write(
-        "b.toml",
-        &p.read("b.toml").replace("count = 1", "count = 2"),
-    );
+    p.write("b.toml", &p.read("b.toml").replace(" }", ", count = 2 }"));
     assert_eq!(p.check(&["--baseline", "b.toml"]).0, 0);
     wait_for(&rx, "[heki watch] 0 diagnostic(s) in 1 file(s)");
     let out = child.wait_with_output().unwrap();

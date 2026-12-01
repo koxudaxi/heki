@@ -1155,7 +1155,9 @@ fn a_baseline_entry_of_an_import_holds_the_name() {
     let recorded = p.read("b.toml");
     for name in ["A", "B"] {
         assert!(
-            recorded.contains(&format!("target = \"app.model.names.{name}\"\ncount = 1\n")),
+            recorded.contains(&format!(
+                "target = \"app.model.names.{name}\", heuristic = 1 }}"
+            )),
             "{recorded}"
         );
     }

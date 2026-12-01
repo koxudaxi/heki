@@ -476,6 +476,18 @@ fn group_entries(targets: &[&str]) -> String {
     text
 }
 
+/// The file `--update-baseline` writes for the `IMP101` groups `targets` when it updates a file
+/// of version 4, which holds no group any more: version 3, every key of every entry.
+fn version_3_group_entries(targets: &[&str]) -> String {
+    let mut text = "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\nversion = 3\n".to_owned();
+    for target in targets {
+        text.push_str(&format!(
+            "\n[[entries]]\nrule_code = \"IMP101\"\ntarget = \"{target}\"\ncount = 1\nheuristic = 1\n"
+        ));
+    }
+    text
+}
+
 /// A recorded group is a group of modules, not the import its report sits at: after the
 /// imports of the cycle are reversed, the report sits at another import of the same modules,
 /// which the entry covers without a note.
@@ -672,7 +684,7 @@ fn a_group_keeps_the_baseline_group_of_the_entries_holding_it() {
     modules(&p, &[("d", &[])]);
     assert_eq!(reports(&p, &[]), ["pkg/b.py:1 <module> [pkg.a, pkg.b]"]);
     record(&p);
-    assert_eq!(p.read("b.toml"), group_entries(&["pkg.a, pkg.b"]));
+    assert_eq!(p.read("b.toml"), version_3_group_entries(&["pkg.a, pkg.b"]));
 }
 
 /// A group that splits into two is covered by its entry, which can shrink to both.
@@ -825,7 +837,7 @@ fn an_entry_naming_the_closing_import_is_read_as_its_group() {
         "{err}"
     );
     record(&p);
-    assert_eq!(p.read("b.toml"), group_entries(&["pkg.a, pkg.c"]));
+    assert_eq!(p.read("b.toml"), version_3_group_entries(&["pkg.a, pkg.c"]));
 }
 
 /// A run over part of the project sees part of a group: its entry covers what the run sees,

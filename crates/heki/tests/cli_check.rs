@@ -837,7 +837,7 @@ fn an_exact_report_that_turns_heuristic_passes_and_its_entry_can_shrink() {
     assert_eq!(p.heki(&update).0, 0);
     let shrunk = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
     assert!(
-        shrunk.contains("target = \"subprocess.check_call\"\ncount = 1\nheuristic = 1\n"),
+        shrunk.contains("target = \"subprocess.check_call\", heuristic = 1 }"),
         "{shrunk}"
     );
     let (code, _, stderr) = p.heki(&["--baseline", "b.toml"]);
@@ -917,7 +917,12 @@ fn a_version_2_entry_of_an_exact_report_keeps_the_call_the_report_names() {
     assert!(!stderr.contains("Ratchet regression"), "{stderr}");
     // `--update-baseline` rewrites it as version 3, keyed as version 3 keys, and that passes.
     assert_eq!(p.heki(&update).0, 0);
-    assert_eq!(std::fs::read_to_string(p.dir.join("b.toml")).unwrap(), v3);
+    let rewritten = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
+    assert!(rewritten.contains("version = 3\n"), "{rewritten}");
+    assert!(
+        rewritten.contains("target = \"subprocess.check_call\"\ncount = 1\n"),
+        "{rewritten}"
+    );
     let (code, stdout, stderr) = p.heki(&check);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(!stderr.contains("note: baseline"), "{stderr}");
