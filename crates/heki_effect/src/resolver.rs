@@ -3421,14 +3421,34 @@ impl Recorder {
     fn record<T>(&self, f: impl FnOnce() -> T) -> (T, Recorded) {
         RECORDINGS.with_borrow_mut(|running| running.push((self.id(), Recorded::default())));
         self.active.fetch_add(1, Ordering::SeqCst);
-        let out = f();
-        self.active.fetch_sub(1, Ordering::SeqCst);
-        let recorded = RECORDINGS.with_borrow_mut(|running| {
-            let at = (running.iter().rposition(|(id, _)| *id == self.id()))
-                .expect("the recording this call pushed");
+        let mut recorded = None;
+        let out = {
+            let _running = Running {
+                recorder: self,
+                recorded: &mut recorded,
+            };
+            f()
+        };
+        (out, recorded.expect("taken when the recording ended"))
+    }
+}
+
+/// Ends a recording of this thread when its work returns, and also when it unwinds: the thread
+/// keeps no recording of declarations that may be gone.
+struct Running<'r> {
+    recorder: &'r Recorder,
+    recorded: &'r mut Option<Recorded>,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let id = self.recorder.id();
+        self.recorder.active.fetch_sub(1, Ordering::SeqCst);
+        *self.recorded = Some(RECORDINGS.with_borrow_mut(|running| {
+            let at = (running.iter().rposition(|(of, _)| *of == id))
+                .expect("the recording `Recorder::record` pushed");
             running.remove(at).1
-        });
-        (out, recorded)
+        }));
     }
 }
 

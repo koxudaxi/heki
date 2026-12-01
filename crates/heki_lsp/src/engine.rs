@@ -1551,6 +1551,10 @@ impl Workspace {
         held: Option<(Option<FileSummary>, Checked)>,
     ) -> (EditOutcome, Reanalyzed) {
         let (held_summary, held_check) = held.unzip();
+        let held_summary = held_summary.flatten();
+        // Declarations updated in place may change what other files' summaries read even when
+        // no key changed (`DeclPasses` pass 1).
+        let decls_kept = held_summary.is_some();
         let callers_before = self.caller_view(&parsed.path);
         let chains_before = chain_facts(&self.index, &parsed.path);
         let ecosystem_before = self.ecosystem_view(&parsed.path);
@@ -1561,7 +1565,7 @@ impl Workspace {
             places_moved,
             examples_moved,
             shared_changed,
-        } = self.summarize(parsed, held_summary.flatten());
+        } = self.summarize(parsed, held_summary);
         let callers_after = self.caller_view(&parsed.path);
         let chains_after = chain_facts(&self.index, &parsed.path);
         let ecosystem_after = self.ecosystem_view(&parsed.path);
@@ -1591,7 +1595,8 @@ impl Workspace {
             affected.extend(self.example_reports.iter().cloned());
         }
         let affects_itself = affected.remove(&parsed.path);
-        let quiet = !(index_changed || places_moved || examples_moved || affects_itself)
+        let quiet = decls_kept
+            && !(index_changed || places_moved || examples_moved || affects_itself)
             && change.is_empty()
             && affected.is_empty();
         let mut affected: Vec<PathBuf> = affected.into_iter().collect();
@@ -1631,10 +1636,10 @@ impl Workspace {
         // The next files in the queue are re-analyzed side by side against the state before
         // them, then taken one at a time in the queue's order. A refresh that changes what
         // the others read drops the rest, so each outcome is the one-at-a-time outcome; the
-        // wave then starts again from one file and doubles while the refreshes change
-        // nothing, so the work dropped stays below the work kept.
+        // next file is then refreshed alone. A wave used to its end doubles the next one.
+        let threads = rayon::current_num_threads();
         let mut speculated: FxHashMap<PathBuf, Speculated> = FxHashMap::default();
-        let mut wave = rayon::current_num_threads();
+        let mut wave = threads;
         while let Some(path) = queue.pop_first() {
             if wave > 1 && !queue.is_empty() && !speculated.contains_key(&path) {
                 let next = queue.iter().take(wave - 1);
@@ -1644,12 +1649,15 @@ impl Workspace {
             let outcome = match source_of(&path) {
                 Source::Text(text) => {
                     let held = (speculated.remove(&path)).filter(|s| s.parsed.source == text);
+                    let speculating = held.is_some();
                     let (outcome, quiet) = self.refresh_held(&path, &text, held);
                     if !quiet {
                         speculated.clear();
+                    }
+                    if speculating && !quiet {
                         wave = 1;
                     } else if speculated.is_empty() {
-                        wave = wave.saturating_mul(2);
+                        wave = wave.saturating_mul(2).max(threads);
                     }
                     queue.extend(outcome.affected.iter().cloned());
                     Some(outcome)
