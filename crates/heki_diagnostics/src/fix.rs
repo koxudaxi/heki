@@ -406,8 +406,8 @@ mod tests {
         }
     }
 
-    /// The choice before accepted edits were kept by position: each edit of a group is checked
-    /// against every accepted edit.
+    /// An independent oracle for the choice: each edit of a group is checked against every
+    /// accepted edit, with no index over their positions.
     fn choose_by_scanning_every_accepted_edit(source: &str, groups: &[&[TextEdit]]) -> Vec<usize> {
         let mut order: Vec<usize> = (0..groups.len()).collect();
         order.sort_by_key(|&i| {
