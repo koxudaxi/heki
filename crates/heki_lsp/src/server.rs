@@ -512,9 +512,6 @@ impl State {
     }
 }
 
-/// An open document's text; else nothing for a file a Deleted event reported (on Windows a
-/// deleted file stays visible on the disk, unreadable, until its last handle closes); else what
-/// reading the disk finds.
 /// The text of a related file: the open document or deletion `texts` holds, else the disk,
 /// read here without the state lock and dropped once its locations are converted.
 fn related_text(texts: &FxHashMap<PathBuf, Option<String>>, path: &Path) -> Option<String> {
@@ -527,6 +524,9 @@ fn related_text(texts: &FxHashMap<PathBuf, Option<String>>, path: &Path) -> Opti
     }
 }
 
+/// An open document's text; else nothing for a file a Deleted event reported (on Windows a
+/// deleted file stays visible on the disk, unreadable, until its last handle closes); else what
+/// reading the disk finds.
 fn source_of(docs: &FxHashMap<PathBuf, Doc>, deleted: &FxHashSet<PathBuf>, path: &Path) -> Source {
     match docs.get(path) {
         Some(d) => Source::Text(d.text.clone()),
@@ -899,13 +899,7 @@ impl LanguageServer for Backend {
                 }
             }
             let version = st.versioned_edits.then_some(doc.version);
-            (
-                doc.text.clone(),
-                doc.uri.clone(),
-                version,
-                hits,
-                texts,
-            )
+            (doc.text.clone(), doc.uri.clone(), version, hits, texts)
         };
         if hits.is_empty() {
             return Ok(Some(Vec::new()));
