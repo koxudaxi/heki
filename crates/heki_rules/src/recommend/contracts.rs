@@ -586,6 +586,9 @@ pub(super) struct Generated {
     strict_ignored: Vec<ContractKind>,
     /// The classes of the ownership candidates tried, by their fully qualified names.
     classes: FxHashMap<String, ClassFacts>,
+    /// The modules reaching no blocking effect that no `effect-boundaries` candidate covers
+    /// because no event loop runs their code ([`effect_boundaries`]).
+    off_loop: usize,
 }
 
 impl Generated {
@@ -684,6 +687,7 @@ pub(super) fn generate(
     }
     let mut families: FxHashMap<&str, Vec<String>> = FxHashMap::default();
     let mut by_kind: BTreeMap<ContractKind, Vec<Candidate>> = BTreeMap::new();
+    let mut off_loop = 0;
     // A protocol's member is no attribute of one class: the classes implementing it hold it.
     // A contract on test scaffolding (a recorder, a fake), or on code beside the program,
     // guards nothing of the program.
@@ -727,14 +731,16 @@ pub(super) fn generate(
         let modules: Vec<&ModuleUse<'_>> = (census.modules.iter())
             .filter(|m| !apart.contains(m.path))
             .collect();
-        by_kind.insert(
-            ContractKind::EffectBoundaries,
-            effect_boundaries(index, &modules, &test_modules, declared),
-        );
+        let on_event_loop = index.blind_spot_reach().on_event_loop;
+        let (candidates, off) =
+            effect_boundaries(index, &modules, &test_modules, declared, &on_event_loop);
+        by_kind.insert(ContractKind::EffectBoundaries, candidates);
+        off_loop = off;
     }
     let mut out = Generated {
         ignored,
         strict_ignored,
+        off_loop,
         ..Generated::default()
     };
     for (kind, mut candidates) in by_kind {
@@ -1048,14 +1054,16 @@ fn read_owner(
 /// a package whose every module does as one scope, with at least [`MIN_SCOPE_FUNCTIONS`]
 /// functions; none for the modules a declared boundary forbidding every blocking effect covers,
 /// for one each function of which reaches code heki does not see, nor for one whose name a
-/// pattern cannot spell. `modules` leave out the modules holding test
-/// code, `test_modules`.
+/// pattern cannot spell, nor for a scope no function of which runs on an event loop
+/// (`on_event_loop`): a wall against blocking calls guards an event loop. With them, how many
+/// modules those scopes held. `modules` leave out the modules holding test code, `test_modules`.
 fn effect_boundaries(
     index: &ProjectIndex,
     modules: &[&ModuleUse<'_>],
     test_modules: &FxHashSet<&str>,
     declared: &Declared,
-) -> Vec<Candidate> {
+    on_event_loop: &FxHashSet<FuncKey>,
+) -> (Vec<Candidate>, usize) {
     // A module each function of which reaches code heki does not see gives no ground for the
     // claim: the wall would rest on nothing heki saw.
     let qualifies = |m: &ModuleUse<'_>| {
@@ -1090,6 +1098,17 @@ fn effect_boundaries(
             .push(m);
     }
     scopes.retain(|_, members| defined_functions(members).len() >= MIN_SCOPE_FUNCTIONS);
+    // A wall against blocking calls keeps them off an event loop: around code no event loop
+    // runs, it guards nothing.
+    let mut off_loop = 0;
+    scopes.retain(|_, members| {
+        let on_loop =
+            (members.iter().flat_map(|m| &m.functions)).any(|f| on_event_loop.contains(*f));
+        if !on_loop {
+            off_loop += members.len();
+        }
+        on_loop
+    });
     // The packages holding test code: a wildcard below one would cover the tests too.
     let holding_tests: FxHashSet<&str> = (test_modules.iter())
         .flat_map(|t| t.match_indices('.').map(|(end, _)| &t[..end]))
@@ -1116,7 +1135,7 @@ fn effect_boundaries(
             }
         }
     }
-    scopes
+    let candidates = scopes
         .into_iter()
         .zip(callers)
         .map(|((scope, members), callers)| {
@@ -1150,7 +1169,8 @@ fn effect_boundaries(
                 shown: scope.to_owned(),
             }
         })
-        .collect()
+        .collect();
+    (candidates, off_loop)
 }
 
 /// `cfg` with every candidate declared after its own contracts, the ownership contracts with
@@ -1247,6 +1267,8 @@ pub(super) struct Section {
     pub not_shown: Vec<NotShown>,
     pub blockers: ContractBlockers,
     ignored: Vec<ContractKind>,
+    /// [`Generated::off_loop`].
+    off_loop: usize,
     /// The block sets `src`: the candidates, which name modules as the files are named now, wait
     /// for a run with it.
     deferred: bool,
@@ -1439,6 +1461,7 @@ pub(super) fn judge<'d>(
         ignored,
         strict_ignored,
         classes,
+        off_loop,
     } = generated;
     let entries: Vec<&Entry> = candidates.iter().map(|c| &c.entry).collect();
     let mut reports = attribute_reports(cfg, &entries, kept, suppressed);
@@ -1457,6 +1480,7 @@ pub(super) fn judge<'d>(
     let mut section = Section {
         not_tried,
         ignored,
+        off_loop,
         ..Section::default()
     };
     let mut kept_ones = Vec::new();
@@ -1677,7 +1701,11 @@ impl Block {
         let mut entry = members[0].candidate.entry.clone();
         // A member of medium confidence may leave accesses of unknown class unseen: the block
         // reports them only when every member does.
-        entry.set_unresolved(members.iter().all(|m| m.candidate.entry.reports_unresolved()));
+        entry.set_unresolved(
+            members
+                .iter()
+                .all(|m| m.candidate.entry.reports_unresolved()),
+        );
         let mut subjects: Vec<String> = Vec::new();
         let mut seen = Seen::default();
         let mut classes: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1849,6 +1877,7 @@ impl Section {
         Self {
             not_tried: generated.not_tried,
             ignored: generated.ignored,
+            off_loop: generated.off_loop,
             ..Self::default()
         }
     }
@@ -2041,6 +2070,13 @@ impl Section {
                 "the configuration ignores {}, so no {} contract is proposed",
                 kind.rule(),
                 kind.key()
+            ));
+        }
+        if self.off_loop > 0 {
+            notes.push(format!(
+                "{} module(s) reach no blocking call but no `async def` runs their code, so no \
+                 effect-boundaries contract forbidding blocking calls is proposed for them",
+                self.off_loop
             ));
         }
         notes

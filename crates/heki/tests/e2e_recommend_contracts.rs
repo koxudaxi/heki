@@ -199,6 +199,12 @@ fn layers(name: &str) -> Project {
         )
         .write("lib/b.py", "def three() -> int:\n    return 3\n")
         .write(
+            "app/server.py",
+            "from app.domain.rules import check\nfrom app.payments import fee\nfrom app.pricing import total\n\
+             from lib.a import one\nfrom lib.b import three\n\n\n\
+             async def serve(x: int) -> int:\n    return total([x]) + fee(x) + one() + three() + int(check(x))\n",
+        )
+        .write(
             "tests/test_pricing.py",
             "from app.pricing import total\n\n\ndef test_total() -> None:\n    assert total([1]) == 1\n\n\n\
              def test_more() -> None:\n    assert total([2]) == 2\n\n\n\
@@ -306,28 +312,23 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     let report = recommend_json(&p, &["--ignore", "EFF201", "--all"]);
     let report_unresolved = json!("report");
     let ignore_unresolved = json!("ignore");
+    // Candidates with the same allowances are one block whatever their confidence, as medium as
+    // the least of them; `Sub.x` is left out, the target on `Base` covers its subclasses. Every
+    // attribute of `Base` and `Cart` is the store's: the patterns name them.
     assert_eq!(
         kept(&report),
         [
-            // Changed in place first, then by audience times candidates. Candidates with the
-            // same owner and keys are one block: `Sub.x` is left out, the target on `Base`
-            // covers its subclasses.
             (
                 s("write-owners"),
-                strings(&["app.models:Base.x", "app.models:Order.items"]),
-                s("high"),
-                report_unresolved.clone()
-            ),
-            // The same owner, but accesses of `tags` on an object of unknown class make both
-            // medium. Every attribute of `Cart` is the store's: the pattern names them.
-            (
-                s("write-owners"),
-                strings(&["app.models:Cart.*", "app.models:Order.tags"]),
+                strings(&[
+                    "app.models:Base.*",
+                    "app.models:Cart.*",
+                    "app.models:Order.items",
+                    "app.models:Order.tags"
+                ]),
                 s("medium"),
                 ignore_unresolved.clone()
             ),
-            // Written only while their objects are constructed, a factory filling the object it
-            // constructs included.
             (
                 s("write-owners"),
                 strings(&["app.models:Order.kind", "app.models:Order.oid"]),
@@ -336,31 +337,21 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
             ),
             (
                 s("read-owners"),
-                strings(&["app.models:Order._cache"]),
-                s("high"),
-                report_unresolved.clone()
-            ),
-            (
-                s("read-owners"),
-                strings(&["app.models:Order._hits"]),
+                strings(&["app.models:Order._cache", "app.models:Order._hits"]),
                 s("medium"),
                 ignore_unresolved.clone()
             ),
-            // A subclass in a module of its own reads it through its own receiver: the class
-            // family's.
             (
                 s("read-owners"),
                 strings(&["app.models:Order._level"]),
                 s("high"),
                 report_unresolved.clone()
             ),
-            // A private helper of the module reading it for its callers is allowed where they
-            // call it.
             (
                 s("read-owners"),
                 strings(&["app.models:Order._seen"]),
                 s("high"),
-                report_unresolved.clone()
+                report_unresolved
             ),
         ],
         "{report:#}"
@@ -508,7 +499,10 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
     let patterns = |target: &str| candidate(&report, "write-owners", target)["patterns"].clone();
     // The store writes every attribute of `Cart`: the pattern trial reports no write outside
     // it, and the block reports no access of unknown class, so the pattern replaces the target.
-    let cart = &patterns("app.models:Cart.tags")[0];
+    let tried = patterns("app.models:Cart.tags");
+    let cart = (tried.as_array().unwrap().iter())
+        .find(|p| p["pattern"] == "app.models:Cart.*")
+        .unwrap();
     assert_eq!(
         (
             &cart["pattern"],
@@ -523,14 +517,14 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
             &json!({"MUT201": 0, "MUT205": 1})
         )
     );
-    // `Base.*` names any attribute a write of unknown class may add, and the block reports
-    // such writes: the pattern trial reports one the target did not, so the block keeps it.
+    // `Base.*` names any attribute a write of unknown class may add; the block, one with the
+    // medium `Cart` candidate, ignores such writes, so the pattern is kept.
     let base = &patterns("app.models:Base.x")[0];
     assert_eq!(
         (&base["pattern"], &base["kept"], &base["trial"]["reports"]),
         (
             &json!("app.models:Base.*"),
-            &json!(false),
+            &json!(true),
             &json!({"MUT201": 0, "MUT205": 1})
         )
     );
@@ -583,7 +577,11 @@ fn a_class_pattern_leaves_an_effect_boundary_its_scopes() {
         "lib/a.py",
         "def one() -> int:\n    return 1\n\n\ndef two() -> int:\n    return 2\n",
     )
-    .write("lib/b.py", "def three() -> int:\n    return 3\n");
+    .write("lib/b.py", "def three() -> int:\n    return 3\n")
+    .write(
+        "app/serve.py",
+        "from lib.a import one\n\n\nasync def serve() -> int:\n    return one()\n",
+    );
     let report = recommend_json(&p, &["--all"]);
     let scopes = scopes_of(&report, "lib");
     assert_eq!(scopes, ["lib:*", "lib.*:*"], "{report:#}");
@@ -612,6 +610,19 @@ fn a_class_pattern_leaves_an_effect_boundary_its_scopes() {
 #[test]
 fn blocks_past_the_first_three_of_a_kind_are_counted() {
     let p = owners("recommend_contract_blocks_shown");
+    // A class used in two modules, its private attribute read by its own method: a fourth block,
+    // its allowance not the `Order` blocks'.
+    p.write(
+        "app/meter.py",
+        "class Meter:\n    def __init__(self) -> None:\n        self._ticks = 0\n\n\
+         \x20   def ticks(self) -> int:\n        return self._ticks\n",
+    );
+    for m in ["first", "second"] {
+        p.write(
+            &format!("app/{m}.py"),
+            "from app.meter import Meter\n\n\ndef make() -> int:\n    return Meter().ticks()\n",
+        );
+    }
     let report = recommend_json(&p, &["--ignore", "EFF201"]);
     // Four `read-owners` blocks: the first three by rank are shown and declared.
     let reads: Vec<Vec<String>> = (kept(&report).into_iter())
@@ -621,9 +632,9 @@ fn blocks_past_the_first_three_of_a_kind_are_counted() {
     assert_eq!(
         reads,
         [
-            strings(&["app.models:Order._cache"]),
-            strings(&["app.models:Order._hits"]),
+            strings(&["app.models:Order._cache", "app.models:Order._hits"]),
             strings(&["app.models:Order._level"]),
+            strings(&["app.models:Order._seen"]),
         ]
     );
     assert_eq!(
@@ -637,7 +648,7 @@ fn blocks_past_the_first_three_of_a_kind_are_counted() {
         text.contains(
             "  Not shown: 1 more read-owners block(s) of 1 candidate(s); heki recommend --all \
              shows every block\n"
-        ) && !out.contains("Order._seen"),
+        ) && !out.contains("Meter._ticks"),
         "{out}"
     );
     // `--all` shows and declares every one.
@@ -803,7 +814,7 @@ fn effect_boundaries_cover_modules_and_packages_reaching_no_blocking_call() {
     // entry: heki cannot see what it does.
     assert_eq!(
         block["evidence"]["audience"]["items"],
-        json!(["app.http", "tests.test_pricing"])
+        json!(["app.http", "app.server", "tests.test_pricing"])
     );
     assert_eq!(
         block["evidence"]["unseen"]["items"],
@@ -1209,6 +1220,11 @@ fn what_the_configuration_declares_or_ignores_is_not_proposed() {
     p.write("app/pricing.py", &layers_module("pricing"));
     p.write("app/domain.py", &layers_module("domain"));
     p.write(
+        "app/server.py",
+        "from app.domain import domain_0\nfrom app.pricing import pricing_0\n\n\n\
+         async def serve() -> int:\n    return domain_0() + pricing_0()\n",
+    );
+    p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n\
          [[tool.heki.write-owners]]\nname = \"Order.oid writers\"\ntargets = [\"Store.nothing\"]\n\n\
@@ -1291,7 +1307,7 @@ fn a_rule_of_unresolved_accesses_the_configuration_ignores_stays_off() {
         (json!("high"), json!("ignore"))
     );
     assert_eq!(
-        unresolved("read-owners", "app.models:Order._cache"),
+        unresolved("read-owners", "app.models:Order._level"),
         (json!("high"), json!("report"))
     );
     let selected = &report["config"]["lint"]["extend-select"];
@@ -1373,7 +1389,7 @@ fn reports_an_inline_suppression_drops_are_counted_apart() {
     let notes = candidate(&report, "write-owners", "app.models:Order.notes");
     assert_eq!(
         (&notes["trial"]["reports"], &notes["trial"]["suppressed"]),
-        (&json!({"MUT201": 0, "MUT205": 0}), &json!(1))
+        (&json!({"MUT201": 0, "MUT205": 1}), &json!(1))
     );
     let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
     assert!(
@@ -1395,7 +1411,11 @@ fn a_scope_of_many_functions_lists_the_first_fifty() {
             _ => format!("def f{i:02}() -> None:\n    return None\n\n\n"),
         })
         .collect();
-    p.write("wide.py", &format!("import stripe\n\n\n{functions}"));
+    p.write("wide.py", &format!("import stripe\n\n\n{functions}"))
+        .write(
+            "main.py",
+            "import wide\n\n\nasync def main() -> None:\n    wide.f59()\n",
+        );
     let report = recommend_json(&p, &[]);
     let evidence = &candidate(&report, "effect-boundaries", "wide")["evidence"];
     for (list, count) in [("functions", 60), ("unseen", 55)] {
@@ -1731,15 +1751,15 @@ fn the_wall_for_an_agent_is_the_high_block_with_the_most_modules_around_it() {
     // `Order` is used in more modules than any attribute of a write-owners block is read in.
     assert_eq!(
         wall(&p, &[]),
-        "the read-owners table \"Order._cache readers\" (high): 4 other module(s) use the class \
-         of app.models:Order._cache, where an edit could read it; with fail = true, heki check \
+        "the read-owners table \"Order._level readers\" (high): 4 other module(s) use the class \
+         of app.models:Order._level, where an edit could read it; with fail = true, heki check \
          fails on such a read (Contract candidates; the table is in the keys at the end)"
     );
     // Without read-owners candidates, the write-owners block with the most readers.
     assert_eq!(
         wall(&p, &["--ignore", "MUT203"]),
-        "the write-owners table \"attributes written by app.store:Store.*\" (high): 2 other \
-         module(s) read app.models:Base.x and 1 more, where an edit could write them; with fail = \
+        "the write-owners table \"attributes written only while constructed\" (high): 2 other \
+         module(s) read app.models:Order.kind and 1 more, where an edit could write them; with fail = \
          true, heki check fails on such a write (Contract candidates; the table is in the keys at \
          the end)"
     );
@@ -1750,5 +1770,128 @@ fn the_wall_for_an_agent_is_the_high_block_with_the_most_modules_around_it() {
          of app.domain and 3 more reach no blocking call heki sees, called from 2 other \
          module(s); with fail = true, heki check fails on an edit that makes one reach a \
          blocking call (Contract candidates; the table is in the keys at the end)"
+    );
+}
+
+/// The `effect-boundaries` blocks and the notes of `heki recommend` on `p`.
+fn boundaries_and_notes(p: &Project) -> (Vec<Value>, Vec<String>) {
+    let report = recommend_json(p, &[]);
+    let blocks = (report["contracts"].as_array().unwrap().iter())
+        .filter(|c| c["kind"] == "effect-boundaries")
+        .map(|c| c["targets"].clone())
+        .collect();
+    let notes = (report["notes"].as_array().unwrap().iter())
+        .map(|n| n.as_str().unwrap().to_owned())
+        .collect();
+    (blocks, notes)
+}
+
+/// Three pure functions of a module, each calling `call`.
+fn pure_module(call: &str) -> String {
+    ["a", "b", "c"]
+        .iter()
+        .map(|f| format!("def {f}(x: int) -> int:\n    return {call}\n\n\n"))
+        .collect()
+}
+
+#[test]
+fn a_wall_against_blocking_calls_is_proposed_only_around_code_an_event_loop_runs() {
+    const NOTE: &str = "module(s) reach no blocking call but no `async def` runs their code, so \
+                        no effect-boundaries contract forbidding blocking calls is proposed for \
+                        them";
+    // A synchronous project: no wall, and the note says why.
+    let sync = Project::new("recommend_boundary_sync");
+    sync.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("calc.py", &pure_module("x + 1"))
+        .write("report.py", &pure_module("x * 2"))
+        .write("main.py", "import calc\nimport report\n\n\ndef main() -> int:\n    return calc.a(1) + report.a(2)\n");
+    let (blocks, notes) = boundaries_and_notes(&sync);
+    assert_eq!(blocks, Vec::<Value>::new());
+    assert!(notes.contains(&format!("2 {NOTE}")), "{notes:#?}");
+    let (_, text, _) = sync.heki(&["recommend"]);
+    assert!(text.contains(&format!("2 {NOTE}")), "{text}");
+    // An `async def` reaching `calc` through a helper of another module keeps its wall; `report`,
+    // which no event loop runs, gets none. A function handed to a worker thread runs off the loop.
+    let mixed = Project::new("recommend_boundary_async");
+    mixed
+        .write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("calc.py", &pure_module("x + 1"))
+        .write("report.py", &pure_module("x * 2"))
+        .write("helper.py", "import calc\n\n\ndef twice(x: int) -> int:\n    return calc.a(x) + calc.b(x)\n")
+        .write(
+            "server.py",
+            "import asyncio\n\nimport helper\nimport report\n\n\n\
+             async def handle(x: int) -> int:\n    return helper.twice(x) + await asyncio.to_thread(report.a, x)\n",
+        );
+    let (blocks, notes) = boundaries_and_notes(&mixed);
+    assert_eq!(blocks, [json!(["calc"])]);
+    assert!(notes.contains(&format!("1 {NOTE}")), "{notes:#?}");
+}
+
+#[test]
+fn candidates_with_the_same_allowances_are_one_table_whatever_their_confidence() {
+    let p = Project::new("recommend_same_allowances");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write(
+            "shop/models.py",
+            "class Cart:\n    def __init__(self) -> None:\n        self.count = 0\n\n\n\
+             class Order:\n    def __init__(self) -> None:\n        self.total = 0\n\n\n\
+             class Stock:\n    def __init__(self) -> None:\n        self.level = 0\n\n\n\
+             class Ledger:\n    def __init__(self) -> None:\n        self.balance = 0\n\n\n\
+             def bump_cart(c: Cart) -> None:\n    c.count += 1\n\n\n\
+             def bump_order(o: Order) -> None:\n    o.total += 1\n\n\n\
+             def bump_stock(s: Stock) -> None:\n    s.level += 1\n",
+        )
+        .write(
+            "shop/admin.py",
+            "from shop.models import Ledger\n\n\ndef settle(l: Ledger) -> None:\n    l.balance += 1\n",
+        )
+        .write(
+            "shop/views.py",
+            "from shop.models import Cart, Ledger, Order, Stock\n\n\n\
+             def show(c: Cart, o: Order, s: Stock, l: Ledger) -> int:\n    \
+             return c.count + o.total + s.level + l.balance\n",
+        )
+        .write(
+            "shop/api.py",
+            "from shop.models import Cart, Ledger, Order, Stock\n\n\n\
+             def get(c: Cart, o: Order, s: Stock, l: Ledger) -> int:\n    \
+             return c.count + o.total + s.level + l.balance\n",
+        )
+        // An access on an object of unknown class makes the `Stock.level` candidate medium.
+        .write("shop/poke.py", "def poke(thing) -> None:\n    thing.level = 5\n");
+    let report = recommend_json(&p, &[]);
+    let writes: Vec<(Value, Value, Value)> = (report["contracts"].as_array().unwrap().iter())
+        .filter(|c| c["kind"] == "write-owners")
+        .map(|c| {
+            (
+                c["targets"].clone(),
+                c["entry"]["unresolved"].clone(),
+                c["confidence"].clone(),
+            )
+        })
+        .collect();
+    // The three entries allowing `shop.models:*` are one table, which reports accesses on objects
+    // of unknown class only when every candidate would; `Ledger`, written from another module,
+    // keeps its own.
+    assert_eq!(
+        writes,
+        [
+            (
+                json!([
+                    "shop.models:Cart.*",
+                    "shop.models:Order.*",
+                    "shop.models:Stock.*"
+                ]),
+                json!("ignore"),
+                json!("medium")
+            ),
+            (
+                json!(["shop.models:Ledger.balance"]),
+                json!("report"),
+                json!("high")
+            ),
+        ],
+        "{report:#}"
     );
 }
