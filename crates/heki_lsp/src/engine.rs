@@ -1648,7 +1648,8 @@ impl Workspace {
         // twice the threads: a wave holds its files parsed until they are taken, so what it holds
         // stays a fixed number of files per thread whatever the queue's length.
         let threads = rayon::current_num_threads();
-        let most = 2 * threads;
+        // One thread speculates nothing: there is no other thread to run a wave on.
+        let most = threads * threads.min(2);
         let mut speculated: FxHashMap<PathBuf, Option<Speculated>> = FxHashMap::default();
         let mut wave = threads;
         while let Some(path) = queue.pop_first() {
