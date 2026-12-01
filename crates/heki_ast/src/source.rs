@@ -62,6 +62,15 @@ fn coding_declaration(line: &[u8]) -> Option<&[u8]> {
     })
 }
 
+/// The first physical line of `bytes` (line break included) and the rest; lines end as
+/// `ends_line` says.
+fn split_first_line(bytes: &[u8]) -> (&[u8], &[u8]) {
+    let end = (0..bytes.len())
+        .find(|&i| crate::ends_line(bytes, i))
+        .map_or(bytes.len(), |i| i + 1);
+    bytes.split_at(end)
+}
+
 /// A blank or comment-only line: only then can the second line declare the encoding.
 fn blank_or_comment(line: &[u8]) -> bool {
     line.iter()
@@ -107,11 +116,10 @@ fn codec(name: &[u8]) -> Result<SourceEncoding, SourceError> {
 pub fn source_encoding(bytes: &[u8]) -> Result<SourceEncoding, SourceError> {
     let bom = bytes.starts_with(UTF8_BOM);
     let body = if bom { &bytes[UTF8_BOM.len()..] } else { bytes };
-    let mut lines = body.split_inclusive(|&b| b == b'\n');
-    let first = lines.next().unwrap_or_default();
+    let (first, rest) = split_first_line(body);
     let declared = coding_declaration(first).or_else(|| {
         blank_or_comment(first)
-            .then(|| lines.next().and_then(coding_declaration))
+            .then(|| coding_declaration(split_first_line(rest).0))
             .flatten()
     });
     let Some(name) = declared else {

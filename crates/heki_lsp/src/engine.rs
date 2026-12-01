@@ -23,10 +23,12 @@ use heki_rules::{
     example_digest, family_readers, import_cycle_files, kept_removals_in, lazy_setup_files,
     sentinel_tests_in, stale_writes_by_file,
 };
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -251,6 +253,23 @@ pub struct EditOutcome {
     pub error: Option<FileError>,
 }
 
+/// What a check of one file finds ([`Workspace::checked`]), reduced on its own thread to what
+/// the engine keeps: checks side by side hold their results until they are kept in path order.
+struct Checked {
+    /// The diagnostics shown: neither withheld nor in the Ratchet baseline.
+    diags: Vec<Diagnostic>,
+    /// What the check read of the declarations, as interned ids.
+    reads: KeySet,
+    /// Whether a report of `heki_rules::CHAIN_RULES` was found, withheld or not.
+    chains: bool,
+    /// Whether a report of `heki_rules::EXAMPLE_RULES` was found.
+    examples: bool,
+    /// How many heuristic reports of exact rules were withheld.
+    withheld: usize,
+    /// The other files the reports point into.
+    shown: FxHashSet<PathBuf>,
+}
+
 /// A project file as a re-analysis finds it.
 #[derive(Debug)]
 pub enum Source {
@@ -358,8 +377,8 @@ fn kept_values(selection: &RuleSelection) -> bool {
 /// keeps the ids its check read.
 #[derive(Debug, Default)]
 struct CheckReads {
-    /// Key ids, per `DeclKeys` field.
-    ids: [FxHashMap<String, u32>; DECL_KEY_KINDS],
+    /// Key ids, per `DeclKeys` field; checks running side by side intern into it.
+    ids: Mutex<[FxHashMap<String, u32>; DECL_KEY_KINDS]>,
     files: FxHashMap<PathBuf, KeySet>,
 }
 
@@ -398,19 +417,27 @@ impl CheckReads {
         ]
     }
 
-    fn insert(&mut self, path: PathBuf, keys: &DeclKeys) {
-        let mut next = self.ids.iter().map(FxHashMap::len).sum::<usize>() as u32;
+    /// The ids of `keys`, giving each key read for the first time the next id.
+    fn intern(&self, keys: &DeclKeys) -> KeySet {
         let mut read = Vec::new();
-        for (ids, field) in self.ids.iter_mut().zip(Self::fields(keys)) {
-            for key in field {
-                let id = *ids.entry(key.clone()).or_insert_with(|| {
-                    next += 1;
-                    next - 1
-                });
-                read.push(id);
+        {
+            let mut table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut next = table.iter().map(FxHashMap::len).sum::<usize>() as u32;
+            for (ids, field) in table.iter_mut().zip(Self::fields(keys)) {
+                for key in field {
+                    let id = *ids.entry(key.clone()).or_insert_with(|| {
+                        next += 1;
+                        next - 1
+                    });
+                    read.push(id);
+                }
             }
         }
-        self.files.insert(path, KeySet::new(read));
+        KeySet::new(read)
+    }
+
+    fn insert(&mut self, path: PathBuf, read: KeySet) {
+        self.files.insert(path, read);
     }
 
     fn remove(&mut self, path: &Path) {
@@ -424,8 +451,8 @@ impl CheckReads {
 
     /// The files whose latest check read a key of `change` (a key no check read has no id).
     fn reading<'a>(&'a self, change: &DeclKeys) -> impl Iterator<Item = &'a PathBuf> + 'a {
-        let changed: Vec<u32> = self
-            .ids
+        let table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed: Vec<u32> = table
             .iter()
             .zip(Self::fields(change))
             .flat_map(|(ids, field)| field.iter().filter_map(|key| ids.get(key).copied()))
@@ -773,6 +800,13 @@ impl Workspace {
     /// them, against the Ratchet baseline; records which other files they point into and what
     /// the check read of the declarations.
     fn check(&mut self, parsed: &ParsedFile) -> Vec<Diagnostic> {
+        let checked = self.checked(parsed);
+        self.take_check(&parsed.path, checked)
+    }
+
+    /// What [`Self::check`] finds against the current state, without changing it: files are
+    /// checked side by side.
+    fn checked(&self, parsed: &ParsedFile) -> Checked {
         let unit = parsed.unit();
         self.judge_shared(std::slice::from_ref(&unit));
         let extras = self.check_extras();
@@ -798,33 +832,54 @@ impl Workspace {
         let chains = diags
             .iter()
             .any(|d| CHAIN_RULES.contains(&d.rule_code.as_str()));
-        if chains {
-            self.chain_reports.insert(parsed.path.clone());
-        } else {
-            self.chain_reports.remove(&parsed.path);
-        }
         let examples = diags
             .iter()
             .any(|d| EXAMPLE_RULES.contains(&d.rule_code.as_str()));
-        if examples {
-            self.example_reports.insert(parsed.path.clone());
-        } else {
-            self.example_reports.remove(&parsed.path);
-        }
         let withheld = self.selection.withhold_heuristic(&mut diags);
-        self.withheld.insert(parsed.path.clone(), withheld);
         let shown = diags
             .iter()
             .flat_map(|d| &d.related)
             .filter(|r| r.path != parsed.path)
             .map(|r| r.path.clone())
             .collect();
-        self.shown.insert(parsed.path.clone(), shown);
-        self.check_reads.insert(parsed.path.clone(), &reads);
         // Baseline keys name the file, so the counts of one file are the counts of its keys.
         if let Some((_, baseline)) = &self.baseline {
             baseline.keep_regressions(&mut diags, &|_| parsed.rel.clone());
         }
+        Checked {
+            diags,
+            reads: self.check_reads.intern(&reads),
+            chains,
+            examples,
+            withheld,
+            shown,
+        }
+    }
+
+    /// Keep what a check of the file at `path` found, and give its diagnostics as
+    /// [`Self::check`] does.
+    fn take_check(&mut self, path: &Path, checked: Checked) -> Vec<Diagnostic> {
+        let Checked {
+            diags,
+            reads,
+            chains,
+            examples,
+            withheld,
+            shown,
+        } = checked;
+        if chains {
+            self.chain_reports.insert(path.to_path_buf());
+        } else {
+            self.chain_reports.remove(path);
+        }
+        if examples {
+            self.example_reports.insert(path.to_path_buf());
+        } else {
+            self.example_reports.remove(path);
+        }
+        self.withheld.insert(path.to_path_buf(), withheld);
+        self.shown.insert(path.to_path_buf(), shown);
+        self.check_reads.insert(path.to_path_buf(), reads);
         diags
     }
 
@@ -1626,15 +1681,30 @@ impl Workspace {
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
         let paths: Vec<PathBuf> = self.files.keys().cloned().collect();
-        for path in &paths {
-            let diagnosed = heki_ast::read_source(path)
-                .map_err(|e| FileError::unreadable(path, &e))
-                .and_then(|text| self.diagnose(path, &text));
-            match diagnosed {
-                Ok(d) => {
-                    out.insert(path.clone(), d);
+        // The first check judges the rules over the whole index if nothing did since it
+        // changed (with the places its file shows, as before). The checks change only what
+        // they keep of their own file, so they all read one state: they run side by side and
+        // are kept in path order, twice as many files as threads at a time, since a check holds
+        // what it found (`Checked`) until it is kept.
+        let batch = 2 * rayon::current_num_threads();
+        let (first, rest) = paths.split_at(paths.len().min(1));
+        for files in std::iter::once(first).chain(rest.chunks(batch)) {
+            let checked: Vec<_> = (files.par_iter())
+                .map(|path| {
+                    let text =
+                        heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
+                    let f = self.parse(path, &text)?;
+                    Ok::<_, FileError>((self.checked(&f), f.path))
+                })
+                .collect();
+            for checked in checked {
+                match checked {
+                    Ok((checked, path)) => {
+                        let d = self.take_check(&path, checked);
+                        out.insert(path, d);
+                    }
+                    Err(e) => errors.push(e),
                 }
-                Err(e) => errors.push(e),
             }
         }
         (out, errors)

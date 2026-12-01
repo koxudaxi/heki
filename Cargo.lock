@@ -648,6 +648,7 @@ dependencies = [
  "heki_effect",
  "heki_env",
  "heki_rules",
+ "rayon",
  "rustc-hash",
  "serde",
  "serde_json",

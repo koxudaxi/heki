@@ -1141,27 +1141,24 @@ fn a_baseline_keys_a_report_listing_its_sites_by_its_target_and_counts_the_sites
             (
                 text("qualname"),
                 text("target"),
-                e["count"].as_integer().unwrap(),
+                e.get("count").map_or(1, |c| c.as_integer().unwrap()),
                 fields,
             )
         })
         .collect();
-    let fields: Vec<String> = [
-        "count",
-        "heuristic",
-        "path",
-        "qualname",
-        "rule_code",
-        "target",
-    ]
-    .map(str::to_owned)
-    .to_vec();
+    // Version 5 leaves out a `count` of 1 and a `heuristic` of 0.
     let entry = |qualname: &str, target: &str, count| {
         (
             qualname.to_owned(),
             format!("no-required:{target}"),
             count,
-            fields.clone(),
+            ["heuristic", "path", "qualname", "rule_code", "target"]
+                .into_iter()
+                .chain((count != 1).then_some("count"))
+                .map(str::to_owned)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect(),
         )
     };
     assert_eq!(

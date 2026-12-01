@@ -204,3 +204,26 @@ fn clean_removes_every_cache_folder_below_the_working_directory() {
     assert!(!p.dir.join("pkg/.heki_cache").exists());
     assert!(p.dir.join("pkg/mod.py").exists());
 }
+
+#[test]
+fn a_fix_with_nothing_to_fix_writes_the_pack_a_later_check_takes() {
+    let p = project();
+    let fixed = check(&p.dir, &["--fix"], &[]);
+    assert_eq!(fixed.0, 1, "{fixed:?}");
+    let written = packs(&p.dir.join(".heki_cache"));
+    assert_eq!(written.len(), 1, "{fixed:?}");
+    // A check that analyzed again would write the pack anew, with the time of now.
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
+    let pack = std::fs::File::options().write(true).open(&written[0]);
+    pack.unwrap().set_modified(old).unwrap();
+    let warm = check(&p.dir, &[], &[]);
+    let modified = std::fs::metadata(&written[0]).unwrap().modified().unwrap();
+    assert_eq!(modified, old, "the check analyzed again: {warm:?}");
+    assert_eq!(warm, check(&p.dir, &["--no-cache"], &[]));
+    assert_eq!(fixed.1, warm.1);
+    assert_eq!(
+        fixed.2.strip_prefix("Fixed 0 issue(s) in 0 file(s).\n"),
+        Some(warm.2.as_str()),
+        "{fixed:?}"
+    );
+}

@@ -176,9 +176,10 @@ impl Analyzed {
     }
 }
 
-/// [`Analyzed`] for one pass. `overrides` holds the text of a fix pass of `--fix` / `--diff`;
-/// without it, the analysis is the one the run reports: it takes its findings from the cache when
-/// the cache holds them, and judges the whole-run reports.
+/// [`Analyzed`] for one pass. `overrides` holds the text a fix pass of `--fix` / `--diff` gives
+/// files. An analysis of the files on disk (without `overrides`, or a fix pass before any fix) is
+/// the one a plain check reports: it judges the whole-run reports and writes its findings to the
+/// cache. Only the analysis without `overrides` takes its findings from the cache.
 fn analyze(
     args: &CheckArgs,
     paths: &CommandPaths,
@@ -191,16 +192,19 @@ fn analyze(
         args.output_format,
         overrides,
     )?;
-    let reported = overrides.is_none();
-    let judges_unmatched = reported && judges_unmatched(&project)?;
-    let cache = (reported.then(|| Cache::of(args, &project.env)).flatten()).map(|cache| {
+    // `check --fix` reports its first pass when no fix applies.
+    let on_disk = overrides.is_none_or(|o| o.is_empty());
+    let judges_unmatched = on_disk && judges_unmatched(&project)?;
+    let cache = (on_disk.then(|| Cache::of(args, &project.env)).flatten()).map(|cache| {
         let key = Key::of(&project, &selection, snapshot.as_ref(), judges_unmatched);
         (cache, key)
     });
     let touched = Touched::of_run(args, paths, &project)?;
     let heuristic_off = selection.heuristic_off().len();
     let snapshot_used = snapshot.is_some();
-    if let Some(found) = cache.as_ref().and_then(|(cache, key)| cache.read(key)) {
+    let reads_cache = overrides.is_none();
+    let cached = (cache.as_ref().filter(|_| reads_cache)).and_then(|(cache, key)| cache.read(key));
+    if let Some(found) = cached {
         return Ok(Analyzed {
             project,
             index: None,
@@ -649,12 +653,11 @@ impl BaselineView<'_> {
 struct FixRun {
     fixes: usize,
     files: Vec<FixedFile>,
-    /// Read / syntax errors of the last pass.
-    errors: Vec<FileError>,
     /// Files whose fixes would not parse, left unchanged.
     refused: Vec<String>,
-    /// The files of `--touched` in the last pass.
-    touched: Option<Touched>,
+    /// The last pass: its read / syntax errors and the files of `--touched`. When no fix applied
+    /// it is the analysis of the files on disk.
+    last: Analyzed,
     /// The fixes of shown reports in files that are not touched, left unapplied in the last
     /// pass.
     not_touched: usize,
@@ -666,18 +669,14 @@ fn fix_in_memory(args: &CheckArgs, paths: &CommandPaths) -> Result<FixRun> {
     let mut originals: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut applied_to: FxHashMap<PathBuf, usize> = FxHashMap::default();
     let mut total = 0;
-    let mut errors;
-    let mut touched;
     let mut not_touched;
     let mut passes = 0;
     let mut refused: Vec<String> = Vec::new();
-    loop {
+    let last = loop {
         let a = analyze(args, paths, Some(&overrides))?;
-        errors = a.project.errors;
-        touched = a.touched;
         let by_path;
         (by_path, not_touched) =
-            fixes_to_apply(&a.found.diags, touched.as_ref(), &|d| applicable(d, args));
+            fixes_to_apply(&a.found.diags, a.touched.as_ref(), &|d| applicable(d, args));
         let mut pass = 0;
         for file in &a.project.files {
             let Some(groups) = by_path.get(file.path.as_path()) else {
@@ -695,9 +694,9 @@ fn fix_in_memory(args: &CheckArgs, paths: &CommandPaths) -> Result<FixRun> {
         total += pass;
         passes += 1;
         if pass == 0 || passes == MAX_FIX_PASSES {
-            break;
+            break a;
         }
-    }
+    };
     let files = originals
         .into_iter()
         .filter_map(|(path, original)| {
@@ -717,9 +716,8 @@ fn fix_in_memory(args: &CheckArgs, paths: &CommandPaths) -> Result<FixRun> {
     Ok(FixRun {
         fixes: total,
         files,
-        errors,
         refused,
-        touched,
+        last,
         not_touched,
     })
 }
@@ -802,7 +800,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     }
     if args.diff {
         let run = fix_in_memory(args, &paths)?;
-        if let Some(touched) = &run.touched {
+        if let Some(touched) = &run.last.touched {
             touched.warn(args.output_format);
         }
         for f in &run.files {
@@ -819,13 +817,18 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         } else {
             ExitCode::from(1)
         };
-        let shown = Touched::errors(run.touched.as_ref(), &run.errors, args.output_format);
+        let shown = Touched::errors(
+            run.last.touched.as_ref(),
+            &run.last.project.errors,
+            args.output_format,
+        );
         let mut errors = failure::of_files(shown);
         errors.extend(run.refused.iter().map(Problem::new));
         return finish(args.output_format, &errors, code);
     }
     let mut refused = Vec::new();
     let mut conflicts = Vec::new();
+    let mut first = None;
     if args.fix {
         let run = fix_in_memory(args, &paths)?;
         let (fixes, written);
@@ -833,8 +836,15 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         eprintln!("Fixed {fixes} issue(s) in {written} file(s).");
         eprint!("{}", not_touched_note(run.not_touched));
         refused = run.refused;
+        // With nothing to fix the first analysis is the one of the files on disk.
+        if run.fixes == 0 {
+            first = Some(run.last);
+        }
     }
-    let mut analyzed = analyze(args, &paths, None)?;
+    let mut analyzed = match first {
+        Some(analyzed) => analyzed,
+        None => analyze(args, &paths, None)?,
+    };
     analyzed.project.errors.extend(conflicts);
     let diags = std::mem::take(&mut analyzed.found.diags);
     if let Some(path) = &args.report_suppressed {
@@ -907,7 +917,8 @@ pub(crate) fn baseline_path(analysis: &AnalysisArgs, env: &ProjectEnv) -> Option
 }
 
 /// The files whose change can move any report: the configuration files at the project root
-/// (`heki_lsp::CONFIG_FILES`, with the summary snapshot), `--config`, and the Ratchet baseline.
+/// (`heki_lsp::CONFIG_FILES`, with the default summary snapshot), `--config`, the summary
+/// snapshot `--snapshot` names, and the Ratchet baseline.
 /// `--watch` reloads the whole workspace when one changes, and naming one in `--touched` or
 /// PATHS selects every report.
 pub(crate) fn project_wide_files(analysis: &AnalysisArgs, env: &ProjectEnv) -> Vec<PathBuf> {
@@ -916,6 +927,7 @@ pub(crate) fn project_wide_files(analysis: &AnalysisArgs, env: &ProjectEnv) -> V
         .map(|n| root.join(n))
         .collect();
     files.extend(analysis.config.clone());
+    files.extend(analysis.snapshot.clone());
     files.extend(env.cfg.sources.included.iter().cloned());
     files.extend(baseline_path(analysis, env));
     files
@@ -1008,7 +1020,7 @@ fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputForm
             "note: baseline {path} does not record which sites were heuristic (written before version {}), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them",
             BaselineVersion::V3.number()
         ),
-        BaselineVersion::V3 | BaselineVersion::V4 => {}
+        BaselineVersion::V3 | BaselineVersion::V4 | BaselineVersion::V5 => {}
     }
 }
 
@@ -1329,7 +1341,31 @@ fn report(
     } else {
         ExitCode::SUCCESS
     };
-    finish(args.output_format, &failure::of_files(errors), code)
+    let finished = finish(
+        args.output_format,
+        &failure::of_files(errors.iter().copied()),
+        code,
+    );
+    if touched.is_none() {
+        unparsable_note(&errors, fmt);
+    }
+    finished
+}
+
+/// The last line of a run without `--touched` that met files that do not parse or decode, in every
+/// format: the way out is `heki init`, or `extend-exclude`. An unreadable file is not one
+/// `heki init` excludes, so it is not counted.
+fn unparsable_note(errors: &[&FileError], fmt: OutputFormat) {
+    let count = errors
+        .iter()
+        .filter(|e| e.kind.is_excluded_by_init())
+        .count();
+    if count > 0 {
+        log!(
+            fmt,
+            "{count} file(s) could not be parsed or decoded; run `heki init` to exclude them in a project without a configuration, or add them to `extend-exclude`"
+        );
+    }
 }
 
 /// Print the contract entries that match nothing in the analyzed files, as

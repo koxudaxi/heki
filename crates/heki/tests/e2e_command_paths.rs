@@ -212,7 +212,7 @@ fn a_file_run_judges_only_the_baseline_entries_it_shows() {
     let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "--update-baseline"]);
     assert_eq!(code, 0, "{stderr}");
     let recorded = p.read("b.toml");
-    assert_eq!(recorded.matches("[[entries]]").count(), 2, "{recorded}");
+    assert_eq!(recorded.matches("rule_code").count(), 2, "{recorded}");
     // `app/jobs.py` no longer blocks: only a run that shows it says its entry can shrink.
     p.write("app/jobs.py", "async def handler():\n    return 1\n");
     let (code, sites, stderr) = concise(&p, &["--baseline", "b.toml", "app/api.py"]);

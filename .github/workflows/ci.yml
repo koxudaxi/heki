@@ -628,8 +628,8 @@ jobs:
           python tests/oracle/run_oracle.py --heki target/debug/heki --seeds 200 --jobs 4 --time-limit 300 --out "$RUNNER_TEMP/oracle" --fail-on-refutation
 
   memory:
-    # Shard 1 measures the peak memory; both shards run half of the generated shapes of the
-    # analysis-cost gate (`--shard`), each after its own calibration.
+    # Shard 1 measures the peak heap, shard 2 the peak RSS; both shards run half of the
+    # generated shapes of the analysis-cost gate (`--shard`), each after its own calibration.
     name: peak memory and analysis cost (${{ matrix.shard }}/2)
     needs: changes
     if: *full-run
@@ -659,13 +659,13 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}/2
         run: python3 scripts/check_walk_shapes.py --heki target/release/heki --shard "$SHARD"
-      # On every push to main, at release time (release.yml calls this workflow), and on a manual
-      # run: the peak RSS of a release build, which also holds the allocator's fragmentation and
-      # mappings, under a coarse budget. Main runs it so that growth shows before a release does.
-      - if: matrix.shard == 1 && (github.event_name == 'push' || github.event_name == 'release' || github.event_name == 'workflow_dispatch')
+      # The peak RSS of a release build, which also holds the allocator's fragmentation, what
+      # the pool's threads keep, and mappings, under a coarse budget. Pull requests run it too:
+      # the counting build above runs the parallel work on one thread and cannot see the others.
+      - if: matrix.shard == 2
         run: cargo build --release -p heki
       - name: Peak RSS within budget
-        if: matrix.shard == 1 && (github.event_name == 'push' || github.event_name == 'release' || github.event_name == 'workflow_dispatch')
+        if: matrix.shard == 2
         run: python3 scripts/check_memory.py --heki target/release/heki --measure rss
 
   release-scripts:
