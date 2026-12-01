@@ -179,6 +179,9 @@ struct Analyzed {
     snapshot: bool,
     /// The files of `--touched`, when it is given.
     touched: Option<Touched>,
+    /// The cache and the key of a run that analyzed the files on disk and wrote its result: the
+    /// state of the engine of the same analysis is kept beside it once the run has reported.
+    state: Option<(Cache, Key)>,
 }
 
 impl Analyzed {
@@ -236,17 +239,19 @@ fn analyze(
             selection,
             snapshot: snapshot_used,
             touched,
+            state: None,
         });
     }
     let project = sources.parse()?;
     let touched = Touched::of_run(args, paths, &project)?;
     let indexed = Indexed::build(project, selection, snapshot, Facts::Check)?;
     let (found, hidden) = find(args, &indexed, judges_unmatched)?;
-    if let Some((cache, key)) = &cache
-        && !args.diff
-    {
+    let written = cache.filter(|_| !args.diff);
+    if let Some((cache, key)) = &written {
         cache.write(key, &indexed.project.errors, &found, args.output_format);
     }
+    // The engine compares with the summary snapshot of the project root only.
+    let state = written.filter(|_| args.analysis.snapshot.is_none());
     let Indexed {
         project,
         index,
@@ -263,6 +268,7 @@ fn analyze(
         selection,
         snapshot: snapshot_used,
         touched,
+        state,
     })
 }
 
@@ -882,14 +888,50 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     }
     let code = report(args, &analyzed, diags, &styles)?;
     let Analyzed {
-        project, analysis, ..
+        project,
+        analysis,
+        state,
+        ..
     } = analyzed;
-    // The process ends here: freeing the index and the parsed files one allocation at a time
-    // would only cost time.
-    std::mem::forget(analysis);
-    std::mem::forget(project);
+    if let Some((cache, key)) = state {
+        // The engine analyzes again: the index of this analysis goes first.
+        drop(analysis);
+        write_state(args, &paths, &cache, &key, project);
+    } else {
+        // The process ends here: freeing the index and the parsed files one allocation at a time
+        // would only cost time.
+        std::mem::forget(analysis);
+        std::mem::forget(project);
+    }
     let refused: Vec<Problem> = refused.iter().map(Problem::new).collect();
     finish(args.output_format, &refused, code)
+}
+
+/// Keep the state of the engine of `--watch` at its first report on the files of `project`, the
+/// bytes the run's `key` was made of, in `cache` for a later run.
+fn write_state(
+    args: &CheckArgs,
+    paths: &CommandPaths,
+    cache: &Cache,
+    key: &Key,
+    project: ProjectSources<()>,
+) {
+    let sources: FxHashMap<PathBuf, String> = (project.files.into_iter())
+        .map(|f| (f.path, f.source))
+        .collect();
+    let opts = ProjectOptions {
+        paths: &paths.analyzed,
+        config: args.analysis.config.as_deref(),
+        working_dir: None,
+        target_version: args.analysis.target_version.as_deref(),
+        ..ProjectOptions::default()
+    };
+    let selectors = check_selectors(args);
+    if let Some(state) =
+        heki_lsp::engine::pack::state_of(&opts, &selectors, &sources, key.digests())
+    {
+        cache.write_state(key, &state);
+    }
 }
 
 /// What the PATHS of `args` name ([`CommandPaths`]). A file names the files to report on, which

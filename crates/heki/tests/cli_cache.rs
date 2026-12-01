@@ -433,12 +433,14 @@ fn a_cache_that_cannot_be_written_leaves_the_output_as_it_is() {
         "{blocked:?}"
     );
     let folder = pack.parent().unwrap();
-    let left: Vec<_> = std::fs::read_dir(folder)
+    let mut left: Vec<_> = std::fs::read_dir(folder)
         .unwrap()
         .flatten()
-        .map(|e| e.file_name())
+        .map(|e| e.path())
         .collect();
-    assert_eq!(left.len(), 1, "no file left aside: {left:?}");
+    left.sort();
+    // The blocked result and the engine state beside it: no file left aside.
+    assert_eq!(left, [pack.with_extension("engine"), pack], "{left:?}");
     p.write("file", "");
     let under_a_file = check(&p.dir, &["--cache-dir", "file/cache"], &[]);
     assert_eq!((under_a_file.0, &under_a_file.1), (cold.0, &cold.1));
@@ -491,6 +493,92 @@ fn a_version_folder_keeps_the_most_recent_packs() {
         check(&p.dir, &["--select", rule], &[]);
     }
     assert_eq!(packs(&p.dir.join(".heki_cache")).len(), 8);
+    assert_eq!(engine_states(&p.dir.join(".heki_cache")).len(), 8);
+}
+
+/// The engine states in the version folders of `cache`.
+fn engine_states(cache: &Path) -> Vec<PathBuf> {
+    let mut states: Vec<PathBuf> = (std::fs::read_dir(cache).into_iter().flatten().flatten())
+        .flat_map(|dir| {
+            std::fs::read_dir(dir.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "engine"))
+        .collect();
+    states.sort();
+    states
+}
+
+/// Whether `bytes` are a whole engine state of the key `header` starts with: the header, the
+/// checksum of the body, and the body.
+fn is_state_of(bytes: &[u8], header: &[u8]) -> bool {
+    let Some(rest) = bytes.strip_prefix(header) else {
+        return false;
+    };
+    let (sum, body) = rest.split_first_chunk::<32>().unwrap();
+    blake3::hash(body).as_bytes() == sum
+}
+
+/// A cold run keeps the state of the engine beside its result, under the result's key, and a
+/// run that takes the result writes neither; `--no-cache` writes no state.
+#[test]
+fn a_cold_check_keeps_the_engine_state_beside_its_result() {
+    let p = project();
+    let cache = p.dir.join(".heki_cache");
+    let cold = check(&p.dir, &[], &[]);
+    let [state] = engine_states(&cache).try_into().unwrap();
+    let [result] = packs(&cache).try_into().unwrap();
+    assert_eq!(state.file_stem(), result.file_stem());
+    let bytes = std::fs::read(&state).unwrap();
+    // The magic, the format version, and the key of the run, without the digest of the files.
+    let header = &std::fs::read(&result).unwrap()[..9 + 4 + 32];
+    assert!(is_state_of(&bytes, header));
+    std::fs::remove_file(&state).unwrap();
+    assert_eq!(check(&p.dir, &[], &[]), cold);
+    assert!(engine_states(&cache).is_empty());
+    std::fs::remove_dir_all(&cache).unwrap();
+    check(&p.dir, &["--no-cache"], &[]);
+    assert!(!cache.exists());
+}
+
+/// The state is written whole or not at all, and a damaged, truncated, or foreign one in its
+/// place is written again by the next cold run, which reports as before.
+#[test]
+fn a_damaged_or_foreign_engine_state_is_written_again() {
+    let p = project();
+    let cache = p.dir.join(".heki_cache");
+    let cold = check(&p.dir, &[], &[]);
+    let [state] = engine_states(&cache).try_into().unwrap();
+    let [result] = packs(&cache).try_into().unwrap();
+    let good = std::fs::read(&state).unwrap();
+    let header = good[..9 + 4 + 32].to_vec();
+    check(&p.dir, &["--select", "EFF101"], &[]);
+    let other = (engine_states(&cache).into_iter())
+        .find(|path| *path != state)
+        .unwrap();
+    let foreign_key = std::fs::read(other).unwrap();
+    let mut changed = good.clone();
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    let mut foreign = good.clone();
+    foreign[..9].copy_from_slice(b"OTHERFILE");
+    let damaged: [&[u8]; 6] = [
+        &[],
+        &good[..20],
+        &good[..good.len() - 1],
+        &changed,
+        &foreign,
+        &foreign_key,
+    ];
+    for bytes in damaged {
+        std::fs::write(&state, bytes).unwrap();
+        std::fs::remove_file(&result).unwrap();
+        assert_eq!(check(&p.dir, &[], &[]), cold);
+        assert!(is_state_of(&std::fs::read(&state).unwrap(), &header));
+    }
 }
 
 #[test]
