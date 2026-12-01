@@ -8490,6 +8490,55 @@ fn the_runs_of_the_entries_of_one_cycle_share_one_budget() {
     );
 }
 
+/// The package `pkg`, whose `pkg.a` imported first fails in `pkg/b.py`, with `plugins` modules
+/// under `pkg.plugins` and as many functions each importing one of them by a name heki reads up
+/// to the package (`f"pkg.plugins.{name}"`), with `IMP102` selected: each of these imports may
+/// load every plugin.
+fn plugins_imported_by_prefix(plugins: usize) -> Project {
+    let p = Project::new("bounds_plugins_imported_by_prefix");
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/a.py",
+        "from pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n",
+    );
+    p.write(
+        "pkg/b.py",
+        "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a\n",
+    );
+    p.write("pkg/plugins/__init__.py", "");
+    let mut loader = String::from("import importlib\n");
+    for i in 0..plugins {
+        p.write(&format!("pkg/plugins/p{i}.py"), "");
+        loader.push_str(&format!(
+            "\n\ndef load_{i}(name):\n    return importlib.import_module(f\"pkg.plugins.{{name}}\")\n"
+        ));
+    }
+    p.write("pkg/loader.py", &loader);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\nversion = \"0\"\n\n[tool.heki.lint]\nselect = [\"IMP102\"]\n",
+    );
+    p
+}
+
+/// Whether the package may load modules dynamically is one walk through what its imports may
+/// load, where an import by prefix may load every plugin: it takes a step per module, past a
+/// budget proportional to the import graph, and the failure's premise stays open there.
+#[test]
+fn the_walk_through_imports_by_prefix_stops_at_its_budget() {
+    let diags = check_past_budgets(
+        2_000,
+        &["import_dynamic_loading"],
+        plugins_imported_by_prefix,
+    );
+    let reports: Vec<&Value> = (diags.iter())
+        .filter(|d| d["rule_code"] == "IMP102")
+        .collect();
+    assert_eq!(reports.len(), 1, "{reports:#?}");
+    assert_eq!(reports[0]["path"], "pkg/b.py");
+    assert_eq!(reports[0]["certainty"], "heuristic");
+}
+
 /// A package whose `__init__` imports thousands of submodules, each importing `json`.
 fn package_of_submodules(submodules: usize) -> Project {
     let p = Project::new("bounds_import_package");

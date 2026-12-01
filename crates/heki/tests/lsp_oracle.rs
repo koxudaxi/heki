@@ -12003,6 +12003,19 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
             vec![save("pkg/loader.py", "def load():\n    pass\n")],
         )
         .present(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "the function stores an entry of `sys.modules`",
+            vec![save(
+                "pkg/loader.py",
+                "import sys\n\n\ndef load(module):\n    sys.modules[\"pkg.b\"] = module\n",
+            )],
+        )
+        .present(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "the function changes nothing again",
+            vec![save("pkg/loader.py", "def load():\n    pass\n")],
+        )
+        .present(&[("pkg/b.py", "IMP102")]),
     ];
     run_steps(s, &steps);
 }

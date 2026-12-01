@@ -137,6 +137,17 @@ fn each_module_of_a_cycle_imported_first_fails_at_the_other() {
     assert_eq!(found[1]["related"][0]["path"], "pkg/a.py");
 }
 
+/// `per-file-ignores` silences the report of one file; the other file's report stays.
+#[test]
+fn a_per_file_ignore_silences_one_files_report_only() {
+    let p = h7();
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nper-file-ignores = { \"pkg/a.py\" = [\"IMP102\"] }\n",
+    );
+    assert_eq!(reports(&p), ["pkg/b.py:1 [pkg.a.helper_a] pkg.a"]);
+}
+
 /// `--select ALL` and a prefix never run the opt-in rule.
 #[test]
 fn only_its_code_selects_the_rule() {
@@ -860,5 +871,716 @@ fn a_failure_without_one_import_on_every_cycle_keeps_its_help() {
           read `ring.a.helper_a` where it is used, or bind `helper_a` in `ring.a` before it \
           imports `ring.b`"
         ]
+    );
+}
+
+/// The `IMP102` reports of `heki dump-open-premises`, as `path:line [premise: cause, ...]`.
+fn open_premises(p: &Project) -> Vec<String> {
+    let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", "IMP102", "."]);
+    assert_eq!(code, 0, "{stderr}");
+    let out: Value = serde_json::from_str(&stdout).unwrap();
+    let mut found: Vec<String> = (out["reports"].as_array().unwrap().iter())
+        .map(|r| {
+            let open: Vec<String> = (r["open_premises"].as_array().unwrap().iter())
+                .map(|o| {
+                    format!(
+                        "{}: {}",
+                        o["premise"].as_str().unwrap(),
+                        o["cause"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            format!(
+                "{}:{} [{}]",
+                r["path"].as_str().unwrap(),
+                r["line"],
+                open.join(", ")
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+const PACKAGE_PYPROJECT: &str = "[project]\nname = \"pkg\"\nversion = \"0\"\n";
+const TIER_A: &str = "from pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n";
+const TIER_B: &str = "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a\n";
+
+/// The package `pkg` of a project named `pkg` whose `pkg.a`, imported first, fails in
+/// `pkg/b.py`, with `extra` files.
+fn tier_project(extra: &[(&str, &str)]) -> Project {
+    let p = project(
+        "circular_imports_tier",
+        &[
+            ("pyproject.toml", PACKAGE_PYPROJECT),
+            ("pkg/__init__.py", ""),
+            ("pkg/a.py", TIER_A),
+            ("pkg/b.py", TIER_B),
+        ],
+    );
+    for (path, text) in extra {
+        p.write(path, text);
+    }
+    p
+}
+
+/// A failure among modules of the package the project names leaves no premise open; the same
+/// modules in a project naming no package leave "Installed names" open.
+#[test]
+fn a_failure_in_package_code_leaves_no_premise_open() {
+    assert_eq!(open_premises(&tier_project(&[])), ["pkg/b.py:5 []"]);
+    let unnamed = project(
+        "circular_imports_tier_unnamed",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/a.py", TIER_A),
+            ("pkg/b.py", TIER_B),
+        ],
+    );
+    assert_eq!(
+        open_premises(&unnamed),
+        ["pkg/b.py:5 [Installed names: not-package-code]"]
+    );
+    // A suppressed failure is not reported, so it has no premises to list.
+    let suppressed = tier_project(&[(
+        "pkg/b.py",
+        "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a  # heki: ignore[IMP102]\n",
+    )]);
+    assert!(open_premises(&suppressed).is_empty());
+}
+
+/// Code of the package, or of a module it may import, that may change what imports find leaves
+/// "No dynamic loading" open, written in any module and in any form: a table of the import
+/// system changed, or handed to code heki does not follow (an argument, an alias the module
+/// binds, a default, a class attribute, `sys` itself), the import function replaced, a loader
+/// called or handed on, or code run by `exec`. Reads of the tables, a copy of one changed, by-name imports heki
+/// follows, and such code in a test module the package never imports, or imports only for type
+/// checking, leave the claim exact.
+#[test]
+fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
+    const OPEN: &str = "pkg/b.py:5 [No dynamic loading: dynamic-loading]";
+    const EXACT: &str = "pkg/b.py:5 []";
+    // A shape: what it is, the files it adds to the package, and the report it leaves.
+    type Shape<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let shapes: &[Shape<'_>] = &[
+        (
+            "an entry stored in a function of another module",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef register(name, module):\n    sys.modules[name] = module\n",
+            )],
+            OPEN,
+        ),
+        (
+            "an entry deleted",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef forget(name):\n    del sys.modules[name]\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a method that changes it",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef add(name, module):\n    sys.modules.setdefault(name, module)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "an update through the name imported from `sys`",
+            &[(
+                "pkg/registry.py",
+                "from sys import modules\n\n\ndef add(table):\n    modules.update(table)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "an entry stored through another name",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef add(name, module):\n    table = sys.modules\n    table[name] = module\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a patch of it",
+            &[(
+                "pkg/registry.py",
+                "import sys\nfrom unittest import mock\n\n\ndef stubbed():\n    return mock.patch.dict(sys.modules, {\"pkg.a\": None})\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a patch of it by its dotted name",
+            &[(
+                "pkg/registry.py",
+                "from unittest import mock\n\n\ndef stubbed():\n    return mock.patch.dict(\"sys.modules\", {\"pkg.a\": None})\n",
+            )],
+            OPEN,
+        ),
+        (
+            "the table replaced",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef reset():\n    sys.modules = {}\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a patch of it decorating a function",
+            &[(
+                "pkg/registry.py",
+                "from unittest.mock import patch\n\n\n@patch.dict(\"sys.modules\", {\"pkg.a\": None})\ndef stubbed():\n    pass\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a patch of it by its holder decorating a function",
+            &[(
+                "pkg/registry.py",
+                "import sys\nfrom unittest import mock\n\n\n@mock.patch.object(sys, \"modules\", {})\ndef stubbed():\n    pass\n",
+            )],
+            OPEN,
+        ),
+        (
+            "an attribute of `sys` heki cannot name stored",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef replace(name, value):\n    setattr(sys, name, value)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a class set on a module by a name heki cannot read",
+            &[(
+                "pkg/registry.py",
+                "import pkg\n\n\ndef retype(name, cls):\n    setattr(pkg, name, cls)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "the namespace of `sys` cleared",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef reset():\n    sys.__dict__.clear()\n",
+            )],
+            OPEN,
+        ),
+        (
+            "the parent package of a missing module, run by its import",
+            &[
+                (
+                    "pkg/probe.py",
+                    "def probe():\n    try:\n        import tests.missing\n    except ModuleNotFoundError:\n        pass\n",
+                ),
+                (
+                    "tests/__init__.py",
+                    "import sys\n\nsys.modules[\"pkg.a\"] = None\n",
+                ),
+            ],
+            OPEN,
+        ),
+        (
+            "a module given another class",
+            &[(
+                "pkg/lazy.py",
+                "import sys\nimport types\n\n\nclass Lazy(types.ModuleType):\n    pass\n\n\nsys.modules[__name__].__class__ = Lazy\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a module reloaded",
+            &[(
+                "pkg/reload.py",
+                "import importlib\n\n\ndef again(module):\n    return importlib.reload(module)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a module loaded from a file path",
+            &[(
+                "pkg/plugins.py",
+                "from importlib import util\n\n\ndef load(path):\n    spec = util.spec_from_file_location(\"plugin\", path)\n    module = util.module_from_spec(spec)\n    spec.loader.exec_module(module)\n    return module\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a test module a function of the package imports",
+            &[
+                (
+                    "pkg/debug.py",
+                    "def stub():\n    from tests import stubs\n\n    return stubs\n",
+                ),
+                ("tests/__init__.py", ""),
+                (
+                    "tests/stubs.py",
+                    "import sys\n\nsys.modules[\"pkg.a\"] = None\n",
+                ),
+            ],
+            OPEN,
+        ),
+        (
+            "a by-name import of a name heki cannot read, with a test module changing it",
+            &[
+                (
+                    "pkg/debug.py",
+                    "import importlib\n\n\ndef load(name):\n    return importlib.import_module(name)\n",
+                ),
+                ("tests/__init__.py", ""),
+                (
+                    "tests/stubs.py",
+                    "import sys\n\nsys.modules[\"pkg.a\"] = None\n",
+                ),
+            ],
+            OPEN,
+        ),
+        (
+            "a test module the package never imports",
+            &[
+                ("tests/__init__.py", ""),
+                (
+                    "tests/stubs.py",
+                    "import sys\n\nsys.modules[\"pkg.a\"] = None\n",
+                ),
+            ],
+            EXACT,
+        ),
+        (
+            "another attribute of `sys` replaced, and a decorator patching another table",
+            &[(
+                "pkg/registry.py",
+                "import sys\nfrom unittest.mock import patch\n\n\ndef reset():\n    sys.argv = []\n\n\n@patch.dict(\"os.environ\", {\"PKG\": \"1\"})\ndef stubbed():\n    pass\n",
+            )],
+            EXACT,
+        ),
+        (
+            "a test module the package imports lazily only for type checking",
+            &[
+                (
+                    "pkg/probe.py",
+                    "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    lazy import tests.stubs\n",
+                ),
+                ("tests/__init__.py", ""),
+                (
+                    "tests/stubs.py",
+                    "import sys\n\nsys.modules[\"pkg.a\"] = None\n",
+                ),
+            ],
+            EXACT,
+        ),
+        (
+            "a test module the package imports only for type checking",
+            &[
+                (
+                    "pkg/probe.py",
+                    "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import tests.stubs\n",
+                ),
+                ("tests/__init__.py", ""),
+                (
+                    "tests/stubs.py",
+                    "import sys\n\nsys.modules[\"pkg.a\"] = None\n",
+                ),
+            ],
+            EXACT,
+        ),
+        (
+            "an entry stored by a helper the table is handed to",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef _store(table, name, module):\n    table[name] = module\n\n\ndef register(name, module):\n    _store(sys.modules, name, module)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "an entry stored through an alias the module binds",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\nMODULES = sys.modules\n\n\ndef register(name, module):\n    MODULES[name] = module\n",
+            )],
+            OPEN,
+        ),
+        (
+            "an entry stored through a default argument",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef register(name, module, table=sys.modules):\n    table[name] = module\n",
+            )],
+            OPEN,
+        ),
+        (
+            "an entry stored through a class attribute",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\nclass Registry:\n    table = sys.modules\n\n    def add(self, name, module):\n        self.table[name] = module\n",
+            )],
+            OPEN,
+        ),
+        (
+            "`sys` handed to a helper storing an entry",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef _install(system, name, module):\n    system.modules[name] = module\n\n\ndef register(name, module):\n    _install(sys, name, module)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a finder put first on the meta path",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\nclass Finder:\n    pass\n\n\nsys.meta_path.insert(0, Finder())\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a directory put first on the path",
+            &[(
+                "pkg/registry.py",
+                "import os\nimport sys\n\nsys.path.insert(0, os.path.dirname(__file__))\n",
+            )],
+            OPEN,
+        ),
+        (
+            "the import function replaced",
+            &[(
+                "pkg/registry.py",
+                "import builtins\n\n_original = builtins.__import__\n\n\ndef _traced(*args, **kwargs):\n    return _original(*args, **kwargs)\n\n\nbuiltins.__import__ = _traced\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a loader handed on",
+            &[(
+                "pkg/registry.py",
+                "import importlib\n\n\ndef reload_all(modules):\n    return list(map(importlib.reload, modules))\n",
+            )],
+            OPEN,
+        ),
+        (
+            "the import function replaced through the module `sys.modules` holds",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef replace(importer):\n    sys.modules[\"builtins\"].__import__ = importer\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a package extending its search path",
+            &[(
+                "pkg/extra.py",
+                "import pkgutil\n\n__path__ = pkgutil.extend_path(__path__, __name__)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a package path appended to",
+            &[(
+                "pkg/extra.py",
+                "def add(pkg, directory):\n    pkg.__path__.append(directory)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a copy of sys.modules whose module is replaced",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef patch(replacement):\n    copied = dict(sys.modules)\n    copied[\"builtins\"].__import__ = replacement\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a method copy of sys.modules whose module is replaced",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef patch(replacement):\n    sys.modules.copy()[\"builtins\"].__import__ = replacement\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a comprehension copy of sys.modules whose module is replaced",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef patch(replacement):\n    copied = {k: v for k, v in sys.modules.items()}\n    copied[\"builtins\"].__import__ = replacement\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a module taken by the dunder lookup and replaced",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef patch(replacement):\n    sys.modules.__getitem__(\"builtins\").__import__ = replacement\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a package path set by name",
+            &[(
+                "pkg/hooks.py",
+                "def redirect(package, directory):\n    setattr(package, \"__path__\", [directory])\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a merge of sys.modules whose module is replaced",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef patch(replacement):\n    copied = sys.modules | {}\n    copied[\"builtins\"].__import__ = replacement\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a copy of sys.modules returned",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef snapshot():\n    return dict(sys.modules)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a copy of sys.modules kept in a global",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\nSAVED = sys.modules.copy()\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a module looked up among the values of sys.modules",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef loaded(module):\n    return module in sys.modules.values()\n",
+            )],
+            EXACT,
+        ),
+        (
+            "a package path stored through the namespace of the package",
+            &[(
+                "pkg/hooks.py",
+                "import pkg\n\n\ndef redirect(directory):\n    pkg.__dict__[\"__path__\"] = [directory]\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a package path patched by a decorator",
+            &[(
+                "pkg/hooks.py",
+                "from unittest import mock\n\n\n@mock.patch(\"pkg.__path__\", [])\ndef run():\n    pass\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a package path patched in a call",
+            &[(
+                "pkg/hooks.py",
+                "from unittest import mock\n\nimport pkg\n\n\ndef run(directory):\n    with mock.patch.object(pkg, \"__path__\", [directory]):\n        pass\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a class attribute patched by a decorator",
+            &[(
+                "pkg/hooks.py",
+                "from unittest import mock\n\n\nclass Thing:\n    size = 1\n\n\n@mock.patch(\"pkg.hooks.Thing.size\", 2)\ndef run():\n    pass\n",
+            )],
+            EXACT,
+        ),
+        (
+            "a search path joined into a new list",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef paths(extra):\n    return sys.path + [extra]\n",
+            )],
+            EXACT,
+        ),
+        (
+            "sys.modules handed to a callable instance",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\nclass Hook:\n    def __call__(self, table):\n        return table\n\n\ndef run():\n    hook = Hook()\n    return hook(sys.modules)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a copy of sys.modules only read",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef names():\n    copied = dict(sys.modules)\n    return len(copied), copied.get(\"os\") is None, [name for name in list(sys.modules)]\n",
+            )],
+            EXACT,
+        ),
+        (
+            "a package path only read",
+            &[(
+                "pkg/extra.py",
+                "def first(pkg):\n    return pkg.__path__[0], len(__path__)\n",
+            )],
+            EXACT,
+        ),
+        (
+            "code run by `exec`",
+            &[(
+                "pkg/registry.py",
+                "def install(source):\n    exec(source)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "reads of every table, an alias read, and attributes of `sys`",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef loaded(prefix):\n    modules = sys.modules\n    names = [name for name in sys.modules if name.startswith(prefix)]\n    first = sys.path[0] if sys.path else None\n    finders = len(sys.meta_path) + len(sys.path_hooks)\n    frozen = getattr(sys, \"frozen\", False) or hasattr(sys, \"ps1\")\n    kind = type(sys), sys.modules[\"os\"]\n    sys.argv = []\n    return modules.get(prefix), names, first, finders, frozen, kind, \"pkg\" not in sys.modules\n",
+            )],
+            EXACT,
+        ),
+        (
+            "reads of it",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef find(name):\n    if name in sys.modules:\n        return sys.modules[name]\n    return sys.modules.get(name)\n",
+            )],
+            EXACT,
+        ),
+        (
+            "a copy of it changed",
+            &[(
+                "pkg/registry.py",
+                "import sys\n\n\ndef snapshot(name, module):\n    table = dict(sys.modules)\n    table[name] = module\n    del table[\"os\"]\n    table.update(extra=module)\n    return len(table)\n",
+            )],
+            EXACT,
+        ),
+        (
+            "a by-name import heki follows, and the distribution's version",
+            &[(
+                "pkg/version.py",
+                "import importlib\nimport importlib.metadata\n\nVERSION = importlib.metadata.version(\"pkg\")\n\n\ndef a():\n    return importlib.import_module(\"pkg.a\")\n",
+            )],
+            EXACT,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (shape, extra, expected) in shapes {
+        let found = open_premises(&tier_project(extra));
+        if found != [*expected] {
+            wrong.push(format!("{shape}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+const OPEN_DYNAMIC: &str = "pkg/b.py:5 [No dynamic loading: dynamic-loading]";
+const EXACT_TIER: &str = "pkg/b.py:5 []";
+
+/// The forms a use of the import system takes, each in a module beside the failing cycle: the
+/// ones that only read or leave imports finding the same modules keep the claim exact, the ones
+/// that hand the value on or change what imports find open the premise. `files` adds to the
+/// package, and an entry of `pyproject.toml` there replaces the package's.
+fn assert_import_system_forms(files: &[(&str, &str)], shapes: &[(&str, &str, &str)]) {
+    let mut wrong = Vec::new();
+    for (shape, source, expected) in shapes {
+        let mut extra = files.to_vec();
+        extra.push(("pkg/forms.py", source));
+        let found = open_premises(&tier_project(&extra));
+        if found != [*expected] {
+            wrong.push(format!("{shape}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn forms_of_using_the_import_system_decide_the_premise() {
+    assert_import_system_forms(
+        &[],
+        &[
+            (
+                "a store in the attributes of importlib",
+                "import importlib\n\n\ndef patch(f):\n    importlib.import_module = f\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "an importer handed to a call",
+                "import importlib\n\n\ndef run(register):\n    register(importlib.import_module)\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "an import module used as an index",
+                "import sys\n\n\ndef lookup():\n    return {}[sys]\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the values of sys.modules iterated by a generator",
+                "import sys\n\n\ndef any_loaded():\n    return any(m for m in sys.modules.values())\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "a copy of sys.modules handed to a function that replaces a module",
+                "import sys\n\n\ndef apply(modules, loader):\n    modules[\"builtins\"].__import__ = loader\n\n\ndef replace(loader):\n    apply(sys.modules.copy(), loader)\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the builtins read by name",
+                "def first():\n    return __builtins__.len\n",
+                EXACT_TIER,
+            ),
+            (
+                "an import module deleted",
+                "def drop():\n    import sys\n    del sys\n",
+                EXACT_TIER,
+            ),
+            (
+                "the keys of sys.modules",
+                "import sys\n\n\ndef names():\n    return sys.modules.keys()\n",
+                EXACT_TIER,
+            ),
+            (
+                "sys.modules compared and merged",
+                "import sys\n\n\ndef same():\n    return sys.modules == {}, len(sys.modules | {})\n",
+                EXACT_TIER,
+            ),
+            (
+                "the names of sys.modules in a generator",
+                "import sys\n\n\ndef any_loaded():\n    return any(name for name in sys.modules)\n",
+                EXACT_TIER,
+            ),
+            (
+                "a method of sys.modules taken without a call",
+                "import sys\n\n\ndef getter():\n    return sys.modules.get\n",
+                EXACT_TIER,
+            ),
+            (
+                "an attribute of sys deleted or set by name",
+                "import sys\n\n\ndef reset():\n    del sys.argv\n    setattr(sys, \"argv\", [])\n",
+                EXACT_TIER,
+            ),
+            (
+                "sys indexed, tested, and negated",
+                "import sys\n\n\ndef odd():\n    return sys[\"x\"], sys is None, not sys\n",
+                EXACT_TIER,
+            ),
+        ],
+    );
+}
+
+/// Before Python 3.12 a comprehension is a function of its own, which receives the iterable.
+#[test]
+fn a_comprehension_over_the_values_of_sys_modules_opens_the_premise_before_python_312() {
+    let pyproject = (
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\nversion = \"0\"\nrequires-python = \">=3.11\"\n",
+    );
+    assert_import_system_forms(
+        &[pyproject],
+        &[
+            (
+                "the values of sys.modules in a comprehension",
+                "import sys\n\n\ndef modules():\n    return [m for m in sys.modules.values()]\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the names of sys.modules in a comprehension",
+                "import sys\n\n\ndef names():\n    return [name for name in sys.modules]\n",
+                EXACT_TIER,
+            ),
+        ],
     );
 }
