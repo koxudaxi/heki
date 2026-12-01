@@ -256,6 +256,47 @@ they are, since the run did not analyze them. A baseline written before version 
 whole first. `--update-baseline` takes directories: a file given to `heki check` selects what is
 shown, and a baseline records every report of what a run covers.
 
+### After upgrading heki
+
+A release can key a report another way than the one before: a class statement's code is owned by
+the class, not by `<module>`, or a rule finds sites it did not find. The baseline then fails on
+code nobody touched. Right after raising the pinned heki version, on unchanged code, run once
+(after a minor release, for example):
+
+```console
+$ heki baseline upgrade
+Upgraded Ratchet baseline heki-baseline.toml to 0.14.2 (1516 entries).
+  re-keyed, function changed: MUT204 6
+  recorded, new report: MUT204 38
+  count changed: MUT204 1
+  removed, matched no report: MUT203 1, MUT204 10
+The recorded reports are in group `heki-0.14.2`: review them, and fix or keep them as other entries.
+```
+
+The command reads the baseline named by `baseline` (or `--baseline`), takes the analysis options
+of `heki check`, and covers the whole project: paths that leave out files are an error, because a
+run over part of the project would stamp the new release on entries it never saw. It does three
+things:
+
+- An entry that matched no report and one new report in the same file that differ in only one
+  part of the key (the function, or the target) are the same site: the entry is written under the
+  new key and keeps its group and reason. A pair that is not one entry for one report is not
+  paired.
+- The other new reports (a report with no entry, more sites than an entry allows, or an exact
+  report where the entry recorded a heuristic one) are recorded in the group `heki-<version>`,
+  with the reason `recorded by the upgrade from heki <old> to <new>` (`to heki <new>` when the
+  baseline names no writer). They are visible in review,
+  and they satisfy `baseline-reasons = "required"`.
+- An entry that matches no report is removed, and an entry that holds more than is found shrinks,
+  as `--update-baseline` does.
+
+`--output-format json` prints each change with its cause on stdout (schema
+[baseline-upgrade-1](schemas/baseline-upgrade-1.json)). The baseline is written as version 6 with
+`written-by`. When the baseline was written by this heki or a newer one, the command refuses
+(exit code 2, `there is nothing to upgrade`): run it once per release, before the baseline is
+written again. To record new findings on purpose, delete the baseline and record it again with
+`--update-baseline`.
+
 ### Exact baselines
 
 By default an entry that allows more than the run found only gets a note, so a fixed finding
@@ -365,9 +406,12 @@ heki 0.5.0 and earlier cannot read:
 
 A version 4 file is a version 3 file with [groups](#reasons-for-entries). A version 5 file has the
 same contents as a version 4 file, written with one inline table per entry and group, and leaves
-out a `count` of 1 and a `heuristic` of 0, so a change of one site is one line in a diff. A new
-baseline has version 5; `--update-baseline` keeps the version of a file of version 3 to 5, and
-heki 0.14.1 and earlier cannot read version 5.
+out a `count` of 1 and a `heuristic` of 0, so a change of one site is one line in a diff. A version 6 file
+is a version 5 file with `written-by = "MAJOR.MINOR.PATCH"`, the heki release that wrote it. A new
+baseline has version 6, and so has a version 5 file that `--update-baseline` rewrites;
+`--update-baseline` keeps the layout of a file of version 3 or 4. heki 0.14.1 and earlier cannot
+read version 5, and heki 0.14.2 and earlier cannot read version 6 (`the baseline has version 6;
+this heki reads versions 1 to 5`).
 
 A version this heki does not know is an error, and so is a file listing one entry twice (a hand
 merge of two baselines).
