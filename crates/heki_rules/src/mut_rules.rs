@@ -4135,7 +4135,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
 }
 
 /// The project classes the class patterns of a contract key name, their subclasses included.
-pub(crate) fn class_patterns(
+fn class_patterns(
     cx: &CheckContext<'_>,
     (patterns, context): (&[String], &'static str),
     all: &[ContractClass],

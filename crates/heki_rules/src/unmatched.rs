@@ -170,9 +170,6 @@ enum Shape {
     /// `Class.attr` or `Class.attr["key"]`: an attribute, method, or `__dict__` key of a class
     /// family.
     Attribute,
-    /// A target of the `write-owners` contract at this position, which sets `universe`: an
-    /// [`Shape::Attribute`] of the classes of its family that the universe holds.
-    UniverseAttribute(usize),
     /// A name of a definition.
     Definition(Definition),
     /// A `readonly-returns` producer: a function or method, or an attribute of a class.
@@ -295,15 +292,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
     let write_owners = running(&config.write_owners, &["MUT201", "MUT205"], selection);
     for (i, r) in write_owners.iter().enumerate() {
         let lists = [
-            (
-                "write-owners.targets",
-                &r.targets[..],
-                if r.universe.is_empty() {
-                    Attribute
-                } else {
-                    Shape::UniverseAttribute(i)
-                },
-            ),
+            ("write-owners.targets", &r.targets[..], Attribute),
             ("write-owners.universe", &r.universe[..], Def(Class)),
             (
                 "write-owners.allowed-writers",
@@ -553,9 +542,6 @@ struct ProjectNames<'a> {
     /// The functions each `write-owners` contract (by position) accepts as writers of an
     /// `allowed-writers` entry, for the contracts that restrict them.
     marked: FxHashMap<usize, MarkedWriters>,
-    /// The classes (fqn) of each `write-owners` contract's `universe` (by position), for the
-    /// contracts that set one.
-    universes: FxHashMap<usize, FxHashSet<String>>,
     /// The comparisons finding names like the entries may still take.
     nearest_left: NearestBudget,
 }
@@ -807,7 +793,6 @@ impl<'a> ProjectNames<'a> {
             class_forms: None,
             method_names: None,
             marked: FxHashMap::default(),
-            universes: FxHashMap::default(),
             nearest_left: NearestBudget(
                 (NEAREST_COMPARISONS_PER_DEFINITION * definitions).max(MIN_NEAREST_COMPARISONS),
             ),
@@ -1047,13 +1032,6 @@ pub(crate) fn unmatched_entries(
     }
     let mut names = ProjectNames::new(cx);
     names.marked = marked_writers(cx, &names.classes)?;
-    for (i, rule) in cx.config.write_owners.iter().enumerate() {
-        if !rule.universe.is_empty() {
-            let universe = (&rule.universe[..], "write-owners.universe");
-            let classes = crate::mut_rules::class_patterns(cx, universe, &names.classes)?;
-            names.universes.insert(i, classes);
-        }
-    }
     let mut found: Vec<UnmatchedEntry> = Vec::new();
     let mut judged: FxHashMap<(&str, &str, Shape), Vec<usize>> = FxHashMap::default();
     for key in keys {
@@ -1160,7 +1138,7 @@ fn unmatched_names<'a>(
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
     let pattern = match shape {
         Shape::Definition(Definition::CallTarget) => split_arguments(entry, context)?.0,
-        Shape::Attribute | Shape::UniverseAttribute(_) => {
+        Shape::Attribute => {
             let base = split_item(entry).map_or(entry, |(base, _)| base);
             base.strip_suffix(heki_effect::ITEMS_ATTR).unwrap_or(base)
         }
@@ -1249,23 +1227,16 @@ fn judge<'a>(
             return Ok(None);
         }
         _ if names.names_outside(context, entry)? => return names.only_called(context, entry),
-        Shape::Attribute | Shape::UniverseAttribute(_) if names_namespace(entry) => {
+        Shape::Attribute if names_namespace(entry) => {
             return judge_namespace(cx, names, context, entry);
         }
-        Shape::Attribute | Shape::UniverseAttribute(_)
+        Shape::Attribute
             if BOUNDARY_READ_KEYS.contains(&context)
                 && let Some(form) = module_name_entry(cx, &names.classes, entry) =>
         {
             return judge_namespace(cx, names, context, &form);
         }
-        // A target of a contract with a universe names the classes the universe holds.
-        shape @ (Shape::Attribute | Shape::UniverseAttribute(_)) => {
-            let universe = match shape {
-                Shape::UniverseAttribute(contract) => Some(contract),
-                _ => None,
-            };
-            return judge_attribute(cx, names, (section, context), (entry, true), universe);
-        }
+        Shape::Attribute => return judge_attribute(cx, names, (section, context), (entry, true)),
         Shape::Producer => return judge_producer(cx, names, (section, context), entry),
         Shape::Module => return judge_module(names, entry, context),
         Shape::Definition(definition) => definition,
@@ -1346,7 +1317,7 @@ fn judge_producer<'a>(
     };
     let mut named_at_run_time = false;
     if split_last_dot(entry).is_some() {
-        match judge_attribute(cx, names, (section, context), (entry, false), None)? {
+        match judge_attribute(cx, names, (section, context), (entry, false))? {
             None => return Ok(None),
             Some(attribute) => named_at_run_time = attribute.named_at_run_time,
         }
@@ -1596,7 +1567,6 @@ fn judge_attribute<'a>(
     names: &mut ProjectNames<'a>,
     (section, context): (&'static str, &'static str),
     (entry, report_inherited): (&str, bool),
-    universe: Option<usize>,
 ) -> Result<Option<Missing>, RuleConfigError> {
     let names_class = |base: &str| {
         DottedPattern::new(base, context)
@@ -1621,15 +1591,6 @@ fn judge_attribute<'a>(
     let target = &parsed[0];
     let mut family: Vec<&String> = target.classes.iter().collect();
     family.sort();
-    if let Some(universe) = universe.and_then(|contract| names.universes.get(&contract))
-        && !family.is_empty()
-    {
-        family.retain(|class| universe.contains(*class));
-        if family.is_empty() {
-            let names_no = "class of the contract's `universe`".to_owned();
-            return Ok(Some(Missing::new(names_no, Vec::new())));
-        }
-    }
     if family.is_empty() && glob_holder_named(names, class_part, context)? == Some(true)
         || !family.is_empty() && has_glob_syntax(attr)
     {

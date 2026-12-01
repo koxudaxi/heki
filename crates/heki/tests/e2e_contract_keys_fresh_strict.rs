@@ -5461,21 +5461,36 @@ fn a_universe_leaves_out_the_names_a_class_body_declares_global() {
     );
 }
 
-/// A target of a contract with a universe names an attribute of the classes of its family the
-/// universe holds: one naming only classes outside it matches nothing, as does an attribute no
-/// such class has; a property, a constant `setattr` name, a `ClassVar`, and an attribute a base
-/// outside the universe declares are names of a universe class. A universe entry naming no
-/// class (a `+` suffix is no syntax of a class pattern; subclasses are covered) matches nothing.
+/// The universe scopes the unlisted attributes only: every target is judged as without one, on
+/// its whole family, so a property, a constant `setattr` name, a `ClassVar`, and an attribute a
+/// base outside the universe declares are names of a universe class, and a target of a class
+/// outside the universe (the `others` contract, which gets the universe from the defaults table
+/// too) names what that class has, also when a subclass of the class is in the universe and the
+/// attribute is declared on another subclass. A universe entry naming no class (a `+` suffix is
+/// no syntax of a class pattern; subclasses are covered) matches nothing.
 #[test]
 fn a_universe_judges_the_targets_of_its_contracts() {
     let targets = "[\"pkg.model.Field.listed\", \"pkg.model.Field.size\", \
                    \"pkg.model.Field.named_dynamic\", \"pkg.model.Field.counter\", \
-                   \"pkg.model.Field.inherited\", \"pkg.model.Outside.inherited_init\", \
-                   \"pkg.model.Other.other_attr\", \"pkg.model.Field.typo\"]";
+                   \"pkg.model.Field.inherited\", \"pkg.model.Field.typo\"]";
     let p = universe_project(
         "universe_targets",
         "[\"pkg.model.Field\", \"pkg.model.Other+\"]",
         targets,
+    );
+    p.write(
+        "pkg/plain.py",
+        "from pkg.model import Outside\n\n\nclass Plain(Outside):\n    plain_only = 1\n",
+    );
+    let pyproject = p.read("pyproject.toml");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "{pyproject}\n[[tool.heki.write-owners]]\nname = \"others\"\n\
+             targets = [\"pkg.model.Other.other_attr\", \"pkg.model.Outside.inherited_init\", \
+             \"pkg.model.Outside.plain_only\", \"pkg.model.Other.typo\"]\n\
+             allowed-writers = [\"*\"]\n"
+        ),
     );
     let (_, _, stderr) = p.check(&[]);
     let warned: Vec<&str> = stderr
@@ -5485,9 +5500,9 @@ fn a_universe_judges_the_targets_of_its_contracts() {
     assert_eq!(
         warned,
         vec![
-            "warning: `targets` entry `pkg.model.Other.other_attr` of write-owners `fields` (from pyproject.toml:13; contract at pyproject.toml:11) names no class of the contract's `universe` in the analyzed files",
             "warning: `targets` entry `pkg.model.Field.typo` of write-owners `fields` (from pyproject.toml:13; contract at pyproject.toml:11) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files",
-            "warning: `universe` entry `pkg.model.Other+` of write-owners `fields` and `flags` (from pyproject.toml:8; contracts at pyproject.toml:11, pyproject.toml:16) names no class (subclasses are already covered, so drop the trailing `+`) in the analyzed files; `pkg.model.Other` exists",
+            "warning: `universe` entry `pkg.model.Other+` of write-owners `fields`, `flags` and `others` (from pyproject.toml:8; contracts at pyproject.toml:11, pyproject.toml:16, pyproject.toml:21) names no class (subclasses are already covered, so drop the trailing `+`) in the analyzed files; `pkg.model.Other` exists",
+            "warning: `targets` entry `pkg.model.Other.typo` of write-owners `others` (from pyproject.toml:23; contract at pyproject.toml:21) names no attribute, method, or `__dict__` key of `pkg.model.Other` in the analyzed files",
         ],
         "{stderr}"
     );
