@@ -224,6 +224,7 @@ impl Watcher<'_> {
         let no_config = LintConfig::default();
         let lint = ws.map_or(&no_config, |ws| &ws.env.cfg.lint);
         let fail_on = crate::check::fail_on(self.args, lint);
+        let lines = heki_diagnostics::FileLines::default();
         print!(
             "{}",
             render(
@@ -231,7 +232,7 @@ impl Watcher<'_> {
                 &failures,
                 crate::check::format_of(self.args.output_format, fail_on),
                 self.styles,
-                &|path: &std::path::Path, line| heki_diagnostics::file_line(&base.join(path), line)
+                &|path: &std::path::Path, line| lines.line(&base.join(path), line)
             )
         );
         let errors = crate::failure::of_files(report.errors.values());
@@ -424,9 +425,12 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
                     let listed = (w.opts().config_file().as_deref())
                         .map(heki_env::included_files)
                         .unwrap_or_default();
-                    for included in listed {
-                        if !config_files.contains(&included) {
-                            config_files.push(included);
+                    // Likewise a baseline that does not exist yet: creating it reloads.
+                    let baseline = (e.downcast_ref::<heki_lsp::EngineError>())
+                        .and_then(heki_lsp::EngineError::baseline_path);
+                    for watched in listed.into_iter().chain(baseline) {
+                        if !config_files.contains(&watched) {
+                            config_files.push(watched);
                         }
                     }
                     config = stamps_of(&config_files, &config);
