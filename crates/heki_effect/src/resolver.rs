@@ -9018,68 +9018,21 @@ pub(crate) fn update_module_decls(
     passes: &mut DeclPasses,
 ) -> (DeclKeys, Arc<ModuleDecls>, DeclKeys) {
     let name = &input.module_name;
-    let (before, completed, reads) = match against_held(input, kb, passes) {
-        Against::Held(completed, reads) => {
-            return (DeclKeys::default(), Arc::new(completed), reads);
-        }
-        Against::Completed(completed, reads) => (None, completed, reads),
-        Against::Restructured(structural) => {
-            let before = passes.structural.indexes();
-            passes.structural.replace(structural.clone());
-            let (completed, reads) = complete_against(input, structural, &passes.structural, kb);
-            if passes.completed.module(name) == Some(&completed) {
-                return (DeclKeys::default(), Arc::new(completed), reads);
-            }
-            (Some(before), completed, reads)
-        }
-    };
+    let structural = structural_decls(input, kb);
+    let restructured = passes.structural.module(name) != Some(&structural);
+    let before = restructured.then(|| passes.structural.indexes());
+    if restructured {
+        passes.structural.replace(structural.clone());
+    }
+    let (completed, reads) = complete_against(input, structural, &passes.structural, kb);
+    if passes.completed.module(name) == Some(&completed) {
+        return (DeclKeys::default(), Arc::new(completed), reads);
+    }
     let completed = Arc::new(completed);
     let before_stores = passes.completed.completed_joins();
     passes.completed.replace(Arc::clone(&completed));
     let changed = passes.changed(name, before.as_ref(), &before_stores);
     (changed, completed, reads)
-}
-
-/// A module's declarations compared with the ones the passes hold.
-enum Against {
-    /// Both passes hold them: the completed declarations, with what completing them read.
-    Held(ModuleDecls, DeclKeys),
-    /// Pass 1 holds the structural declarations, the completed ones differ.
-    Completed(ModuleDecls, DeclKeys),
-    /// The structural declarations differ: completing them needs pass 1 updated first.
-    Restructured(ModuleDecls),
-}
-
-fn against_held(
-    input: &ModuleInput<'_>,
-    kb: &EffectiveEcosystemKb,
-    passes: &DeclPasses,
-) -> Against {
-    let name = &input.module_name;
-    let structural = structural_decls(input, kb);
-    if passes.structural.module(name) != Some(&structural) {
-        return Against::Restructured(structural);
-    }
-    let (completed, reads) = complete_against(input, structural, &passes.structural, kb);
-    if passes.completed.module(name) == Some(&completed) {
-        Against::Held(completed, reads)
-    } else {
-        Against::Completed(completed, reads)
-    }
-}
-
-/// A module's completed declarations and what completing them read, when they are the ones
-/// both passes hold ([`update_module_decls`] would change nothing): computed without updating
-/// the passes, so modules can be completed side by side.
-pub(crate) fn held_module_decls(
-    input: &ModuleInput<'_>,
-    kb: &EffectiveEcosystemKb,
-    passes: &DeclPasses,
-) -> Option<(Arc<ModuleDecls>, DeclKeys)> {
-    match against_held(input, kb, passes) {
-        Against::Held(completed, reads) => Some((Arc::new(completed), reads)),
-        Against::Completed(..) | Against::Restructured(_) => None,
-    }
 }
 
 /// A module's completed declarations against pass 1 without updating it (a `.pyi` stub next to
