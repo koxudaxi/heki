@@ -1397,7 +1397,7 @@ fn unparsable_note(errors: &[&FileError], fmt: OutputFormat) {
     if count > 0 {
         log!(
             fmt,
-            "{count} file(s) could not be parsed or decoded; run `heki init` to exclude them in a project without a configuration, or add them to `extend-exclude`"
+            "{count} file(s) could not be parsed or decoded; repair them, run `heki init --exclude-unparseable` to exclude them in a project without a configuration, or add them to `extend-exclude`"
         );
     }
 }

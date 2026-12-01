@@ -91,6 +91,8 @@ struct Plan {
     kept: Vec<PathBuf>,
     /// The files that do not parse or decode, which the configuration excludes (`extend-exclude`).
     excluded: Vec<String>,
+    /// The files that do not parse or decode and stay checked, to repair.
+    to_repair: Vec<String>,
     /// What makes the run exit with 2 though it writes the rest: files that cannot be read.
     problems: Vec<Problem>,
 }
@@ -144,10 +146,27 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     } else {
         None
     };
-    let excluded = analysis
+    let unparsable = analysis
         .as_ref()
         .map(|analysis| unparsable(&root, &analysis.project.errors))
         .unwrap_or_default();
+    // A module that has a syntax error today is usually one to repair, so it is excluded for good
+    // only when asked for: deliberately broken data is the case `--exclude-unparseable` keeps.
+    let exclude = !unparsable.is_empty()
+        && (args.exclude_unparseable
+            || asker.ask(
+                &format!(
+                    "{} file(s) cannot be parsed or decoded: exclude them from the checks (`extend-exclude`) instead of repairing them?",
+                    unparsable.len()
+                ),
+                false,
+                "`--exclude-unparseable`",
+            )?);
+    let (excluded, to_repair) = if exclude {
+        (unparsable, Vec::new())
+    } else {
+        (Vec::new(), unparsable)
+    };
     // What the baseline and the advice record is what `heki check` finds with the exclusions
     // written: a file left out no longer resolves its module name.
     let analysis = if excluded.is_empty() {
@@ -219,6 +238,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         advice,
         kept,
         excluded,
+        to_repair,
         problems,
     })
 }
@@ -356,6 +376,13 @@ fn summarize(plan: &Plan, dry_run: bool) {
             "{shown_config} excludes {} file(s) that cannot be parsed or decoded (`extend-exclude`): {}",
             plan.excluded.len(),
             plan.excluded.join(", ")
+        ));
+    }
+    if !plan.to_repair.is_empty() {
+        lines.push(format!(
+            "{} file(s) cannot be parsed or decoded and stay checked: repair them, or run `heki init --force --exclude-unparseable` to exclude them: {}",
+            plan.to_repair.len(),
+            plan.to_repair.join(", ")
         ));
     }
     for other in plan.existing.iter().filter(|name| **name != plan.file) {
