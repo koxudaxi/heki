@@ -661,6 +661,7 @@ pub fn lock_step<'i>(
             args,
             kwargs,
             is_awaited,
+            star_from,
             ..
         } => {
             let class = class_of(*recv)?;
@@ -674,7 +675,8 @@ pub fn lock_step<'i>(
                         .kb
                         .lookup(&format!("{class}.acquire"))
                         .is_some_and(|e| e.effects.contains(&ExecEffectKind::BlockingSync));
-                    let waits = acquire_waits_without_limit(def, args, kwargs);
+                    let waits =
+                        star_from.is_none() && acquire_waits_without_limit(def, args, kwargs);
                     (blocks && waits).then_some(LockStep::Acquire(*recv))
                 }
                 _ => None,

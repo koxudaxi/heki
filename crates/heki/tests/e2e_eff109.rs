@@ -458,6 +458,14 @@ class Plain:
     def given_twice(self) -> None:
         with self._lock:
             self._lock.acquire(True, blocking=True)
+
+    def starred(self, args: list) -> None:
+        with self._lock:
+            self._lock.acquire(*args)
+
+    def starred_after_blocking(self, rest: list) -> None:
+        with self._lock:
+            self._lock.acquire(True, *rest)
 "#;
 
 #[test]
