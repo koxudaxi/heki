@@ -1073,9 +1073,11 @@ def install():
 /// names first.
 fn owners(p: &Project) -> Vec<(u64, String, String)> {
     let named = |m: &str| m.split('`').nth(1).unwrap().to_owned();
-    (reports(p).into_iter())
+    let mut rows: Vec<_> = (reports(p).into_iter())
         .map(|(_, line, _, code, message)| (line, code, named(&message)))
-        .collect()
+        .collect();
+    rows.sort();
+    rows
 }
 
 fn owned(rows: &[(u64, &str, &str)]) -> Vec<(u64, String, String)> {
