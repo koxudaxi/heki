@@ -1600,6 +1600,93 @@ fn counterexamples_found_in_m8_stay_unrewritten() {
     assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 54/54"));
 }
 
+const RELEASED: &[(&str, V)] = &[("OPT120", V::Blocked(RELEASED_IN_OTHER_ORDER))];
+
+const POPPED_ITEMS: &str = r#"
+class Released:
+    def __del__(self):
+        print("released")
+
+
+def popped_then_rebound(n):
+    src = [Released()]
+    x = src.pop()
+    src = [1]
+    q = [1, 2]
+    for i in range(n):
+        q.append(x)
+        q.pop(0)
+    q.clear()
+    return src
+
+
+def popped_then_replaced(n):
+    src = [Released()]
+    x = src.pop()
+    src[:] = [1]
+    q = [1, 2]
+    for i in range(n):
+        q.append(x)
+        q.pop(0)
+    q.clear()
+    return src
+
+
+def popped_then_cleared(n):
+    src = [Released()]
+    x = src.pop()
+    src.clear()
+    src.append(1)
+    q = [1, 2]
+    for i in range(n):
+        q.append(x)
+        q.pop(0)
+    q.clear()
+    return src
+
+
+def sum_with_unknown(n, y):
+    q = [1, 2]
+    while q:
+        x = q.pop(0)
+        if x < n:
+            q.append(x + y)
+
+
+def starred_objects(objs):
+    q = [*objs]
+    out = []
+    while q:
+        out.append(q.pop(0))
+    return out
+"#;
+
+/// The release order is proven only from the kinds of every item: an item popped from a list
+/// that is rebound, replaced or cleared afterwards keeps that list's earlier kinds; an operand
+/// of unknown kind and a starred iterable of unknown items leave the items unknown; and once a
+/// project module imports `builtins`, `range` may be rebound, so its items are unknown too.
+#[test]
+fn release_order_needs_the_kind_of_every_item() {
+    check_module(
+        "sound_release_popped",
+        &[("cases.py", POPPED_ITEMS)],
+        &[
+            ("popped_then_rebound", RELEASED),
+            ("popped_then_replaced", RELEASED),
+            ("popped_then_cleared", RELEASED),
+            ("sum_with_unknown", RELEASED),
+            ("starred_objects", RELEASED),
+        ],
+        false,
+    );
+    check_module(
+        "sound_release_builtins_imported",
+        &[("cases.py", DRAIN), ("helpers.py", "import builtins\n")],
+        &[("drain", RELEASED)],
+        false,
+    );
+}
+
 // ======================================================================== module-level facts
 
 /// One project's verdicts and, when `runs`, its first file's CPython output before and after
@@ -1645,9 +1732,9 @@ fn dynamic_module_namespaces_distrust_builtins_and_imports() {
         ("dedup", SET_REBOUND_111),
         // `list` is not trusted either: `list([...])` is not a list heki knows.
         ("drain_list", &[]),
-        // The list is still proven safe, but `collections.deque` / `deque` may name something
-        // else by the time the function runs.
-        ("drain", &[("OPT120", V::Hand)]),
+        // `range` may name something else by the time the function runs, so the kinds of the
+        // items the list releases are unknown.
+        ("drain", RELEASED),
     ];
     // A module-level `exec` (an A1 hazard of the module body), a star import, `globals()`.
     for (i, head) in [
