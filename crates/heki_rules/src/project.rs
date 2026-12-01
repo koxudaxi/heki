@@ -2103,8 +2103,9 @@ fn retain_unsuppressed_recording<'f>(
     }
     for (file, ign, suppressed) in ignores.values() {
         let lines = LineIndex::from_source(&file.source);
+        let functions = std::cell::LazyCell::new(|| FunctionLines::of(&file.ir, &lines));
         for (s, suppressed) in ign.suppressions().iter().zip(suppressed) {
-            if let Some(d) = suppression_report(file, &lines, s, suppressed, run) {
+            if let Some(d) = suppression_report(file, &lines, &functions, s, suppressed, run) {
                 diags.push(d);
             }
         }
@@ -2117,9 +2118,10 @@ fn retain_unsuppressed_recording<'f>(
 /// reports, or a `# heki: ignore` naming no rule. A bare `# noqa` belongs to Ruff as much as to
 /// heki, and a code that names no heki rule (`F401` in `# noqa: F401, EFF101`) is another
 /// tool's; neither is reported.
-fn suppression_report(
-    file: &ParsedFile,
+fn suppression_report<'f>(
+    file: &'f ParsedFile,
     lines: &LineIndex,
+    functions: &std::cell::LazyCell<FunctionLines<'f>, impl FnOnce() -> FunctionLines<'f>>,
     s: &Suppression,
     suppressed: &FxHashSet<String>,
     run: &RulesRun<'_>,
@@ -2179,7 +2181,7 @@ fn suppression_report(
         )
     };
     let line = lines.line_col(s.span.start).0;
-    let qualname = enclosing_function(&file.ir, lines, line);
+    let qualname = functions.innermost(line);
     let report = SuppressionReport {
         code,
         setting,
@@ -2271,6 +2273,7 @@ pub(crate) fn exemption_without_reason(
         .filter(|(_, _, e)| e.requires_reason())
         .map(|(_, _, e)| e.name.as_str())
         .collect();
+    let functions = FunctionLines::of(unit.input.ir, &unit.lines);
     for ((start, end), decorator) in reasonless {
         if !asking.contains(decorator) {
             continue;
@@ -2285,18 +2288,48 @@ pub(crate) fn exemption_without_reason(
             help: format!("pass the reason as its one argument: `@{decorator}(\"...\")`"),
             fix: None,
         };
-        let qualname = enclosing_function(unit.input.ir, &unit.lines, line);
+        let qualname = functions.innermost(line);
         out.push(report.at(&unit.input.path, &unit.lines, span, qualname));
     }
 }
 
-/// The qualified name of the innermost function of `ir` whose lines hold `line`.
-fn enclosing_function<'f>(ir: &'f ModuleIr, lines: &LineIndex, line: u32) -> &'f str {
-    ir.functions
-        .iter()
-        .filter(|f| (lines.line(f.span.start)..=lines.line(f.span.end)).contains(&line))
-        .min_by_key(|f| f.span.end - f.span.start)
-        .map_or("<module>", heki_effect::func_qualname)
+/// The qualified name of the innermost function of a module at a line, from one range per
+/// function built once per file. Of the functions whose lines hold a line, the one with the
+/// shortest span wins; the first listed wins a tie.
+struct FunctionLines<'f> {
+    ranges: Vec<FunctionRange<'f>>,
+}
+
+struct FunctionRange<'f> {
+    first: u32,
+    last: u32,
+    len: u32,
+    name: &'f str,
+}
+
+impl<'f> FunctionLines<'f> {
+    fn of(ir: &'f ModuleIr, lines: &LineIndex) -> Self {
+        let ranges = ir
+            .functions
+            .iter()
+            .map(|f| FunctionRange {
+                first: lines.line(f.span.start),
+                last: lines.line(f.span.end),
+                len: f.span.end - f.span.start,
+                name: heki_effect::func_qualname(f),
+            })
+            .collect();
+        Self { ranges }
+    }
+
+    fn innermost(&self, line: u32) -> &'f str {
+        // `min_by_key` keeps the first of equal keys.
+        self.ranges
+            .iter()
+            .filter(|r| r.first <= line && line <= r.last)
+            .min_by_key(|r| r.len)
+            .map_or("<module>", |r| r.name)
+    }
 }
 
 #[cfg(all(test, windows))]

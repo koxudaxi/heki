@@ -49,8 +49,8 @@ pub use imp_rules::{
 pub use mut_rules::{
     CHAIN_RULES, ChainFacts, EXAMPLE_RULES, ExampleOwners, MemberName, SentinelTestKey,
     StaleWriteKey, chain_facts, class_member_names, deep_copy_files, example_digest,
-    family_readers, kept_removals_in, lazy_setup_files, reads_class_members, sentinel_tests_in,
-    stale_writes_by_file,
+    example_digests, family_readers, kept_removals_in, lazy_setup_files, reads_class_members,
+    sentinel_tests_in, stale_writes_by_file,
 };
 pub use selection::{
     EffectiveSelectors, RECOMMEND_HINT, RuleSelection, SelectionError, Selectors, heuristic_hint,
@@ -1527,6 +1527,12 @@ struct Judged {
     /// the declarations in a kept state: each check counts those reads as its own, so it records
     /// what it would record had it built the view itself.
     guarded: Option<(GuardedView, Arc<DeclKeys>)>,
+    /// What `MUT202` reads besides the function it checks, with what building it read of the
+    /// declarations in a kept state, counted as each check's own as `guarded`'s.
+    readonly: (
+        Result<mut_rules::ReadOnlyReturns, RuleConfigError>,
+        Arc<DeclKeys>,
+    ),
 }
 
 /// What the checks of one state of the index and the declarations share: the reports of the
@@ -1623,7 +1629,7 @@ impl ProjectShared {
 
     /// Judge this state for the project at `root` ([`GuardedView::of`]), once. `kept`: a caller
     /// keeps the state for checks that record what they read (the LSP engine's), so what
-    /// building the view reads is recorded for them.
+    /// building the view and `MUT202`'s table reads is recorded for them.
     fn of(&self, cx: &CheckContext<'_>, root: &Path, kept: bool) -> &Judged {
         self.kept.get_or_init(|| {
             let (owners, boundaries, imports) = (
@@ -1642,18 +1648,31 @@ impl ProjectShared {
             // its file checks, so no recording (one log of reads) is running here.
             rayon::join(owners, || rayon::join(boundaries, imports));
             let guarded = cx.selection.is_enabled("EFF117").then(|| {
-                let view = || GuardedView::of(cx.index, cx.decls, root, &cx.config.test_files);
-                let (view, reads) = if kept {
-                    cx.decls.record(view)
-                } else {
-                    (view(), DeclKeys::default())
-                };
-                (view, Arc::new(reads))
+                recorded(cx.decls, kept, || {
+                    GuardedView::of(cx.index, cx.decls, root, &cx.config.test_files)
+                })
             });
+            let readonly = recorded(cx.decls, kept, || mut_rules::ReadOnlyReturns::new(cx));
             let reports = PROJECT_RULES.par_iter().filter_map(judge).collect();
-            Judged { reports, guarded }
+            Judged {
+                reports,
+                guarded,
+                readonly,
+            }
         })
     }
+}
+
+/// What `build` makes of one state of the index and the declarations, with what it read of
+/// `decls` when the state is `kept` ([`ProjectShared`]): each check taking it replays those reads
+/// as its own.
+fn recorded<T>(decls: &ProjectDecls, kept: bool, build: impl FnOnce() -> T) -> (T, Arc<DeclKeys>) {
+    let (built, reads) = if kept {
+        decls.record(build)
+    } else {
+        (build(), DeclKeys::default())
+    };
+    (built, Arc::new(reads))
 }
 
 fn by_file(reports: Vec<Diagnostic>) -> FxHashMap<PathBuf, Vec<Diagnostic>> {
@@ -1835,7 +1854,9 @@ pub fn check_project(
     if let Some(snap) = extras.snapshot {
         snapshot::mut103(&cx, snap, &mut out);
     }
-    let readonly = mut_rules::ReadOnlyReturns::new(&cx)?;
+    let (readonly, reads) = &judged.readonly;
+    ReadLog::replay(cx.decls, Arc::clone(reads));
+    let readonly = readonly.as_ref().map_err(Clone::clone)?;
     let path_boundaries = eff_rules::PathBoundaries::new(&cx)?;
     // Assumption A1(b) is project-wide: one module patching `builtins` taints them all.
     let opt_opts = heki_soundness::AnalysisOptions {
@@ -1858,7 +1879,7 @@ pub fn check_project(
         eff_rules::eff118(&cx, u, &mut d);
         project::exemption_without_reason(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
-        mut_rules::mut202(&cx, u, &readonly, &mut d);
+        mut_rules::mut202(&cx, u, readonly, &mut d);
         mut_rules::mut119(&cx, u, &mut d);
         eff_rules::eff102_103(&cx, u, &mut d);
         eff_rules::eff106(&cx, u, &mut d);
