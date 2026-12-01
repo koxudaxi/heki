@@ -961,7 +961,7 @@ fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputForm
             "note: baseline {path} does not record which sites were heuristic (written before version {}), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them",
             BaselineVersion::V3.number()
         ),
-        BaselineVersion::V3 | BaselineVersion::V4 => {}
+        BaselineVersion::V3 | BaselineVersion::V4 | BaselineVersion::V5 => {}
     }
 }
 

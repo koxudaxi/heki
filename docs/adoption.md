@@ -215,23 +215,15 @@ their modules):
 
 ```toml
 # heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).
-version = 3
-
-[[entries]]
-path = "app/api.py"
-qualname = "get_user"
-rule_code = "EFF101"
-target = "requests.get"
-count = 1
-
-[[entries]]
-path = "app/jobs.py"
-qualname = "refresh"
-rule_code = "EFF101"
-target = "time.sleep"
-count = 2
-heuristic = 1
+version = 5
+entries = [
+  { rule_code = "EFF101", path = "app/api.py", qualname = "get_user", target = "requests.get" },
+  { rule_code = "EFF101", path = "app/jobs.py", qualname = "refresh", target = "time.sleep", count = 2, heuristic = 1 },
+]
 ```
+
+One entry takes one line, and `count = 1` and `heuristic = 0` are left out. Version 3 and 4 files
+write each entry as a `[[entries]]` table with every key, and are read the same way.
 
 The recorded set can only shrink:
 
@@ -285,7 +277,7 @@ error: baseline entry app/x.py::f MUT204 `app.db:Session.commit` can shrink 2 ->
 ### Reasons for entries
 
 A baseline that shrinks over time can say why each part of it is still there. Give it
-`version = 4`, declare `[[groups]]` with a `name` and a `reason`, and put an entry in one with
+`version = 4` (or 5), declare `[[groups]]` with a `name` and a `reason`, and put an entry in one with
 `group`:
 
 ```toml
@@ -309,8 +301,8 @@ group = "legacy-sleeps"
 - `--update-baseline` keeps the group of every entry it keeps, also of an entry that shrinks,
   and of the [import cycle groups](#import-cycle-groups) an entry shrinks or splits to (when all
   the entries holding one name the same group). It never puts a new entry in a group, and drops
-  a group left without entries. It writes `version = 4` only while the file has a group, and
-  `version = 3` otherwise.
+  a group left without entries. A version 4 file stays version 4 only while it has a group, and
+  becomes version 3 otherwise; a version 5 file stays version 5.
 - With `baseline-reasons = "required"`, every entry in no group is an error (exit code 1):
 
   ```toml
@@ -362,7 +354,11 @@ heki 0.5.0 and earlier cannot read:
 - `--update-baseline` compares in the file's own terms first, so nothing that grew is taken in,
   then rewrites the file.
 
-A version 4 file is a version 3 file with [groups](#reasons-for-entries).
+A version 4 file is a version 3 file with [groups](#reasons-for-entries). A version 5 file has the
+same contents as a version 4 file, written with one inline table per entry and group, and leaves
+out a `count` of 1 and a `heuristic` of 0, so a change of one site is one line in a diff. A new
+baseline has version 5; `--update-baseline` keeps the version of a file of version 3 to 5, and
+heki 0.14.1 and earlier cannot read version 5.
 
 A version this heki does not know is an error, and so is a file listing one entry twice (a hand
 merge of two baselines).
@@ -753,7 +749,7 @@ or where the code is named. The old codes and names are not kept.
 
 ### From heki 0.5 and earlier
 
-- `--update-baseline` writes `version = 3`, which heki 0.5.0 and earlier refuse: update heki
+- `--update-baseline` keeps `version = 3` in a version 3 file, which heki 0.5.0 and earlier refuse: update heki
   everywhere the baseline is read (the pre-commit `rev`, CI) before committing a rewritten
   baseline. A file of version 2 is read as before, with a note ([What an entry
   allows](#what-an-entry-allows)).

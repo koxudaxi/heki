@@ -214,7 +214,7 @@ fn an_import_and_a_read_share_one_baseline_entry() {
         ),
         "{recorded}"
     );
-    assert_eq!(recorded.matches("[[entries]]").count(), 1, "{recorded}");
+    assert_eq!(recorded.matches("rule_code").count(), 1, "{recorded}");
     assert_eq!(ratchet(&[]).0, 0);
     p.write(
         "tests/test_a.py",

@@ -272,11 +272,11 @@ fn ratchet_baseline_update_and_compare() {
     assert_eq!(code, 0, "{stderr}");
     let text = std::fs::read_to_string(p.dir.join("heki-baseline.toml")).unwrap();
     assert!(
-        text.contains("[[entries]]") && text.contains("rule_code = \"EFF101\""),
+        text.contains("version = 5\nentries = [") && text.contains("rule_code = \"EFF101\""),
         "{text}"
     );
     assert!(
-        text.contains("path = \"a.py\"") && text.contains("count = 1"),
+        text.contains("path = \"a.py\"") && !text.contains("count"),
         "{text}"
     );
 
@@ -729,7 +729,7 @@ fn update_baseline_only_shrinks_an_existing_baseline() {
         recorded
     );
     // A version this heki does not know is not overwritten either.
-    p.write("b.toml", &recorded.replace("version = 3", "version = 9"));
+    p.write("b.toml", &recorded.replace("version = 5", "version = 9"));
     let (code, _, stderr) = p.heki(&update);
     assert_eq!(code, 2);
     assert!(stderr.contains("has version 9"), "{stderr}");
@@ -757,9 +757,9 @@ fn a_baseline_entry_of_a_heuristic_report_does_not_allow_an_exact_one() {
     let (code, _, stderr) = p.heki(&update);
     assert_eq!(code, 0, "{stderr}");
     let recorded = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
-    assert!(recorded.contains("\nversion = 3\n"), "{recorded}");
+    assert!(recorded.contains("\nversion = 5\n"), "{recorded}");
     assert!(
-        recorded.contains("target = \"subprocess.run\"\ncount = 1\nheuristic = 1\n"),
+        recorded.contains("target = \"subprocess.run\", heuristic = 1 }"),
         "{recorded}"
     );
     // The entry allowed the weaker claim: the exact report is a regression, with or without
