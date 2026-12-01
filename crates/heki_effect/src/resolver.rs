@@ -2133,9 +2133,13 @@ impl ModuleDecls {
         }
     }
 
-    /// The pass-1 declarations these were completed from (`project_decls_for`): without the
-    /// inferred instance attribute and module global types, the queue capacities, and the
-    /// offloading decorators resolved through the project (`FunctionDecl::offloaded_by`).
+    /// An approximation of the pass-1 declarations these were completed from
+    /// (`project_decls_for`): without the inferred instance attribute and module global types,
+    /// the queue capacities, and the offloading decorators resolved through the project
+    /// (`FunctionDecl::offloaded_by`). The parameters the functions call
+    /// (`FunctionDecl::calls_params`, `awaits_params`, `calls_members`) and the annotated stores
+    /// of the classes (`ClassDecl::annotated_stores`) stay as completion left them: pass 1 of
+    /// the module's text has only the functions' own calls and no annotated stores.
     pub fn structural(&self) -> Self {
         let mut out = self.clone();
         for class in out.classes.values_mut() {
@@ -9077,7 +9081,10 @@ type CompletedJoins = (
 
 impl DeclPasses {
     /// From the completed declarations of every module (`.py` implementations after `.pyi`
-    /// stubs sharing a module name, so that they win).
+    /// stubs sharing a module name, so that they win), with pass 1 projected from them
+    /// ([`ModuleDecls::structural`]): what an edit computes as pass 1 of an unchanged module may
+    /// differ from it. The language server's engine keeps the passes its load made instead
+    /// ([`crate::summarize_project_with_reads`]).
     pub fn new(completed: impl IntoIterator<Item = Arc<ModuleDecls>>) -> Self {
         let completed: Vec<Arc<ModuleDecls>> = completed.into_iter().collect();
         Self {
@@ -9089,6 +9096,11 @@ impl DeclPasses {
     /// The declarations summaries and rules resolve names through.
     pub fn completed(&self) -> &ProjectDecls {
         &self.completed
+    }
+
+    /// [`Self::completed`], dropping pass 1.
+    pub(crate) fn into_completed(self) -> ProjectDecls {
+        self.completed
     }
 
     /// Replace (or add) one module's completed declarations; returns what changed.
@@ -9148,12 +9160,13 @@ impl DeclPasses {
 
 /// Complete one edited module against pass 1 of the project, as [`project_decls_for`] does,
 /// and update both passes when they changed. Returns what changed (nothing: empty), the
-/// module's completed declarations, and what the completion read of pass 1.
+/// module's completed declarations, what the completion read of pass 1, and whether the
+/// module's pass 1 changed.
 pub(crate) fn update_module_decls(
     input: &ModuleInput<'_>,
     kb: &EffectiveEcosystemKb,
     passes: &mut DeclPasses,
-) -> (DeclKeys, Arc<ModuleDecls>, DeclKeys) {
+) -> (DeclKeys, Arc<ModuleDecls>, DeclKeys, bool) {
     let name = &input.module_name;
     let structural = structural_decls(input, kb);
     let restructured = passes.structural.module(name) != Some(&structural);
@@ -9163,13 +9176,18 @@ pub(crate) fn update_module_decls(
     }
     let (completed, reads) = complete_against(input, structural, &passes.structural, kb);
     if passes.completed.module(name) == Some(&completed) {
-        return (DeclKeys::default(), Arc::new(completed), reads);
+        return (
+            DeclKeys::default(),
+            Arc::new(completed),
+            reads,
+            restructured,
+        );
     }
     let completed = Arc::new(completed);
     let before_stores = passes.completed.completed_joins();
     passes.completed.replace(Arc::clone(&completed));
     let changed = passes.changed(name, before.as_ref(), &before_stores);
-    (changed, completed, reads)
+    (changed, completed, reads, restructured)
 }
 
 /// A module's completed declarations against pass 1 without updating it (a `.pyi` stub next to
@@ -9202,16 +9220,16 @@ fn complete_against(
     pass1.record(|| complete_decls(input, structural, pass1, kb))
 }
 
-/// Build the project declarations used for summarization: structural declarations of
-/// `modules` (plus the pass 1 of `others`, whose completed declarations are known), then
-/// Priority 3 attribute types and global types inferred against them. Also returns each
-/// module's own completed declarations, with what its completion read when `track` is set.
+/// Build the project declarations used for summarization, both passes: the structural
+/// declarations of `modules` (plus the pass 1 of `others`, whose completed declarations are
+/// known), then Priority 3 attribute types and global types inferred against them. Also returns
+/// each module's own completed declarations, with what its completion read when `track` is set.
 pub(crate) fn project_decls_for(
     modules: &[ModuleInput<'_>],
     kb: &EffectiveEcosystemKb,
     others: Option<Vec<(PathBuf, Arc<ModuleDecls>)>>,
     track: bool,
-) -> (ProjectDecls, Vec<(Arc<ModuleDecls>, DeclKeys)>) {
+) -> (DeclPasses, Vec<(Arc<ModuleDecls>, DeclKeys)>) {
     // The owner of a module name several files share comes last, so its declarations win
     // (`crate::module_precedence`).
     let order = |items: Vec<(PathBuf, Arc<ModuleDecls>)>| {
@@ -9266,8 +9284,12 @@ pub(crate) fn project_decls_for(
         .iter()
         .zip(&own)
         .map(|((path, _), (d, _))| (path.clone(), Arc::clone(d)));
-    let decls = ProjectDecls::new(order(others.into_iter().chain(completed).collect()));
-    (decls, own)
+    let completed = ProjectDecls::new(order(others.into_iter().chain(completed).collect()));
+    let passes = DeclPasses {
+        structural: pass1,
+        completed,
+    };
+    (passes, own)
 }
 
 /// The bases of the class statements outside the module body (in a function or a class body),

@@ -3697,7 +3697,7 @@ pub fn project_declarations(
     let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), false);
     ProjectDeclarations {
         catalog: kb.digest.clone(),
-        decls,
+        decls: decls.into_completed(),
         own,
         unread,
     }
@@ -3901,8 +3901,10 @@ impl Default for OptInFacts {
 
 /// The local summaries of every module of a project with `contracts`, recording what each read
 /// of the project declarations (`FileSummary::decl_reads`), for an index that incremental
-/// updates keep current. [`ProjectIndex::build_with`] propagates them; it needs no IR, so the
-/// caller can drop the modules first.
+/// updates keep current, and both passes of the declarations they were made against, which
+/// [`ProjectIndex::reanalyze_module_cached`] keeps current: pass 1 is what an edit of an
+/// unchanged module computes again. [`ProjectIndex::build_with`] propagates the summaries; it
+/// needs no IR, so the caller can drop the modules first.
 pub fn summarize_project_with_reads(
     modules: &[ModuleInput<'_>],
     unread: &[UnreadModule],
@@ -3910,7 +3912,7 @@ pub fn summarize_project_with_reads(
     soundness: Option<&EffectiveSoundnessKb>,
     contracts: Option<&dyn Contracts>,
     opt_in: OptInFacts,
-) -> Vec<FileSummary> {
+) -> (Vec<FileSummary>, DeclPasses) {
     summarize_recording_reads(modules, unread, kb, soundness, contracts, opt_in)
 }
 
@@ -3924,18 +3926,19 @@ fn summarize_recording_reads(
     soundness: Option<&EffectiveSoundnessKb>,
     contracts: Option<&dyn Contracts>,
     opt_in: OptInFacts,
-) -> Vec<FileSummary> {
+) -> (Vec<FileSummary>, DeclPasses) {
     let (unread, known) = unread_summaries(unread);
     let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), true);
     let mut files: Vec<FileSummary> = modules
         .iter()
         .zip(own)
         .map(|(m, own)| {
-            summary::summarize_module(m, &decls, kb, soundness, own, true, contracts, opt_in)
+            let completed = decls.completed();
+            summary::summarize_module(m, completed, kb, soundness, own, true, contracts, opt_in)
         })
         .collect();
     files.extend(unread);
-    files
+    (files, decls)
 }
 
 impl ProjectIndex {
@@ -4197,11 +4200,6 @@ impl ProjectIndex {
         ProjectDecls::new(self.preferred_decls())
     }
 
-    /// [`Self::project_decls`] with its pass 1, for [`Self::reanalyze_module_cached`].
-    pub fn decl_passes(&self) -> DeclPasses {
-        DeclPasses::new(self.preferred_decls())
-    }
-
     /// Every module's declarations in [`module_precedence`] order (a later file sharing a
     /// module name replaces the earlier ones), from which [`DeclPasses::new`] and
     /// [`ProjectDecls::new`] build the project's.
@@ -4239,7 +4237,7 @@ impl ProjectIndex {
         let own = own.into_iter().next().expect("one module in, one out");
         let file = summary::summarize_module(
             input,
-            &decls,
+            decls.completed(),
             kb,
             soundness,
             own,
@@ -4274,7 +4272,7 @@ impl ProjectIndex {
         let seeded = resolver::SeededParams::from_iter([(key, types::Ty::inst(class))]);
         let file = summary::summarize_module_seeded(
             input,
-            &decls,
+            decls.completed(),
             kb,
             soundness,
             own,
@@ -4290,28 +4288,31 @@ impl ProjectIndex {
     /// [`Self::reanalyze_module`] against cached project declarations (both passes, kept up
     /// to date in place): the edit costs the size of the module unless its declarations
     /// changed. Also returns what changed in the declarations (empty: nothing), which every
-    /// file whose summary or diagnostics read it depends on.
+    /// file whose summary or diagnostics read it depends on, and whether the module's pass 1
+    /// changed.
     pub fn reanalyze_module_cached(
         &mut self,
         input: &ModuleInput<'_>,
         kb: &EffectiveEcosystemKb,
         soundness: Option<&EffectiveSoundnessKb>,
         decls: &mut DeclPasses,
-    ) -> (IncrementalUpdate, DeclKeys) {
+    ) -> (IncrementalUpdate, DeclKeys, bool) {
         // Another file owns the module name: its declarations stay the module's.
         let masked = self.files.values().any(|f| {
             f.module_name == input.module_name
                 && f.path != input.path
                 && module_precedence(&f.path) > module_precedence(&input.path)
         });
-        let (changed, own) = if masked {
+        let (changed, own, restructured) = if masked {
             (
                 DeclKeys::default(),
                 resolver::own_module_decls(input, kb, decls, true),
+                false,
             )
         } else {
-            let (changed, own, reads) = resolver::update_module_decls(input, kb, decls);
-            (changed, (own, reads))
+            let (changed, own, reads, restructured) =
+                resolver::update_module_decls(input, kb, decls);
+            (changed, (own, reads), restructured)
         };
         let file = summary::summarize_module(
             input,
@@ -4323,7 +4324,7 @@ impl ProjectIndex {
             self.contracts.as_deref(),
             self.opt_in,
         );
-        (self.update_file(file), changed)
+        (self.update_file(file), changed, restructured)
     }
 
     /// Update a single file's summary and report whether downstream callers are affected.

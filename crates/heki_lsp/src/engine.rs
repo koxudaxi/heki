@@ -98,6 +98,9 @@ pub struct EngineStats {
     pub last_summary_changed: bool,
     /// Outcome of the last edit: the module's declarations changed.
     pub last_decls_changed: bool,
+    /// Outcome of the last edit: the module's pass-1 declarations changed, which the other
+    /// modules' declarations are completed against (`false` for an unchanged text).
+    pub last_structure_changed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -599,7 +602,7 @@ impl Workspace {
             opt_in,
         } = IndexFacts::of(facts, env_cfg, &project.env.kb, &selection)
             .map_err(EngineError::Rules)?;
-        let summaries = summarize_project_with_reads(
+        let (summaries, decls) = summarize_project_with_reads(
             &project.inputs(),
             &project.unread,
             &project.env.kb,
@@ -662,7 +665,6 @@ impl Workspace {
             meta.example_digest =
                 (example_owners.as_ref()).map_or(0, |owners| example_digest(owners, &index, path));
         }
-        let decls = index.decl_passes();
         // The options of the rules (contract targets and patterns) are read by every check, and
         // an invalid one fails them all: the workspace fails to load, as `heki check` fails
         // before it reports anything.
@@ -1247,7 +1249,7 @@ impl Workspace {
     }
 
     /// Re-summarize one parsed file; returns the update, what changed in the declarations,
-    /// whether the places other files' diagnostics can show changed ([`shown_places`]), and
+    /// whether its pass-1 declarations changed, whether the places other files' diagnostics can show changed ([`shown_places`]), and
     /// whether what the help of contract reports can name of it changed since its latest
     /// analysis (`heki_rules::example_digest`).
     fn summarize(
@@ -1256,6 +1258,7 @@ impl Workspace {
     ) -> (
         heki_effect::IncrementalUpdate,
         DeclKeys,
+        bool,
         bool,
         bool,
         Vec<PathBuf>,
@@ -1301,7 +1304,7 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        (out.0, out.1, moved, examples_moved, shared_changed)
+        (out.0, out.1, out.2, moved, examples_moved, shared_changed)
     }
 
     /// Files of the generators handed to the `changed` functions (`SiteRole::Through`): whether
@@ -1491,10 +1494,11 @@ impl Workspace {
     /// return its diagnostics plus the other files that need re-analysis.
     pub fn edit(&mut self, path: &Path, text: &str) -> EditOutcome {
         let (outcome, update) = self.analyze(path, text);
-        if let Some((summary_changed, decls_changed)) = update {
+        if let Some((summary_changed, decls_changed, structure_changed)) = update {
             self.stats.edited_reanalyses += 1;
             self.stats.last_summary_changed = summary_changed;
             self.stats.last_decls_changed = decls_changed;
+            self.stats.last_structure_changed = structure_changed;
         }
         outcome
     }
@@ -1511,9 +1515,9 @@ impl Workspace {
     }
 
     /// Re-summarize one file and check it. The second value is `(summary changed, declarations
-    /// changed)`, or `None` when the file does not parse: it then stays in the index as a module
+    /// changed, pass-1 declarations changed)`, or `None` when the file does not parse: it then stays in the index as a module
     /// heki knows nothing about ([`Self::unreadable`]).
-    fn analyze(&mut self, path: &Path, text: &str) -> (EditOutcome, Option<(bool, bool)>) {
+    fn analyze(&mut self, path: &Path, text: &str) -> (EditOutcome, Option<(bool, bool, bool)>) {
         let parsed = match self.parse(path, text) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -1528,7 +1532,7 @@ impl Workspace {
         let callers_before = self.caller_view(&parsed.path);
         let chains_before = chain_facts(&self.index, &parsed.path);
         let ecosystem_before = self.ecosystem_view(&parsed.path);
-        let (update, change, places_moved, examples_moved, shared_changed) =
+        let (update, change, restructured, places_moved, examples_moved, shared_changed) =
             self.summarize(&parsed);
         let callers_after = self.caller_view(&parsed.path);
         let chains_after = chain_facts(&self.index, &parsed.path);
@@ -1565,7 +1569,10 @@ impl Workspace {
             affected,
             error: None,
         };
-        (outcome, Some((update.summary_changed, !change.is_empty())))
+        (
+            outcome,
+            Some((update.summary_changed, !change.is_empty(), restructured)),
+        )
     }
 
     /// Re-analyze the `queued` files and, in turn, every file those re-analyses affect, until
