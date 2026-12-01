@@ -1,4 +1,4 @@
-//! Local (one function) effect extraction (docs/ANALYSIS_AND_KB_SPEC.md section 2.2).
+//! Local (one function) effect extraction.
 //!
 //! Produces the function's local `EffectSummary` plus the `CallSite`s the interprocedural
 //! fixpoint (`callgraph`) maps callee facts through. No IR survives this module.

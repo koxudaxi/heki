@@ -1,5 +1,4 @@
-//! The objects a function uses that allow one operation at a time (`EFF110`,
-//! docs/ANALYSIS_AND_KB_SPEC.md section 2.2).
+//! The objects a function uses that allow one operation at a time (`EFF110`).
 //!
 //! A use is a call of a method the catalog flags `one_at_a_time` on an instance of its class
 //! (`await reader.readline()`, `await conn.fetch(q)`, `await ws.recv()`), or an `async for` over

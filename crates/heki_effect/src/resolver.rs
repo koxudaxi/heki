@@ -1,7 +1,7 @@
 //! Module names, import maps, project declarations, and the 4-priority lightweight receiver
 //! type resolution (Advisory lane only; never reports type errors).
 //!
-//! Priorities (docs/ANALYSIS_AND_KB_SPEC.md section 2.1):
+//! Priorities:
 //! 1. Exact: local construction and direct imports (`LoadGlobal`, `Import`, `AttrLoad` on a
 //!    module, calls of classes, `AllocBuiltin`, `Copy`).
 //! 2. Typed: PEP 484 parameter / local / return annotations, `self` / `cls`.
@@ -3275,7 +3275,7 @@ const TYPED_DICT_KEYLESS_BASES: &[&str] = &[
 /// Keys into the project declarations: what one analysis read of them
 /// ([`ProjectDecls::record`]), or what an update changed in them ([`DeclPasses`]). An analysis
 /// that read a key an update changed may come out differently: incremental re-analysis goes by
-/// this (ADR-017).
+/// this.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeclKeys {
     /// Module names looked up, whether or not such a module exists (one that appears or
@@ -7901,7 +7901,7 @@ impl ProjectDecls {
     /// declare the member on it or along its MRO (`OrderedDict.move_to_end`), and no class an
     /// instance may be ([`Self::value_classes`]) binds a member the stubs declare there or a
     /// name starting with an underscore, in its body or after it. A member resolved from the
-    /// stubs carries no effects (ADR-005), so it stands only for code that runs no project
+    /// stubs carries no effects, so it stands only for code that runs no project
     /// code: such a class calls the instance's own methods where the stubs declare them, and
     /// its special methods and private helpers (`__missing__`, `StackSummary._should_show_carets`),
     /// which the stubs may leave out and an override would replace. Another

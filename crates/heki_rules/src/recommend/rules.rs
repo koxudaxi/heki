@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 pub enum RulePolicy {
     /// The block enables it when it reports here, it is not experimental, and no published
     /// measurement shows real harm below [`MIN_REAL_HARM_PERCENT`]: it reports bugs that can be
-    /// critical, whose exact reports stop a run (ADR-019).
+    /// critical, whose exact reports stop a run.
     Enable,
     /// Listed with its reports, never enabled by the block: it reports slower code, a bug that
     /// is rarely harmful, or a bug whose harm is not assessed yet, worth reading but not worth
@@ -497,7 +497,7 @@ mod tests {
             let entries = RULE_POLICY.iter().filter(|(c, _)| *c == rule.code).count();
             assert_eq!(entries, 1, "{}: one entry in RULE_POLICY", rule.code);
             match policy(rule.code) {
-                // Only a bug is worth enabling for (ADR-019).
+                // Only a bug is worth enabling for.
                 RulePolicy::Enable => {
                     assert_eq!(rule.consequence, Consequence::Bug, "{}", rule.code)
                 }

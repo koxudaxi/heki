@@ -1,5 +1,5 @@
 //! `heki recommend` (experimental): advice on the configuration of one project, computed from
-//! the analysis `heki check` runs on it (docs/recommend.md, ADR-020).
+//! the analysis `heki check` runs on it (docs/recommend.md).
 //!
 //! The discovery run analyzes the project once with every rule selected, as `heki check` would
 //! with that selection: inline suppressions and `per-file-ignores` apply. What the current
@@ -174,7 +174,7 @@ pub struct RecommendReport {
     /// site once.
     pub contract_blockers: contracts::ContractBlockers,
     /// The standard types the code already keeps: annotation edits, each group a claim with
-    /// premises (ADR-023).
+    /// premises.
     pub suggestions: types::Section,
     /// The candidates a run with them declared reported for: not in the block.
     pub rejected_contracts: Vec<contracts::RejectedContract>,

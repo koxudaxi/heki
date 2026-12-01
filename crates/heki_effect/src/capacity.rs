@@ -1,4 +1,4 @@
-//! Queue capacities (docs/ANALYSIS_AND_KB_SPEC.md section 2.2): a `put` waits only while its
+//! Queue capacities: a `put` waits only while its
 //! queue is full (`heki_kb::EcosystemEntry::waits_while_full`), which only a queue that its
 //! `maxsize` bounds can be (`heki_kb::EcosystemEntry::bounded_by`).
 //!

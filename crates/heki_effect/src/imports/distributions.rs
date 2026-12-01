@@ -1,5 +1,5 @@
 //! Which declared distribution provides a module outside the project, and how the project
-//! declares it (ADR-022): the premise `IMP301` and `IMP302` rest on. The map from a module to the
+//! declares it: the premise `IMP301` and `IMP302` rest on. The map from a module to the
 //! distributions that may provide it is the user's (`[tool.heki.imports] module-distributions`)
 //! when it names the module, else the catalog's `provides` rows together with the distributions
 //! named like the module or a package holding it (PEP 503 names: `ruamel.yaml` is

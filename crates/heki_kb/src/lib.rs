@@ -1,6 +1,6 @@
 //! Three-layer Knowledge Base with startup projection (Materialization).
 //!
-//! Architecture Invariant (ADR-005):
+//! Architecture Invariant:
 //! - `EffectiveSoundnessKB` (Layer 1) contains ZERO advisory effect fields.
 //!   Any entry whose `verified_max_python < target_python` is automatically downgraded
 //!   to `Unknown` during materialization.
@@ -2302,7 +2302,7 @@ mod tests {
         assert!(!kb.entries.contains_key("builtins.old_only"));
     }
 
-    /// docs/ANALYSIS_AND_KB_SPEC.md section 4.1. `builtins.str` / `builtins.bytes` carry no
+    /// `builtins.str` / `builtins.bytes` carry no
     /// `return_exact_type`: `__str__` / `__bytes__` may return a subclass that CPython passes
     /// through (witnessed by `tests/sentinel/verify_soundness_kb.py`).
     const LAYER1_REQUIRED: &[(&str, Option<&str>, &[SoundnessParamEffect])] = &[
@@ -3308,7 +3308,7 @@ mod tests {
         .collect()
     }
 
-    /// Every Layer 2 entry (docs/ANALYSIS_AND_KB_SPEC.md section 4.2), as `(symbols, expected
+    /// Every Layer 2 entry, as `(symbols, expected
     /// entry without symbol)`.
     /// The calls opening a file as `io.open` does, and the members of the classes of the file
     /// objects they return.

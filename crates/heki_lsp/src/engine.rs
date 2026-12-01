@@ -1,4 +1,4 @@
-//! Incremental engine behind `heki server` and `heki check --watch` (ADR-017).
+//! Incremental engine behind `heki server` and `heki check --watch`.
 //!
 //! Resident state is the configuration, the knowledge bases, per-file metadata, and the
 //! `ProjectIndex` (lightweight `FileSummary`s + reverse call graph). IR is built for one file at a

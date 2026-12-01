@@ -9,8 +9,7 @@ and what it does when it cannot tell.
    aliasing, purity, and async and resource behavior. One file or one type cannot decide these.
 2. Walls are contracts you write, or that [`heki recommend`](recommend.md) proposes, on who may
    write, read, call, reach an effect, and import what. Which modules may import which, and
-   import cycles, are walls
-   ([ADR-022](https://github.com/koxudaxi/heki/blob/main/docs/DESIGN_HISTORY_AND_ADR.md#adr-022)).
+   import cycles, are walls.
    heki's import rules ship as experimental: the `import-boundaries` contracts, and opt-in rules for
    import cycles, circular imports that fail, and imports of test code or of dependencies
    declared only for development or in an extra. Reading tach's and import-linter's contracts is
@@ -714,8 +713,7 @@ in order:
 2. **Is it a type error, or can an annotation express it?** Then it belongs in a type checker
    such as mypy, Pyright, Pyrefly, or ty. heki's part is to say where the code already keeps
    what such an annotation would state, so that the annotation can be written and the type
-   checker checks it from then on (planned in [`heki recommend`](recommend.md),
-   [ADR-023](https://github.com/koxudaxi/heki/blob/main/docs/DESIGN_HISTORY_AND_ADR.md#adr-023)).
+   checker checks it from then on (planned in [`heki recommend`](recommend.md)).
 3. **Can one import statement decide it?** Its order, its form, or a banned name: then it
    belongs in a linter such as Ruff.
 4. **Does it need at least one of the proofs below?** Only then is it a heki rule.

@@ -1,6 +1,6 @@
 //! Soundness / Alias lane (`Family 3: OPT` — zero miscompilations).
 //!
-//! Architecture Invariant (ADR-004, ADR-011):
+//! Architecture Invariant:
 //! - NEVER depends on `heki_effect` or PEP 484 type annotations.
 //! - Tracks `Unique` with up to `MAX_JOIN_ALLOC_IDS` (4) joined allocation origins,
 //!   direct aliases, and derived references (`MakeIter`, `MakeGenExpr`, Layer 1 `retained_in_return`)
@@ -8,7 +8,7 @@
 //! - Separates Safety (`ProofObligation` / `SafetyVerdict`) orthogonally from
 //!   Profitability (`Unconditional` vs `SizeDependent`).
 //!
-//! Pipeline (docs/ANALYSIS_AND_KB_SPEC.md section 3): [`interpreter`] runs the RPO worklist
+//! Pipeline: [`interpreter`] runs the RPO worklist
 //! abstract interpretation, [`liveness`] the backward liveness (with `exc_target` edges),
 //! [`obligations`] evaluates the three-valued Proof Obligations, and [`opt_rules`] matches the
 //! eight `OPT` patterns and builds their minimal byte-span [`TextEdit`]s.
@@ -201,7 +201,7 @@ pub struct FrameState {
     pub points_to_incomplete: FxHashSet<VarId>,
 }
 
-/// Three-valued Proof Obligation status (ADR-003 / ADR-006).
+/// Three-valued Proof Obligation status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ObligationStatus {
     Established { evidence: String },
@@ -285,7 +285,7 @@ mod invariant_tests {
             let code = line.split('#').next().unwrap_or("");
             assert!(
                 !code.contains("heki_effect"),
-                "ADR-004 VIOLATION: `heki_soundness` MUST NEVER depend on `heki_effect`"
+                "ARCHITECTURE VIOLATION: `heki_soundness` MUST NEVER depend on `heki_effect`"
             );
         }
         // Walk all `.rs` files in `crates/heki_soundness/src/` and ensure no PEP 484 annotation fields are accessed.
@@ -312,7 +312,7 @@ mod invariant_tests {
             let file = path.display();
             assert!(
                 offending.is_empty(),
-                "ADR-004 VIOLATION in {file}: `heki_soundness` MUST NEVER trust PEP 484 annotations: {offending:?}"
+                "ARCHITECTURE VIOLATION in {file}: `heki_soundness` MUST NEVER trust PEP 484 annotations: {offending:?}"
             );
             checked += 1;
         }

@@ -1,4 +1,4 @@
-//! `MUT202` return flow (docs/ANALYSIS_AND_KB_SPEC.md section 2.3): which part of a value is
+//! `MUT202` return flow: which part of a value is
 //! shared with the other callers of a read-only producer, how a value derived from it keeps that
 //! sharing, and which call results a function may return.
 //!

@@ -1429,7 +1429,7 @@ fn shown_root(root: &Path) -> String {
 
 /// `heki snapshot [PATHS...] [--write]`: print or save the normalized summaries (`MUT103`).
 pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
-    // `heki snapshot summary --write` (ARCHITECTURE.md spelling) is accepted as an alias.
+    // `heki snapshot summary --write` is accepted as an alias.
     let paths: Vec<PathBuf> = args
         .paths
         .iter()
