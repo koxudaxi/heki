@@ -9563,9 +9563,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let made_in = made_in(input);
     decls.made_in = (!made_in.is_empty()).then(|| Box::new(made_in));
     let bindings = BodyBindings::of(input, &decls);
-    (decls.aliases, decls.alias_paths) = module_aliases(input, &decls, &bindings);
-    // Before the type names: a module global shadows the builtin of its name.
     let stores = GlobalStores::of(&input.ir.functions);
+    (decls.aliases, decls.alias_paths) = module_aliases(input, &decls, &bindings, &stores);
+    // Before the type names: a module global shadows the builtin of its name.
     decls.unknown_globals = unknown_globals(&stores, &decls);
     type_names::type_names(input, &mut decls);
     decls.type_checking_only = type_checking_only(semantic, &stores, &decls);
@@ -10000,10 +10000,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.rebound_attrs.insert(attr);
         }
     }
-    decls.str_constants = str_constants(input, &decls);
+    decls.str_constants = str_constants(input, &decls, &stores);
     decls.literal_constants = literal_constants(input, &decls);
-    decls.file_constants = file_constants(input, &decls);
-    decls.path_constants = path_constants(input, &decls);
+    decls.file_constants = file_constants(input, &decls, &stores);
+    decls.path_constants = path_constants(input, &decls, &stores);
     decls.object_sentinels = sentinels::object_sentinels(input, &decls);
     sentinels::named_attrs(input, &mut decls);
     fields::init_fields(input, &mut decls);
@@ -10675,7 +10675,11 @@ fn count_u8<T>(items: impl Iterator<Item = T>) -> u8 {
 /// constant, and neither is a name an import statement binds: it resolves through the imports.
 /// A class attribute the module also stores or deletes outside the class body
 /// (`ClassDecl::rebound_attrs`) is none either.
-fn str_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeMap<String, StrConstant> {
+fn str_constants(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    module_stores: &GlobalStores<'_>,
+) -> BTreeMap<String, StrConstant> {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     // A module body reads an imported name as a copy of its `Import`.
     let imports: FxHashMap<Span, String> = input
@@ -10684,7 +10688,6 @@ fn str_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeMap<Strin
         .iter()
         .filter_map(|imp| Some((imp.span, import_target(imp, input)?)))
         .collect();
-    let module_stores = GlobalStores::of(&input.ir.functions);
     let fixed_import = |name: &str| input.ir.constants.imported.contains(name);
     let mut out = BTreeMap::new();
     for f in input
@@ -11191,13 +11194,16 @@ fn unknown_globals(stores: &GlobalStores<'_>, decls: &ModuleDecls) -> BTreeSet<S
 
 /// [`ModuleDecls::file_constants`], in the order the module body binds them: a constant may be
 /// built from one bound before it (`DB_PATH = DATA_DIR / "app.db"`).
-fn file_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<String> {
+fn file_constants(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    stores: &GlobalStores<'_>,
+) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     if input.ir.constants.dynamic || input.ir.has_star_import {
         return out;
     }
     let body = input.ir.function(input.ir.module_fn);
-    let stores = GlobalStores::of(&input.ir.functions);
     let shape = FnShape::new(body);
     let imports: FxHashMap<Span, String> = input
         .semantic
@@ -11243,13 +11249,16 @@ const MAX_CONSTANT_HOPS: usize = 8;
 /// built from one bound before it (`EXPECTED = DATA / "expected"`) or imported
 /// ([`PathBase::Constant`]). A text alone is a string constant, and a value heki cannot place or
 /// the result of a call is no path constant.
-fn path_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeMap<String, SymPath> {
+fn path_constants(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    stores: &GlobalStores<'_>,
+) -> BTreeMap<String, SymPath> {
     let mut out: BTreeMap<String, SymPath> = BTreeMap::new();
     if input.ir.constants.dynamic || input.ir.has_star_import {
         return out;
     }
     let body = input.ir.function(input.ir.module_fn);
-    let stores = GlobalStores::of(&input.ir.functions);
     let shape = FnShape::new(body);
     let imports: FxHashMap<Span, String> = input
         .semantic
@@ -11341,6 +11350,7 @@ fn module_aliases(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     bindings: &BodyBindings<'_>,
+    stores: &GlobalStores<'_>,
 ) -> (BTreeMap<String, String>, BTreeMap<String, Vec<String>>) {
     let module = module_scope(input.semantic);
     let module_imports = || {
@@ -11374,7 +11384,6 @@ fn module_aliases(
         .filter(|(_, how)| *how == heki_semantic::NameResolution::Builtin)
         .map(|(name, _)| name.as_str())
         .collect();
-    let stores = GlobalStores::of(&input.ir.functions);
     let insts = || {
         input
             .ir
@@ -11417,7 +11426,7 @@ fn module_aliases(
     }
     let mut paths = BTreeMap::new();
     for (name, objects) in
-        definitions_bound_again(input, decls, bindings, &stores, &named, &mut known)
+        definitions_bound_again(input, decls, bindings, stores, &named, &mut known)
     {
         match <[String; 1]>::try_from(objects) {
             Ok([target]) => {

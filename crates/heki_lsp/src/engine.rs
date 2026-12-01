@@ -20,8 +20,8 @@ use heki_rules::{
     ProjectLayout, ProjectShared, RuleSelection, SNAPSHOT_FILE, SelectionError, SentinelTestKey,
     SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts, check_project,
     circular_failure_files, class_member_names, deep_copy_files, dependency_report_files,
-    example_digest, family_readers, import_cycle_files, kept_removals_in, lazy_setup_files,
-    sentinel_tests_in, stale_writes_by_file,
+    example_digest, example_digests, family_readers, import_cycle_files, kept_removals_in,
+    lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -702,9 +702,11 @@ impl Workspace {
         drop(parsed);
         let index = ProjectIndex::build_for(summaries, contracts, typed_writes, opt_in);
         // What the help of contract reports names comes from the propagated summaries.
-        for (path, meta) in files.iter_mut().filter(|_| example_owners.is_some()) {
-            meta.example_digest =
-                (example_owners.as_ref()).map_or(0, |owners| example_digest(owners, &index, path));
+        if let Some(owners) = &example_owners {
+            let digests = example_digests(owners, &index);
+            for (path, meta) in &mut files {
+                meta.example_digest = digests.get(path.as_path()).copied().unwrap_or(0);
+            }
         }
         // The options of the rules (contract targets and patterns) are read by every check, and
         // an invalid one fails them all: the workspace fails to load, as `heki check` fails
