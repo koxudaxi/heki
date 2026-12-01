@@ -2287,6 +2287,59 @@ async def tp_fetch():
     );
 }
 
+#[test]
+fn a_lookup_without_a_host_and_a_zero_timeout_communicate_are_not_reported() {
+    // No host builds the wildcard or loopback address; a zero timeout polls the pipes and the
+    // child once. A host that may be a name, no timeout, and a timeout with time left wait.
+    assert_eq!(
+        check(
+            "cat_no_host_and_zero_timeout",
+            "app.py",
+            r#"import socket
+import subprocess
+
+
+async def tn_no_host():
+    socket.getaddrinfo(None, 8080, socket.AF_INET, socket.SOCK_STREAM, 0, socket.AI_PASSIVE)
+    socket.getaddrinfo(host=None, port=80)
+
+
+async def tn_zero_timeout(child: subprocess.Popen):
+    child.communicate(timeout=0)
+    child.communicate(b"input", 0)
+
+
+async def tp_host(name):
+    socket.getaddrinfo(name, 80)
+
+
+async def tp_name():
+    socket.getaddrinfo("example.com", None)
+
+
+async def tp_no_timeout(child: subprocess.Popen):
+    child.communicate()
+
+
+async def tp_timeout(child: subprocess.Popen):
+    child.communicate(timeout=5)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(16, "EFF101 [heuristic]", "tp_host", "socket.getaddrinfo"),
+            d(20, "EFF101", "tp_name", "socket.getaddrinfo"),
+            d(
+                24,
+                "EFF101",
+                "tp_no_timeout",
+                "subprocess.Popen.communicate"
+            ),
+            d(28, "EFF101", "tp_timeout", "subprocess.Popen.communicate"),
+        ]
+    );
+}
+
 const OVERRIDES: &str = r#"
 [[tool.heki.ecosystem]]
 symbol = "sqlite3.connect"

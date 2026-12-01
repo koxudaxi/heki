@@ -65,6 +65,13 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "subprocess.Popen.communicate"
 effects = ["blocking_subprocess"]
+# A zero timeout never reaches the single-stream path (`timeout is None` only): `_communicate`
+# reads and writes only the pipes `select` reports ready, and `wait(timeout=...)` polls once, so
+# the call returns or raises `TimeoutExpired` at once (CPython Lib/subprocess.py, `communicate`,
+# `_communicate`, `_remaining_time`, `_check_timeout`).
+cases = [
+    { arg = 1, param = "timeout", equals = 0, effects = [] },
+]
 opaque_to_layer3 = true
 
 # --- Blocking filesystem (EFF105, opt-in) ---
@@ -1932,6 +1939,10 @@ effects = ["blocking_net"]
 cases = [
     { arg = 0, param = "host", numeric_address = true, effects = [] },
     { arg = 0, param = "host", one_of = ["localhost"], effects = [] },
+    # No host: `getaddrinfo` builds the wildcard (`AI_PASSIVE`) or loopback address without asking
+    # a resolver (RFC 3493 section 6.1; CPython `socket_getaddrinfo` passes a NULL node); a service
+    # name for the port is read from the local services database.
+    { arg = 0, param = "host", instance_of = ["builtins.NoneType"], effects = [] },
     { arg = 5, param = "flags", flag = ["socket.AI_NUMERICHOST", "socket.AddressInfo.AI_NUMERICHOST"], effects = [] },
 ]
 opaque_to_layer3 = true
