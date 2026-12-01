@@ -335,7 +335,7 @@ Arguments:
 
 Options:
       --write
-          Write `.heki-summary-snapshot.json` at the project root (default: print it)
+          Write `.heki-summary-snapshot.json` at the project root (default: print it). A run over directories below the root rewrites the records of the modules it analyzes and keeps the others
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`

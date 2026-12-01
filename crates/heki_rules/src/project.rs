@@ -1508,14 +1508,33 @@ impl<T, C> Project<T, C> {
         (files, found.len() == members.len())
     }
 
-    /// Whether the run covers every file of the entry `key` ([`Self::entry_files`]): it alone
-    /// decides the entry. A group with a module that is not an analyzed file is decided by a
-    /// run over the whole project.
+    /// Whether the run alone decides what a file keeps per module (a baseline group's member, a
+    /// summary snapshot record): the run covers every analyzed file of `module`, and there is
+    /// one. A module that is no analyzed file is deleted, or left out of a run over part of the
+    /// project: only a run over the whole project decides it.
+    pub fn covers_module(&self) -> impl Fn(&str) -> bool + '_ {
+        let covered = self.covered();
+        let whole = covered("");
+        move |module| {
+            let files: Vec<&str> = (self.files.iter())
+                .filter(|f| f.module_name == module)
+                .map(|f| f.rel.as_str())
+                .collect();
+            (whole || !files.is_empty()) && files.into_iter().all(&covered)
+        }
+    }
+
+    /// Whether the run covers every file of the entry `key`: it alone decides the entry. A
+    /// group, which is of no one file, is decided module by module ([`Self::covers_module`]).
     pub fn covers_entry(&self) -> impl Fn(&BaselineKey) -> bool + '_ {
         let covered = self.covered();
+        let covers_module = self.covers_module();
         move |key| {
-            let (files, all) = self.entry_files(key);
-            (all || covered("")) && files.into_iter().all(&covered)
+            if key.is_group() {
+                key.members().into_iter().all(&covers_module)
+            } else {
+                covered(&key.path)
+            }
         }
     }
 }

@@ -89,3 +89,148 @@ fn a_snapshot_is_not_rewritten_while_a_module_cannot_be_analyzed() {
     assert_eq!(code, 2);
     assert!(stdout.contains("\"a:fa\""), "{stdout}");
 }
+
+fn recorded(p: &Project) -> Vec<String> {
+    let snapshot = snapshot(p);
+    snapshot["functions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect()
+}
+
+/// Two packages, `orders` and `billing`, each with one public function.
+fn two_packages(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("orders/__init__.py", "")
+        .write(
+            "orders/api.py",
+            "def place(items):\n    items.append(1)\n\n\ndef cancel(items):\n    return len(items)\n",
+        )
+        .write("billing/__init__.py", "")
+        .write("billing/charge.py", "def charge(amounts):\n    return sum(amounts)\n");
+    p
+}
+
+#[test]
+fn a_write_over_one_package_keeps_the_records_of_the_others() {
+    let p = two_packages("snapshot_one_package");
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+
+    // `billing` gains an effect; `orders` gains one on purpose and loses `cancel`.
+    p.write(
+        "billing/charge.py",
+        "def charge(amounts):\n    amounts.append(0)\n    return sum(amounts)\n",
+    )
+    .write(
+        "orders/api.py",
+        "import time\n\n\ndef place(items):\n    items.append(1)\n    time.sleep(1)\n",
+    );
+    let (code, _, stderr) = p.heki(&["snapshot", "./orders/", "--write"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("(2 function(s), 1 kept from modules the run did not analyze)"),
+        "{stderr}"
+    );
+    assert_eq!(recorded(&p), ["billing.charge:charge", "orders.api:place"]);
+    assert_eq!(
+        snapshot(&p)["functions"]["billing.charge:charge"],
+        serde_json::json!({})
+    );
+
+    // The regression in `billing` still fails the check.
+    let (code, stdout, _) = p.check(&["--select", "MUT103"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert_eq!(
+        mut103(&p),
+        vec![(
+            "billing/charge.py".to_owned(),
+            "mutates_params:amounts".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn a_write_over_the_whole_project_drops_the_records_of_deleted_code() {
+    let p = two_packages("snapshot_deleted_code");
+    p.write("orders/old.py", "def legacy(items):\n    items.clear()\n");
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    std::fs::remove_file(p.dir.join("orders/old.py")).unwrap();
+
+    // A run over part of the project cannot tell a deleted module from one it left out.
+    assert_eq!(p.heki(&["snapshot", "orders", "--write"]).0, 0);
+    assert_eq!(
+        recorded(&p),
+        [
+            "billing.charge:charge",
+            "orders.api:cancel",
+            "orders.api:place",
+            "orders.old:legacy"
+        ]
+    );
+    // A file names what is shown: the run still analyzes the whole project.
+    let (code, _, stderr) = p.heki(&["snapshot", "orders/api.py", "--write"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains("(3 function(s))."), "{stderr}");
+    assert_eq!(
+        recorded(&p),
+        [
+            "billing.charge:charge",
+            "orders.api:cancel",
+            "orders.api:place"
+        ]
+    );
+}
+
+#[test]
+fn a_write_over_one_package_starts_the_snapshot_or_refuses_one_it_cannot_read() {
+    let p = two_packages("snapshot_package_first");
+    let (code, _, stderr) = p.heki(&["snapshot", "orders", "--write"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains("(2 function(s))."), "{stderr}");
+    assert_eq!(recorded(&p), ["orders.api:cancel", "orders.api:place"]);
+
+    let unreadable = "{\"version\": 0, \"functions\": {}}\n";
+    p.write(".heki-summary-snapshot.json", unreadable);
+    let (code, _, stderr) = p.heki(&["snapshot", "orders", "--write"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("version 0"), "{stderr}");
+    assert_eq!(p.read(".heki-summary-snapshot.json"), unreadable);
+}
+
+#[test]
+fn a_write_over_one_package_is_refused_while_it_imports_another_left_out() {
+    let p = Project::new("snapshot_across_packages");
+    p.write("billing/__init__.py", "")
+        .write(
+            "billing/charge.py",
+            "def charge(amounts):\n    amounts.append(0)\n",
+        )
+        .write("orders/__init__.py", "")
+        .write(
+            "orders/api.py",
+            "from billing.charge import charge\n\n\ndef place(items):\n    charge(items)\n",
+        );
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    let before = p.read(".heki-summary-snapshot.json");
+
+    // Without `billing`, the record of `place` would lose the change of `items`.
+    let (code, _, stderr) = p.heki(&["snapshot", "orders", "--write"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("not written")
+            && stderr.contains("`billing.charge` (billing/charge.py)")
+            && stderr.contains("name their directories too"),
+        "{stderr}"
+    );
+    assert_eq!(p.read(".heki-summary-snapshot.json"), before);
+
+    let (code, _, stderr) = p.heki(&["snapshot", "orders", "billing", "--write"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        snapshot(&p)["functions"]["orders.api:place"],
+        serde_json::json!({"mutates_params": ["items"]})
+    );
+    assert_eq!(mut103(&p), vec![]);
+}
