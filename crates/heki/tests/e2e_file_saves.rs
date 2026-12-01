@@ -118,6 +118,16 @@ mod unix {
         assert_eq!(mode(&p, "a.py"), 0o754);
     }
 
+    #[test]
+    fn a_file_with_a_name_near_the_length_limit_is_fixed() {
+        let p = Project::new("save_fix_long_name");
+        let name = format!("{}.py", "a".repeat(235));
+        p.write(&name, &fixable(1));
+        let (code, _, stderr) = p.check(&["--fix"]);
+        assert_eq!(code, 0, "{stderr}");
+        assert!(p.read(&name).contains("x.append(i)"));
+    }
+
     /// Renaming over the file would succeed in a writable directory; a file that cannot be written
     /// is left as it is.
     #[test]

@@ -22,10 +22,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     let aside = aside_path(&target);
-    let saved = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&aside)
+    let saved = create_private(&aside)
         .and_then(|file| write_whole(file, bytes, permissions))
         .and_then(|()| std::fs::rename(&aside, &target));
     if saved.is_err() {
@@ -34,14 +31,24 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     saved
 }
 
-/// `<target>.heki-<process id>-<count>.tmp`: next to `target`, so that the rename stays on one
-/// file system, and apart from the temporary file of any other save running at the same time.
+/// `.heki-<process id>-<count>.tmp` in the directory of `target`, so that the rename stays on one
+/// file system, apart from the temporary file of any other save running at the same time, and
+/// short whatever the length of the target's own name.
 fn aside_path(target: &Path) -> PathBuf {
     static SAVES: AtomicU64 = AtomicU64::new(0);
     let n = SAVES.fetch_add(1, Ordering::Relaxed);
-    let mut name = target.as_os_str().to_owned();
-    name.push(format!(".heki-{}-{n}.tmp", std::process::id()));
-    PathBuf::from(name)
+    let name = format!(".heki-{}-{n}.tmp", std::process::id());
+    target.with_file_name(name)
+}
+
+/// A new file only its owner can read: the bytes of a private source must not be readable by
+/// others in the window before the replaced file's permissions are applied.
+fn create_private(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 fn write_whole(mut file: File, bytes: &[u8], permissions: Option<Permissions>) -> io::Result<()> {
