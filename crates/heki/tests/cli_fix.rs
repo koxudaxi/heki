@@ -156,7 +156,10 @@ fn fix_without_applicable_fixes_reports_as_check_does() {
         assert!(stdout.contains("OPT"), "{stdout}");
         let (fix_code, fix_stdout, fix_stderr) = p.check(&["--fix", "--output-format", format]);
         assert_eq!((fix_code, &fix_stdout), (code, &stdout));
-        assert!(fix_stderr.contains("Fixed 0 issue(s) in 0 file(s)."), "{fix_stderr}");
+        assert!(
+            fix_stderr.contains("Fixed 0 issue(s) in 0 file(s)."),
+            "{fix_stderr}"
+        );
     }
 }
 
