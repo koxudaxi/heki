@@ -515,6 +515,18 @@ impl State {
 /// An open document's text; else nothing for a file a Deleted event reported (on Windows a
 /// deleted file stays visible on the disk, unreadable, until its last handle closes); else what
 /// reading the disk finds.
+/// The text of a related file: the open document or deletion `texts` holds, else the disk,
+/// read here without the state lock and dropped once its locations are converted.
+fn related_text(texts: &FxHashMap<PathBuf, Option<String>>, path: &Path) -> Option<String> {
+    match texts.get(path) {
+        Some(text) => text.clone(),
+        None => match Source::read(path) {
+            Source::Text(text) => Some(text),
+            Source::Unreadable(_) | Source::Gone => None,
+        },
+    }
+}
+
 fn source_of(docs: &FxHashMap<PathBuf, Doc>, deleted: &FxHashSet<PathBuf>, path: &Path) -> Source {
     match docs.get(path) {
         Some(d) => Source::Text(d.text.clone()),
@@ -855,7 +867,7 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return Ok(None);
         };
-        let (text, uri, version, hits, mut texts, on_disk) = {
+        let (text, uri, version, hits, texts) = {
             let st = lock(&self.state);
             let (Some(doc), Some(published)) = (st.docs.get(&path), st.diags.get(&path)) else {
                 return Ok(None);
@@ -871,7 +883,7 @@ impl LanguageServer for Backend {
                     .into_iter()
                     .cloned()
                     .collect();
-            let (mut texts, mut on_disk) = (FxHashMap::default(), Vec::new());
+            let mut texts = FxHashMap::default();
             for p in hits.iter().flat_map(|d| {
                 let related = d.related.iter().map(|r| &r.path);
                 related.chain(d.contract_locations.iter().map(|c| &c.path))
@@ -883,7 +895,7 @@ impl LanguageServer for Backend {
                     None if st.deleted.contains(p) => {
                         texts.insert(p.clone(), None);
                     }
-                    None => on_disk.push(p.clone()),
+                    None => {}
                 }
             }
             let version = st.versioned_edits.then_some(doc.version);
@@ -899,18 +911,10 @@ impl LanguageServer for Backend {
         if hits.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        // Related files outside the open documents are read without the state lock.
-        for p in on_disk {
-            let text = match Source::read(&p) {
-                Source::Text(text) => Some(text),
-                Source::Unreadable(_) | Source::Gone => None,
-            };
-            texts.insert(p, text);
-        }
         let lines = LineIndex::from_source(&text);
         let lsp: Vec<_> = hits
             .iter()
-            .map(|d| convert::diagnostic(d, &text, &lines, &|p| texts.get(p).cloned().flatten()))
+            .map(|d| convert::diagnostic(d, &text, &lines, &|p| related_text(&texts, p)))
             .collect();
         let target = convert::EditTarget { uri: &uri, version };
         let refs: Vec<_> = hits.iter().collect();
