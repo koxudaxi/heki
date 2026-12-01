@@ -85,6 +85,11 @@ fn lsp_session_publishes_fixes_and_cuts_off_unchanged_summaries() {
         json!({"line": 10, "character": 19})
     );
 
+    // A range on a line without a diagnostic gets no action.
+    let elsewhere =
+        json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}});
+    assert!(lsp.code_actions(&api, &elsewhere, &[]).is_empty());
+
     // A comment-only edit: Early Cutoff, no other file re-analyzed.
     let commented = format!("# a comment\n{API}");
     lsp.notify(
@@ -138,6 +143,22 @@ fn lsp_session_publishes_fixes_and_cuts_off_unchanged_summaries() {
     assert_eq!(
         related[2]["message"],
         "help: use `await asyncio.sleep(...)`, or offload it with `asyncio.to_thread`"
+    );
+    // A code action converts the related locations: from the open document, from the disk once
+    // the document is closed, and drops one whose file is gone.
+    let hit = std::slice::from_ref(eff);
+    lsp.code_actions(&api, &eff["range"], hit);
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": util}}),
+    );
+    lsp.code_actions(&api, &eff["range"], hit);
+    std::fs::remove_file(p.dir.join("pkg/util.py")).unwrap();
+    lsp.code_actions(&api, &eff["range"], hit);
+    std::fs::write(p.dir.join("pkg/util.py"), blocking).unwrap();
+    lsp.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": util, "languageId": "python", "version": 2, "text": blocking}}),
     );
     let stats = lsp.request("heki/stats", Value::Null);
     assert!(
