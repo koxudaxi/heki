@@ -25,11 +25,13 @@ use heki_rules::{
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use thiserror::Error;
+
+pub mod pack;
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -103,7 +105,7 @@ pub struct EngineStats {
     pub last_structure_changed: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct FileMeta {
     module_name: String,
     /// Where the spans of the file that other files' diagnostics can show are in its text
@@ -121,7 +123,7 @@ struct FileMeta {
 type SitePlace = (heki_ast::Span, [(u32, u32, u32); 2], ShownAt);
 
 /// What is at a place other files' diagnostics can show.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 enum ShownAt {
     /// A call site, with its project callees.
     Call(Vec<FuncKey>),
@@ -518,7 +520,7 @@ impl CheckReads {
 
 /// A set of key ids: a bitset when that is smaller (a check that read most keys), else the
 /// sorted ids.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum KeySet {
     Sparse(Box<[u32]>),
     Dense(Box<[u64]>),
@@ -598,6 +600,61 @@ struct EcosystemFacts {
     unbound: Vec<heki_effect::UnboundCall>,
 }
 
+/// What a workspace takes of the configuration besides the project's files: the same for a
+/// load and for a workspace restored from a pack ([`pack::decode`]).
+struct Setup {
+    selection: RuleSelection,
+    snapshot: Option<SummarySnapshot>,
+    exclude: ExcludeSet,
+    reach: ContractReach,
+    example_owners: Option<ExampleOwners>,
+}
+
+impl Setup {
+    /// The setup, and the facts the index of `facts`'s kind is built with.
+    fn of(
+        env: &ProjectEnv,
+        selectors: &Selectors,
+        facts: Facts,
+    ) -> Result<(Self, IndexFacts), EngineError> {
+        let env_cfg = &env.cfg;
+        let selection =
+            RuleSelection::resolve(&env_cfg.lint, selectors).map_err(EngineError::Selection)?;
+        let snapshot_path = env.root.join(SNAPSHOT_FILE);
+        let snapshot = if selection.is_enabled("MUT103") && snapshot_path.exists() {
+            Some(SummarySnapshot::load(&snapshot_path).map_err(EngineError::Snapshot)?)
+        } else {
+            None
+        };
+        let exclude = exclude_set(env_cfg).map_err(EngineError::Project)?;
+        let facts =
+            IndexFacts::of(facts, env_cfg, &env.kb, &selection).map_err(EngineError::Rules)?;
+        let reach = ContractReach {
+            owners: !env_cfg.write_owners.is_empty()
+                || !env_cfg.read_owners.is_empty()
+                || !env_cfg.call_owners.is_empty()
+                || !env_cfg.invalidation.is_empty(),
+            calls: !env_cfg.call_owners.is_empty()
+                || env_cfg
+                    .effect_boundaries
+                    .iter()
+                    .any(|b| b.forbid.iter().any(|t| t == "calls")),
+            ecosystem_calls: !env_cfg.effect_boundaries.is_empty(),
+            import_walks: heki_rules::walks_imports(env_cfg, &selection),
+            class_members: heki_rules::reads_class_members(env_cfg),
+        };
+        let example_owners = ExampleOwners::new(env_cfg);
+        let setup = Self {
+            selection,
+            snapshot,
+            exclude,
+            reach,
+            example_owners,
+        };
+        Ok((setup, facts))
+    }
+}
+
 impl Workspace {
     /// Index every Python file under `paths` (IR is dropped once the files are summarized, before
     /// propagation). `overrides` replaces the disk text of open documents. `baseline` replaces
@@ -611,14 +668,7 @@ impl Workspace {
     ) -> Result<(Self, Vec<FileError>), EngineError> {
         let project = Project::load(opts).map_err(EngineError::Project)?;
         let env_cfg = &project.env.cfg;
-        let selection =
-            RuleSelection::resolve(&env_cfg.lint, selectors).map_err(EngineError::Selection)?;
-        let snapshot_path = project.env.root.join(SNAPSHOT_FILE);
-        let snapshot = if selection.is_enabled("MUT103") && snapshot_path.exists() {
-            Some(SummarySnapshot::load(&snapshot_path).map_err(EngineError::Snapshot)?)
-        } else {
-            None
-        };
+        let (setup, index_facts) = Setup::of(&project.env, selectors, facts)?;
         let baseline_path = baseline
             .map(Path::to_path_buf)
             .or_else(|| env_cfg.baseline.as_ref().map(|b| project.env.root.join(b)));
@@ -630,26 +680,19 @@ impl Workspace {
             }
             None => None,
         };
-        let exclude = exclude_set(env_cfg).map_err(EngineError::Project)?;
         let patching_builtins = project
             .files
             .iter()
             .filter(|f| f.patches_builtins())
             .map(|f| f.path.clone())
             .collect();
-        let IndexFacts {
-            contracts,
-            typed_writes,
-            opt_in,
-        } = IndexFacts::of(facts, env_cfg, &project.env.kb, &selection)
-            .map_err(EngineError::Rules)?;
         let (summaries, decls) = summarize_project_with_reads(
             &project.inputs(),
             &project.unread,
             &project.env.kb,
             Some(&project.env.soundness_kb),
-            contracts.as_deref(),
-            opt_in,
+            index_facts.contracts.as_deref(),
+            index_facts.opt_in,
         );
         let unread = project.unread.iter().map(|m| {
             (
@@ -677,21 +720,6 @@ impl Workspace {
             })
             .chain(unread)
             .collect();
-        let reach = ContractReach {
-            owners: !env_cfg.write_owners.is_empty()
-                || !env_cfg.read_owners.is_empty()
-                || !env_cfg.call_owners.is_empty()
-                || !env_cfg.invalidation.is_empty(),
-            calls: !env_cfg.call_owners.is_empty()
-                || env_cfg
-                    .effect_boundaries
-                    .iter()
-                    .any(|b| b.forbid.iter().any(|t| t == "calls")),
-            ecosystem_calls: !env_cfg.effect_boundaries.is_empty(),
-            import_walks: heki_rules::walks_imports(env_cfg, &selection),
-            class_members: heki_rules::reads_class_members(env_cfg),
-        };
-        let example_owners = ExampleOwners::new(env_cfg);
         // Every file's IR, semantic model, and text go before propagation: only the index stays.
         let Project {
             env,
@@ -700,12 +728,51 @@ impl Workspace {
             ..
         } = project;
         drop(parsed);
+        let IndexFacts {
+            contracts,
+            typed_writes,
+            opt_in,
+        } = index_facts;
         let index = ProjectIndex::build_for(summaries, contracts, typed_writes, opt_in);
         // What the help of contract reports names comes from the propagated summaries.
-        for (path, meta) in files.iter_mut().filter(|_| example_owners.is_some()) {
-            meta.example_digest =
-                (example_owners.as_ref()).map_or(0, |owners| example_digest(owners, &index, path));
+        if let Some(owners) = &setup.example_owners {
+            for (path, meta) in &mut files {
+                meta.example_digest = example_digest(owners, &index, path);
+            }
         }
+        let mut ws = Self::assemble(
+            env,
+            setup,
+            opts.paths,
+            files,
+            index,
+            decls,
+            patching_builtins,
+        )?;
+        ws.baseline = baseline;
+        Ok((ws, errors))
+    }
+
+    /// The workspace of `env` and `setup` holding `files`, `index`, and `decls`, with what the
+    /// workspace derives of them (the reports of the rules judged over the whole index, the
+    /// side tables of the selected rules) and no check of a file yet.
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        env: ProjectEnv,
+        setup: Setup,
+        walked: &[PathBuf],
+        files: BTreeMap<PathBuf, FileMeta>,
+        index: ProjectIndex,
+        decls: DeclPasses,
+        patching_builtins: FxHashSet<PathBuf>,
+    ) -> Result<Self, EngineError> {
+        let Setup {
+            selection,
+            snapshot,
+            exclude,
+            reach,
+            example_owners,
+        } = setup;
         // The options of the rules (contract targets and patterns) are read by every check, and
         // an invalid one fails them all: the workspace fails to load, as `heki check` fails
         // before it reports anything.
@@ -767,36 +834,33 @@ impl Workspace {
             indexed_files: index.files.len(),
             ..EngineStats::default()
         };
-        Ok((
-            Self {
-                env,
-                selection,
-                snapshot,
-                baseline,
-                walked: opts.paths.to_vec(),
-                exclude,
-                files,
-                index,
-                decls,
-                project_shared,
-                shown: FxHashMap::default(),
-                chain_reports: FxHashSet::default(),
-                example_owners,
-                example_reports: FxHashSet::default(),
-                withheld: FxHashMap::default(),
-                check_reads: CheckReads::default(),
-                patching_builtins,
-                class_members,
-                stale_writes,
-                sentinel_tests,
-                kept_removals,
-                import_report_files,
-                import_targets_moved: false,
-                reach,
-                stats,
-            },
-            errors,
-        ))
+        Ok(Self {
+            env,
+            selection,
+            snapshot,
+            baseline: None,
+            walked: walked.to_vec(),
+            exclude,
+            files,
+            index,
+            decls,
+            project_shared,
+            shown: FxHashMap::default(),
+            chain_reports: FxHashSet::default(),
+            example_owners,
+            example_reports: FxHashSet::default(),
+            withheld: FxHashMap::default(),
+            check_reads: CheckReads::default(),
+            patching_builtins,
+            class_members,
+            stale_writes,
+            sentinel_tests,
+            kept_removals,
+            import_report_files,
+            import_targets_moved: false,
+            reach,
+            stats,
+        })
     }
 
     pub fn stats(&self) -> &EngineStats {
@@ -1872,6 +1936,14 @@ impl Workspace {
 
     /// Diagnostics of every indexed file, read from the disk.
     pub fn diagnose_all(&mut self) -> (BTreeMap<PathBuf, Vec<Diagnostic>>, Vec<FileError>) {
+        self.diagnose_all_from(&heki_ast::read_source)
+    }
+
+    /// [`Self::diagnose_all`] of the text `text_of` gives each file.
+    fn diagnose_all_from(
+        &mut self,
+        text_of: &(dyn Fn(&Path) -> std::io::Result<String> + Sync),
+    ) -> (BTreeMap<PathBuf, Vec<Diagnostic>>, Vec<FileError>) {
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
         let paths: Vec<PathBuf> = self.files.keys().cloned().collect();
@@ -1885,8 +1957,7 @@ impl Workspace {
         for files in std::iter::once(first).chain(rest.chunks(batch)) {
             let checked: Vec<_> = (files.par_iter())
                 .map(|path| {
-                    let text =
-                        heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
+                    let text = text_of(path).map_err(|e| FileError::unreadable(path, &e))?;
                     let f = self.parse(path, &text)?;
                     Ok::<_, FileError>((self.checked(&f), f.path))
                 })

@@ -3631,6 +3631,20 @@ pub struct ProjectIndex {
     pub(crate) opt_in: OptInFacts,
 }
 
+/// Two indexes are equal when everything but their contracts is: the contracts come from the
+/// configuration, and only whether there are any is compared.
+impl PartialEq for ProjectIndex {
+    fn eq(&self, other: &Self) -> bool {
+        self.files == other.files
+            && self.reverse_call_graph == other.reverse_call_graph
+            && self.func_files == other.func_files
+            && self.contracts.is_some() == other.contracts.is_some()
+            && self.typed_writes == other.typed_writes
+            && self.param_capacities == other.param_capacities
+            && self.opt_in == other.opt_in
+    }
+}
+
 // The index is shared between the threads of a check, so it must stay `Sync`. The engines of
 // `heki_ir::walk` that keep per-check state are not, so one stored in the index fails to compile
 // here: their memos live in their owner for one analysis.
@@ -4016,6 +4030,30 @@ impl ProjectIndex {
         let all: FxHashSet<FuncKey> = index.all_functions().collect();
         callgraph::propagate(&mut index, &all);
         callgraph::recompute_sync_driven(&mut index);
+        index
+    }
+
+    /// The index whose file summaries are `files` as an index kept them, with their final facts:
+    /// what propagation derived of the summaries alone (the call links, the parameter capacities)
+    /// is built again in [`Self::build_for`]'s order, and nothing is propagated.
+    pub fn of_propagated(
+        mut files: Vec<FileSummary>,
+        contracts: Option<Arc<dyn Contracts>>,
+        typed_writes: TypedWrites,
+        opt_in: OptInFacts,
+    ) -> Self {
+        files.sort_by(|a, b| module_precedence(&a.path).cmp(&module_precedence(&b.path)));
+        let mut index = Self {
+            contracts,
+            typed_writes,
+            opt_in,
+            ..Self::default()
+        };
+        for file in files {
+            index.add_file_links(&file);
+            index.files.insert(file.path.clone(), file);
+        }
+        index.param_capacities = capacity::ParamCapacities::of(&index);
         index
     }
 

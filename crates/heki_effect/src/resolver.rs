@@ -3993,6 +3993,14 @@ impl ReadLog for ProjectDecls {
     }
 }
 
+/// Two projects' declarations are equal when their modules are: everything else is derived from
+/// them.
+impl PartialEq for ProjectDecls {
+    fn eq(&self, other: &Self) -> bool {
+        self.modules == other.modules
+    }
+}
+
 impl ProjectDecls {
     pub fn new(modules: impl IntoIterator<Item = impl Into<Arc<ModuleDecls>>>) -> Self {
         let mut out = Self::default();
@@ -9065,7 +9073,7 @@ impl ProjectDecls {
 /// each module's text alone) and pass 2 (`completed`: pass 1 plus the instance attribute and
 /// module global types inferred against pass 1). Inference never sees inferred types, so a
 /// module's completed declarations do not depend on the order in which modules were edited.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct DeclPasses {
     structural: ProjectDecls,
     completed: ProjectDecls,
@@ -9091,6 +9099,24 @@ impl DeclPasses {
             structural: ProjectDecls::new(completed.iter().map(|d| d.structural())),
             completed: ProjectDecls::new(completed),
         }
+    }
+
+    /// Both passes as they were kept: `structural` and `completed` hold the declarations of
+    /// each module in either pass ([`Self::modules`]).
+    pub fn of_passes(structural: Vec<ModuleDecls>, completed: Vec<ModuleDecls>) -> Self {
+        Self {
+            structural: ProjectDecls::new(structural),
+            completed: ProjectDecls::new(completed),
+        }
+    }
+
+    /// The declarations of every module in pass 1 and in pass 2, each by module name.
+    pub fn modules(&self) -> [Vec<&ModuleDecls>; 2] {
+        [&self.structural, &self.completed].map(|decls| {
+            let mut modules: Vec<&ModuleDecls> = decls.modules.values().map(|m| &**m).collect();
+            modules.sort_by(|a, b| a.module_name.cmp(&b.module_name));
+            modules
+        })
     }
 
     /// The declarations summaries and rules resolve names through.

@@ -16,6 +16,7 @@ heki_effect.workspace = true
 heki_env.workspace = true
 heki_rules.workspace = true
 rayon.workspace = true
+rmp-serde.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true

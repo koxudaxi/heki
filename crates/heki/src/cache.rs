@@ -1,11 +1,14 @@
 //! The cache of `heki check` and `heki recommend`: what a run made of the analysis of a project
 //! (the findings of `heki check` before the baseline, `--touched`, and the output options act on
 //! them; the report `heki recommend` printed), kept in a pack on disk. A run whose key equals a
-//! pack's takes its result from it instead of analyzing.
+//! pack's takes its result from it instead of analyzing. Beside it, `heki check` keeps the state
+//! of the engine of `--watch` at its first report (`heki_lsp::engine::pack`), whose files are
+//! told apart by their digests instead of the key.
 
 use crate::{CacheArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::Diagnostic;
+use heki_lsp::engine::pack::Digest;
 use heki_rules::SummarySnapshot;
 use heki_rules::allowance_uses::UnusedAllowance;
 use heki_rules::exempted::DecoratorAt;
@@ -13,6 +16,7 @@ use heki_rules::project::{CatalogInputs, FileError, FileErrorKind, ProjectEnv, P
 use heki_rules::selection::RuleSelection;
 use heki_rules::unmatched::UnmatchedEntry;
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -162,6 +166,8 @@ pub(crate) struct Key {
     run: blake3::Hash,
     /// Every analyzed file's path, module, and content, and the files heki could not decode or read.
     files: blake3::Hash,
+    /// The digest of each analyzed file's path, module, and content.
+    digests: FxHashMap<PathBuf, Digest>,
 }
 
 impl Key {
@@ -193,7 +199,7 @@ impl Key {
             heki_kb::builtin_digest(),
             command.key(),
         );
-        let digests: Vec<_> = project
+        let digests: Vec<(PathBuf, blake3::Hash)> = project
             .files
             .par_iter()
             .map(|f| {
@@ -207,29 +213,59 @@ impl Key {
                     file.update(&(part.len() as u64).to_le_bytes()).update(part);
                 }
                 file.update(&[u8::from(f.is_package), u8::from(f.root_is_package)]);
-                file.finalize()
+                (f.path.clone(), file.finalize())
             })
             .collect();
         let mut files = blake3::Hasher::new();
-        for digest in digests {
+        for (_, digest) in &digests {
             files.update(digest.as_bytes());
         }
         files.update(format!("{:?}|{:?}", project.errors, project.unread).as_bytes());
         Self {
             run: blake3::hash(run.as_bytes()),
             files: files.finalize(),
+            digests: (digests.into_iter())
+                .map(|(path, digest)| (path, *digest.as_bytes()))
+                .collect(),
         }
     }
 
-    /// The start of a pack of this key: the magic, the format version, and the key.
-    fn header(&self) -> Vec<u8> {
+    pub(crate) fn digests(&self) -> &FxHashMap<PathBuf, Digest> {
+        &self.digests
+    }
+
+    /// The start of a pack of this key: the magic, the format version, and the key; with the
+    /// digest of the files for a result, without it for an engine state, whose files are told
+    /// apart one by one.
+    fn header(&self, kind: Kind) -> Vec<u8> {
+        let files: &[u8] = match kind {
+            Kind::Result => self.files.as_bytes(),
+            Kind::State => &[],
+        };
         [
             MAGIC,
             &FORMAT_VERSION.to_le_bytes(),
             self.run.as_bytes(),
-            self.files.as_bytes(),
+            files,
         ]
         .concat()
+    }
+}
+
+/// What a pack holds: the result of a command, or the state of the engine.
+#[derive(Clone, Copy)]
+enum Kind {
+    Result,
+    State,
+}
+
+impl Kind {
+    /// The extension of its packs.
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Result => "pack",
+            Self::State => "engine",
+        }
     }
 }
 
@@ -254,18 +290,32 @@ impl Cache {
         self.root.join(FORMAT_VERSION.to_string())
     }
 
-    fn pack(&self, key: &Key) -> PathBuf {
-        self.folder().join(format!("{}.pack", key.run.to_hex()))
+    fn pack(&self, key: &Key, kind: Kind) -> PathBuf {
+        let name = format!("{}.{}", key.run.to_hex(), kind.extension());
+        self.folder().join(name)
     }
 
     /// The pack of `key`; none when there is none, or when it is truncated, changed, or of
     /// another key or format.
     pub(crate) fn read<T: DeserializeOwned>(&self, key: &Key) -> Option<Pack<T>> {
-        let bytes = std::fs::read(self.pack(key)).ok()?;
-        let rest = bytes.strip_prefix(key.header().as_slice())?;
+        let body = self.read_body(key, Kind::Result)?;
+        serde_json::from_slice(&body).ok()
+    }
+
+    /// The body of the pack of `key` and `kind`, once its header and checksum match.
+    fn read_body(&self, key: &Key, kind: Kind) -> Option<Vec<u8>> {
+        let mut bytes = std::fs::read(self.pack(key, kind)).ok()?;
+        let rest = bytes.strip_prefix(key.header(kind).as_slice())?;
         let (sum, body) = rest.split_first_chunk::<32>()?;
-        let intact = blake3::hash(body).as_bytes() == sum;
-        intact.then(|| serde_json::from_slice(body).ok()).flatten()
+        let start = bytes.len() - body.len();
+        (blake3::hash(body).as_bytes() == sum).then(|| bytes.split_off(start))
+    }
+
+    /// Write `state`, the engine state of the project of `key` (`heki_lsp::engine::pack`), as
+    /// its pack. A failure goes unsaid: the next run builds the state again, and the result
+    /// beside it already warned about a cache it could not write.
+    pub(crate) fn write_state(&self, key: &Key, state: &[u8]) {
+        let _ = self.write_pack(key, Kind::State, state);
     }
 
     /// Write `result`, what the run made of the analysis of a project with the file `errors`, as
@@ -296,6 +346,11 @@ impl Cache {
     }
 
     fn try_write(&self, key: &Key, found: &impl Serialize) -> std::io::Result<()> {
+        let body = serde_json::to_vec(found)?;
+        self.write_pack(key, Kind::Result, &body)
+    }
+
+    fn write_pack(&self, key: &Key, kind: Kind, body: &[u8]) -> std::io::Result<()> {
         // The markers go only into a folder heki makes: in a folder that exists (the project
         // root, a build folder) they would hide its files from Git, heki, and backups.
         let made = !self.root.exists();
@@ -305,26 +360,25 @@ impl Cache {
             std::fs::write(self.root.join(".gitignore"), GITIGNORE)?;
             std::fs::write(self.root.join("CACHEDIR.TAG"), CACHEDIR_TAG)?;
         }
-        let body = serde_json::to_vec(found)?;
-        let pack = self.pack(key);
+        let pack = self.pack(key, kind);
         // Written aside and renamed over the pack: a run reading it meanwhile reads the old pack
         // or the new one, never part of one.
         let aside = pack.with_extension(format!("pack.{}.tmp", std::process::id()));
-        let sum = blake3::hash(&body);
-        let bytes = [key.header().as_slice(), sum.as_bytes(), &body].concat();
+        let sum = blake3::hash(body);
+        let bytes = [key.header(kind).as_slice(), sum.as_bytes(), body].concat();
         std::fs::write(&aside, bytes)
             .and_then(|()| std::fs::rename(&aside, &pack))
             .inspect_err(|_| {
                 let _ = std::fs::remove_file(&aside);
             })?;
-        prune(&folder);
+        prune(&folder, kind);
         Ok(())
     }
 }
 
-/// Remove the packs of `folder` past [`MAX_PACKS`] and [`MAX_BYTES`], the least recently written
-/// first.
-fn prune(folder: &Path) {
+/// Remove the packs of `kind` in `folder` past [`MAX_PACKS`] and [`MAX_BYTES`], the least
+/// recently written first.
+fn prune(folder: &Path, kind: Kind) {
     let mut packs: Vec<(SystemTime, u64, PathBuf)> = (std::fs::read_dir(folder).into_iter())
         .flatten()
         .flatten()
@@ -332,7 +386,9 @@ fn prune(folder: &Path) {
         // hold other files.
         .filter(|entry| {
             let name = entry.file_name();
-            let key = name.to_str().and_then(|name| name.strip_suffix(".pack"));
+            let key = (name.to_str())
+                .and_then(|name| name.strip_suffix(kind.extension()))
+                .and_then(|name| name.strip_suffix('.'));
             key.is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
         })
         .filter_map(|entry| {
