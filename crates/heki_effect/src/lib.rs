@@ -3890,7 +3890,6 @@ impl OptInFacts {
     /// Every opt-in fact a rule or `heki inspect` reads. The blind spots, which neither reads,
     /// are left out, and so are the registration facts, which summary snapshots do not record,
     /// and the class owners, which an index holds only for contracts naming owners.
-
     pub const ALL: Self = Self {
         return_origins: true,
         iterations: true,
