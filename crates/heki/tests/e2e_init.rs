@@ -595,6 +595,28 @@ fn files_that_cannot_be_parsed_stay_checked_and_are_listed_to_repair_by_default(
 }
 
 #[test]
+fn exclude_unparseable_works_without_recommend_and_baseline() {
+    let p = Project::new("init_exclude_only");
+    p.write("app.py", "x = 1\n");
+    p.write("broken.py", "def (:\n");
+    let (code, _, stderr) = p.heki(&[
+        "init",
+        "--yes",
+        "--no-recommend",
+        "--no-baseline",
+        "--exclude-unparseable",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(
+        config.contains("extend-exclude = [\"./broken.py\"]"),
+        "{config}"
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
 fn files_that_cannot_be_analyzed_are_excluded_and_the_baseline_is_written() {
     let p = Project::new("init_syntax_error");
     p.write("app.py", BLOCKING);

@@ -141,7 +141,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         proposed: None,
     };
     let baseline_choice = on_off(args.baseline, args.no_baseline);
-    let analysis = if run_recommend || baseline_choice != Some(false) {
+    let analysis = if run_recommend || baseline_choice != Some(false) || args.exclude_unparseable {
         Some(analyze(&root, &config_path, &base.text())?)
     } else {
         None
