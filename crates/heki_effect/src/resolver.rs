@@ -14004,15 +14004,17 @@ impl<'a> TypeCtx<'a> {
     /// the receiver and methods that do not (a `staticmethod` assigned in the class body) are
     /// separate calls, so that each binds its arguments as its callees take them.
     pub(crate) fn special_method_targets(&self, recv: &Val, chain: &[&str]) -> Vec<Callee> {
-        let classes: Vec<Recv<'_>> = match self.dispatch_classes(Some(recv)) {
-            Some(classes) => classes.iter().map(|c| Recv::Inst(c)).collect(),
-            None if matches!(recv, Val::Inst(..)) => recv.recv().into_iter().collect(),
-            None => Vec::new(),
+        let classes: Vec<(&str, bool)> = match (self.dispatch_classes(Some(recv)), recv) {
+            (Some(classes), _) => classes.iter().map(|c| (c.as_str(), false)).collect(),
+            (None, Val::Inst(class, exact)) => vec![(class.as_str(), *exact)],
+            (None, _) => Vec::new(),
         };
         let mut out: Vec<Callee> = Vec::new();
-        for recv in classes {
-            let (Recv::Inst(class) | Recv::Exact(class)) = recv else {
-                continue;
+        for (class, exact) in classes {
+            let recv = if exact {
+                Recv::Exact(class)
+            } else {
+                Recv::Inst(class)
             };
             for &method in chain {
                 let callee = self
