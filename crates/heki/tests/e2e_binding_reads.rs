@@ -196,11 +196,11 @@ fn a_class_body_or_module_level_binding_of_a_target_is_a_read() {
         [
             // The class-body bindings, the module-level one, and an alias of an imported name.
             reads(5, "<module>"),
-            reads(9, "<module>"),
-            reads(10, "<module>"),
-            reads(11, "<module>"),
-            reads(12, "<module>"),
-            reads(13, "<module>"),
+            reads(9, "Config"),
+            reads(10, "Config"),
+            reads(11, "Config"),
+            reads(12, "Config"),
+            reads(13, "Config"),
             // A local keeps its rule: its own use counts.
             hands(18, "Config.method"),
             reads(22, "<module>"),
@@ -233,12 +233,18 @@ DEFAULT = backend.Model
 fn a_discarded_expression_is_no_binding() {
     let p = config_project("binding_reads_discarded", "references = \"reads\"\n");
     p.write("pkg/config.py", DISCARDED);
-    let read = |line: u64| {
+    let read = |line: u64, function: &str| {
         (
             line,
-            "`<module>` reads `pkg.backend.Model` inside the forbidden callers of `config-backend-reference`"
-                .to_owned(),
+            format!(
+                "`{function}` reads `pkg.backend.Model` inside the forbidden callers of `config-backend-reference`"
+            ),
         )
     };
-    assert_eq!(lines(&p), [read(8), read(10), read(13)], "{:#?}", found(&p));
+    assert_eq!(
+        lines(&p),
+        [read(8, "Config"), read(10, "Config"), read(13, "<module>")],
+        "{:#?}",
+        found(&p)
+    );
 }

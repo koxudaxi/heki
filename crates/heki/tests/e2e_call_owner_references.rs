@@ -293,7 +293,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
     let mut with = vec![
         // The names the module binds are read without a load: where they are handed on.
         hands(14, 1, "<module>", "pkg.core.decide"),
-        hands(20, 40, "<module>", "pkg.core.Rule"),
+        hands(20, 40, "Holder", "pkg.core.Rule"),
         hands(32, 12, "as_value", "pkg.core.decide"),
         hands(36, 13, "in_display", "pkg.core.decide"),
         hands(40, 30, "as_partial", "pkg.core.decide"),
@@ -317,7 +317,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
         // One value reached twice (a display holding it twice), and a name a class body reads
         // before binding it.
         hands(140, 1, "<module>", "pkg.core.decide"),
-        hands(144, 14, "<module>", "pkg.core.decide"),
+        hands(144, 14, "Shadowing", "pkg.core.decide"),
     ];
     with.extend(without);
     with.sort();
@@ -488,14 +488,14 @@ fn a_class_base_naming_a_target_counts_with_calls_and_bases() {
     };
     // At the base where the statement loads it (`core.Rule`, `Rule[int]`, a base read in a class
     // body or a function), else at the class statement. A keyword is no base, a nested class is
-    // reported for the function running the outer class statement, and a private helper's base
+    // reported under its own qualname, and a private helper's base
     // at its caller, as every reference. A class capturing a local of its function names its
     // base after the capture, and a base outside the project names no target.
     let named = [
         at(7, 1, "<module>"),
-        at(12, 14, "<module>"),
-        at(16, 20, "<module>"),
-        at(29, 18, "<module>"),
+        at(12, 14, "Dotted"),
+        at(16, 20, "Parametrized"),
+        at(29, 18, "Outer.Nested"),
         at(34, 17, "factory"),
         at(35, 21, "factory"),
         via(47, 5),
@@ -692,7 +692,7 @@ fn a_class_base_is_named_in_the_scope_of_its_class_statement() {
         scoped(65, 5, "through_alias"),
         scoped(75, 23, "through_enclosing_alias.<locals>.inner"),
         scoped(85, 23, "reading_the_module_class.<locals>.inner"),
-        scoped(96, 5, "<module>"),
+        scoped(96, 5, "AliasHolder"),
     ];
     expected.sort();
     assert_eq!(found, expected);
@@ -1073,7 +1073,7 @@ fn every_other_use_of_a_target_counts_with_reads() {
         reads(58, 13, "keyed", "Keys"),
         reads(62, 6, "decorated", "decide"),
         reads(66, 34, "decorated", "Keys"),
-        reads(77, 24, "<module>", "Keys"),
+        reads(77, 24, "Child", "Keys"),
         // A class named as the cause of `raise ... from` is constructed: a call.
         (
             82,
@@ -1104,7 +1104,7 @@ fn every_other_use_of_a_target_counts_with_reads() {
         ),
         // A class-body default is a value; the annotations around it, evaluated or not, are
         // none.
-        reads(121, 18, "<module>", "Code"),
+        reads(121, 18, "Holder", "Code"),
     ];
     expected.sort();
     for version in ["py311", "py314"] {
@@ -1251,19 +1251,24 @@ fn outside_base_reports(keys: &str) -> Vec<(u64, u64, String)> {
 
 #[test]
 fn a_class_outside_the_project_counts_as_a_base_with_calls_and_bases() {
-    let at = |line: u64, column: u64| {
+    let at = |line: u64, column: u64, owner: &str| {
         (
             line,
             column,
-            "`<module>` subclasses `unittest.TestCase` inside the forbidden callers of `no-testcase`"
-                .to_owned(),
+            format!(
+                "`{owner}` subclasses `unittest.TestCase` inside the forbidden callers of `no-testcase`"
+            ),
         )
     };
     // The class itself, by its module or imported, and a project class deriving from it in
     // another module; an imported name is reported at the class statement. A base heki cannot
     // name (a parameter, also one typed `type[unittest.TestCase]`) stays open, and constructing
     // a project subclass calls no outside class.
-    let every = vec![at(7, 10), at(10, 1), at(13, 1)];
+    let every = vec![
+        at(7, 10, "T1"),
+        at(10, 1, "<module>"),
+        at(13, 1, "<module>"),
+    ];
     assert_eq!(
         outside_base_reports("references = \"calls-and-bases\"\n"),
         every
@@ -1271,7 +1276,7 @@ fn a_class_outside_the_project_counts_as_a_base_with_calls_and_bases() {
     assert_eq!(outside_base_reports("references = \"reads\"\n"), every);
     assert_eq!(
         outside_base_reports("references = \"calls-and-bases\"\nsubclasses = false\n"),
-        vec![at(7, 10), at(13, 1)]
+        vec![at(7, 10, "T1"), at(13, 1, "<module>")]
     );
     assert_eq!(outside_base_reports("references = \"calls\"\n"), Vec::new());
     assert_eq!(outside_base_reports(""), Vec::new());

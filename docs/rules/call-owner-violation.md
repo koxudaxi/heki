@@ -113,8 +113,9 @@ receiver (`Rule.of(...)`), and a module binding another name to it. A callable a
 per item (`sorted(xs, key=decide)`, `map(decide, xs)`) is a call already, and so is the
 `functools.partial` object handed to one. A call or a reference in a class body (a class
 attribute's value, a method's decorator or default argument) counts for the function running the
-class statement (`<module>` for a class at module level, a nested class's included); a method's own
-body is the method's. A class body, a function, a
+class statement: for a class statement the module body runs, the class (`pkg.m:Cls`, a nested class
+as `pkg.m:Outer.Inner`), apart from its decorators, which stay with the module body; a class made in
+a function stays that function's. A method's own body is the method's. A class body, a function, a
 lambda, or a comprehension nested in a function names what the function binds to a name it reads
 (a local import), at the name.
 

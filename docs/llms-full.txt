@@ -3821,7 +3821,7 @@ The call side of `write-owners`.
   the definition, which the target does not name, and so is a submodule read through its
   package (`pkg.fmt.X`). A target without a module part (`pkg.Kind`) names only definitions.
 - With `references = "calls-and-bases"`, a class statement passing a class target as a base is
-  reported too ("`<module>` subclasses `pkg.core.Base`"), at the base, or at the class statement
+  reported too ("`Child` subclasses `pkg.core.Base`"), at the base, or at the class statement
   for a name an import or the module body binds: the class it makes holds the base, and
   constructing it runs the base's initialization unless it overrides it. A base is the value the
   statement passes, typed where the statement runs as any value is (a parameter, a local, or a
@@ -4211,8 +4211,11 @@ holds for `invalidation` too:
   apply: an access is judged in the function whose code holds it, whoever calls that function.
   A lambda, comprehension, or generator expression is part of the function it is written in, a
   class body's code (a class attribute's value, a decorator, a default argument) part of the
-  function running the class statement (`<module>` for a class at module level), and a nested
-  `def` a function of its own; the parameters of the function a lambda, comprehension, or generator
+  function running the class statement, and a nested
+  `def` a function of its own. The code of a class statement the module body runs (its bases,
+  keywords, and body outside its methods) is the class's, a nested class's included (`Outer.Inner`),
+  so `allowed-callers = ["pkg.m:Cls"]` allows it; its decorators stay with the module body, and a
+  class made in a function stays that function's; the parameters of the function a lambda, comprehension, or generator
   expression reads are the function's, wherever it runs. For `write-owners`, a call handing a
   typed object to a helper that changes it without knowing its class is the caller's write.
   With `unresolved = "report"`, the callers binding a parameter only tell its object's class,

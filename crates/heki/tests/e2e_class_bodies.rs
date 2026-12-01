@@ -1,7 +1,7 @@
 //! The code of a class body end to end through the real binary: a class attribute's value, a
 //! method's decorator, and its default arguments run when the class statement runs, so the
-//! contracts judge them in the code running it, `<module>` for a class at module level (a nested
-//! class too) as for a class in a function. A method's own body is no class body.
+//! contracts judge them as the class for a class statement the module body runs (a nested class by
+//! its own qualname), and in the function running it for a class in a function. A method's own body is no class body.
 
 mod common;
 
@@ -89,7 +89,7 @@ attribution = "lexical"
 }
 
 #[test]
-fn class_body_calls_are_judged_in_the_module_body() {
+fn class_body_calls_are_judged_as_the_class() {
     let p = final_facts(
         "class_bodies_module",
         r#"["pkg.facts:seal", "pkg.facts:seal.*"]"#,
@@ -98,22 +98,23 @@ fn class_body_calls_are_judged_in_the_module_body() {
     assert_eq!(
         found(&p),
         vec![
-            d("src/pkg/body.py", 9, 12, "MUT204", "<module>"),
-            d("src/pkg/body.py", 11, 15, "MUT204", "<module>"),
-            d("src/pkg/body.py", 12, 40, "MUT204", "<module>"),
+            d("src/pkg/body.py", 9, 12, "MUT204", "Pass"),
+            d("src/pkg/body.py", 11, 15, "MUT204", "Pass"),
+            d("src/pkg/body.py", 12, 40, "MUT204", "Pass"),
             d("src/pkg/body.py", 16, 11, "MUT204", "<module>"),
             d("src/pkg/body.py", 17, 38, "MUT204", "<module>"),
         ]
     );
 }
 
-/// The module body allowed allows the bodies of its classes, a nested class's included; a class
-/// in an allowed function is that function's code; a method's body is the method's.
+/// A class statement the module body runs is judged as its class (a nested class by its own
+/// qualname), so the module body allowed does not allow it; a class in an allowed function is that
+/// function's code; a method's body is the method's.
 #[test]
 fn class_body_calls_follow_the_code_running_the_class_statement() {
     let allowed_module = final_facts(
         "class_bodies_allowed_module",
-        r#"["pkg.body:<module>", "pkg.facts:seal"]"#,
+        r#"["pkg.body:<module>", "pkg.body:Pass", "pkg.body:Pass.Inner", "pkg.facts:seal"]"#,
         &BODY.replace(
             "    held = FinalFacts(())\n",
             "    held = FinalFacts(())\n\n    class Inner:\n        kept = FinalFacts(())\n",
@@ -157,9 +158,10 @@ class Pass:
     );
 }
 
-/// What a class body at module level reads, writes, and reaches is the module body's too.
+/// What a class body at module level reads and writes is the class's; what it reaches stays the
+/// module body's for effect boundaries.
 #[test]
-fn class_body_reads_writes_and_effects_are_the_module_body() {
+fn class_body_reads_and_writes_are_the_class_and_effects_the_module_body() {
     let p = Project::new("class_bodies_other_contracts");
     p.write("src/pkg/__init__.py", "")
         .write(
@@ -211,8 +213,8 @@ call-targets = ["pkg.store.load"]
     assert_eq!(
         found(&p),
         vec![
-            d("src/pkg/body.py", 5, 13, "MUT203", "<module>"),
-            d("src/pkg/body.py", 6, 5, "MUT201", "<module>"),
+            d("src/pkg/body.py", 5, 13, "MUT203", "Settings"),
+            d("src/pkg/body.py", 6, 5, "MUT201", "Settings"),
             d("src/pkg/body.py", 7, 14, "EFF201", "<module>"),
         ]
     );

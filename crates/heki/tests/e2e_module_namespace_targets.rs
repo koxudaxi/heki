@@ -183,7 +183,7 @@ class Falls:
         diags,
         vec![
             read(1, "<module>", "through an import"),
-            read(15, "<module>", "through an import"),
+            read(15, "Falls", "through an import"),
         ]
     );
     assert!(!warnings.contains("pkg.api:"), "{warnings}");
