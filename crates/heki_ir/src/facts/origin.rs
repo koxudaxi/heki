@@ -291,6 +291,13 @@ impl<'m> ItemOrigins<'m> {
         grown.contains(&v)
     }
 
+    /// Whether something in function `f` may change the object parameter `param` holds, or let
+    /// other code change it: the items the function hands back are then not the argument's own.
+    pub fn param_may_change(&self, f: FunctionId, param: VarId) -> bool {
+        let ix = self.index(f);
+        self.may_grow(&ix, param)
+    }
+
     /// The fact a question holds by itself, and the questions it rests on.
     fn decide_origin(&self, budget: &Budget, (f, v, steps): Key) -> (Fact, Vec<Key>) {
         let ix = self.index(f);

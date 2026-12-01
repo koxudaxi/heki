@@ -901,6 +901,8 @@ fn returned_param_items(
             let positional = (f.params.get(usize::from(param)))
                 .is_some_and(|p| !p.is_vararg && !p.is_kwarg && !p.kw_only);
             (o.function == f.id && positional).then_some(())?;
+            let var = f.params.get(usize::from(param))?.var;
+            (!origins.param_may_change(f.id, var)).then_some(())?;
             let this = PassedItems {
                 param,
                 dropped: o.dropped,

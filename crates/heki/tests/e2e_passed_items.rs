@@ -217,3 +217,21 @@ fn a_change_of_the_callee_in_another_module_changes_the_report() {
     p.write("app/helpers.py", "def ordered(xs):\n    return [1, 2]\n");
     assert_eq!(tiers(&p), vec!["heuristic"]);
 }
+
+/// A callee that replaces or adds items of its parameter before returning it hands on none of
+/// the argument's own items: the report stays heuristic.
+#[test]
+fn a_callee_changing_its_parameter_gives_no_exact_origin() {
+    let p = Project::new("passed_items_mutated");
+    p.write(
+        "app.py",
+        "import sqlite3\n\n\n\
+         def replaced(xs):\n    xs[:] = [1, 2]\n    return list(xs)\n\n\n\
+         def emptied(xs):\n    xs.clear()\n    xs.append(1)\n    return list(xs)\n\n\n\
+         def run(conn: sqlite3.Connection, ids):\n    \
+         for i in replaced(ids):\n        conn.execute(\"SELECT ?\", (i,))\n    \
+         for i in emptied(ids):\n        conn.execute(\"SELECT ?\", (i,))\n",
+    );
+    let tiers: Vec<String> = eff103(&p).into_iter().map(|r| r.1).collect();
+    assert_eq!(tiers, vec!["heuristic", "heuristic"]);
+}
