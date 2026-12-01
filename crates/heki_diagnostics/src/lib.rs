@@ -1544,33 +1544,10 @@ impl RatchetBaseline {
     /// that shares modules with it and that it does not hold is a regression that names it.
     /// Another key regresses when it has more sites than its entry allows, or more exact ones.
     pub fn compare(&self, current: &BTreeMap<BaselineKey, Tally>) -> RatchetComparison {
-        let mut out = RatchetComparison::default();
-        for (key, &cur) in current {
-            // A group is held by its modules: its rule has one tier (`IMP101` is heuristic), so
-            // its heuristic sites are recorded and never compared.
-            if key.is_group() {
-                let members = key.members();
-                let joins: Vec<&BaselineKey> = key.meeting(&self.counts).collect();
-                if !joins.iter().any(|e| members.is_subset(&e.members())) {
-                    out.regressions.push(Regression {
-                        key: key.clone(),
-                        allowed: Tally::default(),
-                        found: cur,
-                        joins: joins.into_iter().cloned().collect(),
-                    });
-                }
-                continue;
-            }
-            let allowed = self.counts.get(key).copied().unwrap_or_default();
-            if allowed.exceeded_by(cur) {
-                out.regressions.push(Regression {
-                    key: key.clone(),
-                    allowed,
-                    found: cur,
-                    joins: Vec::new(),
-                });
-            }
-        }
+        let mut out = RatchetComparison {
+            regressions: self.regressions(current),
+            stale_entries: Vec::new(),
+        };
         for (key, &allowed) in &self.counts {
             let found = key.found_in(current);
             let (stale, within) = if key.is_group() {
@@ -1590,6 +1567,39 @@ impl RatchetBaseline {
                     allowed,
                     found,
                     within,
+                });
+            }
+        }
+        out
+    }
+
+    /// The regressions of [`Self::compare`]: the keys of `current` past their entries. Each key
+    /// looks up its own entry, and a group the entries of its rule sharing a module with it.
+    fn regressions(&self, current: &BTreeMap<BaselineKey, Tally>) -> Vec<Regression> {
+        let mut out = Vec::new();
+        for (key, &cur) in current {
+            // A group is held by its modules: its rule has one tier (`IMP101` is heuristic), so
+            // its heuristic sites are recorded and never compared.
+            if key.is_group() {
+                let members = key.members();
+                let joins: Vec<&BaselineKey> = key.meeting(&self.counts).collect();
+                if !joins.iter().any(|e| members.is_subset(&e.members())) {
+                    out.push(Regression {
+                        key: key.clone(),
+                        allowed: Tally::default(),
+                        found: cur,
+                        joins: joins.into_iter().cloned().collect(),
+                    });
+                }
+                continue;
+            }
+            let allowed = self.counts.get(key).copied().unwrap_or_default();
+            if allowed.exceeded_by(cur) {
+                out.push(Regression {
+                    key: key.clone(),
+                    allowed,
+                    found: cur,
+                    joins: Vec::new(),
                 });
             }
         }
@@ -1664,10 +1674,32 @@ impl RatchetBaseline {
         key_path: &dyn Fn(&Path) -> String,
     ) -> RatchetComparison {
         let cmp = self.compare(&self.counts_of(diags, key_path));
-        let regressed: BTreeSet<&BaselineKey> = cmp.regressions.iter().map(|r| &r.key).collect();
+        self.keep_regressed(diags, key_path, &cmp.regressions);
+        cmp
+    }
+
+    /// What [`Self::keep_regressions`] keeps of `diags`, the reports of one file: its entries
+    /// and the group entries decide, and no other file's entry is compared. The entries that
+    /// allow more than they match are listed by a comparison of the whole project only.
+    pub fn keep_file_regressions(
+        &self,
+        diags: &mut Vec<Diagnostic>,
+        key_path: &dyn Fn(&Path) -> String,
+    ) {
+        let regressions = self.regressions(&self.counts_of(diags, key_path));
+        self.keep_regressed(diags, key_path, &regressions);
+    }
+
+    /// Keep the reports of `diags` that a baseline never holds and those of the `regressions`.
+    fn keep_regressed(
+        &self,
+        diags: &mut Vec<Diagnostic>,
+        key_path: &dyn Fn(&Path) -> String,
+        regressions: &[Regression],
+    ) {
+        let regressed: BTreeSet<&BaselineKey> = regressions.iter().map(|r| &r.key).collect();
         diags
             .retain(|d| d.baseline_never || regressed.contains(&self.key_of(d, key_path(&d.path))));
-        cmp
     }
 
     /// The entries of this baseline that hold reports of `diags` that a baseline never holds

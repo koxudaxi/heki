@@ -753,7 +753,15 @@ impl LeftOutFile {
         let read = heki_ast::read_source(&path)
             .ok()
             .and_then(|source| {
-                parse_source(&path, &env.root, source, &env.layout, env.runtime).ok()
+                parse_source(
+                    &path,
+                    &env.root,
+                    source,
+                    &env.layout,
+                    env.runtime,
+                    &env.cfg.test_files,
+                )
+                .ok()
             })
             .map(|f| LeftOutFacts {
                 names: definitions(&f).map(str::to_owned).collect(),

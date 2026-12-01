@@ -125,6 +125,8 @@ pub struct ParsedFile {
     pub is_package: bool,
     /// [`ModuleLayout::root_is_package`] of the project.
     pub root_is_package: bool,
+    /// [`heki_effect::code_kind::is_test_module`] of the file under the project's pytest settings.
+    pub test_module: bool,
     pub source: String,
     pub semantic: SemanticModel,
     pub ir: ModuleIr,
@@ -151,6 +153,7 @@ impl ParsedFile {
             module_name: self.module_name.clone(),
             is_package: self.is_package,
             root_is_package: self.root_is_package,
+            test_module: self.test_module,
             content_hash: String::new(),
             semantic: &self.semantic,
             ir: &self.ir,
@@ -877,10 +880,12 @@ pub fn parse_source(
     source: String,
     layout: &ModuleLayout,
     runtime: RuntimeProfile,
+    tests: &heki_env::TestFiles,
 ) -> Result<ParsedFile, FileError> {
     let parsed =
         heki_ast::parse_module(&source).map_err(|errs| FileError::syntax(path, &source, &errs))?;
     let (rel, module_name, is_package) = module_identity(path, root, layout);
+    let test_module = heki_effect::code_kind::is_test_module(&rel, tests);
     let semantic = heki_semantic::analyze_module(&parsed, &source, runtime);
     let ir = heki_ir::build_module_ir(&parsed, &source, &semantic, runtime);
     Ok(ParsedFile {
@@ -889,6 +894,7 @@ pub fn parse_source(
         module_name,
         is_package,
         root_is_package: layout.root_is_package,
+        test_module,
         comments: parsed.comment_spans(),
         source,
         semantic,
@@ -1201,8 +1207,16 @@ impl Project {
                     Some(text) => Ok(text.clone()),
                     None => heki_ast::read_source(p).map_err(|e| FileError::unreadable(p, &e)),
                 };
-                source
-                    .and_then(|source| parse_source(p, &env.root, source, &env.layout, env.runtime))
+                source.and_then(|source| {
+                    parse_source(
+                        p,
+                        &env.root,
+                        source,
+                        &env.layout,
+                        env.runtime,
+                        &env.cfg.test_files,
+                    )
+                })
             })
             .collect();
         let mut files = Vec::new();
@@ -1279,12 +1293,15 @@ impl Project {
 
     /// Analyze the files with `cfg` from now on, as `heki check` would with that configuration
     /// in the same file: its catalog is rebuilt from its `[[ecosystem]]` entries. Returns the
-    /// configuration it replaces. `src` and `target-version` must stay as they were: the module
-    /// names and the parse follow them.
+    /// configuration it replaces. `src`, `target-version` and the pytest settings must stay as
+    /// they were: the module names, the parse and which files are test modules
+    /// ([`ParsedFile::test_module`]) follow them.
     pub fn set_config(&mut self, cfg: HekiConfig) -> Result<HekiConfig, ProjectError> {
         debug_assert!(
-            cfg.src == self.env.cfg.src && cfg.target_version == self.env.cfg.target_version,
-            "the module names and the parse follow `src` and `target-version`"
+            cfg.src == self.env.cfg.src
+                && cfg.target_version == self.env.cfg.target_version
+                && cfg.test_files == self.env.cfg.test_files,
+            "the module names, the parse and the test modules follow `src`, `target-version` and the pytest settings"
         );
         self.env.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
         Ok(std::mem::replace(&mut self.env.cfg, cfg))

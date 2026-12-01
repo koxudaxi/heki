@@ -917,7 +917,11 @@ fn local_premises(
             Some((path.clone(), *span)),
         );
     }
-    if cx.decls.call_rebound(&c.key.fqn()) {
+    // A candidate is production code (test code is left out).
+    if cx
+        .decls
+        .call_rebound(&c.key.fqn(), heki_effect::Asker::Production)
+    {
         push(
             "Not replaced",
             false,
@@ -2308,7 +2312,14 @@ impl Trial {
                 .map(|(i, text)| {
                     let at = self.files[i].at;
                     let path = &shared.project.files[at].path;
-                    let parsed = parse_source(path, &env.root, text, &env.layout, env.runtime);
+                    let parsed = parse_source(
+                        path,
+                        &env.root,
+                        text,
+                        &env.layout,
+                        env.runtime,
+                        &env.cfg.test_files,
+                    );
                     (at, parsed.expect("the file parsed before"))
                 })
                 .collect();
@@ -2609,7 +2620,15 @@ fn edited_file(
     let original = &indexed.project.files[at];
     let (text, map) = OffsetMap::apply(&original.source, edits);
     let env = &indexed.project.env;
-    let parsed = parse_source(&original.path, &env.root, text, &env.layout, env.runtime)?;
+    let parsed = parse_source(
+        &original.path,
+        &env.root,
+        text,
+        &env.layout,
+        env.runtime,
+        &env.cfg.test_files,
+    );
+    let parsed = parsed?;
     Ok((parsed, map))
 }
 

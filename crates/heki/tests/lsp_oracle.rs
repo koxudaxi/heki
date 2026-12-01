@@ -994,6 +994,10 @@ const EXACT_STAR: &str = "TIMEOUT = 1\n";
 const EXACT_STAR_REBINDING: &str = "TIMEOUT = 1\n\n\ndef fetch(url):\n    return url\n";
 const EXACT_FETCH_USE: &str =
     "from pkg import exact_fetch\n\n\nasync def serve():\n    exact_fetch.fetch(\"u\")\n";
+const EXACT_FETCH_PATCHED: &str = "from unittest import mock\n\nfrom pkg import exact_fetch\n\n\ndef fake(url):\n    return url\n\n\ndef test_fetch():\n    with mock.patch.object(exact_fetch, \"fetch\", fake):\n        pass\n";
+const EXACT_FETCH_UNPATCHED: &str = "from unittest import mock\n\nfrom pkg import exact_fetch\n\n\ndef fake(url):\n    return url\n\n\ndef test_fetch():\n    with mock.patch.object(exact_fetch, \"other\", fake):\n        pass\n";
+const EXACT_FETCH_TEST_USE: &str =
+    "from pkg import exact_fetch\n\n\nasync def test_serve():\n    exact_fetch.fetch(\"u\")\n";
 // A class whose module star-imports another module after it: the import binds the class's name
 // again once that module defines it, and may bind it to anything while the project has no such
 // module; an instance made through the name is then of either class, or of none heki knows.
@@ -1218,6 +1222,9 @@ const LOCKED_LIST_CLEAR: &str =
     "from pkg import locked_list\n\n\ndef clear() -> None:\n    locked_list.seen.clear()\n";
 const LOCKED_LIST_RUN: &str =
     "from pkg.locked_list import add\n\n\ndef run(line: str) -> None:\n    add(line)\n";
+// A thread class, and its subclass in another module whose `run` calls the appending function.
+const LOCKED_LIST_BASE: &str = "import threading\n\n\nclass Worker(threading.Thread):\n    pass\n";
+const LOCKED_LIST_FEED: &str = "from pkg.locked_list import add\nfrom pkg.locked_list_base import Worker\n\n\nclass Feeder(Worker):\n    def run(self):\n        add(\"fed\")\n";
 
 // A `finally` body awaiting a helper in another module that sleeps (`EFF118`), and a third module
 // calling the function holding the cleanup.
@@ -1940,6 +1947,76 @@ fn steps_exact_effects() -> Vec<Step> {
         )
         .present(&[("pkg/exact_fetch_use.py", "EFF101")])
         .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),
+        // A patch call binds the name again as an assignment does (`ModuleDecls::rebound_globals`
+        // through `attr_calls`), for the code of test modules alone when a test module patches
+        // it (`ModuleDecls::test_module`): the production call keeps its report until a
+        // production module patches the name.
+        Step::new(
+            "a test patches the function's name",
+            vec![Action::Create(
+                "tests/test_exact_fetch.py",
+                EXACT_FETCH_PATCHED.to_owned(),
+            )],
+        )
+        .present(&[("pkg/exact_fetch_use.py", "EFF101")])
+        .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a production module patches it too",
+            vec![Action::Create(
+                "pkg/exact_fetch_patch.py",
+                EXACT_FETCH_PATCHED.to_owned(),
+            )],
+        )
+        .present(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/exact_fetch_use.py", "EFF101")]),
+        Step::new(
+            "the production module stops patching it",
+            vec![save("pkg/exact_fetch_patch.py", EXACT_FETCH_UNPATCHED)],
+        )
+        .present(&[("pkg/exact_fetch_use.py", "EFF101")])
+        .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),
+        // A test's call of the name another test module patches depends on that module's patches
+        // (`ProjectDecls::rebound_in_tests`, compared as `DeclKeys::grown_globals`): the caller is
+        // checked again when the patch comes and goes, while the production call keeps its report.
+        Step::new(
+            "a test calls the function no test patches",
+            vec![
+                Action::Configure(CONFIG.replacen(
+                    "[tool.heki.lint]\n",
+                    "[tool.heki.lint]\nrelax-async-in-tests = false\n",
+                    1,
+                )),
+                save("tests/test_exact_fetch.py", EXACT_FETCH_UNPATCHED),
+                Action::Create(
+                    "tests/test_exact_fetch_use.py",
+                    EXACT_FETCH_TEST_USE.to_owned(),
+                ),
+            ],
+        )
+        .present(&[("tests/test_exact_fetch_use.py", "EFF101")])
+        .absent(&[("tests/test_exact_fetch_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "another test patches the function the test calls",
+            vec![save("tests/test_exact_fetch.py", EXACT_FETCH_PATCHED)],
+        )
+        .present(&[
+            ("tests/test_exact_fetch_use.py", "EFF101 [heuristic]"),
+            ("pkg/exact_fetch_use.py", "EFF101"),
+        ])
+        .absent(&[("tests/test_exact_fetch_use.py", "EFF101")]),
+        Step::new(
+            "the other test stops patching it",
+            vec![save("tests/test_exact_fetch.py", EXACT_FETCH_UNPATCHED)],
+        )
+        .present(&[("tests/test_exact_fetch_use.py", "EFF101")])
+        .absent(&[("tests/test_exact_fetch_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the test's call is removed",
+            vec![
+                Action::Delete("tests/test_exact_fetch_use.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
         Step::new(
             "a class's module star-imports a module the project does not have after the class",
             vec![
@@ -8168,7 +8245,9 @@ fn steps_eff115() -> Vec<Step> {
 /// thread writes the state holding the lock, whose helper takes the lock, and which starts the
 /// thread; the locked write's line, which the report shows, moves there too. Whether a module
 /// list cleared without the lock is reported comes from a third module, which starts or stops
-/// running the locked writer on a thread: neither the writer nor the guarded states change.
+/// running the locked writer on a thread: neither the writer nor the guarded states change. It
+/// also comes from a thread class's subclass whose `run` calls the writer, and from the base
+/// class in a module of its own, which stops or starts being a thread class.
 fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
@@ -8179,6 +8258,8 @@ fn steps_eff117() -> Vec<Step> {
         "        self._tick()\n",
     );
     let coroutine = LOCKED_BASE.replace("    def _tick(self):", "    async def _tick(self):");
+    let unthreaded_base = LOCKED_LIST_BASE.replace("(threading.Thread)", "");
+    let unfed = LOCKED_LIST_FEED.replace("        add(\"fed\")\n", "        print(\"fed\")\n");
     let on_thread = format!(
         "import threading\n\n{}",
         LOCKED_LIST_RUN.replace(
@@ -8247,6 +8328,29 @@ fn steps_eff117() -> Vec<Step> {
         Step::new(
             "it runs the writer directly again",
             vec![save("pkg/locked_list_run.py", LOCKED_LIST_RUN)],
+        )
+        .absent(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "the `run` of a subclass of a thread class in another module calls the locked writer",
+            vec![
+                Action::Create("pkg/locked_list_base.py", LOCKED_LIST_BASE.to_owned()),
+                Action::Create("pkg/locked_list_feed.py", LOCKED_LIST_FEED.to_owned()),
+            ],
+        )
+        .present(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "the base class stops being a thread class",
+            vec![save("pkg/locked_list_base.py", &unthreaded_base)],
+        )
+        .absent(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "it is a thread class again",
+            vec![save("pkg/locked_list_base.py", LOCKED_LIST_BASE)],
+        )
+        .present(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "the thread's `run` stops calling the locked writer",
+            vec![save("pkg/locked_list_feed.py", &unfed)],
         )
         .absent(&[("pkg/locked_list_clear.py", "EFF117")]),
     ]
@@ -11154,7 +11258,18 @@ fn handler_baseline(count: u32) -> String {
     )
 }
 
-/// A Ratchet baseline in the configuration applies to the editor too.
+/// [`handler_baseline`] of two calls, with an entry allowing one blocking call of `use` in
+/// `app/dup_user.py`.
+fn two_files_baseline() -> String {
+    format!(
+        "{}\n[[entries]]\npath = \"app/dup_user.py\"\nqualname = \"use\"\nrule_code = \"EFF101\"\ntarget = \"time.sleep\"\ncount = 1\n",
+        handler_baseline(2)
+    )
+}
+
+/// A Ratchet baseline in the configuration applies to the editor too. The diagnostics of a file
+/// follow its own entries whatever another file's entry matches: one that matches nothing, or
+/// fewer reports than its file has.
 fn steps_baseline() -> Vec<Step> {
     let configured = EDGE_CONFIG.replace(
         "[tool.heki.lint]",
@@ -11191,6 +11306,30 @@ fn steps_baseline() -> Vec<Step> {
         Step::new(
             "the baseline is repaired",
             vec![Action::Write("heki-baseline.toml", handler_baseline(2))],
+        )
+        .absent(&[("app/handler.py", "EFF101")])
+        .present(&[("app/dup_user.py", "EFF101")]),
+        Step::new(
+            "the baseline also records the blocking call of another file",
+            vec![Action::Write("heki-baseline.toml", two_files_baseline())],
+        )
+        .absent(&[("app/handler.py", "EFF101"), ("app/dup_user.py", "EFF101")]),
+        Step::new(
+            "the other file's blocking call goes: its entry matches nothing",
+            vec![save(
+                "app/dup/__init__.py",
+                &DUP_PACKAGE.replace("time.sleep(1)", "pass"),
+            )],
+        )
+        .absent(&[("app/handler.py", "EFF101"), ("app/dup_user.py", "EFF101")]),
+        Step::new(
+            "it comes back: the entry matches it again",
+            vec![save("app/dup/__init__.py", DUP_PACKAGE)],
+        )
+        .absent(&[("app/handler.py", "EFF101"), ("app/dup_user.py", "EFF101")]),
+        Step::new(
+            "the other file calls it twice: only its own reports pass its entry",
+            vec![save("app/dup_user.py", &format!("{DUP_USER}    two()\n"))],
         )
         .absent(&[("app/handler.py", "EFF101")])
         .present(&[("app/dup_user.py", "EFF101")]),
