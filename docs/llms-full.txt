@@ -5374,7 +5374,8 @@ Two independent questions decide whether heki offers the rewrite:
 ### Safety
 
 A rewrite keeps the program's behavior when the function returns an equal result or raises the
-same exception type, makes the same calls into other code in the same order, changes shared
+same exception type, makes the same calls into other code in the same order (also the
+`__eq__` and finalizers that builtin operations run), changes shared
 objects the same way, and ends the same way. Run time, memory, `id()` values, traceback line
 numbers, and the messages of builtin exceptions are not kept
 (observational equivalence):

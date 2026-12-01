@@ -73,6 +73,13 @@ Applied by `heki check --fix` only when proven safe, with the same obligations a
   `d = {**d, **other}` with an unknown mapping `other` is not rewritten;
 - an update that inserts several keys stops halfway when an insertion raises, where the display
   left `d` unchanged: it is not applied when an exception handler reads `d`;
+- copying `d` can compare the keys already in it with `__eq__`, and rebinding `d` releases the
+  values the new entries replaced in the old dict's order, where `d.update(...)` releases each as
+  it inserts the new one. The dict forms are applied only when every key heki can see entering
+  `d` is an `int` / `str` / `bytes` / `bool` / `float`, and, when the update inserts more than
+  one entry, every value too. Keys taken from a parameter or an unknown iterable
+  (`for k, v in items`) keep the display: they could be objects whose `__eq__` or finalizer runs
+  code;
 - `s |= t` grows the set's table in place, while `s = s | t` copies it into a new one, and the
   two can iterate the same elements in different orders (an `int` set in the same order in every
   run). The set form is applied only when every later use of the set just tests it (`x in s`,
