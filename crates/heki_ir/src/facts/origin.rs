@@ -205,6 +205,8 @@ pub struct ItemOrigins<'m> {
     /// Per function, the values whose object something in it may grow
     /// ([`FnIndex::grown_vars`]), decided once for all its questions.
     grown: RefCell<FxHashMap<FunctionId, Rc<FxHashSet<VarId>>>>,
+    /// Whether handing an object back to the caller may grow it ([`Self::of_returns`]).
+    returned_grows: bool,
     closure: Closure<Key, Fact>,
 }
 
@@ -214,7 +216,18 @@ impl<'m> ItemOrigins<'m> {
             ir,
             indexes: RefCell::new(FxHashMap::default()),
             grown: RefCell::new(FxHashMap::default()),
+            returned_grows: true,
             closure: Closure::new(),
+        }
+    }
+
+    /// The origins of what the module's functions return, as a call's result gives them to its
+    /// caller: a `return` lets no other code grow the object it hands back, since what the
+    /// caller then does with it is the caller's own code, which its own walk reads.
+    pub fn of_returns(ir: &'m ModuleIr) -> Self {
+        Self {
+            returned_grows: false,
+            ..Self::new(ir)
         }
     }
 
@@ -273,7 +286,7 @@ impl<'m> ItemOrigins<'m> {
             self.grown
                 .borrow_mut()
                 .entry(ix.f.id)
-                .or_insert_with(|| Rc::new(ix.grown_vars())),
+                .or_insert_with(|| Rc::new(ix.grown_vars_returning(self.returned_grows))),
         );
         grown.contains(&v)
     }

@@ -976,6 +976,9 @@ const HELD_PATCH_PAST_GUARD: &str =
     "def patch(obj, f) -> None:\n    object.__setattr__(obj, \"run\", f)\n";
 const HELD_PARTIAL: &str = "from pkg.held_defs import Holder\n\n\nasync def through_partial() -> None:\n    Holder().run()\n";
 const HELD_TABLE: &str = "from pkg.held_defs import TABLE\n\n\nasync def through_table(kind: str) -> None:\n    TABLE[kind]()\n";
+const PASSED_DEFS: &str = "def ordered(xs):\n    return sorted(set(xs))\n";
+const PASSED_DEFS_FIXED: &str = "def ordered(xs):\n    return [1, 2]\n";
+const PASSED_USE: &str = "import sqlite3\n\nfrom pkg.passed_defs import ordered\n\n\ndef each(conn: sqlite3.Connection, ids):\n    for i in ordered(ids):\n        conn.execute(\"SELECT ?\", (i,))\n";
 const ROWS_USE: &str = "from pkg.rows_db import authors, book\n\n\ndef each():\n    for r in authors():\n        book(r[0])\n";
 // The third module binds the base's method to another function: the call may run that
 // function instead. The base's class body binds it to another function on every path: the call
@@ -1564,6 +1567,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/exact_use.py", EXACT_USE),
         ("pkg/rows_db.py", ROWS_DB),
         ("pkg/rows_use.py", ROWS_USE),
+        ("pkg/passed_defs.py", PASSED_DEFS),
+        ("pkg/passed_use.py", PASSED_USE),
         ("pkg/factory_db.py", FACTORY_DB),
         ("pkg/factory_use.py", FACTORY_USE),
         ("pkg/made_models.py", MADE_MODELS),
@@ -3171,6 +3176,27 @@ fn steps_returned_rows() -> Vec<Step> {
         Step::new(
             "it returns its own query's rows again",
             vec![save("pkg/rows_db.py", ROWS_DB)],
+        )
+        .present(EXACT)
+        .absent(HEURISTIC),
+    ]
+}
+
+/// A loop over what a function of another module returns of its argument's items steps through
+/// the argument's (`ReturnFact::passed`): the report is exact while the function returns them.
+fn steps_passed_items() -> Vec<Step> {
+    const EXACT: &[(&str, &str)] = &[("pkg/passed_use.py", "EFF103")];
+    const HEURISTIC: &[(&str, &str)] = &[("pkg/passed_use.py", "EFF103 [heuristic]")];
+    vec![
+        Step::new(
+            "the function returns a constant list",
+            vec![save("pkg/passed_defs.py", PASSED_DEFS_FIXED)],
+        )
+        .present(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "it returns its argument's items again",
+            vec![save("pkg/passed_defs.py", PASSED_DEFS)],
         )
         .present(EXACT)
         .absent(HEURISTIC),
@@ -10874,6 +10900,7 @@ sessions!(editing, Session::start, {
     effect_index: steps_effect_index,
     exact_effects: steps_exact_effects,
     returned_rows: steps_returned_rows,
+    passed_items: steps_passed_items,
     returned_types: steps_returned_types,
     declared_types: steps_declared_types,
     held_functions_stores: steps_held_functions_stores,

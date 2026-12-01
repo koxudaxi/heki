@@ -1638,6 +1638,44 @@ fn returned_phis_of_calls_on_the_previous_value_are_walked_once() {
     );
 }
 
+/// A loop over the end of a long chain of values each fed through a project function returning
+/// its argument's items (`x1000 = same(x999) if flag else x999`): reading each call's argument
+/// charges the loop's budget and goes at most four such calls deep, so the origins of the loop
+/// pass the budget instead of reading the arguments of every call before each link again.
+#[test]
+fn origins_through_calls_returning_their_argument_pass_the_budget() {
+    let owners = [
+        "consumption::IterFlow",
+        "heki_rules::eff_rules::established_loop_calls",
+    ];
+    let found = check_past_budgets(1_000, &owners, |links| {
+        let mut lines = vec![
+            "import sqlite3".to_owned(),
+            String::new(),
+            String::new(),
+            "def same(xs):".to_owned(),
+            "    return list(xs)".to_owned(),
+            String::new(),
+            String::new(),
+            "def chain(conn: sqlite3.Connection, x0, flag):".to_owned(),
+        ];
+        for i in 1..=links {
+            let prev = i - 1;
+            lines.push(format!("    x{i} = same(x{prev}) if flag else x{prev}"));
+        }
+        lines.push(format!("    for i in x{links}:"));
+        lines.push("        conn.execute(\"SELECT ?\", (i,))".to_owned());
+        let p = Project::new(&format!("bounds_passed_items_chain_{links}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let certainties: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF103")
+        .map(|d| d["certainty"].as_str().unwrap())
+        .collect();
+    assert_eq!(certainties, vec!["heuristic"]);
+}
+
 /// One returned call handed the last 256 of a long chain of item reads (`z2000 = z1999[0]`) as
 /// the arguments of its 256 parameters: each argument walks the chain, so past the budget of
 /// walked values proportional to the source what the function returns is unknown, and nothing

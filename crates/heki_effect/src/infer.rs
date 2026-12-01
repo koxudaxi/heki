@@ -72,11 +72,49 @@ impl<'c> Passed<'c> {
         }
     }
 
+    /// A call passing `args` by position, unpacking from position `star_from`, and `kwargs`.
+    pub(crate) fn new(
+        args: &'c [VarId],
+        kwargs: &'c [(Option<String>, VarId)],
+        star_from: Option<u8>,
+    ) -> Self {
+        Self {
+            args,
+            kwargs,
+            star_from,
+            unknown: false,
+        }
+    }
+
     /// A call passing `args` by position and nothing else.
     fn positional(args: &'c [VarId]) -> Self {
         Self {
             args,
             ..Self::default()
+        }
+    }
+
+    /// The argument the call binds to the parameter at `position` of the callee (past a bound
+    /// receiver): the positional argument there, before any `*` unpacking; else, when nothing is
+    /// unpacked by position, a keyword argument for which `names_param` holds (a `**` mapping
+    /// could bind the parameter only where no written keyword does). `None` when the callee's
+    /// default may fill it.
+    pub(crate) fn bound_argument(
+        &self,
+        position: usize,
+        names_param: impl Fn(&str) -> bool,
+    ) -> Option<VarId> {
+        if self.unknown {
+            return None;
+        }
+        match self.star_from {
+            Some(s) if position >= usize::from(s) => None,
+            _ if position < self.args.len() => Some(self.args[position]),
+            Some(_) => None,
+            None => self
+                .kwargs
+                .iter()
+                .find_map(|(name, v)| names_param(name.as_deref()?).then_some(*v)),
         }
     }
 
@@ -1437,12 +1475,7 @@ impl HandedArgs {
     }
 
     pub(crate) fn passed(&self) -> Passed<'_> {
-        Passed {
-            args: &self.args,
-            kwargs: &self.kwargs,
-            star_from: self.star_from,
-            unknown: false,
-        }
+        Passed::new(&self.args, &self.kwargs, self.star_from)
     }
 
     /// The callable a call of a `functools.partial` object calls, and what it passes it: the

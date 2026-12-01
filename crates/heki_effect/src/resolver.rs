@@ -69,7 +69,7 @@ pub use fields::{
 pub use forwarded::{ForwardedReturn, ForwardingCall};
 pub use handed::{CalledItem, CalledMember, HandingCall};
 pub(crate) use handed::{own_params, sole_param};
-pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
+pub use returns::{CallItems, NoItems, PassedArgument, PassedItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
 pub use sym_paths::{MAX_PATH_SEGMENTS, PathBase, PathReads, PathSegment, SymPath, SymPaths};
 pub(crate) use type_names::type_expression_text;

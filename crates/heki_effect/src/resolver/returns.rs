@@ -53,6 +53,32 @@ pub struct ReturnFact {
     /// of that attribute bind, which the whole project decides ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_attr: Option<Box<str>>,
+    /// The parameter whose items every return gives, and how ([`PassedItems`]): what a call
+    /// returns of them are those of the argument it binds to that parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed: Option<PassedItems>,
+}
+
+/// Items of a positional parameter that a function returns ([`ReturnFact::passed`]): `return
+/// sorted(set(xs))`, `return [f(x) for x in xs]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassedItems {
+    /// The parameter's position, a method's receiver included.
+    pub param: u8,
+    /// Some of the parameter's items may be left out, by a filter or by a return giving none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dropped: bool,
+    /// Only their count follows the parameter's: one item for each of its items.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub counted: bool,
+}
+
+/// The argument a call binds to the parameter whose items the callee returns, and how the
+/// callee reads them ([`NoItems::Passed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassedArgument {
+    pub argument: VarId,
+    pub items: PassedItems,
 }
 
 /// Items whose number the data decides ([`ReturnFact::items`], [`CallItems`]).
@@ -89,6 +115,9 @@ pub enum NoItems {
     NotFollowed,
     /// A library call the catalog does not size.
     Unsized,
+    /// A project call returning items of the argument it is passed ([`ReturnFact::passed`]):
+    /// the argument's origins are the result's.
+    Passed(PassedArgument),
 }
 
 /// The most passes deciding a module's return facts ([`ReturnFacts::in_passes`]): a function
@@ -110,6 +139,7 @@ impl TypeCtx<'_> {
         def: &dyn Fn(VarId) -> Option<&'i Inst>,
         inst: &'i Inst,
         returned: &dyn Fn(&FuncKey) -> Option<ReturnedItems>,
+        passed_items: &dyn Fn(&FuncKey) -> Option<PassedItems>,
     ) -> Result<CallItems, NoItems> {
         let (mut called, mut passed) = match &inst.kind {
             InstKind::Call {
@@ -151,7 +181,12 @@ impl TypeCtx<'_> {
             };
             let symbol = match callee {
                 Callee::External(symbol) => symbol,
-                Callee::Project(keys, _) => return project_items(&keys, returned),
+                Callee::Project(keys, binds_recv) => {
+                    return project_items(&keys, returned).map_err(|no| {
+                        self.passed_argument(&keys, binds_recv, passed.passed(), passed_items)
+                            .map_or(no, NoItems::Passed)
+                    });
+                }
                 Callee::TooMany(_) | Callee::Unresolved => return Err(NoItems::NotFollowed),
             };
             let entry = self.catalog(&symbol).ok_or(NoItems::Unsized)?;
@@ -180,7 +215,46 @@ impl TypeCtx<'_> {
         inst: &'i Inst,
     ) -> Result<CallItems, NoItems> {
         let project = self.project;
-        self.call_items(types, def, inst, &|key| returned_items(project, key))
+        self.call_items(
+            types,
+            def,
+            inst,
+            &|key| returned_items(project, key),
+            &|key| project.function_decl(key)?.returns.as_ref()?.passed,
+        )
+    }
+
+    /// The argument `passed` binds to the parameter whose items every one of the project
+    /// functions `keys` returns (`passed_items`), when they agree on it and on how they read it;
+    /// `binds_recv` when the call binds a receiver to each but a static method.
+    fn passed_argument(
+        &self,
+        keys: &[FuncKey],
+        binds_recv: bool,
+        passed: crate::infer::Passed<'_>,
+        passed_items: &dyn Fn(&FuncKey) -> Option<PassedItems>,
+    ) -> Option<PassedArgument> {
+        let mut agreed: Option<(PassedItems, usize)> = None;
+        let mut decls = Vec::with_capacity(keys.len());
+        for key in keys {
+            let decl = self.project.function_decl(key)?;
+            let items = passed_items(key)?;
+            let binds = binds_recv && !decl.is_staticmethod;
+            let this = (
+                items,
+                usize::from(items.param).checked_sub(usize::from(binds))?,
+            );
+            if *agreed.get_or_insert(this) != this {
+                return None;
+            }
+            decls.push(decl);
+        }
+        let (items, position) = agreed?;
+        let param = usize::from(items.param);
+        let argument = passed.bound_argument(position, |name| {
+            decls.iter().all(|d| d.keyword_param(name) == Some(param))
+        })?;
+        Some(PassedArgument { argument, items })
     }
 
     /// The `functools.partial` object this function makes that `v` holds ([`Partial::of`]).
@@ -495,9 +569,10 @@ pub(super) fn record_return_facts(
     decls: &mut ModuleDecls,
     kb: &EffectiveEcosystemKb,
 ) {
-    let origins = ItemOrigins::new(input.ir);
+    let origins = ItemOrigins::of_returns(input.ir);
     let mut candidates: FxHashMap<&str, Vec<Returns>> = FxHashMap::default();
     let mut ruled_out: Vec<&str> = Vec::new();
+    let mut passed: FxHashMap<&str, Option<PassedItems>> = FxHashMap::default();
     for f in input
         .ir
         .functions
@@ -508,11 +583,25 @@ pub(super) fn record_return_facts(
             Some(returns) => candidates.entry(&f.qualname).or_default().push(returns),
             None => ruled_out.push(&f.qualname),
         }
+        let this = returned_param_items(&origins, decls, f);
+        passed
+            .entry(&f.qualname)
+            .and_modify(|agreed| {
+                if *agreed != this {
+                    *agreed = None;
+                }
+            })
+            .or_insert(this);
     }
     for q in ruled_out {
         candidates.remove(q);
     }
     let mut decided: FxHashMap<&str, ReturnFact> = FxHashMap::default();
+    for (qualname, items) in passed {
+        if let Some(items) = items {
+            decided.entry(qualname).or_default().passed = Some(items);
+        }
+    }
     // Written with the other facts once they are decided: what a call of a method gives depends
     // on the project's stores and subclasses, which the module's own declarations do not see.
     for (qualname, attr) in returned_self_attrs(input, decls) {
@@ -788,6 +877,45 @@ fn returned_values(decls: &ModuleDecls, f: &IrFunction) -> Option<Vec<VarId>> {
     (!values.is_empty()).then_some(values)
 }
 
+/// The items of one parameter every `return` of `f` gives ([`ReturnFact::passed`]), when calling
+/// `f` runs its body and gives what it returns: each returned value's items all come from that
+/// positional parameter ([`ItemOrigins::of_value`]), read the same way, or the value has none (an
+/// empty display, which leaves the parameter's items out).
+fn returned_param_items(
+    origins: &ItemOrigins<'_>,
+    decls: &ModuleDecls,
+    f: &IrFunction,
+) -> Option<PassedItems> {
+    let budget = Budget::of_function("heki_effect::resolver::returns", f);
+    let mut agreed: Option<PassedItems> = None;
+    let mut none_returned = false;
+    for value in returned_values(decls, f)? {
+        let Answer::Known(found) = origins.of_value(&budget, f.id, value) else {
+            return None;
+        };
+        none_returned |= found.is_empty();
+        for o in found {
+            let ItemSource::Param(param) = o.source else {
+                return None;
+            };
+            let positional = (f.params.get(usize::from(param)))
+                .is_some_and(|p| !p.is_vararg && !p.is_kwarg && !p.kw_only);
+            (o.function == f.id && positional).then_some(())?;
+            let this = PassedItems {
+                param,
+                dropped: o.dropped,
+                counted: o.carries == heki_ir::Carries::Count,
+            };
+            if *agreed.get_or_insert(this) != this {
+                return None;
+            }
+        }
+    }
+    let mut items = agreed?;
+    items.dropped |= none_returned;
+    (!(items.dropped && items.counted)).then_some(items)
+}
+
 /// The calls the items of the values one definition returns come from.
 struct Returns {
     calls: Vec<ReturnedCall>,
@@ -1000,7 +1128,11 @@ impl<'f> ReturnFacts<'_, 'f> {
             .fixed_call_items(&types, &def, inst)
             .is_none()
             .then_some(())?;
-        let called = self.cx.call_items(&types, &def, inst, returned).ok()?;
+        // Pass 1 follows no project call to the argument it is passed.
+        let called = self
+            .cx
+            .call_items(&types, &def, inst, returned, &|_| None)
+            .ok()?;
         called
             .items
             .read_through(call.text, call.dropped, call.counted)
