@@ -1117,7 +1117,10 @@ impl EcosystemEntry {
     ) -> Option<&ArgCase> {
         self.cases.iter().find(|case| {
             arg(case.arg, case.param.as_deref()).is_some_and(|fact| {
-                let uri = case.uri.as_deref().and_then(|keyword| arg(None, Some(keyword)));
+                let uri = case
+                    .uri
+                    .as_deref()
+                    .and_then(|keyword| arg(None, Some(keyword)));
                 case.holds(&fact, uri.as_ref().is_some_and(sqlite::turns_uri_on))
             })
         })
@@ -7619,7 +7622,10 @@ mod tests {
                         || case.sqlite_database.is_some(),
                     "{symbol}"
                 );
-                assert!(case.uri.is_none() || case.sqlite_database.is_some(), "{symbol}");
+                assert!(
+                    case.uri.is_none() || case.sqlite_database.is_some(),
+                    "{symbol}"
+                );
                 assert!(
                     case.effects.is_some() || case.return_type.is_some() || case.emits.is_some(),
                     "{symbol}"

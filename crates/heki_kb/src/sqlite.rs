@@ -64,25 +64,46 @@ fn uri_opens(uri: &[u8]) -> SqliteOpens {
     let Some((path, options)) = split_uri(uri) else {
         return SqliteOpens::Other;
     };
-    let mut memory = false;
+    // The access `sqlite3.connect` opens with: read, write, and create.
+    let mut access = READ_WRITE | CREATE;
     let mut vfs = None;
-    // The options apply in order: a later `mode` replaces an earlier one.
+    // The options apply in order: a later `mode` replaces an earlier one, and may not ask for
+    // more access than the one before it leaves (`mode=ro&mode=rwc` is rejected).
     for (name, value) in &options {
         match (name.as_slice(), value.as_slice()) {
             (b"vfs", _) => vfs = Some(value.as_slice()),
-            (b"mode", b"memory") => memory = true,
-            (b"mode", b"ro" | b"rw" | b"rwc") => memory = false,
+            (b"mode", mode) => match access_mode(mode) {
+                Some(mode) if mode & !MEMORY <= access => access = mode,
+                _ => return SqliteOpens::Other,
+            },
             (b"cache", b"shared" | b"private") => {}
-            (b"mode" | b"cache", _) => return SqliteOpens::Other,
+            (b"cache", _) => return SqliteOpens::Other,
             _ => {}
         }
     }
     match vfs {
         Some(b"memdb") => SqliteOpens::Memory,
         Some(_) => SqliteOpens::Other,
-        None if memory || path == b":memory:" => SqliteOpens::Memory,
+        None if access & MEMORY != 0 || path == b":memory:" => SqliteOpens::Memory,
         None if path.is_empty() => SqliteOpens::Other,
         None => SqliteOpens::Disk,
+    }
+}
+
+// The open flags a URI's `mode` sets (`SQLITE_OPEN_READONLY`, `_READWRITE`, `_CREATE`, `_MEMORY`).
+const READ_ONLY: u32 = 0x1;
+const READ_WRITE: u32 = 0x2;
+const CREATE: u32 = 0x4;
+const MEMORY: u32 = 0x80;
+
+/// The open flags of a `mode` option's value; `None` for a value SQLite rejects.
+fn access_mode(value: &[u8]) -> Option<u32> {
+    match value {
+        b"ro" => Some(READ_ONLY),
+        b"rw" => Some(READ_WRITE),
+        b"rwc" => Some(READ_WRITE | CREATE),
+        b"memory" => Some(MEMORY),
+        _ => None,
     }
 }
 
@@ -127,7 +148,10 @@ fn split_uri(uri: &[u8]) -> Option<(Vec<u8>, UriOptions)> {
         let c = match decoded {
             Some(0) => {
                 at += 2;
-                while uri.get(at).is_some_and(|&c| c != b'#' && !ends_part(part, c)) {
+                while uri
+                    .get(at)
+                    .is_some_and(|&c| c != b'#' && !ends_part(part, c))
+                {
                     at += 1;
                 }
                 continue;
@@ -194,6 +218,9 @@ mod tests {
             ("file:normal.db?app_mode=memory", false, Disk),
             ("file:x.db?mode=memory&mode=rwc", true, Disk),
             ("file:x.db?mode=rwc&mode=memory", true, Memory),
+            ("file:x.db?mode=memory&mode=ro&mode=rwc", true, Other),
+            ("file:x.db?mode=ro&mode=rwc", true, Other),
+            ("file:x.db?mode=rw&mode=ro", true, Disk),
             ("file:x.db?MODE=memory", true, Disk),
             ("file:x.db?mode=MEMORY", true, Other),
             ("file:%3Amemory%3A", true, Memory),
