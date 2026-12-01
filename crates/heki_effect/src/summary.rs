@@ -6968,6 +6968,12 @@ impl<'a> Extractor<'a> {
         specials: &[heki_ir::SpecialMethods],
         span: Span,
     ) -> Vec<SpecialCall> {
+        // `a, b = x` is lowered to subscripts of `x`, but Python iterates `x` instead.
+        if let Some(InstKind::SubscriptLoad { index, .. }) = kind
+            && crate::consumption::is_unpacking(self.shape, *index, span)
+        {
+            return Vec::new();
+        }
         let args = special_method_args(kind);
         let mut calls = Vec::new();
         for s in specials {

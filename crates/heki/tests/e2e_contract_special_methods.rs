@@ -107,6 +107,14 @@ class Plain(Base):
     __hash__ = None
 
 
+class Pair(Base):
+    def __iter__(self):
+        return iter(self.other)
+
+    def __getitem__(self, key):
+        return self.records[key]
+
+
 class Held(Base):
     def __init__(self, records):
         super().__init__(records)
@@ -162,6 +170,7 @@ const SITE: &str = r#"from pkg.core import (
     Listed,
     Logged,
     Opened,
+    Pair,
     Parser,
     Plain,
     Quiet,
@@ -317,6 +326,15 @@ def mixed(x: Resolver | list) -> int:
     return len(x)
 
 
+def unpacked(p: Pair):
+    a, b = p
+    return a
+
+
+def indexed(p: Pair):
+    return p[0]
+
+
 def listed(values: Listed, item) -> bool:
     return item in values
 
@@ -384,16 +402,17 @@ fn an_effect_boundary_follows_the_special_methods_operations_run() {
         "special_methods_boundary",
         "[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.site\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"Base.records\"]\n",
     );
-    // Not followed: iteration (`looped`, `comprehended`, `consumed`, `in` on a class without
-    // `__contains__`, and `rows[0]` on a class with only `__iter__`, which raises) and the
-    // reflected `__gt__` that `5 < k` runs after `int.__lt__` returns `NotImplemented`.
+    // Not followed: iteration (`looped`, `comprehended`, `consumed`, `unpacked`, `in` on a
+    // class without `__contains__`, and `rows[0]` on a class with only `__iter__`, which
+    // raises) and the reflected `__gt__` that `5 < k` runs after `int.__lt__` returns
+    // `NotImplemented`.
     assert_eq!(
         reported(&p),
         expected(
             "EFF201",
             &[
                 "gate", "sized", "tested", "negated", "equal", "unequal", "contains", "item",
-                "deleted", "entered", "exited", "either", "guarded",
+                "indexed", "deleted", "entered", "exited", "either", "guarded",
             ]
         )
     );
