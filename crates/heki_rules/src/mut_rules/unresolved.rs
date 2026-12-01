@@ -30,9 +30,6 @@ pub(super) fn mut205(
     named: &NamedMembers<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    if !cx.selection.is_enabled("MUT205") {
-        return;
-    }
     let strict = strict_rules(rules, |r| r.report_unresolved);
     if strict.is_empty() {
         return;
