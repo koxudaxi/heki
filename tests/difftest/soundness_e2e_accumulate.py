@@ -239,9 +239,9 @@ def set_or_list(items):
     return s
 
 
-def set_or_parenthesized(items):
+def set_or_parenthesized(n):
     s = set()
-    for g in items:
+    for g in range(n):
         s = (s | {g})
     return len(s)
 
@@ -454,10 +454,10 @@ def local_holder(n):
     return holder.text
 
 
-def set_or_built(items):
+def set_or_built(n):
     """The right operand is built by a call: `|=` inserts its elements in the same order."""
     s = set()
-    for g in items:
+    for g in range(n):
         s = s | set([g, -g])
     return len(s), -1 in s
 
@@ -480,10 +480,10 @@ class Encoder:
 # OPT102 on a set: `s |= t` grows the set in place, `s | t` builds a new one, and
 # the two can iterate in different orders
 # ==============================================================================
-def set_only_tested(items):
+def set_only_tested(n):
     """`in`, `len`, truthiness, `==` with a set, and `del` never see the order."""
     s = set()
-    for g in items:
+    for g in range(n):
         s = s | {g}
     facts = (len(s), bool(s), not s, s == {0, 1}, s != {2})
     hits = 0
@@ -498,11 +498,11 @@ def set_only_tested(items):
     return facts, hits
 
 
-def set_tested_in_loop(items):
+def set_tested_in_loop(n):
     """A de-duplicating loop tests the set while it grows."""
     seen = set()
     out = []
-    for g in items:
+    for g in range(n):
         if g % 3 in seen:
             continue
         seen = seen | {g % 3}
@@ -510,10 +510,10 @@ def set_tested_in_loop(items):
     return out
 
 
-def set_two_writes(items):
+def set_two_writes(n):
     """Two accumulations and set operators on exact sets: every value is only tested."""
     s = set()
-    for g in items:
+    for g in range(n):
         if g % 2:
             s = s | {g}
         else:
@@ -522,6 +522,67 @@ def set_two_writes(items):
     both = s & {1, -2}
     return len(s), len(both), 1 in s
 
+
+
+def set_of_strings():
+    """`str` elements: comparing two runs no code."""
+    s = set()
+    for name in ("a", "b", "a"):
+        s = s | {name}
+    return len(s), "a" in s
+
+
+def set_of_parameter_elements(items):
+    """Elements of unknown kinds: `s | t` and `s |= t` probe different tables, so they can
+    compare different pairs with `__eq__`."""
+    s = set()
+    for g in items:
+        s = s | {g}
+    return len(s)
+
+
+def set_started_from_parameter(items, n):
+    """The loop adds `int` values to a set that starts with elements of unknown kinds."""
+    s = set(items)
+    for i in range(n):
+        s = s | {i}
+    return len(s)
+
+
+def set_given_object_by_add(obj, n):
+    """`.add` puts an element of unknown kind into the set before the loop."""
+    s = {0}
+    s.add(obj)
+    for i in range(n):
+        s = s | {i}
+    return len(s)
+
+
+def set_merged_with_changed_operand(obj, n):
+    """The right operand gets an element of unknown kind after it is built."""
+    t = {0}
+    t.add(obj)
+    s = set()
+    for _ in range(n):
+        s = s | t
+    return len(s)
+
+
+class Code(int):
+    """An `int` subclass whose `__eq__` runs code."""
+
+    def __eq__(self, other):
+        return int(self) == int(other)
+
+    __hash__ = int.__hash__
+
+
+def set_of_int_subclass(n):
+    """Elements built by a subclass of `int`."""
+    s = set()
+    for i in range(n):
+        s = s | {Code(i)}
+    return len(s)
 
 def set_returned(items):
     s = set()
@@ -695,7 +756,7 @@ def main() -> int:
             run(merge_with_comment, items),
             run(Collector().collect, n),
             run(local_holder, n),
-            run(set_or_built, items),
+            run(set_or_built, n),
             run(Encoder().encode, n),
             run(key_not_simple_text, items),
             run(constant_key, items),
@@ -711,7 +772,7 @@ def main() -> int:
             run(conditional_key, items),
             run(dict_or, items),
             run(set_or_list, items),
-            run(set_or_parenthesized, items),
+            run(set_or_parenthesized, n),
             run(int_flags, items),
             run(int_or, n),
             run(merge_other_first, [{"k": i} for i in items]),
@@ -730,9 +791,15 @@ def main() -> int:
             run(Report().render, items),
             run(capped_by_test, [b"ab"] * n),
             run(element_attributes, items),
-            run(set_only_tested, items),
-            run(set_tested_in_loop, items),
-            run(set_two_writes, items),
+            run(set_only_tested, n),
+            run(set_tested_in_loop, n),
+            run(set_two_writes, n),
+            run(set_of_strings),
+            run(set_of_parameter_elements, items),
+            run(set_started_from_parameter, items, n),
+            run(set_given_object_by_add, object(), n),
+            run(set_merged_with_changed_operand, object(), n),
+            run(set_of_int_subclass, n),
             run(set_returned, items),
             run(set_sorted, items),
             run(set_iterated, items),

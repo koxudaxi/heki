@@ -359,8 +359,8 @@ fn opt101_opt102_positives_are_safe_unconditional_with_exact_edits() {
         (
             "pos_dict_effects",
             OptRule::Opt102,
-            "d = {**d, key_of(i): val_of(i)}",
-            "d.update({key_of(i): val_of(i)})",
+            "d = {**d, len([key_of(i)]): val_of(i)}",
+            "d.update({len([key_of(i)]): val_of(i)})",
         ),
         (
             "pos_set_union",
@@ -579,8 +579,7 @@ fn opt102_forms() {
     let reunpack = "def f(items):\n    d = {}\n    for k in items:\n        d = {**d, k: 1, **d}\n    return d\n";
     let c = &analyze(reunpack)[0];
     assert!(is_disproved(status(c, K::DictUnpackLeading)));
-    let dict_or =
-        "def f(items):\n    d = {}\n    for k in items:\n        d = d | {k: 1}\n    return d\n";
+    let dict_or = "def f(items):\n    d = {}\n    for k in range(len(items)):\n        d = d | {k: 1}\n    return d\n";
     let fixed = apply(dict_or, analyze(dict_or)[0].fix().unwrap());
     assert!(fixed.contains("d |= {k: 1}"), "{fixed}");
 }

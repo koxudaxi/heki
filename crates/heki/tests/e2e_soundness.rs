@@ -355,6 +355,8 @@ const COPIED_102: &[(&str, V)] = &[("OPT102", V::Blocked(COPY_COMPARES))];
 
 const RELEASED_102: &[(&str, V)] = &[("OPT102", V::Blocked(RELEASED_IN_OLD_ORDER))];
 
+const SET_COPIED_102: &[(&str, V)] = &[("OPT102", V::Blocked(SET_COPY_COMPARES))];
+
 const ACCUMULATE: &[Expect] = &[
     ("trailing_comma", &[("OPT101", V::Fix(&[ONE]))]),
     ("starred", &[("OPT101", V::Fix(&["x.extend([*row])"]))]),
@@ -522,6 +524,14 @@ const ACCUMULATE: &[Expect] = &[
             ("OPT102", V::Fix(&["s |= {-g}"])),
         ],
     ),
+    ("set_of_strings", &[("OPT102", V::Fix(&["s |= {name}"]))]),
+    // Elements `s | t` and `s |= t` may compare with `__eq__`: of no tracked kind, or put into
+    // the set or the right operand by a constructor or a method.
+    ("set_of_parameter_elements", SET_COPIED_102),
+    ("set_started_from_parameter", SET_COPIED_102),
+    ("set_given_object_by_add", SET_COPIED_102),
+    ("set_merged_with_changed_operand", SET_COPIED_102),
+    ("set_of_int_subclass", SET_COPIED_102),
     (
         "set_returned",
         &[(
@@ -1223,8 +1233,9 @@ fn deque_rules() {
 const PARTLY_UPDATED: &str = "ExceptionStateSafe(update): an insertion that raises would leave";
 const REGROUPED: &str = "EvalOrderPreserved(update): ";
 
-const COPY_COMPARES: &str =
-    "EvalOrderPreserved(copy): copying `d` may compare its keys with `__eq__`";
+const COPY_COMPARES: &str = "EvalOrderPreserved(copy): copying `d` and updating it in place may compare different pairs of keys";
+
+const SET_COPY_COMPARES: &str = "EvalOrderPreserved(copy): copying `s` and updating it in place may compare different pairs of elements";
 
 const RELEASED_IN_OLD_ORDER: &str =
     "EvalOrderPreserved(release): updating `d` in place releases each replaced value";
@@ -1483,6 +1494,10 @@ const COUNTEREXAMPLES: &[Expect] = &[
         &[("OPT102", V::Blocked(RELEASED_IN_OLD_ORDER))],
     ),
     (
+        "cx_set_copy_compares_other_elements",
+        &[("OPT102", V::Blocked(SET_COPY_COMPARES))],
+    ),
+    (
         "cx_set_iterated_after_growth",
         &[(
             "OPT102",
@@ -1618,7 +1633,7 @@ fn counterexamples_found_in_m8_stay_unrewritten() {
     let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
     assert!(stderr.contains("Fixed 0 issue(s)"), "{stderr}");
     assert_eq!(p.read("cases.py"), original);
-    assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 54/54"));
+    assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 55/55"));
 }
 
 // ======================================================================== module-level facts

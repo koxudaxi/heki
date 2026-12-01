@@ -893,23 +893,44 @@ def old_or_replaced_values_released_in_old_order():
 # OPT102 (default `--fix`): `s |= t` grows the set's table in place, `s | t` copies it into a
 # new one, and the two can iterate in different orders (int hashes are not randomized)
 # ------------------------------------------------------------------------------
-SET_ORDER_ITEMS = [
-    255, 433, 481, 258, 201, 301, 436, 17, 245, 124, 380, 408, 206, 212, 340, 88, 187, 280, 451, 359
-]
-
-
-def cx_set_iterated_after_growth(xs):
+def cx_set_iterated_after_growth():
     s = set()
-    for x in xs:
+    for x in (255, 433, 481, 258, 201, 301, 436, 17, 245, 124, 380, 408, 206, 212, 340, 88, 187):
         s = s | {x}
     return [v for v in s]
 
 
-def old_set_iterated_after_growth(xs):
+def old_set_iterated_after_growth():
     s = set()
-    for x in xs:
+    for x in (255, 433, 481, 258, 201, 301, 436, 17, 245, 124, 380, 408, 206, 212, 340, 88, 187):
         s |= {x}
     return [v for v in s]
+
+
+# ------------------------------------------------------------------------------
+# OPT102 (default `--fix`): `s | t` inserts the elements of `t` into a copy of `s` without the
+# slot a removed element left, `s |= t` into `s` itself, and the two compare different pairs
+# ------------------------------------------------------------------------------
+def cx_set_copy_compares_other_elements():
+    CollidingKey.armed = False
+    items = [CollidingKey() for _ in range(5)]
+    s = set(items)
+    s.discard(items[0])
+    CollidingKey.armed = True
+    for _ in range(1):
+        s = s | {items[3]}
+    return len(s)
+
+
+def old_set_copy_compares_other_elements():
+    CollidingKey.armed = False
+    items = [CollidingKey() for _ in range(5)]
+    s = set(items)
+    s.discard(items[0])
+    CollidingKey.armed = True
+    for _ in range(1):
+        s |= {items[3]}
+    return len(s)
 
 
 # ------------------------------------------------------------------------------
@@ -1278,7 +1299,12 @@ def main() -> int:
         (
             cx_set_iterated_after_growth,
             old_set_iterated_after_growth,
-            lambda f: f(SET_ORDER_ITEMS),
+            lambda f: f(),
+        ),
+        (
+            cx_set_copy_compares_other_elements,
+            old_set_copy_compares_other_elements,
+            lambda f: f(),
         ),
         (cx_rebuilt_container_changed, old_rebuilt_container_changed, lambda f: f(5)),
         (

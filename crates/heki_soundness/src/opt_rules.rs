@@ -870,6 +870,11 @@ fn established(evidence: &str) -> ObligationStatus {
     }
 }
 
+/// Every kind in `kinds` is an `int` / `str` / `bytes` / `bool` / `float` (`None`: unknown).
+fn only_scalars(kinds: Option<KindMask>) -> bool {
+    kinds.is_some_and(|m| m.is_subset_of(KindMask::scalar()))
+}
+
 fn blocked(blocker: impl Into<String>) -> ObligationStatus {
     ObligationStatus::Blocked {
         blocker: blocker.into(),
@@ -1359,13 +1364,11 @@ impl<'a, 'c> Rules<'a, 'c> {
         self.ck.ob(K::ExceptionStateSafe, "update", status)
     }
 
-    /// `EvalOrderPreserved(copy)` and `EvalOrderPreserved(release)`: building the new dict
-    /// inserts the accumulator's keys into a new table one by one unless CPython clones the
-    /// table, comparing keys of one hash with `__eq__`, and rebinding the name releases the old
-    /// dict and with it the values the new entries replaced, in the old dict's order. Updating
-    /// in place compares none of the keys already there and releases each replaced value as it
-    /// inserts the new one. Both run the same code when every key of the merged dict is a
-    /// scalar, and every value too unless the update inserts one entry.
+    /// `EvalOrderPreserved(copy)` and `EvalOrderPreserved(release)` of the dict forms:
+    /// rebinding the name releases the old dict and with it the values the new entries
+    /// replaced, in the old dict's order, while updating in place releases each replaced value
+    /// as it inserts the new one. Both release the same way unless a value is not a scalar and
+    /// the update inserts more than one entry.
     fn copy_and_release(
         &self,
         name: &str,
@@ -1373,24 +1376,14 @@ impl<'a, 'c> Rules<'a, 'c> {
         merged: VarId,
         one_insertion: bool,
     ) -> [ProofObligation; 2] {
-        let (keys, values) = match self.cx().contents_of(after, merged) {
-            ElemKinds::Entries { keys, values } => (Some(keys), values),
-            _ => (None, None),
-        };
-        let scalar =
-            |kinds: Option<KindMask>| kinds.is_some_and(|m| m.is_subset_of(KindMask::scalar()));
-        let copy = if scalar(keys) {
-            established(
-                "every key is an `int` / `str` / `bytes` / `bool` / `float`: comparing two runs no code",
-            )
-        } else {
-            blocked(format!(
-                "copying `{name}` may compare its keys with `__eq__`, which updating it in place does not: its keys are not known to be `int` / `str` / `bytes` / `bool` / `float` values"
-            ))
+        let contents = self.cx().contents_of(after, merged);
+        let values = match contents {
+            ElemKinds::Entries { values, .. } => values,
+            _ => None,
         };
         let release = if one_insertion {
             established("one insertion replaces at most one value")
-        } else if scalar(values) {
+        } else if only_scalars(values) {
             established(
                 "every value is an `int` / `str` / `bytes` / `bool` / `float`: releasing one runs no finalizer",
             )
@@ -1400,9 +1393,32 @@ impl<'a, 'c> Rules<'a, 'c> {
             ))
         };
         [
-            self.ck.ob(K::EvalOrderPreserved, "copy", copy),
+            self.copy_compares_no_code(name, "key", contents),
             self.ck.ob(K::EvalOrderPreserved, "release", release),
         ]
+    }
+
+    /// `EvalOrderPreserved(copy)`: `x = x | ...` and `{**x, ...}` insert into a new table built
+    /// from `x`, without the slots its removed entries left, while updating `x` in place inserts
+    /// into the table `x` has. The two probe different slots, so they compare different pairs
+    /// of a dict's keys or a set's elements with `__eq__`, which runs no code only when every
+    /// one is a scalar. `merged` holds the result's contents, so it covers both operands.
+    fn copy_compares_no_code(&self, name: &str, item: &str, merged: ElemKinds) -> ProofObligation {
+        let compared = match merged {
+            ElemKinds::Known(elems) => Some(elems),
+            ElemKinds::Entries { keys, .. } => Some(keys),
+            ElemKinds::Unknown => None,
+        };
+        let status = if only_scalars(compared) {
+            established(&format!(
+                "every {item} is an `int` / `str` / `bytes` / `bool` / `float`: comparing two runs no code"
+            ))
+        } else {
+            blocked(format!(
+                "copying `{name}` and updating it in place may compare different pairs of {item}s with `__eq__`, and its {item}s are not known to be `int` / `str` / `bytes` / `bool` / `float` values"
+            ))
+        };
+        self.ck.ob(K::EvalOrderPreserved, "copy", status)
     }
 
     /// Evaluating `v` runs no code and cannot raise: a constant, or a local name that is
@@ -1475,14 +1491,15 @@ impl<'a, 'c> Rules<'a, 'c> {
         );
         let one_insertion = self.single_item_display(rhs);
         obs.push(self.partial_update(&name, at.0, one_insertion));
-        // A dict iterates in insertion order, which updating it in place keeps; copying a set
-        // compares no elements, and adding one equal to an element already there keeps the
-        // element.
+        let after = self.state((at.0, at.1 + 1))?;
+        // A dict iterates in insertion order, which updating it in place keeps; adding an
+        // element equal to one already in a set keeps the element there either way.
         if kind == Some(Dict) {
-            let after = self.state((at.0, at.1 + 1))?;
             obs.extend(self.copy_and_release(&name, &after, dst, one_insertion));
         } else {
             obs.push(self.set_order_unobserved(&name, kind, dst));
+            let merged = self.cx().contents_of(&after, dst);
+            obs.push(self.copy_compares_no_code(&name, "element", merged));
         }
         let stmt = self.assignment_span(copy, binop.span);
         let span = stmt.unwrap_or(binop.span);

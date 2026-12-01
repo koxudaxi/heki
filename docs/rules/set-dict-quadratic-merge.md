@@ -96,6 +96,11 @@ Applied by `heki check --fix` only when proven safe, with the same obligations a
   one entry, every value too. Keys taken from a parameter or an unknown iterable
   (`for k, v in items`) keep the display: they could be objects whose `__eq__` or finalizer runs
   code;
+- `s = s | t` inserts the elements of `t` into a copy of `s`, which has none of the slots that
+  removed elements left, while `s |= t` inserts them into `s` itself, so the two can compare
+  different pairs of elements with `__eq__`. The set form is applied only when every element heki
+  can see entering `s` or `t` is an `int` / `str` / `bytes` / `bool` / `float`; elements taken
+  from a parameter or an unknown iterable keep `s = s | t`;
 - `s |= t` grows the set's table in place, while `s = s | t` copies it into a new one, and the
   two can iterate the same elements in different orders (an `int` set in the same order in every
   run). The set form is applied only when every later use of the set just tests it (`x in s`,

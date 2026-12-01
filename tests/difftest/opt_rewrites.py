@@ -113,7 +113,7 @@ def pos_dict_multi(items):
 def pos_dict_merge(dicts):
     merged = {}
     for extra in dicts:
-        part = dict(extra)
+        part = {"size": len(extra)}
         merged = {**merged, **part}
     return merged
 
@@ -140,7 +140,7 @@ def pos_dict_effects(items):
 
 def pos_set_union(groups):
     seen = set()
-    for g in groups:
+    for g in range(len(groups)):
         seen = seen | {g}
     return len(seen), 3 in seen
 
@@ -258,7 +258,8 @@ def naive_s26():
 def cx_dcg(items):
     """dcg `_target_binding.py:465`: `{**site, **found}` keeps the earlier key."""
     found = {}
-    for site in items:
+    for i in range(len(items)):
+        site = {"k": i}
         found = {**site, **found}
     return found
 
