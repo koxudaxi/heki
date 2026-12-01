@@ -1009,10 +1009,10 @@ fn lsp_watches_the_baseline_file_whatever_its_name() {
         )
     };
     p.write("a.py", text)
-        .write("heki.toml", "baseline = \"accepted.baseline\"\n")
-        .write("accepted.baseline", &entry("other"));
+        .write("heki.toml", "baseline = \"kept[1]/accepted.baseline\"\n")
+        .write("kept[1]/accepted.baseline", &entry("other"));
     let a = uri(&p.dir.join("a.py"));
-    let baseline = uri(&p.dir.join("accepted.baseline"));
+    let baseline = uri(&p.dir.join("kept[1]/accepted.baseline"));
     let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
     lsp.request(
         "initialize",
@@ -1032,10 +1032,10 @@ fn lsp_watches_the_baseline_file_whatever_its_name() {
             .as_str()
             .unwrap()
             .to_owned();
-    assert!(glob.ends_with("/accepted.baseline"), "{glob}");
+    assert!(glob.ends_with("/kept[[]1]/accepted.baseline"), "{glob}");
     lsp.open(&a, text);
     lsp.diagnostics(&a, |d| !d.is_empty());
-    p.write("accepted.baseline", &entry("h"));
+    p.write("kept[1]/accepted.baseline", &entry("h"));
     lsp.notify(
         "workspace/didChangeWatchedFiles",
         json!({"changes": [{"uri": baseline, "type": 2}]}),

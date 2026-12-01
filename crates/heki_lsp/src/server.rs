@@ -542,12 +542,24 @@ fn source_of(docs: &FxHashMap<PathBuf, Doc>, deleted: &FxHashSet<PathBuf>, path:
 
 const BASELINE_WATCH_ID: &str = "heki-baseline";
 
+/// `path` as a glob that matches only that path: the glob metacharacters of a directory or file
+/// name are put in a character class, and `\\` becomes `/`.
+fn literal_glob(path: &str) -> String {
+    path.chars()
+        .map(|c| match c {
+            '\\' => "/".to_owned(),
+            '*' | '?' | '[' | '{' | '}' => format!("[{c}]"),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
 /// `workspace/didChangeWatchedFiles` registration for the one file the loaded baseline is read
 /// from, whatever its name.
 fn baseline_registration(path: &Path) -> Registration {
     let options = DidChangeWatchedFilesRegistrationOptions {
         watchers: vec![FileSystemWatcher {
-            glob_pattern: GlobPattern::String(path.to_string_lossy().replace('\\', "/")),
+            glob_pattern: GlobPattern::String(literal_glob(&path.to_string_lossy())),
             kind: None,
         }],
     };
@@ -586,6 +598,9 @@ pub struct Backend {
     activity: Arc<Activity>,
     /// The client sent `shutdown`: the process exits with 0 (else 1) when the session ends.
     shut_down: Arc<AtomicBool>,
+    /// Held while the client's registration of the baseline is replaced, so that two changes of
+    /// the baseline never interleave their unregister and register requests.
+    baseline_registration: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Backend {
@@ -598,6 +613,7 @@ impl Backend {
             })),
             activity: Arc::default(),
             shut_down: Arc::default(),
+            baseline_registration: Arc::default(),
         }
     }
 
@@ -632,21 +648,26 @@ impl Backend {
     /// Make the client watch the baseline file the last load read, when its name is not one of
     /// the watched patterns. The client's answers are not awaited.
     fn watch_baseline(&self) {
-        let Some((withdraw, register)) = lock(&self.state).baseline_watch_change() else {
-            return;
-        };
+        let state = self.state.clone();
         let client = self.client.clone();
+        let one_at_a_time = self.baseline_registration.clone();
         tokio::spawn(async move {
-            if withdraw {
-                let _ = client
-                    .unregister_capability(vec![Unregistration {
-                        id: BASELINE_WATCH_ID.into(),
-                        method: "workspace/didChangeWatchedFiles".into(),
-                    }])
-                    .await;
-            }
-            if let Some(registration) = register {
-                let _ = client.register_capability(vec![registration]).await;
+            // What to register is decided once the turn comes, from the newest load, so a task
+            // that ran late finds the work done.
+            let _turn = one_at_a_time.lock().await;
+            let change = lock(&state).baseline_watch_change();
+            if let Some((withdraw, register)) = change {
+                if withdraw {
+                    let _ = client
+                        .unregister_capability(vec![Unregistration {
+                            id: BASELINE_WATCH_ID.into(),
+                            method: "workspace/didChangeWatchedFiles".into(),
+                        }])
+                        .await;
+                }
+                if let Some(registration) = register {
+                    let _ = client.register_capability(vec![registration]).await;
+                }
             }
         });
     }

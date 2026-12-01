@@ -1396,6 +1396,8 @@ Code actions edit the version of the document their diagnostics were computed on
 - The server reads the same [configuration](https://heki.koxudaxi.dev/configuration/), including the Ratchet baseline:
   with `baseline` configured, a file shows what `heki check` reports against it (every finding of
   an entry that grew).
+- The server checks the first workspace folder only. When the client opens more, a warning
+  names the others, which are not checked.
 - A file belongs to the project when `heki check` would find it. A file that an ignore file, a
   hidden directory, or `exclude` leaves out is not analyzed, also when it is created or opened.
 - A file that does not parse is a module heki knows nothing about until it parses again, as in
@@ -1471,7 +1473,9 @@ When the client supports watching files, the server registers for
 - the configuration: `pyproject.toml`, `heki.toml`, `.heki.toml`, and the summary snapshot of
   `MUT103`;
 - the ignore files: `.gitignore`, `.ignore`, `.hekiignore`;
-- TOML files, for the Ratchet baseline.
+- TOML files, for the Ratchet baseline;
+- the baseline file `baseline` names in the configuration, whatever its name (the server asks the
+  client to watch that one path, and again when the configuration names another file).
 
 An open document stays the file's text until it is closed:
 
