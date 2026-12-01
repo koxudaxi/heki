@@ -241,9 +241,9 @@ When heki resolves a call, read, write, or import it could not resolve before, t
 the strict-mode code of its contract to the code of a resolved violation (`MUT207` to `MUT204`,
 `MUT206` to `MUT203`, `MUT205` to `MUT201`, `IMP202` to `IMP201`), and back when it no longer can.
 An entry of either code holds the reports of the other in the same function when the unresolved
-report names the resolved target or its last name (`save` for `pkg.store.Store.save`), and the
-entries of such a pair in one function share their count, so a release that resolves more keeps
-the baseline green. A report of the pair past the shared count, of another target, or in another
+report names the resolved target or its last name (`save` for `pkg.store.Store.save`), as far as
+the entry allows more than its own reports, so a release that resolves more keeps the baseline
+green. A report past what the entries of the pair allow, of another target, or in another
 function is still a regression, and `--update-baseline` records each report under its own code.
 
 A contract with [`baseline = "never"`](contracts/governance.md#keeping-a-contract-out-of-the-baseline)

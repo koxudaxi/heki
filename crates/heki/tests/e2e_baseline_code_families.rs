@@ -151,6 +151,15 @@ fn the_entries_of_a_family_at_one_site_share_their_allowance() {
     let (reports, said) = kept(&p);
     assert!(reports.is_empty(), "{reports:?}");
     assert!(!said.contains("baseline entry"), "{said}");
+    // Two resolved targets with one member: the call that heki no longer resolves takes the
+    // entry its own reports leave room in.
+    let two = "from pkg.store import Cache, Store\n\n\ndef run(a: Store, b: Cache):\n    a.save()\n    b.save()\n";
+    let p = project("cf_shared_targets", two);
+    record(&p);
+    p.write("pkg/use.py", &two.replace("run(a: Store", "run(a"));
+    let (reports, said) = kept(&p);
+    assert!(reports.is_empty(), "{reports:?}");
+    assert!(!said.contains("baseline entry"), "{said}");
 }
 
 #[test]
@@ -163,10 +172,7 @@ fn a_report_the_family_does_not_hold_is_a_regression() {
             format!(
                 "{header}def run(x, s: Store):\n    x.save()\n    s.save()\n    return x.data\n"
             ),
-            &[
-                "pkg/use.py::run MUT204 pkg.store.Store.save",
-                "pkg/use.py::run MUT207 save",
-            ][..],
+            &["pkg/use.py::run MUT204 pkg.store.Store.save"][..],
         ),
         (
             "cf_member",
@@ -190,6 +196,16 @@ fn a_report_the_family_does_not_hold_is_a_regression() {
             "cf_targets",
             format!("{header}def run(a: Store, b: Cache):\n    a.save()\n    b.save()\n"),
             format!("{header}def run(a: Store, b: Store):\n    a.save()\n    b.save()\n"),
+            &[
+                "pkg/use.py::run MUT204 pkg.store.Store.save",
+                "pkg/use.py::run MUT204 pkg.store.Store.save",
+            ][..],
+        ),
+        (
+            // The unresolved entry holds one call resolved to another class, not a second one.
+            "cf_other_class",
+            format!("{header}def run(x, b: Cache):\n    x.save()\n    b.save()\n"),
+            format!("{header}def run(x: Store, b: Store):\n    x.save()\n    b.save()\n"),
             &[
                 "pkg/use.py::run MUT204 pkg.store.Store.save",
                 "pkg/use.py::run MUT204 pkg.store.Store.save",

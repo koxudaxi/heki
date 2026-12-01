@@ -1538,9 +1538,9 @@ impl RatchetBaseline {
         }
     }
 
-    /// This baseline matching the codes of each of `families` as one family: an entry of either
-    /// code holds the reports of the other at its site ([`BaselineKey::may_resolve_to`]), and
-    /// the entries of a family at one site share their allowance ([`Self::key_of`]).
+    /// This baseline matching the codes of each of `families` as one family: the entry of either
+    /// code holds the reports of the other at its site ([`BaselineKey::may_resolve_to`]) that it
+    /// allows beyond its own ([`Self::family_moves`]).
     pub fn with_families(self, families: CodeFamilies) -> Self {
         Self { families, ..self }
     }
@@ -1606,7 +1606,16 @@ impl RatchetBaseline {
             regressions: self.regressions(current),
             stale_entries: Vec::new(),
         };
-        for (key, allowed) in self.family_counts() {
+        let mut held = current.clone();
+        for (report, entry, moved) in self.family_moves(current) {
+            let left = held.entry(report).or_default();
+            left.count -= moved.count;
+            left.heuristic -= moved.heuristic;
+            let held_by_entry = held.entry(entry).or_default();
+            *held_by_entry = *held_by_entry + moved;
+        }
+        let current = &held;
+        for (key, &allowed) in &self.counts {
             let found = key.found_in(current);
             let (stale, within) = if key.is_group() {
                 let members = key.members();
@@ -1621,7 +1630,7 @@ impl RatchetBaseline {
             };
             if stale {
                 out.stale_entries.push(StaleEntry {
-                    key,
+                    key: key.clone(),
                     allowed,
                     found,
                     within,
@@ -1634,7 +1643,11 @@ impl RatchetBaseline {
     /// The regressions of [`Self::compare`]: the keys of `current` past their entries. Each key
     /// looks up its own entry, and a group the entries of its rule sharing a module with it.
     fn regressions(&self, current: &BTreeMap<BaselineKey, Tally>) -> Vec<Regression> {
-        let allowances = self.family_counts();
+        let mut lent: BTreeMap<BaselineKey, Tally> = BTreeMap::new();
+        for (report, _, moved) in self.family_moves(current) {
+            let tally = lent.entry(report).or_default();
+            *tally = *tally + moved;
+        }
         let mut out = Vec::new();
         for (key, &cur) in current {
             // A group is held by its modules: its rule has one tier (`IMP101` is heuristic), so
@@ -1652,7 +1665,8 @@ impl RatchetBaseline {
                 }
                 continue;
             }
-            let allowed = allowances.get(key).copied().unwrap_or_default();
+            let own = self.counts.get(key).copied().unwrap_or_default();
+            let allowed = own + lent.get(key).copied().unwrap_or_default();
             if allowed.exceeded_by(cur) {
                 out.push(Regression {
                     key: key.clone(),
@@ -1673,81 +1687,104 @@ impl RatchetBaseline {
         entry.key.is_group() || entry.allowed.shrinks_to(found, self.version)
     }
 
-    /// The entry of this baseline the report `d` comes from: its own; for a report of a name an
-    /// import takes (`Diagnostic::key_module`) that this baseline has no entry for, the entry of
-    /// the module, as baselines wrote it before reports named the import; else the entry of the
-    /// other code of its family it matches ([`Self::counterpart_entry`]); else its own key, of
-    /// no entry.
-    fn entry_of(&self, d: &Diagnostic, path: String) -> BaselineKey {
-        let key = baseline_key(d, path, self.version);
-        if self.counts.contains_key(&key) {
-            return key;
-        }
-        if let Some(module) = &d.key_module {
-            let of_module = BaselineKey {
-                target: module.clone(),
-                ..key.clone()
-            };
-            if self.counts.contains_key(&of_module) {
-                return of_module;
-            }
-        }
-        self.counterpart_entry(&key).unwrap_or(key)
-    }
-
-    /// The entry of the other code of the family of `key` at its site that `key` matches: for a
-    /// key of a resolved code, the entry of the unresolved code it may have been; for a key of an
-    /// unresolved code, the first entry of the resolved code it may become.
-    fn counterpart_entry(&self, key: &BaselineKey) -> Option<BaselineKey> {
+    /// The entries of the other code of the family of `key` at its site that `key` matches: for
+    /// a key of a resolved code, the entry of the unresolved code it may have been; for a key of
+    /// an unresolved code, the entries of the resolved code it may become.
+    fn counterpart_entries(&self, key: &BaselineKey) -> Vec<&BaselineKey> {
         if let Some(resolved) = self.families.resolved.get(&key.rule_code) {
             let first = BaselineKey {
                 rule_code: resolved.clone(),
                 target: String::new(),
                 ..key.clone()
             };
-            let entry = (self.counts.range(first..).map(|(entry, _)| entry))
+            return (self.counts.range(first..).map(|(entry, _)| entry))
                 .take_while(|entry| entry.path == key.path && entry.qualname == key.qualname)
-                .find(|entry| entry.rule_code == *resolved && key.may_resolve_to(entry))?;
-            return Some(entry.clone());
+                .filter(|entry| entry.rule_code == *resolved && key.may_resolve_to(entry))
+                .collect();
         }
-        self.unresolved_entry(key)
-    }
-
-    /// The entry of the unresolved code of the family of `key`, of a resolved code, that may be
-    /// its report before heki resolved it.
-    fn unresolved_entry(&self, key: &BaselineKey) -> Option<BaselineKey> {
-        let unresolved = self.families.unresolved_of(&key.rule_code)?;
-        [key.target.as_str(), key.member()]
+        let Some(unresolved) = self.families.unresolved_of(&key.rule_code) else {
+            return Vec::new();
+        };
+        let mut out: Vec<&BaselineKey> = [key.target.as_str(), key.member()]
             .into_iter()
-            .map(|target| BaselineKey {
-                rule_code: unresolved.to_owned(),
-                target: target.to_owned(),
-                ..key.clone()
+            .filter_map(|target| {
+                let entry = BaselineKey {
+                    rule_code: unresolved.to_owned(),
+                    target: target.to_owned(),
+                    ..key.clone()
+                };
+                self.counts.get_key_value(&entry).map(|(entry, _)| entry)
             })
-            .find(|entry| self.counts.contains_key(entry))
+            .collect();
+        out.dedup();
+        out
     }
 
-    /// The entry that holds the allowance of the family of `entry` at its site: the entry of the
-    /// unresolved code a resolved entry matches, else `entry` itself.
-    fn family_entry(&self, entry: BaselineKey) -> BaselineKey {
-        self.unresolved_entry(&entry).unwrap_or(entry)
-    }
-
-    /// The allowances of this baseline per key of the comparison: those of the entries of a
-    /// family at one site added up under its entry ([`Self::family_entry`]).
-    fn family_counts(&self) -> BTreeMap<BaselineKey, Tally> {
-        let mut out: BTreeMap<BaselineKey, Tally> = BTreeMap::new();
-        for (entry, &allowed) in &self.counts {
-            let tally = out.entry(self.family_entry(entry.clone())).or_default();
-            *tally = *tally + allowed;
+    /// The reports of `current`, counted by their own keys, that entries of the other code of
+    /// their family hold: the reports of a key past its own entry go to the entries it matches
+    /// ([`Self::counterpart_entries`]), as far as each allows more than its own reports. A
+    /// resolved entry never holds the reports of another resolved target. Each move names the
+    /// report key, the entry, and the reports moved.
+    fn family_moves(
+        &self,
+        current: &BTreeMap<BaselineKey, Tally>,
+    ) -> Vec<(BaselineKey, BaselineKey, Tally)> {
+        let found = |key: &BaselineKey| current.get(key).copied().unwrap_or_default();
+        let mut spare: BTreeMap<&BaselineKey, u32> = (self.counts.iter())
+            .map(|(entry, allowed)| (entry, allowed.count.saturating_sub(found(entry).count)))
+            .collect();
+        let mut out = Vec::new();
+        for (key, &reports) in current {
+            let own = self.counts.get(key).copied().unwrap_or_default();
+            let mut past = reports.count.saturating_sub(own.count);
+            let mut heuristic = reports.heuristic;
+            for entry in self.counterpart_entries(key) {
+                let room = spare.get_mut(entry).expect("an entry of this baseline");
+                let count = past.min(*room);
+                if count > 0 {
+                    let moved = Tally {
+                        count,
+                        heuristic: count.min(heuristic),
+                    };
+                    *room -= count;
+                    past -= count;
+                    heuristic -= moved.heuristic;
+                    out.push((key.clone(), entry.clone(), moved));
+                }
+            }
         }
         out
     }
 
-    /// The key a comparison counts the report `d` under: the entry it comes from
-    /// ([`Self::entry_of`]), or the entry holding the allowance of that entry's family.
+    /// The entry of this baseline the report `d` comes from: its own; for a report of a name an
+    /// import takes (`Diagnostic::key_module`) that this baseline has no entry for, the entry of
+    /// the module, as baselines wrote it before reports named the import.
     pub fn key_of(&self, d: &Diagnostic, path: String) -> BaselineKey {
-        self.family_entry(self.entry_of(d, path))
+        let key = baseline_key(d, path, self.version);
+        match &d.key_module {
+            Some(module) if !self.counts.contains_key(&key) => {
+                let of_module = BaselineKey {
+                    target: module.clone(),
+                    ..key.clone()
+                };
+                if self.counts.contains_key(&of_module) {
+                    of_module
+                } else {
+                    key
+                }
+            }
+            _ => key,
+        }
+    }
+
+    /// The entry the report `d` comes from for `--update-baseline`: its own ([`Self::key_of`]),
+    /// else the first entry of the other code of its family it matches.
+    fn entry_of(&self, d: &Diagnostic, path: String) -> BaselineKey {
+        let key = self.key_of(d, path);
+        if self.counts.contains_key(&key) {
+            return key;
+        }
+        (self.counterpart_entries(&key).first().copied().cloned()).unwrap_or(key)
     }
 
     /// The entry of this baseline ([`Self::entry_of`]) that each key of `diags` in the written
@@ -1838,10 +1875,7 @@ impl RatchetBaseline {
             keys.contains(entry) || (entry.is_group() && keys.iter().any(|k| entry.holds(k)))
         };
         (self.counts.keys())
-            .filter(|entry| {
-                let family = self.family_entry((*entry).clone());
-                holds(&family, &never) && !holds(&family, &ordinary)
-            })
+            .filter(|entry| holds(entry, &never) && !holds(entry, &ordinary))
             .cloned()
             .collect()
     }
