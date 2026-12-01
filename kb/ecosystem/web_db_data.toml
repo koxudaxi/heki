@@ -520,7 +520,9 @@ opaque_to_layer3 = true
 # request of the sync client through it fails before any I/O). A client built with one of those
 # is a class of its own here (`httpx.Client(local transport)`) whose requests do no I/O. One
 # built with another transport, or with `mounts` (transports chosen by URL), may or may not
-# reach the network: a class of its own (`httpx.Client(other transport)`) whose requests wait
+# reach the network: a request whose URL matches a mount uses that mount's transport and the
+# rest use `transport` (https://www.python-httpx.org/advanced/transports/#mounting-transports),
+# so `mounts` comes first and decides the class whatever `transport` is: a class of its own (`httpx.Client(other transport)`) whose requests wait
 # unless configured otherwise.
 
 [[entries]]
@@ -572,10 +574,10 @@ opaque_to_layer3 = true
 symbol = "httpx.Client"
 effects = ["unpooled_client_alloc"]
 cases = [
+    { param = "mounts", passed = true, return_type = "httpx.Client(other transport)" },
     { param = "transport", instance_of = ["httpx.HTTPTransport"], return_type = "httpx.Client" },
     { param = "transport", instance_of = ["httpx.WSGITransport", "httpx.ASGITransport", "httpx.MockTransport"], return_type = "httpx.Client(local transport)" },
     { param = "transport", passed = true, return_type = "httpx.Client(other transport)" },
-    { param = "mounts", passed = true, return_type = "httpx.Client(other transport)" },
 ]
 exit_suppresses = false
 opaque_to_layer3 = true

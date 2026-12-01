@@ -246,6 +246,10 @@ async def mounted(u):
     httpx.Client(mounts={"all://": httpx.MockTransport(handler)}).get(u)
 
 
+async def mounted_with_transport(u):
+    httpx.Client(transport=httpx.MockTransport(handler), mounts={"all://x": httpx.HTTPTransport()}).get(u)
+
+
 async def reassigned(u):
     client = httpx.Client(transport=httpx.MockTransport(handler))
     client = httpx.Client()
@@ -337,11 +341,17 @@ fn httpx_requests_wait_for_certain_through_the_default_transport_only() {
             d(47, "EFF101 [heuristic]", "branch", "httpx.Client.get"),
             d(51, "EFF101 [heuristic]", "param", "httpx.Client.get"),
             d(55, "EFF101 [heuristic]", "mounted", "httpx.Client.get"),
-            d(61, "EFF101", "reassigned", "httpx.Client.get"),
-            d(65, "EFF101", "annotated", "httpx.Client.get"),
-            d(73, "EFF101", "through_helper_default", "httpx.Client.get"),
-            d(94, "EFF102", "shared_local", "httpx.Client"),
-            d(99, "EFF102", "shared_other", "httpx.Client"),
+            d(
+                59,
+                "EFF101 [heuristic]",
+                "mounted_with_transport",
+                "httpx.Client.get"
+            ),
+            d(65, "EFF101", "reassigned", "httpx.Client.get"),
+            d(69, "EFF101", "annotated", "httpx.Client.get"),
+            d(77, "EFF101", "through_helper_default", "httpx.Client.get"),
+            d(98, "EFF102", "shared_local", "httpx.Client"),
+            d(103, "EFF102", "shared_other", "httpx.Client"),
         ]
     );
 }
