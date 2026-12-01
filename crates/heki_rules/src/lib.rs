@@ -1475,14 +1475,9 @@ impl ProjectShared {
         selection: &RuleSelection,
         extras: &CheckExtras<'_>,
     ) {
-        let owned_decls;
-        let decls = match extras.decls {
-            Some(d) => d,
-            None => {
-                owned_decls = index.project_decls();
-                &owned_decls
-            }
-        };
+        let decls = extras
+            .decls
+            .expect("the engine judges with its declarations");
         self.of(&check_context(
             units,
             config,
@@ -1543,17 +1538,10 @@ impl ProjectShared {
                 }
                 ProjectRun::PerCheck(_) => None,
             };
-            // As the rules of a check: a recording keeps one log of reads. The contracts are
-            // parsed first, so no check parses them.
-            if cx.decls.recording() {
-                owners();
-                boundaries();
-                imports();
-                PROJECT_RULES.iter().filter_map(judge).collect()
-            } else {
-                rayon::join(owners, || rayon::join(boundaries, imports));
-                PROJECT_RULES.par_iter().filter_map(judge).collect()
-            }
+            // The contracts are parsed first, so no check parses them. The engine judges before
+            // its file checks, so no recording (one log of reads) is running here.
+            rayon::join(owners, || rayon::join(boundaries, imports));
+            PROJECT_RULES.par_iter().filter_map(judge).collect()
         })
     }
 }

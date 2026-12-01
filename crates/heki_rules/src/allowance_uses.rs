@@ -176,10 +176,10 @@ pub(crate) struct EntryMarks(Option<Arc<[AtomicBool]>>);
 /// are still two places.
 impl PartialEq for EntryMarks {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (a, b) => a.is_none() && b.is_none(),
-        }
+        let place = |marks: &Option<Arc<[AtomicBool]>>| {
+            marks.as_ref().map(|a| Arc::as_ptr(a).cast::<AtomicBool>())
+        };
+        place(&self.0) == place(&other.0)
     }
 }
 
