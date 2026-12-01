@@ -2,6 +2,7 @@
 //! and line-number-independent Ratchet baselines.
 
 mod fix;
+pub mod stored;
 mod style;
 mod suppression;
 

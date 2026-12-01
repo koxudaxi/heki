@@ -164,6 +164,7 @@ the same file is `services.api.app` and the import is not resolved. Put a `pypro
 | `include` | `[]` | Further TOML files of contract tables, their defaults tables, and groups, relative to this file. See [Several configuration files](contracts/governance.md#several-configuration-files). |
 | `groups` | none | Named lists of entries that a list uses as `@name`, each with an optional reason. See [Named groups](contracts/governance.md#named-groups). |
 | `baseline` | none | Ratchet baseline file, relative to the project root, used when `--baseline` is not given: by `heki check`, `--watch`, and the language server. See [Ratchet baselines](adoption.md#ratchet-baselines). |
+| `cache-dir` | `.heki_cache` | The folder of the cache of `heki check`, relative to the project root. `--cache-dir` and `HEKI_CACHE_DIR` override it. See [The cache](#the-cache). |
 
 ### The default target version
 
@@ -236,6 +237,30 @@ the installed release changed, and the changelog on GitHub lists every release.
 - A directory below the project root, given or the current directory, is analyzed as given. When
   its files import project modules it leaves out, the run misses what they do, and says so in a
   note naming them.
+
+### The cache
+
+`heki check` keeps what its analysis found in a cache folder, as Ruff does: `.heki_cache` in the
+project root, or the folder `cache-dir`, `--cache-dir`, or `HEKI_CACHE_DIR` names (the command
+line first, then the environment variable, then the setting). A run whose files, configuration,
+rule selection, PATHS, working directory, and heki build are those of a stored result prints
+that result without analyzing the project again, byte for byte what the analysis prints. The
+baseline, `--touched`, `--fail-on`, `--output-format`, and `--color` act on the stored result, so
+they share it. A change to any analyzed file, the configuration, or heki analyzes the project
+again and replaces the result.
+
+- `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
+- `heki clean` removes every `.heki_cache` folder in the current directory and below it.
+- A folder heki makes holds a `.gitignore` that ignores its contents and a `CACHEDIR.TAG` for
+  backup tools; a folder that already exists gets neither. Each result is written to a file aside and then renamed into place, so runs at the
+  same time never read half a result; a damaged result, or one of another heki version, is
+  ignored and written again. Each version folder keeps its 8 most recent results.
+- In CI, keep the folder between runs to reuse it, or leave it out: a run without it analyzes
+  the project, as with `--no-cache`.
+- `--report-suppressed` and `--walk-steps` analyze the project each time, and so do `--watch`
+  and `--diff`. `--fix` analyzes the project each time to find fixes and stores the result of the
+  files as they are, so a check after a `--fix` that fixed nothing prints it; a `--fix` that
+  changes files reports and stores the result of the fixed files.
 
 ## Rule selection: `[tool.heki.lint]`
 

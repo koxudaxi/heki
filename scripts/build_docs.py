@@ -153,6 +153,7 @@ CLI_COMMANDS = [
     (["inspect"], "heki inspect"),
     (["recommend"], "heki recommend"),
     (["init"], "heki init"),
+    (["clean"], "heki clean"),
     (["skill", "install"], "heki skill install"),
     (["version"], "heki version"),
 ]

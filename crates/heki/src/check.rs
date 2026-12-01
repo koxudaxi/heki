@@ -4,6 +4,7 @@
 //! are reported), a baseline update refused, or pending `--diff` changes, 2 configuration / I/O /
 //! unknown rule / syntax errors.
 
+use crate::cache::{Cache, Findings, Key};
 use crate::failure;
 use crate::{AnalysisArgs, CheckArgs, ColorChoice, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
@@ -15,8 +16,6 @@ use heki_diagnostics::{
 };
 use heki_effect::ProjectIndex;
 use heki_env::{Docs, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries};
-use heki_rules::allowance_uses::AllowanceUses;
-use heki_rules::exempted::DecoratorAt;
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedFile, Project, ProjectEnv,
     ProjectOptions, RulesRun, baseline_key, canonical, canonical_allowing_missing,
@@ -149,27 +148,22 @@ pub(crate) fn load_and_index(
     Ok(Indexed::build(project, selection, snapshot, facts)?)
 }
 
-/// One analysis pass: the project, its index, and its diagnostics after inline suppressions.
+/// One analysis pass: the project, and what its analysis found.
 struct Analyzed {
     project: Project,
-    index: ProjectIndex,
-    diags: Vec<Diagnostic>,
+    /// The index the analysis built; none when the findings came from the cache.
+    index: Option<ProjectIndex>,
+    found: Findings,
     /// The heuristic rules that did not run only because `lint.heuristic` is off.
     heuristic_off: usize,
     /// The reports inline suppressions and exempting decorators hid, when `--report-suppressed`
     /// is given.
     hidden: Vec<Hidden>,
-    /// The exempting decorators that hid no report (`lint.report-unused-suppressions`).
-    unused_decorators: Vec<DecoratorAt>,
-    /// The heuristic reports of exact rules withheld because `lint.heuristic` is off.
-    withheld: Vec<Diagnostic>,
     selection: RuleSelection,
     /// Whether the run compared with a summary snapshot.
     snapshot: bool,
     /// The files of `--touched`, when it is given.
     touched: Option<Touched>,
-    /// The allowance entries the rules found allowing an access (`unused-allowances`).
-    allowance_uses: Option<AllowanceUses>,
 }
 
 impl Analyzed {
@@ -182,24 +176,81 @@ impl Analyzed {
     }
 }
 
+/// [`Analyzed`] for one pass. `overrides` holds the text a fix pass of `--fix` / `--diff` gives
+/// files. The analysis a run may report (without `overrides`, or the first pass of `--fix`) is the
+/// one a plain check reports: it judges the whole-run reports and writes its findings to the
+/// cache. Only the analysis without `overrides` takes its findings from the cache.
 fn analyze(
     args: &CheckArgs,
     paths: &CommandPaths,
     overrides: Option<&FxHashMap<PathBuf, String>>,
 ) -> Result<Analyzed> {
-    let indexed = load_and_index(
+    let (project, selection, snapshot) = load(
         &paths.analyzed,
         &args.analysis,
         &check_selectors(args),
         args.output_format,
         overrides,
-        Facts::Check,
     )?;
+    // `check --fix` reports its first pass when no fix applies; `--diff` is a preview that
+    // writes nothing.
+    let reportable = overrides.is_none_or(|o| o.is_empty() && !args.diff);
+    let judges_unmatched = reportable && judges_unmatched(&project)?;
+    let cache = (reportable.then(|| Cache::of(args, &project.env)).flatten()).map(|cache| {
+        let key = Key::of(&project, &selection, snapshot.as_ref(), judges_unmatched);
+        (cache, key)
+    });
+    let touched = Touched::of_run(args, paths, &project)?;
+    let heuristic_off = selection.heuristic_off().len();
+    let snapshot_used = snapshot.is_some();
+    let reads_cache = overrides.is_none();
+    let cached = (cache.as_ref().filter(|_| reads_cache)).and_then(|(cache, key)| cache.read(key));
+    if let Some(found) = cached {
+        return Ok(Analyzed {
+            project,
+            index: None,
+            found,
+            hidden: Vec::new(),
+            heuristic_off,
+            selection,
+            snapshot: snapshot_used,
+            touched,
+        });
+    }
+    let indexed = Indexed::build(project, selection, snapshot, Facts::Check)?;
+    let (found, hidden) = find(args, &indexed, judges_unmatched)?;
+    if let Some((cache, key)) = &cache {
+        cache.write(key, &found, args.output_format);
+    }
+    let Indexed {
+        project,
+        index,
+        selection,
+        ..
+    } = indexed;
+    Ok(Analyzed {
+        project,
+        index: Some(index),
+        found,
+        hidden,
+        heuristic_off,
+        selection,
+        snapshot: snapshot_used,
+        touched,
+    })
+}
+
+/// What the analysis of `indexed` found, and the reports inline suppressions and exempting
+/// decorators hid when `--report-suppressed` asks for them.
+fn find(
+    args: &CheckArgs,
+    indexed: &Indexed,
+    judges_unmatched: bool,
+) -> Result<(Findings, Vec<Hidden>)> {
+    let env = &indexed.project.env;
     // Which decorators hid nothing is known from what they hid.
     let judges_decorators = indexed.rules_run().unused_reported()
-        && heki_env::exempt_decorators(&indexed.project.env.cfg)
-            .next()
-            .is_some();
+        && heki_env::exempt_decorators(&env.cfg).next().is_some();
     let (diags, withheld, hidden, unused_decorators) =
         if args.report_suppressed.is_some() || judges_decorators {
             let found = indexed.diagnose_recording_hidden()?;
@@ -213,27 +264,28 @@ fn analyze(
             let (diags, withheld) = indexed.diagnose()?;
             (diags, withheld, Vec::new(), Vec::new())
         };
-    let Indexed {
-        project,
-        index,
-        selection,
-        snapshot,
-        allowance_uses,
-    } = indexed;
-    let touched = Touched::of_run(args, paths, &project)?;
-    Ok(Analyzed {
-        project,
-        index,
+    let unmatched_entries = (judges_unmatched)
+        .then(|| heki_rules::unmatched_entries(env, &indexed.index, &indexed.selection))
+        .transpose()?;
+    let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
+    let found = Findings {
         diags,
-        hidden,
-        unused_decorators,
-        heuristic_off: selection.heuristic_off().len(),
         withheld,
-        selection,
-        snapshot: snapshot.is_some(),
-        touched,
-        allowance_uses,
-    })
+        unused_decorators,
+        unused_allowances,
+        unmatched_entries,
+    };
+    Ok((found, hidden))
+}
+
+/// Whether the run reports the contract entries that match nothing
+/// (`lint.unmatched-contract-entries`): always when the key is set, and by default in a run over
+/// the whole project only, since an entry naming code in a file the paths leave out would look
+/// unmatched.
+fn judges_unmatched(project: &Project) -> Result<bool> {
+    let configured = project.env.cfg.lint.unmatched_contract_entries;
+    let reported = configured.unwrap_or_default() != UnmatchedEntries::Ignore;
+    Ok(reported && (configured.is_some() || analyzes_whole_project(project)?))
 }
 
 /// Whether `--fix` / `--diff` applies this diagnostic's fix: `safe` + `unconditional` rules
@@ -625,7 +677,7 @@ fn fix_in_memory(args: &CheckArgs, paths: &CommandPaths) -> Result<FixRun> {
         let a = analyze(args, paths, Some(&overrides))?;
         let by_path;
         (by_path, not_touched) =
-            fixes_to_apply(&a.diags, a.touched.as_ref(), &|d| applicable(d, args));
+            fixes_to_apply(&a.found.diags, a.touched.as_ref(), &|d| applicable(d, args));
         let mut pass = 0;
         for file in &a.project.files {
             let Some(groups) = by_path.get(file.path.as_path()) else {
@@ -795,7 +847,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         None => analyze(args, &paths, None)?,
     };
     analyzed.project.errors.extend(conflicts);
-    let diags = std::mem::take(&mut analyzed.diags);
+    let diags = std::mem::take(&mut analyzed.found.diags);
     if let Some(path) = &args.report_suppressed {
         let touched = Touched::selecting(analyzed.touched.as_ref());
         crate::suppressed::write(path, &analyzed.hidden, &analyzed.project, touched)?;
@@ -1065,7 +1117,7 @@ fn report(
         if !args.update_baseline {
             let run = analyzed.rules_run();
             let checked = project.files.iter().map(|f| f.rel.as_str()).collect();
-            let withheld = baseline.counts_of(&analyzed.withheld, &key_path);
+            let withheld = baseline.counts_of(&analyzed.found.withheld, &key_path);
             // A report withheld because `lint.heuristic` is off still matches its entry.
             let judged =
                 (cmp.stale_entries.iter()).filter(|e| covered(&e.key) && shown(&e.key, &e.within));
@@ -1201,7 +1253,7 @@ fn report(
         }
     }
 
-    let unmatched_entries = report_unmatched_entries(args, analyzed)?;
+    let unmatched_entries = report_unmatched_entries(args, analyzed);
     let unused_allowances = report_unused_allowances(args, analyzed)?;
     let unused_decorators = report_unused_decorators(args, analyzed)?;
     note_imports_left_out(project, fmt)?;
@@ -1264,7 +1316,7 @@ fn report(
         not_failing_hint(&diags, fail_on, baseline_path.is_some());
         heuristic_hint(
             analyzed.heuristic_off,
-            Touched::shown(touched, &analyzed.withheld),
+            Touched::shown(touched, &analyzed.found.withheld),
         );
         // A file given as a path selects what is shown, as `--touched` does.
         if diags.is_empty()
@@ -1319,11 +1371,10 @@ fn unparsable_note(errors: &[&FileError], fmt: OutputFormat) {
 
 /// Print the contract entries that match nothing in the analyzed files, as
 /// `lint.unmatched-contract-entries` says; whether they make the run fail (as errors).
-fn report_unmatched_entries(args: &CheckArgs, analyzed: &Analyzed) -> Result<bool> {
+fn report_unmatched_entries(args: &CheckArgs, analyzed: &Analyzed) -> bool {
     let env = &analyzed.project.env;
-    let configured = env.cfg.lint.unmatched_contract_entries;
-    let severity = match configured.unwrap_or_default() {
-        UnmatchedEntries::Ignore => return Ok(false),
+    let severity = match env.cfg.lint.unmatched_contract_entries.unwrap_or_default() {
+        UnmatchedEntries::Ignore => return false,
         UnmatchedEntries::Warning => Severity::Warning,
         UnmatchedEntries::Error => Severity::Error,
     };
@@ -1340,13 +1391,10 @@ fn report_unmatched_entries(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
         );
     }
     let fails = severity == Severity::Error;
-    // Without the key, only a run over the whole project judges: an entry naming code in a file
-    // the paths leave out would look unmatched.
-    if configured.is_none() && !analyzes_whole_project(&analyzed.project)? {
-        return Ok(fails && !unused_groups.is_empty());
-    }
-    let entries = heki_rules::unmatched_entries(env, &analyzed.index, &analyzed.selection)?;
-    for entry in &entries {
+    let Some(entries) = &analyzed.found.unmatched_entries else {
+        return fails && !unused_groups.is_empty();
+    };
+    for entry in entries {
         log!(
             args.output_format,
             "{}: {}",
@@ -1354,21 +1402,20 @@ fn report_unmatched_entries(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
             entry.message()
         );
     }
-    Ok(fails && !(entries.is_empty() && unused_groups.is_empty()))
+    fails && !(entries.is_empty() && unused_groups.is_empty())
 }
 
 /// Print the allowance entries that allowed no access (`unused-allowances`), in a run over the
 /// whole project only: a file the paths leave out may hold the access an entry allows. Whether
 /// one of them makes the run fail (`"error"`).
 fn report_unused_allowances(args: &CheckArgs, analyzed: &Analyzed) -> Result<bool> {
-    let Some(uses) = &analyzed.allowance_uses else {
+    let Some(unused) = &analyzed.found.unused_allowances else {
         return Ok(false);
     };
     if !analyzes_whole_project(&analyzed.project)? {
         return Ok(false);
     }
-    let unused = uses.unused(&analyzed.project.env.cfg);
-    for entry in &unused {
+    for entry in unused {
         let severity = if entry.error {
             Severity::Error
         } else {
@@ -1388,13 +1435,13 @@ fn report_unused_allowances(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
 /// run over the whole project only: a file the paths leave out may hold the report a decorator
 /// hides. Whether there is one: each fails the run, as an unused suppression does.
 fn report_unused_decorators(args: &CheckArgs, analyzed: &Analyzed) -> Result<bool> {
-    if analyzed.unused_decorators.is_empty() || !analyzes_whole_project(&analyzed.project)? {
+    if analyzed.found.unused_decorators.is_empty() || !analyzes_whole_project(&analyzed.project)? {
         return Ok(false);
     }
     let files: FxHashMap<&Path, &ParsedFile> = (analyzed.project.files.iter())
         .map(|f| (f.path.as_path(), f))
         .collect();
-    let found = (analyzed.unused_decorators.iter())
+    let found = (analyzed.found.unused_decorators.iter())
         .filter_map(|at| files.get(at.path.as_path()).map(|file| (at, file)));
     for (at, file) in found {
         let (line, column) = LineIndex::from_source(&file.source).line_col(at.span.start);

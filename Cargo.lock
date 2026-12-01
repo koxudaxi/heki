@@ -531,6 +531,7 @@ version = "0.14.1"
 dependencies = [
  "anstyle-query",
  "anyhow",
+ "blake3",
  "cap",
  "clap",
  "globset",
@@ -544,6 +545,7 @@ dependencies = [
  "heki_rules",
  "heki_semantic",
  "heki_soundness",
+ "ignore",
  "proc-macro2",
  "rayon",
  "rustc-hash",

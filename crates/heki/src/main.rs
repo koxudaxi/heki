@@ -7,6 +7,7 @@ macro_rules! log {
     };
 }
 
+mod cache;
 mod check;
 mod dump_facts;
 mod dump_recommend_facts;
@@ -165,6 +166,9 @@ enum Commands {
     /// Print the version of this heki, and with `--changelog` what this release changed.
     #[command(after_long_help = help::VERSION.render())]
     Version(VersionArgs),
+    /// Remove the caches of `heki check` (`.heki_cache` folders) in the current directory and
+    /// below it.
+    Clean,
     /// Internal/testing: dump `heki_semantic` scope tree as JSON for CPython `symtable` verification.
     #[command(hide = true)]
     DumpSemantic(DumpSemanticArgs),
@@ -262,6 +266,13 @@ struct CheckArgs {
     /// files the paths leave out stay as they are.
     #[arg(long)]
     update_baseline: bool,
+    /// Read and write no cache: analyze the project again, and keep nothing of the run.
+    #[arg(short = 'n', long, env = "HEKI_NO_CACHE")]
+    no_cache: bool,
+    /// The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the
+    /// project root).
+    #[arg(long, env = "HEKI_CACHE_DIR", value_name = "CACHE_DIR")]
+    cache_dir: Option<PathBuf>,
     /// Watch the directories given for file changes and re-run incrementally.
     #[arg(long, conflicts_with = "snapshot")]
     watch: bool,
@@ -745,6 +756,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             command: SkillCommand::Install(args),
         }) => skill::install(&args),
         Commands::Version(args) => version::run(args.changelog),
+        Commands::Clean => cache::clean(),
         Commands::DumpSemantic(args) => {
             let (src, parsed) = parse_file(&args.file)?;
             let ver = heki_env::PythonVersion::parse_tag(&args.target_version)

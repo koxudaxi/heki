@@ -309,8 +309,8 @@ impl AllowanceUses {
                 for (position, _) in unmarked {
                     let defined = sources.entry_at(kind, c.index, key, position);
                     out.push(UnusedAllowance {
-                        kind,
-                        key,
+                        kind: kind.to_owned(),
+                        key: key.to_owned(),
                         entry: defined.map_or_else(
                             || entries[position].to_owned(),
                             |(text, _)| text.to_owned(),
@@ -331,12 +331,12 @@ impl AllowanceUses {
 }
 
 /// An entry of a contract's allowing key that allowed no access in the run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UnusedAllowance {
     /// The contract's kind (`write-owners`).
-    pub kind: &'static str,
+    pub kind: String,
     /// The key holding the entry (`allowed-writers`).
-    pub key: &'static str,
+    pub key: String,
     /// The entry as written out of its group.
     pub entry: String,
     /// How the message names the contract: `write-owners `name``, or by its position.

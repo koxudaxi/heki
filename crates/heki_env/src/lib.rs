@@ -1029,6 +1029,9 @@ pub struct HekiConfig {
     /// relative to them. `None` detects them (`heki_effect::ModuleLayout::detect`).
     pub src: Option<Vec<String>>,
     pub baseline: Option<PathBuf>,
+    /// The cache folder of `heki check`, relative to the project root (`.heki_cache` when
+    /// unset); `--cache-dir` and `HEKI_CACHE_DIR` override it.
+    pub cache_dir: Option<PathBuf>,
     pub lint: LintConfig,
     pub write_owners: Vec<WriteOwnerRule>,
     pub read_owners: Vec<ReadOwnerRule>,
@@ -1649,6 +1652,7 @@ impl HekiConfig {
         "extend-exclude",
         "src",
         "baseline",
+        "cache-dir",
         "lint",
         "write-owners",
         "read-owners",
@@ -2160,6 +2164,7 @@ writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
         let all = HekiConfig {
             target_version: Some(String::new()),
             required_version: Some(String::new()),
+            cache_dir: Some(PathBuf::new()),
             exclude: Some(Vec::new()),
             extend_exclude: Vec::new(),
             src: Some(Vec::new()),

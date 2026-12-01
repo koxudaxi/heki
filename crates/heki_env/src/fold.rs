@@ -33,7 +33,7 @@ const ALLOWANCE_REASONS: &str = "allowance-reasons";
 
 /// A place of the configuration: where a file writes a contract table or an entry of one (in a
 /// table, or in a group), or the place the table's `source` or `entry-sources` names instead.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct EntryPlace {
     /// The file, relative to the project root when it is below it.
