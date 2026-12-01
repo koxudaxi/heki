@@ -2,7 +2,7 @@
 
 This page covers building and testing heki, its checks against CPython, the memory budget, the
 documentation, releases, and the crates. [`AGENTS.md`](https://github.com/koxudaxi/heki/blob/main/AGENTS.md)
-lists the invariants every change must keep and the checks to run.
+lists the invariants every change must keep, and [Every check](#every-check) below the checks.
 
 ## Build and test
 
@@ -65,7 +65,59 @@ $ cargo nextest run --workspace --cargo-profile ci
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
 - Coverage runs the same way, in the `ci-coverage` profile (the workspace crates as in `dev`: optimizing them changes
-  which lines the report leaves uncovered), in 8 shards: each shard merges its profiles, and one job reports and enforces the limit.
+  which lines the report leaves uncovered), in 10 shards: each shard merges its profiles, and one job reports and enforces the limit.
+
+## Every check
+
+The checks a change passes, each described in the sections below.
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+# Every line is covered except three parser-rejected arms (Coverage above).
+cargo llvm-cov --workspace --summary-only --fail-uncovered-lines 3
+# The Soundness lane must not depend on the Advisory lane: no `heki_effect` here.
+cargo tree -p heki_soundness -e normal,build,dev
+cargo run -p heki -- rule --all
+
+# heki_semantic against the CPython symtable, both ways (zero disagreements; CI runs 3.11-3.15)
+python3.15 tests/symtable_verify/verify_symtable.py --heki target/debug/heki tests/symtable_verify/fixtures/
+# Import facts against CPython, both ways (zero disagreements; CI runs 3.11-3.15)
+python3.15 tests/import_verify/verify_imports.py --heki target/debug/heki tests/import_verify/fixtures/
+# Layer 1 knowledge base sentinels
+python3.15 tests/sentinel/verify_soundness_kb.py
+# Layer 2 rows of the standard library that type a value, on the running interpreter
+python3.15 tests/sentinel/verify_stdlib_kb.py
+# The container family table (`ContainerFamily`) against the running interpreter
+python3.15 tests/sentinel/verify_container_families.py
+# Layer 2 rows against releases of their distributions (needs uv and PyPI; its own workflow)
+uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/verify_ecosystem_kb.py
+# Adversarial Soundness counterexamples (every one Blocked or Disproved)
+python3.15 tests/difftest/counterexamples.py
+python3.15 tests/difftest/soundness_e2e_counterexamples.py
+# Classes a value of a container ABC may be (each runs project code the exact claim rules out)
+python3.15 tests/difftest/container_abc_counterexamples.py
+# Calls that may run an implementation heki does not see (the exact claim rules them out)
+python3.15 tests/difftest/cached_result_counterexamples.py
+# Shapes the IR models (frames, bindings, paths); CPython 3.15 only (template strings, PEP 798)
+python3.15 tests/difftest/ir_counterexamples.py
+# The declaration reader against scripts/build_typeshed_kb.py on typeshed and the fixtures
+python3.15 tests/library_types/differential.py --heki target/debug/heki
+# The checked-in typeshed tables against the generator at its pinned typeshed revision
+python3.15 scripts/build_typeshed_kb.py --check
+# Generated documentation
+cargo build --release -p heki
+python3.15 scripts/build_docs.py --heki target/release/heki --check
+python3.15 scripts/build_llms_txt.py --check
+# Peak heap of `heki check` and the `--watch` engine on a generated project (a counting build)
+cargo build --release -p heki --features count-alloc
+python3.15 scripts/check_memory.py --heki target/release/heki
+# Analysis cost of generated shapes at the largest size heki models (1 s / 1 GiB per shape)
+python3.15 scripts/check_walk_shapes.py --heki target/release/heki
+# The scripts of the release workflows
+uvx --python 3.12 --from "pytest==8.4.2" --with "pyyaml==6.0.3" --with "jsonschema==4.25.1" pytest scripts/tests
+```
 
 ## Checks against CPython
 
@@ -109,6 +161,10 @@ $ uv run --only-group sentinel --isolated --python 3.12 python tests/sentinel/ve
 The second script checks the layout of the bundled library stubs (`kb/ecosystem/typeshed_thirdparty.tsv`)
 and, against a release of each library in the range its `D` row names, that the classes, module
 functions and module variables the rows name publicly are there.
+
+The analysis never reads the versions a project has installed, so its output does not depend on
+the environment. A catalog row holds across the whole `verified` range of its distribution, and
+a row whose meaning changes within that range is left out of the catalog.
 
 For the oldest and the newest release the `verified` range admits, and the first and the last of
 each major release, the first script installs the release in a throwaway environment (with its dependencies as
@@ -288,6 +344,8 @@ follows these rules:
 - Facts are kept per SSA value, not per variable per block. State that grows with a function has
   a budget proportional to the function's source bytes, as the IR and proof-state budgets in
   [scope](scope.md) do. Past the budget the function gets no finding, never a guess.
+- A budget or a cap is a count, never a time, so the same input gives the same report on every
+  machine.
 - A question an analysis cannot decide (a walk past its budget, a size the code does not fix, a
   premise nothing establishes) answers `heki_ir::walk::Answer::Open`, heki's one type for an
   answer that is established or unknown. Each use states what an open answer means to it, with
@@ -603,9 +661,8 @@ release come from `CHANGELOG.md`.
 
 ### Publishing a release
 
-The certifications of [Rule Precision](precision.md) must hold for the release candidate first
-(release gate 3 in `ARCHITECTURE.md`): a corpus run, and a check of every report it adds or
-changes in an exact rule.
+The certifications of [Rule Precision](precision.md) must hold for the release candidate first:
+a corpus run, and a check of every report it adds or changes in an exact rule.
 
 1. Check that the first unreleased section of `CHANGELOG.md` is headed
    `## [<version>] - Unreleased`, with the version of the draft's tag: the sync dates that
@@ -690,26 +747,6 @@ job runs zizmor over `.github/workflows`; a finding is fixed, or kept with an in
 
 ## Architecture
 
-The workspace is split by responsibility (`crates/`):
-
-| Crate | Role |
-| ----- | ---- |
-| `heki_ast` | the only crate that depends on the parser (`ruff_python_parser`, pinned) |
-| `heki_semantic` | scopes and bindings, checked against CPython's `symtable` |
-| `heki_ir` | SSA control-flow-graph IR with explicit exception edges and loop information |
-| `heki_kb` | the knowledge bases: Layer 1 (builtins semantics for the soundness lane, which the advisory lane reads for the arguments a call only reads) and Layer 2 (ecosystem effects) |
-| `heki_env` | configuration loading and the runtime profile of the target Python version |
-| `heki_effect` | call graph, per-function effect summaries, incremental project index |
-| `heki_soundness` | the alias analysis and proof obligations behind `OPT` rewrites (never depends on `heki_effect`, never reads annotations) |
-| `heki_rules` | the rules, rule selection, project discovery and indexing |
-| `heki_diagnostics` | output formats, inline suppressions, Ratchet baselines, fix application |
-| `heki_lsp` | the incremental LSP server and the `--watch` engine |
-| `heki` | the command-line interface |
-
-The internal design docs are in the repository:
-
-| Document | Content |
-| -------- | ------- |
-| [`ARCHITECTURE.md`](https://github.com/koxudaxi/heki/blob/main/ARCHITECTURE.md) | the design |
-| [`docs/ANALYSIS_AND_KB_SPEC.md`](https://github.com/koxudaxi/heki/blob/main/docs/ANALYSIS_AND_KB_SPEC.md) | the analyses and knowledge bases |
-| [`docs/DESIGN_HISTORY_AND_ADR.md`](https://github.com/koxudaxi/heki/blob/main/docs/DESIGN_HISTORY_AND_ADR.md) | the decisions |
+[`ARCHITECTURE.md`](https://github.com/koxudaxi/heki/blob/main/ARCHITECTURE.md) maps the crates,
+the data flow from the parser to the rules, the two analysis lanes, and where the main modules
+and checks are.

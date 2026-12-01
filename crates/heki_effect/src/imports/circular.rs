@@ -58,6 +58,9 @@ fn may_run_while_loading(timing: Answer<Timing>) -> bool {
 /// Whether the site may run after the module body has passed it: in a function, or a lazy
 /// import, which loads at a read of its name, maybe in a function.
 fn may_run_later(site: &super::ImportSite) -> bool {
+    if matches!(site.timing, Answer::Known(Timing::TypeChecking)) {
+        return false;
+    }
     site.lazy
         || matches!(
             site.timing,
@@ -224,6 +227,58 @@ impl ImportGraph<'_> {
         out
     }
 
+    /// Whether code that loading any of the project modules `starts` runs may load modules in
+    /// ways the graph does not follow ([`super::ModuleImports::loads_dynamically`]): code of
+    /// `starts` or of a module a site of one may load, at any time, through the project's
+    /// modules. A module heki has no import facts of may; a site heki cannot name the module of
+    /// may load any module of the project. One walk, each module visited once; each module a
+    /// site may load takes a step of `budget` (a site naming a package prefix may load every
+    /// module under it), and past it the answer is open.
+    pub fn may_load_dynamically(
+        &self,
+        starts: impl IntoIterator<Item = u32>,
+        budget: &Budget,
+    ) -> Answer<bool> {
+        let loads_dynamically = |m: u32| self.facts(m).is_none_or(|f| f.loads_dynamically);
+        let mut seen = vec![false; self.modules.len()];
+        let mut stack: Vec<u32> = Vec::new();
+        let mut enter = |m: u32, stack: &mut Vec<u32>| {
+            if !std::mem::replace(&mut seen[m as usize], true) {
+                stack.push(m);
+            }
+        };
+        for m in starts {
+            enter(m, &mut stack);
+        }
+        let mut loads = Vec::new();
+        while let Some(m) = stack.pop() {
+            if loads_dynamically(m) {
+                return Answer::Known(true);
+            }
+            for (j, (site, _)) in self.sites(m).into_iter().flatten().enumerate() {
+                // An import only for type checking never runs.
+                if !(may_run_while_loading(site.timing) || may_run_later(site)) {
+                    continue;
+                }
+                loads.clear();
+                self.may_load(m, j, &mut loads);
+                if !budget.take(1 + loads.len()) {
+                    return Answer::Open;
+                }
+                for &load in &loads {
+                    match load {
+                        Load::Module(w) => enter(w, &mut stack),
+                        Load::Any => {
+                            let any = (0..self.modules.len() as u32).any(loads_dynamically);
+                            return Answer::Known(any);
+                        }
+                    }
+                }
+            }
+        }
+        Answer::Known(false)
+    }
+
     /// Into `out`, what site `j` of the project module `m` may load anew ([`Load`]): the project
     /// modules its target may be, each after its parent packages, but `m` and the packages
     /// holding it, which loaded before `m` ran; any module when heki cannot name the target.
@@ -257,7 +312,8 @@ impl ImportGraph<'_> {
                         .map(Load::Module),
                 );
             }
-            Target::Missing(_) => {}
+            // The import of a module the project lacks runs its parent packages first.
+            Target::Missing(name) => self.named_loads(m, name, out),
             Target::Open => out.push(Load::Any),
         }
     }

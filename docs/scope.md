@@ -9,8 +9,7 @@ and what it does when it cannot tell.
    aliasing, purity, and async and resource behavior. One file or one type cannot decide these.
 2. Walls are contracts you write, or that [`heki recommend`](recommend.md) proposes, on who may
    write, read, call, reach an effect, and import what. Which modules may import which, and
-   import cycles, are walls
-   ([ADR-022](https://github.com/koxudaxi/heki/blob/main/docs/DESIGN_HISTORY_AND_ADR.md#adr-022)).
+   import cycles, are walls.
    heki's import rules ship as experimental: the `import-boundaries` contracts, and opt-in rules for
    import cycles, circular imports that fail, and imports of test code or of dependencies
    declared only for development or in an extra. Reading tach's and import-linter's contracts is
@@ -114,10 +113,11 @@ heki follows the call into `load_user` and the alias into `add_default`:
 
 ```console
 $ heki check --output-format concise
-app/api.py:5:12: EFF101 `app.users.load_user` always runs the waiting call `requests.get` on the event loop (3 calls down, on every path)
-app/models.py:17:5: MUT201 [heuristic] `parse` writes `Model.fields` (through a helper) via `app.models.add_default` outside the write owners of `model-store`
+app/api.py:6:12: EFF101 `app.users.load_user` always runs the waiting call `requests.get` on the event loop (3 calls down, on every path)
+app/models.py:18:5: MUT201 [heuristic] `parse` writes `Model.fields` (through a helper) via `app.models.add_default` outside the write owners of `model-store`
 Found 2 diagnostic(s) in 4 file(s).
-note: 5 heuristic rule(s) are off; enable them with `--heuristic` or `lint.heuristic = true`
+heki check does not fail on 1 report(s) shown now: warnings, and heuristic reports, which can be wrong about the code and count as warnings; `fail-on = "warning"` in the lint settings makes them fail it.
+note: 4 heuristic rule(s) are off; enable them with `--heuristic` or `lint.heuristic = true`
 ```
 
 ## Where heki pays off
@@ -151,7 +151,7 @@ checker cover most of what matters, and heki reports little.
 | ------ | ------------------ | -------------- |
 | Its own analysis | an SSA form of every function; aliases (copies, attributes, and the iterators and views derived from an object); what each function mutates and which effects it reaches, propagated over the project's call graph until nothing changes | - |
 | A catalog of library behavior | `requests.get` blocks on the network; `asyncio.to_thread(fn)` and `@sync_to_async` run a function on another thread; `logging` calls are never reported; `sqlite3.connect()` returns a `Connection`; `threading.Lock` is a synchronous lock | [`[[tool.heki.ecosystem]]`](configuration.md#ecosystem-knowledge-toolhekiecosystem) |
-| Contracts you declare | who may write, read, or call (`write-owners`, `read-owners`, `call-owners`); which returned objects are shared (`readonly-returns`); which changes must be announced (`invalidation`); which functions must not reach I/O or writes (`effect-boundaries`); which modules a module may import (`import-boundaries`) | [contracts](configuration.md#contracts) in the configuration |
+| Contracts you declare | who may write, read, or call (`write-owners`, `read-owners`, `call-owners`); which returned objects are shared (`readonly-returns`); which changes must be announced (`invalidation`); which functions must not reach I/O or writes (`effect-boundaries`); which modules a module may import (`import-boundaries`) | [contracts](contracts/index.md) in the configuration |
 | Type annotations, as hints only | which class an object has and which method a call reaches: `session: Session` makes `session.execute(...)` a database call | annotations in your code |
 
 - heki does not analyze the source of the standard library or of installed packages: the
@@ -323,7 +323,7 @@ Missed findings close as heki learns more:
 | ---------- | --- |
 | the class of a value | an annotation |
 | your blocking or offloading APIs | an entry in [`[[tool.heki.ecosystem]]`](configuration.md#ecosystem-knowledge-toolhekiecosystem) |
-| the rules of your shared state | a [contract](configuration.md#contracts) |
+| the rules of your shared state | a [contract](contracts/index.md) |
 
 ## Known limitations
 
@@ -713,8 +713,7 @@ in order:
 2. **Is it a type error, or can an annotation express it?** Then it belongs in a type checker
    such as mypy, Pyright, Pyrefly, or ty. heki's part is to say where the code already keeps
    what such an annotation would state, so that the annotation can be written and the type
-   checker checks it from then on (planned in [`heki recommend`](recommend.md),
-   [ADR-023](https://github.com/koxudaxi/heki/blob/main/docs/DESIGN_HISTORY_AND_ADR.md#adr-023)).
+   checker checks it from then on (planned in [`heki recommend`](recommend.md)).
 3. **Can one import statement decide it?** Its order, its form, or a banned name: then it
    belongs in a linter such as Ruff.
 4. **Does it need at least one of the proofs below?** Only then is it a heki rule.

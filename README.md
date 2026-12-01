@@ -87,20 +87,20 @@ A write through a helper in another file is then reported as `MUT201` ([the whol
 
 Install heki with `uv tool install heki`, `pipx install heki`, or `pip install heki`. The prebuilt
 wheels for Linux, macOS, and Windows need no Rust toolchain ([Installation](https://heki.koxudaxi.dev/installation/)).
-heki is pre-release, so pin the version in CI with `uvx heki==0.14.0 check` and in the pre-commit hook.
+heki is pre-release, so pin the version in CI with `uvx heki==0.14.1 check` and in the pre-commit hook.
 
 ```yaml
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.14.0
+    rev: v0.14.1
     hooks:
       - id: heki
 ```
 
 The release notes list every change. [Adopting heki](https://heki.koxudaxi.dev/adoption/) covers baselines and CI, and says [what stays stable](https://heki.koxudaxi.dev/adoption/#stability-on-the-way-to-10) until 1.0.
 
-## Works alongside
+## Where heki fits
 
 ### With no configuration
 
@@ -108,20 +108,19 @@ The release notes list every change. [Adopting heki](https://heki.koxudaxi.dev/a
 | --- | --- | --- |
 | Ruff | style and syntax, one file at a time | what a call does across files |
 | mypy, Pyright, Pyrefly, ty | declared types | parameters typed read-only changed through helpers |
-| Borrowing (Rust) | a shared borrow cannot change the value | a cached result changed by its caller |
-| `IO` in Haskell types | pure code cannot reach I/O | `async def` code that reaches a blocking call through helpers |
-| Tests, profilers, monitoring | problems on the paths that ran | queries and new clients in loops, and locks taken again while held, before the code runs |
+| Tests, profilers, monitoring | problems on the paths that ran | `async def` reaching blocking calls, queries and new clients in loops, and locks taken again while held, before the code runs |
+| Borrowing (Rust) | a shared borrow cannot change the value | a shared cached result changed in place by its caller |
 
 ### With heki.toml
 
-Some of these take one line that turns a rule on, and the others a contract. `heki init` writes the contracts it can propose from the code, commented out.
+Each of these takes a contract. `heki init` writes the contracts it can propose from the code, commented out.
 
 | If you know | It gives you | heki adds, with `heki.toml` |
 | --- | --- | --- |
-| tach, import-linter | which module may import which | import cycles and imports that fail in one load order (a rule to turn on), and writes and calls that cross a layer through allowed imports (a contract) |
+| tach, import-linter | which module may import which | writes, calls, and I/O that cross a layer even through allowed imports (a contract) |
+| Code review, `AGENTS.md` | rules people and agents have to remember | the same rules, checked on every run (contracts) |
 | Ownership (Rust) | one owner decides who may change a value | who may change, read, or call what (a contract) |
-| `IO` in Haskell types | the type marks the functions that do I/O | any code you mark pure, checked for I/O through helpers (a contract) |
-| Code review, `AGENTS.md` | rules people read | the same rules, checked on every run (contracts) |
+| Haskell IO, Effect-TS | the type marks the functions that do I/O | any scope you mark pure, checked for I/O through helpers without rewriting your code (a contract) |
 
 ## Documentation
 

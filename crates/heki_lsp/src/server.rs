@@ -1,5 +1,5 @@
 //! `heki server` / `heki lsp`: the stdio LSP transport over [`Workspace`]
-//! (ARCHITECTURE.md section 8, docs/lsp.md).
+//! (docs/lsp.md).
 //!
 //! - `initialized`: index the workspace in the background, then publish diagnostics of every
 //!   open document; register file watchers when the client supports them.

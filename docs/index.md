@@ -23,7 +23,7 @@ your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code.
   - It has no Python dependencies and checks a 100,000-line project in a few seconds.
 - [CI, editors, and coding agents](coding-agents.md)
   - It runs in CI, in editors through its LSP server, and for coding agents as JSON. In [our agent runs](coding-agents.md#what-agents-did-with-heki-measurements), it found an N+1 query that had passed the tests, Ruff, and strict mypy.
-- [Optional contracts](configuration.md#contracts)
+- [Optional contracts](contracts/index.md)
   - Contracts in `heki.toml` say who may change, read, or call what, where I/O may happen, and which imports are allowed.
 
 ## Quick start
@@ -34,7 +34,7 @@ $ uvx heki init      # write heki.toml and a Ratchet baseline, and set up coding
 ```
 
 The baseline holds today's reports, so only new ones fail. heki is pre-release, so pin the version
-in CI with `uvx heki==0.14.0 check`. The release notes list every change, and
+in CI with `uvx heki==0.14.1 check`. The release notes list every change, and
 [Adopting heki](adoption.md#stability-on-the-way-to-10) says what stays stable until 1.0.
 [Getting started](getting-started.md) reads a diagnostic and applies a fix, and
 [Installation](installation.md) lists the other ways to install heki.
@@ -83,6 +83,6 @@ message = "change Order.items through app.store"
 fail = true
 ```
 
-A write through a helper in another file is then reported as `MUT201` ([the whole example](ownership.md#only-the-store-changes-the-order)). [Contracts](configuration.md#contracts) describes all eight contract tables.
+A write through a helper in another file is then reported as `MUT201` ([the whole example](ownership.md#only-the-store-changes-the-order)). [Contracts](contracts/index.md) describes all eight contract tables.
 
 [Scope and limitations](scope.md) · [Design philosophy](philosophy.md) · [Changelog](https://github.com/koxudaxi/heki/blob/main/CHANGELOG.md)

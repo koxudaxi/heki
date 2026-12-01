@@ -1,6 +1,5 @@
 //! Family 1 rules: `MUT101`, `MUT106`, `MUT107`, `MUT108`, `MUT208`, `MUT110`, `MUT112`,
-//! `MUT113`, `MUT119`, `MUT120`, `MUT201`, `MUT202`, `MUT203`, `MUT204`
-//! (docs/ANALYSIS_AND_KB_SPEC.md section 2.3).
+//! `MUT113`, `MUT119`, `MUT120`, `MUT201`, `MUT202`, `MUT203`, `MUT204`.
 
 use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
@@ -28,6 +27,7 @@ use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -890,6 +890,7 @@ pub use sentinel_copies::{SentinelTestKey, deep_copy_files, sentinel_tests_in};
 /// instances of a class holding items (`Class[*]`, `Class["key"]`), write targets only, or a
 /// name of a module's namespace (`pkg.api:LIMIT`, `pkg.api:*`; `write-owners` and
 /// `read-owners`).
+#[derive(PartialEq)]
 pub(crate) struct ContractTarget {
     /// The configured text (diagnostic target and baseline key).
     pub text: String,
@@ -917,9 +918,72 @@ pub(crate) fn names_namespace(text: &str) -> bool {
         && (text.split_once(':')).is_some_and(|(_, name)| !name.contains('.'))
 }
 
+/// The keys of an effect boundary whose entries may name names of a module's namespace
+/// ([`module_name_entry`]).
+pub(crate) const BOUNDARY_READ_KEYS: [&str; 3] = [
+    "effect-boundaries.read-targets",
+    "effect-boundaries.read-universe",
+    "effect-boundaries.allow-reads",
+];
+
+/// The `module:name` form of an effect boundary's read entry that may name a name of a
+/// module's namespace: a namespace target as written (`pkg.tables:REGISTRY`, `pkg.tables:*`),
+/// or a dotted name without a module part or a glob (`pkg.tables.REGISTRY`), which names one
+/// when its part before the last dot is a project module ([`module_name_entry`]).
+pub(crate) fn module_name_form(text: &str) -> Option<Cow<'_, str>> {
+    if names_namespace(text) {
+        return Some(Cow::Borrowed(text));
+    }
+    if text.contains(':') || has_glob_syntax(text) || split_item(text).is_some() {
+        return None;
+    }
+    let (module, name) = split_last_dot(text)?;
+    Some(Cow::Owned(format!("{module}:{name}")))
+}
+
+/// The `module:name` an effect boundary's read entry names ([`module_name_form`]): a dotted
+/// name names the name of a project module that binds it when no project class of `classes`
+/// matches its part before the last dot, which then names a class as in any `Class.attr`
+/// target.
+pub(crate) fn module_name_entry<'t>(
+    cx: &CheckContext<'_>,
+    classes: &[ContractClass],
+    text: &'t str,
+) -> Option<Cow<'t, str>> {
+    let form = module_name_form(text)?;
+    if matches!(form, Cow::Borrowed(_)) {
+        return Some(form);
+    }
+    let (module, name) = split_last_dot(text)?;
+    let binds = cx.decls.module(module).is_some_and(|m| m.binds(name));
+    let names_class = || {
+        DottedPattern::new(module, "effect-boundaries.read-universe")
+            .is_ok_and(|p| classes.iter().any(|c| p.matches_class(c)))
+    };
+    (binds && !names_class()).then_some(form)
+}
+
+/// The names of the classes of `all` that `holder` names, without their leading underscores.
+fn holder_names(holder: &DottedPattern, all: &[ContractClass]) -> FxHashSet<String> {
+    all.iter()
+        .filter(|c| holder.matches_class(c))
+        .map(|c| {
+            let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
+            let name = qualname.rsplit('.').next().unwrap_or(qualname);
+            name.trim_start_matches('_').to_owned()
+        })
+        .collect()
+}
+
 impl ContractTarget {
     pub fn matches(&self, class: &str, attr: &str) -> bool {
         self.classes.contains(class) && self.matches_attr(attr)
+    }
+
+    /// Whether a namespace target names `access`, the `module:name` of an access of a name of a
+    /// module's namespace ([`AccessKind::NamespaceRead`], [`AccessKind::OwnGlobalRead`]).
+    pub(crate) fn names_module_name(&self, access: &str) -> bool {
+        (self.namespace.as_ref()).is_some_and(|p| namespace_matches(p, access))
     }
 
     /// Whether the target names the items of its classes' instances (`Class[*]`).
@@ -955,10 +1019,11 @@ impl ContractTarget {
     /// protocol when all of them are of the target's class family ([`implemented_within`]).
     pub(crate) fn matches_read(&self, decls: &ProjectDecls, read: &TypedFieldReadSite) -> bool {
         let (class, attr) = (read.class_qualname.as_str(), read.attr.as_str());
+        // The protocol test first: it is a lookup, and the attribute pattern a glob.
         self.matches(class, attr)
             || (!read.class_object || read.implementer_class)
-                && self.matches_attr(attr)
                 && decls.protocol_declares(class, attr)
+                && self.matches_attr(attr)
                 && implemented_within(decls, class, &self.classes)
     }
 
@@ -1014,11 +1079,7 @@ pub(crate) fn access_hits(
 ) -> Vec<usize> {
     let namespace = |targets: &[ContractTarget]| -> Vec<usize> {
         (targets.iter().enumerate())
-            .filter(|(_, t)| {
-                t.namespace
-                    .as_ref()
-                    .is_some_and(|p| namespace_matches(p, &a.name))
-            })
+            .filter(|(_, t)| t.names_module_name(&a.name))
             .map(|(k, _)| k)
             .collect()
     };
@@ -1073,7 +1134,7 @@ pub(crate) fn implemented_within(
 /// matched against an attribute name as its class holds it: as written in the class, and for a
 /// private name (`__cache`) mangled with a class the target names (`_Model__cache`), or with
 /// any class when the target names none (`__cache`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MemberPattern {
     pattern: DottedPattern,
     /// The names of the classes the target names, without their leading underscores; `None`
@@ -1089,16 +1150,7 @@ impl MemberPattern {
         all: &[ContractClass],
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
-        let holders = holder.map(|holder| {
-            all.iter()
-                .filter(|c| holder.matches_class(c))
-                .map(|c| {
-                    let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
-                    let name = qualname.rsplit('.').next().unwrap_or(qualname);
-                    name.trim_start_matches('_').to_owned()
-                })
-                .collect()
-        });
+        let holders = holder.map(|holder| holder_names(holder, all));
         Ok(Self {
             pattern: DottedPattern::new(text, context)?,
             holders,
@@ -1391,6 +1443,12 @@ pub(crate) fn parse_targets(
     context: &'static str,
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {
     let mut out = Vec::new();
+    // The classes a class part names, and the names of their members' holders, are found once
+    // per text: the targets of a contract name the members of a few classes, each class many
+    // times.
+    let mut classes_named: FxHashMap<&str, (FxHashSet<String>, FxHashSet<String>)> =
+        FxHashMap::default();
+    let mut names_a_class: FxHashMap<String, bool> = FxHashMap::default();
     for t in targets {
         // A key is any text: only the name holding it may name a receiver.
         if !matches!(any_receiver_member(named_part(t), context), Ok(None)) {
@@ -1400,7 +1458,10 @@ pub(crate) fn parse_targets(
             });
         }
         let names_class = |base: &str| {
-            DottedPattern::new(base, context).is_ok_and(|p| all.iter().any(|c| p.matches_class(c)))
+            *names_a_class.entry(base.to_owned()).or_insert_with(|| {
+                DottedPattern::new(base, context)
+                    .is_ok_and(|p| all.iter().any(|c| p.matches_class(c)))
+            })
         };
         if let Some((class, key)) = items_target(t, names_class) {
             if class.is_empty() {
@@ -1440,12 +1501,20 @@ pub(crate) fn parse_targets(
                 target: t.clone(),
             });
         };
-        let class = DottedPattern::new(class, context)?;
+        let class_text = class;
+        let class = DottedPattern::new(class_text, context)?;
+        let (classes, holders) = classes_named.entry(class_text).or_insert_with(|| {
+            let classes = class_set(cx, &class, all, Subclasses::Covered);
+            (classes, holder_names(&class, all))
+        });
         out.push(ContractTarget {
             text: t.clone(),
-            attr: Some(MemberPattern::new(attr, Some(&class), all, context)?),
+            attr: Some(MemberPattern {
+                pattern: DottedPattern::new(attr, context)?,
+                holders: Some(holders.clone()),
+            }),
             key,
-            classes: class_set(cx, &class, all, Subclasses::Covered),
+            classes: classes.clone(),
             namespace: None,
         });
     }
@@ -1513,7 +1582,7 @@ pub(crate) fn places(
 /// component; an entry with a dot or a glob is a pattern like `allowed-*`). `forbidden-*`
 /// patterns (matched like `allowed-*`) narrow where the contract applies: when set, only
 /// accesses by them are reported, and the allowed functions stay exceptions inside them.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Allowance {
     allowed: Vec<FunctionMatcher>,
     exempt_names: FxHashSet<String>,
@@ -1551,7 +1620,7 @@ pub(crate) struct Allowance {
 }
 
 /// An `exempt-methods` entry of an [`Allowance`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum ExemptEntry {
     Name(String),
     Pattern(usize),
@@ -1560,7 +1629,7 @@ enum ExemptEntry {
 /// The functions a `call-owners` contract guards, and which of its targets (indices into the
 /// matchers) the allowance treats as guarded: all of them, or the group a call of the contract
 /// is judged for (`targets-call-each-other = "report"`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct GuardedTargets {
     matchers: std::sync::Arc<FunctionMatchers>,
     only: Option<Vec<usize>>,
@@ -1585,7 +1654,7 @@ impl GuardedTargets {
 /// members of everything in `pkg`, not every function of a private module), as the attribute of
 /// a `Class.attr` target does. A text with a module part (`pkg:_*`) is anchored at its module
 /// already: its qualname part is matched whole.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FunctionMatcher {
     whole: DottedPattern,
     /// The text split at its last dot when the last segment is a glob and the text has no module
@@ -1609,7 +1678,7 @@ pub(crate) struct FunctionMatcher {
 /// The methods a `Class.method` text names in the subclasses of what its class part names: the
 /// overrides of a call target, or of a place or callee entry with `include-overrides`.
 /// `classes`: the classes the class part names and their subclasses (fqn), or the class part.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct MethodFamily<C> {
     classes: C,
     name: DottedPattern,
@@ -3002,7 +3071,8 @@ pub(crate) fn names_members(text: &str) -> bool {
 }
 
 struct MergedReport<'u> {
-    unit: &'u ModuleUnit<'u>,
+    /// The file the report is in.
+    path: &'u Path,
     message: String,
     /// The target's place in its contract's configuration ([`Named::rank`]).
     rank: usize,
@@ -3036,7 +3106,7 @@ impl<'u, K: Ord> MergedReports<'u, K> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add(
         &mut self,
-        unit: &'u ModuleUnit<'u>,
+        file: &'u Path,
         func: &FuncKey,
         span: Span,
         (key, name): (K, Named<'_>),
@@ -3049,7 +3119,7 @@ impl<'u, K: Ord> MergedReports<'u, K> {
             .reports
             .entry((func.clone(), span, key, name.target.to_owned()))
             .or_insert_with(|| MergedReport {
-                unit,
+                path: file,
                 message: message(),
                 rank: name.rank,
                 named: name.named.to_owned(),
@@ -3177,10 +3247,10 @@ impl<'u, K: Ord> MergedReports<'u, K> {
                 .collect();
             let found = examples.found_for(key, target, &r.named);
             let (help, allowed) = contract_help(r.note.as_deref(), (who, &r.named), &found);
-            if let Some(d) = cx.emit(
+            if let Some(d) = cx.emit_in(
                 out,
                 code,
-                r.unit,
+                r.path,
                 *span,
                 &func.qualname,
                 target.clone(),
@@ -3501,7 +3571,8 @@ pub(crate) fn mode(
         })
 }
 
-struct OwnerRule<'r> {
+#[derive(PartialEq)]
+pub(crate) struct OwnerRule {
     /// How a report names the contract ([`heki_env::contract_label`]).
     label: String,
     targets: Vec<ContractTarget>,
@@ -3509,7 +3580,7 @@ struct OwnerRule<'r> {
     external: FunctionMatchers,
     allowance: Allowance,
     forbid_cached: FxHashSet<String>,
-    note: Option<&'r str>,
+    note: Option<String>,
     /// `fresh-objects = "allow"`: writes constructing the object they write are allowed.
     allow_fresh: bool,
     /// `unresolved = "report"`: writes heki cannot tie to a class are reported (`MUT205`).
@@ -3525,7 +3596,7 @@ struct OwnerRule<'r> {
     inventory_attrs: bool,
 }
 
-impl OwnerRule<'_> {
+impl OwnerRule {
     /// Whether the contract reports a write of `kind` of a member of its targets' classes that
     /// no target names: a key written through the namespace (`dict_direct`) with
     /// `unlisted-dict-keys`, an attribute written any other way with `unlisted-attributes`.
@@ -3590,7 +3661,7 @@ struct NamedMembers<'r> {
 }
 
 impl<'r> NamedMembers<'r> {
-    fn new(rules: &'r [OwnerRule<'_>]) -> Self {
+    fn new(rules: &'r [OwnerRule]) -> Self {
         let mut by_class: FxHashMap<&str, Vec<&ContractTarget>> = FxHashMap::default();
         if rules
             .iter()
@@ -3646,7 +3717,7 @@ fn class_body_names(f: &IrFunction) -> BTreeMap<&str, Span> {
 /// statement) and reported at the declaration.
 fn inventory_declarations<'c>(
     cx: &CheckContext<'c>,
-    rules: &[OwnerRule<'_>],
+    rules: &[OwnerRule],
     named: &NamedMembers<'_>,
     reports: &mut MergedReports<'c, usize>,
 ) {
@@ -3684,12 +3755,12 @@ fn inventory_declarations<'c>(
                             &rule.label,
                         );
                         reports.add(
-                            unit,
+                            &unit.input.path,
                             &judged,
                             span,
                             (r, name),
                             (key.fqn(), span),
-                            rule.note,
+                            rule.note.as_deref(),
                             || {
                                 format!(
                                     "`{}` declares `{member}` (in the class body), an attribute no target names, {place}",
@@ -3740,7 +3811,7 @@ fn unlisted_member(kind: WriteKind) -> &'static str {
 fn named_writes<'c>(
     cx: &CheckContext<'c>,
     sites: &SitesByCaller<'_>,
-    (rules, inside): (&[OwnerRule<'_>], &mut [Vec<InsideAllowed<'c>>]),
+    (rules, inside): (&[OwnerRule], &mut [Vec<InsideAllowed<'c>>]),
     key: &'c FuncKey,
     reports: &mut MergedReports<'c, usize>,
 ) {
@@ -3781,8 +3852,17 @@ fn named_writes<'c>(
                     };
                     let span = r.span(a.span);
                     let chain = || r.chain.clone();
-                    let (n, note) = ((contract, name), rule.note);
-                    reports.add(unit, &r.func, span, n, sites, note, message, chain);
+                    let (n, note) = ((contract, name), rule.note.as_deref());
+                    reports.add(
+                        &unit.input.path,
+                        &r.func,
+                        span,
+                        n,
+                        sites,
+                        note,
+                        message,
+                        chain,
+                    );
                 };
                 let group = (contract, k, named.clone());
                 groups.report(reports, group, (key.fqn(), a.span), walk, add);
@@ -3807,17 +3887,31 @@ enum Written<'r> {
     Unlisted(&'r FxHashSet<String>),
 }
 
-pub(crate) fn mut201(
-    cx: &CheckContext<'_>,
-    out: &mut Vec<Diagnostic>,
-) -> Result<(), RuleConfigError> {
-    let (writes, unresolved) = (
-        cx.selection.is_enabled("MUT201"),
-        cx.selection.is_enabled("MUT205"),
-    );
-    if !writes && !unresolved || cx.config.write_owners.is_empty() {
-        return Ok(());
+/// The `write-owners` contracts parsed (`MUT201`, `MUT205`), or the first configuration error.
+pub(crate) type OwnerRules = Result<std::sync::Arc<[OwnerRule]>, RuleConfigError>;
+
+/// The `write-owners` contracts, parsed once per state of the index and the declarations
+/// ([`crate::ProjectShared`]): their targets name project classes and their subclasses.
+fn owner_rules(cx: &CheckContext<'_>) -> OwnerRules {
+    (cx.shared_tables().owner_rules)
+        .get_or_init(|| parse_owner_rules(cx).map(Into::into))
+        .clone()
+}
+
+/// Whether the check runs `code`, a rule taking the parsed `write-owners` contracts.
+fn judges_write_owners(cx: &CheckContext<'_>, code: &str) -> bool {
+    cx.selection.is_enabled(code) && !cx.config.write_owners.is_empty()
+}
+
+/// Parse the `write-owners` contracts before the rules run when `MUT201` or `MUT205` will take
+/// them ([`crate::ProjectShared`]): no check then reads what parsing them reads.
+pub(crate) fn prepare_owner_rules(cx: &CheckContext<'_>) {
+    if judges_write_owners(cx, "MUT201") || judges_write_owners(cx, "MUT205") {
+        let _ = owner_rules(cx);
     }
+}
+
+fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfigError> {
     debug_assert!(
         cx.index.propagates_typed_writes(),
         "`typed_writes` decides for MUT201"
@@ -3890,7 +3984,7 @@ pub(crate) fn mut201(
             external: FunctionMatchers::new(external, "write-owners.targets")?,
             allowance,
             forbid_cached,
-            note: rule.message.as_deref(),
+            note: rule.message.clone(),
             allow_fresh: allows_fresh(rule.fresh_objects.as_deref(), "write-owners", &rule.name)?,
             report_unresolved,
             report_unlisted_keys: mode(
@@ -3905,12 +3999,32 @@ pub(crate) fn mut201(
             inventory_attrs: unlisted_attributes == "inventory",
         });
     }
+    Ok(rules)
+}
 
-    let named_members = NamedMembers::new(&rules);
-    unresolved::mut205(cx, &rules, &named_members, out);
-    if !writes {
+/// `MUT205`: the writes of a `write-owners` contract with `unresolved = "report"` that heki
+/// cannot tie to a class ([`unresolved::mut205`]).
+pub(crate) fn mut205(
+    cx: &CheckContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
+    if !judges_write_owners(cx, "MUT205") {
         return Ok(());
     }
+    let rules = owner_rules(cx)?;
+    unresolved::mut205(cx, &rules, &NamedMembers::new(&rules), out);
+    Ok(())
+}
+
+pub(crate) fn mut201(
+    cx: &CheckContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
+    if !judges_write_owners(cx, "MUT201") {
+        return Ok(());
+    }
+    let rules = owner_rules(cx)?;
+    let named_members = NamedMembers::new(&rules);
 
     let mut keys_by_fqn: FxHashMap<String, FuncKey> = FxHashMap::default();
     for file in cx.index.files.values() {
@@ -4084,12 +4198,12 @@ pub(crate) fn mut201(
                             contract: r,
                         };
                         reports.add(
-                            unit,
+                            &unit.input.path,
                             &judged,
                             span,
                             (r, name),
                             (writer, site.span),
-                            rule.note,
+                            rule.note.as_deref(),
                             || {
                                 let via = site
                                     .via_chain
@@ -4193,7 +4307,7 @@ pub(crate) fn mut201(
                         "`@cached_property` `{}` is defined on `{owner}`, which {} forbids caching on",
                         f.name, rule.label
                     ),
-                    rule.note.map(str::to_owned),
+                    rule.note.clone(),
                     &[],
                 ) {
                     d.contracts = contract_places([r]);
@@ -5956,6 +6070,19 @@ impl DelegatedReport {
     pub(crate) fn span(&self, access: Span) -> Span {
         self.chain.first().map_or(access, |hop| hop.span)
     }
+
+    /// The file holding [`Self::span`]: `accessor`'s, or `func`'s, which makes the call of the
+    /// first hop. At the access itself `func` is the code judged to make it, which need not be
+    /// a summarized function (a class body whose class only a stub declares, as the module's
+    /// declarations are its implementation's).
+    pub(crate) fn file<'i>(
+        &self,
+        index: &'i heki_effect::ProjectIndex,
+        accessor: &FuncKey,
+    ) -> &'i Path {
+        let holder = self.chain.first().map_or(accessor, |_| &self.func);
+        index.file_of(holder).expect("summarized")
+    }
 }
 
 /// The reports of the accesses of one function, by groups of accesses that [`delegated_reports`]
@@ -6017,6 +6144,57 @@ impl<K: Eq + std::hash::Hash> AccessGroups<K> {
                 group.insert(AccessGroup { sites, at_access });
             }
         }
+    }
+}
+
+/// The targets of every `read-owners` contract, `(contract, target)`, by the classes of their
+/// families: a typed read looks up the targets of its class instead of trying each.
+struct ReadTargets {
+    by_class: FxHashMap<String, Vec<(usize, usize)>>,
+    count: usize,
+}
+
+impl ReadTargets {
+    fn new(rules: &[ReadOwnerRule<'_>]) -> Self {
+        let mut by_class: FxHashMap<String, Vec<(usize, usize)>> = FxHashMap::default();
+        let mut count = 0;
+        for (c, rule) in rules.iter().enumerate() {
+            for (k, target) in rule.targets.iter().enumerate() {
+                for class in &target.classes {
+                    by_class.entry(class.clone()).or_default().push((c, k));
+                }
+            }
+            count += rule.targets.len();
+        }
+        Self { by_class, count }
+    }
+
+    /// The targets `read` reads ([`ContractTarget::matches_read`]), ascending.
+    fn read_by(
+        &self,
+        rules: &[ReadOwnerRule<'_>],
+        decls: &ProjectDecls,
+        read: &TypedFieldReadSite,
+    ) -> Vec<(usize, usize)> {
+        let (class, attr) = (read.class_qualname.as_str(), read.attr.as_str());
+        let named: Vec<(usize, usize)> = (self.by_class.get(class).into_iter().flatten())
+            .copied()
+            .filter(|&(c, k)| rules[c].targets[k].matches(class, attr))
+            .collect();
+        // A read through a protocol reads the targets whose families hold every class
+        // implementing it, so each target is tried. The protocol test is a declarations' read
+        // the language server records, made as `matches_read` makes it: only when a target is
+        // not named by the class.
+        let through_protocol = named.len() < self.count
+            && (!read.class_object || read.implementer_class)
+            && decls.protocol_declares(class, attr);
+        if !through_protocol {
+            return named;
+        }
+        (rules.iter().enumerate())
+            .flat_map(|(c, rule)| (0..rule.targets.len()).map(move |k| (c, k)))
+            .filter(|&(c, k)| rules[c].targets[k].matches_read(decls, read))
+            .collect()
     }
 }
 
@@ -6094,6 +6272,7 @@ pub(crate) fn mut203<'c>(
         return Ok(());
     }
     let sites = cx.sites_by_caller();
+    let read_targets = ReadTargets::new(&rules);
     let mut reports = MergedReports::default();
     let mut inside: Vec<Vec<InsideAllowed<'_>>> = rules
         .iter()
@@ -6107,43 +6286,35 @@ pub(crate) fn mut203<'c>(
             .iter()
             .filter(|r| r.counts_for_contracts())
         {
-            for (contract, (rule, inside)) in rules.iter().zip(&mut inside).enumerate() {
-                for (k, (t, inside)) in rule
-                    .targets
-                    .iter()
-                    .zip(inside.iter_mut())
-                    .enumerate()
-                    .filter(|(_, (t, _))| t.matches_read(cx.decls, read))
-                {
-                    // Asked for a read target only: it marks the protocol's entries.
-                    if (rule.allowance).allows_protocol(cx.decls, &read.class_qualname, &read.attr)
-                    {
-                        continue;
-                    }
-                    let named = read_member(t, read);
-                    let walk = || {
-                        delegated_reports(
-                            cx,
-                            &sites,
-                            (&rule.allowance, &t.classes),
-                            (key, read.obj_params, read.obj_params),
-                            inside,
-                        )
-                    };
-                    let add =
-                        |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
-                            let made = ReadMade {
-                                reader: key,
-                                span: read.span,
-                                kind: read.kind.describe(),
-                                target: (contract, k, &t.text),
-                                named: &named,
-                            };
-                            add_read_report(cx, reports, rule, &made, r, sites);
-                        };
-                    let group = (read.obj_params, contract, k, named.clone());
-                    groups.report(&mut reports, group, (reader.clone(), read.span), walk, add);
+            for (contract, k) in read_targets.read_by(&rules, cx.decls, read) {
+                let rule = &rules[contract];
+                let (t, inside) = (&rule.targets[k], &mut inside[contract][k]);
+                // Asked for a read target only: it marks the protocol's entries.
+                if (rule.allowance).allows_protocol(cx.decls, &read.class_qualname, &read.attr) {
+                    continue;
                 }
+                let named = read_member(t, read);
+                let walk = || {
+                    delegated_reports(
+                        cx,
+                        &sites,
+                        (&rule.allowance, &t.classes),
+                        (key, read.obj_params, read.obj_params),
+                        inside,
+                    )
+                };
+                let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
+                    let made = ReadMade {
+                        reader: key,
+                        span: read.span,
+                        kind: read.kind.describe(),
+                        target: (contract, k, &t.text),
+                        named: &named,
+                    };
+                    add_read_report(cx, reports, rule, &made, r, sites);
+                };
+                let group = (read.obj_params, contract, k, named.clone());
+                groups.report(&mut reports, group, (reader.clone(), read.span), walk, add);
             }
         }
         // A read of a symbol outside the project or of a module's name, judged where it is made
@@ -6246,9 +6417,7 @@ fn add_read_report<'c>(
     r: &DelegatedReport,
     sites: Sites,
 ) {
-    let Some(unit) = cx.index.file_of(&r.func).and_then(|p| cx.unit(p)) else {
-        return;
-    };
+    let file = r.file(cx.index, read.reader);
     let (contract, rank, target) = read.target;
     let quoted = format!("`{}`", read.named);
     let name = Named {
@@ -6271,7 +6440,7 @@ fn add_read_report<'c>(
     };
     let chain = || r.chain.clone();
     reports.add(
-        unit,
+        file,
         &r.func,
         r.span(read.span),
         (contract, name),

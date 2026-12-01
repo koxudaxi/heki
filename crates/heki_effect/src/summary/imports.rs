@@ -7,9 +7,10 @@ use super::statements::{Text, Walk};
 use super::{Call, Extractor, Passed, Val, is_dotted_name};
 use crate::environment::absolute_module_name;
 use crate::imports::{ImportForm, ImportHandlers, ImportSite, Named, Spelling, Timing};
+use crate::patches;
 use heki_ast::Span;
-use heki_ir::walk::Answer;
-use heki_ir::{BlockId, LastBindings, VarId};
+use heki_ir::walk::{Answer, Use, Visit, reach};
+use heki_ir::{BlockId, CompareOpKind, InstKind, LastBindings, Terminator, VarId};
 use heki_kb::ArgSlot;
 use std::sync::Arc;
 
@@ -24,7 +25,565 @@ fn slot(arg: &ArgSlot) -> Slot<'_> {
     (arg.arg, arg.param.as_deref())
 }
 
+/// The table of the modules imports find, by name.
+const SYS_MODULES: &str = "sys.modules";
+
+/// The directories a package's submodules are searched in: `__path__` of the module, or `.__path__`
+/// of a package.
+const PACKAGE_PATH: &str = "__path__";
+
+/// The import system's tables: the modules imports find, the finders and path hooks they ask,
+/// the directories they search, and the finders kept per directory.
+const IMPORT_TABLES: &[&str] = &[
+    SYS_MODULES,
+    "sys.meta_path",
+    "sys.path_hooks",
+    "sys.path",
+    "sys.path_importer_cache",
+];
+
+/// The functions importing a module by name, which the import graph follows where code calls
+/// them, and loses where code hands them on or replaces them.
+const IMPORTERS: &[&str] = &["builtins.__import__", "importlib.import_module"];
+
+/// The modules whose attributes are the tables, the loaders, and the importers.
+const IMPORT_MODULES: &[&str] = &[
+    "sys",
+    "builtins",
+    "importlib",
+    "importlib.util",
+    "importlib.machinery",
+    "imp",
+    "pkgutil",
+    "runpy",
+];
+
+/// The functions that load, run, or reload a module without an import statement or a by-name
+/// import the import graph follows, change a table themselves, or run code heki does not see,
+/// and the modules all of whose functions may
+/// ([`crate::imports::ModuleImports::loads_dynamically`]).
+const DYNAMIC_LOADERS: &[&str] = &[
+    "builtins.exec",
+    "builtins.eval",
+    "importlib.reload",
+    "importlib.__import__",
+    "importlib.metadata.EntryPoint.load",
+    "importlib_metadata.EntryPoint.load",
+    "pkgutil.resolve_name",
+    "pkgutil.walk_packages",
+    "runpy.run_module",
+    "runpy.run_path",
+    "site.addsitedir",
+];
+const DYNAMIC_LOADER_MODULES: &[&str] = &["importlib.util.", "importlib.machinery.", "imp."];
+
+/// The methods of a table, a dict or a list, that only read it.
+const TABLE_READ_METHODS: &[&str] = &[
+    "get",
+    "keys",
+    "values",
+    "items",
+    "copy",
+    "index",
+    "count",
+    "__contains__",
+    "__getitem__",
+    "__len__",
+    "__iter__",
+];
+
+/// The builtins that, handed a table or an import module first, only read it: its size, a
+/// copy, an iterator, its text, its type, or its names.
+const TABLE_READERS: &[&str] = &[
+    "builtins.len",
+    "builtins.list",
+    "builtins.tuple",
+    "builtins.set",
+    "builtins.frozenset",
+    "builtins.dict",
+    "builtins.sorted",
+    "builtins.iter",
+    "builtins.reversed",
+    "builtins.enumerate",
+    "builtins.bool",
+    "builtins.repr",
+    "builtins.str",
+    "builtins.id",
+    "builtins.isinstance",
+    "builtins.type",
+    "builtins.dir",
+];
+
+/// The builtins that copy a table into a new container of the same values.
+const TABLE_COPIERS: &[&str] = &[
+    "builtins.dict",
+    "builtins.list",
+    "builtins.tuple",
+    "builtins.set",
+    "builtins.frozenset",
+];
+
+/// Whether a call of the function outside the project `symbol` may load, run, or reload a
+/// module the import graph does not follow ([`DYNAMIC_LOADERS`]).
+pub(super) fn loads_dynamically(symbol: &str) -> bool {
+    DYNAMIC_LOADERS.contains(&symbol)
+        || (DYNAMIC_LOADER_MODULES.iter()).any(|module| symbol.starts_with(module))
+}
+
+/// A value of the import system: what code may do with it and still leave imports finding the
+/// modules heki names ([`Extractor::reaches_import_system`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ImportObject {
+    /// One of [`IMPORT_MODULES`].
+    Module(&'static str),
+    /// One of [`IMPORT_TABLES`], or [`PACKAGE_PATH`].
+    Table(&'static str),
+    /// A copy of `sys.modules` (`values` false) or its values or items (`values` true): the same
+    /// module objects (`dict(sys.modules)["builtins"]`), which iterating `values` hands to code.
+    Held { values: bool },
+    /// A function [`loads_dynamically`] names.
+    Loader,
+    /// One of [`IMPORTERS`].
+    Importer,
+}
+
+fn import_object(fqn: &str) -> Option<ImportObject> {
+    if let Some(module) = IMPORT_MODULES.iter().find(|module| **module == fqn) {
+        Some(ImportObject::Module(module))
+    } else if let Some(table) = IMPORT_TABLES.iter().find(|table| **table == fqn) {
+        Some(ImportObject::Table(table))
+    } else if IMPORTERS.contains(&fqn) {
+        Some(ImportObject::Importer)
+    } else {
+        loads_dynamically(fqn).then_some(ImportObject::Loader)
+    }
+}
+
+/// The attribute `attr` of the import module `module`, when it is a value of the import system.
+fn import_attribute(module: &str, attr: &str) -> Option<ImportObject> {
+    import_object(&format!("{module}.{attr}"))
+}
+
+/// Whether storing or deleting the attribute `attr` of the import module `module` changes what
+/// imports find: a table of `sys`, the importer of `builtins`, or anything of the other modules,
+/// whose functions the import machinery and by-name imports call.
+fn store_reaches_imports(module: &str, attr: &str) -> bool {
+    match module {
+        "sys" => matches!(import_attribute(module, attr), Some(ImportObject::Table(_))),
+        "builtins" => attr == "__import__",
+        _ => true,
+    }
+}
+
+/// Whether storing or deleting the attribute `attr` of an object that may be a module changes
+/// what imports find: its class, which may answer an import of a name its namespace lacks
+/// (`sys.modules[__name__].__class__ = Lazy`), or a package's search path.
+pub(super) fn module_store_reaches_imports(attr: &str) -> bool {
+    matches!(attr, "__class__" | PACKAGE_PATH)
+}
+
+/// Whether a patch of the name `name` of the object a dotted string names (`named`) changes
+/// what imports find: of an import module, [`store_reaches_imports`]; of a project module,
+/// [`module_store_reaches_imports`].
+pub(super) fn patch_reaches_imports(named: &patches::Named, name: &str) -> bool {
+    match named {
+        patches::Named::Outside(holder) => {
+            IMPORT_MODULES.contains(&holder.as_str()) && store_reaches_imports(holder, name)
+        }
+        patches::Named::Module(_) => module_store_reaches_imports(name),
+        patches::Named::Class(_) | patches::Named::Unknown => false,
+    }
+}
+
+/// Whether the instruction `kind` changes the container `var` and hands none of its items on.
+fn changes_only_itself(var: VarId, kind: &InstKind) -> bool {
+    match kind {
+        InstKind::SubscriptStore {
+            obj, index, value, ..
+        } => *obj == var && *index != var && *value != var,
+        InstKind::SubscriptDelete { obj, index, .. } => *obj == var && *index != var,
+        InstKind::MethodCall {
+            recv,
+            method,
+            args,
+            kwargs,
+            ..
+        } => {
+            *recv == var
+                && !passes(args, kwargs, var)
+                && matches!(
+                    method.as_str(),
+                    "clear" | "update" | "__setitem__" | "__delitem__"
+                )
+        }
+        _ => false,
+    }
+}
+
+/// What one use of a value of the import system does with it.
+enum ImportUse {
+    /// The use leaves imports finding the modules heki names.
+    Keeps,
+    /// The use binds the value, or the attribute it reads, to another variable, whose uses
+    /// decide.
+    Follows(VarId, ImportObject),
+    /// The use may change what imports find, or hands the value to code heki does not follow.
+    Escapes,
+}
+
+/// Whether `var` is among the arguments of a call.
+fn passes(args: &[VarId], kwargs: &[(Option<String>, VarId)], var: VarId) -> bool {
+    args.contains(&var) || kwargs.iter().any(|(_, arg)| *arg == var)
+}
+
 impl Extractor<'_> {
+    /// Whether code of the function may change what imports find
+    /// ([`crate::imports::ModuleImports::loads_dynamically`]): a use of a value of the import
+    /// system ([`ImportObject`]) other than one that only reads it. A local alias or a merge of
+    /// the value is followed to its own uses; anything else, an argument of a call heki does not
+    /// know reads it, a store in a global, a class attribute, an attribute or a container, a
+    /// return, leaves it to code heki does not follow, which may change it. One pass over the
+    /// function, each variable once, on the function's walk budget.
+    pub(super) fn reaches_import_system(&self) -> bool {
+        let f = self.shape.f;
+        let defined = (f.params.iter().map(|p| p.var))
+            .chain(
+                f.blocks
+                    .iter()
+                    .flat_map(|b| b.phis.iter().map(|phi| phi.dst)),
+            )
+            .chain(
+                f.blocks
+                    .iter()
+                    .flat_map(|b| b.insts.iter().filter_map(|i| i.kind.dst())),
+            );
+        let valued = defined.filter_map(|var| match self.types.get(&var) {
+            Some(Val::Ref(fqn)) => Some((var, import_object(fqn)?)),
+            _ => None,
+        });
+        let insts = || f.blocks.iter().flat_map(|b| &b.insts);
+        // A package that changes its search path gets submodules from directories heki does not
+        // see; a store into another module's is a write of its attribute
+        // ([`module_store_reaches_imports`]).
+        if insts().any(
+            |inst| matches!(&inst.kind, InstKind::StoreGlobal { name, .. } if name == PACKAGE_PATH),
+        ) {
+            return true;
+        }
+        let named_objects = insts().filter_map(|inst| match &inst.kind {
+            InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
+                if name == "__builtins__" =>
+            {
+                Some((*dst, ImportObject::Module("builtins")))
+            }
+            InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
+                if name == PACKAGE_PATH =>
+            {
+                Some((*dst, ImportObject::Table(PACKAGE_PATH)))
+            }
+            InstKind::AttrLoad { dst, attr, .. } if attr == PACKAGE_PATH => {
+                Some((*dst, ImportObject::Table(PACKAGE_PATH)))
+            }
+            _ => None,
+        });
+        let uses = |(var, object): (VarId, ImportObject)| {
+            (self.shape.readers(var).iter()).map(move |&at| self.import_use(var, object, at))
+        };
+        let next = |value, out: &mut Vec<_>| {
+            out.extend(uses(value).filter_map(|used| match used {
+                ImportUse::Follows(next, object) => Some((next, object)),
+                _ => None,
+            }));
+        };
+        let visit = |value| {
+            if uses(value).any(|used| matches!(used, ImportUse::Escapes)) {
+                Visit::Stop(())
+            } else {
+                Visit::Expand
+            }
+        };
+        // Past the budget the function may do anything with the values not yet visited.
+        !matches!(
+            reach(&self.walk_budget, valued.chain(named_objects), next, visit),
+            Answer::Known(None)
+        )
+    }
+
+    fn import_use(&self, var: VarId, object: ImportObject, at: Use) -> ImportUse {
+        let f = self.shape.f;
+        let kind = match at {
+            Use::Phi(b, i) => return ImportUse::Follows(f.block(b).phis[i as usize].dst, object),
+            Use::Terminator(b) => {
+                return match f.block(b).terminator {
+                    Terminator::Branch { .. } => ImportUse::Keeps,
+                    _ => ImportUse::Escapes,
+                };
+            }
+            Use::Inst(b, i) => &f.block(b).insts[i as usize].kind,
+        };
+        let keeps = |reads: bool| {
+            if reads {
+                ImportUse::Keeps
+            } else {
+                ImportUse::Escapes
+            }
+        };
+        match (object, kind) {
+            // A class body's binding is an attribute of the class, which any code may read.
+            (_, InstKind::Copy { dst, .. }) if !f.is_class_body => ImportUse::Follows(*dst, object),
+            (_, InstKind::Delete { .. }) => ImportUse::Keeps,
+            // The copy holds the table's own modules: changing the copy leaves the table and them
+            // as they are, and code the copy is handed to may change them.
+            (ImportObject::Held { values }, kind) => {
+                if values && self.iterates(var, kind) {
+                    ImportUse::Escapes
+                } else {
+                    match self.table_use(SYS_MODULES, Some(values), var, kind) {
+                        ImportUse::Escapes if changes_only_itself(var, kind) => ImportUse::Keeps,
+                        used => used,
+                    }
+                }
+            }
+            (
+                _,
+                InstKind::Copy { .. } | InstKind::StoreGlobal { .. } | InstKind::StoreDeref { .. },
+            ) => keeps(
+                self.shape
+                    .inst(var)
+                    .is_some_and(|i| matches!(i.kind, InstKind::Import { .. })),
+            ),
+            (ImportObject::Table(table), kind) => self.table_use(table, None, var, kind),
+            (ImportObject::Module(module), kind) => self.module_use(module, var, kind),
+            (
+                ImportObject::Importer,
+                InstKind::Call {
+                    callee_var,
+                    args,
+                    kwargs,
+                    ..
+                },
+            ) => keeps(*callee_var == Some(var) && !passes(args, kwargs, var)),
+            _ => ImportUse::Escapes,
+        }
+    }
+
+    /// What the instruction `kind` does with the table `var`, `table`: a module `sys.modules`
+    /// holds under a constant name is that module (`sys.modules["builtins"]`), whose own uses
+    /// decide, and so do the uses of a copy, a merge, or a view of its values (`held`, [`ImportObject::Held`], and
+    /// whether it is the values);
+    /// any other use keeps imports finding the same modules when it only reads.
+    fn table_use(&self, table: &str, held: Option<bool>, var: VarId, kind: &InstKind) -> ImportUse {
+        let named = match kind {
+            InstKind::SubscriptLoad {
+                dst,
+                obj,
+                key_const: Some(key),
+                ..
+            } if *obj == var => Some((*dst, key.as_str())),
+            InstKind::MethodCall {
+                dst,
+                recv,
+                method,
+                args,
+                ..
+            } if *recv == var && matches!(method.as_str(), "get" | "__getitem__") => (args.first())
+                .and_then(|&key| self.shape.str_const(key))
+                .map(|key| (*dst, key)),
+            _ => None,
+        };
+        let copy = (table == SYS_MODULES).then(|| match kind {
+            InstKind::MethodCall {
+                dst,
+                recv,
+                method,
+                args,
+                ..
+            } if *recv == var && args.is_empty() => match method.as_str() {
+                "values" | "items" => Some((*dst, true)),
+                "copy" => Some((*dst, held == Some(true))),
+                _ => None,
+            },
+            InstKind::Call {
+                dst,
+                callee_var,
+                args,
+                kwargs,
+                ..
+            } if args.first() == Some(&var)
+                && !passes(&args[1..], kwargs, var)
+                && self.callee_among(*callee_var, TABLE_COPIERS) =>
+            {
+                Some((*dst, held == Some(true)))
+            }
+            // A merge holds the same modules (`sys.modules | {}`); one into the table changes it.
+            InstKind::BinOp {
+                dst,
+                lhs,
+                rhs,
+                in_place,
+                ..
+            } if (*lhs == var || *rhs == var) && (held.is_some() || !in_place) => {
+                Some((*dst, held == Some(true)))
+            }
+            _ => None,
+        });
+        if let Some(Some((dst, values))) = copy {
+            ImportUse::Follows(dst, ImportObject::Held { values })
+        } else if table == SYS_MODULES
+            && let Some((dst, name)) = named
+            && let Some(module @ ImportObject::Module(_)) = import_object(name)
+        {
+            ImportUse::Follows(dst, module)
+        } else if self.reads_table(var, kind) {
+            ImportUse::Keeps
+        } else {
+            ImportUse::Escapes
+        }
+    }
+
+    /// Whether the instruction `kind` iterates `var` or runs a comprehension over it.
+    fn iterates(&self, var: VarId, kind: &InstKind) -> bool {
+        match kind {
+            InstKind::MakeIter { iterable, .. } => *iterable == var,
+            InstKind::MakeGenExpr { outer_iter, .. } => *outer_iter == var,
+            InstKind::Call {
+                callee_var: None,
+                callee,
+                args,
+                ..
+            } => callee.starts_with("__comp_") && args.first() == Some(&var),
+            _ => false,
+        }
+    }
+
+    /// Whether the instruction `kind` only reads the table `var`.
+    fn reads_table(&self, var: VarId, kind: &InstKind) -> bool {
+        match kind {
+            InstKind::SubscriptLoad { obj, index, .. } => *obj == var && *index != var,
+            InstKind::Compare { op, lhs, .. } => match op {
+                CompareOpKind::In | CompareOpKind::NotIn => *lhs != var,
+                _ => true,
+            },
+            InstKind::MakeIter { .. }
+            | InstKind::UnaryOp { .. }
+            | InstKind::Format { .. }
+            | InstKind::Convert { .. }
+            | InstKind::BuildString { .. } => true,
+            InstKind::BinOp { in_place, .. } => !in_place,
+            InstKind::MakeGenExpr {
+                outer_iter,
+                captured,
+                ..
+            } => *outer_iter == var && !captured.contains(&var),
+            InstKind::AttrLoad { attr, .. } => TABLE_READ_METHODS.contains(&attr.as_str()),
+            InstKind::MethodCall {
+                recv,
+                method,
+                args,
+                kwargs,
+                ..
+            } => {
+                *recv == var
+                    && TABLE_READ_METHODS.contains(&method.as_str())
+                    && !passes(args, kwargs, var)
+            }
+            // Before Python 3.12 a comprehension is a function that receives its iterable.
+            InstKind::Call {
+                callee_var: None,
+                callee,
+                args,
+                kwargs,
+                ..
+            } if callee.starts_with("__comp_") => {
+                args.first() == Some(&var) && !passes(&args[1..], kwargs, var)
+            }
+            InstKind::Call {
+                callee_var,
+                args,
+                kwargs,
+                ..
+            } => {
+                self.callee_among(*callee_var, TABLE_READERS)
+                    && args.first() == Some(&var)
+                    && !passes(&args[1..], kwargs, var)
+            }
+            _ => false,
+        }
+    }
+
+    /// What the instruction `kind` does with the import module `var`, `module`: an attribute
+    /// read is followed when it is a value of the import system, and a store keeps imports
+    /// finding the same modules unless [`store_reaches_imports`].
+    fn module_use(&self, module: &'static str, var: VarId, kind: &InstKind) -> ImportUse {
+        let attribute = |dst: VarId, attr: &str| match import_attribute(module, attr) {
+            _ if attr == "__dict__" => ImportUse::Escapes,
+            Some(object) => ImportUse::Follows(dst, object),
+            None => ImportUse::Keeps,
+        };
+        let store = |attr: &str| {
+            if store_reaches_imports(module, attr) {
+                ImportUse::Escapes
+            } else {
+                ImportUse::Keeps
+            }
+        };
+        match kind {
+            InstKind::AttrLoad { dst, attr, .. } => attribute(*dst, attr),
+            InstKind::AttrStore { obj, attr, value } if *obj == var && *value != var => store(attr),
+            InstKind::AttrDelete { attr, .. } => store(attr),
+            InstKind::MethodCall {
+                recv,
+                method,
+                args,
+                kwargs,
+                ..
+            } if *recv == var && !passes(args, kwargs, var) && !method.starts_with("__") => {
+                match import_attribute(module, method) {
+                    Some(ImportObject::Loader) => ImportUse::Escapes,
+                    _ => ImportUse::Keeps,
+                }
+            }
+            InstKind::Call {
+                dst,
+                callee_var,
+                args,
+                kwargs,
+                ..
+            } if args.first() == Some(&var) && !passes(&args[1..], kwargs, var) => {
+                let name = args.get(1).and_then(|&name| self.shape.str_const(name));
+                match (self.callee_symbol(*callee_var), name) {
+                    (Some("builtins.hasattr"), _) => ImportUse::Keeps,
+                    (Some(symbol), _) if TABLE_READERS.contains(&symbol) => ImportUse::Keeps,
+                    (Some("builtins.getattr"), Some(name)) => attribute(*dst, name),
+                    (Some("builtins.setattr" | "builtins.delattr"), Some(name)) => store(name),
+                    _ => ImportUse::Escapes,
+                }
+            }
+            InstKind::SubscriptLoad { obj, index, .. } => {
+                if *obj == var && *index != var {
+                    ImportUse::Keeps
+                } else {
+                    ImportUse::Escapes
+                }
+            }
+            InstKind::Compare { .. } | InstKind::UnaryOp { .. } => ImportUse::Keeps,
+            _ => ImportUse::Escapes,
+        }
+    }
+
+    /// The function outside the project the callee `callee` is, by name.
+    fn callee_symbol(&self, callee: Option<VarId>) -> Option<&str> {
+        match self.types.get(&callee?)? {
+            Val::Ref(symbol) => Some(symbol),
+            _ => None,
+        }
+    }
+
+    fn callee_among(&self, callee: Option<VarId>, among: &[&str]) -> bool {
+        self.callee_symbol(callee)
+            .is_some_and(|symbol| among.contains(&symbol))
+    }
+
     /// Whether a call of a function the catalog tags `environment = "import"`, passed `passed`,
     /// imports or finds a module of the project: every module it may name
     /// ([`Self::imported_texts`]) is one that the import finds in the project (`"pkg.config"`, a
@@ -125,6 +684,8 @@ impl Extractor<'_> {
         // A class body's own paths say nothing of whether its class statement runs.
         let unconditional =
             !self.f.is_class_body && LastBindings::of(self.shape).always_runs(self.shape, bb);
+        let handlers = (self.import_handlers)
+            .get_or_init(|| ImportHandlers::new(self.shape, &self.cx.ir().constants.shadowed));
         self.imports.push(ImportSite {
             span: call.span,
             qualname: self.key.qualname.clone(),
@@ -132,9 +693,8 @@ impl Extractor<'_> {
             modules,
             spelling,
             timing: Answer::Known(self.timing_at(call.span)),
-            handled: (self.import_handlers)
-                .get_or_init(|| ImportHandlers::new(self.shape, &self.cx.ir().constants.shadowed))
-                .taken_at(bb),
+            handled: handlers.taken_at(bb),
+            raised_again: handlers.raised_again_at(bb),
             unconditional,
             lazy: false,
             lazy_allowed: false,

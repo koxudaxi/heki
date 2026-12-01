@@ -356,11 +356,12 @@ fn dotted_name(shape: &FnShape<'_>, module_body: bool, v: VarId) -> Option<Strin
 /// first parameter that they leave as it is, the parameter the annotation of the holding value
 /// gives the lambda's place (`GATES: tuple[Callable[[Parser], bool], ...]`), read as an
 /// annotation ([`named_class`]): its `[` subscripts a type, where an entry's starts a glob.
+/// Each type says whether heki guessed its classes (an entry's) or an annotation states them.
 pub(crate) fn lambda_param_types(
     cx: &TypeCtx<'_>,
     held: &[HeldLambda],
     scopes: &[(LambdaScope, Vec<String>)],
-) -> FxHashMap<(FunctionId, usize), Ty> {
+) -> FxHashMap<(FunctionId, usize), (Ty, bool)> {
     let module_name = cx.module_name();
     if !scopes.iter().any(|(s, _)| s.module == module_name) {
         return FxHashMap::default();
@@ -380,7 +381,7 @@ pub(crate) fn lambda_param_types(
         };
         for (i, entry) in classes.iter().enumerate() {
             if let Some(ty) = parameter_type(cx.project, cx.module, entry) {
-                out.insert((lambda.func, i), ty);
+                out.insert((lambda.func, i), (ty, true));
             }
         }
         if out.contains_key(&(lambda.func, 0)) || scope.passed_to.is_some() {
@@ -391,7 +392,7 @@ pub(crate) fn lambda_param_types(
             .and_then(|params| params.first().copied())
             .and_then(|t| named_class(cx.project, cx.module, t));
         if let Some(ty) = held_type {
-            out.insert((lambda.func, 0), ty);
+            out.insert((lambda.func, 0), (ty, false));
         }
     }
     out

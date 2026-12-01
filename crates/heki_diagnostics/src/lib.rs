@@ -1,5 +1,5 @@
 //! Diagnostics, Ruff/`t-linter`-compatible output formats, inline `# heki: ignore[...]` parsing,
-//! and line-number-independent Ratchet baselines (ADR-015 / ADR-017).
+//! and line-number-independent Ratchet baselines.
 
 mod fix;
 mod style;
@@ -221,7 +221,7 @@ pub struct TextEdit {
     pub replacement: String,
 }
 
-/// Whether a report can be wrong about the code (ADR-018). A report's claim is a conjunction of
+/// Whether a report can be wrong about the code. A report's claim is a conjunction of
 /// premises (its rule page lists them under "What a report states").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -471,7 +471,7 @@ impl Diagnostic {
     /// Whether the report makes a run fail (exit code 1) when `fail_on` is the least severity
     /// that does: an exact `error`, or any report at `warning`. A heuristic report counts as a
     /// warning whatever its severity: it can be wrong about the code, and only a certain bug
-    /// that can be critical stops a run by default (ADR-019). A report of a contract with
+    /// that can be critical stops a run by default. A report of a contract with
     /// `fail = true`, or of a rule `lint.fail` names, fails it whatever `fail_on` is.
     pub fn fails_run(&self, fail_on: Severity) -> bool {
         if self.fails_run_by_config {

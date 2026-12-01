@@ -1,5 +1,5 @@
 //! `heki inspect --imports MODULE`: the import facts of the project modules a name or glob
-//! names (ADR-022), from the analysis `heki check` runs: each import site with when it runs and
+//! names, from the analysis `heki check` runs: each import site with when it runs and
 //! what it loads, and what loading the module loads while it loads.
 
 use crate::DottedPattern;

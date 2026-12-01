@@ -389,19 +389,33 @@ def configuration_keys(source: str) -> Names:
     return dict.fromkeys(CONFIGURATION_KEY.findall(source), "")
 
 
-REGISTRIES: tuple[tuple[str, str, Callable[[str], Names]], ...] = (
-    ("Rules", "docs/rules/index.md", rules),
-    ("Command-line options", "docs/cli-reference.md", options),
-    ("Configuration keys", "docs/configuration.md", configuration_keys),
+# The pages of each registry; the contract keys are on the contracts pages.
+REGISTRIES: tuple[tuple[str, tuple[str, ...], Callable[[str], Names]], ...] = (
+    ("Rules", ("docs/rules/index.md",), rules),
+    ("Command-line options", ("docs/cli-reference.md",), options),
+    (
+        "Configuration keys",
+        (
+            "docs/configuration.md",
+            *(
+                f"docs/contracts/{page}.md"
+                for page in ("index", "ownership", "effects", "imports", "governance")
+            ),
+        ),
+        configuration_keys,
+    ),
 )
 
 
 def _registry_names(repository: Path, revision: str) -> list[Names | None]:
-    """Return the names of each registry at a revision, None where the registry cannot be read."""
-    return [
-        None if (source := _git_show(repository, revision, path)) is None else reader(source)
-        for _, path, reader in REGISTRIES
-    ]
+    """Return the names of each registry at a revision, None where none of its pages can be read."""
+    names: list[Names | None] = []
+    for _, paths, reader in REGISTRIES:
+        sources = [
+            source for path in paths if (source := _git_show(repository, revision, path)) is not None
+        ]
+        names.append(reader("\n".join(sources)) if sources else None)
+    return names
 
 
 def baseline_tag(repository: Path, base_sha: str, releases: list[object]) -> str:

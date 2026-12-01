@@ -15,8 +15,8 @@ use heki_diagnostics::{
     SuppressionForm,
 };
 use heki_effect::{
-    Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectIndex, TypedWrites, UnreadModule,
-    analyze_project_for,
+    Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations, ProjectIndex,
+    TypedWrites, UnreadModule, analyze_declared_project, project_declarations,
 };
 use heki_env::{
     ConfigError, ConfigLayout, Docs, Explain, HekiConfig, LintConfig, Problem, PythonVersion,
@@ -374,32 +374,57 @@ impl CommandPaths {
     }
 }
 
-fn glob_set(patterns: &[String], what: &'static str) -> Result<GlobSet, ProjectError> {
-    let mut b = GlobSetBuilder::new();
+fn glob_set(patterns: &[String], what: &'static str) -> Result<ExcludeSet, ProjectError> {
+    let (mut any, mut anchored) = (GlobSetBuilder::new(), GlobSetBuilder::new());
     for p in patterns {
+        // As in Ruff, a leading `./` anchors the pattern to the project root: it matches the
+        // whole project-relative path and not a single component. A leading `/` is an absolute
+        // path, which no project-relative path equals.
+        let (builder, text) = match p.strip_prefix("./") {
+            Some(rest) => (&mut anchored, rest),
+            None => (&mut any, p.as_str()),
+        };
         // `generated` also excludes everything below it.
-        for pat in [p.clone(), format!("{p}/**")] {
-            heki_env::glob::add_to_set(&mut b, &pat).map_err(|cause| ProjectError::Glob {
+        for pat in [text.to_owned(), format!("{text}/**")] {
+            heki_env::glob::add_to_set(builder, &pat).map_err(|cause| ProjectError::Glob {
                 pattern: p.clone(),
                 what,
                 cause,
             })?;
         }
     }
-    b.build().map_err(|cause| ProjectError::Glob {
-        pattern: patterns.join(", "),
-        what,
-        cause: cause.into(),
+    let build = |b: GlobSetBuilder| {
+        b.build().map_err(|cause| ProjectError::Glob {
+            pattern: patterns.join(", "),
+            what,
+            cause: cause.into(),
+        })
+    };
+    Ok(ExcludeSet {
+        any: build(any)?,
+        anchored: build(anchored)?,
     })
 }
 
-/// Excluded when the project-relative path or any of its components matches.
-fn is_excluded(rel: &str, set: &GlobSet) -> bool {
-    set.is_match(rel) || rel.split('/').any(|c| set.is_match(c))
+/// The compiled `exclude` / `extend-exclude` patterns.
+#[derive(Clone, Debug)]
+pub struct ExcludeSet {
+    /// Patterns matched against the project-relative path and each of its components.
+    any: GlobSet,
+    /// Patterns written with a leading `./`, matched against the whole path only.
+    anchored: GlobSet,
+}
+
+/// Excluded when the project-relative path or any of its components matches, or an anchored
+/// pattern matches the path.
+fn is_excluded(rel: &str, set: &ExcludeSet) -> bool {
+    set.anchored.is_match(rel)
+        || set.any.is_match(rel)
+        || rel.split('/').any(|c| set.any.is_match(c))
 }
 
 /// The `exclude` / `extend-exclude` set of a configuration.
-pub fn exclude_set(cfg: &HekiConfig) -> Result<GlobSet, ProjectError> {
+pub fn exclude_set(cfg: &HekiConfig) -> Result<ExcludeSet, ProjectError> {
     let mut exclude: Vec<String> = cfg
         .exclude
         .clone()
@@ -608,7 +633,7 @@ fn walk(
 fn walk_project(
     dir: &Path,
     root: &Path,
-    exclude: &GlobSet,
+    exclude: &ExcludeSet,
     sorted: bool,
 ) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
     let (dir_root, dir_exclude) = (root.to_path_buf(), exclude.clone());
@@ -619,7 +644,7 @@ fn walk_project(
 }
 
 /// A file the walk keeps when no ignore file or `exclude` leaves it out.
-fn walked_python(path: &Path, root: &Path, exclude: &GlobSet) -> bool {
+fn walked_python(path: &Path, root: &Path, exclude: &ExcludeSet) -> bool {
     path.extension().is_some_and(|e| e == "py" || e == "pyi")
         && !is_excluded(&rel_posix(path, root), exclude)
 }
@@ -628,7 +653,7 @@ fn walked_python(path: &Path, root: &Path, exclude: &GlobSet) -> bool {
 pub fn collect_files(
     paths: &[PathBuf],
     root: &Path,
-    exclude: &GlobSet,
+    exclude: &ExcludeSet,
 ) -> Result<Vec<PathBuf>, ProjectError> {
     let mut files = Vec::new();
     for p in paths {
@@ -662,7 +687,7 @@ pub fn collect_files(
 /// saw every entry: an entry it cannot read leaves them a lower bound.
 pub fn files_left_out(
     root: &Path,
-    exclude: &GlobSet,
+    exclude: &ExcludeSet,
     analyzed: &dyn Fn(&str) -> bool,
     limit: usize,
     max_entries: usize,
@@ -820,7 +845,7 @@ fn imported_modules(file: &ParsedFile) -> impl Iterator<Item = [Option<String>; 
 /// unsaved document, maybe in a directory that does not exist either), the walk judges the part
 /// of the path on the disk; the rest only by its names (hidden ones are skipped) and `exclude`:
 /// the ignore patterns naming it apply once it is on the disk.
-pub fn discovers(dir: &Path, root: &Path, exclude: &GlobSet, file: &Path) -> bool {
+pub fn discovers(dir: &Path, root: &Path, exclude: &ExcludeSet, file: &Path) -> bool {
     if !file.starts_with(dir) || !walked_python(file, root, exclude) {
         return false;
     }
@@ -1264,12 +1289,30 @@ impl Project {
         Ok(std::mem::replace(&mut self.env.cfg, cfg))
     }
 
+    /// The declarations of the project's files under its catalog: they stay those of the
+    /// project while its files and catalog do ([`Self::index_declared`]).
+    pub fn declarations(&self) -> ProjectDeclarations {
+        project_declarations(&self.inputs(), &self.unread, &self.env.kb)
+    }
+
     /// The index of the project's files with `facts`.
     pub fn index(&self, facts: IndexFacts) -> ProjectIndex {
-        let inputs = self.inputs();
-        analyze_project_for(
-            &inputs,
-            &self.unread,
+        self.index_declared(facts, &self.declarations())
+    }
+
+    /// [`Self::index`] against `declarations`, made by [`Self::declarations`] of these files:
+    /// under another catalog than the project's now, it makes its own.
+    pub fn index_declared(
+        &self,
+        facts: IndexFacts,
+        declarations: &ProjectDeclarations,
+    ) -> ProjectIndex {
+        if !declarations.made_under(&self.env.kb) {
+            return self.index(facts);
+        }
+        analyze_declared_project(
+            &self.inputs(),
+            declarations,
             &self.env.kb,
             Some(&self.env.soundness_kb),
             facts.contracts,
@@ -1361,8 +1404,22 @@ impl Indexed {
         snapshot: Option<SummarySnapshot>,
         facts: Facts,
     ) -> Result<Self, RuleConfigError> {
+        let declarations = project.declarations();
+        Self::build_declared(project, selection, snapshot, facts, &declarations)
+    }
+
+    /// [`Self::build`] against `declarations`, made by [`Project::declarations`] of the
+    /// project's files under its catalog.
+    pub fn build_declared(
+        project: Project,
+        selection: RuleSelection,
+        snapshot: Option<SummarySnapshot>,
+        facts: Facts,
+        declarations: &ProjectDeclarations,
+    ) -> Result<Self, RuleConfigError> {
         let env = &project.env;
-        let index = project.index(IndexFacts::of(facts, &env.cfg, &env.kb, &selection)?);
+        let facts = IndexFacts::of(facts, &env.cfg, &env.kb, &selection)?;
+        let index = project.index_declared(facts, declarations);
         let allowance_uses = AllowanceUses::of(&env.cfg, &selection);
         Ok(Self {
             project,
@@ -1544,6 +1601,7 @@ impl Indexed {
             },
             runtime: env.runtime,
             allowance_uses,
+            project_shared: None,
         };
         check_project(units, cfg, &env.kb, index, &self.selection, &extras)
     }

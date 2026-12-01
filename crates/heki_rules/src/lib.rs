@@ -68,6 +68,7 @@ use heki_effect::{
 };
 use heki_env::glob::AnyGlob;
 use heki_env::{Docs, Explain, HekiConfig, Problem, RuntimeProfile, Setting, Severity};
+use heki_ir::walk::ReadLog;
 use heki_ir::{IrFunction, ModuleConstants};
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb};
 use heki_semantic::mangling;
@@ -75,7 +76,8 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use thiserror::Error;
 
 /// The family a rule belongs to, which its code starts with.
@@ -108,7 +110,7 @@ pub enum Consequence {
     Slowdown,
 }
 
-/// When a rule runs without being named by its code or name (ADR-018).
+/// When a rule runs without being named by its code or name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Activation {
@@ -224,9 +226,8 @@ impl RuleMeta {
 
 /// The certainty of the eight Soundness-lane `OPT` rules (`OPT101`-`OPT103`, `OPT110`, `OPT111`,
 /// `OPT120`, `OPT121`, `OPT130`). Their exact tier is the reports whose rewrite is proven safe,
-/// the others are heuristic whatever this says (ADR-018, decision 9). They are certified
-/// together. Only `OPT101` and `OPT102`, whose rewrite is faster for every input, run by default
-/// (ADR-018, decision 13 and its amendment).
+/// the others are heuristic whatever this says. They are certified
+/// together. Only `OPT101` and `OPT102`, whose rewrite is faster for every input, run by default.
 const PROVEN_OPT_TIER: Certainty = Certainty::Exact;
 
 /// Core v1.0 rule catalog (empirically validated in Stage 0-A + `dcg` study).
@@ -813,7 +814,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         size_dependent_fix: false,
         unsafe_fix: false,
         auto_fix_default: false,
-        summary: "Opt-in: a package module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras.",
+        summary: "Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras.",
         doc: include_str!("../rule-docs/IMP301.md"),
     },
     RuleMeta {
@@ -826,7 +827,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         size_dependent_fix: false,
         unsafe_fix: false,
         auto_fix_default: false,
-        summary: "Opt-in: importing a top-level package or an entry point's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them.",
+        summary: "Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them.",
         doc: include_str!("../rule-docs/IMP302.md"),
     },
     RuleMeta {
@@ -987,7 +988,7 @@ pub struct ModuleUnit<'a> {
     pub lines: LineIndex,
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum RuleConfigError {
     /// A `targets` / `write-targets` entry of `section` that is not `Class.attr`.
     #[error("invalid {section} target `{target}` (expected `Class.attr`)")]
@@ -1314,6 +1315,10 @@ pub struct CheckExtras<'a> {
     /// Where the rules mark the allowance entries that allow an access (`unused-allowances`);
     /// `None` when no contract judges its allowances.
     pub allowance_uses: Option<&'a AllowanceUses>,
+    /// What the checks of one state of the index share (the reports of the rules judged over the
+    /// whole index, the parsed contracts), kept by a caller that checks one file at a time
+    /// against the same index (the LSP engine); `None`: computed for this check.
+    pub project_shared: Option<&'a ProjectShared>,
 }
 
 /// The project root and how module names derive from the paths below it.
@@ -1404,6 +1409,9 @@ pub(crate) struct CheckContext<'a> {
     pub runtime: RuntimeProfile,
     /// [`CheckExtras::allowance_uses`].
     pub allowance_uses: Option<&'a AllowanceUses>,
+    /// [`CheckExtras::project_shared`], or this check's own; `None` in a context over the
+    /// declarations alone, which runs no rule.
+    shared: Option<&'a ProjectShared>,
 }
 
 /// Whether [`check_project`] runs the rule `code` on the file at the project-relative `rel_path`:
@@ -1420,25 +1428,214 @@ pub fn fixes_unconditionally(d: &Diagnostic) -> bool {
         || find_rule(&d.rule_code).is_some_and(|m| m.auto_fix_default)
 }
 
-/// Run every enabled rule over an analyzed project.
-/// Inline suppressions and baselines are applied by the caller (`heki check`).
-pub fn check_project(
-    units: &[ModuleUnit<'_>],
-    config: &HekiConfig,
-    kb: &EffectiveEcosystemKb,
-    index: &ProjectIndex,
-    selection: &RuleSelection,
-    extras: &CheckExtras<'_>,
-) -> Result<Vec<Diagnostic>, RuleConfigError> {
-    let owned_decls;
-    let decls = match extras.decls {
-        Some(d) => d,
-        None => {
-            owned_decls = index.project_decls();
-            &owned_decls
+/// A rule over the whole project, which reports into the list it is given.
+type ProjectRule = fn(&CheckContext<'_>, &mut Vec<Diagnostic>) -> Result<(), RuleConfigError>;
+
+/// How a rule over the whole project runs in a check.
+#[derive(Clone, Copy)]
+enum ProjectRun {
+    /// Over the checked files, in every check.
+    PerCheck(ProjectRule),
+    /// Over the index alone, reporting in every file it finds: the reports of one state of the
+    /// index and the declarations are judged once, and the check of each file takes its own
+    /// ([`ProjectShared`]). The rule reads no checked file.
+    Shared(ProjectRule),
+}
+
+/// The reports of the [`ProjectRun::Shared`] rules (in the table's order) by file.
+type SharedReports = Vec<Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigError>>;
+
+/// What the checks of one state of the index and the declarations share: the reports of the
+/// rules judged over the whole index ([`ProjectRun::Shared`]) and the contracts parsed against
+/// the project's classes and functions. A caller checking one file at a time (the LSP engine)
+/// keeps one and replaces it whenever an edit changes either. What judging the reports and
+/// parsing the contracts read is the whole index, which no check records: the keeper makes both
+/// apart from its checks ([`Self::judge`]) and, when it replaces them, checks again the files
+/// whose reports changed ([`Self::files_changed_from`]), and every file when the parsed
+/// contracts differ ([`Self::contracts_differ_from`]).
+#[derive(Default)]
+pub struct ProjectShared {
+    kept: OnceLock<SharedReports>,
+    pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
+    pub(crate) boundaries: OnceLock<eff_rules::ParsedBoundaries>,
+    pub(crate) import_targets: OnceLock<heki_effect::imports::ImportTargets>,
+}
+
+impl ProjectShared {
+    /// Judge the rules over the whole index of this state now, outside any check. The related
+    /// places of the reports in the files of `units` take their lines from their text there,
+    /// the others from the files' text.
+    pub fn judge(
+        &self,
+        units: &[ModuleUnit<'_>],
+        config: &HekiConfig,
+        kb: &EffectiveEcosystemKb,
+        index: &ProjectIndex,
+        selection: &RuleSelection,
+        extras: &CheckExtras<'_>,
+    ) {
+        let decls = extras
+            .decls
+            .expect("the engine judges with its declarations");
+        self.of(&check_context(
+            units,
+            config,
+            kb,
+            index,
+            selection,
+            extras,
+            (decls, self),
+        ));
+    }
+
+    /// The files whose reports from the rules over the whole index differ between `before` and
+    /// this state (none when either was never judged: no check took its reports).
+    pub fn files_changed_from(&self, before: &Self) -> Vec<PathBuf> {
+        let mut changed: std::collections::BTreeSet<&PathBuf> = Default::default();
+        for (now, then) in self.report_lists().zip(before.report_lists()) {
+            let differs = |path: &&PathBuf| now.get(*path) != then.get(*path);
+            changed.extend(now.keys().chain(then.keys()).filter(differs));
         }
-    };
-    let cx = CheckContext {
+        changed.into_iter().cloned().collect()
+    }
+
+    /// Whether the contracts parsed in `before` and in this state differ (not when either was
+    /// never parsed: no check took them).
+    pub fn contracts_differ_from(&self, before: &Self) -> bool {
+        fn differ<T: PartialEq>(now: &OnceLock<T>, then: &OnceLock<T>) -> bool {
+            matches!((now.get(), then.get()), (Some(now), Some(then)) if now != then)
+        }
+        differ(&self.owner_rules, &before.owner_rules)
+            || differ(&self.boundaries, &before.boundaries)
+    }
+
+    /// Whether the targets of the project's imports resolved in `before` and in this state
+    /// differ (not when either was never resolved: no rule over the import graph ran).
+    pub fn import_targets_differ_from(&self, before: &Self) -> bool {
+        matches!(
+            (self.import_targets.get(), before.import_targets.get()),
+            (Some(now), Some(then)) if now != then
+        )
+    }
+
+    /// The reports of each shared rule by file, when judged.
+    fn report_lists(&self) -> impl Iterator<Item = &FxHashMap<PathBuf, Vec<Diagnostic>>> {
+        self.kept.get().into_iter().flatten().flatten()
+    }
+
+    fn of(&self, cx: &CheckContext<'_>) -> &SharedReports {
+        self.kept.get_or_init(|| {
+            let (owners, boundaries, imports) = (
+                || mut_rules::prepare_owner_rules(cx),
+                || eff_rules::prepare_boundaries(cx),
+                || imp_rules::prepare_import_targets(cx),
+            );
+            let judge = |run: &ProjectRun| match run {
+                ProjectRun::Shared(rule) => {
+                    let mut d = Vec::new();
+                    Some(rule(cx, &mut d).map(|()| by_file(d)))
+                }
+                ProjectRun::PerCheck(_) => None,
+            };
+            // The contracts are parsed first, so no check parses them. The engine judges before
+            // its file checks, so no recording (one log of reads) is running here.
+            rayon::join(owners, || rayon::join(boundaries, imports));
+            PROJECT_RULES.par_iter().filter_map(judge).collect()
+        })
+    }
+}
+
+fn by_file(reports: Vec<Diagnostic>) -> FxHashMap<PathBuf, Vec<Diagnostic>> {
+    let mut out: FxHashMap<PathBuf, Vec<Diagnostic>> = FxHashMap::default();
+    for mut d in reports {
+        // The check of its file places it ([`shared_reports_in`]), whichever files were checked
+        // when it was judged.
+        (d.line, d.column) = (0, 0);
+        out.entry(d.path.clone()).or_default().push(d);
+    }
+    out
+}
+
+/// The reports `shared` holds in the file of `unit`, positioned in its lines (a report judged
+/// while another file was checked was placed without them).
+fn shared_reports_in(
+    shared: &FxHashMap<PathBuf, Vec<Diagnostic>>,
+    unit: &ModuleUnit<'_>,
+) -> Vec<Diagnostic> {
+    let mut out = shared.get(&unit.input.path).cloned().unwrap_or_default();
+    for d in &mut out {
+        (d.line, d.column) = unit.lines.line_col(d.span.start);
+        for r in d.related.iter_mut().filter(|r| r.path == unit.input.path) {
+            (r.line, r.column) = unit.lines.line_col(r.span.start);
+        }
+    }
+    out
+}
+
+/// The rules over the whole project, in the order their reports are joined. They only read the
+/// check's shared state, so they run in parallel.
+const PROJECT_RULES: &[ProjectRun] = &[
+    ProjectRun::PerCheck(|cx, out| {
+        mut_rules::mut101_mut111(cx, out);
+        Ok(())
+    }),
+    ProjectRun::PerCheck(|cx, out| {
+        mut_rules::mut107(cx, out);
+        Ok(())
+    }),
+    ProjectRun::PerCheck(|cx, out| {
+        mut_rules::mut113(cx, out);
+        Ok(())
+    }),
+    ProjectRun::PerCheck(|cx, out| {
+        mut_rules::readonly_rules(cx, out);
+        Ok(())
+    }),
+    ProjectRun::PerCheck(|cx, out| {
+        mut_rules::mut112(cx, out);
+        Ok(())
+    }),
+    ProjectRun::PerCheck(|cx, out| {
+        mut_rules::mut118(cx, out);
+        Ok(())
+    }),
+    ProjectRun::PerCheck(mut_rules::mut208),
+    ProjectRun::Shared(mut_rules::mut205),
+    ProjectRun::PerCheck(mut_rules::mut201),
+    ProjectRun::Shared(mut_rules::mut203),
+    ProjectRun::Shared(mut_rules::mut204),
+    ProjectRun::PerCheck(imp_rules::imp101),
+    ProjectRun::PerCheck(|cx, out| {
+        imp_rules::imp102(cx, out);
+        Ok(())
+    }),
+    ProjectRun::PerCheck(|cx, out| {
+        imp_rules::imp104(cx, out);
+        Ok(())
+    }),
+    ProjectRun::PerCheck(|cx, out| {
+        imp_rules::imp301_imp302(cx, out);
+        Ok(())
+    }),
+    ProjectRun::PerCheck(imp_rules::imp201_imp202),
+    ProjectRun::PerCheck(|cx, out| {
+        eff_rules::eff101_105(cx, out);
+        Ok(())
+    }),
+    ProjectRun::PerCheck(eff_rules::eff201),
+];
+
+/// The context of a check of `units`, over `decls` and with `shared` ([`ProjectShared`]).
+fn check_context<'a>(
+    units: &'a [ModuleUnit<'a>],
+    config: &'a HekiConfig,
+    kb: &'a EffectiveEcosystemKb,
+    index: &'a ProjectIndex,
+    selection: &'a RuleSelection,
+    extras: &CheckExtras<'a>,
+    (decls, shared): (&'a ProjectDecls, &'a ProjectShared),
+) -> CheckContext<'a> {
+    CheckContext {
         config,
         kb,
         soundness: extras.soundness_kb,
@@ -1459,25 +1656,71 @@ pub fn check_project(
         layout: Some(extras.layout),
         runtime: extras.runtime,
         allowance_uses: extras.allowance_uses,
+        shared: Some(shared),
+    }
+}
+
+/// Run every enabled rule over an analyzed project.
+/// Inline suppressions and baselines are applied by the caller (`heki check`).
+pub fn check_project(
+    units: &[ModuleUnit<'_>],
+    config: &HekiConfig,
+    kb: &EffectiveEcosystemKb,
+    index: &ProjectIndex,
+    selection: &RuleSelection,
+    extras: &CheckExtras<'_>,
+) -> Result<Vec<Diagnostic>, RuleConfigError> {
+    let owned_decls;
+    let decls = match extras.decls {
+        Some(d) => d,
+        None => {
+            owned_decls = index.project_decls();
+            &owned_decls
+        }
+    };
+    let judged_here;
+    let shared = match extras.project_shared {
+        Some(kept) => kept,
+        None => {
+            judged_here = ProjectShared::default();
+            &judged_here
+        }
+    };
+    let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
+    let shared = shared.of(&cx);
+    // Each rule reports into a list of its own, and the lists are joined in the table's order:
+    // the reports, and the configuration error returned, are those of the rules run one after
+    // another. A rule over the checked files reports in them only.
+    let report = |run: &ProjectRun| match run {
+        ProjectRun::PerCheck(rule) => {
+            let mut d = Vec::new();
+            Some(rule(&cx, &mut d).map(|()| {
+                d.retain(|d| cx.unit(&d.path).is_some());
+                d
+            }))
+        }
+        ProjectRun::Shared(_) => None,
+    };
+    // A recording (the language server's check of a file) keeps the declarations' reads in one
+    // log, which a lookup swaps for its own while it computes an answer to keep with its reads:
+    // rules running at once would take each other's reads, so they run one after another.
+    let reported: Vec<Option<Result<Vec<Diagnostic>, RuleConfigError>>> = if decls.recording() {
+        PROJECT_RULES.iter().map(&report).collect()
+    } else {
+        PROJECT_RULES.par_iter().map(&report).collect()
     };
     let mut out = Vec::new();
-    mut_rules::mut101_mut111(&cx, &mut out);
-    mut_rules::mut107(&cx, &mut out);
-    mut_rules::mut113(&cx, &mut out);
-    mut_rules::readonly_rules(&cx, &mut out);
-    mut_rules::mut112(&cx, &mut out);
-    mut_rules::mut118(&cx, &mut out);
-    mut_rules::mut208(&cx, &mut out)?;
-    mut_rules::mut201(&cx, &mut out)?;
-    mut_rules::mut203(&cx, &mut out)?;
-    mut_rules::mut204(&cx, &mut out)?;
-    imp_rules::imp101(&cx, &mut out)?;
-    imp_rules::imp102(&cx, &mut out);
-    imp_rules::imp104(&cx, &mut out);
-    imp_rules::imp301_imp302(&cx, &mut out);
-    imp_rules::imp201_imp202(&cx, &mut out)?;
-    eff_rules::eff101_105(&cx, &mut out);
-    eff_rules::eff201(&cx, &mut out)?;
+    let mut shared_lists = shared.iter();
+    for d in reported {
+        match d {
+            Some(d) => out.extend(d?),
+            None => {
+                let by_file = shared_lists.next().expect("a list per shared rule");
+                let by_file = by_file.as_ref().map_err(Clone::clone)?;
+                out.extend(units.iter().flat_map(|u| shared_reports_in(by_file, u)));
+            }
+        }
+    }
     if let Some(snap) = extras.snapshot {
         snapshot::mut103(&cx, snap, &mut out);
     }
@@ -1588,6 +1831,12 @@ pub(crate) fn declared_contracts(
 }
 
 impl<'a> CheckContext<'a> {
+    /// What the checks of this state of the index share ([`ProjectShared`]).
+    pub(crate) fn shared_tables(&self) -> &'a ProjectShared {
+        self.shared
+            .expect("a context over the declarations alone runs no rule")
+    }
+
     /// The project's test files when `relax-async-in-tests` (on by default) leaves test code alone.
     pub fn relax_tests(&self) -> Option<&'a heki_env::TestFiles> {
         (self.config.lint.relax_async_in_tests)
@@ -1621,6 +1870,7 @@ impl<'a> CheckContext<'a> {
             // No rule runs over the declarations alone.
             runtime: config.runtime_profile(),
             allowance_uses: None,
+            shared: None,
         }
     }
 
@@ -1861,7 +2111,53 @@ impl<'a> CheckContext<'a> {
         help: Option<String>,
         chain: &[CallHop],
     ) -> Option<&'o mut Diagnostic> {
-        if !self.enabled(code, unit) {
+        let place = (unit.input.path.as_path(), unit.lines.line_col(span.start));
+        let enabled = self.enabled(code, unit);
+        self.report_at(
+            out, code, place, enabled, span, qualname, target, message, help, chain,
+        )
+    }
+
+    /// [`Self::emit`] in the project file `path`, checked or not: a report in a file that is not
+    /// checked has no position until the check of its file places it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_in<'o>(
+        &self,
+        out: &'o mut Vec<Diagnostic>,
+        code: &'static str,
+        path: &Path,
+        span: Span,
+        qualname: &str,
+        target: String,
+        message: String,
+        help: Option<String>,
+        chain: &[CallHop],
+    ) -> Option<&'o mut Diagnostic> {
+        let position = self
+            .unit(path)
+            .map_or((0, 0), |u| u.lines.line_col(span.start));
+        let enabled = self.selection.is_enabled_for(code, &self.rel_path(path));
+        let place = (path, position);
+        self.report_at(
+            out, code, place, enabled, span, qualname, target, message, help, chain,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn report_at<'o>(
+        &self,
+        out: &'o mut Vec<Diagnostic>,
+        code: &'static str,
+        (path, (line, column)): (&Path, (u32, u32)),
+        enabled: bool,
+        span: Span,
+        qualname: &str,
+        target: String,
+        message: String,
+        help: Option<String>,
+        chain: &[CallHop],
+    ) -> Option<&'o mut Diagnostic> {
+        if !enabled {
             return None;
         }
         let meta = find_rule(code).expect("emitted rules are registered");
@@ -1873,9 +2169,8 @@ impl<'a> CheckContext<'a> {
             .find(|(k, _)| k.eq_ignore_ascii_case(meta.code) || k.eq_ignore_ascii_case(meta.slug))
             .map(|(_, v)| *v)
             .unwrap_or(meta.default_severity());
-        let (line, column) = unit.lines.line_col(span.start);
         out.push(Diagnostic {
-            path: unit.input.path.clone(),
+            path: path.to_path_buf(),
             line,
             column,
             span,
@@ -1929,7 +2224,7 @@ pub(crate) fn names_module_literally(module: &str) -> bool {
 }
 
 /// One part of a [`DottedPattern`]: a literal name or a glob.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NamePart {
     text: String,
     /// `None` for a literal name, compared as a string.
@@ -1994,7 +2289,7 @@ impl NamePart {
 /// modules it names: the module part is compared with the whole module name and the qualname
 /// part with the whole qualname, so `pkg:*` leaves out the submodules of `pkg`, which a suffix or
 /// a glob spanning dots would take in.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DottedPattern {
     module: Option<NamePart>,
     /// The qualname part, or the whole text of a pattern without a module part.
@@ -2414,7 +2709,8 @@ mod docs_links {
         }
     }
 
-    /// Every page and section heki prints a link to is a page of `docs/` with that heading.
+    /// Every page and section heki prints a link to is a page of `docs/` with that heading, or with
+    /// that `<a id>` where a section moved to another page and its old anchor stays.
     #[test]
     fn every_printed_link_names_a_page_and_a_heading() {
         let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
@@ -2427,14 +2723,20 @@ mod docs_links {
             let text = std::fs::read_to_string(&file)
                 .unwrap_or_else(|e| panic!("{url}: no page {}: {e}", file.display()));
             if !fragment.is_empty() {
+                let ids = text
+                    .split("<a id=\"")
+                    .skip(1)
+                    .filter_map(|rest| rest.split_once('"'))
+                    .map(|(id, _)| id.to_owned());
                 let anchors: Vec<String> = text
                     .lines()
                     .filter_map(|l| l.strip_prefix('#'))
                     .map(|h| anchor(h.trim_start_matches('#')))
+                    .chain(ids)
                     .collect();
                 assert!(
                     anchors.iter().any(|a| a == fragment),
-                    "{url}: no heading of `{path}` has the anchor `{fragment}`"
+                    "{url}: no heading or `<a id>` of `{path}` has the anchor `{fragment}`"
                 );
             }
         }

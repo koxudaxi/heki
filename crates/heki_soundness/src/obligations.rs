@@ -1,4 +1,4 @@
-//! Declarative three-valued Proof Obligations (docs/ANALYSIS_AND_KB_SPEC.md section 3.3).
+//! Declarative three-valued Proof Obligations.
 //!
 //! Each obligation is `Established`, `Blocked` (not provable here), or `Disproved` (a concrete
 //! counterexample shape exists). [`SafetyVerdict::evaluate`] aggregates them: any `Disproved`

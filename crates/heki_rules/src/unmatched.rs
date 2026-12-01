@@ -16,9 +16,9 @@
 //! `import-boundaries`) are judged when an entry's first name is a module of the project.
 
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, FunctionMatcher, Overrides, Subclasses, any_receiver_member,
-    class_set, is_position, items_target, named_part, names_namespace, parse_targets,
-    project_classes, split_arguments, split_item,
+    Allowance, AllowanceKeys, BOUNDARY_READ_KEYS, FunctionMatcher, Overrides, Subclasses,
+    any_receiver_member, class_set, is_position, items_target, module_name_entry, named_part,
+    names_namespace, parse_targets, project_classes, split_arguments, split_item,
 };
 use crate::selection::RuleSelection;
 use crate::{
@@ -749,6 +749,7 @@ impl<'a> ProjectNames<'a> {
                     AccessKind::Write(_) => outside_writes.insert(a.name.as_str()),
                     AccessKind::ImportProbe
                     | AccessKind::NamespaceRead(_)
+                    | AccessKind::OwnGlobalRead
                     | AccessKind::NamespaceWrite(_)
                     | AccessKind::ModuleRead(_) => false,
                 };
@@ -1227,6 +1228,12 @@ fn judge<'a>(
         _ if names.names_outside(context, entry)? => return names.only_called(context, entry),
         Shape::Attribute if names_namespace(entry) => {
             return judge_namespace(cx, names, context, entry);
+        }
+        Shape::Attribute
+            if BOUNDARY_READ_KEYS.contains(&context)
+                && let Some(form) = module_name_entry(cx, &names.classes, entry) =>
+        {
+            return judge_namespace(cx, names, context, &form);
         }
         Shape::Attribute => return judge_attribute(cx, names, (section, context), (entry, true)),
         Shape::Producer => return judge_producer(cx, names, (section, context), entry),

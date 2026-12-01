@@ -1,6 +1,6 @@
 //! Advisory / Effect lane (`Family 1: MUT1xx/MUT2xx` & `Family 2: EFF/DATA`).
 //!
-//! Designed from Day 1 for **incremental LSP execution** (ADR-017):
+//! Designed from Day 1 for **incremental LSP execution**:
 //! - Per-file `FileSummary` is stored in memory; `IrFunction` bodies are NOT retained
 //!   after summarization. A `FileSummary` keeps the function's *local* facts
 //!   (`local_functions` + `call_sites`), so interprocedural propagation can be recomputed
@@ -9,7 +9,7 @@
 //!   (**Early Cutoff**): if summaries did not change (>95% of edits), reverse call-graph
 //!   propagation is skipped completely.
 //!
-//! Pipeline (docs/ANALYSIS_AND_KB_SPEC.md section 2):
+//! Pipeline:
 //! 1. `resolver`: module names, import maps, project declarations, 4-priority receiver types, CHA.
 //! 2. `summary`: local (one function) effect extraction into `EffectSummary` + `CallSite`s,
 //!    with the guards of each effect and call site (`guards`).
@@ -308,6 +308,23 @@ pub struct ParamCall {
     /// A call that can be no other value returned whenever the function returns normally.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_every_return: bool,
+    /// In a local summary, the calls handing the parameter on as itself to a project callee
+    /// ([`HandedOn`]): the final summary joins what each callee's own facts of the parameter it
+    /// binds say, mapped across the call, and keeps the entry only when every callee has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_on: Option<Box<HandedOn>>,
+}
+
+/// The calls of a function handing one of its parameters on ([`ParamCall::handed_on`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandedOn {
+    /// The function calls the parameter itself too: [`ParamCall::guards`] and
+    /// [`ParamCall::on_every_return`] are those of its own calls.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+    /// Each call handing it on, with whether it has returned whenever the function returns
+    /// normally.
+    pub calls: Vec<(Span, bool)>,
 }
 
 /// The execution effects a function has run whenever it returns normally, each by a chain on
@@ -3592,7 +3609,7 @@ pub struct ProjectIndex {
 
 // The index is shared between the threads of a check, so it must stay `Sync`. The engines of
 // `heki_ir::walk` that keep per-check state are not, so one stored in the index fails to compile
-// here: their memos live in their owner for one analysis (ADR-017).
+// here: their memos live in their owner for one analysis.
 const _: () = {
     struct Shared<T: Sync>(std::marker::PhantomData<T>);
     let _ = Shared::<ProjectIndex>(std::marker::PhantomData);
@@ -3646,15 +3663,95 @@ pub fn analyze_project_for(
     typed_writes: TypedWrites,
     opt_in: OptInFacts,
 ) -> ProjectIndex {
-    let files = summarize(
+    let declarations = project_declarations(modules, unread, kb);
+    analyze_declared_project(
         modules,
-        unread,
+        &declarations,
         kb,
         soundness,
-        false,
-        contracts.as_deref(),
+        contracts,
+        typed_writes,
         opt_in,
+    )
+}
+
+/// The declarations the modules of a project are summarized against, with those of the files
+/// heki could not read or parse: they depend on the modules and the ecosystem catalog only, so
+/// indexes built with other contracts or facts share them ([`analyze_declared_project`]).
+pub struct ProjectDeclarations {
+    /// The digest of the catalog they were made under.
+    catalog: String,
+    decls: ProjectDecls,
+    /// Each module's own completed declarations, in the order of the modules.
+    own: Vec<(Arc<ModuleDecls>, DeclKeys)>,
+    unread: Vec<FileSummary>,
+}
+
+/// The declarations of `modules` and `unread` under the catalog `kb`.
+pub fn project_declarations(
+    modules: &[ModuleInput<'_>],
+    unread: &[UnreadModule],
+    kb: &EffectiveEcosystemKb,
+) -> ProjectDeclarations {
+    let (unread, known) = unread_summaries(unread);
+    let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), false);
+    ProjectDeclarations {
+        catalog: kb.digest.clone(),
+        decls,
+        own,
+        unread,
+    }
+}
+
+impl ProjectDeclarations {
+    /// Whether they were made under the catalog `kb`.
+    pub fn made_under(&self, kb: &EffectiveEcosystemKb) -> bool {
+        self.catalog == kb.digest
+    }
+}
+
+/// The summaries of the files heki could not read or parse, and their declarations by path.
+fn unread_summaries(
+    unread: &[UnreadModule],
+) -> (Vec<FileSummary>, Vec<(PathBuf, Arc<ModuleDecls>)>) {
+    let unread: Vec<FileSummary> = unread.iter().map(FileSummary::unread).collect();
+    let known = unread
+        .iter()
+        .map(|f| (f.path.clone(), Arc::clone(&f.decls)))
+        .collect();
+    (unread, known)
+}
+
+/// [`analyze_project_for`] against `declarations`, which [`project_declarations`] made of the
+/// same `modules` under the same catalog `kb`.
+pub fn analyze_declared_project(
+    modules: &[ModuleInput<'_>],
+    declarations: &ProjectDeclarations,
+    kb: &EffectiveEcosystemKb,
+    soundness: Option<&EffectiveSoundnessKb>,
+    contracts: Option<Arc<dyn Contracts>>,
+    typed_writes: TypedWrites,
+    opt_in: OptInFacts,
+) -> ProjectIndex {
+    let ProjectDeclarations {
+        decls, own, unread, ..
+    } = declarations;
+    assert!(
+        declarations.made_under(kb) && modules.len() == own.len(),
+        "declarations of other modules or under another catalog"
     );
+    // A module's local summary depends on it and the declarations only (indexed collect: input
+    // order).
+    let mut files: Vec<FileSummary> = modules
+        .par_iter()
+        .zip(own)
+        .map(|(m, (own, reads))| {
+            let own = (Arc::clone(own), reads.clone());
+            let contracts = contracts.as_deref();
+            summary::summarize_module(m, decls, kb, soundness, own, false, contracts, opt_in)
+        })
+        .collect();
+    files.extend(unread.iter().cloned());
     ProjectIndex::build_for(files, contracts, typed_writes, opt_in)
 }
 
@@ -3680,7 +3777,7 @@ impl IndexFiles {
         soundness: Option<&EffectiveSoundnessKb>,
         decls: &DeclPasses,
     ) -> FileSummary {
-        let own = resolver::own_module_decls(input, kb, decls);
+        let own = resolver::own_module_decls(input, kb, decls, false);
         summary::summarize_module(
             input,
             decls.completed(),
@@ -3814,45 +3911,29 @@ pub fn summarize_project_with_reads(
     contracts: Option<&dyn Contracts>,
     opt_in: OptInFacts,
 ) -> Vec<FileSummary> {
-    summarize(modules, unread, kb, soundness, true, contracts, opt_in)
+    summarize_recording_reads(modules, unread, kb, soundness, contracts, opt_in)
 }
 
-/// The summaries of `modules`, then one per `unread` module.
-fn summarize(
+/// The summaries of `modules`, each recording what it read of the project declarations (one
+/// module at a time: every read goes to the one recorder of the declarations), then one per
+/// `unread` module.
+fn summarize_recording_reads(
     modules: &[ModuleInput<'_>],
     unread: &[UnreadModule],
     kb: &EffectiveEcosystemKb,
     soundness: Option<&EffectiveSoundnessKb>,
-    track: bool,
     contracts: Option<&dyn Contracts>,
     opt_in: OptInFacts,
 ) -> Vec<FileSummary> {
-    let unread: Vec<FileSummary> = unread.iter().map(FileSummary::unread).collect();
-    let known = unread
+    let (unread, known) = unread_summaries(unread);
+    let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), true);
+    let mut files: Vec<FileSummary> = modules
         .iter()
-        .map(|f| (f.path.clone(), Arc::clone(&f.decls)))
+        .zip(own)
+        .map(|(m, own)| {
+            summary::summarize_module(m, &decls, kb, soundness, own, true, contracts, opt_in)
+        })
         .collect();
-    let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), track);
-    let mut files: Vec<FileSummary> = if track {
-        // Every module's reads go to the one recorder of `decls`: one module at a time.
-        modules
-            .iter()
-            .zip(own)
-            .map(|(m, own)| {
-                summary::summarize_module(m, &decls, kb, soundness, own, track, contracts, opt_in)
-            })
-            .collect()
-    } else {
-        // A module's local summary depends on it and the declarations only (indexed collect:
-        // input order).
-        modules
-            .par_iter()
-            .zip(own)
-            .map(|(m, own)| {
-                summary::summarize_module(m, &decls, kb, soundness, own, track, contracts, opt_in)
-            })
-            .collect()
-    };
     files.extend(unread);
     files
 }
@@ -4070,7 +4151,9 @@ impl ProjectIndex {
     ) -> Option<(&'s HandedBy, &'s ParamCall)> {
         let by = (site.handed_by.as_deref()).filter(|_| site.runner == Runner::Helper)?;
         let calls = self.summary(&by.helper.callee)?.param_calls.as_deref()?;
-        Some((by, calls.get(&by.param)?))
+        // A callee of the same call-graph component may still hold its local facts.
+        let call = calls.get(&by.param).filter(|c| c.handed_on.is_none())?;
+        Some((by, call))
     }
 
     /// [`CallSite::runs_targets_here`], or a callable a project helper the call names alone runs on
@@ -4224,7 +4307,7 @@ impl ProjectIndex {
         let (changed, own) = if masked {
             (
                 DeclKeys::default(),
-                resolver::own_module_decls(input, kb, decls),
+                resolver::own_module_decls(input, kb, decls, true),
             )
         } else {
             let (changed, own, reads) = resolver::update_module_decls(input, kb, decls);

@@ -1,7 +1,7 @@
 {
   "$defs": {
     "Activation": {
-      "description": "When a rule runs without being named by its code or name (ADR-018).",
+      "description": "When a rule runs without being named by its code or name.",
       "oneOf": [
         {
           "const": "default",
@@ -21,7 +21,7 @@
       ]
     },
     "Certainty": {
-      "description": "Whether a report can be wrong about the code (ADR-018). A report's claim is a conjunction of\npremises (its rule page lists them under \"What a report states\").",
+      "description": "Whether a report can be wrong about the code. A report's claim is a conjunction of\npremises (its rule page lists them under \"What a report states\").",
       "oneOf": [
         {
           "const": "exact",

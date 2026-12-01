@@ -92,6 +92,7 @@ fn check_with(files: &[(&str, &str)], config: &HekiConfig, select: &[&str]) -> V
         },
         runtime: RuntimeProfile::from(PythonVersion::PY315),
         allowance_uses: None,
+        project_shared: None,
     };
     check_project(&units, config, &kb, &index, &selection, &extras).unwrap()
 }
@@ -497,6 +498,7 @@ fn mut201_glob_writers_and_bad_targets() {
         },
         runtime: RuntimeProfile::from(PythonVersion::PY315),
         allowance_uses: None,
+        project_shared: None,
             }
         ),
         Err(RuleConfigError::InvalidTarget { section: "write-owners", target: t }) if t == "nodot"
@@ -973,6 +975,7 @@ fn check_against(checked: &[Built], indexed: &[Built], select: &[&str]) -> Vec<D
         },
         runtime: RuntimeProfile::from(PythonVersion::PY315),
         allowance_uses: None,
+        project_shared: None,
     };
     check_project(&units, &config, &kb, &index, &selection, &extras).unwrap()
 }

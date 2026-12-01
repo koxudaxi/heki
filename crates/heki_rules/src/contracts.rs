@@ -12,9 +12,9 @@ use crate::exempt_scopes::ExemptScopes;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractTarget, EXTERNAL, FunctionMatcher, FunctionMatchers,
-    MemberPattern, Overrides, ReadOnlyProducers, References, any_receiver_member, named_part,
-    names_every_callee, names_namespace, overrides_in, parse_read_targets, parse_targets, patterns,
-    places, project_classes, split_arguments, split_item,
+    MemberPattern, Overrides, ReadOnlyProducers, References, any_receiver_member, module_name_form,
+    named_part, names_every_callee, names_namespace, overrides_in, parse_read_targets,
+    parse_targets, patterns, places, project_classes, split_arguments, split_item,
 };
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,
@@ -122,6 +122,8 @@ fn written_name(c: &ContractClass) -> &str {
 pub(crate) struct ConfigContracts {
     /// [`Contracts::ownership`].
     ownership: bool,
+    /// [`Contracts::special_method_calls`].
+    special_method_calls: bool,
     /// [`Contracts::names_class_modules`].
     class_modules: bool,
     producers: ReadOnlyProducers,
@@ -160,6 +162,10 @@ pub(crate) struct ConfigContracts {
     /// The `read-owners` and `write-owners` targets naming module namespace names
     /// ([`Contracts::names_namespace`]).
     namespaces: Vec<DottedPattern>,
+    /// The `module:name` forms of the effect boundaries' read entries
+    /// ([`Contracts::names_own_global`]): a dotted entry may name a module's name, which only
+    /// the project's modules tell, and naming a class's attribute it names no module's.
+    boundary_reads: Vec<DottedPattern>,
     external: ExternalNames,
     /// [`Contracts::own_receiver_calls`].
     own_receiver_calls: bool,
@@ -391,6 +397,7 @@ impl ConfigContracts {
                 .any(|(_, class, _)| class.module().is_some());
         Ok(Self {
             ownership: declares_ownership(config),
+            special_method_calls: declares_ownership(config) || !config.call_owners.is_empty(),
             class_modules,
             producers,
             invalidations,
@@ -427,6 +434,16 @@ impl ConfigContracts {
                 .chain(config.write_owners.iter().flat_map(|r| &r.targets))
                 .filter(|t| names_namespace(t))
                 .filter_map(|t| DottedPattern::new(t, "write-owners.targets").ok())
+                .collect(),
+            boundary_reads: (config.effect_boundaries.iter())
+                .flat_map(|b| {
+                    b.read_targets
+                        .iter()
+                        .chain(&b.read_universe)
+                        .chain(&b.allow_reads)
+                })
+                .filter_map(|t| module_name_form(t))
+                .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.read-universe").ok())
                 .collect(),
             external: ExternalNames::new(config, kb),
             own_receiver_calls: config
@@ -513,15 +530,25 @@ fn last_names(
     targets: impl Iterator<Item = impl AsRef<str>>,
     context: &'static str,
 ) -> Result<Vec<MemberPattern>, RuleConfigError> {
+    // Every access of an unknown class is tried against each pattern, and many targets share a
+    // last name (`_[!_]*` of each class whose private members a contract owns): each name is
+    // kept once.
+    let mut seen = FxHashSet::default();
     targets
         .filter(|t| !t.as_ref().starts_with(EXTERNAL))
-        .map(|t| MemberPattern::new(last_name(t.as_ref()), None, &[], context))
+        .map(|t| last_name(t.as_ref()).to_owned())
+        .filter(|name| seen.insert(name.clone()))
+        .map(|name| MemberPattern::new(&name, None, &[], context))
         .collect()
 }
 
 impl Contracts for ConfigContracts {
     fn ownership(&self) -> bool {
         self.ownership
+    }
+
+    fn special_method_calls(&self) -> bool {
+        self.special_method_calls
     }
 
     fn names_class_modules(&self) -> bool {
@@ -664,12 +691,19 @@ impl Contracts for ConfigContracts {
     }
 
     fn names_namespaces(&self) -> bool {
-        !self.namespaces.is_empty()
+        !self.namespaces.is_empty() || !self.boundary_reads.is_empty()
     }
 
     fn names_namespace(&self, module: &str, name: &str) -> bool {
         let fqn = format!("{module}.{name}");
-        self.namespaces.iter().any(|p| p.matches_def(&fqn, name))
+        (self.namespaces.iter().chain(&self.boundary_reads)).any(|p| p.matches_def(&fqn, name))
+    }
+
+    fn names_own_global(&self, module: &str, name: &str) -> bool {
+        let fqn = format!("{module}.{name}");
+        self.boundary_reads
+            .iter()
+            .any(|p| p.matches_def(&fqn, name))
     }
 
     fn import_probes(&self) -> bool {
@@ -768,15 +802,14 @@ fn mask(contracts: &[InvalidationNames], has: impl Fn(&InvalidationNames) -> boo
 }
 
 /// The contracts of `config` the summaries depend on (`None` when it declares no producer, no
-/// ownership contract, no strict `call-owners` contract, and no call contract counting
-/// references, so nothing is computed for them).
+/// contract that follows calls, and nothing else they compute facts for).
 pub fn summary_contracts(
     config: &HekiConfig,
     kb: &EffectiveEcosystemKb,
 ) -> Result<Option<Arc<dyn Contracts>>, RuleConfigError> {
     let contracts = ConfigContracts::new(config, kb)?;
     if contracts.producers.is_empty()
-        && !contracts.ownership
+        && !contracts.special_method_calls
         && contracts.unresolved_reads.is_empty()
         && contracts.unresolved_calls.is_empty()
         && contracts.references == References::Ignored

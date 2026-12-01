@@ -165,4 +165,4 @@ No automatic fix.
 - `[[tool.heki.import-boundaries]]`: `importers`, `exempt-importers`, `allowed-imports`,
   `forbidden-imports`, `relative-imports`, `ignored-imports`, `type-checking`, `reach`,
   `unresolved`, `module-reads`, `message`
-  ([configuration](../configuration.md#import-boundaries)).
+  ([configuration](../contracts/imports.md#import-boundaries)).

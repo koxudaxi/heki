@@ -3672,6 +3672,18 @@ def load(target: Restored) -> None:
     target.__setstate__({"client": httpx.AsyncClient()})
 "#;
 
+/// Another class's `__setstate__` calling the restore on a value that is not `super()`.
+const SETSTATE_CALLS_SETSTATE: &str = r#"import httpx
+
+from pkg.restored import Restored
+
+
+class Wrapper:
+    def __setstate__(self, state) -> None:
+        self.inner = Restored()
+        self.inner.__setstate__({"client": httpx.AsyncClient()})
+"#;
+
 /// The method read and called later, under its name as a string.
 const READS_SETSTATE: &str = r#"import httpx
 
@@ -3737,6 +3749,7 @@ fn setstate_restores_what_an_instance_held() {
     for (name, caller) in [
         ("restored_called", CALLS_SETSTATE),
         ("restored_read", READS_SETSTATE),
+        ("restored_called_in_setstate", SETSTATE_CALLS_SETSTATE),
     ] {
         check_marks(
             name,

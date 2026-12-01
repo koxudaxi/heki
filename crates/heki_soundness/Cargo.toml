@@ -9,7 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-# ARCHITECTURE INVARIANT (ADR-004):
+# ARCHITECTURE INVARIANT:
 # `heki_soundness` MUST NEVER depend on `heki_effect`.
 # It may only read `EffectiveSoundnessKb` (Layer 1) and `RuntimeProfile`.
 heki_ast.workspace = true

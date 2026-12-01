@@ -1,5 +1,5 @@
 //! Registration contexts: the argument a registration hands a callback, carried to the handler
-//! the callback selects by name (ADR-024). A registration stores what a factory returns in a
+//! the callback selects by name. A registration stores what a factory returns in a
 //! slot of the rows of a table; the table is kept by an attribute, a row is picked from it and
 //! its slot called; the callback builds an object of the class it captured and calls a method
 //! of it through an adapter that orders the arguments by the method's signature; the method

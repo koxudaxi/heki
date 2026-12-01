@@ -240,6 +240,9 @@ const STORE_CALLING: &str = "from pkg.model import Registry, Vault\nfrom pkg.ops
 const SERVICE: &str =
     "from pkg.model import Registry, Vault\n\n\ndef sync(r: Registry, v: Vault):\n    return r\n";
 const SERVICE_CALLING: &str = "from pkg.model import Registry, Vault\nfrom pkg.ops import _append, _peek\n\n\ndef sync(r: Registry, v: Vault):\n    _append(r, 1)\n    return _peek(v)\n";
+// A helper handed on as a value judges its own accesses (`unresolved = "report"`).
+const OPS_HANDED: &str =
+    "from pkg.ops import _append\n\n\ndef register(hooks: list):\n    hooks.append(_append)\n";
 
 // Contract extensions (`MUT204`, `EFF201` reads / calls / allowed writes, `forbidden-readers`):
 // a private helper in another module constructs a guarded dataclass (no effect, so no summary
@@ -2863,6 +2866,9 @@ const PATHS_HELPERS: &str = "def call(fn):\n    return fn()\n";
 const PATHS_BRANCH: &str =
     "def call(fn, enabled: bool = True):\n    if enabled:\n        return fn()\n    return None\n";
 const PATHS_USE: &str = "from pkg.paths_defs import fetch\nfrom pkg.paths_helpers import call\n\n\nasync def use():\n    call(fetch)\n";
+const PATHS_ON: &str =
+    "from pkg.paths_helpers import call\n\n\ndef hand_on(fn):\n    return call(fn)\n";
+const PATHS_USE_ON: &str = "from pkg.paths_defs import fetch\nfrom pkg.paths_on import hand_on\n\n\nasync def use():\n    hand_on(fetch)\n";
 
 /// A helper of another module calls the function it is handed on every path, so the caller's
 /// report is exact (`EffectSummary::param_calls`); the helper's call moves under a test of an
@@ -2904,6 +2910,86 @@ fn steps_handed_paths() -> Vec<Step> {
             vec![save("pkg/paths_helpers.py", PATHS_HELPERS)],
         )
         .present(EXACT),
+        Step::new(
+            "a helper of a third module hands the function on to the helper",
+            vec![
+                Action::Create("pkg/paths_on.py", PATHS_ON.to_owned()),
+                save("pkg/paths_use.py", PATHS_USE_ON),
+            ],
+        )
+        .present(EXACT),
+        Step::new(
+            "the second helper's call moves under a test of its input",
+            vec![save("pkg/paths_helpers.py", PATHS_BRANCH)],
+        )
+        .present(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "the second helper calls the function on every path again",
+            vec![save("pkg/paths_helpers.py", PATHS_HELPERS)],
+        )
+        .present(EXACT),
+    ]
+}
+
+const ITEM_DEFS: &str =
+    "import time\n\n\ndef slow():\n    time.sleep(1)\n\n\ndef quiet():\n    pass\n";
+const ITEM_FIRST: &str = "def run(checks):\n    checks[0]()\n";
+const ITEM_SECOND: &str = "def run(checks):\n    checks[1]()\n";
+const ITEM_USE: &str = "from pkg.item_defs import quiet, slow\nfrom pkg.item_helpers import run\n\n\nasync def use():\n    run((slow, quiet))\n";
+const ITEM_ON: &str =
+    "from pkg.item_helpers import run\n\n\ndef hand_on(checks):\n    run(checks)\n";
+const ITEM_USE_ON: &str = "from pkg.item_defs import quiet, slow\nfrom pkg.item_on import hand_on\n\n\nasync def use():\n    hand_on((slow, quiet))\n";
+
+/// A helper of another module calls an item of the tuple it is handed
+/// (`SparseDecls::called_items`), so the caller passing a tuple display runs the element there:
+/// the waiting one at the first position (`EFF101`), not the one at the second; the helper calls
+/// the second item, then the first again. A function of a third module hands the tuple on to the
+/// helper, whose item it so calls too, while the helper moves between the items.
+fn steps_handed_items() -> Vec<Step> {
+    const USE: &[(&str, &str)] = &[("pkg/item_use.py", "EFF101 [heuristic]")];
+    const EITHER: &[(&str, &str)] = &[
+        ("pkg/item_use.py", "EFF101"),
+        ("pkg/item_use.py", "EFF101 [heuristic]"),
+    ];
+    vec![
+        Step::new(
+            "a helper of another module calls the first item of the tuple it is handed",
+            vec![
+                Action::Create("pkg/item_defs.py", ITEM_DEFS.to_owned()),
+                Action::Create("pkg/item_helpers.py", ITEM_FIRST.to_owned()),
+                Action::Create("pkg/item_use.py", ITEM_USE.to_owned()),
+            ],
+        )
+        .present(USE),
+        Step::new(
+            "the helper calls the second item",
+            vec![save("pkg/item_helpers.py", ITEM_SECOND)],
+        )
+        .absent(EITHER),
+        Step::new(
+            "the helper calls the first item again",
+            vec![save("pkg/item_helpers.py", ITEM_FIRST)],
+        )
+        .present(USE),
+        Step::new(
+            "a function of a third module hands the tuple on to the helper",
+            vec![
+                Action::Create("pkg/item_on.py", ITEM_ON.to_owned()),
+                save("pkg/item_use.py", ITEM_USE_ON),
+            ],
+        )
+        .present(USE),
+        Step::new(
+            "the helper the tuple is handed on to calls the second item",
+            vec![save("pkg/item_helpers.py", ITEM_SECOND)],
+        )
+        .absent(EITHER),
+        Step::new(
+            "the helper the tuple is handed on to calls the first item again",
+            vec![save("pkg/item_helpers.py", ITEM_FIRST)],
+        )
+        .present(USE),
     ]
 }
 
@@ -2927,8 +3013,9 @@ const HAND_ON_USE: &str = "import time\n\nfrom pkg import hand_on_each\n\n\ndef 
 /// (`FunctionDecl::decorator_objects`).
 fn steps_handed_members() -> Vec<Step> {
     const USE: &[(&str, &str)] = &[("pkg/member_use.py", "EFF101 [heuristic]")];
-    const WALK: &[(&str, &str)] = &[("pkg/walker_use.py", "EFF101 [heuristic]")];
-    const HAND_ON: &[(&str, &str)] = &[("pkg/hand_on_use.py", "EFF101 [heuristic]")];
+    // The method or function the callable is handed on to calls it on every path: exact.
+    const WALK: &[(&str, &str)] = &[("pkg/walker_use.py", "EFF101")];
+    const HAND_ON: &[(&str, &str)] = &[("pkg/hand_on_use.py", "EFF101")];
     vec![
         Step::new(
             "a helper of another module calls a member of the module it is handed",
@@ -4005,6 +4092,7 @@ fn gate_states(extra: &str) -> String {
 /// A boundary whose `lambda-parameters` types the second parameter of its lambdas by a pattern
 /// of the classes of another file: a class that file starts declaring joins the parameter's
 /// classes, so its read is reported in the lambda's file, and removing it takes the report away.
+/// A class without the read name takes no part in the read until its `__init__` stores it.
 fn steps_lambda_parameter_classes() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nlambda-parameters = [\"_\", \"pkg.gate_states.*\"]\nread-universe = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n"
@@ -4012,6 +4100,8 @@ fn steps_lambda_parameter_classes() -> Vec<Step> {
     let spec = "from collections.abc import Callable\nfrom dataclasses import dataclass\nfrom typing import Generic, TypeVar\n\nP = TypeVar(\"P\")\nS = TypeVar(\"S\")\n\n\n@dataclass(frozen=True)\nclass PassSpec(Generic[P, S]):\n    name: str\n    when: Callable[[P, S], bool] | None = None\n";
     let passes = "from pkg.pass_spec import PassSpec\n\nPASSES = (PassSpec(\"fact\", when=lambda _, state: bool(state.models)),)\n";
     let draft = "\n\nclass Draft:\n    models: list[int] = []\n";
+    let nameless = "\n\nclass Draft:\n    flag = True\n";
+    let storing = "\n\nclass Draft:\n    flag = True\n\n    def __init__(self) -> None:\n        self.models = [1]\n";
     vec![
         Step::new(
             "a boundary typing a lambda parameter by the classes of another file",
@@ -4026,6 +4116,16 @@ fn steps_lambda_parameter_classes() -> Vec<Step> {
         Step::new(
             "the other file declares another class the pattern matches",
             vec![save("pkg/gate_states.py", &gate_states(draft))],
+        )
+        .present(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the other class has no attribute of the read name",
+            vec![save("pkg/gate_states.py", &gate_states(nameless))],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "its `__init__` starts storing the read name",
+            vec![save("pkg/gate_states.py", &gate_states(storing))],
         )
         .present(&[("pkg/passes.py", "EFF201")]),
         Step::new(
@@ -4051,6 +4151,46 @@ fn gates(body: &str) -> String {
     format!(
         "GATES = (\n    (\"option\", lambda self, _: self.config.flag),\n    (\"fact\", lambda self, _: {body}),\n)\n"
     )
+}
+
+/// A boundary whose `read-universe` names a project module's variable by its dotted name: a
+/// scope in another file reading it through the module is reported while the module binds the
+/// name, not once the module stops binding it (the entry then names a class's attribute, which
+/// no class has), and again when the name comes back.
+fn steps_boundary_module_names() -> Vec<Step> {
+    let boundary = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.mv_gate:gate\"]\nread-universe = [\"pkg.mv_tables.REGISTRY\"]\n"
+    );
+    let gate = "from pkg import mv_tables\n\n\ndef gate():\n    return bool(mv_tables.REGISTRY)\n";
+    vec![
+        Step::new(
+            "a scope reads a module variable a read-universe entry names",
+            vec![
+                Action::Create("pkg/mv_tables.py", "REGISTRY = {}\n".to_owned()),
+                Action::Create("pkg/mv_gate.py", gate.to_owned()),
+                Action::Configure(boundary),
+            ],
+        )
+        .present(&[("pkg/mv_gate.py", "EFF201")]),
+        Step::new(
+            "the module stops binding the name",
+            vec![save("pkg/mv_tables.py", "TABLE = {}\n")],
+        )
+        .absent(&[("pkg/mv_gate.py", "EFF201")]),
+        Step::new(
+            "the name comes back",
+            vec![save("pkg/mv_tables.py", "REGISTRY = {}\n")],
+        )
+        .present(&[("pkg/mv_gate.py", "EFF201")]),
+        Step::new(
+            "the boundary and the files are removed",
+            vec![
+                Action::Configure(CONFIG.to_owned()),
+                Action::Delete("pkg/mv_gate.py"),
+                Action::Delete("pkg/mv_tables.py"),
+            ],
+        ),
+    ]
 }
 
 /// A boundary over the lambdas of a module-level value, their first parameter typed by
@@ -8954,6 +9094,23 @@ fn steps_contracts() -> Vec<Step> {
             vec![save("pkg/store.py", STORE)],
         )
         .present(&[("pkg/ops.py", "MUT201"), ("pkg/ops.py", "MUT203")]),
+        Step::new(
+            "the allowed caller calls the helpers again",
+            vec![save("pkg/store.py", STORE_CALLING)],
+        )
+        .absent(&[("pkg/ops.py", "MUT201")]),
+        // The functions handed on are part of the parsed contract, which the check of the
+        // helper's module does not read.
+        Step::new(
+            "a third module hands a helper on as a value: it reports itself",
+            vec![Action::Create("pkg/ops_handed.py", OPS_HANDED.to_owned())],
+        )
+        .present(&[("pkg/ops.py", "MUT201")]),
+        Step::new(
+            "the module handing it on is removed",
+            vec![Action::Delete("pkg/ops_handed.py")],
+        )
+        .absent(&[("pkg/ops.py", "MUT201")]),
     ]
 }
 
@@ -10408,6 +10565,18 @@ impl Session {
     }
 }
 
+/// The steps of `all` before index `at`, or from it on: a test of its own for each part of a long
+/// group of steps, which are independent where the group has put its files back to their initial
+/// text.
+fn steps_before(mut all: Vec<Step>, at: usize) -> Vec<Step> {
+    all.truncate(at);
+    all
+}
+
+fn steps_from(mut all: Vec<Step>, at: usize) -> Vec<Step> {
+    all.split_off(at)
+}
+
 /// Runs `steps` in `s`, then fails with the disagreements of every step.
 fn run_steps(mut s: Session, steps: &[Step]) {
     let mut failures = Vec::new();
@@ -10436,6 +10605,28 @@ macro_rules! sessions {
     };
 }
 
+/// The steps of `held_functions` from the one that constructs a dataclass and a built class, and
+/// of `mut110` from the one that re-exports a function: the files of the steps before are back
+/// to their initial text there.
+const HELD_FUNCTIONS_SPLIT: usize = 37;
+const MUT110_SPLIT: usize = 18;
+
+fn steps_held_functions_stores() -> Vec<Step> {
+    steps_before(steps_held_functions(), HELD_FUNCTIONS_SPLIT)
+}
+
+fn steps_held_functions_transforms() -> Vec<Step> {
+    steps_from(steps_held_functions(), HELD_FUNCTIONS_SPLIT)
+}
+
+fn steps_mut110_chains() -> Vec<Step> {
+    steps_before(steps_mut110(), MUT110_SPLIT)
+}
+
+fn steps_mut110_reexports() -> Vec<Step> {
+    steps_from(steps_mut110(), MUT110_SPLIT)
+}
+
 sessions!(editing, Session::start, {
     initial_index: steps_initial_index,
     blocking_chain: steps_blocking_chain,
@@ -10443,7 +10634,8 @@ sessions!(editing, Session::start, {
     kept_values: steps_kept_values,
     guarded_effects: steps_guarded_effects,
     mut108: steps_mut108,
-    mut110: steps_mut110,
+    mut110_chains: steps_mut110_chains,
+    mut110_reexports: steps_mut110_reexports,
     only_read: steps_only_read,
     registrations: steps_registrations,
     mut120: steps_mut120,
@@ -10487,10 +10679,12 @@ sessions!(editing, Session::start, {
     returned_rows: steps_returned_rows,
     returned_types: steps_returned_types,
     declared_types: steps_declared_types,
-    held_functions: steps_held_functions,
+    held_functions_stores: steps_held_functions_stores,
+    held_functions_transforms: steps_held_functions_transforms,
     handed_callables: steps_handed_callables,
     handed_paths: steps_handed_paths,
     handed_members: steps_handed_members,
+    handed_items: steps_handed_items,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     helper_witnesses: steps_helper_witnesses,
@@ -10512,6 +10706,7 @@ sessions!(editing, Session::start, {
     references: steps_references,
     class_bodies: steps_class_bodies,
     lambda_scopes: steps_lambda_scopes,
+    boundary_module_names: steps_boundary_module_names,
     lambda_parameter_scopes: steps_lambda_parameter_scopes,
     lambda_parameter_classes: steps_lambda_parameter_classes,
     bases_and_attribution: steps_bases_and_attribution,
@@ -11626,6 +11821,25 @@ fn lsp_diagnostics_equal_a_full_check_through_import_cycles() {
             vec![Action::Write("heki-baseline.toml", group_baseline("pkg.h, pkg.j"))],
         )
         .present(&[("pkg/i.py", "IMP101")]),
+        Step::new(
+            "a module imports a name its package binds, which the package's submodule imports",
+            vec![
+                Action::Create("rel/__init__.py", "b = 1\n".to_owned()),
+                Action::Create("rel/a.py", "from rel import b\n".to_owned()),
+                Action::Create("rel/b.py", "import rel.a\n".to_owned()),
+            ],
+        )
+        .absent(&[("rel/b.py", "IMP101")]),
+        Step::new(
+            "the package stops binding the name: the import loads the submodule",
+            vec![save("rel/__init__.py", "")],
+        )
+        .present(&[("rel/b.py", "IMP101")]),
+        Step::new(
+            "the package binds the name again",
+            vec![save("rel/__init__.py", "b = 1\n")],
+        )
+        .absent(&[("rel/b.py", "IMP101")]),
     ];
     run_steps(s, &steps);
 }
@@ -11858,6 +12072,19 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
             vec![save("pkg/loader.py", "def load():\n    pass\n")],
         )
         .present(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "the function stores an entry of `sys.modules`",
+            vec![save(
+                "pkg/loader.py",
+                "import sys\n\n\ndef load(module):\n    sys.modules[\"pkg.b\"] = module\n",
+            )],
+        )
+        .present(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "the function changes nothing again",
+            vec![save("pkg/loader.py", "def load():\n    pass\n")],
+        )
+        .present(&[("pkg/b.py", "IMP102")]),
     ];
     run_steps(s, &steps);
 }
@@ -11866,10 +12093,11 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
 
 const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"httpx\"]\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[dependency-groups]\ntest = [\"pytest\"]\n\n[tool.heki.lint]\nselect = [\"IMP104\", \"IMP301\", \"IMP302\"]\n";
 
-/// `IMP302` reads what the base module loads, and `IMP301` what the package modules load,
-/// through every module's imports: an edit of the package's `__init__` adds or removes the
-/// report in the module it loads, also through a module that is no package code, and a handler
-/// around that import that takes the missing module takes it away, unless it raises it again.
+/// `IMP301` and `IMP302` read what the base module loads, through every module's imports: an
+/// edit of the package's `__init__` adds or removes the report in the module it loads, also
+/// through a module that is no package code, and a handler around that import that takes the
+/// missing module, or raises an install hint for it, takes it away; one of every exception
+/// that raises it again does not.
 /// The declarations decide them: moving a distribution into
 /// the dependencies, or `module-distributions` naming another one, takes the report away, and
 /// dependencies the build backend computes take every report away.
@@ -11895,7 +12123,7 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
             .absent(&[("pkg/cache.py", "IMP302"), ("helpers.py", "IMP301")]),
         Step::new(
             "the package imports it",
-            vec![save("pkg/__init__.py", "from pkg import cache\n")],
+            vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
         .present(&[("pkg/cache.py", "IMP302")]),
         Step::new(
@@ -11915,10 +12143,18 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         )
         .absent(&[("pkg/cache.py", "IMP302")]),
         Step::new(
-            "the handler raises it again",
+            "the handler raises an install hint",
             vec![save(
                 "pkg/__init__.py",
-                "try:\n    from pkg import cache\nexcept ModuleNotFoundError:\n    raise\n",
+                "try:\n    from pkg import cache\nexcept ModuleNotFoundError as e:\n    raise ImportError(\"pip install pkg[redis]\") from e\n",
+            )],
+        )
+        .absent(&[("pkg/cache.py", "IMP302")]),
+        Step::new(
+            "a handler of every exception raises it again",
+            vec![save(
+                "pkg/__init__.py",
+                "try:\n    from pkg import cache\nexcept Exception:\n    raise\n",
             )],
         )
         .present(&[("pkg/cache.py", "IMP302")]),
@@ -11932,7 +12168,7 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         .absent(&[("pkg/cache.py", "IMP302")]),
         Step::new(
             "the handler goes",
-            vec![save("pkg/__init__.py", "from pkg import cache\n")],
+            vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
         .present(&[("pkg/cache.py", "IMP302")]),
         Step::new(
@@ -11954,12 +12190,15 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         .present(&[("pkg/clock.py", "IMP301")]),
         Step::new(
             "the package loads a module that is no package code",
-            vec![save("pkg/__init__.py", "from pkg import cache\nimport helpers\n")],
+            vec![save(
+                "pkg/__init__.py",
+                "from pkg import cache, clock\nimport helpers\n",
+            )],
         )
         .present(&[("helpers.py", "IMP301"), ("pkg/cache.py", "IMP302")]),
         Step::new(
             "it no longer does",
-            vec![save("pkg/__init__.py", "from pkg import cache\n")],
+            vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
         .absent(&[("helpers.py", "IMP301")]),
         Step::new(
@@ -14032,4 +14271,54 @@ fn lsp_diagnostics_equal_a_full_check_for_type_of_a_protocol_and_getattr_across_
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     s.lsp.stop(true);
+}
+
+// ------------------------------------------------- special methods of another module's class
+
+// A truth test of an instance of another module's class runs its `__bool__`, or its `__len__`
+// when the class has none: an effect boundary follows the method the class has after each edit.
+const SPECIAL_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.site\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"Resolver.records\"]\n";
+const SPECIAL_MODEL: &str = "class Resolver:\n    def __init__(self, records):\n        self.records = records\n\n    def __len__(self):\n        return 0\n";
+const SPECIAL_SITE: &str =
+    "from pkg.model import Resolver\n\n\ndef gate(r: Resolver) -> bool:\n    return bool(r)\n";
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_special_methods_across_modules() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/model.py", SPECIAL_MODEL.to_owned()),
+        ("pkg/site.py", SPECIAL_SITE.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_special", SPECIAL_CONFIG, files, false);
+    let reads = SPECIAL_MODEL.replace("return 0", "return len(self.records)");
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(&[("pkg/site.py", "EFF201")]),
+        Step::new(
+            "the class's `__len__` reads the records",
+            vec![save("pkg/model.py", &reads)],
+        )
+        .present(&[("pkg/site.py", "EFF201")]),
+        Step::new(
+            "the class gets a `__bool__`, which the truth test runs instead",
+            vec![save(
+                "pkg/model.py",
+                &format!("{reads}\n    def __bool__(self):\n        return True\n"),
+            )],
+        )
+        .absent(&[("pkg/site.py", "EFF201")]),
+        Step::new(
+            "the `__bool__` is removed again",
+            vec![save("pkg/model.py", &reads)],
+        )
+        .present(&[("pkg/site.py", "EFF201")]),
+        Step::new(
+            "the class loses its `__len__`",
+            vec![save(
+                "pkg/model.py",
+                "class Resolver:\n    def __init__(self, records):\n        self.records = records\n",
+            )],
+        )
+        .absent(&[("pkg/site.py", "EFF201")]),
+    ];
+    run_steps(s, &steps);
 }

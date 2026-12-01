@@ -147,6 +147,22 @@ impl Recorder {
     }
 }
 
+/// The class names that give an instance attributes heki cannot list: lookup hooks, and slots,
+/// whose names heki does not read.
+const UNLISTED_NAMES: &[&str] = &["__getattr__", "__getattribute__", "__slots__"];
+
+/// The bases outside the project that give the instances and class objects of their subclasses
+/// no name but dunder ones.
+const NAMELESS_BASES: &[&str] = &[
+    "object",
+    "builtins.object",
+    "abc.ABC",
+    "typing.Generic",
+    "typing_extensions.Generic",
+    "typing.Protocol",
+    "typing_extensions.Protocol",
+];
+
 /// The `DeclKeys::class_facts` key of whether project code calls `__setstate__` itself.
 pub(super) const SETSTATE_KEY: &str = "__setstate__";
 
@@ -3711,13 +3727,20 @@ pub(super) fn calls_setstate(input: &ModuleInput<'_>) -> bool {
         } => s == "__setstate__",
         _ => false,
     };
-    input
-        .ir
-        .functions
-        .iter()
-        .filter(|f| f.name != "__setstate__")
-        .flat_map(insts)
-        .any(|inst| names_it(&inst.kind))
+    input.ir.functions.iter().any(|f| {
+        let supers: FxHashSet<VarId> = insts(f)
+            .filter_map(|i| match &i.kind {
+                InstKind::Call { dst, callee, .. } if callee == "super" => Some(*dst),
+                _ => None,
+            })
+            .collect();
+        let hands_state_on = |kind: &InstKind| {
+            f.name == "__setstate__"
+                && matches!(kind, InstKind::MethodCall { recv, method, .. }
+                    if method == "__setstate__" && supers.contains(recv))
+        };
+        insts(f).any(|inst| names_it(&inst.kind) && !hands_state_on(&inst.kind))
+    })
 }
 
 /// [`super::FunctionDecl::state_of_self`] of the module's `__getstate__` methods. The methods
@@ -4261,6 +4284,82 @@ impl ProjectDecls {
             held.contains(&target).then_some(fallback)
         });
         fallback.or_else(|| decl.stored(attr))
+    }
+
+    /// Whether an instance of the project class `class`, or its class object, may have the
+    /// attribute `attr`: a class of its family (the classes an object typed with it may be,
+    /// [`Self::instance_family`], and their bases) declares it ([`Self::declared_names`]) or the
+    /// code of another module stores it, or one gives names heki cannot list: `__getattr__` or
+    /// `__getattribute__` (also bound after the body), `__slots__`, a store under a name heki
+    /// cannot read other than a `__setstate__` restore of what an instance held
+    /// ([`Self::stores_any_attr`], [`Self::restores_held_state`]), a metaclass, or a base outside
+    /// the project that may give any. A dunder name may be `object`'s or `type`'s. Not a project
+    /// class: any name.
+    pub(crate) fn may_have_attr(&self, class: &str, attr: &str) -> bool {
+        if attr.len() > 4 && attr.starts_with("__") && attr.ends_with("__") {
+            return true;
+        }
+        let class = self.canonical(class);
+        self.class(&class).is_none_or(|decl| {
+            let key = (class.clone(), attr.to_owned());
+            self.kept(&self.attr_candidates, key, || {
+                self.family_may_have_attr(&class, decl, attr)
+            })
+        })
+    }
+
+    /// [`Self::may_have_attr`] for the canonical project class `class` declared by `decl`,
+    /// walking its family.
+    fn family_may_have_attr(&self, class: &str, decl: &ClassDecl, attr: &str) -> bool {
+        // A store through a receiver of no class heki knows may bind the name on any class.
+        if self.attr_stored_untyped(attr) {
+            return true;
+        }
+        let gives = |c: &str, decl: &ClassDecl| {
+            let declares = |name: &str| {
+                decl.members.contains(name)
+                    || decl.attr_types.contains_key(name)
+                    || decl.attr_stores.iter().any(|(n, _)| &**n == name)
+                    || decl.rebound_attrs.contains(name)
+            };
+            let stored_elsewhere = |name: &str| {
+                self.read(|k| note(&mut k.grown_globals, c));
+                (self.elsewhere.attrs.get(c)).is_some_and(|a| a.contains_key(name))
+            };
+            declares(attr)
+                || stored_elsewhere(attr)
+                || (UNLISTED_NAMES.iter()).any(|hook| declares(hook) || stored_elsewhere(hook))
+                || decl.metaclass.is_some()
+                || decl.custom_metaclass
+                || decl.unpacks_keywords
+                || self.stores_any_attr(c, decl)
+                || decl.restores_state && !self.restores_held_state(c)
+        };
+        if gives(class, decl) {
+            return true;
+        }
+        // The family holds every project class along the MROs of its members: one pass over it
+        // and over each member's own bases reaches every class an instance may be of.
+        (self.instance_family(class).iter())
+            .filter_map(|m| Some((m, self.class(m)?)))
+            .any(|(member, decl)| {
+                gives(member, decl)
+                    || decl.bases.iter().any(|base| {
+                        let base = self.canonical(base);
+                        self.class(&base).is_none() && !NAMELESS_BASES.contains(&base.as_str())
+                    })
+            })
+    }
+
+    /// Whether the only stores heki cannot name in instances of the project class `class` are
+    /// `__setstate__` restores ([`ClassDecl::restores_state`]) of what an instance held
+    /// ([`Self::restores_hold`]): they add no attribute.
+    pub(crate) fn restores_held_state(&self, class: &str) -> bool {
+        let class = self.canonical(class);
+        self.class(&class).is_some_and(|d| d.restores_state)
+            && self.restores_hold(&self.instance_family(&class), |key| {
+                self.function_decl(key).is_some_and(|d| d.state_of_self)
+            })
     }
 
     /// Whether the code of the module of the canonical class `class` (`decl`) stores attributes

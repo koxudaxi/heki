@@ -109,6 +109,10 @@ count for a read.
   entry that no `allow-reads` entry names is reported, in every form `reads-targets` follows,
   and `allow-reads` also exempts reads from `read-targets`. A read of an object of another class
   is no read of the universe.
+- A read entry can also name a name of a project module (`pkg.tables:REGISTRY`, the dotted
+  `pkg.tables.REGISTRY` when `pkg.tables` is a project module binding it and no class, or
+  `pkg.tables:*`): its reads through the module object or an import, and its loads in a
+  function or lambda of the module itself, are judged as attribute reads are.
 - An items entry (`Class[*]`, `Class["key"]`) is one in `write-targets`, `write-universe`, and
   `allow-writes` too; an attribute pattern (`Class.*`) never names the items. A write under a key
   heki cannot tell, where the boundary names an entry of the items, is reported as one of
@@ -308,8 +312,9 @@ No automatic fix.
     `blocking-sync`, `sleep`, `blocking`, `mutates-params`, `writes-targets`, `reads-targets`,
     `calls`, `reads-environment`, `writes-environment`.
   - `write-targets`: `Class.attr` entries for `writes-targets` (required with it).
-  - `read-targets`: `Class.attr` entries for `reads-targets` (required with it), or attributes of
-    modules outside the project by their full name.
+  - `read-targets`: `Class.attr` entries for `reads-targets` (required with it), names of a
+    project module (`pkg.tables:REGISTRY`, `pkg.tables.REGISTRY`), or attributes of modules
+    outside the project by their full name.
   - `call-targets`: functions, methods, or classes for `calls` (required with it), as for the
     `targets` of `[[tool.heki.call-owners]]` (also with an argument list,
     `DataType(is_dict=True)`), or functions and classes outside the project by their full name.
@@ -317,10 +322,12 @@ No automatic fix.
     `allow-writes` names them; the diagnostic target is the entry, with a glob attribute replaced
     by the written one (`pass:DataModel.fields` for `DataModel.*`).
   - `allow-writes`: `Class.attr` writes the boundary allows (needs `write-universe`).
-  - `read-universe`: `Class.attr` entries whose reached reads are reported unless `allow-reads`
-    names them; the diagnostic target is the entry, with a glob attribute replaced by the read
-    one (`pass:reads:Config.debug` for `Config.*`).
-  - `allow-reads`: `Class.attr` reads the boundary allows (needs `read-universe`).
+  - `read-universe`: `Class.attr` entries, or names of a project module, whose reached reads are
+    reported unless `allow-reads` names them; the diagnostic target is the entry, with a glob
+    attribute replaced by the read one (`pass:reads:Config.debug` for `Config.*`,
+    `pass:reads:pkg.tables.REGISTRY` for `pkg.tables:*`).
+  - `allow-reads`: `Class.attr` reads, or names of a project module, the boundary allows (needs
+    `read-universe`).
   - `fresh-objects`: `"allow"` (default) or `"report"`: whether writes that construct the object
     they write count, as for `[[tool.heki.write-owners]]`.
   - `unresolved`: `"ignore"` (default) or `"report"`: whether what the boundary cannot judge in

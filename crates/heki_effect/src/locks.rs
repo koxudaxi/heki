@@ -1,4 +1,4 @@
-//! The non-reentrant locks a function takes (`EFF109`, docs/ANALYSIS_AND_KB_SPEC.md section 2.2).
+//! The non-reentrant locks a function takes (`EFF109`).
 //!
 //! A lock is named by where the function reaches it ([`ObjRef`]): an attribute of a parameter
 //! (`self._lock`), a module global (`_LOCK`, `locks._LOCK`), or a variable of an enclosing

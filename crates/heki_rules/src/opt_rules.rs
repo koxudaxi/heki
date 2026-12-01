@@ -1,11 +1,11 @@
 //! Family 3 (`OPT101`–`OPT130`): `heki_soundness` candidates turned into diagnostics
-//! (docs/ANALYSIS_AND_KB_SPEC.md section 3.3, docs/fixes.md).
+//! (docs/fixes.md).
 //!
 //! Reported: candidates that are not `Disproved`, are profitable, and have proven cost
 //! (`OptCandidate::is_reportable`). A diagnostic carries `fix` only when the rewrite is `Safe`;
 //! whether `--fix` applies it by default is the rule's `auto_fix_default` (`OPT101` / `OPT102`).
 //! A report whose rewrite is not `Safe` has a premise it did not establish, so it is heuristic
-//! whatever its rule's certainty (ADR-018: the proven reports are the rule's exact tier), and so
+//! whatever its rule's certainty (the proven reports are the rule's exact tier), and so
 //! is a size-dependent one over a loop whose trip count the data does not decide
 //! ([`TripCounts::open_record`]).
 //!
@@ -138,7 +138,7 @@ fn rewrite_open_records(c: &OptCandidate, trips: Option<OpenRecord>) -> Vec<Open
 }
 
 /// "Trip count open" for the loops of one module's size-dependent rewrites (Safety ×
-/// Profitability, ADR-007 and ADR-011): the type context, the items' origins, and a walk budget
+/// Profitability): the type context, the items' origins, and a walk budget
 /// for each function, made when a rewrite first asks.
 struct TripCounts<'a, 'c> {
     cx: &'c CheckContext<'a>,
@@ -1459,7 +1459,7 @@ enum PairWork {
     Other,
 }
 
-/// The premises of an `OPT113` report's exact tier (ADR-018) besides the comparison of keys,
+/// The premises of an `OPT113` report's exact tier besides the comparison of keys,
 /// each established or not; a walk that runs out of its budget establishes nothing.
 struct JoinPremises<'p, 'a, 'c> {
     defs: &'p Defs<'p>,

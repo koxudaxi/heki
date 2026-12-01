@@ -26,13 +26,10 @@ use std::path::Path;
 
 pub(super) fn mut205(
     cx: &CheckContext<'_>,
-    rules: &[OwnerRule<'_>],
+    rules: &[OwnerRule],
     named: &NamedMembers<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    if !cx.selection.is_enabled("MUT205") {
-        return;
-    }
     let strict = strict_rules(rules, |r| r.report_unresolved);
     if strict.is_empty() {
         return;
@@ -160,9 +157,9 @@ pub(super) fn mut205(
                     cx,
                     &mut reports,
                     contract,
-                    (&judged, w.span),
+                    (key, &judged, w.span),
                     &target,
-                    rule.note,
+                    rule.note.as_deref(),
                     || {
                         format!(
                             "`{}` {what} {}: heki cannot tell whether it writes {guarded}",
@@ -204,7 +201,7 @@ pub(super) fn mut205(
 /// `unlisted-dict-keys`): those no `write-owners` target covering them names it for (`named`),
 /// as `MUT201` judges a typed object. `None` when every class has a target naming the key.
 fn unlisted_key_classes(
-    rule: &OwnerRule<'_>,
+    rule: &OwnerRule,
     named: &NamedMembers<'_>,
     key: &str,
 ) -> Option<FxHashSet<String>> {
@@ -310,7 +307,7 @@ pub(super) fn mut206(
                     cx,
                     &mut reports,
                     contract,
-                    (&judged, a.span),
+                    (key, &judged, a.span),
                     &a.name,
                     rule.note,
                     || {
@@ -437,7 +434,7 @@ pub(super) fn mut207(
                     cx,
                     &mut reports,
                     contract,
-                    (&judged, a.span),
+                    (key, &judged, a.span),
                     &a.name,
                     rule.note,
                     || {
@@ -520,20 +517,18 @@ fn strict_rules<R>(rules: &[R], strict: impl Fn(&R) -> bool) -> Vec<(usize, &R)>
         .collect()
 }
 
-/// One report at the access itself, its target the name accessed (or the class written), of
-/// the contract at `contract` in the configuration.
+/// One report at the access `accessor` makes at `span`, judged in `key`, its target the name
+/// accessed (or the class written), of the contract at `contract` in the configuration.
 fn add<'u>(
     cx: &CheckContext<'u>,
     reports: &mut MergedReports<'u>,
     contract: usize,
-    (key, span): (&FuncKey, Span),
+    (accessor, key, span): (&FuncKey, &FuncKey, Span),
     target: &str,
     note: Option<&str>,
     message: impl FnOnce() -> String,
 ) {
-    let Some(unit) = cx.index.file_of(key).and_then(|p| cx.unit(p)) else {
-        return;
-    };
+    let file = cx.index.file_of(accessor).expect("summarized");
     let quoted = format!("`{target}`");
     let name = Named {
         target,
@@ -542,7 +537,7 @@ fn add<'u>(
         contract,
     };
     reports.add(
-        unit,
+        file,
         key,
         span,
         (target.to_owned(), name),

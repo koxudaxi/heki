@@ -1,7 +1,7 @@
 //! Module names, import maps, project declarations, and the 4-priority lightweight receiver
 //! type resolution (Advisory lane only; never reports type errors).
 //!
-//! Priorities (docs/ANALYSIS_AND_KB_SPEC.md section 2.1):
+//! Priorities:
 //! 1. Exact: local construction and direct imports (`LoadGlobal`, `Import`, `AttrLoad` on a
 //!    module, calls of classes, `AllocBuiltin`, `Copy`).
 //! 2. Typed: PEP 484 parameter / local / return annotations, `self` / `cls`.
@@ -67,7 +67,7 @@ pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
 };
 pub use forwarded::{ForwardedReturn, ForwardingCall};
-pub use handed::{CalledMember, HandingCall};
+pub use handed::{CalledItem, CalledMember, HandingCall};
 pub(crate) use handed::{own_params, sole_param};
 pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
@@ -1850,14 +1850,37 @@ pub struct ModuleDecls {
     /// knows nothing it defines ([`Self::unread_module`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
+    /// The facts few declarations have ([`SparseDecls`]); `None` when the module has none, so a
+    /// module pays one pointer for all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sparse: Option<Box<SparseDecls>>,
+}
+
+/// What few declarations of a module have, which live in one table of the module rather than in
+/// a slot of every declaration ([`ModuleDecls::sparse`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SparseDecls {
     /// The parameters of the module's functions and the fields of its classes ([`InitField`])
     /// annotated `Callable[[A, B], R]` (after `Optional` / `| None` and quotes), of the
-    /// definitions [`Self::functions`] and [`Self::classes`] keep, with the classes each gives
-    /// the parameters of a lambda passed there ([`Self::callable_classes`]), sorted by site,
-    /// owner, and name. Few declarations have one, so they live here rather than in a slot of
-    /// every declaration ([`Self::lambda_classes`] reads them). `None` when there is none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub callable_annotations: Option<Box<[CallableAnnotation]>>,
+    /// definitions [`ModuleDecls::functions`] and [`ModuleDecls::classes`] keep, with the
+    /// classes each gives the parameters of a lambda passed there
+    /// ([`ModuleDecls::callable_classes`]), sorted by site, owner, and name
+    /// ([`ModuleDecls::lambda_classes`] reads them).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub callable_annotations: Box<[CallableAnnotation]>,
+    /// The items of parameters the module's functions call (`checks[0](node)`), as
+    /// [`FunctionDecl::calls_params`] decides their calls, by function: a call binding a tuple
+    /// display there runs the element at the item's position. Sorted by qualname, each
+    /// function's items sorted, each once.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub called_items: Box<[FunctionItems]>,
+}
+
+/// The items one function calls of its parameters ([`SparseDecls::called_items`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FunctionItems {
+    pub qualname: Box<str>,
+    pub items: Box<[CalledItem]>,
 }
 
 /// The entries of a table ([`ModuleDecls::tables`]): each string key with the type of its value
@@ -2347,7 +2370,10 @@ impl ModuleDecls {
         owner: &str,
         name: &str,
     ) -> CallableClasses {
-        let annotations = self.callable_annotations.as_deref().unwrap_or_default();
+        let annotations = self
+            .sparse
+            .as_deref()
+            .map_or(&[][..], |s| &s.callable_annotations);
         let at = annotations
             .binary_search_by(|a| (a.site, &*a.owner, &*a.name).cmp(&(site, owner, name)));
         at.map_or_else(
@@ -2356,12 +2382,36 @@ impl ModuleDecls {
         )
     }
 
-    /// Add `found` to [`Self::callable_annotations`], keeping them sorted.
+    /// The items the function `qualname` calls of its parameters ([`SparseDecls::called_items`]).
+    pub(crate) fn calls_items(&self, qualname: &str) -> &[CalledItem] {
+        let all = self.sparse.as_deref().map_or(&[][..], |s| &s.called_items);
+        all.binary_search_by(|f| (*f.qualname).cmp(qualname))
+            .map_or(&[], |i| &all[i].items)
+    }
+
+    /// Set the items the functions call of their parameters ([`SparseDecls::called_items`]),
+    /// given by function in sorted order.
+    pub(super) fn set_called_items(
+        &mut self,
+        by_function: impl IntoIterator<Item = FunctionItems>,
+    ) {
+        let all: Box<[FunctionItems]> = by_function.into_iter().collect();
+        if !all.is_empty() {
+            self.sparse.get_or_insert_with(Box::default).called_items = all;
+        }
+    }
+
+    /// Add `found` to [`SparseDecls::callable_annotations`], keeping them sorted.
     fn add_callable_annotations(&mut self, found: impl IntoIterator<Item = CallableAnnotation>) {
-        let mut all = (self.callable_annotations.take()).map_or_else(Vec::new, Vec::from);
+        let mut found = found.into_iter().peekable();
+        if found.peek().is_none() {
+            return;
+        }
+        let sparse = self.sparse.get_or_insert_with(Box::default);
+        let mut all = Vec::from(std::mem::take(&mut sparse.callable_annotations));
         all.extend(found);
         all.sort_by(|a, b| (a.site, &a.owner, &a.name).cmp(&(b.site, &b.owner, &b.name)));
-        self.callable_annotations = (!all.is_empty()).then(|| all.into_boxed_slice());
+        sparse.callable_annotations = all.into_boxed_slice();
     }
 
     /// [`Self::resolve_annotation_ty`] for an annotation of a local of a function that binds
@@ -3247,7 +3297,7 @@ const TYPED_DICT_KEYLESS_BASES: &[&str] = &[
 /// Keys into the project declarations: what one analysis read of them
 /// ([`ProjectDecls::record`]), or what an update changed in them ([`DeclPasses`]). An analysis
 /// that read a key an update changed may come out differently: incremental re-analysis goes by
-/// this (ADR-017).
+/// this.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeclKeys {
     /// Module names looked up, whether or not such a module exists (one that appears or
@@ -3546,6 +3596,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::stored_attr_type`] so far, by class and attribute; cleared with
     /// the indexes.
     attr_joins: KeptAnswers<(String, String), Option<Ty>>,
+    /// The answers of [`Self::may_have_attr`] so far, by class and attribute; cleared with the
+    /// indexes.
+    attr_candidates: KeptAnswers<(String, String), bool>,
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
@@ -4031,6 +4084,7 @@ impl ProjectDecls {
             .clear();
         self.class_constants.clear();
         self.attr_joins.clear();
+        self.attr_candidates.clear();
         self.held_attrs.clear();
         self.constructed_values.clear();
         self.overriding.clear();
@@ -7444,6 +7498,11 @@ impl ProjectDecls {
         })
     }
 
+    pub(crate) fn function_calls_items(&self, key: &FuncKey) -> &[CalledItem] {
+        self.module(&key.module)
+            .map_or(&[], |m| m.calls_items(&key.qualname))
+    }
+
     pub fn function_decl(&self, key: &FuncKey) -> Option<&FunctionDecl> {
         self.module(&key.module)?
             .functions
@@ -7947,7 +8006,7 @@ impl ProjectDecls {
     /// declare the member on it or along its MRO (`OrderedDict.move_to_end`), and no class an
     /// instance may be ([`Self::value_classes`]) binds a member the stubs declare there or a
     /// name starting with an underscore, in its body or after it. A member resolved from the
-    /// stubs carries no effects (ADR-005), so it stands only for code that runs no project
+    /// stubs carries no effects, so it stands only for code that runs no project
     /// code: such a class calls the instance's own methods where the stubs declare them, and
     /// its special methods and private helpers (`__missing__`, `StackSummary._should_show_carets`),
     /// which the stubs may leave out and an override would replace. Another
@@ -9058,14 +9117,23 @@ pub(crate) fn update_module_decls(
 }
 
 /// A module's completed declarations against pass 1 without updating it (a `.pyi` stub next to
-/// its `.py` implementation, whose declarations win), and what the completion read.
+/// its `.py` implementation, whose declarations win), and, with `track`, what the completion
+/// read.
 pub(crate) fn own_module_decls(
     input: &ModuleInput<'_>,
     kb: &EffectiveEcosystemKb,
     passes: &DeclPasses,
+    track: bool,
 ) -> (Arc<ModuleDecls>, DeclKeys) {
-    let (completed, reads) =
-        complete_against(input, structural_decls(input, kb), &passes.structural, kb);
+    let structural = structural_decls(input, kb);
+    let (completed, reads) = if track {
+        complete_against(input, structural, &passes.structural, kb)
+    } else {
+        // A recording turns on the one recorder of pass 1, and every thread reading pass 1
+        // then waits on its lock: modules completed side by side record nothing.
+        let completed = complete_decls(input, structural, &passes.structural, kb);
+        (completed, DeclKeys::default())
+    };
     (Arc::new(completed), reads)
 }
 
@@ -9098,8 +9166,10 @@ pub(crate) fn project_decls_for(
         });
         items.into_iter().map(|(_, d)| d)
     };
+    // A module's structural declarations depend on it and the catalog only (indexed collect:
+    // input order).
     let structural: Vec<(PathBuf, Arc<ModuleDecls>)> = modules
-        .iter()
+        .par_iter()
         .map(|m| (m.path.clone(), Arc::new(structural_decls(m, kb))))
         .collect();
     let others = others.unwrap_or_default();
@@ -11881,7 +11951,7 @@ fn tuple_source(
 }
 
 /// The parameters of `f` annotated `Callable[[A, B], R]`
-/// ([`ModuleDecls::callable_annotations`]).
+/// ([`SparseDecls::callable_annotations`]).
 fn callable_params_of(f: &IrFunction, decls: &ModuleDecls) -> Vec<CallableAnnotation> {
     (f.params.iter())
         .filter(|p| !p.is_vararg && !p.is_kwarg)
@@ -13357,8 +13427,9 @@ pub struct TypeCtx<'a> {
     /// (`fixtures::TypeCtx::loaded_plugins`).
     loaded_plugins: OnceCell<FxHashSet<String>>,
     /// The types of the parameters of the module's lambdas that a lambda scope selects, by
-    /// lambda and position ([`crate::lambdas::lambda_param_types`]).
-    pub(crate) lambda_params: FxHashMap<(heki_ir::FunctionId, usize), Ty>,
+    /// lambda and position ([`crate::lambdas::lambda_param_types`]), and whether heki guessed
+    /// the classes rather than read them from an annotation.
+    pub(crate) lambda_params: FxHashMap<(heki_ir::FunctionId, usize), (Ty, bool)>,
 }
 
 /// The parameter types one registration context assumes, by function qualname and position.
@@ -13419,7 +13490,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     abc_registrations: BTreeMap::new(),
     global_capacities: BTreeMap::new(),
     unread: false,
-    callable_annotations: None,
+    sparse: None,
 };
 
 impl<'a> TypeCtx<'a> {
@@ -13495,12 +13566,13 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// The type a registration context gives parameter `i` of `f`, or a lambda scope a
-    /// parameter of a lambda.
-    pub(crate) fn seeded_param(&self, f: &IrFunction, i: usize) -> Option<Ty> {
+    /// parameter of a lambda, and whether its classes are heki's guess rather than an
+    /// annotation's: a registration context's and a `lambda-parameters` pattern's are.
+    pub(crate) fn seeded_param(&self, f: &IrFunction, i: usize) -> Option<(Ty, bool)> {
         if let Some(t) = self.lambda_params.get(&(f.id, i)) {
             return Some(t.clone());
         }
-        self.seeded?.get(&(f.qualname.clone(), i)).cloned()
+        Some((self.seeded?.get(&(f.qualname.clone(), i))?.clone(), true))
     }
 
     pub fn with_layer1(self, layer1: Option<&'a EffectiveSoundnessKb>) -> Self {
@@ -14236,6 +14308,60 @@ impl<'a> TypeCtx<'a> {
             ),
             None => self.method_call_targets(recv.and_then(Val::recv), method),
         }
+    }
+
+    /// What an operation looking up the special methods `chain` on the class of `recv` runs
+    /// (`len(x)` runs `type(x).__len__`, a truth test `__bool__` or else `__len__`): each class
+    /// `recv` may be runs the first method of `chain` it has, and a later one only when it
+    /// certainly lacks the earlier ones ([`ProjectDecls::lacks_member`]). Python looks the
+    /// method up on the class, so a value stored on the instance never counts, and a class
+    /// object runs its metaclass's method, which heki does not follow. What the classes run are
+    /// the candidates of one call, whichever method of the chain each class runs, as for a
+    /// method call on a value of one of several classes ([`union_targets`]): a class lacking
+    /// every method of the chain adds nothing, and one running a library's method or a method
+    /// heki does not resolve leaves the operation unresolved (no call). Only methods that bind
+    /// the receiver and methods that do not (a `staticmethod` assigned in the class body) are
+    /// separate calls, so that each binds its arguments as its callees take them.
+    pub(crate) fn special_method_targets(&self, recv: &Val, chain: &[&str]) -> Vec<Callee> {
+        let classes: Vec<(&str, bool)> = match (self.dispatch_classes(Some(recv)), recv) {
+            (Some(classes), _) => classes.iter().map(|c| (c.as_str(), false)).collect(),
+            (None, Val::Inst(class, exact)) => vec![(class.as_str(), *exact)],
+            (None, _) => Vec::new(),
+        };
+        let mut out: Vec<Callee> = Vec::new();
+        for (class, exact) in classes {
+            let recv = if exact {
+                Recv::Exact(class)
+            } else {
+                Recv::Inst(class)
+            };
+            for &method in chain {
+                let callee = self
+                    .alias_call_targets(recv, method)
+                    .unwrap_or_else(|| match recv {
+                        Recv::Exact(class) => self.project.class_targets(class, method, self.kb),
+                        _ => self.project.method_targets(class, method, false, self.kb),
+                    });
+                match callee {
+                    Callee::Project(keys, binds) if !keys.is_empty() => {
+                        let same_binding =
+                            |c: &&mut Callee| matches!(c, Callee::Project(_, b) if *b == binds);
+                        match out.iter_mut().find(same_binding) {
+                            Some(Callee::Project(known, _)) => {
+                                let new: Vec<FuncKey> =
+                                    keys.into_iter().filter(|k| !known.contains(k)).collect();
+                                known.extend(new);
+                            }
+                            _ => out.push(Callee::Project(keys, binds)),
+                        }
+                        break;
+                    }
+                    _ if self.project.lacks_member(class, method, self.kb) => {}
+                    _ => return Vec::new(),
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn method_call_targets(&self, recv: Option<Recv<'_>>, method: &str) -> Callee {

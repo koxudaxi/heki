@@ -1,4 +1,4 @@
-//! Local (one function) effect extraction (docs/ANALYSIS_AND_KB_SPEC.md section 2.2).
+//! Local (one function) effect extraction.
 //!
 //! Produces the function's local `EffectSummary` plus the `CallSite`s the interprocedural
 //! fixpoint (`callgraph`) maps callee facts through. No IR survives this module.
@@ -43,12 +43,12 @@ use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, ArgValue, AttrKeyPath, BoundCallee, CallHop,
     CallSite, CallTarget, CallTests, CellChange, ComputedRead, Construction, ContainerParams,
     ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, FileSummary, FuncKey,
-    GuardSubject, HandedBy, HandedState, HeldClasses, Implementers, InputGuard, Items, KeptFacts,
-    ListedCache, MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn,
-    OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls, ReadKind, ReturnsNew, Runner,
-    SharedLine, SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite,
-    TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite,
-    WriteKind,
+    GuardSubject, HandedBy, HandedOn, HandedState, HeldClasses, Implementers, InputGuard, Items,
+    KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind,
+    OnEveryReturn, OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls, ReadKind,
+    ReturnsNew, Runner, SharedLine, SharedState, SharedStateFacts, SiteRole, Slot,
+    TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite,
+    UnresolvedWriteSite, WriteKind,
 };
 use crate::{ArgumentValues, UnboundCall};
 use heki_ast::Span;
@@ -247,6 +247,7 @@ fn extract_module(
     }
     let mut cell_aliases = CellAliases::default();
     let mut imported_by_name: Vec<ImportSite> = Vec::new();
+    let mut loads_dynamically = false;
     let scope_marks = (contracts.map(|c| c.exempt_decorators()))
         .filter(|listed| !listed.is_empty())
         .map(|listed| crate::exempt_marks::ScopeMarks::new(input.ir, cx.module, listed));
@@ -277,6 +278,7 @@ fn extract_module(
             mut blind,
             mut unbound,
             imports: by_name,
+            loads_dynamically: function_loads_dynamically,
             mut unawaited,
             fresh_return,
             mut class_runs,
@@ -293,6 +295,7 @@ fn extract_module(
         .run();
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
+        loads_dynamically |= function_loads_dynamically;
         if !marks.is_empty() {
             let slot = file.opt_in_tables_mut().exempt_marks.entry(key.clone());
             slot.or_default().extend(marks);
@@ -321,6 +324,7 @@ fn extract_module(
             blind.extend(facts.blind);
             unbound.extend(facts.unbound);
             imported_by_name.extend(facts.imports);
+            loads_dynamically |= facts.loads_dynamically;
             unawaited.extend(facts.unawaited);
             let in_function = |site: CallSite| CallSite {
                 flow: None,
@@ -419,7 +423,8 @@ fn extract_module(
         }
     }
     if opt_in.imports
-        && let Some(imports) = module_imports(input, imported_by_name, &file.call_sites)
+        && let Some(imports) =
+            module_imports(input, imported_by_name, &file.call_sites, loads_dynamically)
     {
         file.opt_in_tables_mut().imports = Some(Box::new(imports));
     }
@@ -433,6 +438,91 @@ fn extract_module(
 /// The special method a `for` loop (or a comprehension) runs on what it iterates.
 fn iteration_protocol(is_async: bool) -> &'static str {
     if is_async { "__aiter__" } else { "__iter__" }
+}
+
+/// What an instruction runs with one lookup on the class of its own operand, of what it looks
+/// up ([`IrFunction::special_methods`]): a comparison's left operand (`a < b` runs
+/// `type(a).__lt__`), a membership test's container, a subscript's object, the operand of
+/// `not`, and the manager a `with` block enters and exits. The chain stops before iteration
+/// and the hooks of a class object or a dict subclass, so `in` runs `__contains__` only when
+/// the class defines it and a subscript runs `__getitem__`. Iteration, the reflected method a
+/// comparison's right operand runs when the left one is missing or returns `NotImplemented`,
+/// operators, conversions, and what a builtin runs on the items it holds are not followed.
+fn own_special_methods(f: &IrFunction, kind: &InstKind) -> Option<heki_ir::SpecialMethods> {
+    let operand = match kind {
+        InstKind::Compare {
+            op: CompareOpKind::In | CompareOpKind::NotIn,
+            ..
+        } => 1,
+        InstKind::Compare { .. }
+        | InstKind::SubscriptLoad { .. }
+        | InstKind::SubscriptStore { .. }
+        | InstKind::SubscriptDelete { .. }
+        | InstKind::UnaryOp {
+            op: UnaryOpKind::Not,
+            ..
+        }
+        | InstKind::EnterWith { .. }
+        | InstKind::ExitWith { .. } => 0,
+        _ => return None,
+    };
+    let mut own = f.special_methods(kind).into_iter().nth(operand)?;
+    let followed = own
+        .methods
+        .iter()
+        .position(|m| matches!(*m, "__iter__" | "__class_getitem__" | "__missing__"))
+        .unwrap_or(own.methods.len());
+    own.methods = &own.methods[..followed];
+    Some(own)
+}
+
+/// The arguments the instruction `kind` (`None`: a block's end) passes the special method it
+/// runs on its own operand ([`own_special_methods`]; a truth test and `len()` pass none): `a < b`
+/// passes `b` to `a.__lt__`, `k in box` passes `k` to `__contains__`, `x[k] = v` passes `k` and
+/// `v` to `__setitem__`. `None` when they are values the function does not hold: a slice's
+/// bounds, the exception `__exit__` is passed.
+fn special_method_args(kind: Option<&InstKind>) -> Option<Vec<VarId>> {
+    match kind {
+        Some(InstKind::Compare {
+            op: CompareOpKind::In | CompareOpKind::NotIn,
+            lhs,
+            ..
+        }) => Some(vec![*lhs]),
+        Some(InstKind::Compare { rhs, .. }) => Some(vec![*rhs]),
+        Some(
+            InstKind::SubscriptLoad {
+                index,
+                is_slice: false,
+                ..
+            }
+            | InstKind::SubscriptDelete { index, .. },
+        ) => Some(vec![*index]),
+        Some(InstKind::SubscriptStore {
+            index,
+            value,
+            is_slice: false,
+            ..
+        }) => Some(vec![*index, *value]),
+        Some(
+            InstKind::SubscriptLoad { .. }
+            | InstKind::SubscriptStore { .. }
+            | InstKind::ExitWith { .. },
+        ) => None,
+        _ => Some(Vec::new()),
+    }
+}
+
+/// A call of a special method an operation runs ([`Extractor::special_method_calls_at`]).
+struct SpecialCall {
+    at: (BlockId, usize),
+    callee: Callee,
+    /// The receiver's origin and whether it is the calling method's own `self`.
+    recv: (ArgOrigin, bool),
+    /// The operand bound as the receiver.
+    recv_var: VarId,
+    /// [`special_method_args`].
+    args: Option<Vec<VarId>>,
+    span: Span,
 }
 
 fn class_bodies_run_by<'m>(ir: &'m ModuleIr, f: &'m IrFunction) -> Vec<&'m IrFunction> {
@@ -783,6 +873,9 @@ struct Owner {
     /// Heki knows nothing of the object's class ([`Extractor::unknown_class`] of `var`): a write
     /// heki cannot name is unresolved.
     unknown_class: bool,
+    /// The object's classes are heki's guess at its type ([`Extractor::guessed_classes`]), not
+    /// what a declaration or a check states.
+    guessed: bool,
 }
 
 /// Which classes a write under a name heki cannot read may add an attribute to
@@ -937,6 +1030,8 @@ struct Extracted {
     unbound: Vec<UnboundCall>,
     /// The calls importing a module by name ([`FileSummary::imports`]).
     imports: Vec<ImportSite>,
+    /// [`crate::imports::ModuleImports::loads_dynamically`], of the function's own body.
+    loads_dynamically: bool,
     /// [`FileSummary::unawaited_handoffs`].
     unawaited: Vec<UnawaitedHandoff>,
     /// The local fact of [`crate::OptInTables::fresh_returns`].
@@ -1156,6 +1251,11 @@ struct Extractor<'a> {
     constructors: RefCell<FxHashMap<Box<str>, Constructor<'a>>>,
     /// [`Contracts::ownership`]: the facts only ownership contracts read are computed.
     ownership: bool,
+    /// [`Contracts::special_method_calls`]: the special methods operations run are call sites.
+    special_methods: bool,
+    /// What the instruction being visited tests through a call (`bool(x)`, `len(x)`), which
+    /// [`Self::special_method_calls_at`] runs after the visit.
+    pending_special_methods: Vec<heki_ir::SpecialMethods>,
     /// The opt-in facts the enabled rules read.
     opt_in: OptInFacts,
     /// Per call instruction, whether the function has made it whenever it returns normally
@@ -1206,6 +1306,8 @@ struct Extractor<'a> {
     unbound: Vec<UnboundCall>,
     /// The calls importing a module by name, with [`OptInFacts::imports`].
     imports: Vec<ImportSite>,
+    /// [`Extracted::loads_dynamically`], with [`OptInFacts::imports`].
+    loads_dynamically: bool,
     /// The failures of the by-name imports the function's handlers take, built on first use.
     import_handlers: OnceCell<crate::imports::ImportHandlers<'a, 'a>>,
     /// The project functions handed to a library call that calls them without awaiting what
@@ -1592,6 +1694,8 @@ impl<'a> Extractor<'a> {
             added: FxHashMap::default(),
             constructors: RefCell::default(),
             ownership: false,
+            special_methods: false,
+            pending_special_methods: Vec::new(),
             opt_in,
             must_run: FxHashMap::default(),
             dead_blocks: FxHashSet::default(),
@@ -1610,10 +1714,12 @@ impl<'a> Extractor<'a> {
             blind: Vec::new(),
             unbound: Vec::new(),
             imports: Vec::new(),
+            loads_dynamically: false,
             import_handlers: OnceCell::new(),
             unawaited: Vec::new(),
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
+        ex.special_methods = contracts.is_some_and(|c| c.special_method_calls());
         let handed = contracts.is_some_and(|c| c.judges_handed_objects()) && !f.params.is_empty();
         ex.track = ex.ownership && (ex.may_construct() || handed);
         ex.build_same_objects();
@@ -3184,7 +3290,14 @@ impl<'a> Extractor<'a> {
             reach: self.reach_of(var),
             var: Some(var),
             unknown_class: self.unknown_class(var),
+            guessed: self.guessed_classes(var),
         }
+    }
+
+    /// Whether the classes of `var` are heki's guess ([`crate::infer::Inferred::holds_guess`]):
+    /// a check narrowing it to others states them.
+    fn guessed_classes(&self, var: VarId) -> bool {
+        self.inferred.holds_guess(var) && self.val(var) == self.types.get(&var)
     }
 
     /// [`ArgOrigin::held`] of `var`: of an instance of one class whose type carries what its
@@ -3519,6 +3632,7 @@ impl<'a> Extractor<'a> {
                 }
                 if names_namespaces {
                     self.imported_namespace_read(&inst.kind, inst.span);
+                    self.own_global_read(&inst.kind, inst.span);
                 }
                 if reads_modules {
                     self.module_read(&inst.kind, inst.span);
@@ -3526,6 +3640,22 @@ impl<'a> Extractor<'a> {
                 if computed_reads {
                     self.namespace_read(&inst.kind, inst.span);
                 }
+                if self.special_methods {
+                    self.pos = (bb.id, index);
+                    let mut specials: Vec<heki_ir::SpecialMethods> =
+                        own_special_methods(f, &inst.kind).into_iter().collect();
+                    specials.append(&mut self.pending_special_methods);
+                    let calls =
+                        self.special_method_calls_at(bb.id, Some(&inst.kind), &specials, inst.span);
+                    self.make_special_method_calls(calls);
+                }
+            }
+            if self.special_methods
+                && let (Some(end), Some(span)) = (bb.end_special_methods(), bb.term_span)
+            {
+                self.pos = (bb.id, bb.insts.len());
+                let calls = self.special_method_calls_at(bb.id, None, &[end], span);
+                self.make_special_method_calls(calls);
             }
             // `return vars(self)` hands every attribute to the caller.
             if computed_reads
@@ -3539,8 +3669,11 @@ impl<'a> Extractor<'a> {
         self.construct_raised(raised);
         self.must_through_one_of();
         self.param_call_facts();
-        if self.contracts.is_some() {
+        if self.contracts.is_some() || self.opt_in.imports {
             self.decorator_patches();
+        }
+        if self.opt_in.imports {
+            self.loads_dynamically |= self.reaches_import_system();
         }
         if self.contracts.is_some_and(|c| c.import_probes()) {
             self.import_probes();
@@ -3654,6 +3787,7 @@ impl<'a> Extractor<'a> {
             blind: self.blind,
             unbound: self.unbound,
             imports: self.imports,
+            loads_dynamically: self.loads_dynamically,
             unawaited: self.unawaited,
             fresh_return,
             class_runs: self.class_runs,
@@ -4738,6 +4872,25 @@ impl<'a> Extractor<'a> {
             && self.cx.project.module(module).is_some()
         {
             self.namespace_access(module, name, AccessKind::NamespaceRead(None), span);
+        }
+    }
+
+    /// Record `inst` when it loads a global its own module binds, other than by an import
+    /// (`REGISTRY` in a function or lambda of the module assigning it), not to call it there,
+    /// and an effect boundary's read entry names it. A name only its import binds is read at its
+    /// definition ([`Self::imported_namespace_read`]); an import the module rebinds is its own.
+    fn own_global_read(&mut self, inst: &InstKind, span: Span) {
+        let InstKind::LoadGlobal { dst, name, .. } = inst else {
+            return;
+        };
+        let module = self.cx.module;
+        if self.only_called(*dst) || module.fixed_import(name).is_some() || !module.binds(name) {
+            return;
+        }
+        if (self.contracts).is_some_and(|c| c.names_own_global(&module.module_name, name)) {
+            let named = format!("{}:{name}", module.module_name);
+            let read = ExternalAccess::new(AccessKind::OwnGlobalRead, named, span);
+            self.external.push(read);
         }
     }
 
@@ -6804,7 +6957,9 @@ impl<'a> Extractor<'a> {
     /// `list(...)` iterates it; `__enter__` when a `with` enters it): the catalog's entry for
     /// it is a call at `span` (`for row in session.query(User):` runs the query,
     /// `with fsspec.open(path):` opens the file; `__aenter__`, awaited, when an `async with`
-    /// enters it). Project classes' special methods are not followed. `own` as for
+    /// enters it). A project class's `__enter__` and `__exit__` are calls of them
+    /// ([`Self::special_method_calls_at`]); its iteration and asynchronous protocols are not
+    /// followed. `own` as for
     /// [`Self::external_call`].
     fn protocol_call(
         &mut self,
@@ -6824,6 +6979,69 @@ impl<'a> Extractor<'a> {
         let symbol = format!("{class}.{protocol}");
         if self.cx.catalog(&symbol).is_some() {
             self.external_call(bb, symbol, Passed::NOTHING, is_awaited, span, own);
+        }
+    }
+
+    /// The special methods instruction `kind` (`None`: the block's end) runs on the operands
+    /// `specials` lists ([`own_special_methods`], [`BasicBlock::end_special_methods`], and what
+    /// the visit noted: [`Self::pending_special_methods`]): on an instance of a project class, a
+    /// call of what its classes run ([`TypeCtx::special_method_targets`]), binding the operand.
+    fn special_method_calls_at(
+        &self,
+        bb: BlockId,
+        kind: Option<&InstKind>,
+        specials: &[heki_ir::SpecialMethods],
+        span: Span,
+    ) -> Vec<SpecialCall> {
+        // `a, b = x` is lowered to subscripts of `x`, but Python iterates `x` instead.
+        if let Some(InstKind::SubscriptLoad { index, .. }) = kind
+            && crate::consumption::is_unpacking(self.shape, *index, span)
+        {
+            return Vec::new();
+        }
+        let args = special_method_args(kind);
+        let mut calls = Vec::new();
+        for s in specials {
+            let Some(val) = self.val(s.value) else {
+                continue;
+            };
+            for callee in self.cx.special_method_targets(val, s.methods) {
+                calls.push(SpecialCall {
+                    at: self.pos,
+                    callee,
+                    recv: self.receiver(s.value, bb),
+                    recv_var: s.value,
+                    args: args.clone(),
+                    span,
+                });
+            }
+        }
+        calls
+    }
+
+    /// Makes the calls [`Self::special_method_calls_at`] chose, each binding its receiver and
+    /// passing its arguments, or arguments of unknown value.
+    fn make_special_method_calls(&mut self, calls: Vec<SpecialCall>) {
+        for c in calls {
+            self.pos = c.at;
+            let call = Call {
+                dst: None,
+                value: None,
+                recv: Some(c.recv.0),
+                recv_var: Some(c.recv_var),
+                args: c.args.as_deref().unwrap_or(&[]),
+                kwargs: &[],
+                star_from: c.args.is_none().then_some(0),
+                args_at: None,
+                is_awaited: false,
+                recv_is_self: c.recv.1,
+                constructs: None,
+                per_item: None,
+                held: HeldKeywords::NONE,
+                span: c.span,
+                member: None,
+            };
+            self.call(c.at.0, &c.callee, &call);
         }
     }
 
@@ -7181,26 +7399,36 @@ impl<'a> Extractor<'a> {
     /// Read of attribute `attr` on the object `owner`, when it has a project class or is the
     /// class object of one (`Model.KIND`, `cls.KIND`, `kind.KIND` of a `kind: type[Model]`).
     fn typed_read(&mut self, owner: Owner, attr: &str, kind: ReadKind, span: Span) {
+        let project = self.cx.project;
+        // A read through classes heki guessed is one of those that may have the name; when none
+        // can, heki cannot tell the object's class. A declared class keeps the read: the
+        // declaration states what the object is.
+        let guessed = owner.guessed && !owner.typed_classes.is_empty();
+        let typed_classes: Vec<String> = (owner.typed_classes.into_iter())
+            .filter(|c| !guessed || project.may_have_attr(c, attr))
+            .collect();
+        let no_candidate = guessed && typed_classes.is_empty();
         if let Some(var) = owner.var {
-            self.unresolved_access(attr, Access::Read(kind), var, span);
+            if no_candidate || self.unknown_class(var) {
+                self.unresolved_access_site(attr, Access::Read(kind), var, span);
+            }
             if let Some((module, true)) = self.named_holder(var) {
                 let module = module.to_owned();
                 self.namespace_access(&module, attr, AccessKind::NamespaceRead(Some(kind)), span);
             }
         }
-        let val = owner.var.and_then(|v| self.val(v));
         // A read through a protocol declaring the attribute is one of every class implementing
         // it; the read contracts judge it by the protocol, the type the code reads it through.
         let protocol = (owner.var.and_then(|v| self.typed_protocol(v)))
             .filter(|p| self.cx.project.protocol_declares(p, attr));
-        let class_object = val
-            .and_then(|v| v.class_object(self.cx.project))
+        let class_object = (owner.var.and_then(|v| self.val(v)))
+            .and_then(|v| v.class_object(project))
             .map(str::to_owned);
         // A class object typed `type[P]` reads the attribute of the class implementing `P` it
         // is, judged by `P` as a read through an instance of `P` is (an instance's classes
         // hold `P` already).
         let implemented = (protocol.clone()).filter(|_| class_object.is_some());
-        let classes = owner.typed_classes.into_iter().map(|c| (c, false));
+        let classes = typed_classes.into_iter().map(|c| (c, false));
         let class_objects = class_object.into_iter().chain(implemented.clone());
         for (class, class_object) in classes.chain(class_objects.map(|c| (c, true))) {
             let through_protocol = protocol.as_ref().is_some_and(|p| *p != class);
@@ -7304,6 +7532,8 @@ impl<'a> Extractor<'a> {
             self.change_object(var, span);
             self.named_write(var, attr, kind, span);
         }
+        self.loads_dynamically |=
+            self.opt_in.imports && !owner.is_self && imports::module_store_reaches_imports(attr);
         let written = owner.written();
         if owner.is_self {
             self.summary.mutates_self_attrs.insert(AttrKeyPath {
@@ -7346,6 +7576,13 @@ impl<'a> Extractor<'a> {
     /// object `obj` holds, when a strict contract names it: the object counts as a parameter
     /// only when it is one on every path.
     fn unresolved_access(&mut self, name: &str, access: Access, obj: VarId, span: Span) {
+        if self.unknown_class(obj) {
+            self.unresolved_access_site(name, access, obj, span);
+        }
+    }
+
+    /// [`Self::unresolved_access`] on an object heki cannot tie to a class.
+    fn unresolved_access_site(&mut self, name: &str, access: Access, obj: VarId, span: Span) {
         let Some(c) = self.contracts else {
             return;
         };
@@ -7353,7 +7590,7 @@ impl<'a> Extractor<'a> {
             Access::Read(_) => c.unresolved_read(name),
             Access::Call => c.unresolved_call(name),
         };
-        if !named || !self.unknown_class(obj) {
+        if !named {
             return;
         }
         let obj_params = self.exact_param(obj);
@@ -7508,6 +7745,9 @@ impl<'a> Extractor<'a> {
         kind: WriteKind,
         span: Span,
     ) {
+        // A computed name may be one [`imports::module_store_reaches_imports`] names, or
+        // `modules` of `sys`.
+        self.loads_dynamically |= self.opt_in.imports && !owner.is_self;
         if let Some(var) = owner.var {
             self.change_object(var, span);
         }
@@ -7518,7 +7758,7 @@ impl<'a> Extractor<'a> {
             None => self.change_param_element(owner.var, owner.typed_classes.is_empty(), span),
         }
         for class in &owner.typed_classes {
-            let what = if adds.to(self.cx.project, class) {
+            let what = if adds.to(self.cx.project, class) && !self.restores_state(owner, class) {
                 Unresolved::Name(class.clone())
             } else {
                 Unresolved::Existing(class.clone())
@@ -7528,6 +7768,25 @@ impl<'a> Extractor<'a> {
         if owner.typed_classes.is_empty() && owner.unknown_class {
             self.unresolved_named(Unresolved::Anything, owner.var, (kind, span), name_param);
         }
+    }
+
+    /// Whether the function is the `__setstate__` of `class` storing into its own instance, and
+    /// every store under a name heki cannot read that the class's module makes is that method's
+    /// restore of what an instance held ([`resolver::ProjectDecls::restores_held_state`]): it puts back the
+    /// attributes an instance had when pickle or copy took the state, so it adds none.
+    fn restores_state(&self, owner: &Owner, class: &str) -> bool {
+        owner.is_self
+            && self
+                .key
+                .qualname
+                .strip_suffix(".__setstate__")
+                .is_some_and(|q| {
+                    class
+                        .strip_prefix(self.key.module.as_str())
+                        .and_then(|c| c.strip_prefix('.'))
+                        == Some(q)
+                })
+            && self.cx.project.restores_held_state(class)
     }
 
     /// The attribute of an object of unknown class whose container (or an entry of it, `true`)
@@ -8456,7 +8715,8 @@ impl<'a> Extractor<'a> {
                 },
             },
         };
-        let params = (value.filter(|_| recv_var.is_none())).map_or(0, |v| self.one_of_params(v));
+        let params = (value.filter(|_| recv_var.is_none()))
+            .map_or(0, |v| self.one_of_params(v) | self.item_params(v));
         let receiver_params = (recv_var.filter(|_| value.is_none()))
             .map_or(0, |recv| self.member_params(recv, member));
         self.blind.push(BlindCall {
@@ -8500,6 +8760,52 @@ impl<'a> Extractor<'a> {
             at,
             on_worker,
         );
+    }
+
+    /// The parameter `var` is an item of through copies when the function's declaration lists
+    /// calling that item of it ([`SparseDecls::called_items`]); `0` otherwise.
+    fn item_params(&self, var: VarId) -> u64 {
+        let root = self.shape.copy_root(var);
+        let Some(InstKind::SubscriptLoad { obj, index, .. }) =
+            self.defs.get(&root).map(|i| &i.kind)
+        else {
+            return 0;
+        };
+        let items = self.cx.project.function_calls_items(self.key);
+        let at = |i: &crate::resolver::CalledItem| {
+            self.f
+                .params
+                .get(usize::from(i.param))
+                .is_some_and(|p| self.shape.copy_root(*obj) == p.var)
+                && matches!(
+                    self.defs.get(&self.shape.copy_root(*index)).map(|d| &d.kind),
+                    Some(InstKind::Const { literal: ConstLiteral::Int(n), .. }) if *n == i64::from(i.item)
+                )
+        };
+        items.iter().find(|i| at(i)).map_or(0, |i| 1u64 << i.param)
+    }
+
+    /// The element at position `item` of the tuple display `var` is through copies, when no
+    /// starred element comes before it.
+    fn tuple_element(&self, var: VarId, item: u8) -> Option<VarId> {
+        let root = self.shape.copy_root(var);
+        let Some(InstKind::AllocBuiltin {
+            kind: BuiltinKind::Tuple,
+            elems,
+            ..
+        }) = self.defs.get(&root).map(|i| &i.kind)
+        else {
+            return None;
+        };
+        let item = usize::from(item);
+        if self
+            .shape
+            .first_starred(root)
+            .is_some_and(|s| (s as usize) <= item)
+        {
+            return None;
+        }
+        elems.get(item).copied()
     }
 
     /// The parameters `recv` is one of on every path ([`Self::one_of_params`]) when the
@@ -8615,6 +8921,7 @@ impl<'a> Extractor<'a> {
             Callee::External(symbol) => {
                 if self.opt_in.imports {
                     self.import_by_name(bb, symbol, call);
+                    self.loads_dynamically |= imports::loads_dynamically(symbol);
                 }
                 if let Some(c) = self.contracts {
                     if c.external_call(symbol) {
@@ -8648,6 +8955,19 @@ impl<'a> Extractor<'a> {
                     call.span,
                     true,
                 );
+                if self.special_methods {
+                    // `len(*xs)` tests an item of `xs`, not `xs`.
+                    let tested = match (symbol.as_str(), call.args, call.star_from) {
+                        ("builtins.bool", [value], None) => {
+                            Some(heki_ir::SpecialMethods::truth_test(*value))
+                        }
+                        ("builtins.len", [value], None) => {
+                            Some(heki_ir::SpecialMethods::size(*value))
+                        }
+                        _ => None,
+                    };
+                    self.pending_special_methods.extend(tested);
+                }
                 // `list(query)` iterates the query as a `for` loop does.
                 for iterable in crate::consumption::iterated_args(symbol, call.args) {
                     self.protocol_call(
@@ -8898,12 +9218,14 @@ impl<'a> Extractor<'a> {
                     while params.last().is_some_and(ArgOrigin::is_empty) {
                         params.pop();
                     }
-                    // The callables the callee calls of what it is handed, and the functions of
-                    // the members it calls of a module it is handed, run at the call, when its
-                    // body does (`Self::handed_callable`).
+                    // The callables the callee calls of what it is handed, the functions of the
+                    // members it calls of a module it is handed, and the elements it calls of a
+                    // tuple it is handed, run at the call, when its body does
+                    // (`Self::handed_callable`).
                     let calls_handed = decl.calls_params | decl.awaits_params;
                     let members = decl.calls_members.as_deref().unwrap_or_default();
-                    if (calls_handed != 0 || !members.is_empty())
+                    let items = cx.project.function_calls_items(key);
+                    if (calls_handed != 0 || !members.is_empty() || !items.is_empty())
                         && decl.runs_body_at_call(call.is_awaited)
                     {
                         let mask = |slot: u8| 1u64.checked_shl(u32::from(slot)).unwrap_or(0);
@@ -8914,13 +9236,18 @@ impl<'a> Extractor<'a> {
                                 .filter(|m| m.param == slot)
                                 .map(|m| (&*m.name, m.awaited))
                                 .collect();
-                            if called.is_some() || !members.is_empty() {
+                            let items: Vec<(Option<VarId>, bool)> = (items.iter())
+                                .filter(|i| i.param == slot)
+                                .map(|i| (self.tuple_element(value, i.item), i.awaited))
+                                .collect();
+                            if called.is_some() || !members.is_empty() || !items.is_empty() {
                                 run_handed.push(HandedRun {
                                     callee: callees.len(),
                                     slot,
                                     value,
                                     called,
                                     members,
+                                    items,
                                 });
                             }
                         }
@@ -9084,6 +9411,17 @@ impl<'a> Extractor<'a> {
                         );
                         members = members.map(|all| all && complete);
                     }
+                    // Every element gets its site; one that is not there is not known.
+                    let mut items = (!run.items.is_empty()).then_some(true);
+                    for &(element, awaited) in &run.items {
+                        let complete = element
+                            .is_some_and(|value| ran(self, Handing::Param { value, awaited }));
+                        items = items.map(|all| all && complete);
+                    }
+                    let called = (called.zip(items))
+                        .map(|(a, b)| a && b)
+                        .or(called)
+                        .or(items);
                     let arg = (self.sites[at].project_callees_mut()).and_then(|callees| {
                         callees
                             .get_mut(run.callee)?
@@ -9500,43 +9838,84 @@ impl<'a> Extractor<'a> {
     }
 
     /// [`EffectSummary::param_calls`]: of each parameter the declaration counts the function's
-    /// own calls of in `FunctionDecl::calls_params` and no call handing values on may bind, the
-    /// guards every one of those calls needs, and whether one that can be no other value returned
-    /// whenever the function returns normally.
+    /// calls of in `FunctionDecl::calls_params`, the guards every one of its own calls needs,
+    /// whether one that can be no other value returned whenever the function returns normally,
+    /// and the calls handing it on as itself ([`HandedOn`]), whose callees' facts the final
+    /// summary joins. None where a nested function may read the parameters through its cells, or
+    /// for a parameter a call hands on as one of other values.
     fn param_call_facts(&mut self) {
         let Some(decl) = self.cx.project.function_decl(self.key) else {
             return;
         };
-        let own = decl.calls_params & !decl.hands_on_params();
-        if own == 0 {
+        let handed = decl.hands_on_params();
+        let counted = if handed == u64::MAX {
+            0
+        } else {
+            decl.calls_params
+        };
+        if counted == 0 {
             return;
         }
         let mut calls: BTreeMap<u8, ParamCall> = BTreeMap::new();
+        let mut handed_on: BTreeMap<u8, Vec<(Span, bool)>> = BTreeMap::new();
+        let mut mixed = 0u64;
         let cx = self.guard_inputs();
         for bb in &self.f.blocks {
             for (index, inst) in bb.insts.iter().enumerate() {
-                let InstKind::Call {
-                    callee_var: Some(callee),
-                    ..
-                } = &inst.kind
-                else {
+                let returned =
+                    || (self.must_run.get(&(bb.id, index))).is_some_and(|run| run.returned);
+                let (callee, args, kwargs, star_from) = match &inst.kind {
+                    InstKind::Call {
+                        callee_var,
+                        args,
+                        kwargs,
+                        star_from,
+                        ..
+                    } => (*callee_var, args, kwargs, *star_from),
+                    InstKind::MethodCall {
+                        args,
+                        kwargs,
+                        star_from,
+                        ..
+                    } => (None, args, kwargs, *star_from),
+                    _ => continue,
+                };
+                let before_star = star_from.map_or(args.len(), |s| args.len().min(usize::from(s)));
+                let passed = args[..before_star]
+                    .iter()
+                    .chain(kwargs.iter().map(|(_, v)| v));
+                for arg in passed {
+                    let may =
+                        crate::resolver::own_params(self.shape, self.f, *arg) & counted & handed;
+                    match crate::resolver::sole_param(self.shape, self.f, *arg) {
+                        Some(p) if may == 1u64 << p => {
+                            handed_on
+                                .entry(p)
+                                .or_default()
+                                .push((inst.span, returned()));
+                        }
+                        _ => mixed |= may,
+                    }
+                }
+                let Some(callee) = callee else {
                     continue;
                 };
-                let params = crate::resolver::own_params(self.shape, self.f, *callee) & own;
+                let params = crate::resolver::own_params(self.shape, self.f, callee) & counted;
                 if params == 0 {
                     continue;
                 }
                 let guards = self.guards.occurrence(&cx, bb.id);
                 // A callee that may also be another value (`if not enabled: fn = noop`) does not
                 // prove the parameter is called.
-                let returned = crate::resolver::sole_param(self.shape, self.f, *callee).is_some()
-                    && (self.must_run.get(&(bb.id, index))).is_some_and(|run| run.returned);
+                let returned =
+                    crate::resolver::sole_param(self.shape, self.f, callee).is_some() && returned();
                 for k in (0..64u8).filter(|k| params & (1u64 << k) != 0) {
                     match calls.entry(k) {
                         std::collections::btree_map::Entry::Vacant(slot) => {
                             slot.insert(ParamCall {
                                 guards: guards.clone(),
                                 on_every_return: returned,
+                                handed_on: None,
                             });
                         }
                         std::collections::btree_map::Entry::Occupied(slot) => {
@@ -9547,6 +9926,15 @@ impl<'a> Extractor<'a> {
                     }
                 }
             }
+        }
+        for p in (0..64u8).filter(|p| counted & handed & (1u64 << p) != 0) {
+            let on = handed_on.remove(&p).unwrap_or_default();
+            if mixed & (1u64 << p) != 0 || on.is_empty() {
+                calls.remove(&p);
+                continue;
+            }
+            let own = calls.contains_key(&p);
+            calls.entry(p).or_default().handed_on = Some(Box::new(HandedOn { own, calls: on }));
         }
         self.summary.param_calls = (!calls.is_empty()).then(|| Box::new(calls));
     }
@@ -10512,7 +10900,13 @@ impl<'a> Extractor<'a> {
             } else {
                 WriteKind::SetAttr
             };
-            self.named_patch(&write.holder, write.name.as_deref(), kind, self.f.span);
+            if self.contracts.is_some() {
+                self.named_patch(&write.holder, write.name.as_deref(), kind, self.f.span);
+            } else if let (Holder::Dotted(text), Some(name)) = (&write.holder, &write.name) {
+                // Without contracts only the imports' facts read a decorator's patches.
+                let named = patches::named(self.cx.project, text);
+                self.loads_dynamically |= imports::patch_reaches_imports(&named, name);
+            }
         }
     }
 
@@ -10622,6 +11016,8 @@ impl<'a> Extractor<'a> {
         let Some(name) = name else {
             return self.unresolved(Unresolved::Anything, None, kind, span);
         };
+        self.loads_dynamically |=
+            self.opt_in.imports && imports::patch_reaches_imports(&named, name);
         match named {
             Named::Module(module) => {
                 let access = AccessKind::NamespaceWrite(Some(kind));
@@ -11959,6 +12355,8 @@ fn joined_owner<'m>(inputs: impl IntoIterator<Item = Option<&'m Owner>>) -> Opti
                     return None;
                 }
                 f.reach = f.reach.join(o.reach);
+                // One input of declared classes states them for the joined object.
+                f.guessed &= o.guessed;
             }
         }
     }
@@ -12208,4 +12606,7 @@ struct HandedRun<'d> {
     value: VarId,
     called: Option<bool>,
     members: Vec<(&'d str, bool)>,
+    /// The element of a tuple display the argument is at each item position the callee calls
+    /// ([`SparseDecls::called_items`]), with whether it is awaited.
+    items: Vec<(Option<VarId>, bool)>,
 }

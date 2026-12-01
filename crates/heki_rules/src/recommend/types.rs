@@ -1,4 +1,4 @@
-//! `heki recommend`'s suggestions (ADR-023): the standard types the code already keeps. A
+//! `heki recommend`'s suggestions: the standard types the code already keeps. A
 //! suggestion is a claim with premises, as an exact report is, and the annotation edits that
 //! write the claim; the edits that are valid only together form one group, applied whole or not
 //! at all. It is no report: no rule code, severity, suppression, baseline entry, or exit code,
@@ -37,6 +37,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// The kind of [`suggest`]'s groups.
 pub const READONLY_PARAMETER_KIND: &str = "readonly-parameter";
@@ -1795,9 +1796,23 @@ struct TrialFile {
     indexed: Option<(Vec<usize>, OffsetMap)>,
     /// What its reports were last checked with.
     checked: Option<CheckedWith>,
+    /// Its local summary as it is, once an analysis needs it ([`TrialFile::as_is`]).
+    as_is: OnceLock<heki_effect::FileSummary>,
     /// An `import-boundaries` contract walking imports judges its module: its reports read the
     /// imports of every module the walks reach, which the imports the groups add change.
     walker: bool,
+}
+
+impl TrialFile {
+    /// The file's local summary as it is, against the trial's declarations: they stay the same,
+    /// so the first summary serves every later analysis.
+    fn as_is(
+        &self,
+        indexed: &Indexed,
+        local: (&heki_effect::IndexFiles, &DeclPasses),
+    ) -> &heki_effect::FileSummary {
+        (self.as_is).get_or_init(|| summarize(indexed, local, &indexed.project.files[self.at]))
+    }
 }
 
 /// The edits a file's reports are checked with: its own groups', and for a walker of imports
@@ -1891,6 +1906,7 @@ fn trial_all(
                 analyzed: None,
                 indexed: None,
                 checked: None,
+                as_is: OnceLock::new(),
                 walker: walkers.contains(path),
             })
         })
@@ -2019,7 +2035,7 @@ impl Trial {
                 let analyze = |(i, set): &(usize, Vec<usize>)| {
                     this.analyze(indexed, (local, passes), shared, &this.files[*i], set)
                 };
-                todo.par_iter().map(analyze).collect()
+                this.largest_first(&todo, |(i, _)| *i, analyze)
             };
             for ((i, set), changes) in todo.into_iter().zip(outcomes) {
                 let f = &mut self.files[i];
@@ -2050,20 +2066,42 @@ impl Trial {
         set: &[usize],
     ) -> Vec<FactChange> {
         let (edits, restated) = edits_of(groups, set, &f.path);
-        // An edited file that does not parse has none of the facts of its functions.
-        let (edited, map) = (edited_file(indexed, f.at, &edits))
-            .map(|(parsed, map)| (summarize(indexed, (local, passes), &parsed), map))
-            .unwrap_or_default();
-        let as_is;
-        let original = match &f.indexed {
-            None => local.files.get(&f.path),
+        let summarize_edited = || {
+            (edited_file(indexed, f.at, &edits))
+                .ok()
+                .map(|(parsed, map)| (summarize(indexed, (local, passes), &parsed), map))
+        };
+        // The file as it is and the edited file are summarized side by side.
+        let (original, edited) = match &f.indexed {
+            None => (local.files.get(&f.path), summarize_edited()),
             Some(_) => {
-                as_is = summarize(indexed, (local, passes), &indexed.project.files[f.at]);
-                Some(&as_is)
+                let (original, edited) =
+                    rayon::join(|| f.as_is(indexed, (local, passes)), summarize_edited);
+                (Some(original), edited)
             }
         };
         let original = original.expect("every project file is indexed");
+        // An edited file that does not parse has none of the facts of its functions.
+        let (edited, map) = edited.unwrap_or_default();
         original.edit_changes(&edited, &restated, &map)
+    }
+
+    /// `f` mapped over `todo`, items of the trial's files, in parallel, the largest files first
+    /// so that none of them starts last; the results are in the order of `todo`.
+    fn largest_first<T: Sync, R: Send>(
+        &self,
+        todo: &[T],
+        file: impl Fn(&T) -> usize,
+        f: impl Fn(&T) -> R + Sync + Send,
+    ) -> Vec<R> {
+        let mut order: Vec<usize> = (0..todo.len()).collect();
+        order.sort_by_key(|&k| std::cmp::Reverse(self.files[file(&todo[k])].bytes));
+        let done: Vec<(usize, R)> = (order.into_par_iter()).map(|k| (k, f(&todo[k]))).collect();
+        let mut out: Vec<Option<R>> = std::iter::repeat_with(|| None).take(todo.len()).collect();
+        for (k, r) in done {
+            out[k] = Some(r);
+        }
+        out.into_iter().flatten().collect()
     }
 
     /// The reports of the exact groups' files: the index built from `local` with their
@@ -2202,19 +2240,17 @@ impl Trial {
         }
         let summaries: Vec<(heki_effect::FileSummary, Option<OffsetMap>)> = {
             let shared: &heki_effect::IndexFiles = local;
-            (todo.par_iter())
-                .map(|(i, set)| {
-                    let f = &self.files[*i];
-                    if set.is_empty() {
-                        let as_is = &indexed.project.files[f.at];
-                        return (summarize(indexed, (shared, passes), as_is), None);
-                    }
-                    let (edits, _) = edits_of(groups, set, &f.path);
-                    let (edited, map) = (edited_file(indexed, f.at, &edits))
-                        .expect("an edit that does not parse changes the file's facts");
-                    (summarize(indexed, (shared, passes), &edited), Some(map))
-                })
-                .collect()
+            let summarize_one = |(i, set): &(usize, Vec<usize>)| {
+                let f = &self.files[*i];
+                if set.is_empty() {
+                    return (f.as_is(indexed, (shared, passes)).clone(), None);
+                }
+                let (edits, _) = edits_of(groups, set, &f.path);
+                let (edited, map) = (edited_file(indexed, f.at, &edits))
+                    .expect("an edit that does not parse changes the file's facts");
+                (summarize(indexed, (shared, passes), &edited), Some(map))
+            };
+            self.largest_first(&todo, |(i, _)| *i, summarize_one)
         };
         for ((i, set), (summary, map)) in todo.into_iter().zip(summaries) {
             local.files.insert(summary.path.clone(), summary);

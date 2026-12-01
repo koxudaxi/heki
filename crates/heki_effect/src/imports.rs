@@ -1,10 +1,10 @@
-//! Import facts (ADR-022): every place a module imports another, when it runs, and what loading
+//! Import facts: every place a module imports another, when it runs, and what loading
 //! a module loads while it loads. This module is the one home of which module an import site
 //! loads ([`ImportGraph::target`]); no rule resolves an import itself.
 //!
 //! The facts of each file ([`ModuleImports`]) are local and IR-free, kept in
 //! [`crate::FileSummary::imports`] with [`crate::OptInFacts::imports`]. The graph is built per
-//! check from them and the project declarations, and never kept in the index (ADR-017).
+//! check from them and the project declarations, and never kept in the index.
 
 mod circular;
 mod cuts;
@@ -172,6 +172,13 @@ pub struct ImportSite {
     /// it. `None` when every failure leaves the function.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handled: Option<ImportFailure>,
+    /// The first handler a missing module of the import reaches names `ImportError` or
+    /// `ModuleNotFoundError` and always raises, again or an install hint of its own
+    /// ([`ImportHandlers::raised_again_at`]): the project means the import to fail its module.
+    /// Established for a handler around the statement or call, not around a class statement
+    /// or the reads loading a lazy import.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raised_again: bool,
     /// The site runs on every path through its function's body to a normal return, outside
     /// loops; never established in a class body.
     pub unconditional: bool,
@@ -225,6 +232,13 @@ impl ImportSite {
             && !self.handles(failure)
     }
 
+    /// Whether a missing module below the site fails its module unannounced: it imports
+    /// whenever its module loads, leaving a missing module ([`Self::always_imports_leaving`]),
+    /// and no handler raises the failure again as the project's own ([`Self::raised_again`]).
+    pub fn fails_unannounced(&self) -> bool {
+        self.always_imports_leaving(ImportFailure::MissingModule) && !self.raised_again
+    }
+
     /// The site with its positions zeroed: what Early Cutoff compares.
     fn unplaced(&self) -> Self {
         Self {
@@ -266,6 +280,15 @@ pub struct ModuleImports {
     /// ([`loading::LoadReads::names_read`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names_read: BTreeMap<String, ReadTime>,
+    /// Whether code of the module, anywhere in it, may load or replace modules in ways the
+    /// import graph does not follow: a use of a table of the import system (`sys.modules`,
+    /// `sys.path`, ...) that is not a read, which includes handing it to any code heki does not
+    /// know only reads it; the import function replaced or handed on; a loader of `importlib`
+    /// called or handed on; a patch of any of them; or a store of an object's `__class__`, which
+    /// gives a module object another class. An import may then find another module object than
+    /// the one heki names, or a name it binds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub loads_dynamically: bool,
 }
 
 /// The name of [`ModuleImports::names_read`] for any name of any module, private ones
@@ -294,6 +317,7 @@ impl ModuleImports {
             && self.any_bound_before == other.any_bound_before
             && self.code_before == other.code_before
             && self.names_read == other.names_read
+            && self.loads_dynamically == other.loads_dynamically
     }
 
     /// Whether the module may have bound `name` before its site `k` runs: it binds the name
@@ -377,6 +401,8 @@ struct Placed {
     runner: usize,
     in_class: bool,
     handled: Handled,
+    /// [`ImportSite::raised_again`], of one copy.
+    raised_again: bool,
     unconditional: bool,
 }
 
@@ -452,7 +478,10 @@ impl<'m> Placements<'m> {
                 for (index, inst) in bb.insts.iter().enumerate() {
                     match &inst.kind {
                         InstKind::Import { .. } => {
-                            let handled = outer.max(handlers.taken_at(bb.id));
+                            let handled = (
+                                outer.max(handlers.taken_at(bb.id)),
+                                handlers.raised_again_at(bb.id),
+                            );
                             let unconditional = !in_class && always(bb.id);
                             self.add(inst.span, runner, in_class, handled, unconditional);
                         }
@@ -473,19 +502,31 @@ impl<'m> Placements<'m> {
         }
         if f.is_module_body {
             for &(bb, span) in &ir.star_imports {
-                self.add(span, runner, false, own.taken_at(bb), always(bb));
+                let handled = (own.taken_at(bb), own.raised_again_at(bb));
+                self.add(span, runner, false, handled, always(bb));
             }
         }
     }
 
-    fn add(&mut self, span: Span, runner: usize, in_class: bool, handled: Handled, always: bool) {
+    /// A copy of a statement, with what the handlers around it take and whether one raises
+    /// its failure again ([`ImportSite::raised_again`]).
+    fn add(
+        &mut self,
+        span: Span,
+        runner: usize,
+        in_class: bool,
+        (handled, raised_again): (Handled, bool),
+        always: bool,
+    ) {
         let at = self.placed.entry(span).or_insert(Placed {
             runner,
             in_class,
             handled: None,
+            raised_again: false,
             unconditional: false,
         });
         at.handled = at.handled.max(handled);
+        at.raised_again |= raised_again;
         at.unconditional |= always;
     }
 }
@@ -748,6 +789,7 @@ pub(crate) fn module_imports(
     input: &ModuleInput<'_>,
     mut by_name: Vec<ImportSite>,
     calls: &[CallSite],
+    loads_dynamically: bool,
 ) -> Option<ModuleImports> {
     if is_stub(&input.path) {
         return None;
@@ -801,6 +843,7 @@ pub(crate) fn module_imports(
         code_before: order.code_before,
         sites,
         names_read,
+        loads_dynamically,
     })
 }
 
@@ -988,6 +1031,7 @@ fn statement_site(
     };
     let mut unconditional = at.unconditional && !at.in_class;
     let mut handled = at.handled;
+    let mut raised_again = at.raised_again;
     let is_lazy = matches!(statement, Statement::Import(imp) if imp.is_lazy);
     let lazy_allowed = matches!(statement, Statement::Import(imp) if imp.lazy_allowed);
     let timing = match statement {
@@ -999,6 +1043,7 @@ fn statement_site(
             Some(load) if load.read => {
                 unconditional = load.unconditional;
                 handled = load.handled;
+                raised_again = false;
                 Answer::Known(Timing::Body)
             }
             Some(_) => Answer::Open,
@@ -1030,6 +1075,7 @@ fn statement_site(
         },
         timing,
         handled,
+        raised_again,
         unconditional,
         lazy: is_lazy,
         lazy_allowed,
@@ -1063,6 +1109,15 @@ struct ReadIndex<'i> {
     /// The modules that may read any name of any module ([`ANY_NAME`]), each with the earliest
     /// time.
     anything: Vec<(u32, ReadTime)>,
+}
+
+/// What the import sites of a project resolved to ([`ImportGraph::targets`]): the external
+/// modules in the order the graph named them, and the targets of each module's sites (`None`:
+/// left without facts), by module in the graph's order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportTargets {
+    externals: Vec<String>,
+    sites: Vec<Option<Vec<Target>>>,
 }
 
 /// What one import site loads ([`ImportGraph::target`]).
@@ -1162,6 +1217,50 @@ impl<'i> ImportGraph<'i> {
         decls: &ProjectDecls,
         resolves: impl Fn(&str) -> bool,
     ) -> Self {
+        Self::assemble(files, Vec::new(), |graph, m, facts| {
+            if !resolves(&graph.modules[m]) {
+                return None;
+            }
+            Some(
+                facts
+                    .sites
+                    .iter()
+                    .map(|site| graph.target(site, decls))
+                    .collect(),
+            )
+        })
+    }
+
+    /// [`Self::build`] with the targets a graph of the same `files` resolved
+    /// ([`Self::targets`]): it reads no declarations.
+    pub fn with_targets(
+        files: impl IntoIterator<Item = &'i FileSummary>,
+        targets: &ImportTargets,
+    ) -> Self {
+        Self::assemble(files, targets.externals.clone(), |_, m, _| {
+            targets.sites[m].clone()
+        })
+    }
+
+    /// What this graph resolved its import sites to, for [`Self::with_targets`].
+    pub fn targets(&self) -> ImportTargets {
+        let sites = (self.sites.iter())
+            .map(|sites| Some(sites.as_ref()?.iter().map(|(_, t)| t.clone()).collect()))
+            .collect();
+        ImportTargets {
+            externals: self.externals.clone(),
+            sites,
+        }
+    }
+
+    /// The graph of `files`, with the external modules `externals` named first and the targets
+    /// of each module's import sites from `resolve` (`None`: the module's imports are left
+    /// without facts).
+    fn assemble(
+        files: impl IntoIterator<Item = &'i FileSummary>,
+        externals: Vec<String>,
+        mut resolve: impl FnMut(&mut Self, usize, &'i ModuleImports) -> Option<Vec<Target>>,
+    ) -> Self {
         let mut files: Vec<&'i FileSummary> = files.into_iter().collect();
         files.sort_by(|a, b| {
             crate::module_precedence(&a.path).cmp(&crate::module_precedence(&b.path))
@@ -1182,8 +1281,10 @@ impl<'i> ImportGraph<'i> {
         let mut graph = Self {
             modules,
             module_ids,
-            externals: Vec::new(),
-            external_ids: FxHashMap::default(),
+            external_ids: (externals.iter().enumerate())
+                .map(|(i, name)| (name.clone(), i as u32))
+                .collect(),
+            externals,
             paths: Vec::new(),
             sites: Vec::new(),
             facts: Vec::new(),
@@ -1192,15 +1293,13 @@ impl<'i> ImportGraph<'i> {
             reads: OnceCell::new(),
         };
         for i in 0..graph.modules.len() {
-            let name = graph.modules[i].as_str();
-            let owner = owners[name];
+            let owner = owners[graph.modules[i].as_str()];
             graph.paths.push(&owner.path);
-            let facts = owner.imports().filter(|_| resolves(name));
-            let resolved: Option<Vec<(&'i ImportSite, Target)>> = facts.map(|facts| {
-                (facts.sites.iter())
-                    .map(|site| (site, graph.target(site, decls)))
-                    .collect()
-            });
+            let imports = owner.imports();
+            let targets = imports.and_then(|facts| resolve(&mut graph, i, facts));
+            let facts = imports.filter(|_| targets.is_some());
+            let resolved: Option<Vec<(&'i ImportSite, Target)>> = (facts.zip(targets))
+                .map(|(facts, targets)| facts.sites.iter().zip(targets).collect());
             let mut loads: BTreeSet<ModuleRef> = BTreeSet::new();
             let mut later: BTreeSet<ModuleRef> = BTreeSet::new();
             for (site, target) in resolved.iter().flatten() {
@@ -1573,10 +1672,9 @@ impl<'i> ImportGraph<'i> {
 
     /// The project modules that loading any of the project modules `starts` loads while it
     /// loads, through imports a missing module below them fails along with their module
-    /// ([`ImportSite::always_imports_leaving`] a missing module) of the modules `enters` takes:
-    /// breadth first,
-    /// so that each module is reached by a shortest chain of [`Self::hops`] from the start
-    /// nearest to it. One walk from all the starts, linear in the modules and sites and
+    /// unannounced ([`ImportSite::fails_unannounced`]) of the modules `enters` takes: breadth
+    /// first, so that each module is reached by a shortest chain of [`Self::hops`] from the
+    /// start nearest to it. One walk from all the starts, linear in the modules and sites and
     /// unmetered: each module is visited once.
     pub fn loaded_from(
         &self,
@@ -1611,10 +1709,10 @@ impl<'i> ImportGraph<'i> {
     }
 
     /// The hops [`Self::loaded_from`] takes from the project module `m`: of its imports a missing
-    /// module below them fails along with `m`, into the modules `enters` takes.
+    /// module below them fails along with `m` unannounced, into the modules `enters` takes.
     fn loading_hops(&self, m: u32, enters: &impl Fn(u32) -> bool) -> Vec<ImportHop> {
         let sites = self.sites(m).into_iter().flatten().enumerate();
-        (sites.filter(|(_, (site, _))| site.always_imports_leaving(ImportFailure::MissingModule)))
+        (sites.filter(|(_, (site, _))| site.fails_unannounced()))
             .flat_map(|(j, _)| self.hops(m, j))
             .filter(|hop| enters(hop.to))
             .collect()

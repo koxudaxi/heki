@@ -1,6 +1,6 @@
 //! `IMP104`, `IMP301`, and `IMP302` end to end: package code importing development code, and a
-//! distribution declared only for development or only in extras loaded while a package module or
-//! a base module loads. Each is reported once at its import, in a src and a flat layout, and each
+//! distribution declared only for development or only in extras loaded while a base module
+//! loads. Each is reported once at its import, in a src and a flat layout, and each
 //! premise broken alone silences it.
 
 mod common;
@@ -161,8 +161,6 @@ fn each_rule_reports_its_imports_in_a_src_layout() {
             "src/acme/report.py:1 IMP104 [tests.factories]",
             "src/acme/report.py:5 IMP104 [scripts.seed]",
             "src/acme/serve.py:1 IMP302 [pyyaml]",
-            "src/acme/test_runners.py:1 IMP301 [pytest]",
-            "src/acme/tests/helpers.py:1 IMP301 [pytest]",
         ]
     );
     let found = diagnostics(&p);
@@ -190,16 +188,9 @@ fn each_rule_reports_its_imports_in_a_src_layout() {
     let (message, _) = report_at(&p, "src/acme/clock.py");
     assert_eq!(
         message,
-        "`<module>` imports `freezegun` while `acme.clock` loads, and the project declares \
-         `freezegun`, which provides it, only in the development group `test`"
-    );
-    let clock = (found.iter())
-        .find(|d| d["path"] == "src/acme/clock.py")
-        .unwrap();
-    assert_eq!(
-        clock["help"],
-        "declare `freezegun` in `[project] dependencies`, import `freezegun` only inside the \
-         functions that use it, or give it a fallback under `except ModuleNotFoundError:`"
+        "`<module>` imports `freezegun` while `acme.clock` loads, which importing `acme` loads, \
+         and the project declares `freezegun`, which provides it, only in the development group \
+         `test`: `import acme` needs it"
     );
     let report = (found.iter())
         .find(|d| d["target"] == "scripts.seed")
@@ -246,6 +237,10 @@ fn the_users_map_decides_the_distribution() {
             "{SRC_PYPROJECT}\n[tool.heki.imports]\nmodule-distributions = {{ cv2 = [\"opencv-python\"], freezegun = [\"httpx\"] }}\n"
         ),
     );
+    p.write(
+        "src/acme/__init__.py",
+        "from acme.cache import Cache\nfrom acme import clock, guarded, installed, lazy, typed\n",
+    );
     assert_eq!(
         reports(&p),
         [
@@ -254,8 +249,6 @@ fn the_users_map_decides_the_distribution() {
             "src/acme/report.py:1 IMP104 [tests.factories]",
             "src/acme/report.py:5 IMP104 [scripts.seed]",
             "src/acme/serve.py:1 IMP302 [pyyaml]",
-            "src/acme/test_runners.py:1 IMP301 [pytest]",
-            "src/acme/tests/helpers.py:1 IMP301 [pytest]",
         ]
     );
 }
@@ -302,8 +295,10 @@ fn a_distribution_in_an_extra_and_a_group_is_an_extras() {
 
 /// A module that is not installed raises `ModuleNotFoundError`: a handler taking it gives the
 /// package a fallback, and none of the three rules reports the import. A handler of other
-/// classes, one that raises again, and a `finally` body leave every report; a handler of the
-/// `try` around a nested one takes what the nested one passes on.
+/// classes, one of every exception that raises again, and a `finally` body leave every report;
+/// a handler of the `try` around a nested one takes what the nested one passes on. A handler
+/// of an import error that raises again, or raises an install hint of its own, means the
+/// failure: `IMP301` and `IMP302` leave it, and `IMP104` still reports test code.
 #[test]
 fn a_handler_taking_the_missing_module_silences_the_rules() {
     let p = src_layout();
@@ -323,6 +318,7 @@ fn a_handler_taking_the_missing_module_silences_the_rules() {
         "IMP301 [pytest]",
         "IMP302 [redis]",
     ];
+    let meant = ["IMP104 [tests.factories]"];
     let cases: Vec<(&str, Shape, &[&str])> = vec![
         (
             "a handler of the missing module",
@@ -352,7 +348,27 @@ fn a_handler_taking_the_missing_module_silences_the_rules() {
         (
             "a handler that raises it again",
             Box::new(move |i| wrapped(i, "except ModuleNotFoundError:\n    raise\n")),
-            &reported,
+            &meant,
+        ),
+        (
+            "a handler that raises an install hint",
+            Box::new(move |i| {
+                wrapped(
+                    i,
+                    "except ImportError as e:\n    raise ImportError(\"pip install acme[redis]\") from e\n",
+                )
+            }),
+            &meant,
+        ),
+        (
+            "a hint after a handler of other classes",
+            Box::new(move |i| {
+                wrapped(
+                    i,
+                    "except KeyError:\n    fallback = None\nexcept (OSError, builtins.ImportError):\n    raise ModuleNotFoundError(\"install the extra\") from None\n",
+                )
+            }),
+            &meant,
         ),
         (
             "a handler that raises another error",
@@ -360,6 +376,21 @@ fn a_handler_taking_the_missing_module_silences_the_rules() {
                 wrapped(
                     i,
                     "except ImportError as e:\n    raise RuntimeError(\"install the extra\") from e\n",
+                )
+            }),
+            &meant,
+        ),
+        (
+            "a handler of every exception that raises it again",
+            Box::new(move |i| wrapped(i, "except Exception:\n    log(i)\n    raise\n")),
+            &reported,
+        ),
+        (
+            "a handler that may match first and raises it again",
+            Box::new(move |i| {
+                wrapped(
+                    i,
+                    "except errors.Missing:\n    raise\nexcept ImportError:\n    raise\n",
                 )
             }),
             &reported,
@@ -452,14 +483,21 @@ fn a_handled_import_on_the_way_breaks_the_chain() {
     );
     let found = reports(&p);
     assert!(!found.iter().any(|r| r.contains("cache.py")), "{found:#?}");
-    // A handler of the missing module below it gives `Cache` a fallback; one raising it again
-    // does not.
-    for (handler, reported) in [("    Cache = None\n", false), ("    raise\n", true)] {
+    // A handler of the missing module below it gives `Cache` a fallback, and one raising it
+    // again or with an install hint means the failure; a handler of every exception that
+    // raises it again does not.
+    for (handler, reported) in [
+        ("except ModuleNotFoundError:\n    Cache = None\n", false),
+        ("except ModuleNotFoundError:\n    raise\n", false),
+        (
+            "except ImportError as e:\n    raise ImportError(str(e) + \" Install acme[redis].\") from e\n",
+            false,
+        ),
+        ("except BaseException:\n    raise\n", true),
+    ] {
         p.write(
             "src/acme/__init__.py",
-            &format!(
-                "try:\n    from acme.cache import Cache\nexcept ModuleNotFoundError:\n{handler}"
-            ),
+            &format!("try:\n    from acme.cache import Cache\n{handler}"),
         );
         let found = reports(&p);
         assert_eq!(
@@ -514,7 +552,7 @@ fn flat_layout() -> Project {
     )
 }
 
-/// A module of the project that is not package code is judged when a package module loads it:
+/// A module of the project that is not package code is judged when a base module loads it:
 /// the report names that module, with the import leading there. Test code stops the chain: an
 /// installed package does not have `tests.conftest`, so its import of `pytest` never runs there.
 #[test]
@@ -531,9 +569,9 @@ fn each_rule_reports_its_imports_in_a_flat_layout() {
     let (message, related) = report_at(&p, "helpers.py");
     assert_eq!(
         message,
-        "`<module>` imports `pytest` while `helpers` loads, which the package module `acme` \
-         loads while it loads, and the project declares `pytest`, which provides it, only in \
-         the development group `dev`"
+        "`<module>` imports `pytest` while `helpers` loads, which importing `acme` loads, and \
+         the project declares `pytest`, which provides it, only in the development group `dev`: \
+         `import acme` needs it"
     );
     assert_eq!(
         related,
@@ -583,12 +621,13 @@ lint = ["pytest"]
         [
             "`<module>` imports `cv2` while `acme` loads, and the project declares \
              `opencv-python` and `opencv-python-headless`, which may provide it, only in the \
-             extras `cv` and `headless`: `import acme` needs them",
+             extras `cv` and `headless`: `import acme` needs one of them",
             "`<module>` imports `pytest` while `acme` loads, and the project declares `pytest`, \
-             which provides it, only in the development groups `lint` and `test`",
+             which provides it, only in the development groups `lint` and `test`: `import acme` \
+             needs it",
             "`<module>` imports `ruamel.yaml` while `acme` loads, and the project declares \
              `ruamel` and `ruamel-yaml`, which may provide it, only in the development group \
-             `test`",
+             `test`: `import acme` needs one of them",
         ]
     );
 }
@@ -598,16 +637,20 @@ lint = ["pytest"]
 #[test]
 fn test_modules_in_the_package_install_with_it() {
     let p = src_layout();
+    p.write("src/acme/__init__.py", "from acme import runner\n");
     let (message, related) = report_at(&p, "src/acme/test_runners.py");
     assert_eq!(
         message,
-        "`<module>` imports `pytest` while `acme.test_runners` loads, which the package module \
-         `acme.runner` loads while it loads, and the project declares `pytest`, which provides \
-         it, only in the development group `test`"
+        "`<module>` imports `pytest` while `acme.test_runners` loads, which importing `acme` \
+         loads, and the project declares `pytest`, which provides it, only in the development \
+         group `test`: `import acme` needs it"
     );
     assert_eq!(
         related,
-        ["src/acme/runner.py:1 `acme.runner` imports `acme.test_runners` while it loads"]
+        [
+            "src/acme/__init__.py:1 `acme` imports `acme.runner` while it loads",
+            "src/acme/runner.py:1 `acme.runner` imports `acme.test_runners` while it loads"
+        ]
     );
     let found = reports(&p);
     assert!(!found.iter().any(|r| r.contains("runner.py")), "{found:#?}");
@@ -628,6 +671,9 @@ dependencies = []
 [project.optional-dependencies]
 redis = ["redis"]
 
+[project.scripts]
+acme-core = "acme.core:main"
+
 [dependency-groups]
 dev = ["acme[redis]", "packaging", "pytest"]
 "#,
@@ -640,6 +686,171 @@ dev = ["acme[redis]", "packaging", "pytest"]
         ],
     );
     assert_eq!(reports(&p), ["acme/core.py:3 IMP301 [pytest]"]);
+}
+
+/// Both rules judge only what the load of a base module runs: a package module that only a user
+/// imports (an integration, a helper for pytest suites or property tests, a type checker's
+/// plugin) or that a function imports when it runs gives no report. A script's module is a base
+/// module, with the packages holding it.
+#[test]
+fn only_what_a_base_module_loads_is_judged() {
+    let p = project(
+        "import_dependencies_base_modules",
+        r#"[project]
+name = "acme"
+dependencies = []
+
+[project.scripts]
+acme-gen = "acme.tools.gen:main"
+
+[dependency-groups]
+dev = ["pytest", "mypy", "sqlalchemy", "jinja2", "hypothesis", "azure-storage-blob"]
+"#,
+        &[
+            ("acme/__init__.py", "from acme import scheduler\n"),
+            (
+                "acme/scheduler.py",
+                "def history():\n    from acme import db_history\n\n    return db_history\n",
+            ),
+            ("acme/db_history.py", "import sqlalchemy\n"),
+            ("acme/contrib/__init__.py", ""),
+            ("acme/contrib/azureblob.py", "import azure.storage.blob\n"),
+            ("acme/testing/__init__.py", ""),
+            ("acme/testing/fixtures.py", "import pytest\n"),
+            ("acme/testing/strategies.py", "import hypothesis\n"),
+            ("acme/mypy.py", "import mypy\n"),
+            ("acme/tools/__init__.py", ""),
+            (
+                "acme/tools/gen.py",
+                "import jinja2\n\n\ndef main():\n    pass\n",
+            ),
+        ],
+    );
+    assert_eq!(reports(&p), ["acme/tools/gen.py:1 IMP301 [jinja2]"]);
+    let (message, related) = report_at(&p, "acme/tools/gen.py");
+    assert_eq!(
+        message,
+        "`<module>` imports `jinja2` while `acme.tools.gen` loads, and the project declares \
+         `jinja2`, which provides it, only in the development group `dev`: `import \
+         acme.tools.gen` needs it"
+    );
+    assert!(related.is_empty(), "{related:?}");
+    let help = help_at(&p, "IMP301", "acme/tools/gen.py", &[]);
+    assert_eq!(
+        help,
+        "declare `jinja2` in `[project] dependencies`, import `jinja2` only inside the \
+         functions that use it, or give it a fallback under `except ModuleNotFoundError:`"
+    );
+    // The package loads the helper module: `import acme` needs pytest.
+    p.write(
+        "acme/__init__.py",
+        "from acme import scheduler\nfrom acme.testing import fixtures\n",
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "acme/testing/fixtures.py:1 IMP301 [pytest]",
+            "acme/tools/gen.py:1 IMP301 [jinja2]",
+        ]
+    );
+}
+
+const PLUGINS_PYPROJECT: &str = r#"[project]
+name = "acme"
+dependencies = []
+
+[project.optional-dependencies]
+array = ["numpy"]
+pytest = ["pytest"]
+cli = ["click"]
+yaml = ["PyYAML"]
+
+[project.gui-scripts]
+acme-gui = "acme.gui:main"
+
+[project.entry-points.pytest11]
+acme = "_acme_pytestplugin"
+
+[project.entry-points."acme.array.backends"]
+cupy = "acme.array.cupy_entry_point:CupyBackend"
+
+[project.entry-points."acme.self"]
+own = "acme"
+
+[dependency-groups]
+docs = ["mkdocs"]
+"#;
+
+/// A plugin entry point names a module its host loads, with what the host installs: neither
+/// that module, the packages holding it, nor a top-level module only plugins name starts a
+/// walk. A script entry point does, and a plugin naming the project's own package leaves it a
+/// base module.
+#[test]
+fn plugin_entry_points_start_no_walk() {
+    let p = project(
+        "import_dependencies_plugins",
+        PLUGINS_PYPROJECT,
+        &[
+            ("src/acme/__init__.py", "import yaml\n"),
+            (
+                "src/acme/gui.py",
+                "import click\n\n\ndef main():\n    pass\n",
+            ),
+            ("src/acme/array/__init__.py", "import numpy\n"),
+            (
+                "src/acme/array/cupy_entry_point.py",
+                "class CupyBackend:\n    pass\n",
+            ),
+            ("src/acme/render_swagger.py", "import mkdocs\n"),
+            ("src/_acme_pytestplugin.py", "import pytest\n"),
+        ],
+    );
+    let p = p.write(
+        "pyproject.toml",
+        &PLUGINS_PYPROJECT.replace(
+            "[dependency-groups]",
+            "[project.entry-points.\"mkdocs.plugins\"]\nswagger = \"acme.render_swagger:Swagger\"\n\n[dependency-groups]",
+        ),
+    );
+    assert_eq!(
+        reports(p),
+        [
+            "src/acme/__init__.py:1 IMP302 [pyyaml]",
+            "src/acme/gui.py:1 IMP302 [click]",
+        ]
+    );
+    // A script naming the plugin's module makes it a base module.
+    p.write(
+        "pyproject.toml",
+        &PLUGINS_PYPROJECT.replace(
+            "[project.entry-points.pytest11]",
+            "[project.scripts]\nacme-plugin = \"_acme_pytestplugin:main\"\n\n[project.entry-points.pytest11]",
+        ),
+    );
+    assert_eq!(
+        reports(p),
+        [
+            "src/_acme_pytestplugin.py:1 IMP302 [pytest]",
+            "src/acme/__init__.py:1 IMP302 [pyyaml]",
+            "src/acme/gui.py:1 IMP302 [click]",
+        ]
+    );
+}
+
+#[test]
+fn a_base_module_another_base_module_imports_stays_a_start() {
+    let p = project(
+        "import_dependencies_start_hop",
+        PLUGINS_PYPROJECT,
+        &[
+            ("src/acme/__init__.py", "from acme import gui\n"),
+            (
+                "src/acme/gui.py",
+                "import click\n\n\ndef main():\n    pass\n",
+            ),
+        ],
+    );
+    assert_eq!(reports(&p), ["src/acme/gui.py:1 IMP302 [click]"]);
 }
 
 /// The help of the one report of `code` at `path`, under `args`.
@@ -664,8 +875,9 @@ fn the_import_every_chain_to_the_module_goes_through_is_named() {
     let p = flat_layout();
     assert_eq!(
         help_at(&p, "IMP301", "helpers.py", &[]),
-        "every chain of imports from a package module to `helpers` goes through the import of \
-         `helpers` in `acme`: move it into the functions of `acme` that use it"
+        "every chain of imports from a top-level package or an entry point's module to \
+         `helpers` goes through the import of `helpers` in `acme`: move it into the functions \
+         of `acme` that use it"
     );
     let py315 = ["--target-version", "py315"];
     assert_eq!(

@@ -427,6 +427,24 @@ fn contract_errors_point_at_the_value() {
     }
 }
 
+/// Of two contract rules with a mistake each, the error is that of the rule listed first in
+/// the check (`MUT201` before `MUT203`), whichever finishes first: the read target comes first
+/// in the file and is not reported.
+#[test]
+fn contract_error_of_the_first_rule() {
+    let config = "[[tool.heki.read-owners]]\nname = \"r\"\ntargets = ['M.attr[\"k\"]']\n\n[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"fields\"]\n";
+    let p = project("contract_first_rule_error", config);
+    for _ in 0..3 {
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 2, "{stdout}{stderr}");
+        assert!(
+            stderr.contains("invalid write-owners target `fields`"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("invalid read-owners target"), "{stderr}");
+    }
+}
+
 /// Paths, files, baselines, snapshots, and profiles: the file, and what to do with it.
 #[test]
 fn file_errors_say_what_to_do_with_the_file() {

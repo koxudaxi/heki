@@ -4924,6 +4924,96 @@ fn queue_parameters_along_a_reversed_chain_of_helpers_resolve_in_linear_time() {
     );
 }
 
+/// A chain of helpers each handing the function it is handed on to the next, the last calling it
+/// on every path that returns.
+fn hand_on_chain(helpers: usize) -> String {
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "def fetch() -> None:".to_owned(),
+        "    time.sleep(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "def f0(fn, enabled: bool):".to_owned(),
+        "    if enabled:".to_owned(),
+        "        fn()".to_owned(),
+        "    return fn()".to_owned(),
+    ];
+    for i in 1..helpers {
+        lines.push(String::new());
+        lines.push(String::new());
+        lines.push(format!("def f{i}(fn, enabled: bool):"));
+        lines.push(format!("    return f{}(fn, enabled)", i - 1));
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "async def entry() -> None:".to_owned(),
+        format!("    f{}(fetch, True)", helpers - 1),
+    ]);
+    lines.join("\n") + "\n"
+}
+
+/// Each helper of a hand-on chain reads only the facts of the one it calls of the parameter it
+/// binds: the facts reach the top of a long chain in linear time, and the handed function runs on
+/// every path there.
+#[test]
+fn facts_of_calls_of_a_parameter_down_a_long_hand_on_chain_take_linear_steps() {
+    let found = check_linear(6000, |helpers| {
+        let p = Project::new(&format!("bounds_hand_on_chain_{helpers}"));
+        p.write("m.py", &hand_on_chain(helpers));
+        p
+    });
+    assert!(
+        found
+            .iter()
+            .any(|d| common::tiered_code(d) == "EFF101" && d["qualname"] == "entry"),
+        "{found:#?}"
+    );
+}
+
+/// One function handing the function it is handed on to a helper at each of `calls` calls, the
+/// helper calling it on every path that returns.
+fn many_hand_ons(calls: usize) -> String {
+    let mut lines: Vec<String> = [
+        "import time",
+        "",
+        "",
+        "def fetch() -> None:",
+        "    time.sleep(1)",
+        "",
+        "",
+        "def call(fn):",
+        "    return fn()",
+        "",
+        "",
+        "def hands(fn):",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    lines.extend((0..calls).map(|_| "    call(fn)".to_owned()));
+    lines.extend(["", "", "async def entry() -> None:", "    hands(fetch)"].map(str::to_owned));
+    lines.join("\n") + "\n"
+}
+
+/// The facts of a parameter one function hands on at many calls take linear steps: each call
+/// finds its sites by its span, and the handed function runs on every path at the top.
+#[test]
+fn facts_of_many_calls_handing_one_parameter_on_take_linear_steps() {
+    let found = check_linear(3000, |calls| {
+        let p = Project::new(&format!("bounds_many_hand_ons_{calls}"));
+        p.write("m.py", &many_hand_ons(calls));
+        p
+    });
+    assert!(
+        found
+            .iter()
+            .any(|d| common::tiered_code(d) == "EFF101" && d["qualname"] == "entry"),
+        "{found:#?}"
+    );
+}
+
 /// A class whose annotated queue attributes each store the one before, with a method putting on
 /// each: the capacity of every attribute names the one before it.
 fn queue_attribute_chain(attrs: usize) -> String {
@@ -8231,6 +8321,32 @@ fn import_handlers_leading_on_to_the_rest_of_the_module_are_ended_once() {
     assert!(imports.iter().all(|s| s["guarded"] == true), "{report:#}");
 }
 
+/// The import of a `try` with many `except` clauses that do not match a missing module, the
+/// last one naming `ImportError` and raising again: the clauses are followed through the walk
+/// engine, one step each.
+#[test]
+fn import_handlers_with_many_nonmatching_clauses_are_followed_once() {
+    let n = 2_000;
+    let shape = |n: usize| {
+        let p = Project::new("bounds_import_clauses");
+        let clauses: String = (0..n)
+            .map(|_| "except KeyError:\n    pass\n".to_string())
+            .collect();
+        p.write(
+            "m.py",
+            &format!("try:\n    import optional\n{clauses}except ImportError:\n    raise\n"),
+        );
+        p
+    };
+    let owners = [
+        "heki_effect::summary::Extractor::path_facts",
+        "module bindings",
+    ];
+    let report = past_budgets(n, &owners, shape, |p| imports_counted(p, "m"));
+    let imports = report["modules"][0]["imports"].as_array().unwrap();
+    assert_eq!(imports.len(), 1);
+}
+
 /// Every module of a long chain asked at once: each walks the rest of the chain, so the walks
 /// share one budget, past which the rest answer open.
 #[test]
@@ -8372,6 +8488,55 @@ fn the_runs_of_the_entries_of_one_cycle_share_one_budget() {
         "{:#?}",
         reports[0]
     );
+}
+
+/// The package `pkg`, whose `pkg.a` imported first fails in `pkg/b.py`, with `plugins` modules
+/// under `pkg.plugins` and as many functions each importing one of them by a name heki reads up
+/// to the package (`f"pkg.plugins.{name}"`), with `IMP102` selected: each of these imports may
+/// load every plugin.
+fn plugins_imported_by_prefix(plugins: usize) -> Project {
+    let p = Project::new("bounds_plugins_imported_by_prefix");
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/a.py",
+        "from pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n",
+    );
+    p.write(
+        "pkg/b.py",
+        "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a\n",
+    );
+    p.write("pkg/plugins/__init__.py", "");
+    let mut loader = String::from("import importlib\n");
+    for i in 0..plugins {
+        p.write(&format!("pkg/plugins/p{i}.py"), "");
+        loader.push_str(&format!(
+            "\n\ndef load_{i}(name):\n    return importlib.import_module(f\"pkg.plugins.{{name}}\")\n"
+        ));
+    }
+    p.write("pkg/loader.py", &loader);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\nversion = \"0\"\n\n[tool.heki.lint]\nselect = [\"IMP102\"]\n",
+    );
+    p
+}
+
+/// Whether the package may load modules dynamically is one walk through what its imports may
+/// load, where an import by prefix may load every plugin: it takes a step per module, past a
+/// budget proportional to the import graph, and the failure's premise stays open there.
+#[test]
+fn the_walk_through_imports_by_prefix_stops_at_its_budget() {
+    let diags = check_past_budgets(
+        2_000,
+        &["import_dynamic_loading"],
+        plugins_imported_by_prefix,
+    );
+    let reports: Vec<&Value> = (diags.iter())
+        .filter(|d| d["rule_code"] == "IMP102")
+        .collect();
+    assert_eq!(reports.len(), 1, "{reports:#?}");
+    assert_eq!(reports[0]["path"], "pkg/b.py");
+    assert_eq!(reports[0]["certainty"], "heuristic");
 }
 
 /// A package whose `__init__` imports thousands of submodules, each importing `json`.
@@ -8519,8 +8684,8 @@ fn dependency_chain(modules: usize) -> Project {
     p
 }
 
-/// What the package modules and the base module load is walked once from all of them: the
-/// import of the extra's distribution is reported with the whole chain from the package.
+/// What the base module loads is walked once for both rules: the import of the extra's
+/// distribution is reported with the whole chain from the package.
 #[test]
 fn what_a_long_chain_loads_from_the_package_is_walked_once() {
     let modules = 10_000;
@@ -12069,6 +12234,54 @@ fn the_uses_of_many_lambdas_in_one_function_are_found_in_one_pass() {
     check_linear(LAMBDA_USES, |lambdas| {
         let p = Project::new(&format!("bounds_lambda_uses_{lambdas}"));
         p.write("m.py", &many_lambdas_in_a_coroutine(lambdas));
+        p
+    });
+}
+
+/// A base with `n` subclasses, and `n` functions each reading a name the base lacks from a typed
+/// parameter.
+fn reads_of_an_absent_name_on_a_wide_family(n: usize) -> String {
+    let mut text =
+        String::from("class Base:\n    def poke(self) -> bool:\n        return True\n\n\n");
+    for i in 0..n {
+        text.push_str(&format!("class Sub{i}(Base):\n    pass\n\n\n"));
+    }
+    for i in 0..n {
+        text.push_str(&format!(
+            "def read{i}(b: Base) -> None:\n    b.absent\n\n\n"
+        ));
+    }
+    text
+}
+
+/// Whether a class family can have a name is decided once for the class and the name: a typed
+/// read of a name the class lacks does not walk the family again for each read site.
+#[test]
+fn many_reads_of_an_absent_name_on_a_wide_class_family_walk_the_family_once() {
+    check_linear(2000, |n| {
+        let p = Project::new(&format!("bounds_absent_reads_{n}"));
+        p.write("m.py", &reads_of_an_absent_name_on_a_wide_family(n));
+        p
+    });
+}
+
+/// A chain of `n` classes, each the base of the next, and one typed read of a name none has.
+fn read_of_an_absent_name_on_a_deep_chain(n: usize) -> String {
+    let mut text = String::from("class C0:\n    pass\n\n\n");
+    for i in 1..=n {
+        text.push_str(&format!("class C{i}(C{}):\n    pass\n\n\n", i - 1));
+    }
+    text.push_str("def read(x: C0) -> None:\n    x.absent\n");
+    text
+}
+
+/// A read of a name on the root of a long chain of subclasses visits each class of the chain
+/// once, not each class's whole MRO.
+#[test]
+fn a_read_of_an_absent_name_on_a_deep_class_chain_visits_each_class_once() {
+    check_linear(2000, |n| {
+        let p = Project::new(&format!("bounds_absent_chain_{n}"));
+        p.write("m.py", &read_of_an_absent_name_on_a_deep_chain(n));
         p
     });
 }
