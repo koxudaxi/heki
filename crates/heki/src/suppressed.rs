@@ -6,7 +6,7 @@ use crate::failure;
 use anyhow::Result;
 use heki_ast::LineIndex;
 use heki_diagnostics::{BaselineVersion, SuppressionForm, baseline_key};
-use heki_rules::project::{Hidden, HiddenBy, ParsedFile, Project};
+use heki_rules::project::{Hidden, HiddenBy, ProjectFile, ProjectSources};
 use rustc_hash::FxHashMap;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -82,8 +82,12 @@ fn kind(form: SuppressionForm, names_rules: bool) -> &'static str {
 /// The document of the reports `hidden` in `project`: those a run with `touched` shows, as the
 /// run's output covers them. A baseline changes nothing in it: it counts reports, and a hidden
 /// report is none.
-fn document(hidden: &[Hidden], project: &Project, touched: Option<&Touched>) -> Document {
-    let files: FxHashMap<&Path, (&ParsedFile, LineIndex)> = project
+fn document(
+    hidden: &[Hidden],
+    project: &ProjectSources<()>,
+    touched: Option<&Touched>,
+) -> Document {
+    let files: FxHashMap<&Path, (&ProjectFile<()>, LineIndex)> = project
         .files
         .iter()
         .map(|f| (f.path.as_path(), (f, LineIndex::from_source(&f.source))))
@@ -139,7 +143,7 @@ fn document(hidden: &[Hidden], project: &Project, touched: Option<&Touched>) -> 
 pub(crate) fn write(
     path: &Path,
     hidden: &[Hidden],
-    project: &Project,
+    project: &ProjectSources<()>,
     touched: Option<&Touched>,
 ) -> Result<()> {
     let text = serde_json::to_string_pretty(&document(hidden, project, touched))? + "\n";

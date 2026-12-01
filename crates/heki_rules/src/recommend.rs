@@ -129,7 +129,10 @@ pub struct Surroundings {
 
 impl Surroundings {
     /// The surroundings of `project`, with paths written by `shown`.
-    pub fn read(project: &Project, shown: &dyn Fn(&Path) -> String) -> Result<Self, ProjectError> {
+    pub fn read<T, C>(
+        project: &Project<T, C>,
+        shown: &dyn Fn(&Path) -> String,
+    ) -> Result<Self, ProjectError> {
         Ok(Self {
             left_out: left_out(project, shown)?,
             snapshot_saved: project.env.root.join(crate::SNAPSHOT_FILE).is_file(),
@@ -856,8 +859,8 @@ fn printed(diags: impl IntoIterator<Item = Diagnostic>) -> Vec<Diagnostic> {
 /// The Python files that discovery from the project root finds (with the same ignore files and
 /// `exclude`) and the paths analyzed leave out, as the output writes them, then as paths. Paths
 /// that hold the root leave nothing out.
-fn left_out(
-    project: &Project,
+fn left_out<T, C>(
+    project: &Project<T, C>,
     shown: &dyn Fn(&Path) -> String,
 ) -> Result<(LeftOut, Vec<blind_spots::LeftOutFile>), ProjectError> {
     let (found, complete) = paths_leave_out(project, MAX_LISTED, MAX_CENSUS_ENTRIES)?;

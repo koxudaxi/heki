@@ -5,7 +5,8 @@
 mod common;
 
 use common::{Project, heki_command, output, packs};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// A waiting call on the event loop: one `EFF101` report, which fails the run.
 const BLOCKS: &str = "import time\n\n\nasync def handler():\n    time.sleep(1)\n";
@@ -68,6 +69,278 @@ fn a_changed_file_is_analyzed_again() {
         1,
         "one pack per configuration and PATHS"
     );
+}
+
+#[test]
+fn an_edit_of_the_same_size_and_modification_time_invalidates_the_pack() {
+    let p = project();
+    let path = p.dir.join("pkg/mod.py");
+    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(check(&p.dir, &[], &[]).0, 1);
+    let edited = BLOCKS.replace("time.sleep(1)", "print(123456)");
+    assert_eq!(edited.len(), BLOCKS.len());
+    p.write("pkg/mod.py", &edited);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(before)
+        .unwrap();
+    let warm = check(&p.dir, &[], &[]);
+    assert_eq!(warm.0, 0, "{warm:?}");
+    assert_eq!(warm, check(&p.dir, &["--no-cache"], &[]));
+}
+
+#[test]
+fn syntax_and_decoding_errors_survive_a_hit_and_a_repaired_file_is_checked() {
+    let p = project();
+    p.write("a.py", "def bad(:\n")
+        .write("z.py", "def broken(:\n");
+    std::fs::write(p.dir.join("m.py"), [0xff]).unwrap();
+    let cold = check(&p.dir, &["--output-format", "sarif"], &[]);
+    assert_eq!(cold.0, 2);
+    assert_eq!(check(&p.dir, &["--output-format", "sarif"], &[]), cold);
+    p.write("a.py", BLOCKS).write("m.py", "");
+    let args = ["--touched", "a.py", "--output-format", "json"];
+    let repaired = check(&p.dir, &args, &[]);
+    assert_eq!(repaired.0, 1, "{repaired:?}");
+    assert!(repaired.1.contains("EFF101"));
+    assert_eq!(check(&p.dir, &args, &[]), repaired);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_syntax_error_in_a_file_whose_name_is_not_unicode_is_stored() {
+    use std::os::unix::ffi::OsStrExt;
+    let p = project();
+    let name = std::ffi::OsStr::from_bytes(b"bad\xff.py");
+    std::fs::write(p.dir.join(name), "def bad(:\n").unwrap();
+    let cold = check(&p.dir, &[], &[]);
+    assert_eq!(cold.0, 2, "{cold:?}");
+    assert_eq!(packs(&p.dir.join(".heki_cache")).len(), 1, "{cold:?}");
+    assert_eq!(check(&p.dir, &[], &[]), cold);
+    assert_eq!(cold, check(&p.dir, &["--no-cache"], &[]));
+}
+
+#[test]
+fn syntax_and_read_errors_keep_the_discovery_order_of_the_original_path_spellings() {
+    let p = project();
+    p.write("z/broken.py", "def (:\n").write("a/odd.py", "");
+    std::fs::write(p.dir.join("a/odd.py"), [0xff]).unwrap();
+    let args = ["./z", "a"];
+    let cold = check(&p.dir, &args, &[]);
+    assert_eq!(cold.0, 2);
+    assert!(
+        cold.2.find("error: z/broken.py").unwrap() < cold.2.find("error: a/odd.py").unwrap(),
+        "{cold:?}"
+    );
+    assert_eq!(check(&p.dir, &args, &[]), cold);
+}
+
+#[test]
+fn cached_imports_are_resolved_against_files_outside_the_checked_paths() {
+    let p = project();
+    p.write("pkg/mod.py", "import later\n")
+        .write("other.py", "");
+    let args = ["pkg"];
+    let cold = check(&p.dir, &args, &[]);
+    assert!(!cold.2.contains("later.py"), "{cold:?}");
+    p.write("later.py", "");
+    let warm = check(&p.dir, &args, &[]);
+    assert!(warm.2.contains("later.py"), "{warm:?}");
+    assert_eq!(warm, check(&p.dir, &["--no-cache", "pkg"], &[]));
+}
+
+/// The packs of the project's cache folder with their bytes: a run that writes one changes it.
+fn stored(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    (packs(&root.join(".heki_cache")).into_iter())
+        .map(|pack| {
+            let bytes = std::fs::read(&pack).unwrap();
+            (pack, bytes)
+        })
+        .collect()
+}
+
+/// Every input the analysis reads, changed one at a time: the next run of `heki check` and of
+/// `heki recommend` misses the stored result (it writes a pack) and prints what a run without the
+/// cache prints. Each change moves the output, so a stale hit would print something else. The
+/// run after it takes the stored result, with the same syntax errors and exit code.
+#[test]
+fn a_change_of_any_analysis_input_misses_the_stored_result() {
+    type Change = fn(&Project);
+    let p = project();
+    let pkg = p.dir.join("pkg");
+    let pkg = pkg.to_str().unwrap();
+    let steps: [(&str, Change, &[&str], &str); 20] = [
+        ("the first run", |_| {}, &[], ""),
+        (
+            "a source file",
+            |p| {
+                _ = p.write(
+                    "pkg/mod.py",
+                    "import time\n\n\nasync def handler():\n    time.sleep(2)\n",
+                )
+            },
+            &[],
+            "",
+        ),
+        (
+            "a new file",
+            |p| _ = p.write("pkg/extra.py", BLOCKS),
+            &[],
+            "",
+        ),
+        (
+            "a deleted file",
+            |p| std::fs::remove_file(p.dir.join("pkg/extra.py")).unwrap(),
+            &[],
+            "",
+        ),
+        (
+            "a file that does not decode",
+            |p| std::fs::write(p.dir.join("pkg/bad.py"), [0xff]).unwrap(),
+            &[],
+            "",
+        ),
+        (
+            "a syntax error",
+            |p| _ = p.write("pkg/bad.py", "def (:\n"),
+            &[],
+            "",
+        ),
+        (
+            "an ignore file",
+            |p| _ = p.write(".hekiignore", "bad.py\n"),
+            &[],
+            "",
+        ),
+        (
+            "the configuration",
+            |p| {
+                _ = p.write(
+                    "pyproject.toml",
+                    "[tool.heki.lint]\nignore = [\"EFF101\"]\n",
+                )
+            },
+            &[],
+            "",
+        ),
+        (
+            "requires-python",
+            |p| {
+                _ = p.write(
+                    "pyproject.toml",
+                    "[project]\nname = \"cache\"\nrequires-python = \">=3.13\"\n",
+                )
+            },
+            &[],
+            "",
+        ),
+        (
+            "the declared distributions",
+            |p| {
+                _ = p.write("pyproject.toml", "[project]\nname = \"cache\"\nrequires-python = \">=3.13\"\ndependencies = [\"pytest-asyncio\"]\n")
+            },
+            &[],
+            "",
+        ),
+        (
+            "pytest's test files",
+            |p| _ = p.write("pytest.ini", "[pytest]\npython_files = mod.py\n"),
+            &[],
+            "",
+        ),
+        (
+            "a pytest plugin",
+            |p| _ = p.write("pytest.ini", "[pytest]\naddopts = -p custom_plugin\n"),
+            &[],
+            "",
+        ),
+        (
+            "the Python version of the command line",
+            |_| {},
+            &["--target-version", "py311"],
+            "",
+        ),
+        (
+            "the rule selection of the command line",
+            |_| {},
+            &["--select", "EFF"],
+            "",
+        ),
+        (
+            "MUT103 selected without a snapshot",
+            |_| {},
+            &["--select", "MUT103"],
+            "",
+        ),
+        (
+            "a summary snapshot",
+            |p| assert_eq!(p.heki(&["snapshot", "--write"]).0, 0),
+            &["--select", "MUT103"],
+            "",
+        ),
+        ("PATHS", |_| {}, &["pkg"], ""),
+        (
+            "the source roots",
+            |p| _ = p.write("src/other/__init__.py", ""),
+            &["pkg"],
+            "",
+        ),
+        ("an absolute path", |_| {}, &[], "abs"),
+        ("the working directory", |_| {}, &[], "pkg"),
+    ];
+    for (input, change, args, place) in steps {
+        change(&p);
+        let (dir, args): (PathBuf, Vec<&str>) = match place {
+            "abs" => (p.dir.clone(), vec![pkg]),
+            "pkg" => (p.dir.join("pkg"), vec![pkg]),
+            _ => (p.dir.clone(), args.to_vec()),
+        };
+        let before = stored(&p.dir);
+        let warm = check(&dir, &args, &[]);
+        assert_ne!(
+            stored(&p.dir),
+            before,
+            "{input}: the stored result answered"
+        );
+        let cold = check(&dir, &[args.as_slice(), &["--no-cache"]].concat(), &[]);
+        assert_eq!(warm, cold, "{input}");
+        let before = stored(&p.dir);
+        let advised = recommend(&dir, &args, &[]);
+        let written = stored(&p.dir);
+        assert_ne!(
+            written, before,
+            "{input}: recommend's stored report answered"
+        );
+        assert_eq!(
+            recommend(&dir, &args, &[]),
+            advised,
+            "{input}: recommend, warm"
+        );
+        assert_eq!(stored(&p.dir), written, "{input}: recommend analyzed again");
+        let fresh = recommend(&dir, &args, &[("HEKI_NO_CACHE", "true")]);
+        assert_eq!(advised, fresh, "{input}: recommend");
+    }
+}
+
+#[test]
+fn fix_and_diff_use_the_disk_result_and_never_cache_unwritten_edits() {
+    let p = Project::new("cache_fix");
+    let original = "def build(items):\n    result = []\n    for item in items:\n        result = result + [item]\n    return result\n";
+    p.write("build.py", original);
+    let cold = check(&p.dir, &[], &[]);
+    assert!(cold.1.contains("OPT101"), "{cold:?}");
+    let diff = check(&p.dir, &["--diff"], &[]);
+    assert_eq!(diff.0, 1, "{diff:?}");
+    assert_eq!(p.read("build.py"), original);
+    assert_eq!(check(&p.dir, &[], &[]), cold);
+    let fixed = check(&p.dir, &["--fix"], &[]);
+    assert_eq!(fixed.0, 0, "{fixed:?}");
+    assert!(p.read("build.py").contains("result.append(item)"));
+    let again = check(&p.dir, &["--fix"], &[]);
+    assert!(again.2.contains("Fixed 0 issue(s)"), "{again:?}");
+    assert_eq!(again, check(&p.dir, &["--fix", "--no-cache"], &[]));
 }
 
 #[test]
@@ -175,6 +448,38 @@ fn a_cache_that_cannot_be_written_leaves_the_output_as_it_is() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_read_only_cache_preserves_the_report_and_can_be_cleaned_after_repair() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = project();
+    let cold = check(&p.dir, &[], &[]);
+    let pack = packs(&p.dir.join(".heki_cache")).remove(0);
+    let folder = pack.parent().unwrap();
+    std::fs::remove_file(&pack).unwrap();
+    std::fs::write(folder.join("keep"), "").unwrap();
+    let permissions = std::fs::metadata(folder).unwrap().permissions();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(folder.join("probe"), "").is_ok() {
+        // A privileged process can write through these permissions.
+        std::fs::set_permissions(folder, permissions).unwrap();
+        return;
+    }
+
+    let blocked = check(&p.dir, &[], &[]);
+    let (code, _, error) = p.heki(&["clean"]);
+    std::fs::set_permissions(folder, permissions).unwrap();
+    assert_eq!((blocked.0, &blocked.1), (cold.0, &cold.1));
+    assert!(
+        blocked.2.contains("could not write its cache"),
+        "{blocked:?}"
+    );
+    assert_eq!(code, 2, "{error}");
+    assert!(folder.join("keep").is_file());
+    assert_eq!(p.heki(&["clean"]).0, 0);
+}
+
 #[test]
 fn a_version_folder_keeps_the_most_recent_packs() {
     let p = project();
@@ -205,6 +510,7 @@ fn clean_removes_every_cache_folder_below_the_working_directory() {
     assert!(!p.dir.join("pkg/.heki_cache").exists());
     assert!(p.dir.join("pkg/mod.py").exists());
     assert!(p.dir.join("plain").is_dir());
+    assert_eq!(p.heki(&["clean"]), (0, String::new(), String::new()));
 }
 
 #[test]

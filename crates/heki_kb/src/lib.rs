@@ -46,6 +46,23 @@ const ECOSYSTEM_KB_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Fingerprint of both embedded catalog layers and their stub tables, without parsing them.
+pub fn builtin_digest() -> blake3::Hash {
+    static DIGEST: std::sync::OnceLock<blake3::Hash> = std::sync::OnceLock::new();
+    *DIGEST.get_or_init(|| {
+        let mut hash = blake3::Hasher::new();
+        let catalogs = SOUNDNESS_KB_FILES
+            .iter()
+            .chain(ECOSYSTEM_KB_FILES)
+            .map(|(_, text)| *text);
+        for text in catalogs.chain(StubTable::texts()) {
+            hash.update(&(text.len() as u64).to_le_bytes());
+            hash.update(text.as_bytes());
+        }
+        hash.finalize()
+    })
+}
+
 #[derive(Debug, Error)]
 pub enum KbError {
     #[error("failed to parse embedded KB TOML `{file}`: {cause}")]

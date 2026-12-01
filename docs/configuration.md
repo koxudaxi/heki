@@ -247,7 +247,11 @@ rule selection, PATHS, working directory, and heki build are those of a stored r
 that result without analyzing the project again, byte for byte what the analysis prints. The
 baseline, `--touched`, `--fail-on`, `--output-format`, and `--color` act on the stored result, so
 they share it. A change to any analyzed file, the configuration, or heki analyzes the project
-again and replaces the result.
+again and replaces the result. A run reads the files and the configuration and looks the result
+up before it parses any Python file, so an unchanged run costs about the time of reading the
+files. heki compares what the files hold, not their modification times: an edit that keeps a
+file's size and time is analyzed. In a run over part of the project, the note naming the
+imported modules the paths leave out is made from the files on disk at each run.
 
 - `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
 - `heki clean` removes every `.heki_cache` folder in the current directory and below it.
@@ -257,17 +261,17 @@ again and replaces the result.
   ignored and written again. Each version folder keeps its 8 most recent results.
 - In CI, keep the folder between runs to reuse it, or leave it out: a run without it analyzes
   the project, as with `--no-cache`.
-- `--report-suppressed` and `--walk-steps` analyze the project each time, and so do `--watch`
-  and `--diff`. `--fix` analyzes the project each time to find fixes and stores the result of the
-  files as they are, so a check after a `--fix` that fixed nothing prints it; a `--fix` that
-  changes files reports and stores the result of the fixed files.
+- `--report-suppressed` and `--walk-steps` analyze the project each time, and `--watch` keeps
+  its own index. `--fix` and `--diff` take a stored result that holds no fix they would apply;
+  otherwise they analyze the project to make the fixes. `--diff` writes no result. `--fix`
+  stores the result of the files on disk, also after it fixed them.
 
 `heki recommend` keeps the report it prints in the same folder, and takes `-n` and `--cache-dir`
 as `heki check` does. A run whose files, configuration, rule selection, PATHS, options, working
 directory, and heki build are those of a stored report, with the same baseline, the same
 type checker configuration, the same saved summary snapshot, and the same Python files left out
-of PATHS, prints that report byte for byte without analyzing the project. Each command reads
-only its own results.
+of PATHS, prints that report byte for byte without analyzing the project. It looks the report up as
+`heki check` does, before it parses the analyzed files. Each command reads only its own results.
 
 ## Rule selection: `[tool.heki.lint]`
 

@@ -9,9 +9,10 @@ use heki_diagnostics::Diagnostic;
 use heki_rules::SummarySnapshot;
 use heki_rules::allowance_uses::UnusedAllowance;
 use heki_rules::exempted::DecoratorAt;
-use heki_rules::project::{Project, ProjectEnv};
+use heki_rules::project::{CatalogInputs, FileError, FileErrorKind, ProjectEnv, ProjectSources};
 use heki_rules::selection::RuleSelection;
 use heki_rules::unmatched::UnmatchedEntry;
+use rayon::prelude::*;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -23,8 +24,8 @@ use std::time::SystemTime;
 pub(crate) const CACHE_DIR_NAME: &str = ".heki_cache";
 
 /// The version of the pack format, and the name of the folder that holds its packs: raised
-/// whenever the header, [`Findings`], or [`Printed`] change.
-const FORMAT_VERSION: u32 = 1;
+/// whenever the header, [`Pack`], [`Findings`], or [`Printed`] change.
+const FORMAT_VERSION: u32 = 2;
 
 const MAGIC: &[u8] = b"HEKICACHE";
 
@@ -41,6 +42,8 @@ const GITIGNORE: &str = "# Automatically created by heki.\n*\n";
 /// act on it.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Findings {
+    /// Import candidates whose targets may be outside a partial run's paths.
+    pub imports: Vec<[Option<String>; 2]>,
     /// The diagnostics after inline suppressions.
     #[serde(with = "heki_diagnostics::stored")]
     pub diags: Vec<Diagnostic>,
@@ -55,6 +58,73 @@ pub(crate) struct Findings {
     /// The contract entries that match nothing, when the run judges them
     /// (`lint.unmatched-contract-entries`).
     pub unmatched_entries: Option<Vec<UnmatchedEntry>>,
+}
+
+/// What a pack holds: the result of a command, and the syntax errors of the files the key hashed.
+/// A hit parses no file, so the errors come back from the pack.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Pack<T> {
+    #[serde(with = "stored_syntax_errors")]
+    syntax_errors: Vec<FileError>,
+    result: T,
+}
+
+impl<T> Pack<T> {
+    pub(crate) fn result(&self) -> &T {
+        &self.result
+    }
+
+    /// The result, with the syntax errors put back into `sources`, the project the key was made
+    /// of.
+    pub(crate) fn restore(self, sources: &mut ProjectSources) -> T {
+        sources.restore_syntax_errors(&self.syntax_errors);
+        self.result
+    }
+}
+
+/// Syntax errors stored with their file name as the bytes the file system gave, so a name that is
+/// not Unicode survives a hit (serde's path form refuses it).
+mod stored_syntax_errors {
+    use heki_rules::project::{FileError, FileErrorKind};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::ffi::OsString;
+
+    #[derive(Serialize, Deserialize)]
+    struct Stored {
+        path: OsString,
+        position: Option<(u32, u32)>,
+        message: String,
+    }
+
+    pub fn serialize<S: Serializer>(
+        errors: &[FileError],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let stored: Vec<Stored> = errors
+            .iter()
+            .map(|e| Stored {
+                path: e.path.clone().into_os_string(),
+                position: e.position,
+                message: e.message.clone(),
+            })
+            .collect();
+        stored.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<FileError>, D::Error> {
+        let stored = Vec::<Stored>::deserialize(deserializer)?;
+        Ok(stored
+            .into_iter()
+            .map(|s| FileError {
+                path: s.path.into(),
+                position: s.position,
+                message: s.message,
+                kind: FileErrorKind::Syntax,
+            })
+            .collect())
+    }
 }
 
 /// What `heki recommend` printed, byte for byte, after the warnings of loading the project.
@@ -90,8 +160,7 @@ pub(crate) struct Key {
     /// Python version, the source roots, the summary snapshot, the working directory, PATHS, and
     /// the command: the pack's name.
     run: blake3::Hash,
-    /// Every analyzed file's path, module, and content, and the files heki could not read or
-    /// parse.
+    /// Every analyzed file's path, module, and content, and the files heki could not decode or read.
     files: blake3::Hash,
 }
 
@@ -99,7 +168,7 @@ impl Key {
     /// The key of what `command` makes of the analysis of `project` with `selection` and
     /// `snapshot`.
     pub(crate) fn of(
-        project: &Project,
+        project: &ProjectSources,
         selection: &RuleSelection,
         snapshot: Option<&SummarySnapshot>,
         command: &Command,
@@ -111,7 +180,7 @@ impl Key {
             .and_then(std::fs::metadata)
             .map(|m| (m.len(), m.modified().ok()));
         let run = format!(
-            "{FORMAT_VERSION}|{}|{build:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{selection:?}|{snapshot:?}|{}",
+            "{FORMAT_VERSION}|{}|{build:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{selection:?}|{snapshot:?}|{}",
             env!("CARGO_PKG_VERSION"),
             std::env::current_dir().ok(),
             project.paths,
@@ -120,21 +189,30 @@ impl Key {
             env.cfg,
             env.runtime,
             env.layout,
-            env.kb.digest,
+            env.catalogs,
+            heki_kb::builtin_digest(),
             command.key(),
         );
+        let digests: Vec<_> = project
+            .files
+            .par_iter()
+            .map(|f| {
+                let mut file = blake3::Hasher::new();
+                for part in [
+                    f.path.as_os_str().as_encoded_bytes(),
+                    f.rel.as_bytes(),
+                    f.module_name.as_bytes(),
+                    f.source.as_bytes(),
+                ] {
+                    file.update(&(part.len() as u64).to_le_bytes()).update(part);
+                }
+                file.update(&[u8::from(f.is_package), u8::from(f.root_is_package)]);
+                file.finalize()
+            })
+            .collect();
         let mut files = blake3::Hasher::new();
-        for f in &project.files {
-            let module = format!(
-                "{:?}|{}|{}|{}|{}|{}|",
-                f.path,
-                f.rel,
-                f.module_name,
-                f.is_package,
-                f.root_is_package,
-                f.source.len()
-            );
-            files.update(module.as_bytes()).update(f.source.as_bytes());
+        for digest in digests {
+            files.update(digest.as_bytes());
         }
         files.update(format!("{:?}|{:?}", project.errors, project.unread).as_bytes());
         Self {
@@ -164,7 +242,7 @@ impl Cache {
     /// The cache a run reads and writes: `--cache-dir` (or `HEKI_CACHE_DIR`), else `cache-dir`
     /// of the configuration, relative to the project root, else `.heki_cache` in the project
     /// root. None with `--no-cache` (or `HEKI_NO_CACHE`).
-    pub(crate) fn of(args: &CacheArgs, env: &ProjectEnv) -> Option<Self> {
+    pub(crate) fn of(args: &CacheArgs, env: &ProjectEnv<CatalogInputs>) -> Option<Self> {
         let used = !args.no_cache;
         let root = (args.cache_dir.clone())
             .or_else(|| env.cfg.cache_dir.as_ref().map(|dir| env.root.join(dir)))
@@ -180,9 +258,9 @@ impl Cache {
         self.folder().join(format!("{}.pack", key.run.to_hex()))
     }
 
-    /// The result in the pack of `key`; none when there is none, or when it is truncated,
-    /// changed, or of another key or format.
-    pub(crate) fn read<T: DeserializeOwned>(&self, key: &Key) -> Option<T> {
+    /// The pack of `key`; none when there is none, or when it is truncated, changed, or of
+    /// another key or format.
+    pub(crate) fn read<T: DeserializeOwned>(&self, key: &Key) -> Option<Pack<T>> {
         let bytes = std::fs::read(self.pack(key)).ok()?;
         let rest = bytes.strip_prefix(key.header().as_slice())?;
         let (sum, body) = rest.split_first_chunk::<32>()?;
@@ -190,10 +268,25 @@ impl Cache {
         intact.then(|| serde_json::from_slice(body).ok()).flatten()
     }
 
-    /// Write `found` as the pack of `key`, with one warning when it cannot be written: the run's
-    /// output and exit code stay as they are.
-    pub(crate) fn write(&self, key: &Key, found: &impl Serialize, format: OutputFormat) {
-        if let Err(e) = self.try_write(key, found) {
+    /// Write `result`, what the run made of the analysis of a project with the file `errors`, as
+    /// the pack of `key`, with one warning when it cannot be written: the run's output and exit
+    /// code stay as they are.
+    pub(crate) fn write<T: Serialize>(
+        &self,
+        key: &Key,
+        errors: &[FileError],
+        result: T,
+        format: OutputFormat,
+    ) {
+        let syntax_errors = (errors.iter())
+            .filter(|e| e.kind == FileErrorKind::Syntax)
+            .cloned()
+            .collect();
+        let pack = Pack {
+            syntax_errors,
+            result,
+        };
+        if let Err(e) = self.try_write(key, &pack) {
             log!(
                 format,
                 "warning: heki could not write its cache at `{}`: {e}",

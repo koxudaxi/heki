@@ -9975,8 +9975,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.copy_registrations = sentinels::copy_registrations(input, &decls);
     decls.abc_registrations = sentinels::abc_registrations(input, &decls);
     returns::record_return_facts(input, &mut decls, kb);
-    decls.getattr_exports = getattr_exports::getattr_exports(input, &decls, kb).map(Box::new);
-    decls.hook_factories = getattr_exports::hook_factories(input, &decls, kb).map(Box::new);
+    getattr_exports::record(input, &mut decls, kb);
     decls
 }
 

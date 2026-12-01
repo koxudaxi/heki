@@ -114,9 +114,8 @@ impl Explain for ProjectError {
     }
 }
 
-/// One parsed module (IR included: callers drop it once summarized when it must not stay
-/// resident, e.g. the LSP server).
-pub struct ParsedFile {
+/// A discovered source and, after parsing, the facts derived from its text.
+pub struct ProjectFile<T> {
     /// Display path (`./pkg/a.py` -> `pkg/a.py`, absolute paths kept absolute).
     pub path: PathBuf,
     /// Project-relative POSIX path.
@@ -128,9 +127,38 @@ pub struct ParsedFile {
     /// [`heki_effect::code_kind::is_test_module`] of the file under the project's pytest settings.
     pub test_module: bool,
     pub source: String,
+    pub analysis: T,
+}
+
+pub struct ParsedModule {
     pub semantic: SemanticModel,
     pub ir: ModuleIr,
     pub comments: Vec<Span>,
+}
+
+pub type ParsedFile = ProjectFile<ParsedModule>;
+
+impl std::ops::Deref for ParsedFile {
+    type Target = ParsedModule;
+
+    fn deref(&self) -> &Self::Target {
+        &self.analysis
+    }
+}
+
+impl<T> ProjectFile<T> {
+    fn map_analysis<U>(self, map: impl FnOnce(T) -> U) -> ProjectFile<U> {
+        ProjectFile {
+            path: self.path,
+            rel: self.rel,
+            module_name: self.module_name,
+            is_package: self.is_package,
+            root_is_package: self.root_is_package,
+            test_module: self.test_module,
+            source: self.source,
+            analysis: map(self.analysis),
+        }
+    }
 }
 
 /// The module imports `builtins` or touches `__builtins__` when it runs: it may patch builtin
@@ -238,8 +266,14 @@ fn canonical_or_given(path: &Path) -> PathBuf {
 /// Project-relative POSIX path (falls back to the display path outside the root).
 pub fn rel_posix(path: &Path, root: &Path) -> String {
     let abs = canonical_or_given(path);
-    let rel = abs.strip_prefix(root).unwrap_or(path);
-    rel.components()
+    relative_path(path, &abs, root)
+}
+
+fn relative_path(path: &Path, resolved: &Path, root: &Path) -> String {
+    resolved
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .components()
         .filter_map(|c| match c {
             Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
             _ => None,
@@ -655,13 +689,29 @@ pub fn collect_files(
     root: &Path,
     exclude: &ExcludeSet,
 ) -> Result<Vec<PathBuf>, ProjectError> {
-    let mut files = Vec::new();
+    Ok(discovered_files(paths, root, exclude)?
+        .into_iter()
+        .map(|f| f.path)
+        .collect())
+}
+
+struct DiscoveredFile {
+    path: PathBuf,
+    rel: String,
+}
+
+fn discovered_files(
+    paths: &[PathBuf],
+    root: &Path,
+    exclude: &ExcludeSet,
+) -> Result<Vec<DiscoveredFile>, ProjectError> {
+    let mut candidates = Vec::new();
     for p in paths {
         if !p.exists() {
             return Err(ProjectError::MissingPath(p.clone()));
         }
         if p.is_file() {
-            files.push(p.clone());
+            candidates.push((p.clone(), true));
             continue;
         }
         for entry in walk_project(p, root, exclude, false) {
@@ -669,15 +719,31 @@ pub fn collect_files(
                 path: p.clone(),
                 cause,
             })?;
-            let ep = entry.path();
-            if ep.is_file() && walked_python(ep, root, exclude) {
-                files.push(ep.to_path_buf());
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "py" || e == "pyi")
+                && (entry.file_type().is_some_and(|t| t.is_file()) || path.is_file())
+            {
+                candidates.push((path.to_owned(), false));
             }
         }
     }
+    let resolved: Vec<_> = candidates
+        .into_par_iter()
+        .map(|(path, explicit)| {
+            let absolute = canonical_or_given(&path);
+            let rel = relative_path(&path, &absolute, root);
+            (explicit || !is_excluded(&rel, exclude))
+                .then_some((absolute, DiscoveredFile { path, rel }))
+        })
+        .collect();
+    // Keep the spelling of the first path that included each file, including a symlink.
     let mut seen = FxHashSet::default();
-    files.retain(|f| seen.insert(canonical_or_given(f)));
-    files.sort();
+    let mut files: Vec<_> = resolved
+        .into_iter()
+        .flatten()
+        .filter_map(|(path, file)| seen.insert(path).then_some(file))
+        .collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
 
@@ -715,8 +781,8 @@ pub fn files_left_out(
 /// and `exclude`) and the paths it was loaded from leave out ([`files_left_out`]: at most
 /// `limit`, among the first `max_entries` entries of the walk, with whether it saw every entry).
 /// Paths that hold the root leave nothing out.
-pub fn paths_leave_out(
-    project: &Project,
+pub fn paths_leave_out<T, C>(
+    project: &Project<T, C>,
     limit: usize,
     max_entries: usize,
 ) -> Result<(Vec<PathBuf>, bool), ProjectError> {
@@ -749,14 +815,17 @@ pub struct LeftOutImport {
     pub path: PathBuf,
 }
 
-/// The project modules that the analyzed files of `project` import (an import outside `if
-/// TYPE_CHECKING:`, wherever it runs) and its paths leave out ([`paths_leave_out`], among the
-/// first `max_entries` entries of the walk), sorted by name: code the run's own files run and
-/// the run did not analyze. A run over a chosen set of files (`src` without `tests`) imports
-/// none of the others.
-pub fn imports_left_out(
-    project: &Project,
+/// The project modules that the analyzed files of `project` import (`imports`, the
+/// [`Project::import_candidates`] of the analysis: an import outside `if TYPE_CHECKING:`,
+/// wherever it runs) and its paths leave out ([`paths_leave_out`], among the first
+/// `max_entries` entries of the walk), sorted by name: code the run's own files run and the run
+/// did not analyze. A run over a chosen set of files (`src` without `tests`) imports none of the
+/// others. The walk is of the files on disk now, so imports stored with a result still meet a
+/// file created since.
+pub fn imports_left_out<T, C>(
+    project: &Project<T, C>,
     max_entries: usize,
+    imports: &[[Option<String>; 2]],
 ) -> Result<Vec<LeftOutImport>, ProjectError> {
     let (left_out, _) = paths_leave_out(project, usize::MAX, max_entries)?;
     if left_out.is_empty() {
@@ -776,20 +845,19 @@ pub fn imports_left_out(
         .map(|f| f.module_name.as_str())
         .collect();
     let mut found = std::collections::BTreeMap::new();
-    for file in &project.files {
-        for candidates in imported_modules(file) {
-            // The deepest name that is a module of the project: `pkg.sub` of `from pkg import
-            // sub` when it is a module, else `pkg`.
-            let Some(module) = candidates
-                .into_iter()
-                .flatten()
-                .find(|m| analyzed.contains(m.as_str()) || left_out.contains_key(m))
-            else {
-                continue;
-            };
-            if let Some((module, path)) = left_out.get_key_value(&module) {
-                found.entry(module).or_insert(path);
-            }
+    for candidates in imports {
+        // The deepest name that is a module of the project: `pkg.sub` of `from pkg import
+        // sub` when it is a module, else `pkg`.
+        let Some(module) = candidates
+            .iter()
+            .flatten()
+            .map(String::as_str)
+            .find(|&name| analyzed.contains(name) || left_out.contains_key(name))
+        else {
+            continue;
+        };
+        if let Some((module, path)) = left_out.get_key_value(module) {
+            found.entry(module).or_insert(path);
         }
     }
     Ok(found
@@ -882,24 +950,41 @@ pub fn parse_source(
     runtime: RuntimeProfile,
     tests: &heki_env::TestFiles,
 ) -> Result<ParsedFile, FileError> {
-    let parsed =
-        heki_ast::parse_module(&source).map_err(|errs| FileError::syntax(path, &source, &errs))?;
-    let (rel, module_name, is_package) = module_identity(path, root, layout);
-    let test_module = heki_effect::code_kind::is_test_module(&rel, tests);
-    let semantic = heki_semantic::analyze_module(&parsed, &source, runtime);
-    let ir = heki_ir::build_module_ir(&parsed, &source, &semantic, runtime);
-    Ok(ParsedFile {
-        path: display_path(path),
-        rel,
-        module_name,
-        is_package,
-        root_is_package: layout.root_is_package,
-        test_module,
-        comments: parsed.comment_spans(),
-        source,
-        semantic,
-        ir,
-    })
+    ProjectFile::new(path, rel_posix(path, root), source, layout, tests).parse(runtime)
+}
+
+impl ProjectFile<()> {
+    fn new(
+        path: &Path,
+        rel: String,
+        source: String,
+        layout: &ModuleLayout,
+        tests: &heki_env::TestFiles,
+    ) -> Self {
+        let (module_name, is_package) = module_of(&rel, path, layout);
+        Self {
+            path: display_path(path),
+            test_module: heki_effect::code_kind::is_test_module(&rel, tests),
+            rel,
+            module_name,
+            is_package,
+            root_is_package: layout.root_is_package,
+            source,
+            analysis: (),
+        }
+    }
+
+    fn parse(self, runtime: RuntimeProfile) -> Result<ParsedFile, FileError> {
+        let parsed = heki_ast::parse_module(&self.source)
+            .map_err(|errs| FileError::syntax(&self.path, &self.source, &errs))?;
+        let semantic = heki_semantic::analyze_module(&parsed, &self.source, runtime);
+        let ir = heki_ir::build_module_ir(&parsed, &self.source, &semantic, runtime);
+        Ok(self.map_analysis(|()| ParsedModule {
+            semantic,
+            ir,
+            comments: parsed.comment_spans(),
+        }))
+    }
 }
 
 /// The project-relative POSIX path of the file at `path`, the module it defines, and whether
@@ -986,19 +1071,74 @@ impl ProjectOptions<'_> {
 }
 
 /// Configuration and knowledge bases of a project root.
-pub struct ProjectEnv {
+pub struct ProjectEnv<C = Catalogs> {
     pub root: PathBuf,
     /// The file `cfg` was read from (`--config`, or the first configuration file at the root).
     pub config_file: Option<PathBuf>,
     pub cfg: HekiConfig,
     pub runtime: RuntimeProfile,
-    pub kb: EffectiveEcosystemKb,
-    pub soundness_kb: EffectiveSoundnessKb,
     pub layout: ModuleLayout,
+    pub catalogs: C,
 }
 
-impl ProjectEnv {
-    pub fn load(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
+pub struct Catalogs {
+    pub kb: EffectiveEcosystemKb,
+    pub soundness_kb: EffectiveSoundnessKb,
+}
+
+impl std::ops::Deref for ProjectEnv {
+    type Target = Catalogs;
+    fn deref(&self) -> &Catalogs {
+        &self.catalogs
+    }
+}
+
+/// Inputs to catalog materialization apart from the embedded data and target runtime.
+#[derive(Debug)]
+pub struct CatalogInputs {
+    overrides: Vec<EcosystemPatch>,
+    pytest: heki_kb::PytestSetup,
+}
+
+impl CatalogInputs {
+    fn new(root: &Path, cfg: &HekiConfig) -> Result<Self, ProjectError> {
+        let overrides = cfg
+            .ecosystem
+            .iter()
+            .map(EcosystemPatch::try_from)
+            .collect::<Result<_, _>>()?;
+        let pytest = heki_kb::PytestSetup {
+            declared: cfg
+                .declared
+                .iter()
+                .flat_map(heki_env::Declared::distributions)
+                .cloned()
+                .collect(),
+            discovery_open: heki_env::pytest_discovery_open(root),
+        };
+        Ok(Self { overrides, pytest })
+    }
+
+    fn ecosystem(&self) -> Result<EffectiveEcosystemKb, ProjectError> {
+        Ok(EffectiveEcosystemKb::load_builtin(&self.overrides)?.with_pytest(&self.pytest))
+    }
+}
+
+impl<C> ProjectEnv<C> {
+    fn with_catalogs<D>(self, catalogs: D) -> ProjectEnv<D> {
+        ProjectEnv {
+            root: self.root,
+            config_file: self.config_file,
+            cfg: self.cfg,
+            runtime: self.runtime,
+            layout: self.layout,
+            catalogs,
+        }
+    }
+}
+
+impl ProjectEnv<CatalogInputs> {
+    fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
         let root = opts.root();
         let config_file = opts.config_file_at(&root);
         let cfg = match (&config_file, opts.config_text) {
@@ -1016,8 +1156,7 @@ impl ProjectEnv {
                 .ok_or_else(|| ProjectError::TargetVersion(t.to_owned()))?,
             None => cfg.runtime_profile(),
         };
-        let kb = Self::catalog(&root, &cfg)?;
-        let soundness_kb = EffectiveSoundnessKb::load_builtin(runtime.python_version)?;
+        let catalog_inputs = CatalogInputs::new(&root, &cfg)?;
         let removed = opts.removed;
         let layout = ModuleLayout::detect_without(&root, &cfg, &|p| {
             removed.is_some_and(|r| r.contains(&display_path(p)))
@@ -1027,38 +1166,34 @@ impl ProjectEnv {
             config_file,
             cfg,
             runtime,
-            kb,
-            soundness_kb,
+            catalogs: catalog_inputs,
             layout,
         })
     }
 
-    /// How pytest runs the tests of the project at `root` ([`heki_kb::PytestSetup`]).
-    fn pytest_setup(root: &Path, cfg: &HekiConfig) -> heki_kb::PytestSetup {
-        heki_kb::PytestSetup {
-            declared: (cfg.declared.iter())
-                .flat_map(heki_env::Declared::distributions)
-                .cloned()
-                .collect(),
-            discovery_open: heki_env::pytest_discovery_open(root),
-        }
+    fn catalogs(&self) -> Result<Catalogs, ProjectError> {
+        Ok(Catalogs {
+            kb: self.catalogs.ecosystem()?,
+            soundness_kb: EffectiveSoundnessKb::load_builtin(self.runtime.python_version)?,
+        })
+    }
+}
+
+impl ProjectEnv {
+    pub fn load(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
+        let env = ProjectEnv::read(opts)?;
+        let catalogs = env.catalogs()?;
+        Ok(env.with_catalogs(catalogs))
     }
 
-    /// The ecosystem catalog of `cfg` for the project at `root`: heki's own, with the
-    /// configuration's `[[ecosystem]]` entries over it, under the project's pytest setup.
+    /// The project's ecosystem overrides and pytest setup applied to the built-in catalog.
     pub fn catalog(root: &Path, cfg: &HekiConfig) -> Result<EffectiveEcosystemKb, ProjectError> {
-        let overrides = cfg
-            .ecosystem
-            .iter()
-            .map(EcosystemPatch::try_from)
-            .collect::<Result<Vec<_>, _>>()?;
-        let kb = EffectiveEcosystemKb::load_builtin(&overrides)?;
-        Ok(kb.with_pytest(&Self::pytest_setup(root, cfg)))
+        CatalogInputs::new(root, cfg)?.ecosystem()
     }
 }
 
 /// A file that could not be read or parsed (the CLI exits with 2 after its report).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileError {
     /// Keyed like [`ParsedFile::path`].
     pub path: PathBuf,
@@ -1068,7 +1203,7 @@ pub struct FileError {
     pub kind: FileErrorKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FileErrorKind {
     Syntax,
     Unreadable,
@@ -1171,25 +1306,32 @@ impl std::fmt::Display for FileError {
     }
 }
 
-/// A discovered, parsed project.
-pub struct Project {
-    pub env: ProjectEnv,
+/// The sources a run discovered and the data it holds for each.
+pub struct Project<T = ParsedModule, C = Catalogs> {
+    pub env: ProjectEnv<C>,
     /// The paths discovery walked ([`ProjectOptions::paths`]).
     pub paths: Vec<PathBuf>,
-    pub files: Vec<ParsedFile>,
+    pub files: Vec<ProjectFile<T>>,
     pub errors: Vec<FileError>,
     /// The files of `errors` that heki could not read or parse: modules it knows nothing about.
     pub unread: Vec<UnreadModule>,
+    // A later parse error must interleave with read errors in discovery order. Display paths
+    // lose a leading "./", so sorting those paths would change the CLI's error order.
+    error_order: FxHashMap<PathBuf, usize>,
 }
 
-impl Project {
-    pub fn load(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
-        let env = ProjectEnv::load(opts)?;
+/// Decoded sources and their settings. Analysis materializes the catalog inputs on a miss.
+pub type ProjectSources<C = CatalogInputs> = Project<(), C>;
+
+impl ProjectSources {
+    /// Discover and decode the inputs once, before deciding whether they need analysis.
+    pub fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
+        let env = ProjectEnv::read(opts)?;
         let exclude = exclude_set(&env.cfg)?;
         let paths = opts.paths.to_vec();
-        let mut found = collect_files(&paths, &env.root, &exclude)?;
+        let mut found = discovered_files(&paths, &env.root, &exclude)?;
         if let Some(removed) = opts.removed {
-            found.retain(|p| !removed.contains(&display_path(p)));
+            found.retain(|f| !removed.contains(&display_path(&f.path)));
         }
         // An open document that is not on the disk yet belongs to the project as it will once
         // saved (`discovers`); its text is in `overrides`.
@@ -1197,36 +1339,50 @@ impl Project {
             let unsaved = overrides.keys().filter(|p| {
                 !p.exists() && paths.iter().any(|d| discovers(d, &env.root, &exclude, p))
             });
-            found.extend(unsaved.cloned());
-            found.sort();
+            found.extend(unsaved.map(|p| DiscoveredFile {
+                path: p.clone(),
+                rel: rel_posix(p, &env.root),
+            }));
+            found.sort_by(|a, b| a.path.cmp(&b.path));
         }
-        let results: Vec<Result<ParsedFile, FileError>> = found
-            .par_iter()
-            .map(|p| {
-                let source = match opts.overrides.and_then(|o| o.get(&display_path(p))) {
+        let results: Vec<Result<ProjectFile<()>, FileError>> = found
+            .into_par_iter()
+            .map(|f| {
+                let path = f.path;
+                let source = match opts.overrides.and_then(|o| o.get(&display_path(&path))) {
                     Some(text) => Ok(text.clone()),
-                    None => heki_ast::read_source(p).map_err(|e| FileError::unreadable(p, &e)),
+                    None => {
+                        heki_ast::read_source(&path).map_err(|e| FileError::unreadable(&path, &e))
+                    }
                 };
-                source.and_then(|source| {
-                    parse_source(
-                        p,
-                        &env.root,
-                        source,
-                        &env.layout,
-                        env.runtime,
-                        &env.cfg.test_files,
-                    )
+                source.map(|source| {
+                    ProjectFile::new(&path, f.rel, source, &env.layout, &env.cfg.test_files)
                 })
             })
             .collect();
+        let error_order = if results.iter().any(Result::is_err) {
+            results
+                .iter()
+                .enumerate()
+                .map(|(i, result)| {
+                    let path = match result {
+                        Ok(f) => &f.path,
+                        Err(e) => &e.path,
+                    };
+                    (path.clone(), i)
+                })
+                .collect()
+        } else {
+            FxHashMap::default()
+        };
         let mut files = Vec::new();
         let mut errors = Vec::new();
         let mut unread = Vec::new();
-        for (r, p) in results.into_iter().zip(&found) {
-            match r {
-                Ok(parsed) => files.push(parsed),
+        for result in results {
+            match result {
+                Ok(file) => files.push(file),
                 Err(e) => {
-                    unread.push(unread_module(p, &env.root, &env.layout));
+                    unread.push(unread_module(&e.path, &env.root, &env.layout));
                     errors.push(e);
                 }
             }
@@ -1237,7 +1393,87 @@ impl Project {
             files,
             errors,
             unread,
+            error_order,
         })
+    }
+
+    /// Parse the captured text, including when a file on disk has since changed.
+    pub fn parse(self) -> Result<Project, ProjectError> {
+        let catalogs = self.env.catalogs()?;
+        let runtime = self.env.runtime;
+        let mut syntax = Vec::new();
+        let mut project = self.with_catalogs(catalogs).map_files(|files| {
+            let parsed: Vec<_> = files.into_par_iter().map(|f| f.parse(runtime)).collect();
+            parsed
+                .into_iter()
+                .filter_map(|result| match result {
+                    Ok(file) => Some(file),
+                    Err(error) => {
+                        syntax.push(error);
+                        None
+                    }
+                })
+                .collect()
+        });
+        project.add_errors(syntax);
+        Ok(project)
+    }
+
+    /// Restore the syntax errors of these exact inputs. Decoding and read errors came from disk.
+    pub fn restore_syntax_errors(&mut self, syntax: &[FileError]) {
+        if !syntax.is_empty() {
+            let failed: FxHashSet<&Path> = syntax.iter().map(|e| e.path.as_path()).collect();
+            self.files.retain(|f| !failed.contains(f.path.as_path()));
+        }
+        self.add_errors(syntax.to_vec());
+    }
+}
+
+impl<T, C> Project<T, C> {
+    fn with_catalogs<D>(self, catalogs: D) -> Project<T, D> {
+        Project {
+            env: self.env.with_catalogs(catalogs),
+            files: self.files,
+            paths: self.paths,
+            errors: self.errors,
+            unread: self.unread,
+            error_order: self.error_order,
+        }
+    }
+
+    /// Only configuration, paths and source text are needed once the findings are known.
+    pub fn without_catalogs(self) -> Project<T, ()> {
+        self.with_catalogs(())
+    }
+
+    fn map_files<U>(
+        self,
+        map: impl FnOnce(Vec<ProjectFile<T>>) -> Vec<ProjectFile<U>>,
+    ) -> Project<U, C> {
+        Project {
+            env: self.env,
+            paths: self.paths,
+            files: map(self.files),
+            errors: self.errors,
+            unread: self.unread,
+            error_order: self.error_order,
+        }
+    }
+
+    fn add_errors(&mut self, errors: Vec<FileError>) {
+        let order = std::mem::take(&mut self.error_order);
+        if !errors.is_empty() {
+            self.errors.extend(errors);
+            if !order.is_empty() {
+                self.errors
+                    .sort_by_key(|e| order.get(&e.path).copied().unwrap_or(usize::MAX));
+            }
+            self.unread = self
+                .errors
+                .iter()
+                .map(|e| unread_module(&e.path, &self.env.root, &self.env.layout))
+                .collect();
+        }
     }
 
     /// Whether the file at a project-relative path (one that exists or not) is in what the
@@ -1264,7 +1500,7 @@ impl Project {
             return (vec![key.path.as_str()], true);
         }
         let members = key.members();
-        let listed: Vec<&ParsedFile> = (self.files.iter())
+        let listed: Vec<_> = (self.files.iter())
             .filter(|f| members.contains(f.module_name.as_str()))
             .collect();
         let found: FxHashSet<&str> = listed.iter().map(|f| f.module_name.as_str()).collect();
@@ -1281,6 +1517,34 @@ impl Project {
             let (files, all) = self.entry_files(key);
             (all || covered("")) && files.into_iter().all(&covered)
         }
+    }
+}
+
+impl Project {
+    pub fn load(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
+        Project::read(opts)?.parse()
+    }
+
+    /// Split off the analysis payloads when only the source text is needed for reporting.
+    pub fn into_sources(self) -> (ProjectSources<()>, Vec<ParsedModule>) {
+        let mut parsed = Vec::with_capacity(self.files.len());
+        let sources = self.map_files(|files| {
+            files
+                .into_iter()
+                .map(|f| f.map_analysis(|data| parsed.push(data)))
+                .collect()
+        });
+        (sources.without_catalogs(), parsed)
+    }
+
+    /// Distinct runtime imports whose possible targets a partial-project check must look up.
+    pub fn import_candidates(&self) -> Vec<[Option<String>; 2]> {
+        self.files
+            .iter()
+            .flat_map(imported_modules)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
 
     pub fn inputs(&self) -> Vec<ModuleInput<'_>> {
@@ -1303,7 +1567,7 @@ impl Project {
                 && cfg.test_files == self.env.cfg.test_files,
             "the module names, the parse and the test modules follow `src`, `target-version` and the pytest settings"
         );
-        self.env.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
+        self.env.catalogs.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
         Ok(std::mem::replace(&mut self.env.cfg, cfg))
     }
 
@@ -1626,7 +1890,7 @@ impl Indexed {
 }
 
 /// The path a baseline entry names for a file of `files`: relative to the project root.
-pub fn baseline_key(files: &[ParsedFile]) -> impl Fn(&Path) -> String + '_ {
+pub fn baseline_key<T>(files: &[ProjectFile<T>]) -> impl Fn(&Path) -> String + '_ {
     let rel: FxHashMap<&Path, &str> = files
         .iter()
         .map(|f| (f.path.as_path(), f.rel.as_str()))

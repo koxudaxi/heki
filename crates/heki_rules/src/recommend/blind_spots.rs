@@ -748,7 +748,7 @@ pub struct LeftOutFile {
 }
 
 impl LeftOutFile {
-    pub(super) fn read(project: &Project, path: PathBuf) -> Self {
+    pub(super) fn read<T, C>(project: &Project<T, C>, path: PathBuf) -> Self {
         let env = &project.env;
         let read = heki_ast::read_source(&path)
             .ok()
@@ -765,7 +765,7 @@ impl LeftOutFile {
             })
             .map(|f| LeftOutFacts {
                 names: definitions(&f).map(str::to_owned).collect(),
-                imports: f.semantic.imports,
+                imports: f.analysis.semantic.imports,
                 path: f.path,
                 rel: f.rel,
             });

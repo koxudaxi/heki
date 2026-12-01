@@ -6,7 +6,7 @@
 
 use crate::cache::{Cache, Command, Key, Printed};
 use crate::check::{
-    baseline_path, finish, load, selectors, shown_dir, shown_errors, shown_text,
+    baseline_path, finish, read, selectors, shown_dir, shown_errors, shown_text,
     warn_files_not_analyzed,
 };
 use crate::{AnalysisArgs, OutputFormat, RecommendArgs, RecommendFocus, ReportFormat};
@@ -26,24 +26,23 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let paths = CommandPaths::of(&args.paths);
-    let (project, current, snapshot) = load(
+    let (mut sources, current, snapshot) = read(
         &paths.analyzed,
         &args.analysis,
         &selectors(&args.analysis),
         OutputFormat::Full,
         None,
     )?;
-    warn_files_not_analyzed(&paths, &project, OutputFormat::Full);
-    let baseline = match baseline_path(&args.analysis, &project.env) {
+    warn_files_not_analyzed(&paths, &sources, OutputFormat::Full);
+    let baseline = match baseline_path(&args.analysis, &sources.env) {
         Some(path) => Some(RatchetBaseline::load(&path, heki_rules::reports_groups)?),
         None => None,
     };
-    let problems = crate::failure::of_files(&project.errors);
-    let surroundings = Surroundings::read(&project, &shown_text)?;
-    let cache = Cache::of(&args.cache, &project.env).map(|cache| {
+    let surroundings = Surroundings::read(&sources, &shown_text)?;
+    let cache = Cache::of(&args.cache, &sources.env).map(|cache| {
         let varies = varies(args, baseline.as_ref(), &surroundings);
         let key = Key::of(
-            &project,
+            &sources,
             &current,
             snapshot.as_ref(),
             &Command::Recommend { varies },
@@ -51,9 +50,14 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
         (cache, key)
     });
     let cached = (cache.as_ref()).and_then(|(cache, key)| cache.read::<Printed>(key));
-    let printed = match cached {
-        Some(printed) => printed,
+    let (printed, problems) = match cached {
+        Some(pack) => {
+            let printed = pack.restore(&mut sources);
+            (printed, crate::failure::of_files(&sources.errors))
+        }
         None => {
+            let project = sources.parse()?;
+            let errors = project.errors.clone();
             let analysis = Analysis {
                 project,
                 current,
@@ -63,9 +67,9 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
             };
             let printed = advise(args, &paths, analysis)?;
             if let Some((cache, key)) = &cache {
-                cache.write(key, &printed, OutputFormat::Full);
+                cache.write(key, &errors, &printed, OutputFormat::Full);
             }
-            printed
+            (printed, crate::failure::of_files(&errors))
         }
     };
     std::io::stdout().write_all(&printed.stdout)?;

@@ -9895,19 +9895,23 @@ fn the_names_a_module_getattr_serves_take_linear_steps() {
 }
 
 /// A module binding its `__getattr__` to the hook a factory of another module makes over a
-/// table of `n` factories, the hook handing the table's value to a function that tests it `n`
+/// table of `n` factories, with `n` unrelated module-level functions. The hook hands the table's
+/// value to a function that tests it `n`
 /// times against a class of data values before calling it, and a module basing a class on each
 /// name it serves and calling its waiting method.
 fn made_served_names(n: usize) -> Project {
     let p = Project::new(&format!("bounds_getattr_made_{n}"));
     p.write("pkg/__init__.py", "");
+    let unrelated: String = (0..n)
+        .map(|i| format!("def other_{i}():\n    return {i}\n\n"))
+        .collect();
     let tests: String = (0..n)
         .map(|_| "    if isinstance(entry, str):\n        raise ImportError(name)\n")
         .collect();
     p.write(
         "pkg/hooks.py",
         &format!(
-            "def _load(name, entry):\n{tests}    return entry()\n\n\ndef make_hook(table):\n    def module_getattr(name):\n        if name not in table:\n            raise AttributeError(name)\n        return _load(name, table[name])\n\n    return module_getattr\n"
+            "{unrelated}def _load(name, entry):\n{tests}    return entry()\n\n\ndef make_hook(table):\n    def module_getattr(name):\n        if name not in table:\n            raise AttributeError(name)\n        return _load(name, table[name])\n\n    return module_getattr\n"
         ),
     );
     let table: String = (0..n).map(|i| format!("\"T{i}\": _make, ")).collect();
