@@ -877,7 +877,7 @@ mod sentinel_copies;
 mod stale_reads;
 
 use allowed_examples::{AllowedExamples, contract_help, place_functions};
-pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest};
+pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example_digests};
 pub use kept_values::{kept_removals_in, lazy_setup_files};
 pub(crate) use lost_changes::mut119;
 pub(crate) use sentinel_copies::mut118;

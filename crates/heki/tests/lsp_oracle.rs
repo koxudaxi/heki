@@ -9240,6 +9240,11 @@ const STORE_MORE: &str = "from pkg.ledger import Ledger\nfrom pkg.model import R
 const SLIPS: &str = "from pkg.ledger import Receipt\n\n\nclass Slip(Receipt):\n    pass\n\n\ndef issue():\n    return Slip(1)\n";
 const STORE_ISSUING: &str = "from pkg.model import Registry, Vault\nfrom pkg.slips import Slip\n\n\nclass Store:\n    def put(self, r: Registry, x):\n        return x\n\n    def issue(self):\n        return Slip(2)\n";
 const STORE_NOT_ISSUING: &str = "from pkg.model import Registry, Vault\nfrom pkg.slips import Slip\n\n\nclass Store:\n    def put(self, r: Registry, x):\n        return x\n\n    def issue(self):\n        return 2 if Slip else 3\n";
+// A call of the call target `Ledger.post` outside the allowed callers, and the allowed `Store`
+// starting to call it by name.
+const PAYER: &str =
+    "from pkg.ledger import Ledger\n\n\ndef pay_out(l: Ledger):\n    return l.post(5)\n";
+const STORE_PAYING: &str = "from pkg.ledger import Ledger\nfrom pkg.model import Registry, Vault\nfrom pkg.slips import Slip\n\n\nclass Store:\n    def put(self, r: Registry, x):\n        return x\n\n    def issue(self):\n        return 2 if Slip else 3\n\n    def pay(self, l: Ledger):\n        return l.post(1)\n";
 // A write no path announces, whose help names `pkg.grow.grow`: its announcement comes from
 // `pkg.announce`.
 const CARELESS: &str =
@@ -9253,8 +9258,9 @@ const PURSE_READING: &str = "class Purse:\n    def __init__(self):\n        self
 const PURSE_USE: &str = "from pkg.purse import Purse\n\n\ndef poke(t: Purse):\n    t._Purse__count.append(1)\n\n\ndef peek(t: Purse):\n    return t._Purse__seal\n";
 
 /// The help of a contract report names the allowed functions of other files that do what it
-/// shows: a function starts and stops writing the target, a module with another one comes and
-/// goes, and a line added above one changes nothing the help names.
+/// shows: a function starts and stops writing the target, constructing a subclass of a call
+/// target, or calling a call target by name, a module with another one comes and goes, and a
+/// line added above one changes nothing the help names.
 fn steps_allowed_examples() -> Vec<Step> {
     vec![
         Step::new(
@@ -9303,6 +9309,21 @@ fn steps_allowed_examples() -> Vec<Step> {
             vec![save("pkg/store.py", STORE_NOT_ISSUING)],
         )
         .present(&[("pkg/slips.py", "MUT204")]),
+        Step::new(
+            "a module calls a call target outside the allowed callers",
+            vec![Action::Create("pkg/payer.py", PAYER.to_owned())],
+        )
+        .present(&[("pkg/payer.py", "MUT204")]),
+        Step::new(
+            "the allowed caller starts calling the target by name",
+            vec![save("pkg/store.py", STORE_PAYING)],
+        )
+        .present(&[("pkg/payer.py", "MUT204")]),
+        Step::new(
+            "the allowed caller stops calling it",
+            vec![save("pkg/store.py", STORE_NOT_ISSUING)],
+        )
+        .present(&[("pkg/payer.py", "MUT204")]),
         Step::new(
             "a module writes an invalidation target no path announces",
             vec![Action::Create("pkg/careless.py", CARELESS.to_owned())],

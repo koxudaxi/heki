@@ -49,8 +49,8 @@ pub use imp_rules::{
 pub use mut_rules::{
     CHAIN_RULES, ChainFacts, EXAMPLE_RULES, ExampleOwners, MemberName, SentinelTestKey,
     StaleWriteKey, chain_facts, class_member_names, deep_copy_files, example_digest,
-    family_readers, kept_removals_in, lazy_setup_files, reads_class_members, sentinel_tests_in,
-    stale_writes_by_file,
+    example_digests, family_readers, kept_removals_in, lazy_setup_files, reads_class_members,
+    sentinel_tests_in, stale_writes_by_file,
 };
 pub use selection::{
     EffectiveSelectors, RECOMMEND_HINT, RuleSelection, SelectionError, Selectors, heuristic_hint,
