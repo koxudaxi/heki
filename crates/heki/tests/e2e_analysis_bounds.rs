@@ -12188,3 +12188,51 @@ fn the_uses_of_many_lambdas_in_one_function_are_found_in_one_pass() {
         p
     });
 }
+
+/// A base with `n` subclasses, and `n` functions each reading a name the base lacks from a typed
+/// parameter.
+fn reads_of_an_absent_name_on_a_wide_family(n: usize) -> String {
+    let mut text =
+        String::from("class Base:\n    def poke(self) -> bool:\n        return True\n\n\n");
+    for i in 0..n {
+        text.push_str(&format!("class Sub{i}(Base):\n    pass\n\n\n"));
+    }
+    for i in 0..n {
+        text.push_str(&format!(
+            "def read{i}(b: Base) -> None:\n    b.absent\n\n\n"
+        ));
+    }
+    text
+}
+
+/// Whether a class family can have a name is decided once for the class and the name: a typed
+/// read of a name the class lacks does not walk the family again for each read site.
+#[test]
+fn many_reads_of_an_absent_name_on_a_wide_class_family_walk_the_family_once() {
+    check_linear(2000, |n| {
+        let p = Project::new(&format!("bounds_absent_reads_{n}"));
+        p.write("m.py", &reads_of_an_absent_name_on_a_wide_family(n));
+        p
+    });
+}
+
+/// A chain of `n` classes, each the base of the next, and one typed read of a name none has.
+fn read_of_an_absent_name_on_a_deep_chain(n: usize) -> String {
+    let mut text = String::from("class C0:\n    pass\n\n\n");
+    for i in 1..=n {
+        text.push_str(&format!("class C{i}(C{}):\n    pass\n\n\n", i - 1));
+    }
+    text.push_str("def read(x: C0) -> None:\n    x.absent\n");
+    text
+}
+
+/// A read of a name on the root of a long chain of subclasses visits each class of the chain
+/// once, not each class's whole MRO.
+#[test]
+fn a_read_of_an_absent_name_on_a_deep_class_chain_visits_each_class_once() {
+    check_linear(2000, |n| {
+        let p = Project::new(&format!("bounds_absent_chain_{n}"));
+        p.write("m.py", &read_of_an_absent_name_on_a_deep_chain(n));
+        p
+    });
+}

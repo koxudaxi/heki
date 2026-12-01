@@ -783,6 +783,9 @@ struct Owner {
     /// Heki knows nothing of the object's class ([`Extractor::unknown_class`] of `var`): a write
     /// heki cannot name is unresolved.
     unknown_class: bool,
+    /// The object's classes are heki's guess at its type ([`Extractor::guessed_classes`]), not
+    /// what a declaration or a check states.
+    guessed: bool,
 }
 
 /// Which classes a write under a name heki cannot read may add an attribute to
@@ -3184,7 +3187,14 @@ impl<'a> Extractor<'a> {
             reach: self.reach_of(var),
             var: Some(var),
             unknown_class: self.unknown_class(var),
+            guessed: self.guessed_classes(var),
         }
+    }
+
+    /// Whether the classes of `var` are heki's guess ([`crate::infer::Inferred::holds_guess`]):
+    /// a check narrowing it to others states them.
+    fn guessed_classes(&self, var: VarId) -> bool {
+        self.inferred.holds_guess(var) && self.val(var) == self.types.get(&var)
     }
 
     /// [`ArgOrigin::held`] of `var`: of an instance of one class whose type carries what its
@@ -7200,26 +7210,36 @@ impl<'a> Extractor<'a> {
     /// Read of attribute `attr` on the object `owner`, when it has a project class or is the
     /// class object of one (`Model.KIND`, `cls.KIND`, `kind.KIND` of a `kind: type[Model]`).
     fn typed_read(&mut self, owner: Owner, attr: &str, kind: ReadKind, span: Span) {
+        let project = self.cx.project;
+        // A read through classes heki guessed is one of those that may have the name; when none
+        // can, heki cannot tell the object's class. A declared class keeps the read: the
+        // declaration states what the object is.
+        let guessed = owner.guessed && !owner.typed_classes.is_empty();
+        let typed_classes: Vec<String> = (owner.typed_classes.into_iter())
+            .filter(|c| !guessed || project.may_have_attr(c, attr))
+            .collect();
+        let no_candidate = guessed && typed_classes.is_empty();
         if let Some(var) = owner.var {
-            self.unresolved_access(attr, Access::Read(kind), var, span);
+            if no_candidate || self.unknown_class(var) {
+                self.unresolved_access_site(attr, Access::Read(kind), var, span);
+            }
             if let Some((module, true)) = self.named_holder(var) {
                 let module = module.to_owned();
                 self.namespace_access(&module, attr, AccessKind::NamespaceRead(Some(kind)), span);
             }
         }
-        let val = owner.var.and_then(|v| self.val(v));
         // A read through a protocol declaring the attribute is one of every class implementing
         // it; the read contracts judge it by the protocol, the type the code reads it through.
         let protocol = (owner.var.and_then(|v| self.typed_protocol(v)))
             .filter(|p| self.cx.project.protocol_declares(p, attr));
-        let class_object = val
-            .and_then(|v| v.class_object(self.cx.project))
+        let class_object = (owner.var.and_then(|v| self.val(v)))
+            .and_then(|v| v.class_object(project))
             .map(str::to_owned);
         // A class object typed `type[P]` reads the attribute of the class implementing `P` it
         // is, judged by `P` as a read through an instance of `P` is (an instance's classes
         // hold `P` already).
         let implemented = (protocol.clone()).filter(|_| class_object.is_some());
-        let classes = owner.typed_classes.into_iter().map(|c| (c, false));
+        let classes = typed_classes.into_iter().map(|c| (c, false));
         let class_objects = class_object.into_iter().chain(implemented.clone());
         for (class, class_object) in classes.chain(class_objects.map(|c| (c, true))) {
             let through_protocol = protocol.as_ref().is_some_and(|p| *p != class);
@@ -7365,6 +7385,13 @@ impl<'a> Extractor<'a> {
     /// object `obj` holds, when a strict contract names it: the object counts as a parameter
     /// only when it is one on every path.
     fn unresolved_access(&mut self, name: &str, access: Access, obj: VarId, span: Span) {
+        if self.unknown_class(obj) {
+            self.unresolved_access_site(name, access, obj, span);
+        }
+    }
+
+    /// [`Self::unresolved_access`] on an object heki cannot tie to a class.
+    fn unresolved_access_site(&mut self, name: &str, access: Access, obj: VarId, span: Span) {
         let Some(c) = self.contracts else {
             return;
         };
@@ -7372,7 +7399,7 @@ impl<'a> Extractor<'a> {
             Access::Read(_) => c.unresolved_read(name),
             Access::Call => c.unresolved_call(name),
         };
-        if !named || !self.unknown_class(obj) {
+        if !named {
             return;
         }
         let obj_params = self.exact_param(obj);
@@ -7537,7 +7564,7 @@ impl<'a> Extractor<'a> {
             None => self.change_param_element(owner.var, owner.typed_classes.is_empty(), span),
         }
         for class in &owner.typed_classes {
-            let what = if adds.to(self.cx.project, class) {
+            let what = if adds.to(self.cx.project, class) && !self.restores_state(owner, class) {
                 Unresolved::Name(class.clone())
             } else {
                 Unresolved::Existing(class.clone())
@@ -7547,6 +7574,25 @@ impl<'a> Extractor<'a> {
         if owner.typed_classes.is_empty() && owner.unknown_class {
             self.unresolved_named(Unresolved::Anything, owner.var, (kind, span), name_param);
         }
+    }
+
+    /// Whether the function is the `__setstate__` of `class` storing into its own instance, and
+    /// every store under a name heki cannot read that the class's module makes is that method's
+    /// restore of what an instance held ([`resolver::ProjectDecls::restores_held_state`]): it puts back the
+    /// attributes an instance had when pickle or copy took the state, so it adds none.
+    fn restores_state(&self, owner: &Owner, class: &str) -> bool {
+        owner.is_self
+            && self
+                .key
+                .qualname
+                .strip_suffix(".__setstate__")
+                .is_some_and(|q| {
+                    class
+                        .strip_prefix(self.key.module.as_str())
+                        .and_then(|c| c.strip_prefix('.'))
+                        == Some(q)
+                })
+            && self.cx.project.restores_held_state(class)
     }
 
     /// The attribute of an object of unknown class whose container (or an entry of it, `true`)
@@ -12130,6 +12176,8 @@ fn joined_owner<'m>(inputs: impl IntoIterator<Item = Option<&'m Owner>>) -> Opti
                     return None;
                 }
                 f.reach = f.reach.join(o.reach);
+                // One input of declared classes states them for the joined object.
+                f.guessed &= o.guessed;
             }
         }
     }
