@@ -352,7 +352,7 @@ group = "legacy-sleeps"
   and of the [import cycle groups](#import-cycle-groups) an entry shrinks or splits to (when all
   the entries holding one name the same group). It never puts a new entry in a group, and drops
   a group left without entries. A version 4 file stays version 4 only while it has a group, and
-  becomes version 3 otherwise; a version 5 file stays version 5.
+  becomes version 3 otherwise; a version 5 or 6 file is written as version 6.
 - With `baseline-reasons = "required"`, every entry in no group is an error (exit code 1):
 
   ```toml
