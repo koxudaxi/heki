@@ -182,6 +182,7 @@ fn semantic_fixtures_all_tp_detected_and_no_tn() {
     let mut config = owners(&["Model.fields"], &["Store.*"]);
     // The fixtures live under `tests/`: turn the test-code relaxation off for them.
     config.lint.relax_async_in_tests = Some(false);
+    config.lint.relax_slowdown_in_tests = Some(false);
     config.lint.extend_select.push("MUT101".to_owned());
     let diags = check_with(&[("tests/semantic/fixtures.py", FIXTURES)], &config, &[]);
     let (tp, tn) = expectations(FIXTURES);
@@ -681,9 +682,11 @@ fn eff101_relaxations_and_eff105_opt_in() {
             .iter()
             .map(|d| (d.rule_code.as_str(), d.qualname.as_str()))
             .collect::<Vec<_>>(),
-        vec![("EFF101", "bad")],
+        vec![("EFF101", "bad"), ("EFF101", "test_something")],
         "{diags:#?}"
     );
+    // The same source in a test file: its functions are test code, and the relaxation skips them.
+    assert!(check_with(&[("test_app.py", EFF101_SRC)], &HekiConfig::default(), &[]).is_empty());
     let diags = check_with(
         &[("app.py", EFF101_SRC)],
         &HekiConfig::default(),
@@ -694,7 +697,14 @@ fn eff101_relaxations_and_eff105_opt_in() {
         .map(|d| (d.rule_code.as_str(), d.qualname.as_str()))
         .collect();
     got.sort();
-    assert_eq!(got, vec![("EFF101", "bad"), ("EFF105", "bad_fs")]);
+    assert_eq!(
+        got,
+        vec![
+            ("EFF101", "bad"),
+            ("EFF101", "test_something"),
+            ("EFF105", "bad_fs")
+        ]
+    );
 
     let mut config = HekiConfig::default();
     config.lint.relax_async_in_tests = Some(false);

@@ -864,10 +864,10 @@ fn a_package_holding_a_test_module_names_its_other_modules_one_by_one() {
 }
 
 #[test]
-fn a_module_defining_a_test_function_is_test_code_too() {
+fn only_a_test_file_is_test_code_not_a_module_defining_a_test_function() {
     let p = layers("recommend_contract_test_functions");
     // A Django-style `tests.py` (a test class's methods) in a package, and a `test_*` function
-    // in a module that would qualify alone.
+    // in a module that would qualify alone: the module is production code.
     p.write(
         "app/domain/tests.py",
         "from app.domain.rules import check\n\n\nclass RulesTests:\n    \
@@ -884,12 +884,7 @@ fn a_module_defining_a_test_function_is_test_code_too() {
         scopes_of(&report, "app.domain"),
         ["app.domain:*", "app.domain.rules:*"]
     );
-    // The package's own module is named too, and names none of the modules below it.
-    assert_eq!(scopes_of(&report, "lib"), ["lib:*", "lib.a:*", "lib.b:*"]);
-    assert!(
-        targets(&report).iter().all(|target| target != "lib.c"),
-        "{report:#}"
-    );
+    assert_eq!(scopes_of(&report, "lib"), ["lib:*", "lib.*:*"]);
 }
 
 #[test]

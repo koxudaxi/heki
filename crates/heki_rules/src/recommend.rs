@@ -441,21 +441,15 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let env = &discovery.project.env;
     let declared = crate::declared_contracts(env, &discovery.index, &current)?;
     let unmatched_entries = crate::unmatched_entries(env, &discovery.index, &current)?;
-    // Test code as `relax-async-in-tests` finds it: a test file, or a `test_*` function in any
-    // file.
+    // Test code as `relax-async-in-tests` finds it: the test files.
     let tests: FxHashSet<&Path> = (discovery.project.files.iter())
-        .filter(|f| {
-            let qualnames = f.ir.functions.iter().map(|g| g.qualname.as_str());
-            std::iter::once("")
-                .chain(qualnames)
-                .any(|q| heki_effect::code_kind::is_test_code(q, &f.rel, &env.cfg.test_files))
-        })
+        .filter(|f| heki_effect::code_kind::is_test_module(&f.rel, &env.cfg.test_files))
         .map(|f| f.path.as_path())
         .collect();
     let apart: FxHashSet<&Path> = (discovery.project.files.iter())
         .filter(|f| {
             tests.contains(f.path.as_path())
-                || blind_spots::Code::of(&f.rel, "", &env.cfg.test_files) != blind_spots::Code::Own
+                || blind_spots::Code::of(&f.rel, &env.cfg.test_files) != blind_spots::Code::Own
         })
         .map(|f| f.path.as_path())
         .collect();

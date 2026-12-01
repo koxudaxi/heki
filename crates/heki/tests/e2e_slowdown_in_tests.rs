@@ -1,6 +1,7 @@
 //! The rules that report slower code skip test code as pytest finds it (`relax-slowdown-in-tests`,
-//! on by default): a `test_*` function, a `test_*.py` file, a `conftest.py`, and a file the
-//! project's pytest settings name. `relax-slowdown-in-tests = false` reports them there too, a
+//! on by default): the functions of a `test_*.py` file, a `conftest.py`, a file under `tests/`, and
+//! a file the project's pytest settings name. A `test_*` function in any other file is production
+//! code. `relax-slowdown-in-tests = false` reports them there too, a
 //! rule that reports a bug is not affected, and production code is reported either way.
 
 mod common;
@@ -39,6 +40,15 @@ fn reported_files(name: &str, lint: &str, code: &str) -> BTreeSet<String> {
         "pkg/in_function.py",
         &format!("{}\n\n{BUG}", slow("test_concat")),
     );
+    p.write(
+        "pkg/stats.py",
+        &format!(
+            "class Series:\n    def test_causality(self, items):\n{}",
+            SLOW_BODY.replace("    ", "        ")
+        ),
+    );
+    p.write("tests/test_x.py", &slow("test_concat"));
+    p.write("examples/bench.py", &slow("test_concat"));
     let (status, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(status == 0 || status == 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
@@ -56,7 +66,12 @@ fn set(paths: &[&str]) -> BTreeSet<String> {
 fn a_slowdown_rule_is_silent_in_test_code_by_default() {
     assert_eq!(
         reported_files("slowdown_tests_default", "", "OPT101"),
-        set(&["pkg/prod.py"])
+        set(&[
+            "examples/bench.py",
+            "pkg/in_function.py",
+            "pkg/prod.py",
+            "pkg/stats.py"
+        ])
     );
 }
 
@@ -69,11 +84,14 @@ fn the_setting_reports_slowdown_in_test_code_too() {
             "OPT101"
         ),
         set(&[
+            "examples/bench.py",
             "pkg/checks_prod.py",
             "pkg/conftest.py",
             "pkg/in_function.py",
             "pkg/prod.py",
-            "pkg/test_prod.py"
+            "pkg/stats.py",
+            "pkg/test_prod.py",
+            "tests/test_x.py"
         ])
     );
 }

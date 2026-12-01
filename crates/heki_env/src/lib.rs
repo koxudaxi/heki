@@ -133,7 +133,7 @@ pub struct LintConfig {
     pub ignore: Vec<String>,
     pub severity: BTreeMap<String, Severity>,
     pub per_file_ignores: BTreeMap<String, Vec<String>>,
-    /// `EFF101` / `EFF105` / `EFF106` context relaxation for test code (`test_*` functions, `conftest.py`, and files under
+    /// `EFF101` / `EFF105` / `EFF106` context relaxation for test code (`test_*.py` and `*_test.py` files, `conftest.py`, and files under
     /// `tests/`). Defaults to `true`; set `false` to check test files (e.g. rule fixtures).
     pub relax_async_in_tests: Option<bool>,
     /// Whether the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the

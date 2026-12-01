@@ -683,7 +683,7 @@ fn groups(cx: &Cx<'_>, current: &RuleSelection) -> Found {
                     continue;
                 };
                 let param = u8::try_from(i).expect("at most 64 positions");
-                if heki_effect::code_kind::is_test_code(&key.qualname, &parsed.rel, cx.tests) {
+                if heki_effect::code_kind::is_test_module(&parsed.rel, cx.tests) {
                     left_out.test_code += 1;
                 } else if generated {
                     left_out.generated_files += 1;
@@ -1692,7 +1692,7 @@ fn reader_sites(cx: &Cx<'_>) -> ReaderSites {
     for (p, decls) in with_decls {
         let mut sites = 0;
         for f in &p.ir.functions {
-            if heki_effect::code_kind::is_test_code(&f.qualname, &p.rel, cx.tests) {
+            if heki_effect::code_kind::is_test_module(&p.rel, cx.tests) {
                 continue;
             }
             for inst in f.blocks.iter().flat_map(|b| &b.insts) {

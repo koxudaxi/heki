@@ -1917,9 +1917,9 @@ fn slowdown_in_test_code(
     tests: &heki_env::TestFiles,
 ) -> bool {
     find_rule(&d.rule_code).is_some_and(|r| r.consequence == Consequence::Slowdown)
-        && cx.unit(&d.path).is_some_and(|u| {
-            heki_effect::code_kind::is_test_code(&d.qualname, &u.input.rel_path, tests)
-        })
+        && cx
+            .unit(&d.path)
+            .is_some_and(|u| heki_effect::code_kind::is_test_module(&u.input.rel_path, tests))
 }
 
 /// The matchers of the contracts of `config`, for the roles functions have in them and in the
