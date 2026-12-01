@@ -1462,12 +1462,6 @@ pub struct ProjectShared {
     pub(crate) import_targets: OnceLock<heki_effect::imports::ImportTargets>,
 }
 
-impl std::fmt::Debug for ProjectShared {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProjectShared").finish_non_exhaustive()
-    }
-}
-
 impl ProjectShared {
     /// Judge the rules over the whole index of this state now, outside any check. The related
     /// places of the reports in the files of `units` take their lines from their text there,
