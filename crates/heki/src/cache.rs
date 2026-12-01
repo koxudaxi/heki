@@ -174,13 +174,14 @@ impl Cache {
     }
 
     fn try_write(&self, key: &Key, found: &Findings) -> std::io::Result<()> {
+        // The markers go only into a folder heki makes: in a folder that exists (the project
+        // root, a build folder) they would hide its files from Git, heki, and backups.
+        let made = !self.root.exists();
         let folder = self.folder();
         std::fs::create_dir_all(&folder)?;
-        for (name, text) in [(".gitignore", GITIGNORE), ("CACHEDIR.TAG", CACHEDIR_TAG)] {
-            let path = self.root.join(name);
-            if !path.exists() {
-                std::fs::write(path, text)?;
-            }
+        if made {
+            std::fs::write(self.root.join(".gitignore"), GITIGNORE)?;
+            std::fs::write(self.root.join("CACHEDIR.TAG"), CACHEDIR_TAG)?;
         }
         let body = serde_json::to_vec(found)?;
         let pack = self.pack(key);
@@ -188,7 +189,10 @@ impl Cache {
         // or the new one, never part of one.
         let aside = pack.with_extension(format!("pack.{}.tmp", std::process::id()));
         let sum = blake3::hash(&body);
-        std::fs::write(&aside, [&key.header(), sum.as_bytes(), &body].concat())?;
+        std::fs::write(
+            &aside,
+            [key.header().as_slice(), sum.as_bytes(), &body].concat(),
+        )?;
         std::fs::rename(&aside, &pack).inspect_err(|_| {
             let _ = std::fs::remove_file(&aside);
         })?;
@@ -203,17 +207,25 @@ fn prune(folder: &Path) {
     let mut packs: Vec<(SystemTime, u64, PathBuf)> = (std::fs::read_dir(folder).into_iter())
         .flatten()
         .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|e| e == "pack"))
+        // Only heki's own packs, named by a key: a `cache-dir` naming a folder that exists may
+        // hold other files.
+        .filter(|entry| {
+            let name = entry.file_name();
+            let key = name.to_str().and_then(|name| name.strip_suffix(".pack"));
+            key.is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
         .filter_map(|entry| {
             let meta = entry.metadata().ok()?;
             Some((meta.modified().ok()?, meta.len(), entry.path()))
         })
         .collect();
-    packs.sort_by(|a, b| b.0.cmp(&a.0));
-    let mut kept = 0;
-    for (i, (_, len, path)) in packs.iter().enumerate() {
-        kept += len;
-        if i >= MAX_PACKS || kept > MAX_BYTES {
+    packs.sort_by_key(|(written, _, _)| std::cmp::Reverse(*written));
+    let (mut kept, mut kept_bytes) = (0, 0);
+    for (_, len, path) in packs {
+        if kept < MAX_PACKS && kept_bytes + len <= MAX_BYTES {
+            kept += 1;
+            kept_bytes += len;
+        } else {
             let _ = std::fs::remove_file(path);
         }
     }

@@ -251,8 +251,8 @@ again and replaces the result.
 
 - `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
 - `heki clean` removes every `.heki_cache` folder in the current directory and below it.
-- The folder holds a `.gitignore` that ignores its contents and a `CACHEDIR.TAG` for backup
-  tools. Each result is written to a file aside and then renamed into place, so runs at the
+- A folder heki makes holds a `.gitignore` that ignores its contents and a `CACHEDIR.TAG` for
+  backup tools; a folder that already exists gets neither. Each result is written to a file aside and then renamed into place, so runs at the
   same time never read half a result; a damaged result, or one of another heki version, is
   ignored and written again. Each version folder keeps its 8 most recent results.
 - In CI, keep the folder between runs to reuse it, or leave it out: a run without it analyzes

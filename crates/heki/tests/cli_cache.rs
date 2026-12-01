@@ -106,6 +106,15 @@ fn the_folder_is_the_command_line_s_then_the_environment_s_then_the_configuratio
     );
     assert_eq!(packs(&p.dir.join("from-cli")).len(), 1);
     assert!(!p.dir.join("from-env-2").exists());
+    // A folder that exists gets no `.gitignore` or `CACHEDIR.TAG`: its own files stay visible
+    // to Git and to the next run.
+    for _ in 0..2 {
+        let run = check(&p.dir, &["--cache-dir", "."], &[]);
+        assert!(run.1.contains("EFF101"), "{run:?}");
+    }
+    assert_eq!(packs(&p.dir).len(), 1);
+    assert!(!p.dir.join(".gitignore").exists());
+    assert!(!p.dir.join("CACHEDIR.TAG").exists());
     assert!(!p.dir.join(".heki_cache").exists());
 }
 

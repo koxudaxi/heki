@@ -29,7 +29,7 @@ your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code.
 - [Fixes that keep behavior](https://heki.koxudaxi.dev/fixes/)
   - `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same.
 - [A single fast binary](https://heki.koxudaxi.dev/installation/)
-  - It has no Python dependencies and checks a 100,000-line project in a few seconds.
+  - It has no Python dependencies and checks a 100,000-line project in a few seconds; a run over unchanged files prints its [cached result](https://heki.koxudaxi.dev/configuration/#the-cache).
 - [CI, editors, and coding agents](https://heki.koxudaxi.dev/coding-agents/)
   - It runs in CI, in editors through its LSP server, and for coding agents as JSON. In [our agent runs](https://heki.koxudaxi.dev/coding-agents/#what-agents-did-with-heki-measurements), it found an N+1 query that had passed the tests, Ruff, and strict mypy.
 - [Optional contracts](https://heki.koxudaxi.dev/contracts/)
@@ -6319,8 +6319,8 @@ again and replaces the result.
 
 - `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
 - `heki clean` removes every `.heki_cache` folder in the current directory and below it.
-- The folder holds a `.gitignore` that ignores its contents and a `CACHEDIR.TAG` for backup
-  tools. Each result is written to a file aside and then renamed into place, so runs at the
+- A folder heki makes holds a `.gitignore` that ignores its contents and a `CACHEDIR.TAG` for
+  backup tools; a folder that already exists gets neither. Each result is written to a file aside and then renamed into place, so runs at the
   same time never read half a result; a damaged result, or one of another heki version, is
   ignored and written again. Each version folder keeps its 8 most recent results.
 - In CI, keep the folder between runs to reuse it, or leave it out: a run without it analyzes
@@ -6729,6 +6729,7 @@ Commands:
   init         Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
   skill        Experimental: install heki's Agent Skill where a coding agent reads skills
   version      Print the version of this heki, and with `--changelog` what this release changed
+  clean        Remove the caches of `heki check` (`.heki_cache` folders) in the current directory and below it
   help         Print this message or the help of the given subcommand(s)
 
 Options:
@@ -6854,6 +6855,16 @@ Options:
 
       --update-baseline
           Generate or shrink-update the Ratchet baseline file, from directories: the entries of files the paths leave out stay as they are
+
+  -n, --no-cache
+          Read and write no cache: analyze the project again, and keep nothing of the run
+          
+          [env: HEKI_NO_CACHE=]
+
+      --cache-dir <CACHE_DIR>
+          The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the project root)
+          
+          [env: HEKI_CACHE_DIR=]
 
       --watch
           Watch the directories given for file changes and re-run incrementally
@@ -7358,6 +7369,17 @@ Examples:
       show what the default answers would write, and write nothing
   heki init --yes --skill claude-code --agents-md
       the default answers, the Agent Skill for Claude Code, and a heki section in AGENTS.md
+```
+
+## `heki clean`
+
+```text
+Remove the caches of `heki check` (`.heki_cache` folders) in the current directory and below it
+
+Usage: heki clean
+
+Options:
+  -h, --help  Print help
 ```
 
 ## `heki skill install`

@@ -24,6 +24,7 @@ Commands:
   init         Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
   skill        Experimental: install heki's Agent Skill where a coding agent reads skills
   version      Print the version of this heki, and with `--changelog` what this release changed
+  clean        Remove the caches of `heki check` (`.heki_cache` folders) in the current directory and below it
   help         Print this message or the help of the given subcommand(s)
 
 Options:
@@ -149,6 +150,16 @@ Options:
 
       --update-baseline
           Generate or shrink-update the Ratchet baseline file, from directories: the entries of files the paths leave out stay as they are
+
+  -n, --no-cache
+          Read and write no cache: analyze the project again, and keep nothing of the run
+          
+          [env: HEKI_NO_CACHE=]
+
+      --cache-dir <CACHE_DIR>
+          The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the project root)
+          
+          [env: HEKI_CACHE_DIR=]
 
       --watch
           Watch the directories given for file changes and re-run incrementally
@@ -653,6 +664,17 @@ Examples:
       show what the default answers would write, and write nothing
   heki init --yes --skill claude-code --agents-md
       the default answers, the Agent Skill for Claude Code, and a heki section in AGENTS.md
+```
+
+## `heki clean`
+
+```text
+Remove the caches of `heki check` (`.heki_cache` folders) in the current directory and below it
+
+Usage: heki clean
+
+Options:
+  -h, --help  Print help
 ```
 
 ## `heki skill install`

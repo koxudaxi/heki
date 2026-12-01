@@ -2164,6 +2164,7 @@ writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
         let all = HekiConfig {
             target_version: Some(String::new()),
             required_version: Some(String::new()),
+            cache_dir: Some(PathBuf::new()),
             exclude: Some(Vec::new()),
             extend_exclude: Vec::new(),
             src: Some(Vec::new()),
