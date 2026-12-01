@@ -4295,13 +4295,7 @@ impl ProjectIndex {
         soundness: Option<&EffectiveSoundnessKb>,
         decls: &mut DeclPasses,
     ) -> (IncrementalUpdate, DeclKeys) {
-        // Another file owns the module name: its declarations stay the module's.
-        let masked = self.files.values().any(|f| {
-            f.module_name == input.module_name
-                && f.path != input.path
-                && module_precedence(&f.path) > module_precedence(&input.path)
-        });
-        let (changed, own) = if masked {
+        let (changed, own) = if self.masked(input) {
             (
                 DeclKeys::default(),
                 resolver::own_module_decls(input, kb, decls, true),
@@ -4310,7 +4304,47 @@ impl ProjectIndex {
             let (changed, own, reads) = resolver::update_module_decls(input, kb, decls);
             (changed, (own, reads))
         };
-        let file = summary::summarize_module(
+        let file = self.summarize_against(input, kb, soundness, decls, own);
+        (self.update_file(file), changed)
+    }
+
+    /// The summary [`Self::reanalyze_module_cached`] would give `input` when the declarations
+    /// hold the module's own already (a module whose text is unchanged, re-analyzed for what
+    /// its dependencies changed), computed without changing anything so that modules can be
+    /// summarized side by side; `None` when its declarations differ.
+    pub fn summarize_held(
+        &self,
+        input: &ModuleInput<'_>,
+        kb: &EffectiveEcosystemKb,
+        soundness: Option<&EffectiveSoundnessKb>,
+        decls: &DeclPasses,
+    ) -> Option<FileSummary> {
+        let own = if self.masked(input) {
+            resolver::own_module_decls(input, kb, decls, true)
+        } else {
+            resolver::held_module_decls(input, kb, decls)?
+        };
+        Some(self.summarize_against(input, kb, soundness, decls, own))
+    }
+
+    /// Another file owns the module name of `input`: its declarations stay the module's.
+    fn masked(&self, input: &ModuleInput<'_>) -> bool {
+        self.files.values().any(|f| {
+            f.module_name == input.module_name
+                && f.path != input.path
+                && module_precedence(&f.path) > module_precedence(&input.path)
+        })
+    }
+
+    fn summarize_against(
+        &self,
+        input: &ModuleInput<'_>,
+        kb: &EffectiveEcosystemKb,
+        soundness: Option<&EffectiveSoundnessKb>,
+        decls: &DeclPasses,
+        own: (Arc<ModuleDecls>, DeclKeys),
+    ) -> FileSummary {
+        summary::summarize_module(
             input,
             decls.completed(),
             kb,
@@ -4319,8 +4353,7 @@ impl ProjectIndex {
             true,
             self.contracts.as_deref(),
             self.opt_in,
-        );
-        (self.update_file(file), changed)
+        )
     }
 
     /// Update a single file's summary and report whether downstream callers are affected.

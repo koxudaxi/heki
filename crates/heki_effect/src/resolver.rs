@@ -43,8 +43,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::BuildHasher;
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 mod binding;
 mod chained_methods;
@@ -3374,11 +3374,62 @@ fn note(keys: &mut BTreeSet<String>, key: &str) {
     }
 }
 
-/// The keys analyses read while [`ProjectDecls::record`] runs.
+/// The keys analyses read while [`ProjectDecls::record`] runs. Each thread keeps its own
+/// recordings, so files checked side by side each get their own reads; a recording therefore
+/// runs no work on other threads.
 #[derive(Debug, Default)]
 struct Recorder {
-    on: AtomicBool,
-    keys: Mutex<Recorded>,
+    /// The recordings running on any thread: without one, a read looks up no thread's
+    /// recordings.
+    active: AtomicUsize,
+}
+
+thread_local! {
+    /// The recordings running on this thread, innermost last, by the address of their
+    /// recorder.
+    static RECORDINGS: RefCell<Vec<(usize, Recorded)>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Recorder {
+    fn id(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
+    /// Whether a recording of this recorder runs on this thread.
+    fn on(&self) -> bool {
+        self.with(|_| ()).is_some()
+    }
+
+    /// `f` on this thread's recording of this recorder, if one runs.
+    fn with<T>(&self, f: impl FnOnce(&mut Recorded) -> T) -> Option<T> {
+        if self.active.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        RECORDINGS.with_borrow_mut(|running| {
+            (running.iter_mut().rev())
+                .find(|(id, _)| *id == self.id())
+                .map(|(_, recorded)| f(recorded))
+        })
+    }
+
+    /// Put `with` in place of what this thread's running recording read so far.
+    fn swap(&self, with: Recorded) -> Recorded {
+        self.with(|recorded| std::mem::replace(recorded, with))
+            .expect("only called while a recording runs on this thread")
+    }
+
+    fn record<T>(&self, f: impl FnOnce() -> T) -> (T, Recorded) {
+        RECORDINGS.with_borrow_mut(|running| running.push((self.id(), Recorded::default())));
+        self.active.fetch_add(1, Ordering::SeqCst);
+        let out = f();
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        let recorded = RECORDINGS.with_borrow_mut(|running| {
+            let at = (running.iter().rposition(|(id, _)| *id == self.id()))
+                .expect("the recording this call pushed");
+            running.remove(at).1
+        });
+        (out, recorded)
+    }
 }
 
 /// What a recording has read so far.
@@ -3856,7 +3907,7 @@ impl ReadLog for ProjectDecls {
     type Reads = DeclKeys;
 
     fn recording(&self) -> bool {
-        self.recorder.on.load(Ordering::Relaxed)
+        self.recorder.on()
     }
 
     fn isolated<A>(&self, decide: impl FnOnce() -> A) -> (A, Arc<DeclKeys>) {
@@ -3898,25 +3949,13 @@ impl ProjectDecls {
     /// Run `f` and return, with its result, the keys it read of these declarations (through
     /// any lookup: names, classes and their hierarchies, functions, property names).
     pub fn record<T>(&self, f: impl FnOnce() -> T) -> (T, DeclKeys) {
-        self.recorder.on.store(true, Ordering::SeqCst);
-        let out = f();
-        self.recorder.on.store(false, Ordering::SeqCst);
-        let keys = std::mem::take(&mut *self.recorded()).into_keys();
-        (out, keys)
-    }
-
-    fn recorded(&self) -> MutexGuard<'_, Recorded> {
-        self.recorder
-            .keys
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        let (out, recorded) = self.recorder.record(f);
+        (out, recorded.into_keys())
     }
 
     /// Note a key read during [`Self::record`].
     fn read(&self, note: impl FnOnce(&mut DeclKeys)) {
-        if self.recorder.on.load(Ordering::Relaxed) {
-            note(&mut self.recorded().keys);
-        }
+        self.recorder.with(|recorded| note(&mut recorded.keys));
     }
 
     /// What differs in the derived indexes between `before` (an earlier version,
@@ -4054,9 +4093,9 @@ impl ProjectDecls {
         self.elsewhere = stores::Elsewhere::default();
         self.getattr_open.clear();
         // Maintenance, not a lookup of an analysis.
-        let recording = std::mem::replace(self.recorder.on.get_mut(), false);
+        let recording = std::mem::take(self.recorder.active.get_mut());
         self.build_indexes();
-        *self.recorder.on.get_mut() = recording;
+        *self.recorder.active.get_mut() = recording;
     }
 
     /// Clear the answers kept along the bases of classes: the MROs, the first definitions along
@@ -5408,7 +5447,7 @@ impl ProjectDecls {
         key: K,
         compute: impl FnOnce() -> T,
     ) -> T {
-        let recording = self.recorder.on.load(Ordering::Relaxed);
+        let recording = self.recorder.on();
         // An answer kept without its reads is computed again while recording, to record them.
         let shard = cache.shard(&key);
         let known = shard
@@ -5419,17 +5458,16 @@ impl ProjectDecls {
             .cloned();
         if let Some(known) = known {
             if let Some(reads) = known.reads.filter(|_| recording) {
-                self.recorded().replayed.push(reads);
+                self.replay(reads);
             }
             return known.value;
         }
         let (value, reads) = if recording {
             // What this computation reads, apart from what the recording read before.
-            let before = std::mem::take(&mut *self.recorded());
+            let before = self.recorder.swap(Recorded::default());
             let value = compute();
-            let mut recorded = self.recorded();
-            let reads = Arc::new(std::mem::replace(&mut *recorded, before).into_keys());
-            recorded.replayed.push(Arc::clone(&reads));
+            let reads = Arc::new(self.recorder.swap(before).into_keys());
+            self.replay(Arc::clone(&reads));
             (value, Some(reads))
         } else {
             (compute(), None)
@@ -5476,7 +5514,7 @@ impl ProjectDecls {
         &self,
         name: &CapacityOf,
     ) -> Option<(CapacityOf, Option<Arc<DeclKeys>>)> {
-        let recording = self.recorder.on.load(Ordering::Relaxed);
+        let recording = self.recorder.on();
         self.capacities
             .shard(name)
             .read()
@@ -5502,20 +5540,18 @@ impl ProjectDecls {
     /// Run `f`, and return with its result what it read of these declarations while recording
     /// (`None` when not recording), apart from what the recording read before.
     pub(crate) fn reads_of<T>(&self, f: impl FnOnce() -> T) -> (T, Option<DeclKeys>) {
-        if !self.recorder.on.load(Ordering::Relaxed) {
+        if !self.recorder.on() {
             return (f(), None);
         }
-        let before = std::mem::take(&mut *self.recorded());
+        let before = self.recorder.swap(Recorded::default());
         let out = f();
-        let reads = std::mem::replace(&mut *self.recorded(), before).into_keys();
+        let reads = self.recorder.swap(before).into_keys();
         (out, Some(reads))
     }
 
     /// Add what computing a kept answer read to the recording.
     pub(crate) fn replay(&self, reads: Arc<DeclKeys>) {
-        if self.recorder.on.load(Ordering::Relaxed) {
-            self.recorded().replayed.push(reads);
-        }
+        self.recorder.with(|recorded| recorded.replayed.push(reads));
     }
 
     /// What the classes whose stores an instance of `class` may hold record of `attr`
@@ -8962,21 +8998,68 @@ pub(crate) fn update_module_decls(
     passes: &mut DeclPasses,
 ) -> (DeclKeys, Arc<ModuleDecls>, DeclKeys) {
     let name = &input.module_name;
-    let structural = structural_decls(input, kb);
-    let restructured = passes.structural.module(name) != Some(&structural);
-    let before = restructured.then(|| passes.structural.indexes());
-    if restructured {
-        passes.structural.replace(structural.clone());
-    }
-    let (completed, reads) = complete_against(input, structural, &passes.structural, kb);
-    if passes.completed.module(name) == Some(&completed) {
-        return (DeclKeys::default(), Arc::new(completed), reads);
-    }
+    let (before, completed, reads) = match against_held(input, kb, passes) {
+        Against::Held(completed, reads) => {
+            return (DeclKeys::default(), Arc::new(completed), reads);
+        }
+        Against::Completed(completed, reads) => (None, completed, reads),
+        Against::Restructured(structural) => {
+            let before = passes.structural.indexes();
+            passes.structural.replace(structural.clone());
+            let (completed, reads) = complete_against(input, structural, &passes.structural, kb);
+            if passes.completed.module(name) == Some(&completed) {
+                return (DeclKeys::default(), Arc::new(completed), reads);
+            }
+            (Some(before), completed, reads)
+        }
+    };
     let completed = Arc::new(completed);
     let before_stores = passes.completed.completed_joins();
     passes.completed.replace(Arc::clone(&completed));
     let changed = passes.changed(name, before.as_ref(), &before_stores);
     (changed, completed, reads)
+}
+
+/// A module's declarations compared with the ones the passes hold.
+enum Against {
+    /// Both passes hold them: the completed declarations, with what completing them read.
+    Held(ModuleDecls, DeclKeys),
+    /// Pass 1 holds the structural declarations, the completed ones differ.
+    Completed(ModuleDecls, DeclKeys),
+    /// The structural declarations differ: completing them needs pass 1 updated first.
+    Restructured(ModuleDecls),
+}
+
+fn against_held(
+    input: &ModuleInput<'_>,
+    kb: &EffectiveEcosystemKb,
+    passes: &DeclPasses,
+) -> Against {
+    let name = &input.module_name;
+    let structural = structural_decls(input, kb);
+    if passes.structural.module(name) != Some(&structural) {
+        return Against::Restructured(structural);
+    }
+    let (completed, reads) = complete_against(input, structural, &passes.structural, kb);
+    if passes.completed.module(name) == Some(&completed) {
+        Against::Held(completed, reads)
+    } else {
+        Against::Completed(completed, reads)
+    }
+}
+
+/// A module's completed declarations and what completing them read, when they are the ones
+/// both passes hold ([`update_module_decls`] would change nothing): computed without updating
+/// the passes, so modules can be completed side by side.
+pub(crate) fn held_module_decls(
+    input: &ModuleInput<'_>,
+    kb: &EffectiveEcosystemKb,
+    passes: &DeclPasses,
+) -> Option<(Arc<ModuleDecls>, DeclKeys)> {
+    match against_held(input, kb, passes) {
+        Against::Held(completed, reads) => Some((Arc::new(completed), reads)),
+        Against::Completed(..) | Against::Restructured(_) => None,
+    }
 }
 
 /// A module's completed declarations against pass 1 without updating it (a `.pyi` stub next to
@@ -8992,8 +9075,7 @@ pub(crate) fn own_module_decls(
     let (completed, reads) = if track {
         complete_against(input, structural, &passes.structural, kb)
     } else {
-        // A recording turns on the one recorder of pass 1, and every thread reading pass 1
-        // then waits on its lock: modules completed side by side record nothing.
+        // Without `track` the completion records nothing.
         let completed = complete_decls(input, structural, &passes.structural, kb);
         (completed, DeclKeys::default())
     };

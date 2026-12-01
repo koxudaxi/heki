@@ -1751,35 +1751,39 @@ pub fn check_project(
     let guarded = selection
         .is_enabled("EFF117")
         .then(|| GuardedView::of(index, decls, extras.layout.root, &config.test_files));
-    let per_unit: Vec<Vec<Diagnostic>> = units
-        .par_iter()
-        .map(|u| {
-            let mut d = Vec::new();
-            if let Some(view) = &guarded {
-                eff_rules::eff117(&cx, view, u, &mut d);
-            }
-            eff_rules::eff118(&cx, u, &mut d);
-            project::exemption_without_reason(&cx, u, &mut d);
-            mut_rules::mut106(&cx, u, &mut d);
-            mut_rules::mut202(&cx, u, &readonly, &mut d);
-            mut_rules::mut119(&cx, u, &mut d);
-            eff_rules::eff102_103(&cx, u, &mut d);
-            eff_rules::eff106(&cx, u, &mut d);
-            eff_rules::eff107(&cx, u, &mut d);
-            eff_rules::eff109(&cx, u, &mut d);
-            eff_rules::eff110(&cx, u, &mut d);
-            eff_rules::eff112(&cx, u, &mut d);
-            eff_rules::eff114(&cx, u, &mut d);
-            eff_rules::eff115(&cx, u, &mut d);
-            eff_rules::eff116(&cx, u, &mut d);
-            eff_rules::eff202(&cx, &path_boundaries, u, &mut d);
-            data_rules::data101(&cx, u, &mut d);
-            opt_rules::opt(&cx, u, &opt_opts, &mut d);
-            opt_rules::opt112(&cx, u, &mut d);
-            opt_rules::opt113(&cx, u, &mut d);
-            d
-        })
-        .collect();
+    let check_unit = |u: &ModuleUnit<'_>| {
+        let mut d = Vec::new();
+        if let Some(view) = &guarded {
+            eff_rules::eff117(&cx, view, u, &mut d);
+        }
+        eff_rules::eff118(&cx, u, &mut d);
+        project::exemption_without_reason(&cx, u, &mut d);
+        mut_rules::mut106(&cx, u, &mut d);
+        mut_rules::mut202(&cx, u, &readonly, &mut d);
+        mut_rules::mut119(&cx, u, &mut d);
+        eff_rules::eff102_103(&cx, u, &mut d);
+        eff_rules::eff106(&cx, u, &mut d);
+        eff_rules::eff107(&cx, u, &mut d);
+        eff_rules::eff109(&cx, u, &mut d);
+        eff_rules::eff110(&cx, u, &mut d);
+        eff_rules::eff112(&cx, u, &mut d);
+        eff_rules::eff114(&cx, u, &mut d);
+        eff_rules::eff115(&cx, u, &mut d);
+        eff_rules::eff116(&cx, u, &mut d);
+        eff_rules::eff202(&cx, &path_boundaries, u, &mut d);
+        data_rules::data101(&cx, u, &mut d);
+        opt_rules::opt(&cx, u, &opt_opts, &mut d);
+        opt_rules::opt112(&cx, u, &mut d);
+        opt_rules::opt113(&cx, u, &mut d);
+        d
+    };
+    // A recording keeps its reads on its own thread (`ProjectDecls::record`): the units it
+    // checks run there, one after another.
+    let per_unit: Vec<Vec<Diagnostic>> = if cx.decls.recording() {
+        units.iter().map(check_unit).collect()
+    } else {
+        units.par_iter().map(check_unit).collect()
+    };
     out.extend(per_unit.into_iter().flatten());
     heki_diagnostics::sort_diagnostics(&mut out);
     // One report per access, rule, and target: the one kept stands for the contracts of both.
