@@ -1282,15 +1282,15 @@ fn report(
     } else {
         ExitCode::SUCCESS
     };
-    let code = finish(
+    let finished = finish(
         args.output_format,
         &failure::of_files(errors.iter().copied()),
         code,
-    )?;
+    );
     if touched.is_none() {
         unparsable_note(&errors, fmt);
     }
-    Ok(code)
+    finished
 }
 
 /// The last line of a run without `--touched` that met files that do not parse or decode, in every
