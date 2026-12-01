@@ -276,6 +276,13 @@ annotating it, the statement using it as `{v}`, and the calls that make the valu
 reports are not the use's), run the test, and check every difference it prints: a difference is a
 new gap, which goes to `GAPS` only with the fact it lacks, or a bug.
 
+## Check latency
+
+`python3 scripts/bench_check.py --heki target/release/heki` times `heki check .` on the project
+`scripts/check_memory.py` generates: with an empty cache, with nothing changed, and after an
+edit that adds a report, each the median of seven runs (`--runs`). Compare two binaries on one
+machine with the same `RAYON_NUM_THREADS`.
+
 ## Memory
 
 ```console

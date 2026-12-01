@@ -1510,6 +1510,11 @@ def versioned(obj: Versioned) -> None:
         unknown_receivers(&plain),
         names(&["module_hooks.<locals>.module_getattr"])
     );
+    let other = "async def _version_getattr(name):\n    return None\n";
+    for duplicate in [format!("{other}\n{HOOKS}"), format!("{HOOKS}\n{other}")] {
+        plain.write("pkg/hooks.py", &duplicate);
+        assert!(unknown_receivers(&plain).contains("versioned"));
+    }
     let mut files = base.to_vec();
     files.push(("rebind.py", rebind));
     let rebound = project("getattr_version_rebound", &files);

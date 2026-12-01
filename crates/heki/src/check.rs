@@ -17,9 +17,9 @@ use heki_diagnostics::{
 use heki_effect::ProjectIndex;
 use heki_env::{Docs, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries};
 use heki_rules::project::{
-    CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedFile, Project, ProjectEnv,
-    ProjectOptions, RulesRun, baseline_key, canonical, canonical_allowing_missing,
-    imports_left_out, paths_leave_out, rel_posix,
+    CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedModule, Project, ProjectEnv,
+    ProjectFile, ProjectOptions, ProjectSources, RulesRun, baseline_key, canonical,
+    canonical_allowing_missing, imports_left_out, paths_leave_out, rel_posix,
 };
 use heki_rules::{
     RuleSelection, SNAPSHOT_FILE, Selectors, SummarySnapshot, find_rule, fixes_unconditionally,
@@ -51,7 +51,10 @@ pub(crate) fn check_selectors(args: &CheckArgs) -> Selectors {
 }
 
 /// Rule selection of a run (the command line's `selectors` over the config).
-pub(crate) fn selection(selectors: &Selectors, project: &Project) -> Result<RuleSelection> {
+pub(crate) fn selection<T, C>(
+    selectors: &Selectors,
+    project: &Project<T, C>,
+) -> Result<RuleSelection> {
     Ok(RuleSelection::resolve(&project.env.cfg.lint, selectors)?)
 }
 
@@ -117,7 +120,18 @@ pub(crate) fn load(
     format: OutputFormat,
     overrides: Option<&FxHashMap<PathBuf, String>>,
 ) -> Result<(Project, RuleSelection, Option<SummarySnapshot>)> {
-    let project = Project::load(&ProjectOptions {
+    let (sources, selection, snapshot) = read(paths, analysis, selectors, format, overrides)?;
+    Ok((sources.parse()?, selection, snapshot))
+}
+
+fn read(
+    paths: &[PathBuf],
+    analysis: &AnalysisArgs,
+    selectors: &Selectors,
+    format: OutputFormat,
+    overrides: Option<&FxHashMap<PathBuf, String>>,
+) -> Result<(ProjectSources, RuleSelection, Option<SummarySnapshot>)> {
+    let project = Project::read(&ProjectOptions {
         paths,
         config: analysis.config.as_deref(),
         working_dir: None,
@@ -150,9 +164,9 @@ pub(crate) fn load_and_index(
 
 /// One analysis pass: the project, and what its analysis found.
 struct Analyzed {
-    project: Project,
-    /// The index the analysis built; none when the findings came from the cache.
-    index: Option<ProjectIndex>,
+    project: ProjectSources<()>,
+    /// Dropped between fix passes and left to the operating system when the final report exits.
+    analysis: Option<(ProjectIndex, Vec<ParsedModule>)>,
     found: Findings,
     /// The heuristic rules that did not run only because `lint.heuristic` is off.
     heuristic_off: usize,
@@ -177,38 +191,40 @@ impl Analyzed {
 }
 
 /// [`Analyzed`] for one pass. `overrides` holds the text a fix pass of `--fix` / `--diff` gives
-/// files. The analysis a run may report (without `overrides`, or the first pass of `--fix`) is the
-/// one a plain check reports: it judges the whole-run reports and writes its findings to the
-/// cache. Only the analysis without `overrides` takes its findings from the cache.
+/// files. A disk result with no applicable fixes also answers the first fix pass. A preview
+/// may read that result. Only a check of the files on disk, outside a preview, writes a pack.
 fn analyze(
     args: &CheckArgs,
     paths: &CommandPaths,
     overrides: Option<&FxHashMap<PathBuf, String>>,
 ) -> Result<Analyzed> {
-    let (project, selection, snapshot) = load(
+    let (mut sources, selection, snapshot) = read(
         &paths.analyzed,
         &args.analysis,
         &check_selectors(args),
         args.output_format,
         overrides,
     )?;
-    // `check --fix` reports its first pass when no fix applies; `--diff` is a preview that
-    // writes nothing.
-    let reportable = overrides.is_none_or(|o| o.is_empty() && !args.diff);
-    let judges_unmatched = reportable && judges_unmatched(&project)?;
-    let cache = (reportable.then(|| Cache::of(args, &project.env)).flatten()).map(|cache| {
-        let key = Key::of(&project, &selection, snapshot.as_ref(), judges_unmatched);
-        (cache, key)
-    });
-    let touched = Touched::of_run(args, paths, &project)?;
+    let reported = overrides.is_none();
+    let judges_unmatched = reported && judges_unmatched(&sources)?;
+    let cache = overrides
+        .is_none()
+        .then(|| Cache::of(args, &sources.env))
+        .flatten()
+        .map(|cache| {
+            let key = Key::of(&sources, &selection, snapshot.as_ref(), judges_unmatched);
+            (cache, key)
+        });
     let heuristic_off = selection.heuristic_off().len();
     let snapshot_used = snapshot.is_some();
-    let reads_cache = overrides.is_none();
-    let cached = (cache.as_ref().filter(|_| reads_cache)).and_then(|(cache, key)| cache.read(key));
-    if let Some(found) = cached {
+    if let Some(found) = cache.as_ref().and_then(|(cache, key)| cache.read(key))
+        && (!(args.fix || args.diff) || !found.diags.iter().any(|d| applicable(d, args)))
+    {
+        sources.restore_syntax_errors(&found.syntax_errors);
+        let touched = Touched::of_run(args, paths, &sources)?;
         return Ok(Analyzed {
-            project,
-            index: None,
+            project: sources.without_catalogs(),
+            analysis: None,
             found,
             hidden: Vec::new(),
             heuristic_off,
@@ -217,9 +233,13 @@ fn analyze(
             touched,
         });
     }
+    let project = sources.parse()?;
+    let touched = Touched::of_run(args, paths, &project)?;
     let indexed = Indexed::build(project, selection, snapshot, Facts::Check)?;
     let (found, hidden) = find(args, &indexed, judges_unmatched)?;
-    if let Some((cache, key)) = &cache {
+    if let Some((cache, key)) = &cache
+        && !args.diff
+    {
         cache.write(key, &found, args.output_format);
     }
     let Indexed {
@@ -228,9 +248,10 @@ fn analyze(
         selection,
         ..
     } = indexed;
+    let (project, parsed) = project.into_sources();
     Ok(Analyzed {
         project,
-        index: Some(index),
+        analysis: Some((index, parsed)),
         found,
         hidden,
         heuristic_off,
@@ -268,7 +289,21 @@ fn find(
         .then(|| heki_rules::unmatched_entries(env, &indexed.index, &indexed.selection))
         .transpose()?;
     let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
+    let project = &indexed.project;
+    let syntax_errors = project
+        .errors
+        .iter()
+        .filter(|e| e.kind == heki_rules::project::FileErrorKind::Syntax)
+        .cloned()
+        .collect();
+    let imports = if project.covered()("") {
+        Vec::new()
+    } else {
+        project.import_candidates()
+    };
     let found = Findings {
+        syntax_errors,
+        imports,
         diags,
         withheld,
         unused_decorators,
@@ -282,7 +317,7 @@ fn find(
 /// (`lint.unmatched-contract-entries`): always when the key is set, and by default in a run over
 /// the whole project only, since an entry naming code in a file the paths leave out would look
 /// unmatched.
-fn judges_unmatched(project: &Project) -> Result<bool> {
+fn judges_unmatched<T, C>(project: &Project<T, C>) -> Result<bool> {
     let configured = project.env.cfg.lint.unmatched_contract_entries;
     let reported = configured.unwrap_or_default() != UnmatchedEntries::Ignore;
     Ok(reported && (configured.is_some() || analyzes_whole_project(project)?))
@@ -376,7 +411,7 @@ pub(crate) fn shown_failures<'a>(
 /// compares every report, it shows every regression, and without one it counts the failing
 /// reports it does not show ([`Touched::failing_not_shown`]).
 pub(crate) struct Touched {
-    /// Keyed like [`ParsedFile::path`], as reports name files.
+    /// Keyed like [`ProjectFile::path`], as reports name files.
     files: FxHashSet<PathBuf>,
     /// A named path is a file whose change can move any report ([`project_wide_files`]): the
     /// run shows every report, and still rewrites only `files`.
@@ -394,10 +429,10 @@ impl Touched {
     /// when both are empty; `wide` are the files whose change can move any report. Paths are
     /// compared as the file system resolves them, so `./a.py`, an absolute path, and a link name
     /// the same file.
-    pub(crate) fn of(
+    pub(crate) fn of<T, C>(
         touched: &[PathBuf],
         files: &[PathBuf],
-        project: &Project,
+        project: &Project<T, C>,
         wide: &[PathBuf],
     ) -> Option<Self> {
         if touched.is_empty() && files.is_empty() {
@@ -459,10 +494,10 @@ impl Touched {
     /// that names no analyzed file stops the run when [`unmatched_paths`] is an error, before it
     /// prints a report, a diff, or a prompt, or rewrites a file: a gate given a wrong path would
     /// pass on nothing. Otherwise [`Self::warn`] names it.
-    pub(crate) fn of_run(
+    pub(crate) fn of_run<T, C>(
         args: &CheckArgs,
         paths: &CommandPaths,
-        project: &Project,
+        project: &Project<T, C>,
     ) -> Result<Option<Self>> {
         let wide = project_wide_files(&args.analysis, &project.env);
         let touched = Self::of(&args.touched, &paths.files, project, &wide);
@@ -674,7 +709,7 @@ fn fix_in_memory(args: &CheckArgs, paths: &CommandPaths) -> Result<FixRun> {
     let mut passes = 0;
     let mut refused: Vec<String> = Vec::new();
     let last = loop {
-        let a = analyze(args, paths, Some(&overrides))?;
+        let a = analyze(args, paths, (!overrides.is_empty()).then_some(&overrides))?;
         let by_path;
         (by_path, not_touched) =
             fixes_to_apply(&a.found.diags, a.touched.as_ref(), &|d| applicable(d, args));
@@ -853,10 +888,12 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         crate::suppressed::write(path, &analyzed.hidden, &analyzed.project, touched)?;
     }
     let code = report(args, &analyzed, diags, &styles)?;
-    let Analyzed { project, index, .. } = analyzed;
+    let Analyzed {
+        project, analysis, ..
+    } = analyzed;
     // The process ends here: freeing the index and the parsed files one allocation at a time
     // would only cost time.
-    std::mem::forget(index);
+    std::mem::forget(analysis);
     std::mem::forget(project);
     let refused: Vec<Problem> = refused.iter().map(Problem::new).collect();
     finish(args.output_format, &refused, code)
@@ -910,7 +947,7 @@ fn write_fixed(files: &[FixedFile]) -> Result<(usize, usize, Vec<FileError>)> {
 
 /// The Ratchet baseline a run compares its reports with: `--baseline`, else the `baseline` of
 /// the configuration, relative to the project root.
-pub(crate) fn baseline_path(analysis: &AnalysisArgs, env: &ProjectEnv) -> Option<PathBuf> {
+pub(crate) fn baseline_path<C>(analysis: &AnalysisArgs, env: &ProjectEnv<C>) -> Option<PathBuf> {
     analysis
         .baseline
         .clone()
@@ -922,7 +959,7 @@ pub(crate) fn baseline_path(analysis: &AnalysisArgs, env: &ProjectEnv) -> Option
 /// snapshot `--snapshot` names, and the Ratchet baseline.
 /// `--watch` reloads the whole workspace when one changes, and naming one in `--touched` or
 /// PATHS selects every report.
-pub(crate) fn project_wide_files(analysis: &AnalysisArgs, env: &ProjectEnv) -> Vec<PathBuf> {
+pub(crate) fn project_wide_files<C>(analysis: &AnalysisArgs, env: &ProjectEnv<C>) -> Vec<PathBuf> {
     let root = &env.root;
     let mut files: Vec<PathBuf> = (heki_lsp::CONFIG_FILES.iter())
         .map(|n| root.join(n))
@@ -1256,7 +1293,7 @@ fn report(
     let unmatched_entries = report_unmatched_entries(args, analyzed);
     let unused_allowances = report_unused_allowances(args, analyzed)?;
     let unused_decorators = report_unused_decorators(args, analyzed)?;
-    note_imports_left_out(project, fmt)?;
+    note_imports_left_out(project, &analyzed.found.imports, fmt)?;
     let errors = Touched::errors(touched, &project.errors, fmt);
     let fail_on = fail_on(args, &project.env.cfg.lint);
     let mut not_shown = 0;
@@ -1271,14 +1308,19 @@ fn report(
     fold_root_causes(&mut diags);
     // Every format prints the paths `--diff` prints.
     show_paths(&mut diags);
-    let by_shown: FxHashMap<PathBuf, (&ParsedFile, LineIndex)> = project
-        .files
-        .iter()
-        .map(|p| (shown_path(&p.path), (p, LineIndex::from_source(&p.source))))
-        .collect();
-    // A file that did not parse is read again for the line of its syntax error.
+    let by_shown = std::cell::LazyCell::new(|| {
+        project
+            .files
+            .iter()
+            .map(|f| (shown_path(&f.path), (&f.source, std::cell::OnceCell::new())))
+            .collect::<FxHashMap<_, _>>()
+    });
+    // Syntax errors have no analyzed source; the renderer can still show their physical line.
     let source_line = |p: &Path, line: u32| match by_shown.get(p) {
-        Some((f, lines)) => lines.line_text(&f.source, line).map(str::to_owned),
+        Some((source, lines)) => lines
+            .get_or_init(|| LineIndex::from_source(source))
+            .line_text(source, line)
+            .map(str::to_owned),
         None => heki_diagnostics::file_line(p, line),
     };
     let failures = shown_failures(errors.iter().copied());
@@ -1438,7 +1480,7 @@ fn report_unused_decorators(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
     if analyzed.found.unused_decorators.is_empty() || !analyzes_whole_project(&analyzed.project)? {
         return Ok(false);
     }
-    let files: FxHashMap<&Path, &ParsedFile> = (analyzed.project.files.iter())
+    let files: FxHashMap<&Path, &ProjectFile<_>> = (analyzed.project.files.iter())
         .map(|f| (f.path.as_path(), f))
         .collect();
     let found = (analyzed.found.unused_decorators.iter())
@@ -1458,7 +1500,7 @@ fn report_unused_decorators(args: &CheckArgs, analyzed: &Analyzed) -> Result<boo
 /// Whether the run analyzes every Python file of the project: its paths leave none out, and
 /// the census of the files saw every entry below the root (one that stops at its cap or at an
 /// entry it cannot read may have missed a file the paths leave out).
-fn analyzes_whole_project(project: &Project) -> Result<bool> {
+fn analyzes_whole_project<T, C>(project: &Project<T, C>) -> Result<bool> {
     let (left_out, complete) = paths_leave_out(project, 1, recommend::MAX_CENSUS_ENTRIES)?;
     Ok(left_out.is_empty() && complete)
 }
@@ -1466,8 +1508,12 @@ fn analyzes_whole_project(project: &Project) -> Result<bool> {
 /// Note the project modules the analyzed files import and the paths of the run leave out
 /// ([`imports_left_out`]): reports that need their code are missing, and an exact report may
 /// not hold for the project.
-fn note_imports_left_out(project: &Project, format: OutputFormat) -> Result<()> {
-    let left_out = imports_left_out(project, recommend::MAX_CENSUS_ENTRIES)?;
+fn note_imports_left_out(
+    project: &ProjectSources<()>,
+    imports: &[[Option<String>; 2]],
+    format: OutputFormat,
+) -> Result<()> {
+    let left_out = imports_left_out(project, recommend::MAX_CENSUS_ENTRIES, imports)?;
     if left_out.is_empty() {
         return Ok(());
     }

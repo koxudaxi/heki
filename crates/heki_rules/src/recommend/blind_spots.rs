@@ -766,7 +766,7 @@ fn python_files<'p>(project: &'p Project, left_out: &[PathBuf]) -> Vec<TreeFile<
                 tree.push(TreeFile {
                     path: Cow::Owned(f.path),
                     rel: Cow::Owned(f.rel),
-                    read: Read::LeftOut(f.semantic.imports, names),
+                    read: Read::LeftOut(f.analysis.semantic.imports, names),
                 });
             }
             None => unread.push(TreeFile {

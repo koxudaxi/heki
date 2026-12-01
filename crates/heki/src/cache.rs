@@ -8,9 +8,10 @@ use heki_diagnostics::Diagnostic;
 use heki_rules::SummarySnapshot;
 use heki_rules::allowance_uses::UnusedAllowance;
 use heki_rules::exempted::DecoratorAt;
-use heki_rules::project::{Project, ProjectEnv};
+use heki_rules::project::{CatalogInputs, FileError, ProjectEnv, ProjectSources};
 use heki_rules::selection::RuleSelection;
 use heki_rules::unmatched::UnmatchedEntry;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,7 +23,7 @@ pub(crate) const CACHE_DIR_NAME: &str = ".heki_cache";
 
 /// The version of the pack format, and the name of the folder that holds its packs: raised
 /// whenever the header or [`Findings`] change.
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 
 const MAGIC: &[u8] = b"HEKICACHE";
 
@@ -39,6 +40,10 @@ const GITIGNORE: &str = "# Automatically created by heki.\n*\n";
 /// act on it.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Findings {
+    /// Syntax errors found while parsing the decoded sources that made this key.
+    pub syntax_errors: Vec<FileError>,
+    /// Import candidates whose targets may be outside a partial run's paths.
+    pub imports: Vec<[Option<String>; 2]>,
     /// The diagnostics after inline suppressions.
     #[serde(with = "heki_diagnostics::stored")]
     pub diags: Vec<Diagnostic>,
@@ -61,8 +66,7 @@ pub(crate) struct Key {
     /// Python version, the source roots, the summary snapshot, the working directory, and PATHS:
     /// the pack's name.
     run: blake3::Hash,
-    /// Every analyzed file's path, module, and content, and the files heki could not read or
-    /// parse.
+    /// Every analyzed file's path, module, and content, and the files heki could not decode or read.
     files: blake3::Hash,
 }
 
@@ -70,7 +74,7 @@ impl Key {
     /// The key of the analysis of `project` with `selection` and `snapshot`, judging the contract
     /// entries that match nothing or not.
     pub(crate) fn of(
-        project: &Project,
+        project: &ProjectSources,
         selection: &RuleSelection,
         snapshot: Option<&SummarySnapshot>,
         judges_unmatched: bool,
@@ -82,7 +86,7 @@ impl Key {
             .and_then(std::fs::metadata)
             .map(|m| (m.len(), m.modified().ok()));
         let run = format!(
-            "{FORMAT_VERSION}|{}|{build:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{selection:?}|{snapshot:?}|{judges_unmatched}",
+            "{FORMAT_VERSION}|{}|{build:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{selection:?}|{snapshot:?}|{judges_unmatched}",
             env!("CARGO_PKG_VERSION"),
             std::env::current_dir().ok(),
             project.paths,
@@ -91,20 +95,29 @@ impl Key {
             env.cfg,
             env.runtime,
             env.layout,
-            env.kb.digest,
+            env.catalogs,
+            heki_kb::builtin_digest(),
         );
+        let digests: Vec<_> = project
+            .files
+            .par_iter()
+            .map(|f| {
+                let mut file = blake3::Hasher::new();
+                for part in [
+                    f.path.as_os_str().as_encoded_bytes(),
+                    f.rel.as_bytes(),
+                    f.module_name.as_bytes(),
+                    f.source.as_bytes(),
+                ] {
+                    file.update(&(part.len() as u64).to_le_bytes()).update(part);
+                }
+                file.update(&[u8::from(f.is_package), u8::from(f.root_is_package)]);
+                file.finalize()
+            })
+            .collect();
         let mut files = blake3::Hasher::new();
-        for f in &project.files {
-            let module = format!(
-                "{:?}|{}|{}|{}|{}|{}|",
-                f.path,
-                f.rel,
-                f.module_name,
-                f.is_package,
-                f.root_is_package,
-                f.source.len()
-            );
-            files.update(module.as_bytes()).update(f.source.as_bytes());
+        for digest in digests {
+            files.update(digest.as_bytes());
         }
         files.update(format!("{:?}|{:?}", project.errors, project.unread).as_bytes());
         Self {
@@ -135,7 +148,7 @@ impl Cache {
     /// `cache-dir` of the configuration, relative to the project root, else `.heki_cache` in the
     /// project root. None with `--no-cache` (or `HEKI_NO_CACHE`), and for the runs that write what
     /// their analysis did (`--report-suppressed`, `--walk-steps`).
-    pub(crate) fn of(args: &CheckArgs, env: &ProjectEnv) -> Option<Self> {
+    pub(crate) fn of(args: &CheckArgs, env: &ProjectEnv<CatalogInputs>) -> Option<Self> {
         let used = !args.no_cache && args.report_suppressed.is_none() && args.walk_steps.is_none();
         let root = (args.cache_dir.clone())
             .or_else(|| env.cfg.cache_dir.as_ref().map(|dir| env.root.join(dir)))
