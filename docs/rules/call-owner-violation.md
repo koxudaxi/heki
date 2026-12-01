@@ -120,7 +120,7 @@ lambda, or a comprehension nested in a function names what the function binds to
 (a local import), at the name.
 
 With `references = "calls-and-bases"`, a class statement naming a class target among its bases
-counts too ("`<module>` subclasses `pkg.core.Base`"): the class it makes holds the base, and
+counts too ("`Child` subclasses `pkg.core.Base`"): the class it makes holds the base, and
 constructing it runs the base's initialization unless it overrides it. A base is a positional
 argument of the class statement whose value is the class where the statement runs (`Base`,
 `core.Base`, `Base[int]`, also through an import alias, a local alias, or a closure cell holding
