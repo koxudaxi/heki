@@ -448,8 +448,15 @@ impl Touched {
                     .iter()
                     .map(|e| (&e.path, rel_posix(&e.path, root))),
             );
+        // The ignore files decide which files are analyzed, at any directory level.
+        let ignore_file = |p: &PathBuf| {
+            let name = p.file_name().and_then(|n| n.to_str());
+            name.is_some_and(|n| heki_rules::project::IGNORE_FILES.contains(&n))
+                && p.starts_with(canonical(root).unwrap_or_else(|_| root.clone()))
+        };
         let mut found: FxHashSet<PathBuf> = (wide.iter())
             .filter_map(|p| canonical(p).ok())
+            .chain(wanted.iter().filter(|p| ignore_file(p)).cloned())
             .filter(|p| wanted.contains(p))
             .collect();
         let every_report = !found.is_empty();
@@ -987,7 +994,8 @@ pub(crate) fn baseline_path<C>(analysis: &AnalysisArgs, env: &ProjectEnv<C>) -> 
         .or_else(|| env.cfg.baseline.as_ref().map(|b| env.root.join(b)))
 }
 
-/// The files whose change can move any report: the configuration files at the project root
+/// The files whose change can move any report: the ignore files (`heki_rules::project::IGNORE_FILES`,
+/// at any directory level of the project; [`Touched::of`] matches them by name), the configuration files at the project root
 /// (`heki_lsp::CONFIG_FILES`, with the default summary snapshot), the `pyproject.toml` of each
 /// workspace member (they decide the packages other members' calls resolve to), `--config`, the summary
 /// snapshot `--snapshot` names, and the Ratchet baseline.

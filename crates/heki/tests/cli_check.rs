@@ -1553,6 +1553,39 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
     }
 }
 
+#[test]
+fn touching_an_ignore_file_reports_the_files_it_newly_includes() {
+    // `.gitignore` is read in a Git working tree only; the others at every directory level.
+    for (ignore, pattern) in [
+        (".hekiignore", "app/jobs.py"),
+        (".gitignore", "app/jobs.py"),
+        (".ignore", "app/jobs.py"),
+        ("app/.hekiignore", "jobs.py"),
+    ] {
+        let p = touched_project("touched_ignore_file");
+        let init = std::process::Command::new("git")
+            .arg("init")
+            .arg("--quiet")
+            .current_dir(&p.dir)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let concise =
+            |extra: &[&str]| p.heki(&[&["--output-format", "concise"][..], extra].concat());
+        p.write(ignore, &format!("{pattern}\n"));
+        let (_, stdout, stderr) = concise(&[]);
+        assert!(!stdout.contains("jobs.py"), "{ignore}: {stdout}{stderr}");
+        // The exclusion is removed: the file is analyzed and its report shows.
+        p.write(ignore, "");
+        let (code, stdout, stderr) = concise(&["--touched", ignore]);
+        assert_eq!(code, 1, "{ignore}: {stdout}{stderr}");
+        assert!(
+            stdout.contains("app/jobs.py:4:5: EFF101 "),
+            "{ignore}: {stdout}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn unmatched_paths_counts_a_file_symlinked_from_outside_the_directory() {

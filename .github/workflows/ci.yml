@@ -764,6 +764,18 @@ jobs:
             exit 1
           fi
           grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" ../output.txt
+          # An ignore file changes which files are analyzed: the hook runs on `.hekiignore`
+          # alone, and the file its change includes shows its report.
+          printf 'import time\n\n\nasync def extra() -> None:\n    time.sleep(1)\n' > app/extra.py
+          printf 'app/extra.py\n' > .hekiignore
+          git add .
+          : > .hekiignore
+          git add .
+          if hook --files .hekiignore; then
+            echo "the hook passed on .hekiignore that includes a file with an exact EFF101 error" >&2
+            exit 1
+          fi
+          grep -qF "app/extra.py:5:5: EFF101 (async-blocking-call) [error]" ../output.txt
 
   workflow-lint:
     name: workflow lint

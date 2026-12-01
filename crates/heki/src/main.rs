@@ -225,7 +225,7 @@ struct CheckArgs {
     /// before the option). With a baseline, every Ratchet regression is shown, wherever it is;
     /// without one, a note counts the diagnostics that would fail the run and are not shown. A
     /// configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the
-    /// `pyproject.toml` of a workspace member, the baseline) shows every diagnostic. Another TOML file is passed over, and another path that
+    /// `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that
     /// is not an analyzed file is named in a warning (an error with `--unmatched-paths error`).
     #[arg(
         long,
