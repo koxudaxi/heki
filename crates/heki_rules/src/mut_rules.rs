@@ -890,6 +890,7 @@ pub use sentinel_copies::{SentinelTestKey, deep_copy_files, sentinel_tests_in};
 /// instances of a class holding items (`Class[*]`, `Class["key"]`), write targets only, or a
 /// name of a module's namespace (`pkg.api:LIMIT`, `pkg.api:*`; `write-owners` and
 /// `read-owners`).
+#[derive(PartialEq)]
 pub(crate) struct ContractTarget {
     /// The configured text (diagnostic target and baseline key).
     pub text: String,
@@ -1133,7 +1134,7 @@ pub(crate) fn implemented_within(
 /// matched against an attribute name as its class holds it: as written in the class, and for a
 /// private name (`__cache`) mangled with a class the target names (`_Model__cache`), or with
 /// any class when the target names none (`__cache`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MemberPattern {
     pattern: DottedPattern,
     /// The names of the classes the target names, without their leading underscores; `None`
@@ -1581,7 +1582,7 @@ pub(crate) fn places(
 /// component; an entry with a dot or a glob is a pattern like `allowed-*`). `forbidden-*`
 /// patterns (matched like `allowed-*`) narrow where the contract applies: when set, only
 /// accesses by them are reported, and the allowed functions stay exceptions inside them.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Allowance {
     allowed: Vec<FunctionMatcher>,
     exempt_names: FxHashSet<String>,
@@ -1619,7 +1620,7 @@ pub(crate) struct Allowance {
 }
 
 /// An `exempt-methods` entry of an [`Allowance`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum ExemptEntry {
     Name(String),
     Pattern(usize),
@@ -1628,7 +1629,7 @@ enum ExemptEntry {
 /// The functions a `call-owners` contract guards, and which of its targets (indices into the
 /// matchers) the allowance treats as guarded: all of them, or the group a call of the contract
 /// is judged for (`targets-call-each-other = "report"`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct GuardedTargets {
     matchers: std::sync::Arc<FunctionMatchers>,
     only: Option<Vec<usize>>,
@@ -1653,7 +1654,7 @@ impl GuardedTargets {
 /// members of everything in `pkg`, not every function of a private module), as the attribute of
 /// a `Class.attr` target does. A text with a module part (`pkg:_*`) is anchored at its module
 /// already: its qualname part is matched whole.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FunctionMatcher {
     whole: DottedPattern,
     /// The text split at its last dot when the last segment is a glob and the text has no module
@@ -1677,7 +1678,7 @@ pub(crate) struct FunctionMatcher {
 /// The methods a `Class.method` text names in the subclasses of what its class part names: the
 /// overrides of a call target, or of a place or callee entry with `include-overrides`.
 /// `classes`: the classes the class part names and their subclasses (fqn), or the class part.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct MethodFamily<C> {
     classes: C,
     name: DottedPattern,
@@ -3570,6 +3571,7 @@ pub(crate) fn mode(
         })
 }
 
+#[derive(PartialEq)]
 pub(crate) struct OwnerRule {
     /// How a report names the contract ([`heki_env::contract_label`]).
     label: String,
@@ -3891,7 +3893,22 @@ pub(crate) type OwnerRules = Result<std::sync::Arc<[OwnerRule]>, RuleConfigError
 /// The `write-owners` contracts, parsed once per state of the index and the declarations
 /// ([`crate::ProjectShared`]): their targets name project classes and their subclasses.
 fn owner_rules(cx: &CheckContext<'_>) -> OwnerRules {
-    (cx.shared_tables().owner_rules).ask(cx.decls, (), || parse_owner_rules(cx).map(Into::into))
+    (cx.shared_tables().owner_rules)
+        .get_or_init(|| parse_owner_rules(cx).map(Into::into))
+        .clone()
+}
+
+/// Whether the check runs `code`, a rule taking the parsed `write-owners` contracts.
+fn judges_write_owners(cx: &CheckContext<'_>, code: &str) -> bool {
+    cx.selection.is_enabled(code) && !cx.config.write_owners.is_empty()
+}
+
+/// Parse the `write-owners` contracts before the rules run when `MUT201` or `MUT205` will take
+/// them ([`crate::ProjectShared`]): no check then reads what parsing them reads.
+pub(crate) fn prepare_owner_rules(cx: &CheckContext<'_>) {
+    if judges_write_owners(cx, "MUT201") || judges_write_owners(cx, "MUT205") {
+        let _ = owner_rules(cx);
+    }
 }
 
 fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfigError> {
@@ -3991,7 +4008,7 @@ pub(crate) fn mut205(
     cx: &CheckContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) -> Result<(), RuleConfigError> {
-    if !cx.selection.is_enabled("MUT205") || cx.config.write_owners.is_empty() {
+    if !judges_write_owners(cx, "MUT205") {
         return Ok(());
     }
     let rules = owner_rules(cx)?;
@@ -4003,7 +4020,7 @@ pub(crate) fn mut201(
     cx: &CheckContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) -> Result<(), RuleConfigError> {
-    if !cx.selection.is_enabled("MUT201") || cx.config.write_owners.is_empty() {
+    if !judges_write_owners(cx, "MUT201") {
         return Ok(());
     }
     let rules = owner_rules(cx)?;

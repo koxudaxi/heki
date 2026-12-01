@@ -25,8 +25,8 @@ use crate::patterns::PartIndex;
 use crate::{CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection};
 use heki_diagnostics::{ContractEntry, Diagnostic, RelatedLocation};
 use heki_effect::imports::{
-    ChainStep, ImportForm, ImportGraph, ImportSite, ModuleRef, Named, ReadTime, Target, Timing,
-    path_cuts,
+    ChainStep, ImportForm, ImportGraph, ImportSite, ImportTargets, ModuleRef, Named, ReadTime,
+    Target, Timing, path_cuts,
 };
 use heki_effect::{AccessKind, FuncKey};
 use heki_env::{HekiConfig, ImportBoundaryRule};
@@ -928,6 +928,30 @@ struct Run<'r, 'c, 'g> {
     contracts: &'r ImportContracts<'r>,
     graph: &'r ImportGraph<'g>,
     out: &'r mut Vec<Diagnostic>,
+}
+
+/// The import graph of the whole project, its targets resolved once per state of the index and
+/// the declarations ([`crate::ProjectShared`]): a check reads no declarations for it, and the
+/// language server compares the targets instead.
+pub(crate) fn project_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
+    ImportGraph::with_targets(cx.index.files.values(), import_targets(cx))
+}
+
+fn import_targets<'a>(cx: &CheckContext<'a>) -> &'a ImportTargets {
+    (cx.shared_tables().import_targets)
+        .get_or_init(|| ImportGraph::build(cx.index.files.values(), cx.decls).targets())
+}
+
+/// Resolve the targets of the whole project's imports before the rules run when a rule over
+/// its graph will take them ([`crate::ProjectShared`]): no check then reads what resolving them
+/// reads.
+pub(crate) fn prepare_import_targets(cx: &CheckContext<'_>) {
+    if ["IMP101", "IMP102", "IMP301", "IMP302"]
+        .iter()
+        .any(|code| cx.selection.is_enabled(code))
+    {
+        import_targets(cx);
+    }
 }
 
 /// `IMP201` and `IMP202`: the imports of the modules each `import-boundaries` contract judges that

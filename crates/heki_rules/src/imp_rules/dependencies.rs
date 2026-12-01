@@ -202,7 +202,7 @@ pub(crate) fn imp301_imp302(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     if rules.is_empty() || cx.units.is_empty() {
         return;
     }
-    let graph = ImportGraph::build(cx.index.files.values(), cx.decls);
+    let graph = super::project_graph(cx);
     let Some(declared) = Distributions::of(cx.config, cx.kb, graph.loose_names()) else {
         return;
     };

@@ -10,7 +10,7 @@ use heki_effect::exempt_marks::exempting;
 use heki_env::ExemptDecorator;
 
 /// One contract's `exempt-decorators` and the listed decorators each project function carries.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct ExemptScopes {
     entries: Vec<ExemptDecorator>,
     /// `None` while `entries` is empty.

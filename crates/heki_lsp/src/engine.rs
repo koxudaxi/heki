@@ -16,12 +16,12 @@ use heki_rules::project::{
     unread_module,
 };
 use heki_rules::{
-    CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, MemberName, ProjectLayout,
-    ProjectShared, RuleSelection, SNAPSHOT_FILE, SelectionError, SentinelTestKey, SnapshotError,
-    StaleWriteKey, SummarySnapshot, chain_facts, check_project, circular_failure_files,
-    class_member_names, deep_copy_files, dependency_report_files, example_digest, family_readers,
-    import_cycle_files, kept_removals_in, lazy_setup_files, sentinel_tests_in,
-    stale_writes_by_file,
+    CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, MemberName, ModuleUnit,
+    ProjectLayout, ProjectShared, RuleSelection, SNAPSHOT_FILE, SelectionError, SentinelTestKey,
+    SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts, check_project,
+    circular_failure_files, class_member_names, deep_copy_files, dependency_report_files,
+    example_digest, family_readers, import_cycle_files, kept_removals_in, lazy_setup_files,
+    sentinel_tests_in, stale_writes_by_file,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
@@ -127,6 +127,11 @@ enum ShownAt {
 
 /// The files the selected import rules that read every module's imports report in: `IMP101`'s,
 /// `IMP102`'s, `IMP301`'s, and `IMP302`'s, sorted.
+/// The text of a project file as the checks read the files they do not check.
+fn read_text(path: &Path) -> Option<String> {
+    heki_ast::read_source(path).ok()
+}
+
 fn import_report_files(
     env: &ProjectEnv,
     selection: &RuleSelection,
@@ -334,6 +339,9 @@ pub struct Workspace {
     /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, `IMP301`, or `IMP302`
     /// is selected (`Workspace::note_import_reports`).
     import_report_files: Vec<PathBuf>,
+    /// Whether the targets of the project's imports moved since the last `note_import_reports`
+    /// ([`ProjectShared::import_targets_differ_from`]).
+    import_targets_moved: bool,
     /// What the configured contracts read across functions (`Workspace::affected_by`).
     reach: ContractReach,
     stats: EngineStats,
@@ -623,12 +631,13 @@ impl Workspace {
         // The options of the rules (contract targets and patterns) are read by every check, and
         // an invalid one fails them all: the workspace fails to load, as `heki check` fails
         // before it reports anything.
+        let project_shared = ProjectShared::default();
         let extras = CheckExtras {
             soundness_kb: &env.soundness_kb,
             snapshot: snapshot.as_ref(),
             decls: Some(decls.completed()),
             project_patches_builtins: Some(false),
-            text_of: None,
+            text_of: Some(&read_text),
             open_premises: false,
             layout: ProjectLayout {
                 root: &env.root,
@@ -636,8 +645,10 @@ impl Workspace {
             },
             runtime: env.runtime,
             allowance_uses: None,
-            project_shared: None,
+            project_shared: Some(&project_shared),
         };
+        // The check over no file judges the rules over the whole index, which the first checks
+        // of files take.
         check_project(&[], &env.cfg, &env.kb, &index, &selection, &extras)
             .map_err(EngineError::Rules)?;
         let guarded = selection.is_enabled("EFF117").then(|| {
@@ -692,7 +703,7 @@ impl Workspace {
                 files,
                 index,
                 decls,
-                project_shared: ProjectShared::default(),
+                project_shared,
                 shown: FxHashMap::default(),
                 chain_reports: FxHashSet::default(),
                 example_owners,
@@ -706,6 +717,7 @@ impl Workspace {
                 sentinel_tests,
                 kept_removals,
                 import_report_files,
+                import_targets_moved: false,
                 reach,
                 stats,
             },
@@ -762,21 +774,8 @@ impl Workspace {
     /// the check read of the declarations.
     fn check(&mut self, parsed: &ParsedFile) -> Vec<Diagnostic> {
         let unit = parsed.unit();
-        let extras = CheckExtras {
-            soundness_kb: &self.env.soundness_kb,
-            snapshot: self.snapshot.as_ref(),
-            decls: Some(self.decls.completed()),
-            project_patches_builtins: Some(!self.patching_builtins.is_empty()),
-            text_of: Some(&|p: &Path| heki_ast::read_source(p).ok()),
-            open_premises: false,
-            layout: ProjectLayout {
-                root: &self.env.root,
-                modules: &self.env.layout,
-            },
-            runtime: self.env.runtime,
-            allowance_uses: None,
-            project_shared: Some(&self.project_shared),
-        };
+        self.judge_shared(std::slice::from_ref(&unit));
+        let extras = self.check_extras();
         let (mut diags, reads) = self.decls.completed().record(|| {
             let mut diags = check_project(
                 std::slice::from_ref(&unit),
@@ -827,6 +826,52 @@ impl Workspace {
             baseline.keep_regressions(&mut diags, &|_| parsed.rel.clone());
         }
         diags
+    }
+
+    /// What the checks of files against the current index are given besides it.
+    fn check_extras(&self) -> CheckExtras<'_> {
+        CheckExtras {
+            soundness_kb: &self.env.soundness_kb,
+            snapshot: self.snapshot.as_ref(),
+            decls: Some(self.decls.completed()),
+            project_patches_builtins: Some(!self.patching_builtins.is_empty()),
+            text_of: Some(&read_text),
+            open_premises: false,
+            layout: ProjectLayout {
+                root: &self.env.root,
+                modules: &self.env.layout,
+            },
+            runtime: self.env.runtime,
+            allowance_uses: None,
+            project_shared: Some(&self.project_shared),
+        }
+    }
+
+    /// Judge the rules over the whole index for its current state, once, before the checks take
+    /// their reports: the checks then record only what they read themselves. The places the
+    /// reports show in the files of `units` take their lines from the text given there (an
+    /// edited document may not be saved).
+    fn judge_shared(&self, units: &[ModuleUnit<'_>]) {
+        let extras = self.check_extras();
+        let (env, index) = (&self.env, &self.index);
+        (self.project_shared).judge(units, &env.cfg, &env.kb, index, &self.selection, &extras);
+    }
+
+    /// Replace the judgments over the whole index after a change of the index, the declarations,
+    /// or the places the reports show (in the files of `units`, as [`Self::judge_shared`]): the
+    /// files whose reports from them changed, or every file when the contracts every check takes
+    /// parse differently.
+    fn rejudge_shared(&mut self, units: &[ModuleUnit<'_>]) -> Vec<PathBuf> {
+        let before = std::mem::take(&mut self.project_shared);
+        self.judge_shared(units);
+        if self.project_shared.contracts_differ_from(&before) {
+            return self.files.keys().cloned().collect();
+        }
+        // The rules over the import graph report only in the files `import_report_files` lists:
+        // a target that moved changes the reports of those before and after it, which the
+        // update's `note_import_reports` re-checks.
+        self.import_targets_moved |= self.project_shared.import_targets_differ_from(&before);
+        self.project_shared.files_changed_from(&before)
     }
 
     /// Diagnostics of `text` as `path` against the current index (the summaries are unchanged).
@@ -1102,6 +1147,7 @@ impl Workspace {
     /// (`imports_changed`), or those files did, the files reporting before and after need a new
     /// check, and are returned.
     fn note_import_reports(&mut self, imports_changed: bool) -> Vec<PathBuf> {
+        let imports_changed = imports_changed || std::mem::take(&mut self.import_targets_moved);
         let now = import_report_files(
             &self.env,
             &self.selection,
@@ -1150,7 +1196,13 @@ impl Workspace {
     fn summarize(
         &mut self,
         parsed: &ParsedFile,
-    ) -> (heki_effect::IncrementalUpdate, DeclKeys, bool, bool) {
+    ) -> (
+        heki_effect::IncrementalUpdate,
+        DeclKeys,
+        bool,
+        bool,
+        Vec<PathBuf>,
+    ) {
         let summary_before = self.index.files.get(&parsed.path).cloned();
         let out = self.index.reanalyze_module_cached(
             &parsed.input(),
@@ -1187,10 +1239,12 @@ impl Workspace {
             || !out.1.is_empty()
             || self.index.files.get(&parsed.path) != summary_before.as_ref();
         // Moved lines move the positions the reports of other files show in this one.
-        if index_changed || moved {
-            self.project_shared = ProjectShared::default();
-        }
-        (out.0, out.1, moved, examples_moved)
+        let shared_changed = if index_changed || moved {
+            self.rejudge_shared(std::slice::from_ref(&parsed.unit()))
+        } else {
+            Vec::new()
+        };
+        (out.0, out.1, moved, examples_moved, shared_changed)
     }
 
     /// Files of the generators handed to the `changed` functions (`SiteRole::Through`): whether
@@ -1417,7 +1471,8 @@ impl Workspace {
         let callers_before = self.caller_view(&parsed.path);
         let chains_before = chain_facts(&self.index, &parsed.path);
         let ecosystem_before = self.ecosystem_view(&parsed.path);
-        let (update, change, places_moved, examples_moved) = self.summarize(&parsed);
+        let (update, change, places_moved, examples_moved, shared_changed) =
+            self.summarize(&parsed);
         let callers_after = self.caller_view(&parsed.path);
         let chains_after = chain_facts(&self.index, &parsed.path);
         let ecosystem_after = self.ecosystem_view(&parsed.path);
@@ -1428,6 +1483,7 @@ impl Workspace {
             (&chains_before, &chains_after),
             (&ecosystem_before, &ecosystem_after),
         );
+        affected.extend(shared_changed);
         affected.extend(self.note_builtins(&parsed.path, parsed.patches_builtins()));
         affected.extend(self.note_class_members());
         affected.extend(self.note_stale_writes(&parsed.path));
@@ -1536,11 +1592,11 @@ impl Workspace {
             Some(m) => self.index.update_file(FileSummary::unread(m)),
             None => self.index.remove_file(path),
         };
-        self.project_shared = ProjectShared::default();
         let change = match self.index.module_decls(&module_name) {
             Some(owner) => self.decls.replace(owner),
             None => self.decls.remove(&module_name),
         };
+        let shared_changed = self.rejudge_shared(&[]);
         self.stats.indexed_files = self.index.files.len();
         let mut affected = self.affected_by(
             &update,
@@ -1549,6 +1605,7 @@ impl Workspace {
             (&chains_before, &ChainFacts::new()),
             (&ecosystem_before, &EcosystemView::new()),
         );
+        affected.extend(shared_changed);
         affected.extend(self.note_builtins(path, false));
         affected.extend(self.note_class_members());
         affected.extend(self.note_stale_writes(path));

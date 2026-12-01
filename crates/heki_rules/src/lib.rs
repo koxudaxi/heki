@@ -77,7 +77,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::OnceLock;
 use thiserror::Error;
 
 /// The family a rule belongs to, which its code starts with.
@@ -988,7 +988,7 @@ pub struct ModuleUnit<'a> {
     pub lines: LineIndex,
 }
 
-#[derive(Debug, Clone, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum RuleConfigError {
     /// A `targets` / `write-targets` entry of `section` that is not `Class.attr`.
     #[error("invalid {section} target `{target}` (expected `Class.attr`)")]
@@ -1448,20 +1448,88 @@ type SharedReports = Vec<Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigE
 /// What the checks of one state of the index and the declarations share: the reports of the
 /// rules judged over the whole index ([`ProjectRun::Shared`]) and the contracts parsed against
 /// the project's classes and functions. A caller checking one file at a time (the LSP engine)
-/// keeps one and replaces it whenever an edit changes either. Each is kept with what computing
-/// it read of the declarations, which every check taking it records.
+/// keeps one and replaces it whenever an edit changes either. What judging the reports and
+/// parsing the contracts read is the whole index, which no check records: the keeper makes both
+/// apart from its checks ([`Self::judge`]) and, when it replaces them, checks again the files
+/// whose reports changed ([`Self::files_changed_from`]), and every file when the parsed
+/// contracts differ ([`Self::contracts_differ_from`]).
 #[derive(Default)]
 pub struct ProjectShared {
-    kept: heki_ir::walk::SharedMemo<(), Arc<SharedReports>, heki_effect::DeclKeys>,
-    pub(crate) owner_rules:
-        heki_ir::walk::SharedMemo<(), mut_rules::OwnerRules, heki_effect::DeclKeys>,
-    pub(crate) boundaries:
-        heki_ir::walk::SharedMemo<(), eff_rules::ParsedBoundaries, heki_effect::DeclKeys>,
+    kept: OnceLock<SharedReports>,
+    pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
+    pub(crate) boundaries: OnceLock<eff_rules::ParsedBoundaries>,
+    pub(crate) import_targets: OnceLock<heki_effect::imports::ImportTargets>,
 }
 
 impl ProjectShared {
-    fn of(&self, cx: &CheckContext<'_>) -> Arc<SharedReports> {
-        self.kept.ask(cx.decls, (), || {
+    /// Judge the rules over the whole index of this state now, outside any check. The related
+    /// places of the reports in the files of `units` take their lines from their text there,
+    /// the others from the files' text.
+    pub fn judge(
+        &self,
+        units: &[ModuleUnit<'_>],
+        config: &HekiConfig,
+        kb: &EffectiveEcosystemKb,
+        index: &ProjectIndex,
+        selection: &RuleSelection,
+        extras: &CheckExtras<'_>,
+    ) {
+        let decls = extras
+            .decls
+            .expect("the engine judges with its declarations");
+        self.of(&check_context(
+            units,
+            config,
+            kb,
+            index,
+            selection,
+            extras,
+            (decls, self),
+        ));
+    }
+
+    /// The files whose reports from the rules over the whole index differ between `before` and
+    /// this state (none when either was never judged: no check took its reports).
+    pub fn files_changed_from(&self, before: &Self) -> Vec<PathBuf> {
+        let mut changed: std::collections::BTreeSet<&PathBuf> = Default::default();
+        for (now, then) in self.report_lists().zip(before.report_lists()) {
+            let differs = |path: &&PathBuf| now.get(*path) != then.get(*path);
+            changed.extend(now.keys().chain(then.keys()).filter(differs));
+        }
+        changed.into_iter().cloned().collect()
+    }
+
+    /// Whether the contracts parsed in `before` and in this state differ (not when either was
+    /// never parsed: no check took them).
+    pub fn contracts_differ_from(&self, before: &Self) -> bool {
+        fn differ<T: PartialEq>(now: &OnceLock<T>, then: &OnceLock<T>) -> bool {
+            matches!((now.get(), then.get()), (Some(now), Some(then)) if now != then)
+        }
+        differ(&self.owner_rules, &before.owner_rules)
+            || differ(&self.boundaries, &before.boundaries)
+    }
+
+    /// Whether the targets of the project's imports resolved in `before` and in this state
+    /// differ (not when either was never resolved: no rule over the import graph ran).
+    pub fn import_targets_differ_from(&self, before: &Self) -> bool {
+        matches!(
+            (self.import_targets.get(), before.import_targets.get()),
+            (Some(now), Some(then)) if now != then
+        )
+    }
+
+    /// The reports of each shared rule by file, when judged.
+    fn report_lists(&self) -> impl Iterator<Item = &FxHashMap<PathBuf, Vec<Diagnostic>>> {
+        self.kept.get().into_iter().flatten().flatten()
+    }
+
+    fn of(&self, cx: &CheckContext<'_>) -> &SharedReports {
+        self.kept.get_or_init(|| {
+            let (owners, boundaries, imports) = (
+                || mut_rules::prepare_owner_rules(cx),
+                || eff_rules::prepare_boundaries(cx),
+                || imp_rules::prepare_import_targets(cx),
+            );
             let judge = |run: &ProjectRun| match run {
                 ProjectRun::Shared(rule) => {
                     let mut d = Vec::new();
@@ -1469,20 +1537,20 @@ impl ProjectShared {
                 }
                 ProjectRun::PerCheck(_) => None,
             };
-            // As the rules of a check: a recording keeps one log of reads.
-            let reports = if cx.decls.recording() {
-                PROJECT_RULES.iter().filter_map(judge).collect()
-            } else {
-                PROJECT_RULES.par_iter().filter_map(judge).collect()
-            };
-            Arc::new(reports)
+            // The contracts are parsed first, so no check parses them. The engine judges before
+            // its file checks, so no recording (one log of reads) is running here.
+            rayon::join(owners, || rayon::join(boundaries, imports));
+            PROJECT_RULES.par_iter().filter_map(judge).collect()
         })
     }
 }
 
 fn by_file(reports: Vec<Diagnostic>) -> FxHashMap<PathBuf, Vec<Diagnostic>> {
     let mut out: FxHashMap<PathBuf, Vec<Diagnostic>> = FxHashMap::default();
-    for d in reports {
+    for mut d in reports {
+        // The check of its file places it ([`shared_reports_in`]), whichever files were checked
+        // when it was judged.
+        (d.line, d.column) = (0, 0);
         out.entry(d.path.clone()).or_default().push(d);
     }
     out
@@ -1557,6 +1625,41 @@ const PROJECT_RULES: &[ProjectRun] = &[
     ProjectRun::PerCheck(eff_rules::eff201),
 ];
 
+/// The context of a check of `units`, over `decls` and with `shared` ([`ProjectShared`]).
+fn check_context<'a>(
+    units: &'a [ModuleUnit<'a>],
+    config: &'a HekiConfig,
+    kb: &'a EffectiveEcosystemKb,
+    index: &'a ProjectIndex,
+    selection: &'a RuleSelection,
+    extras: &CheckExtras<'a>,
+    (decls, shared): (&'a ProjectDecls, &'a ProjectShared),
+) -> CheckContext<'a> {
+    CheckContext {
+        config,
+        kb,
+        soundness: extras.soundness_kb,
+        index,
+        decls,
+        units,
+        selection,
+        unit_by_path: units
+            .iter()
+            .enumerate()
+            .map(|(i, u)| (u.input.path.as_path(), i))
+            .collect(),
+        text_of: extras.text_of,
+        open_premises: extras.open_premises,
+        must_explainer: extras
+            .open_premises
+            .then(|| heki_effect::MustExplainer::new(index)),
+        layout: Some(extras.layout),
+        runtime: extras.runtime,
+        allowance_uses: extras.allowance_uses,
+        shared: Some(shared),
+    }
+}
+
 /// Run every enabled rule over an analyzed project.
 /// Inline suppressions and baselines are applied by the caller (`heki check`).
 pub fn check_project(
@@ -1583,29 +1686,7 @@ pub fn check_project(
             &judged_here
         }
     };
-    let cx = CheckContext {
-        config,
-        kb,
-        soundness: extras.soundness_kb,
-        index,
-        decls,
-        units,
-        selection,
-        unit_by_path: units
-            .iter()
-            .enumerate()
-            .map(|(i, u)| (u.input.path.as_path(), i))
-            .collect(),
-        text_of: extras.text_of,
-        open_premises: extras.open_premises,
-        must_explainer: extras
-            .open_premises
-            .then(|| heki_effect::MustExplainer::new(index)),
-        layout: Some(extras.layout),
-        runtime: extras.runtime,
-        allowance_uses: extras.allowance_uses,
-        shared: Some(shared),
-    };
+    let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
     let shared = shared.of(&cx);
     // Each rule reports into a list of its own, and the lists are joined in the table's order:
     // the reports, and the configuration error returned, are those of the rules run one after
@@ -2143,7 +2224,7 @@ pub(crate) fn names_module_literally(module: &str) -> bool {
 }
 
 /// One part of a [`DottedPattern`]: a literal name or a glob.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NamePart {
     text: String,
     /// `None` for a literal name, compared as a string.
@@ -2208,7 +2289,7 @@ impl NamePart {
 /// modules it names: the module part is compared with the whole module name and the qualname
 /// part with the whole qualname, so `pkg:*` leaves out the submodules of `pkg`, which a suffix or
 /// a glob spanning dots would take in.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DottedPattern {
     module: Option<NamePart>,
     /// The qualname part, or the whole text of a pattern without a module part.

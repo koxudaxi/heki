@@ -55,7 +55,7 @@ pub(crate) fn imp101(
     if !cx.selection.is_enabled("IMP101") || cx.units.is_empty() {
         return Ok(());
     }
-    let graph = ImportGraph::build(cx.index.files.values(), cx.decls);
+    let graph = super::project_graph(cx);
     for group in groups(&graph, &edges) {
         report(cx, &graph, &edges, &group, out);
     }

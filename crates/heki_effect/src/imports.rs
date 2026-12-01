@@ -1111,6 +1111,15 @@ struct ReadIndex<'i> {
     anything: Vec<(u32, ReadTime)>,
 }
 
+/// What the import sites of a project resolved to ([`ImportGraph::targets`]): the external
+/// modules in the order the graph named them, and the targets of each module's sites (`None`:
+/// left without facts), by module in the graph's order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportTargets {
+    externals: Vec<String>,
+    sites: Vec<Option<Vec<Target>>>,
+}
+
 /// What one import site loads ([`ImportGraph::target`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -1208,6 +1217,50 @@ impl<'i> ImportGraph<'i> {
         decls: &ProjectDecls,
         resolves: impl Fn(&str) -> bool,
     ) -> Self {
+        Self::assemble(files, Vec::new(), |graph, m, facts| {
+            if !resolves(&graph.modules[m]) {
+                return None;
+            }
+            Some(
+                facts
+                    .sites
+                    .iter()
+                    .map(|site| graph.target(site, decls))
+                    .collect(),
+            )
+        })
+    }
+
+    /// [`Self::build`] with the targets a graph of the same `files` resolved
+    /// ([`Self::targets`]): it reads no declarations.
+    pub fn with_targets(
+        files: impl IntoIterator<Item = &'i FileSummary>,
+        targets: &ImportTargets,
+    ) -> Self {
+        Self::assemble(files, targets.externals.clone(), |_, m, _| {
+            targets.sites[m].clone()
+        })
+    }
+
+    /// What this graph resolved its import sites to, for [`Self::with_targets`].
+    pub fn targets(&self) -> ImportTargets {
+        let sites = (self.sites.iter())
+            .map(|sites| Some(sites.as_ref()?.iter().map(|(_, t)| t.clone()).collect()))
+            .collect();
+        ImportTargets {
+            externals: self.externals.clone(),
+            sites,
+        }
+    }
+
+    /// The graph of `files`, with the external modules `externals` named first and the targets
+    /// of each module's import sites from `resolve` (`None`: the module's imports are left
+    /// without facts).
+    fn assemble(
+        files: impl IntoIterator<Item = &'i FileSummary>,
+        externals: Vec<String>,
+        mut resolve: impl FnMut(&mut Self, usize, &'i ModuleImports) -> Option<Vec<Target>>,
+    ) -> Self {
         let mut files: Vec<&'i FileSummary> = files.into_iter().collect();
         files.sort_by(|a, b| {
             crate::module_precedence(&a.path).cmp(&crate::module_precedence(&b.path))
@@ -1228,8 +1281,10 @@ impl<'i> ImportGraph<'i> {
         let mut graph = Self {
             modules,
             module_ids,
-            externals: Vec::new(),
-            external_ids: FxHashMap::default(),
+            external_ids: (externals.iter().enumerate())
+                .map(|(i, name)| (name.clone(), i as u32))
+                .collect(),
+            externals,
             paths: Vec::new(),
             sites: Vec::new(),
             facts: Vec::new(),
@@ -1238,15 +1293,13 @@ impl<'i> ImportGraph<'i> {
             reads: OnceCell::new(),
         };
         for i in 0..graph.modules.len() {
-            let name = graph.modules[i].as_str();
-            let owner = owners[name];
+            let owner = owners[graph.modules[i].as_str()];
             graph.paths.push(&owner.path);
-            let facts = owner.imports().filter(|_| resolves(name));
-            let resolved: Option<Vec<(&'i ImportSite, Target)>> = facts.map(|facts| {
-                (facts.sites.iter())
-                    .map(|site| (site, graph.target(site, decls)))
-                    .collect()
-            });
+            let imports = owner.imports();
+            let targets = imports.and_then(|facts| resolve(&mut graph, i, facts));
+            let facts = imports.filter(|_| targets.is_some());
+            let resolved: Option<Vec<(&'i ImportSite, Target)>> = (facts.zip(targets))
+                .map(|(facts, targets)| facts.sites.iter().zip(targets).collect());
             let mut loads: BTreeSet<ModuleRef> = BTreeSet::new();
             let mut later: BTreeSet<ModuleRef> = BTreeSet::new();
             for (site, target) in resolved.iter().flatten() {
