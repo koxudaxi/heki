@@ -324,6 +324,11 @@ fn working_tree_top(dir: &Path) -> Option<&Path> {
     dir.ancestors().find(|d| holds_repository(d))
 }
 
+/// [`working_tree_top`] of `dir`, as an owned path.
+pub fn working_tree_top_of(dir: &Path) -> Option<PathBuf> {
+    working_tree_top(dir).map(Path::to_path_buf)
+}
+
 fn locate_root(start: &Path, working_dir: &Path) -> FoundRoot {
     let start = canonical_or_given(start);
     let dir = if start.is_dir() {

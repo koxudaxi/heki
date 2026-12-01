@@ -189,7 +189,7 @@ fn sarif_gives_the_places_as_related_locations() {
         json!({
             "id": id,
             "physicalLocation": {
-                "artifactLocation": { "uri": "pyproject.toml" },
+                "artifactLocation": { "uri": "pyproject.toml", "uriBaseId": "%SRCROOT%" },
                 "region": { "startLine": line, "startColumn": column }
             },
             "message": { "text": text }

@@ -478,7 +478,7 @@ fn a_file_that_does_not_parse_is_reported_and_the_others_are_checked() {
     // The unreadable file has no position.
     assert_eq!(
         invocation["toolExecutionNotifications"][0]["locations"][0],
-        json!({ "physicalLocation": { "artifactLocation": { "uri": "pkg/bytes.py" } } })
+        json!({ "physicalLocation": { "artifactLocation": { "uri": "pkg/bytes.py", "uriBaseId": "%SRCROOT%" } } })
     );
     let notification = &invocation["toolExecutionNotifications"][1];
     assert_eq!(notification["level"], "error");

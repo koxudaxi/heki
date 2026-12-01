@@ -344,19 +344,50 @@ struct FixedFile {
 /// headers, and in its errors (as Ruff does): relative to the working directory when it is
 /// inside it (also through a symbolic link), otherwise as given.
 pub(crate) fn shown_path(p: &Path) -> PathBuf {
-    if p.is_relative() {
+    shown_path_from(p, &std::env::current_dir().unwrap_or_default())
+}
+
+/// [`shown_path`] relative to `base`: the working directory for most output, the checkout root
+/// for the CI formats ([`output_base`]).
+pub(crate) fn shown_path_from(p: &Path, base: &Path) -> PathBuf {
+    let in_cwd = base == std::env::current_dir().unwrap_or_default();
+    if p.is_relative() && in_cwd {
         return p.to_path_buf();
     }
-    let cwd = std::env::current_dir().unwrap_or_default();
-    p.strip_prefix(&cwd)
+    let abs = if p.is_relative() {
+        against_cwd(p)
+    } else {
+        p.to_path_buf()
+    };
+    abs.strip_prefix(base)
         .ok()
         .map(Path::to_path_buf)
         .or_else(|| {
-            let abs = canonical_allowing_missing(p).ok()?;
-            let rel = abs.strip_prefix(canonical(&cwd).ok()?).ok()?;
+            let abs = canonical_allowing_missing(&abs).ok()?;
+            let rel = abs.strip_prefix(canonical(base).ok()?).ok()?;
             Some(rel.to_path_buf())
         })
         .unwrap_or_else(|| p.to_path_buf())
+}
+
+/// A relative path made absolute against the working directory.
+fn against_cwd(p: &Path) -> PathBuf {
+    std::env::current_dir().unwrap_or_default().join(p)
+}
+
+/// The directory the paths of `format` are relative to. GitHub resolves the `file=` of an
+/// annotation and the uri of a SARIF location from the root of the checkout, not from the
+/// directory the run started in: `GITHUB_WORKSPACE` when set, else the top of the Git working
+/// tree, else the working directory. The other formats print working-directory paths.
+pub(crate) fn output_base(format: OutputFormat) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    if !matches!(format, OutputFormat::Github | OutputFormat::Sarif) {
+        return cwd;
+    }
+    match std::env::var_os("GITHUB_WORKSPACE").filter(|w| !w.is_empty()) {
+        Some(workspace) => PathBuf::from(workspace),
+        None => heki_rules::project::working_tree_top_of(&cwd).unwrap_or(cwd),
+    }
 }
 
 /// [`shown_path`] as reports write it.
@@ -383,11 +414,12 @@ pub(crate) fn shown_errors<'a>(errors: impl IntoIterator<Item = &'a FileError>) 
 /// File errors as SARIF output carries them, with the paths `heki check` prints.
 pub(crate) fn shown_failures<'a>(
     errors: impl IntoIterator<Item = &'a FileError>,
+    base: &Path,
 ) -> Vec<FileFailure> {
     errors
         .into_iter()
         .map(|e| FileFailure {
-            path: shown_path(&e.path),
+            path: shown_path_from(&e.path, base),
             position: e.position,
             message: e.message.clone(),
         })
@@ -964,19 +996,19 @@ pub(crate) fn project_wide_files<C>(analysis: &AnalysisArgs, env: &ProjectEnv<C>
     files
 }
 
-/// Every path of `diags` as the output formats print it ([`shown_path`]).
-pub(crate) fn show_paths(diags: &mut [Diagnostic]) {
+/// Every path of `diags` as the output formats print it ([`shown_path_from`]).
+pub(crate) fn show_paths(diags: &mut [Diagnostic], base: &Path) {
     for d in diags {
-        d.path = shown_path(&d.path);
+        d.path = shown_path_from(&d.path, base);
         for r in &mut d.related {
-            r.path = shown_path(&r.path);
+            r.path = shown_path_from(&r.path, base);
         }
         for c in &mut d.contract_locations {
-            c.path = shown_path(&c.path);
+            c.path = shown_path_from(&c.path, base);
         }
         for s in &mut d.unresolved_sites {
             let path = s.path_mut();
-            *path = shown_path(path);
+            *path = shown_path_from(path, base);
         }
         // The stored paths fixed the order, and shown paths can order differently.
         d.unresolved_sites.sort();
@@ -1297,13 +1329,19 @@ fn report(
     // Suppressions and the baseline saw every report; only output folds them, among the ones
     // it shows.
     fold_root_causes(&mut diags);
-    // Every format prints the paths `--diff` prints.
-    show_paths(&mut diags);
+    // The text formats print the paths `--diff` prints; the CI formats print checkout paths.
+    let base = output_base(args.output_format);
+    show_paths(&mut diags, &base);
     let by_shown = std::cell::LazyCell::new(|| {
         project
             .files
             .iter()
-            .map(|f| (shown_path(&f.path), (&f.source, std::cell::OnceCell::new())))
+            .map(|f| {
+                (
+                    shown_path_from(&f.path, &base),
+                    (&f.source, std::cell::OnceCell::new()),
+                )
+            })
             .collect::<FxHashMap<_, _>>()
     });
     // Syntax errors have no analyzed source; the renderer can still show their physical line.
@@ -1314,7 +1352,7 @@ fn report(
             .map(str::to_owned),
         None => heki_diagnostics::file_line(p, line),
     };
-    let failures = shown_failures(errors.iter().copied());
+    let failures = shown_failures(errors.iter().copied(), &base);
     print!(
         "{}",
         render(
@@ -1833,7 +1871,7 @@ mod tests {
         };
         assert!(order(&mut report)[0].is_absolute());
         let mut diags = [report];
-        show_paths(&mut diags);
+        show_paths(&mut diags, &std::env::current_dir().unwrap());
         assert_eq!(
             order(&mut diags[0]),
             [PathBuf::from("a.py"), PathBuf::from("z.py")]
