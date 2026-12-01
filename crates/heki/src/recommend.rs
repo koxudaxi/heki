@@ -35,7 +35,7 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
     )?;
     warn_files_not_analyzed(&paths, &sources, OutputFormat::Full);
     let baseline = match baseline_path(&args.analysis, &sources.env) {
-        Some(path) => Some(RatchetBaseline::load(&path, heki_rules::reports_groups)?),
+        Some(path) => Some(heki_rules::load_baseline(&path)?),
         None => None,
     };
     let surroundings = Surroundings::read(&sources, &shown_text)?;
