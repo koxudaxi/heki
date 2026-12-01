@@ -1670,7 +1670,7 @@ impl Workspace {
                     if update.is_none_or(|u| u.changed_others) {
                         wave = 1;
                     } else if speculated.is_empty() {
-                        wave = (wave * 2).clamp(threads, most);
+                        wave = (wave * 2).min(most);
                     }
                     queue.extend(outcome.affected.iter().cloned());
                     Some(outcome)
