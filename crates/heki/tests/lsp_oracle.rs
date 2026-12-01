@@ -12073,6 +12073,163 @@ fn lsp_diagnostics_equal_a_full_check_through_import_cuts() {
 }
 
 /// A baseline whose one entry records the `IMP101` group of the modules `target` lists.
+/// The relays of [`completed_facts_files`], each in a module of its own.
+const RELAYS: [&str; 4] = [
+    "pkg/relay0.py",
+    "pkg/relay1.py",
+    "pkg/relay2.py",
+    "pkg/relay3.py",
+];
+
+/// Relay `k` of [`completed_facts_files`]: it hands the function it is given on to relay
+/// `k - 1` (the first calls and awaits it), and its dataclass stores a field it declares a type
+/// for.
+fn relay_module(k: usize) -> String {
+    let (head, call, wait) = if k == 0 {
+        (String::new(), "fn()".to_owned(), "await fn()".to_owned())
+    } else {
+        let j = k - 1;
+        (
+            format!("from pkg.relay{j} import relay{j}, wait{j}\n"),
+            format!("relay{j}(fn)"),
+            format!("await wait{j}(fn)"),
+        )
+    };
+    format!(
+        "from dataclasses import dataclass\nfrom typing import Callable\n{head}\n\n\
+         def relay{k}(fn):\n    return {call}\n\n\n\
+         async def wait{k}(fn):\n    return {wait}\n\n\n\
+         @dataclass\nclass Holder{k}:\n    name: str\n    hook: Callable[[], None]\n\n    \
+         def rename(self, name: str) -> None:\n        self.name = name\n"
+    )
+}
+
+const RELAY_DEFS: &str = "import time\n\n\ndef blocking():\n    time.sleep(1)\n";
+const RELAY_USE: &str = "from pkg.relay3 import relay3\nfrom pkg.relay_defs import blocking\n\n\nasync def use():\n    relay3(blocking)\n";
+
+/// A project whose declarations completion adds to what pass 1 of each module's text holds: a
+/// function handing the function it is given on through the relays of other modules calls and
+/// awaits it (`FunctionDecl::calls_params`, `awaits_params`), and a dataclass stores a field it
+/// declares a type for (`ClassDecl::annotated_stores`).
+fn completed_facts_files() -> Vec<(&'static str, String)> {
+    let mut files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/relay_defs.py", RELAY_DEFS.to_owned()),
+        ("pkg/relay_use.py", RELAY_USE.to_owned()),
+    ];
+    files.extend(
+        RELAYS
+            .iter()
+            .enumerate()
+            .map(|(k, rel)| (*rel, relay_module(k))),
+    );
+    files
+}
+
+/// Start the server over `files` with `config`, wait for its index, then open every Python file
+/// with its text, one at a time: each is the first analysis of the unchanged text after the
+/// load, which changes nothing (Early Cutoff), not even the module's pass-1 declarations, which
+/// an edit computes from the text as the load does. Returns what did change.
+fn first_edits_after_load(name: &str, config: &str, files: &[(&str, String)]) -> Vec<String> {
+    let p = Project::new(name);
+    p.write("pyproject.toml", config);
+    for (rel, text) in files {
+        p.write(rel, text);
+    }
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+    let mut before = lsp.settle();
+    let mut out = Vec::new();
+    let python = files
+        .iter()
+        .filter(|(rel, _)| rel.ends_with(".py") || rel.ends_with(".pyi"));
+    for (n, (rel, text)) in python.enumerate() {
+        lsp.open(&format!("{}/{rel}", uri(&p.dir)), text);
+        lsp.opened(n + 1);
+        let after = lsp.settle();
+        let edited = before["edited_reanalyses"].as_u64().unwrap() + 1;
+        if after["edited_reanalyses"] != edited
+            || after["last_summary_changed"] != false
+            || after["last_decls_changed"] != false
+            || after["last_structure_changed"] != false
+            || after["dependent_reanalyses"] != before["dependent_reanalyses"]
+        {
+            out.push(format!(
+                "{rel}: the first analysis of its unchanged text after the load changed something: stats before {before}, after {after}"
+            ));
+        }
+        before = after;
+    }
+    lsp.stop(true);
+    out
+}
+
+#[test]
+fn first_edits_after_load_change_nothing_in_a_generated_project() {
+    let files = completed_facts_files();
+    let failures = first_edits_after_load("lsp_oracle_first_edits_generated", CONFIG, &files);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn first_edits_after_load_change_nothing_in_the_initial_files() {
+    let files = initial_files();
+    let failures = first_edits_after_load("lsp_oracle_first_edits_initial", CONFIG, &files);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn first_edits_after_load_change_nothing_in_the_edge_files() {
+    let files = edge_files();
+    let failures = first_edits_after_load("lsp_oracle_first_edits_edge", EDGE_CONFIG, &files);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// A relay loaded with the declarations completion adds stops handing the function on and
+/// hands it on again, and its dataclass stops and starts storing its field: the edits complete
+/// the modules against pass 1 of the other modules' texts, as `heki check` does.
+fn steps_completed_facts() -> Vec<Step> {
+    const RELAYED: &[(&str, &str)] = &[("pkg/relay_use.py", "EFF101")];
+    let kept = relay_module(2).replace("return relay1(fn)", "KEPT.append(fn)");
+    let unstored = relay_module(2).replace("self.name = name", "print(name)");
+    vec![
+        Step::new(
+            "a loaded relay keeps the function instead of handing it on",
+            vec![save(RELAYS[2], &format!("KEPT = []\n{kept}"))],
+        )
+        .absent(RELAYED),
+        Step::new(
+            "the relay hands the function on again",
+            vec![save(RELAYS[2], &relay_module(2))],
+        )
+        .present(RELAYED),
+        Step::new(
+            "the relay's dataclass stops storing its field",
+            vec![save(RELAYS[2], &unstored)],
+        ),
+        Step::new(
+            "the dataclass stores its field again",
+            vec![save(RELAYS[2], &relay_module(2))],
+        ),
+    ]
+}
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_edits_of_completed_declarations() {
+    let s = Session::start_with(
+        "lsp_oracle_completed_facts",
+        CONFIG,
+        completed_facts_files(),
+        false,
+    );
+    run_steps(s, &steps_completed_facts());
+}
+
 fn group_baseline(target: &str) -> String {
     format!(
         "version = 2\n\n[[entries]]\nrule_code = \"IMP101\"\ntarget = \"{target}\"\ncount = 1\n"
