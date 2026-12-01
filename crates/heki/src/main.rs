@@ -97,6 +97,12 @@ enum JsonSchemaTarget {
     /// A Ratchet baseline file, version 5 (version 4 written with one inline table per entry).
     #[value(name = "baseline-5")]
     Baseline5,
+    /// A Ratchet baseline file, version 6 (version 5 that names the heki release that wrote it).
+    #[value(name = "baseline-6")]
+    Baseline6,
+    /// The output of `heki baseline upgrade --output-format json`.
+    #[value(name = "baseline-upgrade-1")]
+    BaselineUpgrade1,
     /// The output of `heki inspect --output-format json`.
     #[value(name = "inspect-1")]
     Inspect1,
@@ -161,6 +167,8 @@ enum Commands {
     /// from a few questions or the options.
     #[command(after_long_help = help::INIT.render())]
     Init(InitArgs),
+    /// Work on the Ratchet baseline.
+    Baseline(BaselineArgs),
     /// Experimental: install heki's Agent Skill where a coding agent reads skills.
     Skill(SkillArgs),
     /// Print the version of this heki, and with `--changelog` what this release changed.
@@ -308,6 +316,70 @@ struct CheckArgs {
     /// (`scripts/check_walk_shapes.py`).
     #[arg(long, hide = true)]
     walk_steps: Option<PathBuf>,
+    /// The run is `heki baseline upgrade`: `update_baseline` that records what the release adds.
+    #[arg(skip)]
+    upgrade_baseline: bool,
+}
+
+impl CheckArgs {
+    /// The check that `heki baseline upgrade` runs: `--update-baseline` that upgrades.
+    fn upgrading(args: BaselineUpgradeArgs) -> Self {
+        let output_format = match args.output_format {
+            ReportFormat::Text => OutputFormat::Full,
+            ReportFormat::Json => OutputFormat::Json,
+        };
+        Self {
+            paths: args.paths,
+            fix: false,
+            include_size_dependent: false,
+            unsafe_fixes: false,
+            diff: false,
+            touched: Vec::new(),
+            analysis: args.analysis,
+            fail_on: None,
+            unmatched_paths: None,
+            output_format,
+            color: ColorChoice::Never,
+            update_baseline: true,
+            cache: args.cache,
+            watch: false,
+            generate_prompt: None,
+            report_suppressed: None,
+            output_format_json_schema: None,
+            walk_steps: None,
+            upgrade_baseline: true,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct BaselineArgs {
+    #[command(subcommand)]
+    command: BaselineCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum BaselineCommand {
+    /// Right after upgrading heki, on unchanged code: give the entries the new release keys
+    /// another way their new keys, record its other new reports in a group `heki-<version>`, and
+    /// remove the entries that match nothing. Runs only on a baseline an older heki wrote (or one
+    /// that does not say), over the whole project.
+    Upgrade(BaselineUpgradeArgs),
+}
+
+#[derive(Debug, Args)]
+struct BaselineUpgradeArgs {
+    /// The directories of the project, which the upgrade covers whole.
+    #[arg(default_value = ".")]
+    paths: Vec<PathBuf>,
+    #[command(flatten)]
+    analysis: AnalysisArgs,
+    /// `text`, the changes counted by cause and rule on stderr, or `json` with each change on
+    /// stdout.
+    #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
+    output_format: ReportFormat,
+    #[command(flatten)]
+    cache: CacheArgs,
 }
 
 /// The options that decide what `heki check` computes: the rule selection (whether typed writes
@@ -761,6 +833,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Inspect(args) => inspect::run(&args),
         Commands::Recommend(args) => recommend::run(&args),
         Commands::Init(args) => init::run(&args),
+        Commands::Baseline(BaselineArgs {
+            command: BaselineCommand::Upgrade(args),
+        }) => check::run(&CheckArgs::upgrading(args)),
         Commands::Skill(SkillArgs {
             command: SkillCommand::Install(args),
         }) => skill::install(&args),

@@ -1,0 +1,513 @@
+//! `heki baseline upgrade` end to end through the real binary: on unchanged code, an entry that
+//! matched nothing takes the key of the one report without an allowance that differs from it in
+//! its function or its target in the same file, and keeps its group; two candidates, another
+//! file, or a report with more sites never pair. The other reports the release adds are recorded
+//! in the group `heki-<version>`, and the entries that match nothing go. A plain `heki check`
+//! stays strict, the upgrade runs once per release, and baselines of versions 1 to 5 upgrade to
+//! version 6, which names its writer.
+
+mod common;
+
+use common::Project;
+use serde_json::Value;
+
+/// This heki: the workspace shares one version.
+const RUNNING: &str = env!("CARGO_PKG_VERSION");
+
+const STORE: &str = "\
+class Store:
+    def save(self) -> None:
+        pass
+
+    def load(self) -> None:
+        pass
+";
+
+/// `run` calls `Store.save` and `walk` calls `Store.load` (`MUT204` each).
+const USE: &str = "\
+from pkg.store import Store
+
+
+def run(x: Store):
+    x.save()
+
+
+def walk(x: Store):
+    x.load()
+";
+
+/// A project with a strict `call-owners` contract on the methods of `pkg/store.py`, whose
+/// baseline is `base.toml`, `pkg/use.py` holding `use_py`.
+fn project(name: &str, use_py: &str, lint: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
+             [tool.heki.lint]\nselect = [\"EFF101\", \"MUT204\", \"MUT207\", \"IMP101\"]\nfail-on = \"warning\"\n{lint}\n\
+             [[tool.heki.call-owners]]\nname = \"saves\"\n\
+             targets = [\"pkg.store.Store.save\", \"pkg.store.Store.load\"]\n\
+             allowed-callers = [\"pkg.store.*\"]\nunresolved = \"report\"\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/store.py", STORE)
+    .write("pkg/other.py", "")
+    .write("pkg/use.py", use_py);
+    p
+}
+
+/// The `MUT204` entry of `pkg/use.py` for `count` heuristic sites, in `group` (`, group =
+/// "legacy"`, or empty for none), as an inline file writes it.
+fn call(function: &str, method: &str, count: u32, group: &str) -> String {
+    let count = match count {
+        1 => ", heuristic = 1".to_owned(),
+        n => format!(", count = {n}, heuristic = {n}"),
+    };
+    format!(
+        "  {{ rule_code = \"MUT204\", path = \"pkg/use.py\", qualname = \"{function}\", \
+         target = \"pkg.store.Store.{method}\"{count}{group} }},\n"
+    )
+}
+
+/// A baseline of `version` (and `written-by` line) with the group `legacy` and `entries`.
+fn baseline(header: &str, entries: &[String]) -> String {
+    format!(
+        "{header}\ngroups = [\n  {{ name = \"legacy\", reason = \"known calls\" }},\n]\n\
+         entries = [\n{}]\n",
+        entries.concat()
+    )
+}
+
+/// `heki baseline upgrade <args>` in `p`.
+fn upgrade(p: &Project, args: &[&str]) -> (i32, String, String) {
+    let mut all = vec!["baseline", "upgrade"];
+    all.extend_from_slice(args);
+    p.heki(&all)
+}
+
+/// The exit code of a plain `heki check` (which fails on warnings), and its stderr.
+fn check(p: &Project) -> (i32, String) {
+    let (code, _, stderr) = p.heki(&["check"]);
+    (code, stderr)
+}
+
+const LEGACY: &str = ", group = \"legacy\"";
+
+#[test]
+fn an_entry_takes_the_key_of_the_report_one_part_away_and_keeps_its_group() {
+    let p = project("up_rekey", USE, "");
+    p.write(
+        "base.toml",
+        &baseline(
+            "version = 5",
+            &[
+                call("run_old", "save", 1, LEGACY),
+                call("walk", "load_old", 1, LEGACY),
+            ],
+        ),
+    );
+    let (code, stderr) = check(&p);
+    assert_eq!(code, 1, "a plain check stays strict:\n{stderr}");
+
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "Upgraded Ratchet baseline base.toml to {RUNNING} (2 entries)."
+        )),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("  re-keyed, function changed: MUT204 1\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("  re-keyed, target changed: MUT204 1\n"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("recorded"),
+        "nothing is recorded:\n{stderr}"
+    );
+    let written = p.read("base.toml");
+    let expected = format!(
+        "version = 6\nwritten-by = \"{RUNNING}\"\ngroups = [\n  {{ name = \"legacy\", reason = \"known calls\" }},\n]\n\
+         entries = [\n{}{}]\n",
+        call("run", "save", 1, LEGACY),
+        call("walk", "load", 1, LEGACY)
+    );
+    assert!(written.ends_with(&expected), "{written}");
+    let (code, stderr) = check(&p);
+    assert_eq!(code, 0, "{stderr}");
+
+    // The upgrade runs once: the file now names this heki.
+    let (code, _, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "baseline `base.toml` was written by heki {RUNNING}, and this is heki {RUNNING}: there is nothing to upgrade"
+        )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn what_the_release_adds_is_recorded_in_its_group_and_stale_entries_go() {
+    let code = "\
+from pkg.store import Store
+
+
+def run(x: Store):
+    x.save()
+    x.save()
+
+
+def walk(x: Store):
+    x.load()
+
+
+def stay(x: Store):
+    x.load()
+
+
+def fresh(x: Store):
+    x.save()
+";
+    let p = project("up_record", code, "baseline-reasons = \"required\"\n");
+    p.write(
+        "base.toml",
+        &baseline(
+            "version = 6\nwritten-by = \"0.0.1\"",
+            &[
+                call("run", "save", 1, LEGACY),
+                call("walk", "load", 1, LEGACY),
+                call("stay", "load", 3, LEGACY),
+                call("gone", "other", 1, LEGACY),
+                // Recorded as heuristic, exact now.
+                "  { rule_code = \"EFF101\", path = \"pkg/io.py\", qualname = \"handler\", \
+                 target = \"time.sleep\", heuristic = 1, group = \"legacy\" },\n"
+                    .to_owned(),
+            ],
+        ),
+    );
+    p.write(
+        "pkg/io.py",
+        "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
+    );
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    for line in [
+        format!("Upgraded Ratchet baseline base.toml from heki 0.0.1 to {RUNNING} (5 entries)."),
+        "  recorded, new report: MUT204 1".to_owned(),
+        "  recorded, more sites: MUT204 1".to_owned(),
+        "  recorded, more exact sites: EFF101 1".to_owned(),
+        "  count changed: MUT204 1".to_owned(),
+        "  removed, matched no report: MUT204 1".to_owned(),
+        format!("The recorded reports are in group `heki-{RUNNING}`"),
+    ] {
+        assert!(stderr.contains(&line), "{line:?} in\n{stderr}");
+    }
+    let group = format!(", group = \"heki-{RUNNING}\"");
+    let expected = format!(
+        "groups = [\n  {{ name = \"heki-{RUNNING}\", reason = \"recorded by the upgrade from heki 0.0.1 to {RUNNING}\" }},\n  \
+         {{ name = \"legacy\", reason = \"known calls\" }},\n]\nentries = [\n  \
+         {{ rule_code = \"EFF101\", path = \"pkg/io.py\", qualname = \"handler\", target = \"time.sleep\"{group} }},\n\
+         {}{}{}{}]\n",
+        call("fresh", "save", 1, &group),
+        call("run", "save", 2, &group),
+        call("stay", "load", 1, LEGACY),
+        call("walk", "load", 1, LEGACY),
+    );
+    let written = p.read("base.toml");
+    assert!(written.ends_with(&expected), "{written}");
+    // Every entry is in a group (`baseline-reasons = "required"`).
+    let (code, stderr) = check(&p);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
+fn two_candidates_another_file_another_code_or_more_sites_never_pair() {
+    let two_reports = "\
+from pkg.store import Store
+
+
+def run(x: Store):
+    x.save()
+
+
+def run2(x: Store):
+    x.save()
+";
+    let twice = "\
+from pkg.store import Store
+
+
+def run(x: Store):
+    x.save()
+    x.save()
+";
+    let other_file = "  { rule_code = \"MUT204\", path = \"pkg/other.py\", qualname = \"run\", \
+                      target = \"pkg.store.Store.save\", heuristic = 1, group = \"legacy\" },\n"
+        .to_owned();
+    // `MUT203` and `MUT204` are not one family.
+    let other_code = "  { rule_code = \"MUT203\", path = \"pkg/use.py\", qualname = \"run\", \
+                      target = \"pkg.store.Store.save\", heuristic = 1, group = \"legacy\" },\n"
+        .to_owned();
+    // A heuristic site recorded in another function: the report is exact now.
+    let heuristic_handler =
+        "  { rule_code = \"EFF101\", path = \"pkg/io.py\", qualname = \"old_handler\", \
+                             target = \"time.sleep\", heuristic = 1, group = \"legacy\" },\n"
+            .to_owned();
+    let both = || {
+        vec![
+            call("run", "save", 1, LEGACY),
+            call("walk", "load", 1, LEGACY),
+        ]
+    };
+    let mut exact = both();
+    exact.push(heuristic_handler);
+    let mut other_code_entries = vec![other_code];
+    other_code_entries.push(call("walk", "load", 1, LEGACY));
+    for (name, code, entries, recorded, removed) in [
+        // One entry, two reports one part away from it.
+        (
+            "up_two_reports",
+            two_reports,
+            vec![call("run_old", "save", 1, LEGACY)],
+            "MUT204 2",
+            "MUT204 1",
+        ),
+        // One report, two entries one part away from it.
+        (
+            "up_two_entries",
+            USE,
+            vec![
+                call("run", "save_old", 1, LEGACY),
+                call("run_old", "save", 1, LEGACY),
+                call("walk", "load", 1, LEGACY),
+            ],
+            "MUT204 1",
+            "MUT204 2",
+        ),
+        // The same function and target in another file.
+        (
+            "up_other_file",
+            USE,
+            vec![other_file, call("walk", "load", 1, LEGACY)],
+            "MUT204 1",
+            "MUT204 1",
+        ),
+        // The same function and target, of a code outside the report's family.
+        (
+            "up_other_code",
+            USE,
+            other_code_entries,
+            "MUT204 1",
+            "MUT203 1",
+        ),
+        // Fewer exact sites than the report has.
+        ("up_more_exact", USE, exact, "EFF101 1", "EFF101 1"),
+        // More sites than the entry allows.
+        (
+            "up_more_sites",
+            twice,
+            vec![call("run_old", "save", 1, LEGACY)],
+            "MUT204 1",
+            "MUT204 1",
+        ),
+    ] {
+        let p = project(name, code, "");
+        if name == "up_more_exact" {
+            p.write(
+                "pkg/io.py",
+                "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
+            );
+        }
+        p.write("base.toml", &baseline("version = 5", &entries));
+        let (code, stdout, stderr) = upgrade(&p, &[]);
+        assert_eq!(code, 0, "{name}: {stdout}{stderr}");
+        assert!(!stderr.contains("re-keyed"), "{name}:\n{stderr}");
+        assert!(
+            stderr.contains(&format!("  recorded, new report: {recorded}\n")),
+            "{name}:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("  removed, matched no report: {removed}\n")),
+            "{name}:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn an_entry_of_the_other_code_of_a_family_passes_to_the_report_with_its_group() {
+    let p = project("up_family", USE, "");
+    let unresolved = "  { rule_code = \"MUT207\", path = \"pkg/use.py\", qualname = \"run\", \
+                      target = \"save\", group = \"legacy\" },\n"
+        .to_owned();
+    p.write(
+        "base.toml",
+        &baseline(
+            "version = 5",
+            &[unresolved, call("walk", "load", 1, LEGACY)],
+        ),
+    );
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("  re-keyed, code changed: MUT204 1\n"),
+        "{stderr}"
+    );
+    let written = p.read("base.toml");
+    assert!(
+        written.contains(&call("run", "save", 1, LEGACY)),
+        "{written}"
+    );
+}
+
+#[test]
+fn a_group_entry_passes_to_the_smaller_group_of_its_modules() {
+    let p = project("up_group", "", "");
+    p.write("pkg/a.py", "from pkg import b\n")
+        .write("pkg/b.py", "from pkg import a\n")
+        .write("pkg/c.py", "");
+    p.write(
+        "base.toml",
+        "version = 5\nentries = [\n  { rule_code = \"IMP101\", target = \"pkg.a, pkg.b, pkg.c\", heuristic = 1 },\n]\n",
+    );
+    let (code, stdout, stderr) = upgrade(&p, &["--heuristic"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("  re-keyed, target changed: IMP101 1\n"),
+        "{stderr}"
+    );
+    let written = p.read("base.toml");
+    assert!(
+        written
+            .contains("  { rule_code = \"IMP101\", target = \"pkg.a, pkg.b\", heuristic = 1 },\n"),
+        "{written}"
+    );
+}
+
+#[test]
+fn baselines_of_versions_1_to_5_upgrade_to_version_6() {
+    for version in [
+        "",
+        "version = 2\n",
+        "version = 3\n",
+        "version = 4\n",
+        "version = 5\n",
+    ] {
+        let p = project("up_versions", USE, "");
+        p.write(
+            "base.toml",
+            &format!(
+                "{version}\n[[entries]]\npath = \"pkg/use.py\"\nqualname = \"run_old\"\n\
+                 rule_code = \"MUT204\"\ntarget = \"pkg.store.Store.save\"\ncount = 1\n\n\
+                 [[entries]]\npath = \"pkg/use.py\"\nqualname = \"walk\"\n\
+                 rule_code = \"MUT204\"\ntarget = \"pkg.store.Store.load\"\ncount = 1\n"
+            ),
+        );
+        let (code, stdout, stderr) = upgrade(&p, &[]);
+        assert_eq!(code, 0, "{version}: {stdout}{stderr}");
+        assert!(
+            stderr.contains("  re-keyed, function changed: MUT204 1\n"),
+            "{version}:\n{stderr}"
+        );
+        let written = p.read("base.toml");
+        let expected = format!(
+            "version = 6\nwritten-by = \"{RUNNING}\"\nentries = [\n{}{}]\n",
+            call("run", "save", 1, ""),
+            call("walk", "load", 1, "")
+        );
+        assert!(written.ends_with(&expected), "{version}:\n{written}");
+    }
+}
+
+#[test]
+fn the_json_output_lists_each_change_by_its_schema() {
+    let p = project("up_json", USE, "");
+    p.write(
+        "base.toml",
+        &baseline(
+            "version = 5",
+            &[
+                call("run_old", "save", 1, LEGACY),
+                call("walk", "load_old", 1, LEGACY),
+            ],
+        ),
+    );
+    let (code, stdout, stderr) = upgrade(&p, &["--output-format", "json"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let upgrade: Value = serde_json::from_str(&stdout).unwrap();
+    let (_, schema, _) = p.heki(&["check", "--output-format-json-schema", "baseline-upgrade-1"]);
+    let schema: Value = serde_json::from_str(&schema).unwrap();
+    assert_eq!(
+        common::schema::errors(&schema, &upgrade),
+        Vec::<String>::new()
+    );
+    assert!(upgrade.get("from").is_none(), "{upgrade}");
+    assert_eq!(upgrade["to"], RUNNING);
+    let causes: Vec<&str> = (upgrade["changes"].as_array().unwrap().iter())
+        .map(|c| c["cause"].as_str().unwrap())
+        .collect();
+    assert_eq!(causes, ["rekeyed-function", "rekeyed-target"]);
+    assert_eq!(upgrade["changes"][0]["entry"]["qualname"], "run_old");
+    assert_eq!(upgrade["changes"][0]["key"]["qualname"], "run");
+}
+
+#[test]
+fn an_upgrade_is_refused_where_it_cannot_tell() {
+    let entries = [call("run", "save", 1, "")];
+    let header = |head: &str| format!("{head}\nentries = [\n{}]\n", entries.concat());
+    for (name, file, args, message) in [
+        (
+            "up_newer",
+            Some(header("version = 6\nwritten-by = \"99.0.0\"")),
+            &[][..],
+            format!("baseline `base.toml` was written by heki 99.0.0, and this is heki {RUNNING}"),
+        ),
+        (
+            "up_writer_v5",
+            Some(header("version = 5\nwritten-by = \"0.0.1\"")),
+            &[],
+            "the baseline names the heki that wrote it, which version 5 does not".to_owned(),
+        ),
+        (
+            "up_writer_text",
+            Some(header("version = 6\nwritten-by = \"1.2\"")),
+            &[],
+            "the baseline has `written-by = \"1.2\"`, which is no heki release".to_owned(),
+        ),
+        ("up_missing", None, &[], "cannot read the baseline".to_owned()),
+        (
+            "up_part",
+            Some(header("version = 5")),
+            &["pkg/sub"],
+            "`heki baseline upgrade` covers the whole project, and the paths of this run leave files out".to_owned(),
+        ),
+        (
+            "up_file",
+            Some(header("version = 5")),
+            &["pkg/use.py"],
+            "`heki baseline upgrade` records the reports of directories, and `pkg/use.py` is a file".to_owned(),
+        ),
+    ] {
+        let p = project(name, USE, "");
+        p.write("pkg/sub/__init__.py", "");
+        if let Some(file) = &file {
+            p.write("base.toml", file);
+        }
+        let (code, stdout, stderr) = upgrade(&p, args);
+        assert_eq!(code, 2, "{name}: {stdout}{stderr}");
+        assert!(stderr.contains(&message), "{name}: {message:?} in\n{stderr}");
+    }
+    let p = Project::new("up_unset");
+    p.write("m.py", "");
+    let (code, _, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("`heki baseline upgrade` needs a baseline file"),
+        "{stderr}"
+    );
+}

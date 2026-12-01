@@ -272,7 +272,8 @@ fn ratchet_baseline_update_and_compare() {
     assert_eq!(code, 0, "{stderr}");
     let text = std::fs::read_to_string(p.dir.join("heki-baseline.toml")).unwrap();
     assert!(
-        text.contains("version = 5\nentries = [") && text.contains("rule_code = \"EFF101\""),
+        text.contains(&format!("{WRITTEN}\nentries = ["))
+            && text.contains("rule_code = \"EFF101\""),
         "{text}"
     );
     assert!(
@@ -758,7 +759,7 @@ fn update_baseline_only_shrinks_an_existing_baseline() {
         recorded
     );
     // A version this heki does not know is not overwritten either.
-    p.write("b.toml", &recorded.replace("version = 5", "version = 9"));
+    p.write("b.toml", &recorded.replace(WRITTEN, "version = 9"));
     let (code, _, stderr) = p.heki(&update);
     assert_eq!(code, 2);
     assert!(stderr.contains("has version 9"), "{stderr}");
@@ -786,7 +787,7 @@ fn a_baseline_entry_of_a_heuristic_report_does_not_allow_an_exact_one() {
     let (code, _, stderr) = p.heki(&update);
     assert_eq!(code, 0, "{stderr}");
     let recorded = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
-    assert!(recorded.contains("\nversion = 5\n"), "{recorded}");
+    assert!(recorded.contains(&format!("\n{WRITTEN}\n")), "{recorded}");
     assert!(
         recorded.contains("target = \"subprocess.run\", heuristic = 1 }"),
         "{recorded}"
@@ -886,7 +887,7 @@ fn version_2_baselines_are_compared_as_before_until_they_are_rewritten() {
     // As heki wrote it before entries recorded their heuristic sites.
     let v2 = std::fs::read_to_string(p.dir.join("b.toml"))
         .unwrap()
-        .replace("version = 5", "version = 2")
+        .replace(WRITTEN, "version = 2")
         .replace(", heuristic = 1", "")
         .replace(" },", ", count = 1 },");
     p.write("b.toml", &v2);
@@ -936,7 +937,7 @@ fn a_version_2_entry_of_an_exact_report_keeps_the_call_the_report_names() {
     let v3 = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
     assert!(v3.contains("target = \"subprocess.check_call\""), "{v3}");
     let v2 = v3
-        .replace("version = 5", "version = 2")
+        .replace(WRITTEN, "version = 2")
         .replace(" },", ", count = 1 },")
         .replace("subprocess.check_call", "subprocess.run");
     p.write("b.toml", &v2);
@@ -2134,3 +2135,10 @@ fn touched_runs_fold_only_the_reports_they_show() {
     assert_eq!(stdout.lines().count(), 1, "{stdout}");
     assert!(stdout.contains("(+10 more async call sites"), "{stdout}");
 }
+
+/// The first lines of a baseline this heki writes from scratch.
+const WRITTEN: &str = concat!(
+    "version = 6\nwritten-by = \"",
+    env!("CARGO_PKG_VERSION"),
+    "\""
+);

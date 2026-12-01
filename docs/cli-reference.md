@@ -22,6 +22,7 @@ Commands:
   inspect      Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
   recommend    Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
   init         Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+  baseline     Work on the Ratchet baseline
   skill        Experimental: install heki's Agent Skill where a coding agent reads skills
   version      Print the version of this heki, and with `--changelog` what this release changed
   clean        Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the current directory and below it
@@ -183,6 +184,8 @@ Options:
           - baseline-3:          A Ratchet baseline file, version 3 (counts sites and the heuristic ones)
           - baseline-4:          A Ratchet baseline file, version 4 (version 3 with groups that give entries a reason)
           - baseline-5:          A Ratchet baseline file, version 5 (version 4 written with one inline table per entry)
+          - baseline-6:          A Ratchet baseline file, version 6 (version 5 that names the heki release that wrote it)
+          - baseline-upgrade-1:  The output of `heki baseline upgrade --output-format json`
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
           - rule-1:              The output of `heki rule --output-format json`
