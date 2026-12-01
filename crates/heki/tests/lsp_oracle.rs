@@ -11904,7 +11904,8 @@ const CYCLES_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect
 const TYPED_F: &str = "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.g\n";
 
 /// `IMP101` reads the imports of every module: an edit of one module's imports closes or breaks
-/// a cycle reported in another, also an import leaving `TYPE_CHECKING` and, once `cycle-edges`
+/// a cycle reported in another, a module sorting first that joins the cycle moves the report to
+/// the module importing it, also an import leaving `TYPE_CHECKING` and, once `cycle-edges`
 /// counts them, an import added inside a function, which changes no declaration of its module.
 /// The report's related location moves with the import, a package's `__init__` closes a cycle
 /// through the parent package an import loads first, a module created turns a `from` import of
@@ -11927,6 +11928,24 @@ fn lsp_diagnostics_equal_a_full_check_through_import_cycles() {
             vec![save("pkg/b.py", "import json\nimport pkg.a\n")],
         )
         .present(&[("pkg/b.py", "IMP101")]),
+        Step::new(
+            "the cycle runs through a module sorting first, which another module imports",
+            vec![
+                Action::Create("pkg/_first.py", "import pkg.b\n".to_owned()),
+                save("pkg/a.py", "import pkg.base\nimport pkg._first\n"),
+            ],
+        )
+        .present(&[("pkg/a.py", "IMP101")])
+        .absent(&[("pkg/b.py", "IMP101")]),
+        Step::new(
+            "the module sorting first is gone and the first module imports the other again",
+            vec![
+                Action::Delete("pkg/_first.py"),
+                save("pkg/a.py", "import pkg.base\nimport pkg.b\n"),
+            ],
+        )
+        .present(&[("pkg/b.py", "IMP101")])
+        .absent(&[("pkg/a.py", "IMP101")]),
         Step::new(
             "the first module's import moves down a line",
             vec![save("pkg/a.py", "import pkg.base\n\nimport pkg.b\n")],
