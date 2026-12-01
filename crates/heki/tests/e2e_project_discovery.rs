@@ -186,18 +186,28 @@ fn src_lists_the_source_roots() {
 }
 
 #[test]
-fn a_src_entry_naming_a_missing_directory_is_ignored_without_a_message() {
-    // Ruff takes `src = ["scr"]` (a typo) without a message and checks the project; so does heki.
+fn a_src_entry_naming_a_missing_path_is_warned_about_at_its_line() {
+    // A misspelled entry removes the links between files, so it is named (exit code unchanged);
+    // an entry that exists gives no warning.
     let p = Project::new("disc_src_missing");
-    p.write("pkg/net.py", CLIENT_HELPER)
-        .write("heki.toml", "src = [\"scr\"]\n");
+    p.write("pkg/net.py", CLIENT_HELPER).write(
+        "heki.toml",
+        "src = [\n    \"scr\",\n    \".\",\n    \"lib\",\n]\n",
+    );
     let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
     assert_eq!(code, 0, "{stdout}");
-    assert!(!stderr.contains("scr"), "{stderr}");
-    p.write("heki.toml", "src = [\"scr\", \".\"]\n");
+    let warning = |entry: &str, line: u32| {
+        format!(
+            "warning: `src` entry `{entry}` (from heki.toml:{line}) names no path under the project root"
+        )
+    };
+    assert!(stderr.contains(&warning("scr", 2)), "{stderr}");
+    assert!(stderr.contains(&warning("lib", 4)), "{stderr}");
+    assert!(!stderr.contains("`src` entry `.`"), "{stderr}");
+    p.write("heki.toml", "src = [\".\"]\n");
     let (code, _, stderr) = p.check(&["--output-format", "concise"]);
     assert_eq!(code, 0);
-    assert!(!stderr.contains("scr"), "{stderr}");
+    assert!(!stderr.contains("`src` entry"), "{stderr}");
 }
 
 #[test]
