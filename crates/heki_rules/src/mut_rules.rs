@@ -2315,7 +2315,7 @@ impl Allowance {
             let synthetic = last.starts_with('<') && qualname != "<module>";
             if !synthetic
                 && (!decls.is_project_class(&format!("{}.{qualname}", func.module))
-                    || !made_in_function(module, qualname))
+                    || !made_in_function(decls, &func.module, qualname))
             {
                 break;
             }
@@ -2383,12 +2383,16 @@ impl Allowance {
 
 /// Whether a function runs the `class` statement of the class `qualname` of `module`, once per
 /// call: the class is local to a function, or it or a class holding it is made under a `global`
-/// declaration in a function (`ModuleDecls::made_in`).
-fn made_in_function(module: Option<&heki_effect::ModuleDecls>, qualname: &str) -> bool {
-    let made_in = module.and_then(|m| m.made_in.as_deref());
+/// declaration in a function (`ModuleDecls::made_in`). A class body that makes the class is no
+/// function: the module body runs both class statements.
+fn made_in_function(decls: &ProjectDecls, module_name: &str, qualname: &str) -> bool {
+    let made_in = decls.module(module_name).and_then(|m| m.made_in.as_deref());
     qualname.contains("<locals>")
-        || std::iter::successors(Some(qualname), |q| Some(q.rsplit_once('.')?.0))
-            .any(|q| made_in.is_some_and(|m| m.contains_key(q)))
+        || std::iter::successors(Some(qualname), |q| Some(q.rsplit_once('.')?.0)).any(|q| {
+            made_in
+                .and_then(|m| m.get(q))
+                .is_some_and(|maker| !decls.is_project_class(&format!("{module_name}.{maker}")))
+        })
 }
 
 /// A private helper delegates responsibility to its project callers: the call sites that run

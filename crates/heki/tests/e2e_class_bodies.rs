@@ -158,6 +158,37 @@ class Pass:
     );
 }
 
+/// A class made under a `global` declaration in another class body is run by the module body,
+/// as both class statements are: the maker is no function, so the code is the class's own.
+#[test]
+fn a_class_made_by_a_class_body_is_judged_as_itself() {
+    let source = r#"from pkg.facts import FinalFacts
+
+
+class Outer:
+    global Inner
+
+    class Inner:
+        held = FinalFacts(())
+"#;
+    let allowed_class = final_facts(
+        "class_bodies_global_in_class",
+        r#"["pkg.body:Inner", "pkg.facts:seal"]"#,
+        source,
+    );
+    assert_eq!(found(&allowed_class), vec![]);
+
+    let allowed_maker = final_facts(
+        "class_bodies_global_in_class_maker",
+        r#"["pkg.body:Outer", "pkg.facts:seal"]"#,
+        source,
+    );
+    assert_eq!(
+        found(&allowed_maker),
+        vec![d("src/pkg/body.py", 8, 16, "MUT204", "Inner")]
+    );
+}
+
 /// What a class body at module level reads and writes is the class's; what it reaches stays the
 /// module body's for effect boundaries.
 #[test]
