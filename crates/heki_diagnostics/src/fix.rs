@@ -249,53 +249,74 @@ fn push_line(out: &mut String, sign: char, line: &str, style: Style) {
 }
 
 /// `prefix` + `path` as a diff header names a file: quoted with C escapes, as `git diff`
-/// writes it, when the name holds a `"`, a `\\`, or a control character, so a patch tool reads
-/// the name it holds.
-fn header_path(prefix: &str, path: &str) -> String {
-    let name = format!("{prefix}{path}");
-    if !name
-        .chars()
-        .any(|c| c == '"' || c == '\\' || c.is_control())
-    {
+/// writes it, when the name holds a `"`, a `\\`, a control character, or bytes that are not
+/// UTF-8, so a patch tool reads the name it holds. Bytes outside UTF-8 are octal escapes; with
+/// `core.quotePath` off, `git diff` also writes a valid UTF-8 character as it is.
+fn header_path(prefix: &str, path: &[u8]) -> Vec<u8> {
+    let name = [prefix.as_bytes(), path].concat();
+    let chunks = || name.utf8_chunks();
+    let plain = chunks().all(|c| {
+        c.invalid().is_empty()
+            && !c
+                .valid()
+                .chars()
+                .any(|c| matches!(c, '"' | '\\') || c.is_control())
+    });
+    if plain {
         return name;
     }
     let mut out = String::from('"');
-    for c in name.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            c if c.is_control() => {
-                let mut buf = [0; 4];
-                for b in c.encode_utf8(&mut buf).bytes() {
-                    let _ = write!(out, "\\{b:03o}");
+    for chunk in chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\t' => out.push_str("\\t"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                c if c.is_control() => {
+                    let mut buf = [0; 4];
+                    for b in c.encode_utf8(&mut buf).bytes() {
+                        let _ = write!(out, "\\{b:03o}");
+                    }
                 }
+                c => out.push(c),
             }
-            c => out.push(c),
+        }
+        for b in chunk.invalid() {
+            let _ = write!(out, "\\{b:03o}");
         }
     }
     out.push('"');
-    out
+    out.into_bytes()
 }
 
 /// Unified diff (`--- a/<path>` / `+++ b/<path>`, 3 lines of context) of a source file's text
 /// and its new text, as the bytes a patch tool compares with the file: the lines in the encoding
 /// the old text declares (PEP 263), as `--fix` writes the file, and the header in UTF-8. Empty
 /// if equal.
-pub fn unified_diff(path: &str, old: &str, new: &str, styles: &Stylesheet) -> Vec<u8> {
+pub fn unified_diff<P: AsRef<[u8]> + ?Sized>(
+    path: &P,
+    old: &str,
+    new: &str,
+    styles: &Stylesheet,
+) -> Vec<u8> {
     let (header, hunks) = diff_text(path, old, new, styles);
     // The hunks stay UTF-8 only when the declared encoding cannot hold them, and then `--fix`
     // refuses to write the file too.
     let lines = heki_ast::encode_like(old, &hunks).unwrap_or_else(|_| hunks.into_bytes());
-    [header.into_bytes(), lines].concat()
+    [header, lines].concat()
 }
 
-/// The header and the hunks of [`unified_diff`] as text, both empty if equal.
-fn diff_text(path: &str, old: &str, new: &str, styles: &Stylesheet) -> (String, String) {
+/// The header (bytes) and the hunks of [`unified_diff`] as text, both empty if equal.
+fn diff_text<P: AsRef<[u8]> + ?Sized>(
+    path: &P,
+    old: &str,
+    new: &str,
+    styles: &Stylesheet,
+) -> (Vec<u8>, String) {
     if old == new {
-        return (String::new(), String::new());
+        return (Vec::new(), String::new());
     }
     let a: Vec<&str> = old.split_inclusive('\n').collect();
     let b: Vec<&str> = new.split_inclusive('\n').collect();
@@ -307,11 +328,15 @@ fn diff_text(path: &str, old: &str, new: &str, styles: &Stylesheet) -> (String, 
         .filter(|(_, o)| !matches!(o, Op::Equal(..)))
         .map(|(i, _)| i)
         .collect();
-    let header = format!(
-        "--- {}\n+++ {}\n",
-        paint(styles.deletion, header_path("a/", path)),
-        paint(styles.insertion, header_path("b/", path))
-    );
+    let mut header = Vec::new();
+    for (sign, style, prefix) in [
+        ("---", styles.deletion, "a/"),
+        ("+++", styles.insertion, "b/"),
+    ] {
+        header.extend(format!("{sign} {style}").bytes());
+        header.extend(header_path(prefix, path.as_ref()));
+        header.extend(format!("{style:#}\n").bytes());
+    }
     let mut out = String::new();
     let mut i = 0;
     while i < changed.len() {
@@ -509,6 +534,20 @@ mod tests {
                 "--- \"a/x\\\\\\\"y\\tz\\001.py\"\n+++ \"b/x\\\\\\\"y\\tz\\001.py\"\n"
             ),
             "{quoted}"
+        );
+        // Bytes outside UTF-8 are octal escapes; the valid characters around them stay.
+        let raw = unified_diff(
+            b"f\xff\xfe\xc3\xa9.py".as_slice(),
+            "a\n",
+            "b\n",
+            &Stylesheet::plain(),
+        );
+        assert!(
+            raw.starts_with(
+                "--- \"a/f\\377\\376\u{e9}.py\"\n+++ \"b/f\\377\\376\u{e9}.py\"\n".as_bytes()
+            ),
+            "{}",
+            String::from_utf8_lossy(&raw)
         );
         let line_breaks = text_diff("one\ntwo\r.py", "a\n", "b\n");
         assert!(
