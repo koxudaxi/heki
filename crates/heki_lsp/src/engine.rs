@@ -283,6 +283,10 @@ struct Summarized {
 struct Reanalyzed {
     summary_changed: bool,
     decls_changed: bool,
+    /// Something another file's re-analysis or check reads changed: the index, a declaration,
+    /// the places or examples a report shows, or the files it affects. Declarations updated in
+    /// place with every key as it was do not count.
+    changed_others: bool,
     /// Nothing another file's re-analysis or check reads changed, and the file's own check
     /// reads the state as it was before.
     quiet: bool,
@@ -1502,13 +1506,13 @@ impl Workspace {
     }
 
     /// [`Self::refresh`], with what [`Self::speculate`] computed for the file if anything; also
-    /// whether the refresh left the state the other files' re-analyses read as it was.
+    /// what the re-analysis changed (`None` when the file does not parse).
     fn refresh_held(
         &mut self,
         path: &Path,
         text: &str,
         held: Option<Speculated>,
-    ) -> (EditOutcome, bool) {
+    ) -> (EditOutcome, Option<Reanalyzed>) {
         let (outcome, update) = match held {
             Some(s) => {
                 let (outcome, update) =
@@ -1520,7 +1524,7 @@ impl Workspace {
         if update.is_some() {
             self.stats.dependent_reanalyses += 1;
         }
-        (outcome, update.is_some_and(|u| u.quiet))
+        (outcome, update)
     }
 
     /// Re-summarize one file and check it. The second value is what changed, or `None` when
@@ -1595,10 +1599,13 @@ impl Workspace {
             affected.extend(self.example_reports.iter().cloned());
         }
         let affects_itself = affected.remove(&parsed.path);
-        let quiet = decls_kept
-            && !(index_changed || places_moved || examples_moved || affects_itself)
-            && change.is_empty()
-            && affected.is_empty();
+        let changed_others = index_changed
+            || places_moved
+            || examples_moved
+            || affects_itself
+            || !change.is_empty()
+            || !affected.is_empty();
+        let quiet = decls_kept && !changed_others;
         let mut affected: Vec<PathBuf> = affected.into_iter().collect();
         affected.sort();
         let diagnostics = match held_check.filter(|_| quiet) {
@@ -1613,6 +1620,7 @@ impl Workspace {
         let update = Reanalyzed {
             summary_changed: update.summary_changed,
             decls_changed: !change.is_empty(),
+            changed_others,
             quiet,
         };
         (outcome, update)
@@ -1635,8 +1643,9 @@ impl Workspace {
         let mut out = BTreeMap::new();
         // The next files in the queue are re-analyzed side by side against the state before
         // them, then taken one at a time in the queue's order. A refresh that changes what
-        // the others read drops the rest, so each outcome is the one-at-a-time outcome; the
-        // next file is then refreshed alone. A wave used to its end doubles the next one, up to
+        // the others read drops the rest, so each outcome is the one-at-a-time outcome. After a
+        // refresh that changed what others read the next file is refreshed alone, as changes
+        // come in runs (an edit of many files); a wave used to its end doubles the next one, up to
         // twice the threads: a wave holds its files parsed until they are taken, so what it holds
         // stays a fixed number of files per thread whatever the queue's length.
         let threads = rayon::current_num_threads();
@@ -1653,13 +1662,12 @@ impl Workspace {
             let in_wave = speculated.remove(&path);
             let outcome = match source_of(&path) {
                 Source::Text(text) => {
-                    let speculating = in_wave.is_some();
                     let held = in_wave.flatten().filter(|s| s.parsed.source == text);
-                    let (outcome, quiet) = self.refresh_held(&path, &text, held);
-                    if !quiet {
+                    let (outcome, update) = self.refresh_held(&path, &text, held);
+                    if !update.as_ref().is_some_and(|u| u.quiet) {
                         speculated.clear();
                     }
-                    if speculating && !quiet {
+                    if update.is_none_or(|u| u.changed_others) {
                         wave = 1;
                     } else if speculated.is_empty() {
                         wave = (wave * 2).clamp(threads, most);
@@ -1797,31 +1805,30 @@ impl Workspace {
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
         let paths: Vec<PathBuf> = self.files.keys().cloned().collect();
-        let read = |path: &PathBuf| {
-            let text = heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
-            self.parse(path, &text)
-        };
         // The first check judges the rules over the whole index if nothing did since it
         // changed (with the places its file shows, as before). The checks change only what
         // they keep of their own file, so they all read one state: they run side by side and
-        // are kept in path order.
+        // are kept in path order, twice as many files as threads at a time, since a check holds
+        // its reports (before the baseline and the suppressions) until it is kept.
+        let batch = 2 * rayon::current_num_threads();
         let (first, rest) = paths.split_at(paths.len().min(1));
-        let first: Vec<_> = (first.iter())
-            .map(|p| read(p).map(|f| (self.checked(&f), f)))
-            .collect();
-        let rest: Vec<_> = (rest.par_iter())
-            .map(|p| read(p).map(|f| (self.checked(&f), f.path, f.rel)))
-            .collect();
-        let first = first
-            .into_iter()
-            .map(|r| r.map(|(c, f)| (c, f.path, f.rel)));
-        for checked in first.chain(rest) {
-            match checked {
-                Ok((checked, path, rel)) => {
-                    let d = self.take_check(&path, &rel, checked);
-                    out.insert(path, d);
+        for files in std::iter::once(first).chain(rest.chunks(batch)) {
+            let checked: Vec<_> = (files.par_iter())
+                .map(|path| {
+                    let text =
+                        heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
+                    let f = self.parse(path, &text)?;
+                    Ok::<_, FileError>((self.checked(&f), f.path, f.rel))
+                })
+                .collect();
+            for checked in checked {
+                match checked {
+                    Ok((checked, path, rel)) => {
+                        let d = self.take_check(&path, &rel, checked);
+                        out.insert(path, d);
+                    }
+                    Err(e) => errors.push(e),
                 }
-                Err(e) => errors.push(e),
             }
         }
         (out, errors)
