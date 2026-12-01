@@ -9291,6 +9291,11 @@ const STORE_MORE_SILENT: &str = "from pkg.ledger import Ledger\nfrom pkg.model i
 const SLIPS: &str = "from pkg.ledger import Receipt\n\n\nclass Slip(Receipt):\n    pass\n\n\ndef issue():\n    return Slip(1)\n";
 const STORE_ISSUING: &str = "from pkg.model import Registry, Vault\nfrom pkg.slips import Slip\n\n\nclass Store:\n    def put(self, r: Registry, x):\n        return x\n\n    def issue(self):\n        return Slip(2)\n";
 const STORE_NOT_ISSUING: &str = "from pkg.model import Registry, Vault\nfrom pkg.slips import Slip\n\n\nclass Store:\n    def put(self, r: Registry, x):\n        return x\n\n    def issue(self):\n        return 2 if Slip else 3\n";
+// A call of the call target `Ledger.post` outside the allowed callers, and the allowed `Store`
+// starting to call it by name.
+const PAYER: &str =
+    "from pkg.ledger import Ledger\n\n\ndef pay_out(l: Ledger):\n    return l.post(5)\n";
+const STORE_PAYING: &str = "from pkg.ledger import Ledger\nfrom pkg.model import Registry, Vault\nfrom pkg.slips import Slip\n\n\nclass Store:\n    def put(self, r: Registry, x):\n        return x\n\n    def issue(self):\n        return 2 if Slip else 3\n\n    def pay(self, l: Ledger):\n        return l.post(1)\n";
 // A write no path announces, whose help names `pkg.grow.grow`: its announcement comes from
 // `pkg.announce`.
 const CARELESS: &str =
@@ -9304,8 +9309,9 @@ const PURSE_READING: &str = "class Purse:\n    def __init__(self):\n        self
 const PURSE_USE: &str = "from pkg.purse import Purse\n\n\ndef poke(t: Purse):\n    t._Purse__count.append(1)\n\n\ndef peek(t: Purse):\n    return t._Purse__seal\n";
 
 /// The help of a contract report names the allowed functions of other files that do what it
-/// shows: a function starts and stops writing the target, a module with another one comes and
-/// goes, and a line added above one changes nothing the help names.
+/// shows: a function starts and stops writing the target, constructing a subclass of a call
+/// target, or calling a call target by name, a module with another one comes and goes, and a
+/// line added above one changes nothing the help names.
 fn steps_allowed_examples() -> Vec<Step> {
     vec![
         Step::new(
@@ -9364,6 +9370,21 @@ fn steps_allowed_examples() -> Vec<Step> {
             vec![save("pkg/store.py", STORE_NOT_ISSUING)],
         )
         .present(&[("pkg/slips.py", "MUT204")]),
+        Step::new(
+            "a module calls a call target outside the allowed callers",
+            vec![Action::Create("pkg/payer.py", PAYER.to_owned())],
+        )
+        .present(&[("pkg/payer.py", "MUT204")]),
+        Step::new(
+            "the allowed caller starts calling the target by name",
+            vec![save("pkg/store.py", STORE_PAYING)],
+        )
+        .present(&[("pkg/payer.py", "MUT204")]),
+        Step::new(
+            "the allowed caller stops calling it",
+            vec![save("pkg/store.py", STORE_NOT_ISSUING)],
+        )
+        .present(&[("pkg/payer.py", "MUT204")]),
         Step::new(
             "a module writes an invalidation target no path announces",
             vec![Action::Create("pkg/careless.py", CARELESS.to_owned())],
@@ -14743,18 +14764,22 @@ fn lsp_diagnostics_equal_a_full_check_for_model_managers_across_modules() {
 
 const OVERRIDE_MODELS: &str = "from django.db import models\n\n\nclass Stream(models.Model):\n    def save(self, *args, **kwargs):\n        self.touched = True\n        super().save(*args, **kwargs)\n";
 const OVERRIDE_QUERYSETS: &str = "from django.db import models\n\n\nclass StreamQuerySet(models.QuerySet):\n    def live(self):\n        return self.filter(live=True)\n";
+const BRIDGED_QUERYSETS: &str = "from pkg.bridge import QuerySet\n\n\nclass StreamQuerySet(QuerySet):\n    def _fetch_all(self):\n        return self.filter(live=True)\n";
+const BRIDGE_REEXPORT: &str = "from django.db.models import QuerySet\n";
 const OVERRIDE_USE: &str = "from pkg.models import Stream\n\n\ndef add(ids: list[int]) -> None:\n    for i in ids:\n        Stream.objects.create(id=i)\n\n\ndef fetch(ids: list[int]) -> None:\n    for i in ids:\n        Stream.objects.filter(id=i).get()\n";
 
 /// A model's `save` behind `QuerySet.create`, and a project `QuerySet` subclass, in other
 /// modules: the insert per item is heuristic while `save` may return without calling
 /// `super().save()`, the lookup per item while the subclass binds a name `get` looks up, and
-/// both come back.
+/// both come back. The subclass may name the catalog's class through a module re-exporting it,
+/// and derives from no catalog class while that module binds a class of its own by the name.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_for_django_overrides_across_modules() {
     let files = vec![
         ("pkg/__init__.py", String::new()),
         ("pkg/models.py", OVERRIDE_MODELS.to_owned()),
         ("pkg/querysets.py", OVERRIDE_QUERYSETS.to_owned()),
+        ("pkg/bridge.py", BRIDGE_REEXPORT.to_owned()),
         ("pkg/use.py", OVERRIDE_USE.to_owned()),
     ];
     let mut s = Session::start_with("lsp_oracle_django_overrides", MANAGER_CONFIG, files, false);
@@ -14791,6 +14816,21 @@ fn lsp_diagnostics_equal_a_full_check_for_django_overrides_across_modules() {
             vec![save("pkg/querysets.py", OVERRIDE_QUERYSETS)],
         )
         .reported("pkg/use.py", exact),
+        Step::new(
+            "a subclass of the re-exported class binds `_fetch_all`",
+            vec![save("pkg/querysets.py", BRIDGED_QUERYSETS)],
+        )
+        .reported("pkg/use.py", &[(6, "EFF103"), (11, "EFF103 [heuristic]")]),
+        Step::new(
+            "the re-exporting module binds a class of its own by the name",
+            vec![save("pkg/bridge.py", "class QuerySet:\n    pass\n")],
+        )
+        .reported("pkg/use.py", exact),
+        Step::new(
+            "it re-exports the catalog's class again",
+            vec![save("pkg/bridge.py", BRIDGE_REEXPORT)],
+        )
+        .reported("pkg/use.py", &[(6, "EFF103"), (11, "EFF103 [heuristic]")]),
     ];
     let mut failures = Vec::new();
     for step in &steps {

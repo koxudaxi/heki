@@ -1667,6 +1667,26 @@ fn contracts_name_the_roles_a_function_has() {
     }
 }
 
+/// A `MUT202` report is of a `readonly-returns` contract, so `inspect` lists it as `reported`.
+#[test]
+fn a_readonly_returns_report_lists_its_contract() {
+    let p = Project::new("inspect_readonly_reported");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"shared\"\nproducers = [\"m.get\"]\n",
+    )
+    .write(
+        "m.py",
+        "_CACHE = []\n\n\ndef get():\n    return _CACHE\n\n\ndef bad():\n    v = get()\n    v.append(1)\n    return v\n",
+    );
+    let r = report_with(&p, &["m.bad", "--select", "MUT202"]);
+    assert_eq!(r["reports"][0]["rule_code"], "MUT202", "{r:#}");
+    assert_eq!(
+        r["contracts"],
+        serde_json::json!([{"kind": "readonly-returns", "name": "shared", "roles": ["reported"]}])
+    );
+}
+
 /// A contract that names nothing of a function is listed when a report shown with it is of
 /// that contract: a write outside the owners, and an import a boundary forbids, are reported
 /// where they happen. A function with no such report lists none.

@@ -4,24 +4,10 @@
 //! ([`Diagnostic::baseline_never`]), and where the configuration defines its
 //! contracts ([`Diagnostic::contract_locations`]).
 
+use crate::contracts::contract_table_of_rule;
 use crate::selection::RuleSelection;
 use heki_diagnostics::{ContractLocation, Diagnostic};
 use heki_env::{BaselineMode, DefinedAt, HekiConfig};
-
-/// The kind of the contracts the reports of `code` are of ([`Diagnostic::contracts`]).
-fn contract_kind(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "MUT201" | "MUT205" => "write-owners",
-        "MUT203" | "MUT206" => "read-owners",
-        "MUT204" | "MUT207" => "call-owners",
-        "EFF201" => "effect-boundaries",
-        "MUT208" => "invalidation",
-        "IMP201" | "IMP202" => "import-boundaries",
-        "EFF202" => "path-boundaries",
-        "MUT202" => "readonly-returns",
-        _ => return None,
-    })
-}
 
 /// What a contract says about its reports besides what they are: `fail = true`, and
 /// `baseline = "never"`.
@@ -92,7 +78,7 @@ pub(crate) fn add_contract_facts(
         .collect();
     for d in diags {
         d.fails_run_by_config = selection.fails_run(&d.rule_code);
-        let Some(kind) = contract_kind(&d.rule_code) else {
+        let Some(kind) = contract_table_of_rule(&d.rule_code) else {
             continue;
         };
         let k = kinds

@@ -256,6 +256,13 @@ they are, since the run did not analyze them. A baseline written before version 
 whole first. `--update-baseline` takes directories: a file given to `heki check` selects what is
 shown, and a baseline records every report of what a run covers.
 
+A run that leaves a rule off (not selected, a heuristic rule without `--heuristic`,
+`per-file-ignores`) updates only the entries of the rules it ran:
+`heki check --select OPT101 --update-baseline` keeps the `EFF101` entries as they are. Of an entry
+of the other code of a family, it keeps what the reports of the run did not take.
+[`--fix` and `--diff`](fixes.md#fix-commands) rewrite only what a check shows: a report the
+baseline holds is not fixed.
+
 ### After upgrading heki
 
 A release can key a report another way than the one before: a class statement's code is owned by

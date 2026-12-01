@@ -2136,7 +2136,8 @@ impl ModuleDecls {
     /// An approximation of the pass-1 declarations these were completed from
     /// (`project_decls_for`): without the inferred instance attribute and module global types,
     /// the queue capacities, and the offloading decorators resolved through the project
-    /// (`FunctionDecl::offloaded_by`). The parameters the functions call
+    /// (`FunctionDecl::offloaded_by`), and with the bases completion named through it (a
+    /// catalog class a project module re-exports). The parameters the functions call
     /// (`FunctionDecl::calls_params`, `awaits_params`, `calls_members`) and the annotated stores
     /// of the classes (`ClassDecl::annotated_stores`) stay as completion left them: pass 1 of
     /// the module's text has only the functions' own calls and no annotated stores.
@@ -9111,33 +9112,51 @@ impl DeclPasses {
             return DeclKeys::default();
         }
         let before = self.structural.indexes();
+        let before_completed = self.completed.indexes();
         let before_stores = self.completed.completed_joins();
         self.structural.replace(completed.structural());
         self.completed.replace(completed);
-        self.changed(&name, Some(&before), &before_stores)
+        self.changed(
+            &name,
+            Some(&before),
+            Some(&before_completed),
+            &before_stores,
+        )
     }
 
     /// Forget a deleted module; returns what changed.
     pub fn remove(&mut self, module: &str) -> DeclKeys {
         let before = self.structural.indexes();
+        let before_completed = self.completed.indexes();
         let before_stores = self.completed.completed_joins();
         self.structural.remove(module);
         self.completed.remove(module);
-        self.changed(module, Some(&before), &before_stores)
+        self.changed(
+            module,
+            Some(&before),
+            Some(&before_completed),
+            &before_stores,
+        )
     }
 
-    /// What changed when `module`'s declarations did: the module, the hierarchy indexes that
-    /// differ from `before` (unchanged without it: the module's structure stayed), and what
-    /// the joins of the completed declarations give that differs from `before_stores`: what
-    /// other modules' stores change (`ProjectDecls::elsewhere`), and what the modules bind to
-    /// read-only container fields (`ProjectDecls::field_values`).
+    /// What changed when `module`'s declarations did: the module, the hierarchy indexes of
+    /// pass 1 that differ from `before` (unchanged without it: the module's structure stayed)
+    /// and those of the completed declarations that differ from `before_completed` (unchanged
+    /// without it: completion named the module's bases as before), and what the joins of the
+    /// completed declarations give that differs from `before_stores`: what other modules'
+    /// stores change (`ProjectDecls::elsewhere`), and what the modules bind to read-only
+    /// container fields (`ProjectDecls::field_values`).
     fn changed(
         &self,
         module: &str,
         before: Option<&Indexes>,
+        before_completed: Option<&Indexes>,
         before_stores: &CompletedJoins,
     ) -> DeclKeys {
         let mut out = before.map_or_else(DeclKeys::default, |b| self.structural.index_changes(b));
+        if let Some(b) = before_completed {
+            out.extend(self.completed.index_changes(b));
+        }
         out.modules.insert(module.to_owned());
         let (elsewhere, field_values, held_values) = before_stores;
         out.grown_globals
@@ -9184,11 +9203,29 @@ pub(crate) fn update_module_decls(
         }
     };
     let restructured = before.is_some();
+    // Completion names a base through the project (`complete_decls`), so the same pass 1 can
+    // give a class other bases once a module it imports through changes: the hierarchy of the
+    // completed declarations, which rules read, moves without pass 1's.
+    let before_completed = (passes.completed.module(name))
+        .is_none_or(|held| !same_bases(held, &completed))
+        .then(|| passes.completed.indexes());
     let completed = Arc::new(completed);
     let before_stores = passes.completed.completed_joins();
     passes.completed.replace(Arc::clone(&completed));
-    let changed = passes.changed(name, before.as_ref(), &before_stores);
+    let changed = passes.changed(
+        name,
+        before.as_ref(),
+        before_completed.as_ref(),
+        &before_stores,
+    );
     (changed, completed, reads, restructured)
+}
+
+/// Whether two declarations of one module give each of its classes the same bases.
+fn same_bases(a: &ModuleDecls, b: &ModuleDecls) -> bool {
+    a.classes.len() == b.classes.len()
+        && (a.classes.iter())
+            .all(|(name, c)| b.classes.get(name).is_some_and(|d| d.bases == c.bases))
 }
 
 /// A module's declarations compared with the ones the passes hold.
@@ -9563,9 +9600,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let made_in = made_in(input);
     decls.made_in = (!made_in.is_empty()).then(|| Box::new(made_in));
     let bindings = BodyBindings::of(input, &decls);
-    (decls.aliases, decls.alias_paths) = module_aliases(input, &decls, &bindings);
-    // Before the type names: a module global shadows the builtin of its name.
     let stores = GlobalStores::of(&input.ir.functions);
+    (decls.aliases, decls.alias_paths) = module_aliases(input, &decls, &bindings, &stores);
+    // Before the type names: a module global shadows the builtin of its name.
     decls.unknown_globals = unknown_globals(&stores, &decls);
     type_names::type_names(input, &mut decls);
     decls.type_checking_only = type_checking_only(semantic, &stores, &decls);
@@ -10000,10 +10037,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.rebound_attrs.insert(attr);
         }
     }
-    decls.str_constants = str_constants(input, &decls);
+    decls.str_constants = str_constants(input, &decls, &stores);
     decls.literal_constants = literal_constants(input, &decls);
-    decls.file_constants = file_constants(input, &decls);
-    decls.path_constants = path_constants(input, &decls);
+    decls.file_constants = file_constants(input, &decls, &stores);
+    decls.path_constants = path_constants(input, &decls, &stores);
     decls.object_sentinels = sentinels::object_sentinels(input, &decls);
     sentinels::named_attrs(input, &mut decls);
     fields::init_fields(input, &mut decls);
@@ -10675,7 +10712,11 @@ fn count_u8<T>(items: impl Iterator<Item = T>) -> u8 {
 /// constant, and neither is a name an import statement binds: it resolves through the imports.
 /// A class attribute the module also stores or deletes outside the class body
 /// (`ClassDecl::rebound_attrs`) is none either.
-fn str_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeMap<String, StrConstant> {
+fn str_constants(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    module_stores: &GlobalStores<'_>,
+) -> BTreeMap<String, StrConstant> {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     // A module body reads an imported name as a copy of its `Import`.
     let imports: FxHashMap<Span, String> = input
@@ -10684,7 +10725,6 @@ fn str_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeMap<Strin
         .iter()
         .filter_map(|imp| Some((imp.span, import_target(imp, input)?)))
         .collect();
-    let module_stores = GlobalStores::of(&input.ir.functions);
     let fixed_import = |name: &str| input.ir.constants.imported.contains(name);
     let mut out = BTreeMap::new();
     for f in input
@@ -11191,13 +11231,16 @@ fn unknown_globals(stores: &GlobalStores<'_>, decls: &ModuleDecls) -> BTreeSet<S
 
 /// [`ModuleDecls::file_constants`], in the order the module body binds them: a constant may be
 /// built from one bound before it (`DB_PATH = DATA_DIR / "app.db"`).
-fn file_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<String> {
+fn file_constants(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    stores: &GlobalStores<'_>,
+) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     if input.ir.constants.dynamic || input.ir.has_star_import {
         return out;
     }
     let body = input.ir.function(input.ir.module_fn);
-    let stores = GlobalStores::of(&input.ir.functions);
     let shape = FnShape::new(body);
     let imports: FxHashMap<Span, String> = input
         .semantic
@@ -11243,13 +11286,16 @@ const MAX_CONSTANT_HOPS: usize = 8;
 /// built from one bound before it (`EXPECTED = DATA / "expected"`) or imported
 /// ([`PathBase::Constant`]). A text alone is a string constant, and a value heki cannot place or
 /// the result of a call is no path constant.
-fn path_constants(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeMap<String, SymPath> {
+fn path_constants(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    stores: &GlobalStores<'_>,
+) -> BTreeMap<String, SymPath> {
     let mut out: BTreeMap<String, SymPath> = BTreeMap::new();
     if input.ir.constants.dynamic || input.ir.has_star_import {
         return out;
     }
     let body = input.ir.function(input.ir.module_fn);
-    let stores = GlobalStores::of(&input.ir.functions);
     let shape = FnShape::new(body);
     let imports: FxHashMap<Span, String> = input
         .semantic
@@ -11341,6 +11387,7 @@ fn module_aliases(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     bindings: &BodyBindings<'_>,
+    stores: &GlobalStores<'_>,
 ) -> (BTreeMap<String, String>, BTreeMap<String, Vec<String>>) {
     let module = module_scope(input.semantic);
     let module_imports = || {
@@ -11374,7 +11421,6 @@ fn module_aliases(
         .filter(|(_, how)| *how == heki_semantic::NameResolution::Builtin)
         .map(|(name, _)| name.as_str())
         .collect();
-    let stores = GlobalStores::of(&input.ir.functions);
     let insts = || {
         input
             .ir
@@ -11417,7 +11463,7 @@ fn module_aliases(
     }
     let mut paths = BTreeMap::new();
     for (name, objects) in
-        definitions_bound_again(input, decls, bindings, &stores, &named, &mut known)
+        definitions_bound_again(input, decls, bindings, stores, &named, &mut known)
     {
         match <[String; 1]>::try_from(objects) {
             Ok([target]) => {
@@ -12450,6 +12496,17 @@ fn complete_decls(
     kb: &EffectiveEcosystemKb,
 ) -> ModuleDecls {
     let cx = TypeCtx::new(input, project, kb);
+    // A base imported from a project module that re-exports a library class is known only now
+    // that the project is: its chase ends at the name the re-export imported
+    // (`django.db.models.QuerySet`), which names the class the catalog lists as it does when a
+    // module imports that name itself (`structural_decls`).
+    for class in decls.classes.values_mut() {
+        for base in &mut class.bases {
+            if let Some(listed) = kb.class_aliases.get(&project.canonical(base)) {
+                base.clone_from(listed);
+            }
+        }
+    }
     for d in decls.functions.values_mut() {
         d.offloaded_by = d.offloading(project, kb);
     }
