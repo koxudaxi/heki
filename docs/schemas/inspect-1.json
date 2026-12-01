@@ -205,7 +205,7 @@
       "type": "object"
     },
     "Certainty": {
-      "description": "Whether a report can be wrong about the code (ADR-018). A report's claim is a conjunction of\npremises (its rule page lists them under \"What a report states\").",
+      "description": "Whether a report can be wrong about the code. A report's claim is a conjunction of\npremises (its rule page lists them under \"What a report states\").",
       "oneOf": [
         {
           "const": "exact",

@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Layer 2 sentinel for `kb/ecosystem/typeshed_thirdparty.tsv`, the declarations heki bundles
-from typeshed's stubs of a few libraries (docs/ANALYSIS_AND_KB_SPEC.md, "Declared results of
-library calls").
+from typeshed's stubs of a few libraries.
 
 The table's layout, which heki's lazy decoding relies on:
   1. A `D <namespace> <distribution> <range> <revision>` row per namespace of the builder's
      `THIRD_PARTY`, at the builder's pinned revision, opens the table, and nothing else does.
   2. Each row is a type or a signature (`A`, `C`, `F`, `R`, `V`, `P`): no row states an effect,
-     which comes from the catalog alone (ADR-005).
+     which comes from the catalog alone.
   3. Every row is named under one namespace of a `D` row, and each namespace's rows are one run,
      in the order of the `D` rows; the header's digest is the rows' (heki keys caches by it).
 Against a release the range admits, installed in a throwaway virtual environment

@@ -188,14 +188,14 @@ fn docs_check_fails_where_a_page_marks_a_rule_differently_from_the_registry() {
 
     // The row of an experimental rule says so.
     let (code, out) = docs.check_with(
-        "ARCHITECTURE.md",
-        "| **MUT112** | Opt-in (experimental, heuristic) |",
-        "| **MUT112** | Opt-in (heuristic) |",
+        "docs/ownership.md",
+        "borrowed state on another | heuristic, experimental, opt-in |",
+        "borrowed state on another | heuristic, opt-in |",
     );
     assert_eq!(code, 1);
     assert!(
         out.starts_with(heading)
-            && out.contains("ARCHITECTURE.md:")
+            && out.contains("docs/ownership.md:")
             && out.contains(": the row of MUT112 does not say experimental"),
         "{out}"
     );
@@ -223,9 +223,9 @@ fn docs_check_fails_where_a_page_marks_a_rule_differently_from_the_registry() {
     );
     // A rule named in the text of a cell is not the row's rule.
     let (code, out) = docs.check_with(
-        "ARCHITECTURE.md",
-        "| **MUT106** | Opt-in (heuristic) |",
-        "| **MUT106** | Opt-in (heuristic; see `MUT112`) |",
+        "docs/adoption.md",
+        "| [`EFF106`](rules/lock-or-tx-held-across-io.md) | heuristic |",
+        "| [`EFF106`](rules/lock-or-tx-held-across-io.md) | heuristic; see `MUT112` |",
     );
     assert_eq!(code, 0, "{out}");
 
@@ -283,7 +283,7 @@ fn docs_check_fails_where_a_page_marks_a_rule_heuristic_differently_from_the_rul
         "{contract}"
     );
 
-    // The row of a heuristic rule says so, in the guides, the measurements, and the architecture.
+    // The row of a heuristic rule says so, in the guides and the measurements.
     for (rel, old, new, rule) in [
         (
             "docs/adoption.md",
@@ -295,12 +295,6 @@ fn docs_check_fails_where_a_page_marks_a_rule_heuristic_differently_from_the_rul
             "docs/precision.md",
             "| `OPT112` | heuristic | round 3",
             "| `OPT112` | exact | round 3",
-            "OPT112",
-        ),
-        (
-            "ARCHITECTURE.md",
-            "| **OPT112** | Off (heuristic) |",
-            "| **OPT112** | On |",
             "OPT112",
         ),
     ] {

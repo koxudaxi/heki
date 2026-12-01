@@ -1,5 +1,5 @@
 //! A file analyzed again with edits of its parameter annotations applied, against the facts the
-//! index holds for it: the annotation trial of `heki recommend` (ADR-023, decision 4).
+//! index holds for it: the annotation trial of `heki recommend`.
 //!
 //! The comparison is Early Cutoff's ([`EffectSummary::same_facts`]) widened to every local fact
 //! a file has: its functions' summaries, call sites and references, declarations, flows, and
@@ -9,7 +9,7 @@
 //! parameters' read-only and mutable bits, and the names the added imports bind. Of an edited
 //! function's annotation another file reads only those bits, as their union (`MUT110`'s test of
 //! a callee), which a mutable head turned read-only keeps: when no other fact of the file
-//! differs, no other file's summary does (ADR-017).
+//! differs, no other file's summary does.
 
 use crate::imports::ModuleImports;
 use crate::resolver::{FunctionDecl, ModuleDecls};

@@ -8665,7 +8665,7 @@ return_type = "playwright.async_api.Locator"
 opaque_to_layer3 = true
 
 # --- Logging and console output: loguru, rich ---
-# Emitting a record or printing to a console is logging, excluded as `logging` is (ADR-008).
+# Emitting a record or printing to a console is logging, excluded as `logging` is.
 # Adding a loguru sink that names a file opens it there (and makes its directories); a stream, an
 # in-memory buffer, a `logging` handler, or a function opens nothing. The kinds of sink that open
 # nothing are too many to list (a lambda, a function, a method, a coroutine function, a stream

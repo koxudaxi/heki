@@ -1,4 +1,4 @@
-//! Boundary-Only Reporting for `EFF101` / `EFF105` (docs/ANALYSIS_AND_KB_SPEC.md section 2.4).
+//! Boundary-Only Reporting for `EFF101` / `EFF105`.
 //! Rule wiring (codes, severities) and Root-Cause Grouping of the output are in `heki_rules`.
 
 use crate::callgraph::{HopGap, MustExplainer, MustGap, site_must_steps};

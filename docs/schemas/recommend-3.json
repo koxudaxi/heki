@@ -24,7 +24,7 @@
       "type": "object"
     },
     "Activation": {
-      "description": "When a rule runs without being named by its code or name (ADR-018).",
+      "description": "When a rule runs without being named by its code or name.",
       "oneOf": [
         {
           "const": "default",
@@ -2502,7 +2502,7 @@
     },
     "suggestions": {
       "$ref": "#/$defs/Section",
-      "description": "The standard types the code already keeps: annotation edits, each group a claim with\npremises (ADR-023)."
+      "description": "The standard types the code already keeps: annotation edits, each group a claim with\npremises."
     },
     "table_prefix": {
       "description": "The table the configuration's keys are under in that file: `tool.heki` in a\n`pyproject.toml`, empty for a file that holds them at its top level (`heki.toml`).",

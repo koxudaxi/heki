@@ -4,8 +4,8 @@
 //! resolve, with why; the directories that, made source roots, resolve imports that name no
 //! project module now (the source-root trial); and the functions with an A1 hazard.
 //!
-//! A library entry never enters the block: heki cannot verify what a library call does (ADR-020,
-//! rule 3). A source root enters it only after its trial.
+//! A library entry never enters the block: heki cannot verify what a library call does. A
+//! source root enters it only after its trial.
 
 use super::{ISSUES_URL, MAX_EXAMPLES, MAX_LISTED, RecommendError, analyze, printed};
 use crate::DottedPattern;

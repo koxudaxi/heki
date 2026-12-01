@@ -157,7 +157,7 @@ pub(super) fn mut205(
                     cx,
                     &mut reports,
                     contract,
-                    (&judged, w.span),
+                    (key, &judged, w.span),
                     &target,
                     rule.note.as_deref(),
                     || {
@@ -307,7 +307,7 @@ pub(super) fn mut206(
                     cx,
                     &mut reports,
                     contract,
-                    (&judged, a.span),
+                    (key, &judged, a.span),
                     &a.name,
                     rule.note,
                     || {
@@ -434,7 +434,7 @@ pub(super) fn mut207(
                     cx,
                     &mut reports,
                     contract,
-                    (&judged, a.span),
+                    (key, &judged, a.span),
                     &a.name,
                     rule.note,
                     || {
@@ -517,18 +517,18 @@ fn strict_rules<R>(rules: &[R], strict: impl Fn(&R) -> bool) -> Vec<(usize, &R)>
         .collect()
 }
 
-/// One report at the access itself, its target the name accessed (or the class written), of
-/// the contract at `contract` in the configuration.
+/// One report at the access `accessor` makes at `span`, judged in `key`, its target the name
+/// accessed (or the class written), of the contract at `contract` in the configuration.
 fn add<'u>(
     cx: &CheckContext<'u>,
     reports: &mut MergedReports<'u>,
     contract: usize,
-    (key, span): (&FuncKey, Span),
+    (accessor, key, span): (&FuncKey, &FuncKey, Span),
     target: &str,
     note: Option<&str>,
     message: impl FnOnce() -> String,
 ) {
-    let file = cx.index.file_of(key).expect("summarized");
+    let file = cx.index.file_of(accessor).expect("summarized");
     let quoted = format!("`{target}`");
     let name = Named {
         target,

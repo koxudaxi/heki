@@ -2,8 +2,8 @@
 """Layer 2 sentinel for the standard library: verify the rows of `kb/ecosystem/stdlib.toml` that
 type a value against the running CPython (3.11-3.15).
 
-The receiver typing reads these rows as the class of what a call or an attribute read gives
-(docs/ANALYSIS_AND_KB_SPEC.md section 4.2). Each is checked on instances this script builds
+The receiver typing reads these rows as the class of what a call or an attribute read gives.
+Each is checked on instances this script builds
 (`RECEIVERS`), of a subclass too where the class may have one:
   1. `[[attributes]]`: reading the attribute gives an instance of exactly the row's `type`;
      `"Self"`, of the class of the receiver; `"C[Self]"`, a `C` whose items are of that class;

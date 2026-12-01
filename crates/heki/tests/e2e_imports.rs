@@ -1,4 +1,4 @@
-//! Import facts end to end (`heki inspect --imports`, ADR-022): what each import site loads and
+//! Import facts end to end (`heki inspect --imports`): what each import site loads and
 //! when it runs, what loading a module loads while it loads, the kinds of code, and the errors.
 //! `tests/import_verify/verify_imports.py` checks the same facts against CPython.
 

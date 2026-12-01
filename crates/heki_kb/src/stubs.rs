@@ -3,8 +3,8 @@
 //! (`kb/ecosystem/typeshed_stdlib.tsv`) and a few libraries' (`typeshed_thirdparty.tsv`), both
 //! written by `scripts/build_typeshed_kb.py` at a pinned typeshed revision. Layer 2 data for the
 //! Advisory lane's receiver typing, reached only through
-//! [`crate::EffectiveEcosystemKb::stubs`]: the Soundness lane never reads it (ADR-004). Types
-//! and signatures only: a library's effects come from the catalog alone (ADR-005).
+//! [`crate::EffectiveEcosystemKb::stubs`]: the Soundness lane never reads it. Types
+//! and signatures only: a library's effects come from the catalog alone.
 //!
 //! The rows keep their type text as written (the grammar is the script's docstring); the
 //! Advisory lane decodes it with the receiver's type arguments.

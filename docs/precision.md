@@ -179,8 +179,7 @@ premises it left open, if any.
 An exact report's message states its claim and the witnesses of its premises, nothing else: no
 cost estimate such as "(N+1)", and no advice (that goes into the help).
 
-Exact claims hold in every run consistent with eight assumptions
-([ARCHITECTURE.md, section 3.4](https://github.com/koxudaxi/heki/blob/main/ARCHITECTURE.md)):
+Exact claims hold in every run consistent with eight assumptions:
 
 - **R1**: the functions and classes on a call chain are not replaced at run time. A special
   method bound on a class after its body (`__setattr__`, `__delattr__`, `__getattribute__`,

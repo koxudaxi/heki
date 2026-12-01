@@ -1,4 +1,4 @@
-//! Guards on execution effects (docs/ANALYSIS_AND_KB_SPEC.md section 2.2): what makes an
+//! Guards on execution effects: what makes an
 //! effect not happen although the code reaching it runs.
 //!
 //! - **Input guards**: tests of the function's own inputs that dominate an effect, `if cache:`,

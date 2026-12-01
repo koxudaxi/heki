@@ -1,4 +1,4 @@
-//! `MUT112` ownership (docs/ANALYSIS_AND_KB_SPEC.md section 2.3): whether the object a value
+//! `MUT112` ownership: whether the object a value
 //! holds is one the function makes itself, state that outlives the call, or a parameter, path
 //! by path.
 //!

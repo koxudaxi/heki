@@ -1,4 +1,4 @@
-//! `heki recommend`'s suggestions (ADR-023): the standard types the code already keeps. A
+//! `heki recommend`'s suggestions: the standard types the code already keeps. A
 //! suggestion is a claim with premises, as an exact report is, and the annotation edits that
 //! write the claim; the edits that are valid only together form one group, applied whole or not
 //! at all. It is no report: no rule code, severity, suppression, baseline entry, or exit code,

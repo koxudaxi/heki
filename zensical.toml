@@ -42,12 +42,6 @@ nav = [
   ]},
 ]
 
-# Internal design docs: developer material kept in the repository, not part of the site.
-exclude_docs = """
-ANALYSIS_AND_KB_SPEC.md
-DESIGN_HISTORY_AND_ADR.md
-"""
-
 [project.theme]
 logo = "assets/heki-icon.png"
 favicon = "assets/favicon.png"

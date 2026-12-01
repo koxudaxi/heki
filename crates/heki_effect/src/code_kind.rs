@@ -1,4 +1,4 @@
-//! What kind of code a project file holds (ADR-022): test code, development code, and the code
+//! What kind of code a project file holds: test code, development code, and the code
 //! of the packages the project distributes. The rules and contracts ask here; none decides it
 //! itself.
 

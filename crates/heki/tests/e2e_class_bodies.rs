@@ -412,3 +412,61 @@ call-targets = ["pkg.store.load"]
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     assert_eq!(diags[0]["sites"], 2);
 }
+
+/// A class only a project stub declares, next to an implementation without it: the declarations
+/// of the module are the implementation's, so the code of the class body is judged in the
+/// class's own name, and each report is in the stub, at the access.
+#[test]
+fn a_class_only_the_stub_declares_is_reported_in_the_stub() {
+    let p = Project::new("class_bodies_stub_only_class");
+    p.write("src/pkg/__init__.py", "")
+        .write(
+            "src/pkg/model.py",
+            r#"class Model:
+    fields: int = 0
+
+
+def guarded() -> None:
+    pass
+"#,
+        )
+        .write(
+            "src/pkg/consumer.py",
+            r#"def present() -> int:
+    return 1
+"#,
+        )
+        .write(
+            "src/pkg/consumer.pyi",
+            r#"from pkg.model import Model, guarded
+
+
+class StubOnly:
+    read = lambda: Model().fields
+    run = lambda: guarded()
+    peek = lambda name: getattr(Model(), name)
+
+def present() -> int: ...
+"#,
+        )
+        .write(
+            "heki.toml",
+            r#"[[read-owners]]
+name = "fields"
+targets = ["pkg.model.Model.fields"]
+allowed-readers = ["pkg.model:*"]
+attribution = "lexical"
+unresolved = "report"
+
+[[call-owners]]
+name = "guarded"
+targets = ["pkg.model.guarded"]
+allowed-callers = ["pkg.model:*"]
+attribution = "lexical"
+"#,
+        );
+    assert_eq!(
+        found(&p),
+        vec![d("src/pkg/consumer.pyi", 5, 20, "MUT206", "StubOnly")]
+    );
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPython differential verifier for heki's import facts (ADR-022).
+"""CPython differential verifier for heki's import facts.
 
 For each fixture project, compares `heki inspect --imports '*' --output-format json
 --target-version py3XX` with the running CPython interpreter:
