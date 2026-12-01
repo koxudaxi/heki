@@ -20,7 +20,7 @@ use rustc_hash::FxHashMap;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How many functions the help of one report names.
 const NAMED: usize = 3;
@@ -42,7 +42,14 @@ type ByTarget<'a> = BTreeMap<String, BTreeMap<String, BTreeMap<String, Found<'a>
 /// fully qualified name.
 pub(crate) struct AllowedExamples<'a, K> {
     wanted: BTreeMap<K, ByTarget<'a>>,
+    /// Every key, target, and member is wanted ([`Self::every`]).
+    every: bool,
 }
+
+/// The functions [`AllowedExamples::every`] found, by key, target, and member: the first
+/// [`NAMED`] by fully qualified name, each with its file.
+pub(crate) type ExampleTable<K> =
+    BTreeMap<K, BTreeMap<String, BTreeMap<String, Vec<(FuncKey, PathBuf)>>>>;
 
 impl<'a, K: Ord + Clone> AllowedExamples<'a, K> {
     pub(super) fn wanting<'k>(names: impl Iterator<Item = (&'k K, &'k str, &'k str)>) -> Self
@@ -59,7 +66,50 @@ impl<'a, K: Ord + Clone> AllowedExamples<'a, K> {
                 .entry(named.to_owned())
                 .or_default();
         }
-        Self { wanted }
+        Self {
+            wanted,
+            every: false,
+        }
+    }
+
+    /// What `collect` finds for every key, target, and member.
+    pub(crate) fn every(collect: impl FnOnce(&mut Self)) -> ExampleTable<K> {
+        let mut all = Self {
+            wanted: BTreeMap::new(),
+            every: true,
+        };
+        collect(&mut all);
+        let named = |found: BTreeMap<String, Found<'a>>| {
+            (found.into_values().take(NAMED))
+                .map(|(func, path)| (func.clone(), path.to_path_buf()))
+                .collect()
+        };
+        let members = |members: BTreeMap<_, _>| {
+            (members.into_iter())
+                .map(|(member, found)| (member, named(found)))
+                .collect()
+        };
+        (all.wanted.into_iter())
+            .map(|(key, targets)| {
+                let targets = targets.into_iter().map(|(t, m)| (t, members(m)));
+                (key, targets.collect())
+            })
+            .collect()
+    }
+
+    /// Take the functions `table` holds for the keys, targets, and members wanted.
+    pub(crate) fn take_from(&mut self, table: &'a ExampleTable<K>) {
+        for (key, targets) in &mut self.wanted {
+            for (target, members) in targets.iter_mut() {
+                for (named, found) in members.iter_mut() {
+                    let kept =
+                        (table.get(key).and_then(|t| t.get(target))).and_then(|m| m.get(named));
+                    for (func, path) in kept.into_iter().flatten() {
+                        found.entry(func.fqn()).or_insert((func, path.as_path()));
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -69,13 +119,20 @@ impl<'a, K: Ord + Clone> AllowedExamples<'a, K> {
     /// Record that `func`, defined in `path`, does what a report under `key` and `name`
     /// shows, from a place its contract allows.
     pub(crate) fn add(&mut self, (key, name): (&K, Named<'_>), func: &'a FuncKey, path: &'a Path) {
-        let Some(found) = self
-            .wanted
-            .get_mut(key)
-            .and_then(|targets| targets.get_mut(name.target))
-            .and_then(|members| members.get_mut(name.named))
-        else {
-            return;
+        let found = if self.every {
+            let targets = self.wanted.entry(key.clone()).or_default();
+            let members = targets.entry(name.target.to_owned()).or_default();
+            members.entry(name.named.to_owned()).or_default()
+        } else {
+            let Some(found) = self
+                .wanted
+                .get_mut(key)
+                .and_then(|targets| targets.get_mut(name.target))
+                .and_then(|members| members.get_mut(name.named))
+            else {
+                return;
+            };
+            found
         };
         found.entry(func.fqn()).or_insert((func, path));
     }

@@ -1531,7 +1531,10 @@ struct Judged {
 
 /// What the checks of one state of the index and the declarations share: the reports of the
 /// rules judged over the whole index ([`ProjectRun::Shared`]), the contracts parsed against the
-/// project's classes and functions, and `EFF117`'s view of the project ([`GuardedView`]). A
+/// project's classes and functions, `EFF117`'s view of the project ([`GuardedView`]), and the
+/// tables the rules over the checked files would otherwise build from the whole index in every
+/// check. A table whose building reads the declarations keeps those reads, and each check taking
+/// it counts them as its own, so it records what it would record had it built the table. A
 /// caller checking one file at a time (the LSP engine) keeps one and replaces it whenever an
 /// edit changes either. What judging the reports and parsing the contracts read is the whole
 /// index, which no check records: the keeper makes both apart from its checks ([`Self::judge`])
@@ -1543,7 +1546,13 @@ pub struct ProjectShared {
     kept: OnceLock<Judged>,
     pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
     pub(crate) boundaries: OnceLock<eff_rules::ParsedBoundaries>,
-    pub(crate) import_targets: OnceLock<heki_effect::imports::ImportTargets>,
+    pub(crate) import_targets: OnceLock<imp_rules::KeptTargets>,
+    /// `MUT201`'s project functions by fully qualified name (read from the index alone).
+    pub(crate) function_keys: OnceLock<FxHashMap<String, FuncKey>>,
+    /// The functions `MUT201`'s reports can name as allowed writers.
+    pub(crate) write_examples: OnceLock<mut_rules::KeptWriteExamples>,
+    /// `IMP101`'s groups of modules importing each other.
+    pub(crate) cycle_groups: OnceLock<imp_rules::ClosedCycles>,
 }
 
 impl ProjectShared {
@@ -1595,7 +1604,7 @@ impl ProjectShared {
     pub fn import_targets_differ_from(&self, before: &Self) -> bool {
         matches!(
             (self.import_targets.get(), before.import_targets.get()),
-            (Some(now), Some(then)) if now != then
+            (Some((now, _)), Some((then, _))) if now != then
         )
     }
 
@@ -1620,7 +1629,7 @@ impl ProjectShared {
             let (owners, boundaries, imports) = (
                 || mut_rules::prepare_owner_rules(cx),
                 || eff_rules::prepare_boundaries(cx),
-                || imp_rules::prepare_import_targets(cx),
+                || imp_rules::prepare_import_targets(cx, kept),
             );
             let judge = |run: &ProjectRun| match run {
                 ProjectRun::Shared(rule) => {
