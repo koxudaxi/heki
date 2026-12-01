@@ -194,6 +194,7 @@ fn clean_removes_every_cache_folder_below_the_working_directory() {
     check(&p.dir, &[], &[]);
     std::fs::create_dir_all(p.dir.join("pkg/.heki_cache/1")).unwrap();
     p.write("pkg/.heki_cache/1/inner/.heki_cache/x", "");
+    std::fs::create_dir(p.dir.join("plain")).unwrap();
     let (code, stdout, stderr) = p.heki(&["clean"]);
     assert_eq!((code, stdout.as_str()), (0, ""));
     assert_eq!(
@@ -203,6 +204,7 @@ fn clean_removes_every_cache_folder_below_the_working_directory() {
     assert!(!p.dir.join(".heki_cache").exists());
     assert!(!p.dir.join("pkg/.heki_cache").exists());
     assert!(p.dir.join("pkg/mod.py").exists());
+    assert!(p.dir.join("plain").is_dir());
 }
 
 #[test]

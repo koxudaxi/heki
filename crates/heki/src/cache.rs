@@ -189,13 +189,12 @@ impl Cache {
         // or the new one, never part of one.
         let aside = pack.with_extension(format!("pack.{}.tmp", std::process::id()));
         let sum = blake3::hash(&body);
-        std::fs::write(
-            &aside,
-            [key.header().as_slice(), sum.as_bytes(), &body].concat(),
-        )?;
-        std::fs::rename(&aside, &pack).inspect_err(|_| {
-            let _ = std::fs::remove_file(&aside);
-        })?;
+        let bytes = [key.header().as_slice(), sum.as_bytes(), &body].concat();
+        std::fs::write(&aside, bytes)
+            .and_then(|()| std::fs::rename(&aside, &pack))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&aside);
+            })?;
         prune(&folder);
         Ok(())
     }
