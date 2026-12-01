@@ -14764,18 +14764,22 @@ fn lsp_diagnostics_equal_a_full_check_for_model_managers_across_modules() {
 
 const OVERRIDE_MODELS: &str = "from django.db import models\n\n\nclass Stream(models.Model):\n    def save(self, *args, **kwargs):\n        self.touched = True\n        super().save(*args, **kwargs)\n";
 const OVERRIDE_QUERYSETS: &str = "from django.db import models\n\n\nclass StreamQuerySet(models.QuerySet):\n    def live(self):\n        return self.filter(live=True)\n";
+const BRIDGED_QUERYSETS: &str = "from pkg.bridge import QuerySet\n\n\nclass StreamQuerySet(QuerySet):\n    def _fetch_all(self):\n        return self.filter(live=True)\n";
+const BRIDGE_REEXPORT: &str = "from django.db.models import QuerySet\n";
 const OVERRIDE_USE: &str = "from pkg.models import Stream\n\n\ndef add(ids: list[int]) -> None:\n    for i in ids:\n        Stream.objects.create(id=i)\n\n\ndef fetch(ids: list[int]) -> None:\n    for i in ids:\n        Stream.objects.filter(id=i).get()\n";
 
 /// A model's `save` behind `QuerySet.create`, and a project `QuerySet` subclass, in other
 /// modules: the insert per item is heuristic while `save` may return without calling
 /// `super().save()`, the lookup per item while the subclass binds a name `get` looks up, and
-/// both come back.
+/// both come back. The subclass may name the catalog's class through a module re-exporting it,
+/// and derives from no catalog class while that module binds a class of its own by the name.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_for_django_overrides_across_modules() {
     let files = vec![
         ("pkg/__init__.py", String::new()),
         ("pkg/models.py", OVERRIDE_MODELS.to_owned()),
         ("pkg/querysets.py", OVERRIDE_QUERYSETS.to_owned()),
+        ("pkg/bridge.py", BRIDGE_REEXPORT.to_owned()),
         ("pkg/use.py", OVERRIDE_USE.to_owned()),
     ];
     let mut s = Session::start_with("lsp_oracle_django_overrides", MANAGER_CONFIG, files, false);
@@ -14812,6 +14816,21 @@ fn lsp_diagnostics_equal_a_full_check_for_django_overrides_across_modules() {
             vec![save("pkg/querysets.py", OVERRIDE_QUERYSETS)],
         )
         .reported("pkg/use.py", exact),
+        Step::new(
+            "a subclass of the re-exported class binds `_fetch_all`",
+            vec![save("pkg/querysets.py", BRIDGED_QUERYSETS)],
+        )
+        .reported("pkg/use.py", &[(6, "EFF103"), (11, "EFF103 [heuristic]")]),
+        Step::new(
+            "the re-exporting module binds a class of its own by the name",
+            vec![save("pkg/bridge.py", "class QuerySet:\n    pass\n")],
+        )
+        .reported("pkg/use.py", exact),
+        Step::new(
+            "it re-exports the catalog's class again",
+            vec![save("pkg/bridge.py", BRIDGE_REEXPORT)],
+        )
+        .reported("pkg/use.py", &[(6, "EFF103"), (11, "EFF103 [heuristic]")]),
     ];
     let mut failures = Vec::new();
     for step in &steps {

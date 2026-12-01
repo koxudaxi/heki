@@ -542,12 +542,10 @@ mod tests {
             "b\n",
             &Stylesheet::plain(),
         );
+        let head = String::from_utf8_lossy(&raw).into_owned();
         assert!(
-            raw.starts_with(
-                "--- \"a/f\\377\\376\u{e9}.py\"\n+++ \"b/f\\377\\376\u{e9}.py\"\n".as_bytes()
-            ),
-            "{}",
-            String::from_utf8_lossy(&raw)
+            head.starts_with("--- \"a/f\\377\\376\u{e9}.py\"\n+++ \"b/f\\377\\376\u{e9}.py\"\n"),
+            "{head}"
         );
         let line_breaks = text_diff("one\ntwo\r.py", "a\n", "b\n");
         assert!(
