@@ -804,6 +804,7 @@ impl Workspace {
             text.to_owned(),
             &self.env.layout,
             self.env.runtime,
+            &self.env.cfg.test_files,
         )
     }
 

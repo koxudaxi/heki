@@ -63,7 +63,7 @@ use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
 use heki_effect::{
-    CallHop, CallSite, ContractClass, EffectSummary, FileSummary, FuncKey, ModuleInput,
+    Asker, CallHop, CallSite, ContractClass, EffectSummary, FileSummary, FuncKey, ModuleInput,
     ProjectDecls, ProjectIndex,
 };
 use heki_env::glob::AnyGlob;
@@ -1887,8 +1887,8 @@ impl<'a> CheckContext<'a> {
             .displays
             .iter()
             .filter(|(n, d)| {
-                self.decls
-                    .changed_elsewhere(&format!("{}.{n}", unit.input.module_name), d)
+                let fqn = format!("{}.{n}", unit.input.module_name);
+                (self.decls).changed_elsewhere(&fqn, d, Asker::of(unit.input.test_module))
             })
             .map(|(n, _)| n)
             .collect();

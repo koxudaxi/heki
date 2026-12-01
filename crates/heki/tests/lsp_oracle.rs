@@ -994,6 +994,10 @@ const EXACT_STAR: &str = "TIMEOUT = 1\n";
 const EXACT_STAR_REBINDING: &str = "TIMEOUT = 1\n\n\ndef fetch(url):\n    return url\n";
 const EXACT_FETCH_USE: &str =
     "from pkg import exact_fetch\n\n\nasync def serve():\n    exact_fetch.fetch(\"u\")\n";
+const EXACT_FETCH_PATCHED: &str = "from unittest import mock\n\nfrom pkg import exact_fetch\n\n\ndef fake(url):\n    return url\n\n\ndef test_fetch():\n    with mock.patch.object(exact_fetch, \"fetch\", fake):\n        pass\n";
+const EXACT_FETCH_UNPATCHED: &str = "from unittest import mock\n\nfrom pkg import exact_fetch\n\n\ndef fake(url):\n    return url\n\n\ndef test_fetch():\n    with mock.patch.object(exact_fetch, \"other\", fake):\n        pass\n";
+const EXACT_FETCH_TEST_USE: &str =
+    "from pkg import exact_fetch\n\n\nasync def test_serve():\n    exact_fetch.fetch(\"u\")\n";
 // A class whose module star-imports another module after it: the import binds the class's name
 // again once that module defines it, and may bind it to anything while the project has no such
 // module; an instance made through the name is then of either class, or of none heki knows.
@@ -1940,6 +1944,76 @@ fn steps_exact_effects() -> Vec<Step> {
         )
         .present(&[("pkg/exact_fetch_use.py", "EFF101")])
         .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),
+        // A patch call binds the name again as an assignment does (`ModuleDecls::rebound_globals`
+        // through `attr_calls`), for the code of test modules alone when a test module patches
+        // it (`ModuleDecls::test_module`): the production call keeps its report until a
+        // production module patches the name.
+        Step::new(
+            "a test patches the function's name",
+            vec![Action::Create(
+                "tests/test_exact_fetch.py",
+                EXACT_FETCH_PATCHED.to_owned(),
+            )],
+        )
+        .present(&[("pkg/exact_fetch_use.py", "EFF101")])
+        .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a production module patches it too",
+            vec![Action::Create(
+                "pkg/exact_fetch_patch.py",
+                EXACT_FETCH_PATCHED.to_owned(),
+            )],
+        )
+        .present(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/exact_fetch_use.py", "EFF101")]),
+        Step::new(
+            "the production module stops patching it",
+            vec![save("pkg/exact_fetch_patch.py", EXACT_FETCH_UNPATCHED)],
+        )
+        .present(&[("pkg/exact_fetch_use.py", "EFF101")])
+        .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),
+        // A test's call of the name another test module patches depends on that module's patches
+        // (`ProjectDecls::rebound_in_tests`, compared as `DeclKeys::grown_globals`): the caller is
+        // checked again when the patch comes and goes, while the production call keeps its report.
+        Step::new(
+            "a test calls the function no test patches",
+            vec![
+                Action::Configure(CONFIG.replacen(
+                    "[tool.heki.lint]\n",
+                    "[tool.heki.lint]\nrelax-async-in-tests = false\n",
+                    1,
+                )),
+                save("tests/test_exact_fetch.py", EXACT_FETCH_UNPATCHED),
+                Action::Create(
+                    "tests/test_exact_fetch_use.py",
+                    EXACT_FETCH_TEST_USE.to_owned(),
+                ),
+            ],
+        )
+        .present(&[("tests/test_exact_fetch_use.py", "EFF101")])
+        .absent(&[("tests/test_exact_fetch_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "another test patches the function the test calls",
+            vec![save("tests/test_exact_fetch.py", EXACT_FETCH_PATCHED)],
+        )
+        .present(&[
+            ("tests/test_exact_fetch_use.py", "EFF101 [heuristic]"),
+            ("pkg/exact_fetch_use.py", "EFF101"),
+        ])
+        .absent(&[("tests/test_exact_fetch_use.py", "EFF101")]),
+        Step::new(
+            "the other test stops patching it",
+            vec![save("tests/test_exact_fetch.py", EXACT_FETCH_UNPATCHED)],
+        )
+        .present(&[("tests/test_exact_fetch_use.py", "EFF101")])
+        .absent(&[("tests/test_exact_fetch_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the test's call is removed",
+            vec![
+                Action::Delete("tests/test_exact_fetch_use.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
         Step::new(
             "a class's module star-imports a module the project does not have after the class",
             vec![

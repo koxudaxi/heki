@@ -27,8 +27,8 @@
 //! modules change is the declarations' to see ([`ProjectDecls::served_by_getattr`]).
 
 use super::{
-    FunctionDecl, GetattrExports, HookArg, HookParam, KeyServes, MadeBy, MadeHook, ModuleDecls,
-    ProjectDecls, Symbol, Ty, TypeCtx, complete_decls,
+    Asker, FunctionDecl, GetattrExports, HookArg, HookParam, KeyServes, MadeBy, MadeHook,
+    ModuleDecls, ProjectDecls, Symbol, Ty, TypeCtx, complete_decls,
 };
 use crate::ModuleInput;
 use crate::infer::ParamCells;
@@ -516,7 +516,11 @@ impl<'h> Hook<'h> {
         }
         let d = self.decider;
         let global = self.global_loaded(v)?;
-        Some((d.project.table(&format!("{}.{global}", d.module))?, false))
+        // Built once for every reader of the declarations: asks as production code.
+        Some((
+            (d.project).table(&format!("{}.{global}", d.module), Asker::Production)?,
+            false,
+        ))
     }
 
     /// The value `v` is (through copies) when it is read from a table by the hook's name.
