@@ -77,6 +77,75 @@ def test_dcg_right_side_dict_unpack_precedence() -> None:
     assert found["k"] == 1 and found_naive["k"] == 2
 
 
+def test_dict_copy_compares_existing_keys() -> None:
+    """`d = {**d, 2: i}` / `d = d | {2: i}` copy `d` key by key after deletions, comparing keys
+    of one hash with `__eq__`; `d[2] = i` / `d |= {2: i}` compare none of them."""
+
+    class Key:
+        armed = False
+
+        def __hash__(self) -> int:
+            return 7
+
+        def __eq__(self, other: object) -> bool:
+            if Key.armed:
+                raise ValueError("compared")
+            return self is other
+
+    def fresh() -> dict:
+        Key.armed = False
+        d = {Key(): n for n in range(10)}
+        for k in list(d)[:7]:
+            del d[k]
+        Key.armed = True
+        return d
+
+    for copy in (lambda d: {**d, 2: 0}, lambda d: d | {2: 0}):
+        d = fresh()
+        try:
+            copy(d)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("the copy must compare the existing keys")
+    d = fresh()
+    d[2] = 0
+    e = fresh()
+    e |= {2: 0}
+    assert len(d) == len(e) == 4, "naive in-place updates compare no existing keys"
+
+
+def test_dict_copy_releases_values_in_old_order() -> None:
+    """`d = {**d, "b": i, "a": i}` releases the replaced values in the old dict's order when `d`
+    is rebound; `d.update(...)` / `d |= ...` release each as it inserts the new one."""
+    released: list[str] = []
+
+    class Value:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def __del__(self) -> None:
+            released.append(self.name)
+
+    def order(update) -> list[str]:
+        released.clear()
+        d = {"a": Value("a"), "b": Value("b")}
+        d = update(d)
+        return list(released)
+
+    def updated(d):
+        d.update({"b": 0, "a": 0})
+        return d
+
+    def merged(d):
+        d |= {"b": 0, "a": 0}
+        return d
+
+    assert order(lambda d: {**d, "b": 0, "a": 0}) == ["a", "b"]
+    assert order(lambda d: d | {"b": 0, "a": 0}) == ["a", "b"]
+    assert order(updated) == order(merged) == ["b", "a"], "naive updates release in update order"
+
+
 def test_s27_loop_target_mutated_inside_loop() -> None:
     """S27: hoisting `e in lst` to `set(lst)` breaks when `lst` is mutated inside loop."""
     lst = [1, 2]
@@ -185,6 +254,8 @@ def main() -> int:
         test_s24_derived_iter_live_at_write,
         test_s26_dict_keys_view_runtime_error,
         test_dcg_right_side_dict_unpack_precedence,
+        test_dict_copy_compares_existing_keys,
+        test_dict_copy_releases_values_in_old_order,
         test_s27_loop_target_mutated_inside_loop,
         test_s9b_list_subclass_custom_eq_contains,
         test_s22_zero_trip_loop_unhashable_exception,

@@ -351,6 +351,10 @@ fn interpreter_constructs() {
 
 const HAND101: &[(&str, V)] = &[("OPT101", V::Hand)];
 
+const COPIED_102: &[(&str, V)] = &[("OPT102", V::Blocked(COPY_COMPARES))];
+
+const RELEASED_102: &[(&str, V)] = &[("OPT102", V::Blocked(RELEASED_IN_OLD_ORDER))];
+
 const ACCUMULATE: &[Expect] = &[
     ("trailing_comma", &[("OPT101", V::Fix(&[ONE]))]),
     ("starred", &[("OPT101", V::Fix(&["x.extend([*row])"]))]),
@@ -383,12 +387,25 @@ const ACCUMULATE: &[Expect] = &[
         "merge_constant_keys",
         &[("OPT102", V::Fix(&["d.update({\"lo\": i, \"hi\": j})"]))],
     ),
+    ("merge_unknown_values", RELEASED_102),
     (
         "key_not_simple_text",
         &[("OPT102", V::Fix(&["d.update({(k): 1})"]))],
     ),
-    ("constant_key", &[("OPT102", V::Fix(&["d[None] = v"]))]),
-    ("parameter_key", &[("OPT102", V::Fix(&["d[key] = v"]))]),
+    ("constant_key", &[("OPT102", V::Fix(&["d[0] = v"]))]),
+    // Keys the copy may compare with `__eq__`: of no tracked kind, or added to the
+    // accumulator, an alias of it, or the merged dict by a store, a method, or `|=`.
+    ("none_key", COPIED_102),
+    ("parameter_key", COPIED_102),
+    ("key_set_by_setdefault", COPIED_102),
+    ("key_stored_through_alias", COPIED_102),
+    ("key_merged_in_place", COPIED_102),
+    ("keys_of_merged_dict", COPIED_102),
+    ("values_of_merged_dict", RELEASED_102),
+    (
+        "scalar_values_of_merged_dict",
+        &[("OPT102", V::Fix(&["d |= other"]))],
+    ),
     ("conditional_key", &[("OPT102", V::Fix(&["d[k] = v"]))]),
     ("dict_or", &[("OPT102", V::Fix(&["d |= {k: 1}"]))]),
     (
@@ -1206,6 +1223,12 @@ fn deque_rules() {
 const PARTLY_UPDATED: &str = "ExceptionStateSafe(update): an insertion that raises would leave";
 const REGROUPED: &str = "EvalOrderPreserved(update): ";
 
+const COPY_COMPARES: &str =
+    "EvalOrderPreserved(copy): copying `d` may compare its keys with `__eq__`";
+
+const RELEASED_IN_OLD_ORDER: &str =
+    "EvalOrderPreserved(release): updating `d` in place releases each replaced value";
+
 const COUNTEREXAMPLES: &[Expect] = &[
     // Default `--fix` (`OPT102`): the display stores the accumulator in the new dict.
     (
@@ -1444,6 +1467,22 @@ const COUNTEREXAMPLES: &[Expect] = &[
         &[("OPT102", V::Blocked(REGROUPED))],
     ),
     (
+        "cx_copy_compares_existing_keys",
+        &[("OPT102", V::Blocked(COPY_COMPARES))],
+    ),
+    (
+        "cx_or_compares_existing_keys",
+        &[("OPT102", V::Blocked(COPY_COMPARES))],
+    ),
+    (
+        "cx_replaced_values_released_in_old_order",
+        &[("OPT102", V::Blocked(RELEASED_IN_OLD_ORDER))],
+    ),
+    (
+        "cx_or_replaced_values_released_in_old_order",
+        &[("OPT102", V::Blocked(RELEASED_IN_OLD_ORDER))],
+    ),
+    (
         "cx_set_iterated_after_growth",
         &[(
             "OPT102",
@@ -1579,7 +1618,7 @@ fn counterexamples_found_in_m8_stay_unrewritten() {
     let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
     assert!(stderr.contains("Fixed 0 issue(s)"), "{stderr}");
     assert_eq!(p.read("cases.py"), original);
-    assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 50/50"));
+    assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 54/54"));
 }
 
 // ======================================================================== module-level facts

@@ -45,7 +45,6 @@ const DEFAULT_FIXED: &[&str] = &[
     "pos_generator",
     "pos_dict_kv",
     "pos_dict_multi",
-    "pos_dict_merge",
     "pos_dict_effects",
     "pos_set_union",
 ];
@@ -68,7 +67,7 @@ fn default_fix_preserves_cpython_output() {
 
     let (code, stdout, stderr) = p.check(&["--fix", "--output-format", "concise"]);
     assert!(
-        stderr.contains("Fixed 15 issue(s) in 1 file(s)."),
+        stderr.contains("Fixed 14 issue(s) in 1 file(s)."),
         "{stderr}"
     );
     // The counterexamples and blocked shapes are still reported, never rewritten.
@@ -105,7 +104,7 @@ fn size_dependent_fixes_need_opt_in_and_preserve_output() {
     let before = run_python(&p.dir, "cases.py");
     let (_, _, stderr) = p.check(&["--fix", "--include-size-dependent"]);
     assert!(
-        stderr.contains("Fixed 20 issue(s) in 1 file(s)."),
+        stderr.contains("Fixed 19 issue(s) in 1 file(s)."),
         "{stderr}"
     );
     let fixed = p.read("cases.py");

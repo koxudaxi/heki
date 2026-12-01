@@ -379,7 +379,17 @@ fn is_scalar_index(st: &FrameState, index: VarId) -> bool {
     )
 }
 
-/// Containers whose element kinds are tracked.
+/// The Layer 1 effect on argument `i`: the last listed effect repeats for variadic
+/// parameters, and an argument with none escapes.
+fn param_effect(effects: &[SoundnessParamEffect], i: usize) -> SoundnessParamEffect {
+    effects
+        .get(i)
+        .or_else(|| effects.last())
+        .copied()
+        .unwrap_or(SoundnessParamEffect::Escaped)
+}
+
+/// Containers whose element kinds are tracked (a `dict`'s entries are tracked apart).
 fn tracks_elems(kind: BuiltinKind) -> bool {
     matches!(
         kind,
@@ -588,7 +598,7 @@ impl<'a> FnCtx<'a> {
             matches!(made.kind, InstKind::MakeIter { .. }).then(|| made.kind.operands()[0])?;
         match self.iterable_elems(st, iterable) {
             ElemKinds::Known(m) => Some(m),
-            ElemKinds::Unknown => None,
+            _ => None,
         }
     }
 
@@ -613,6 +623,30 @@ impl<'a> FnCtx<'a> {
             }
         }
         mask
+    }
+
+    /// Contents of every object `v` may hold, joined: `Unknown` when one of them is unknown,
+    /// or when `v` may hold an object no allocation site names.
+    pub fn contents_of(&self, st: &FrameState, v: VarId) -> ElemKinds {
+        let bases = st.allocs_of(v);
+        let contents = |a: &AllocId| st.alloc_elems.get(a).copied().unwrap_or(ElemKinds::Unknown);
+        match bases.split_first() {
+            Some((first, rest)) if !st.points_to_incomplete.contains(&v) => rest
+                .iter()
+                .fold(contents(first), |c, a| c.join(contents(a))),
+            _ => ElemKinds::Unknown,
+        }
+    }
+
+    /// The kinds of one `key: value` dict entry, when the key's are known.
+    fn entry_kinds(&self, st: &FrameState, key: VarId, value: VarId) -> ElemKinds {
+        match self.possible_kinds(st, key) {
+            Some(keys) => ElemKinds::Entries {
+                keys,
+                values: self.possible_kinds(st, value),
+            },
+            None => ElemKinds::Unknown,
+        }
     }
 
     fn value_kinds(&self, st: &FrameState, v: VarId) -> ElemKinds {
@@ -712,10 +746,10 @@ impl<'a> FnCtx<'a> {
             },
             SmallVec::from_slice(&[site]),
         );
-        let elems = if tracks_elems(kind) {
-            elems
-        } else {
-            ElemKinds::Unknown
+        let elems = match (kind, elems) {
+            (BuiltinKind::Dict, e @ ElemKinds::Entries { .. }) => e,
+            (k, e @ ElemKinds::Known(_)) if tracks_elems(k) => e,
+            _ => ElemKinds::Unknown,
         };
         // A site in a loop summarizes every object it creates: while a variable or an iterator
         // still refers to an earlier one, the site's kinds must keep describing that one too.
@@ -761,12 +795,7 @@ impl<'a> FnCtx<'a> {
         retained: &mut Vec<VarId>,
     ) {
         for &(i, a) in args {
-            let e = effects
-                .get(i)
-                .or_else(|| effects.last())
-                .copied()
-                .unwrap_or(SoundnessParamEffect::Escaped);
-            match e {
+            match param_effect(effects, i) {
                 SoundnessParamEffect::ReadOnly => {}
                 SoundnessParamEffect::Mutated => Self::record_mutation(st, a, eff),
                 SoundnessParamEffect::RetainedInReturn => retained.push(a),
@@ -808,6 +837,12 @@ impl<'a> FnCtx<'a> {
                 self.after_def(st, *dst, span);
             }
             InstKind::DictLiteral { dst, entries } => {
+                let contents = entries.iter().fold(ElemKinds::NO_ENTRIES, |c, e| {
+                    c.join(match e {
+                        DictEntry::KeyValue { key, value } => self.entry_kinds(st, *key, *value),
+                        DictEntry::Unpack { dict } => self.contents_of(st, *dict),
+                    })
+                });
                 for e in entries {
                     match e {
                         DictEntry::KeyValue { key, value } => {
@@ -830,7 +865,7 @@ impl<'a> FnCtx<'a> {
                         }
                     }
                 }
-                self.fresh(st, *dst, BuiltinKind::Dict, site, span, ElemKinds::Unknown);
+                self.fresh(st, *dst, BuiltinKind::Dict, site, span, contents);
                 self.after_def(st, *dst, span);
             }
             InstKind::LoadGlobal { dst, .. } => {
@@ -1040,6 +1075,7 @@ impl<'a> FnCtx<'a> {
             InstKind::SubscriptStore {
                 obj, index, value, ..
             } => {
+                let entry = self.entry_kinds(st, *index, *value);
                 st.mark_escaped(*value, EscapeWitness::StoredInContainerOrAttr(span), span);
                 match st.exact_type(*obj) {
                     Some(BuiltinKind::List) => {
@@ -1050,6 +1086,7 @@ impl<'a> FnCtx<'a> {
                     Some(BuiltinKind::Dict) => {
                         st.mark_escaped(*index, EscapeWitness::StoredInContainerOrAttr(span), span);
                         Self::record_mutation(st, *obj, eff);
+                        Self::add_elems(st, *obj, entry);
                     }
                     _ => {
                         Self::record_mutation(st, *obj, eff);
@@ -1227,6 +1264,9 @@ impl<'a> FnCtx<'a> {
             } else if lt == Some(BuiltinKind::Set) {
                 let kinds = self.iterable_elems(st, rhs);
                 Self::add_elems(st, lhs, kinds);
+            } else if lt == Some(BuiltinKind::Dict) {
+                let entries = self.contents_of(st, rhs);
+                Self::add_elems(st, lhs, entries);
             }
             Self::record_mutation(st, lhs, eff);
             let val = st.value(lhs);
@@ -1237,18 +1277,7 @@ impl<'a> FnCtx<'a> {
         match (lt, rt) {
             (Some(l), Some(r)) if binop_result(op, l, r).is_some() => {
                 let kind = binop_result(op, l, r).unwrap_or(BuiltinKind::Int);
-                let elems = if tracks_elems(kind) {
-                    let mut e = self
-                        .elems_of(st, lhs)
-                        .map_or(ElemKinds::Unknown, ElemKinds::Known);
-                    e = e.join(
-                        self.elems_of(st, rhs)
-                            .map_or(ElemKinds::Unknown, ElemKinds::Known),
-                    );
-                    e
-                } else {
-                    ElemKinds::Unknown
-                };
+                let elems = self.contents_of(st, lhs).join(self.contents_of(st, rhs));
                 self.fresh(st, dst, kind, site, span, elems);
             }
             _ => {
@@ -1315,6 +1344,9 @@ impl<'a> FnCtx<'a> {
                     if kwargs.is_empty() =>
                 {
                     self.iterable_elems(st, a)
+                }
+                (BuiltinKind::Dict, None) if name == "dict" && kwargs.is_empty() => {
+                    ElemKinds::NO_ENTRIES
                 }
                 (_, None) => ElemKinds::Known(KindMask::EMPTY),
                 _ => ElemKinds::Unknown,
@@ -1401,6 +1433,16 @@ impl<'a> FnCtx<'a> {
             && args.iter().all(|a| st.exact_type(*a).is_some())
     }
 
+    /// Element kinds a known growing `list` / `set` method adds to its receiver.
+    fn added_elems(&self, st: &FrameState, method: &str, args: &[VarId]) -> Option<ElemKinds> {
+        match (method, args) {
+            ("append" | "add", [v]) => Some(self.value_kinds(st, *v)),
+            ("insert", [_, v]) => Some(self.value_kinds(st, *v)),
+            ("extend" | "update", [it]) => Some(self.iterable_elems(st, *it)),
+            _ => None,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn step_method(
         &self,
@@ -1461,12 +1503,15 @@ impl<'a> FnCtx<'a> {
         }
         // Element kinds added by the known growing methods (before escapes erase nothing:
         // kinds are properties of the values, not of their uniqueness).
-        let added = match (method, args) {
-            ("append" | "add", [v]) => Some(self.value_kinds(st, *v)),
-            ("insert", [_, v]) => Some(self.value_kinds(st, *v)),
-            ("extend" | "update", [it]) => Some(self.iterable_elems(st, *it)),
-            ("setdefault", _) => None,
-            _ => None,
+        let added = if st.exact_type(recv) == Some(BuiltinKind::Dict) {
+            // A method that changes a dict (`setdefault`) may add entries of any kind.
+            matches!(
+                param_effect(&entry.param_effects, 0),
+                SoundnessParamEffect::Mutated
+            )
+            .then_some(ElemKinds::Unknown)
+        } else {
+            self.added_elems(st, method, args)
         };
         let mut retained = Vec::new();
         let mut indexed: Vec<(usize, VarId)> = vec![(0, recv)];

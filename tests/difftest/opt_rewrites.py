@@ -96,14 +96,16 @@ def pos_generator(items):
 
 def pos_dict_kv(items):
     d = {}
-    for k, v in items:
+    for k in range(len(items)):
+        v = items[k]
         d = {**d, k: v}
     return d
 
 
 def pos_dict_multi(items):
     d = {}
-    for k, v in items:
+    for k in range(len(items)):
+        v = k * 2
         d = {**d, "key": k, "value": v}
     return d
 
@@ -132,7 +134,7 @@ def val_of(v):
 def pos_dict_effects(items):
     d = {}
     for i in items:
-        d = {**d, key_of(i): val_of(i)}
+        d = {**d, len([key_of(i)]): val_of(i)}
     return d
 
 

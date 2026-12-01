@@ -117,6 +117,15 @@ def merge_unknown_mapping(items, other):
 def merge_constant_keys(items):
     """Builtin keys, and the later entry reads a local name: `update` inserts them alike."""
     d = {}
+    for i in range(len(items)):
+        j = i + 1
+        d = {**d, "lo": i, "hi": j}
+    return d
+
+
+def merge_unknown_values(items):
+    """`update` releases the values it replaces in its own order, the copy in the old order."""
+    d = {}
     for i in items:
         j = -i
         d = {**d, "lo": i, "hi": j}
@@ -125,12 +134,20 @@ def merge_constant_keys(items):
 
 def key_not_simple_text(items):
     d = {}
-    for k in items:
+    for k in range(len(items)):
         d = {**d, (k): 1}
     return d
 
 
 def constant_key(items):
+    d = dict()
+    for v in items:
+        d = {**d, 0: v}
+    return d
+
+
+def none_key(items):
+    """`None` is no kind the analysis tracks: the copy may compare it with keys of any kind."""
     d = {}
     for v in items:
         d = {**d, None: v}
@@ -141,6 +158,58 @@ def parameter_key(items, key):
     d = {}
     for v in items:
         d = {**d, key: v}
+    return d
+
+
+def key_set_by_setdefault(items, key):
+    d = {}
+    d.setdefault(key, 0)
+    for v in items:
+        d = {**d, "k": v}
+    return d
+
+
+def key_stored_through_alias(items, key):
+    d = {}
+    e = d
+    e[key] = 1
+    for v in items:
+        d = {**d, "k": v}
+    return d
+
+
+def key_merged_in_place(items, key):
+    d = {}
+    d |= {key: 1}
+    for v in items:
+        d = d | {"k": v}
+    return d
+
+
+def keys_of_merged_dict(items, key):
+    d = {}
+    other = {"a": 1}
+    other[key] = 2
+    for v in items:
+        d = {**d, **other}
+    return d
+
+
+def values_of_merged_dict(items):
+    d = {}
+    other = {"a": 1}
+    other["b"] = items
+    for v in items:
+        d = d | other
+    return d
+
+
+def scalar_values_of_merged_dict(items):
+    d = {}
+    other = {"a": 1}
+    other["b"] = 2.5
+    for v in items:
+        d = d | other
     return d
 
 
@@ -157,7 +226,7 @@ def conditional_key(items):
 
 def dict_or(items):
     d = {}
-    for k in items:
+    for k in range(len(items)):
         d = d | {k: 1}
     return d
 
@@ -630,7 +699,15 @@ def main() -> int:
             run(Encoder().encode, n),
             run(key_not_simple_text, items),
             run(constant_key, items),
+            run(none_key, items),
             run(parameter_key, items, "k"),
+            run(merge_unknown_values, items),
+            run(key_set_by_setdefault, items, "s"),
+            run(key_stored_through_alias, items, "e"),
+            run(key_merged_in_place, items, "m"),
+            run(keys_of_merged_dict, items, "o"),
+            run(values_of_merged_dict, items),
+            run(scalar_values_of_merged_dict, items),
             run(conditional_key, items),
             run(dict_or, items),
             run(set_or_list, items),
