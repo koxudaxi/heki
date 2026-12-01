@@ -511,3 +511,35 @@ fn an_upgrade_is_refused_where_it_cannot_tell() {
         "{stderr}"
     );
 }
+
+#[test]
+fn an_entry_of_a_report_withheld_by_the_heuristic_setting_stays() {
+    // A heuristic `EFF101` report at the call in `handler`, which a run without
+    // `lint.heuristic` withholds.
+    let p = Project::new("up_withheld");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n",
+    )
+    .write(
+        "a.py",
+        "import subprocess\n\n\ndef run_tool(flag: bool) -> None:\n    if flag:\n        \
+             subprocess.run([\"true\"])\n\n\nasync def handler() -> None:\n    run_tool(True)\n",
+    );
+    let entry = "  { rule_code = \"EFF101\", path = \"a.py\", qualname = \"handler\", \
+                 target = \"subprocess.run\", heuristic = 1 },\n";
+    p.write(
+        "base.toml",
+        &format!("version = 5\nentries = [\n{entry}]\n"),
+    );
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(!stderr.contains("removed"), "{stderr}");
+    let written = p.read("base.toml");
+    assert!(
+        written.ends_with(&format!(
+            "written-by = \"{RUNNING}\"\nentries = [\n{entry}]\n"
+        )),
+        "{written}"
+    );
+}

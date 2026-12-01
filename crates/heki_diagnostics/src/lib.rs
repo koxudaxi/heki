@@ -2298,19 +2298,16 @@ impl RatchetBaseline {
                 entry: Some(entry.clone()),
                 key: key.cloned(),
             };
-            match (out.counts.get(entry), keys_of.get(entry)) {
-                (Some(kept), _) => {
-                    if *kept != allowed && !added.contains_key(entry) {
-                        changes.push(change(UpgradeCause::Recounted, Some(entry)));
-                    }
-                }
-                (None, Some(keys)) => {
-                    let rekeyed = keys
-                        .iter()
-                        .map(|key| change(UpgradeCause::rekeying(entry, key), Some(key)));
-                    changes.extend(rekeyed);
-                }
-                (None, None) => changes.push(change(UpgradeCause::Removed, None)),
+            let kept = out.counts.get(entry);
+            if kept.is_some_and(|kept| *kept != allowed) && !added.contains_key(entry) {
+                changes.push(change(UpgradeCause::Recounted, Some(entry)));
+            }
+            let keys = keys_of.get(entry).map_or(&[][..], Vec::as_slice);
+            let rekeyed =
+                (keys.iter()).map(|key| change(UpgradeCause::rekeying(entry, key), Some(key)));
+            changes.extend(rekeyed);
+            if kept.is_none() && keys.is_empty() {
+                changes.push(change(UpgradeCause::Removed, None));
             }
         }
         changes.extend(added.iter().map(|(key, &cause)| UpgradeChange {

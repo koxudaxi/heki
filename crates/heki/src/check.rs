@@ -1197,7 +1197,11 @@ fn report(
     let upgrade = match (&baseline_path, &recorded) {
         (Some(bp), Some(recorded)) if args.upgrade_baseline => {
             upgradable(bp, recorded, project)?;
-            Some(recorded.upgraded(&diags, &key_path))
+            // A report withheld because `lint.heuristic` is off still matches its entry.
+            let reports: Vec<Diagnostic> = (diags.iter().chain(&analyzed.found.withheld))
+                .cloned()
+                .collect();
+            Some(recorded.upgraded(&reports, &key_path))
         }
         _ => None,
     };
