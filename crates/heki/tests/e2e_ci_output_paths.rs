@@ -91,7 +91,13 @@ fn a_file_outside_the_workspace_keeps_its_absolute_path() {
     let p = monorepo();
     p.write("services/other/keep.py", "x = 1\n");
     let out = run(&p, "github", Some(&p.dir.join("services/other")));
-    assert!(out.contains("::error file=/"), "{out}");
+    // GitHub escapes `:` in a property value as `%3A`, so a Windows drive path starts `C%3A/`.
+    let absolute = out.contains("::error file=/")
+        || out
+            .split("::error file=")
+            .nth(1)
+            .is_some_and(|rest| rest.as_bytes().get(1..5) == Some(b"%3A/".as_slice()));
+    assert!(absolute, "{out}");
     assert!(out.contains("services/payments/api.py,"), "{out}");
 }
 
