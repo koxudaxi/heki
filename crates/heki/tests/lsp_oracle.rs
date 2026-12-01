@@ -10339,7 +10339,20 @@ impl Session {
     ) -> Self {
         let p = Project::new(name);
         p.write("pyproject.toml", config);
-        Self::start_in(p, None, files, snapshot)
+        Self::start_in(p, None, files, snapshot, &[])
+    }
+
+    /// [`Self::start_with`] without the effect snapshot, with the server's work on `threads`
+    /// threads.
+    fn start_threads(
+        name: &str,
+        config: &str,
+        files: Vec<(&'static str, String)>,
+        threads: &str,
+    ) -> Self {
+        let p = Project::new(name);
+        p.write("pyproject.toml", config);
+        Self::start_in(p, None, files, false, &[("RAYON_NUM_THREADS", threads)])
     }
 
     /// A session over `files` in `proj/` of a Git working tree `repo/` without any configuration
@@ -10360,7 +10373,7 @@ impl Session {
             dir: outside.dir.join("repo/proj"),
         };
         std::fs::create_dir_all(&p.dir).unwrap();
-        Self::start_in(p, Some(outside), files, false)
+        Self::start_in(p, Some(outside), files, false, &[])
     }
 
     /// A session over `files` in a project without any configuration file and outside any Git
@@ -10377,7 +10390,7 @@ impl Session {
             p.write(rel, text);
         }
         common::init_repository(&p.dir.join(repository));
-        Self::start_in(p, None, files, false)
+        Self::start_in(p, None, files, false, &[])
     }
 
     fn start_in(
@@ -10385,6 +10398,7 @@ impl Session {
         working_tree: Option<Project>,
         files: Vec<(&'static str, String)>,
         snapshot: bool,
+        env: &[(&str, &str)],
     ) -> Self {
         for (rel, text) in &files {
             p.write(rel, text);
@@ -10393,7 +10407,7 @@ impl Session {
             assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
         }
         let root = format!("{}/", uri(&p.dir));
-        let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+        let mut lsp = Lsp::start_with_env(&p.dir, &["server", "--stdio"], env);
         lsp.request(
             "initialize",
             json!({
@@ -12242,6 +12256,121 @@ fn lsp_diagnostics_equal_a_full_check_through_edits_of_completed_declarations() 
         false,
     );
     run_steps(s, &steps_completed_facts());
+}
+
+const FAN_BASE: &str = "pkg/fan/base.py";
+const FAN_USER: &str = "pkg/fan/user0.py";
+
+/// The module the users of [`fan_files`] import, with `helper` running `helper_body`, the
+/// method they call named `method`, and `fields` set in `__init__` after `items`.
+fn fan_base(helper_body: &str, method: &str, fields: &str) -> String {
+    format!(
+        "import time\n\n\nclass Base:\n    def __init__(self) -> None:\n        \
+         self.items: list[int] = []\n{fields}\n    def {method}(self, item: int) -> None:\n        \
+         self.items.append(item)\n\n\ndef helper() -> None:\n    {helper_body}\n"
+    )
+}
+
+/// A module twenty modules import: each calls its function and its method from a function, a
+/// coroutine in every second one (ten reports of one blocking call stay below the grouping of
+/// `heki check`, which the server does per file), and every fourth also subclasses its class,
+/// so an edit of it re-analyzes them all, side by side where they do not read each other's
+/// results.
+fn fan_files() -> Vec<(&'static str, String)> {
+    let mut files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/fan/__init__.py", String::new()),
+        (FAN_BASE, fan_base("pass", "add", "")),
+    ];
+    for k in 0..20 {
+        let rel: &'static str = Box::leak(format!("pkg/fan/user{k}.py").into_boxed_str());
+        let def = if k % 2 == 0 { "async def" } else { "def" };
+        let mut text = format!(
+            "from pkg.fan.base import Base, helper\n\n\n{def} run{k}(b: Base) -> None:\n    \
+             helper()\n    b.add({k})\n"
+        );
+        if k % 4 == 0 {
+            text.push_str(&format!(
+                "\n\nclass User{k}(Base):\n    def extra(self) -> None:\n        self.add({k})\n"
+            ));
+        }
+        files.push((rel, text));
+    }
+    files
+}
+
+/// Edits of the module every file of [`fan_files`] imports: one that changes none of their
+/// results, one that changes their summaries through the function they call, one that changes
+/// what their calls resolve to, and one that changes the declarations of the subclasses.
+fn steps_fan() -> Vec<Step> {
+    const BLOCKING: &[(&str, &str)] = &[(FAN_USER, "EFF101")];
+    let blocks = "time.sleep(1)";
+    let field = "        self.count = 0\n";
+    vec![
+        Step::new(
+            "the imported module gains a function nothing calls",
+            vec![save(
+                FAN_BASE,
+                &format!(
+                    "{}\n\ndef spare() -> None:\n    pass\n",
+                    fan_base("pass", "add", "")
+                ),
+            )],
+        )
+        .absent(BLOCKING),
+        Step::new(
+            "the function every coroutine calls blocks",
+            vec![save(FAN_BASE, &fan_base(blocks, "add", ""))],
+        )
+        .present(BLOCKING),
+        Step::new(
+            "the method every module calls is renamed",
+            vec![save(FAN_BASE, &fan_base(blocks, "push", ""))],
+        )
+        .present(BLOCKING),
+        Step::new(
+            "the class gains a field its subclasses inherit",
+            vec![save(FAN_BASE, &fan_base(blocks, "push", field))],
+        )
+        .present(BLOCKING),
+        Step::new(
+            "the imported module is back to its first text",
+            vec![save(FAN_BASE, &fan_base("pass", "add", ""))],
+        )
+        .absent(BLOCKING),
+    ]
+}
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_edits_of_a_module_many_import() {
+    let s = Session::start_with("lsp_oracle_fan", CONFIG, fan_files(), false);
+    run_steps(s, &steps_fan());
+}
+
+/// The re-analyses an edit queues, side by side or one at a time, publish the same: the server
+/// on one thread and twice on four gives the same diagnostics, in the same order, after each
+/// step.
+#[test]
+fn edits_of_a_module_many_import_publish_the_same_on_one_thread_and_on_four() {
+    let run = |name: &str, threads: &str| {
+        let mut s = Session::start_threads(name, CONFIG, fan_files(), threads);
+        let mut published_after = Vec::new();
+        for step in steps_fan() {
+            s.lsp.settle();
+            for action in &step.actions {
+                s.apply(action);
+            }
+            s.lsp.settle();
+            published_after.push((step.name, published(&s.lsp, &s.root)));
+        }
+        s.lsp.stop(true);
+        published_after
+    };
+    let one = run("lsp_oracle_fan_one_thread", "1");
+    let four = run("lsp_oracle_fan_four_threads", "4");
+    let again = run("lsp_oracle_fan_four_threads_again", "4");
+    assert_eq!(one, four);
+    assert_eq!(four, again);
 }
 
 fn group_baseline(target: &str) -> String {
