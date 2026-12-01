@@ -67,6 +67,9 @@ struct State {
     /// The client registers file watchers on request (`workspace/didChangeWatchedFiles`).
     watch_files: bool,
     workspace: Option<Workspace>,
+    /// The Ratchet baseline the configuration names, as the last load resolved it, also when
+    /// that load failed on it: its repair reloads the workspace.
+    baseline: Option<PathBuf>,
     docs: FxHashMap<PathBuf, Doc>,
     /// Last published heki diagnostics per file (code actions read them).
     diags: FxHashMap<PathBuf, Published>,
@@ -276,6 +279,7 @@ impl State {
             Ok((ws, errors)) => (ws, errors.iter().map(ToString::to_string).collect()),
             Err(e) => {
                 self.workspace = None;
+                self.baseline = e.baseline_path().map(Path::to_path_buf);
                 let pubs = files.iter().filter_map(|p| self.clear(p)).collect();
                 // What `heki check` prints for the same configuration.
                 let problem = e.explain().locate(opts.config_file().as_deref());
@@ -301,6 +305,7 @@ impl State {
                 (p, diags)
             })
             .collect();
+        self.baseline = ws.baseline_path().map(Path::to_path_buf);
         self.workspace = Some(ws);
         let pubs = checked
             .into_iter()
@@ -388,10 +393,6 @@ impl State {
         // `heki check --watch` does.
         let workspace_root = self.root.as_deref().unwrap_or(Path::new("."));
         let config_root = find_root(workspace_root, workspace_root);
-        let baseline = self
-            .workspace
-            .as_ref()
-            .and_then(|ws| ws.baseline_path().map(Path::to_path_buf));
         // A file the configuration includes is part of it, also when the configuration as
         // loaded last was invalid.
         let included = heki_env::HekiConfig::file_in(&config_root)
@@ -405,7 +406,7 @@ impl State {
                 || included.iter().any(|i| i == p)
                 || p.file_name()
                     .is_some_and(|n| IGNORE_FILES.iter().any(|i| n == *i))
-                || baseline.as_deref() == Some(p)
+                || self.baseline.as_deref() == Some(p)
         };
         if changes.iter().any(|(p, _)| reloads(p)) || self.layout_changed() {
             let (pubs, errors, _) = self.load();

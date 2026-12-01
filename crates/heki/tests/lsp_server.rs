@@ -979,6 +979,53 @@ fn lsp_reloads_when_a_file_the_configuration_includes_changes() {
 }
 
 #[test]
+fn lsp_reloads_when_a_broken_baseline_is_repaired() {
+    let p = Project::new("lsp_broken_baseline");
+    let text = "import time\n\n\nasync def h():\n    time.sleep(1)\n";
+    let broken = "version = [\n";
+    // Its one entry is another function's: the call in `h` is reported.
+    let repaired = "version = 2\n\n[[entries]]\npath = \"a.py\"\nqualname = \"other\"\nrule_code = \"EFF101\"\ntarget = \"time.sleep\"\ncount = 1\n";
+    p.write("a.py", text)
+        .write("heki.toml", "baseline = \"b.toml\"\n")
+        .write("b.toml", broken);
+    assert_eq!(p.check(&[]).0, 2);
+    let a = uri(&p.dir.join("a.py"));
+    let changed = json!({"changes": [{"uri": uri(&p.dir.join("b.toml")), "type": 2}]});
+    // The first load fails on the baseline: no workspace was ever loaded to name it.
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": uri(&p.dir),
+            "capabilities": {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}},
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    assert_eq!(lsp.log("invalid baseline")["params"]["type"], 2);
+    lsp.open(&a, text);
+    assert_eq!(lsp.settle()["ready"], false);
+    p.write("b.toml", repaired);
+    lsp.notify("workspace/didChangeWatchedFiles", changed.clone());
+    assert_eq!(
+        codes(&lsp.diagnostics(&a, |d| !d.is_empty())),
+        vec!["EFF101"]
+    );
+    // A loaded workspace that fails on its baseline later recovers the same way.
+    p.write("b.toml", broken);
+    lsp.notify("workspace/didChangeWatchedFiles", changed.clone());
+    assert_eq!(lsp.settle()["ready"], false);
+    assert_eq!(lsp.latest[&a], Vec::<Value>::new());
+    p.write("b.toml", repaired);
+    lsp.notify("workspace/didChangeWatchedFiles", changed);
+    assert_eq!(
+        codes(&lsp.diagnostics(&a, |d| !d.is_empty())),
+        vec!["EFF101"]
+    );
+    lsp.stop(true);
+}
+
+#[test]
 fn lsp_reloads_when_a_save_finds_the_module_layout_switched() {
     // A client that watches no files: `src/__init__.py` appears without a notification, and the
     // next save reloads the workspace, as `heki check` would see the project.
