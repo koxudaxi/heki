@@ -1216,7 +1216,7 @@ fn baselines_count_violation_sites() {
     let (code, _, stderr) = p.check(&update);
     assert_eq!(code, 0, "{stderr}");
     let text = p.read("heki-baseline.toml");
-    assert!(text.contains("\nversion = 3\n"), "{text}");
+    assert!(text.contains("\nversion = 5\n"), "{text}");
     assert_eq!(p.check(&args).0, 0);
 
     // Every second violation is a regression, the one inside the private helper too (its report
@@ -1276,7 +1276,18 @@ fn baselines_without_a_version_keep_counting_diagnostics() {
     update.push("--update-baseline");
     assert_eq!(p.check(&update).0, 0);
     // A baseline written before baselines counted sites: no `version`.
-    let old = p.read("heki-baseline.toml").replace("version = 3\n", "");
+    // The entries of such a file spell out their count.
+    let old: String = (p.read("heki-baseline.toml").lines())
+        .filter(|line| *line != "version = 5")
+        .map(|line| {
+            if line.starts_with("  {") && !line.contains("count = ") {
+                line.replace(" },", ", count = 1 },")
+            } else {
+                line.to_owned()
+            }
+        })
+        .map(|line| line + "\n")
+        .collect();
     p.write("heki-baseline.toml", &old);
     let (code, _, stderr) = p.check(&args);
     assert_eq!(code, 0, "{stderr}");
@@ -1319,12 +1330,12 @@ fn baselines_without_a_version_keep_counting_diagnostics() {
     assert_eq!(p.check(&update).0, 0);
     assert!(p.read("heki-baseline.toml").contains("\nversion = 3\n"));
     // A version this heki does not know is an error.
-    p.write("heki-baseline.toml", &format!("version = 5\n{old}"));
+    p.write("heki-baseline.toml", &format!("version = 6\n{old}"));
     let (code, _, stderr) = p.check(&args);
     assert_eq!(code, 2);
     assert!(
         stderr.contains(
-            "error: heki-baseline.toml: the baseline has version 5; this heki reads versions 1 to 4"
+            "error: heki-baseline.toml: the baseline has version 6; this heki reads versions 1 to 5"
         ),
         "{stderr}"
     );
