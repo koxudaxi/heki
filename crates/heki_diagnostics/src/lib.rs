@@ -1777,30 +1777,29 @@ impl RatchetBaseline {
         }
     }
 
-    /// The entry the report `d` comes from for `--update-baseline`: its own ([`Self::key_of`]),
-    /// else the first entry of the other code of its family it matches.
-    fn entry_of(&self, d: &Diagnostic, path: String) -> BaselineKey {
-        let key = self.key_of(d, path);
-        if self.counts.contains_key(&key) {
-            return key;
-        }
-        (self.counterpart_entries(&key).first().copied().cloned()).unwrap_or(key)
-    }
-
-    /// The entry of this baseline ([`Self::entry_of`]) that each key of `diags` in the written
+    /// The entries of this baseline that each key of `diags` in the written
     /// format comes from, where the two differ: the entry of a module, for the reports of the
     /// names it covers, which `--update-baseline` writes per name, and the entry of the other
-    /// code of a report's family, which it writes under the report's code.
+    /// code of a report's family that supplies its allowance in the comparison
+    /// ([`Self::family_moves`]), which it writes under the report's code.
     pub fn entries_of(
         &self,
         diags: &[Diagnostic],
         key_path: &dyn Fn(&Path) -> String,
     ) -> BTreeMap<BaselineKey, BaselineKey> {
+        let mut supplier: BTreeMap<BaselineKey, BaselineKey> = BTreeMap::new();
+        for (report, entry, _) in self.family_moves(&self.counts_of(diags, key_path)) {
+            supplier.entry(report).or_insert(entry);
+        }
         (diags.iter())
             .filter_map(|d| {
                 let path = key_path(&d.path);
                 let written = baseline_key(d, path.clone(), BaselineVersion::V3);
-                let entry = self.entry_of(d, path);
+                let own = self.key_of(d, path);
+                let entry = match supplier.get(&own) {
+                    Some(entry) if !self.counts.contains_key(&own) => entry.clone(),
+                    _ => own,
+                };
                 (entry != written).then_some((written, entry))
             })
             .collect()
