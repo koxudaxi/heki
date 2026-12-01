@@ -25,7 +25,7 @@ use heki_effect::{
     CallHop, CallSite, Callee, EffectSummary, FuncKey, SiteRole, TypeCtx, Val, container_mutator,
     self_aliases,
 };
-use heki_ir::walk::FnShape;
+use heki_ir::walk::{FnShape, ReadLog as _};
 use heki_ir::{
     BlockId, CompareOpKind, ConstLiteral, FunctionId, Inst, InstKind, IrFunction, PhiNode,
     Terminator, UnaryOpKind, VarId,
@@ -53,16 +53,19 @@ pub(crate) fn mut112(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         "`opt_in_facts` decides for MUT112"
     );
     let classes = ClassMethods::new(cx.units, cx.index);
-    let found: Vec<Vec<Diagnostic>> = cx
-        .units
-        .par_iter()
-        .filter(|unit| cx.enabled("MUT112", unit))
-        .map(|unit| {
-            let mut d = Vec::new();
+    let check_unit = |unit: &ModuleUnit<'_>| {
+        let mut d = Vec::new();
+        if cx.enabled("MUT112", unit) {
             UnitCheck::new(cx, unit, &classes).run(&mut d);
-            d
-        })
-        .collect();
+        }
+        d
+    };
+    // A recording keeps its reads on its own thread (`ProjectDecls::record`).
+    let found: Vec<Vec<Diagnostic>> = if cx.decls.recording() {
+        cx.units.iter().map(check_unit).collect()
+    } else {
+        cx.units.par_iter().map(check_unit).collect()
+    };
     out.extend(found.into_iter().flatten());
 }
 
