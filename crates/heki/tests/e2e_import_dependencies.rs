@@ -1092,6 +1092,16 @@ fn a_dependency_whose_marker_never_holds_is_not_declared() {
         report("typing-extensions; python_version < '3.12'"),
         ["src/acme/__init__.py:1 IMP301 [typing-extensions]"]
     );
+    for dropped in [
+        "typing-extensions @ https://example.com/t.whl ; python_version < '3.12'",
+        "typing-extensions @ https://example.com/t.whl\\t; python_version < '3.12'",
+    ] {
+        assert_eq!(
+            report(dropped),
+            ["src/acme/__init__.py:1 IMP301 [typing-extensions]"],
+            "{dropped}"
+        );
+    }
     for kept in [
         "typing-extensions",
         "typing-extensions; python_version < '3.13'",

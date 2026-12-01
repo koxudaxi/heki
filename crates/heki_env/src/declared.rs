@@ -290,12 +290,14 @@ fn installed_name(requirement: &str, supported: Option<&Supported>) -> Option<St
 }
 
 /// The environment marker after the `;` of a PEP 508 requirement. In the URL form
-/// (`name @ url ; marker`) the `;` must follow whitespace, as a URL may hold one.
+/// (`name @ url ; marker`) the `;` must follow whitespace (PEP 508's `wsp`: a space or a tab), as
+/// a URL may hold one.
 fn requirement_marker(requirement: &str) -> Option<&str> {
     let at = match requirement.find('@') {
-        Some(url) if requirement.find(';').is_none_or(|semi| url < semi) => {
-            requirement[url..].find(" ;").map(|i| url + i + 1)
-        }
+        Some(url) if requirement.find(';').is_none_or(|semi| url < semi) => requirement[url..]
+            .match_indices(';')
+            .map(|(i, _)| url + i)
+            .find(|&semi| matches!(requirement.as_bytes()[semi - 1], b' ' | b'\t')),
         _ => requirement.find(';'),
     }?;
     Some(&requirement[at + 1..])
