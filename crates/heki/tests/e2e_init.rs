@@ -223,6 +223,22 @@ fn a_dry_run_patch_applied_gives_a_project_that_checks_clean() {
 }
 
 #[test]
+fn a_dry_run_without_a_baseline_shows_only_the_configuration() {
+    let p = Project::new("init_dry_run_no_baseline");
+    p.write("app.py", BLOCKING);
+    let (code, stdout, stderr) = p.heki(&[
+        "init",
+        "--yes",
+        "--no-recommend",
+        "--no-baseline",
+        "--dry-run",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("+++ b/heki.toml\n"), "{stdout}");
+    assert!(!stdout.contains("heki-baseline.toml"), "{stdout}");
+}
+
+#[test]
 fn a_dry_run_diffs_a_replaced_baseline_against_the_file() {
     let p = Project::new("init_dry_run_replaced_baseline");
     p.write("app.py", BLOCKING);
