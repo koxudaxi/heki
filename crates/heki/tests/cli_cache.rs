@@ -108,6 +108,20 @@ fn syntax_and_decoding_errors_survive_a_hit_and_a_repaired_file_is_checked() {
     assert_eq!(check(&p.dir, &args, &[]), repaired);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_syntax_error_in_a_file_whose_name_is_not_unicode_is_stored() {
+    use std::os::unix::ffi::OsStrExt;
+    let p = project();
+    let name = std::ffi::OsStr::from_bytes(b"bad\xff.py");
+    std::fs::write(p.dir.join(name), "def bad(:\n").unwrap();
+    let cold = check(&p.dir, &[], &[]);
+    assert_eq!(cold.0, 2, "{cold:?}");
+    assert_eq!(packs(&p.dir.join(".heki_cache")).len(), 1, "{cold:?}");
+    assert_eq!(check(&p.dir, &[], &[]), cold);
+    assert_eq!(cold, check(&p.dir, &["--no-cache"], &[]));
+}
+
 #[test]
 fn syntax_and_read_errors_keep_the_discovery_order_of_the_original_path_spellings() {
     let p = project();

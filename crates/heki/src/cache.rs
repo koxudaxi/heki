@@ -41,6 +41,7 @@ const GITIGNORE: &str = "# Automatically created by heki.\n*\n";
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Findings {
     /// Syntax errors found while parsing the decoded sources that made this key.
+    #[serde(with = "stored_syntax_errors")]
     pub syntax_errors: Vec<FileError>,
     /// Import candidates whose targets may be outside a partial run's paths.
     pub imports: Vec<[Option<String>; 2]>,
@@ -58,6 +59,51 @@ pub(crate) struct Findings {
     /// The contract entries that match nothing, when the run judges them
     /// (`lint.unmatched-contract-entries`).
     pub unmatched_entries: Option<Vec<UnmatchedEntry>>,
+}
+
+/// Syntax errors stored with their file name as the bytes the file system gave, so a name that is
+/// not Unicode survives a hit (serde's path form refuses it).
+mod stored_syntax_errors {
+    use heki_rules::project::{FileError, FileErrorKind};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::ffi::OsString;
+
+    #[derive(Serialize, Deserialize)]
+    struct Stored {
+        path: OsString,
+        position: Option<(u32, u32)>,
+        message: String,
+    }
+
+    pub fn serialize<S: Serializer>(
+        errors: &[FileError],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let stored: Vec<Stored> = errors
+            .iter()
+            .map(|e| Stored {
+                path: e.path.clone().into_os_string(),
+                position: e.position,
+                message: e.message.clone(),
+            })
+            .collect();
+        stored.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<FileError>, D::Error> {
+        let stored = Vec::<Stored>::deserialize(deserializer)?;
+        Ok(stored
+            .into_iter()
+            .map(|s| FileError {
+                path: s.path.into(),
+                position: s.position,
+                message: s.message,
+                kind: FileErrorKind::Syntax,
+            })
+            .collect())
+    }
 }
 
 /// What a pack holds the findings of.

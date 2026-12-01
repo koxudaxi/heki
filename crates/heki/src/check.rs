@@ -296,11 +296,7 @@ fn find(
         .filter(|e| e.kind == heki_rules::project::FileErrorKind::Syntax)
         .cloned()
         .collect();
-    let imports = if project.covered()("") {
-        Vec::new()
-    } else {
-        project.import_candidates()
-    };
+    let imports = project.import_candidates();
     let found = Findings {
         syntax_errors,
         imports,
