@@ -96,18 +96,47 @@ impl Project {
         std::fs::read_to_string(self.dir.join(rel)).unwrap()
     }
 
-    /// Run `heki <args>` in the project directory: `(exit code, stdout, stderr)`.
+    /// Run `heki <args>` in the project directory: `(exit code, stdout, stderr)`. A `heki check`
+    /// that takes the cache ([`takes_the_cache`]) runs twice with a fresh cache folder, cold and
+    /// then warm: the warm run must take the pack the cold run wrote, leave it as it is, and print
+    /// the same bytes.
     pub fn heki(&self, args: &[&str]) -> (i32, String, String) {
-        let out = heki_command()
-            .args(args)
-            .current_dir(&self.dir)
-            .output()
-            .unwrap();
-        (
-            out.status.code().unwrap(),
-            String::from_utf8(out.stdout).unwrap(),
-            String::from_utf8(out.stderr).unwrap(),
-        )
+        if !takes_the_cache(args) {
+            return output(heki_command().args(args).current_dir(&self.dir));
+        }
+        let cache = fresh_dir("cache");
+        let run = || {
+            output(
+                heki_command()
+                    .args(args)
+                    .current_dir(&self.dir)
+                    .env_remove("HEKI_NO_CACHE")
+                    .env("HEKI_CACHE_DIR", &cache),
+            )
+        };
+        let cold = run();
+        // A warm run that analyzed again would write its pack anew, with the time of now.
+        let written = packs(&cache);
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 30);
+        for pack in &written {
+            let file = std::fs::File::options().write(true).open(pack).unwrap();
+            file.set_modified(old).unwrap();
+        }
+        let warm = run();
+        let shown = args.join(" ");
+        assert_eq!(
+            warm, cold,
+            "`heki {shown}` printed another result warm than cold"
+        );
+        for pack in &written {
+            let modified = std::fs::metadata(pack).unwrap().modified().unwrap();
+            assert_eq!(
+                modified, old,
+                "`heki {shown}` analyzed again instead of taking {pack:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cache);
+        cold
     }
 
     /// `heki check --heuristic --fail-on warning <args>`: the rules these tests exercise are
@@ -130,12 +159,62 @@ impl Drop for Project {
 /// `path` as heki's reports write it: with `/` separators on every platform.
 /// The real `heki` binary, run as from a terminal wherever the tests run: without the variables
 /// that choose `heki check`'s output format (`GITHUB_ACTIONS` is set in CI).
+/// It reads and writes no cache (`HEKI_NO_CACHE`), unless a test turns it on.
 pub fn heki_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_heki"));
     command
         .env_remove("GITHUB_ACTIONS")
-        .env_remove("HEKI_OUTPUT_FORMAT");
+        .env_remove("HEKI_OUTPUT_FORMAT")
+        .env_remove("HEKI_CACHE_DIR")
+        .env("HEKI_NO_CACHE", "true");
     command
+}
+
+/// `(exit code, stdout, stderr)` of `command`.
+pub fn output(command: &mut Command) -> (i32, String, String) {
+    let out = command.output().unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+/// Whether `heki <args>` is a `heki check` that reads and writes the cache and writes no other
+/// file: not one with `--fix`, `--update-baseline`, `--report-suppressed`, `--walk-steps`, or
+/// `--watch`, nor one with an option of the cache itself.
+fn takes_the_cache(args: &[&str]) -> bool {
+    const OTHERS: &[&str] = &[
+        "--fix",
+        "--diff",
+        "--update-baseline",
+        "--report-suppressed",
+        "--walk-steps",
+        "--watch",
+        "--generate-prompt",
+        "--output-format-json-schema",
+        "--no-cache",
+        "-n",
+        "--cache-dir",
+    ];
+    let other = |arg: &str| {
+        let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+        OTHERS.contains(&name)
+    };
+    args.first() == Some(&"check") && !args.iter().any(|arg| other(arg))
+}
+
+/// The packs in the version folders of the cache folder `cache`.
+pub fn packs(cache: &Path) -> Vec<PathBuf> {
+    let entries = |dir: &Path| -> Vec<PathBuf> {
+        (std::fs::read_dir(dir).into_iter().flatten().flatten())
+            .map(|entry| entry.path())
+            .collect()
+    };
+    (entries(cache).iter())
+        .flat_map(|dir| entries(dir))
+        .filter(|path| path.extension().is_some_and(|e| e == "pack"))
+        .collect()
 }
 
 pub fn report_path(path: &Path) -> String {

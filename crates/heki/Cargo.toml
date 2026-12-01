@@ -22,6 +22,7 @@ count-alloc = ["dep:cap"]
 [dependencies]
 anstyle-query.workspace = true
 anyhow.workspace = true
+blake3.workspace = true
 cap = { workspace = true, optional = true }
 clap.workspace = true
 globset.workspace = true
@@ -35,6 +36,7 @@ heki_lsp.workspace = true
 heki_rules.workspace = true
 heki_semantic.workspace = true
 heki_soundness.workspace = true
+ignore.workspace = true
 rayon.workspace = true
 schemars.workspace = true
 rustc-hash.workspace = true

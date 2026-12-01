@@ -39,7 +39,7 @@ const MAX_NAMED: usize = 3;
 
 /// A contract entry that matches nothing in the analyzed files, with every contract of its kind
 /// holding the same text under the same key.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct UnmatchedEntry {
     /// The contracts' kind (`write-owners`).

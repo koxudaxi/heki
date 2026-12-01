@@ -120,6 +120,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("extend-exclude", r#"["generated"]"#),
     ("src", r#"["src"]"#),
     ("baseline", r#""heki-baseline.toml""#),
+    ("cache-dir", r#"".heki_cache""#),
     ("include", r#"["contracts/store.toml"]"#),
     ("groups.*", r#"["pkg.parser.*", "pkg.cli:parse"]"#),
     ("groups.*.entries", r#"["pkg.parser.*", "pkg.cli:parse"]"#),
