@@ -804,7 +804,11 @@ fn a_test_rebinding_of_iteration_changes_the_items_for_test_code_alone() {
         ),
     ] {
         let p = reads_project(name, target, model, body, &conftest);
-        let expected = if production_kept { production.clone() } else { Vec::new() };
+        let expected = if production_kept {
+            production.clone()
+        } else {
+            Vec::new()
+        };
         assert_eq!(lines_in(&p, "pkg/use.py"), expected, "{name}");
         let in_tests = lines_in(&p, "tests/test_use.py");
         assert!(in_tests.is_empty(), "{name}: {in_tests:?}");
