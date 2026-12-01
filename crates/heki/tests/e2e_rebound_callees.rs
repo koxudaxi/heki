@@ -1458,3 +1458,43 @@ fn a_class_object_joined_with_a_read_of_its_name_keeps_what_the_name_holds() {
         ],
     );
 }
+
+/// The same joins with the read of the class's name first: the class object is still what the
+/// value holds while nothing binds the name again.
+const JOINED_NAME_FIRST_CALLS: &str = r#"from pkg import model
+from pkg.model import Base
+
+
+async def either(factory: type[Base] | None = None):
+    cls = Base or factory
+    cls().method()  # EFF101
+
+
+async def branched(factory: type[model.Base]):
+    cls = model.Base
+    if factory is not None:
+        cls = factory
+    cls().method()  # EFF101
+
+
+async def nested(factory: type[Base]):
+    cls = Base
+    if factory is not None:
+        cls = factory
+
+    async def run():
+        cls().method()  # EFF101
+
+    await run()
+"#;
+
+#[test]
+fn a_read_of_a_class_name_joined_with_its_class_object_keeps_the_class_object() {
+    check_marks(
+        "joined_name_first_unbound",
+        &[
+            ("pkg/model.py", JOINED_CLASS_MODEL),
+            ("pkg/app.py", JOINED_NAME_FIRST_CALLS),
+        ],
+    );
+}
