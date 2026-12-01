@@ -9031,10 +9031,16 @@ pub(crate) fn project_decls_for(
     };
     // A module's structural declarations depend on it and the catalog only (indexed collect:
     // input order).
-    let structural: Vec<(PathBuf, Arc<ModuleDecls>)> = modules
-        .par_iter()
-        .map(|m| (m.path.clone(), Arc::new(structural_decls(m, kb))))
-        .collect();
+    let structural_of = |m: &ModuleInput<'_>| (m.path.clone(), Arc::new(structural_decls(m, kb)));
+    // A recording run completes and summarizes one module at a time on this thread, so it makes
+    // these here too: made on the pool's threads, they would leave the memory those threads
+    // allocated and freed with them, which nothing after them reuses, and the peak memory of the
+    // language server's engine would grow by that much per thread.
+    let structural: Vec<(PathBuf, Arc<ModuleDecls>)> = if track {
+        modules.iter().map(structural_of).collect()
+    } else {
+        modules.par_iter().map(structural_of).collect()
+    };
     let others = others.unwrap_or_default();
     let pass1 = ProjectDecls::new(order(
         others
