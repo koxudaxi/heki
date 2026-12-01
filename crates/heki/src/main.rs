@@ -266,8 +266,10 @@ struct CheckArgs {
     /// files the paths leave out stay as they are.
     #[arg(long)]
     update_baseline: bool,
-    /// Read and write no cache: analyze the project again, and keep nothing of the run.
-    #[arg(short = 'n', long, env = "HEKI_NO_CACHE")]
+    /// Read and write no cache: analyze the project again, and keep nothing of the run. The
+    /// environment variable is false for an empty value, `0`, `f`, `false`, `n`, `no` and `off`
+    /// in any letter case, and true for any other value.
+    #[arg(short = 'n', long, env = "HEKI_NO_CACHE", value_parser = env_flag())]
     no_cache: bool,
     /// The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the
     /// project root).
@@ -458,6 +460,11 @@ struct InitArgs {
 }
 
 /// `--<name>` / `--no-<name>`, the last one given winning: `None` when neither is given.
+/// The parser of every boolean environment variable heki reads.
+fn env_flag() -> clap::builder::FalseyValueParser {
+    clap::builder::FalseyValueParser::new()
+}
+
 fn on_off(on: bool, off: bool) -> Option<bool> {
     match (on, off) {
         (true, _) => Some(true),

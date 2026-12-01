@@ -152,7 +152,7 @@ Options:
           Generate or shrink-update the Ratchet baseline file, from directories: the entries of files the paths leave out stay as they are
 
   -n, --no-cache
-          Read and write no cache: analyze the project again, and keep nothing of the run
+          Read and write no cache: analyze the project again, and keep nothing of the run. The environment variable is false for an empty value, `0`, `f`, `false`, `n`, `no` and `off` in any letter case, and true for any other value
           
           [env: HEKI_NO_CACHE=]
 

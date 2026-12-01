@@ -6313,7 +6313,7 @@ baseline, `--touched`, `--fail-on`, `--output-format`, and `--color` act on the 
 they share it. A change to any analyzed file, the configuration, or heki analyzes the project
 again and replaces the result.
 
-- `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
+- `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=1`) reads and writes no cache. The variable is off for an empty value, `0`, `f`, `false`, `n`, `no` and `off` in any letter case, and on for any other value.
 - `heki clean` removes every `.heki_cache` folder in the current directory and below it.
 - A folder heki makes holds a `.gitignore` that ignores its contents and a `CACHEDIR.TAG` for
   backup tools; a folder that already exists gets neither. Each result is written to a file aside and then renamed into place, so runs at the
@@ -6855,7 +6855,7 @@ Options:
           Generate or shrink-update the Ratchet baseline file, from directories: the entries of files the paths leave out stay as they are
 
   -n, --no-cache
-          Read and write no cache: analyze the project again, and keep nothing of the run
+          Read and write no cache: analyze the project again, and keep nothing of the run. The environment variable is false for an empty value, `0`, `f`, `false`, `n`, `no` and `off` in any letter case, and true for any other value
           
           [env: HEKI_NO_CACHE=]
 

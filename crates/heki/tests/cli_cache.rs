@@ -18,6 +18,7 @@ fn check(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String, Strin
         .args(args)
         .current_dir(dir)
         .env_remove("HEKI_NO_CACHE")
+        .env_remove("HEKI_CACHE_DIR")
         .envs(env.iter().copied());
     output(&mut command)
 }
@@ -81,6 +82,22 @@ fn no_cache_reads_and_writes_none() {
         let run = check(&p.dir, args, env);
         assert_eq!(run.0, 1, "{run:?}");
         assert!(!p.dir.join(".heki_cache").exists(), "{args:?} {env:?}");
+    }
+}
+
+#[test]
+fn the_no_cache_variable_takes_the_usual_boolean_spellings() {
+    let p = project();
+    for value in ["1", "true", "yes", "on", "TRUE"] {
+        let run = check(&p.dir, &[], &[("HEKI_NO_CACHE", value)]);
+        assert_eq!(run.0, 1, "{value}: {run:?}");
+        assert!(!p.dir.join(".heki_cache").exists(), "{value}");
+    }
+    for value in ["0", "f", "false", "no", "n", "OFF", ""] {
+        let run = check(&p.dir, &[], &[("HEKI_NO_CACHE", value)]);
+        assert_eq!(run.0, 1, "{value}: {run:?}");
+        assert!(p.dir.join(".heki_cache").exists(), "{value}");
+        std::fs::remove_dir_all(p.dir.join(".heki_cache")).unwrap();
     }
 }
 
