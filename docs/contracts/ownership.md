@@ -607,9 +607,8 @@ def test_other(run): ...
 - A patch heki cannot tie to a target (an object of unknown class, a computed name, a string
   with a part heki cannot read) is an unresolved write: `MUT205` with `unresolved = "report"`.
 - The allowed and forbidden writers, `fresh-objects`, and the exemptions apply as for every
-  write. Contracts read patch calls; the inferred types do not yet, so a report in production
-  code that depends on a name a test patches stays, where an assignment of the name in the test
-  makes it unprovable.
+  write. The inferred types read a patch call as the assignment it stands for: a test's patch
+  or assignment of a name counts for calls in test files, and production code keeps its reports.
 
 ## Symbols outside the project
 
