@@ -777,8 +777,7 @@ fn lines_in(p: &Project, file: &str) -> Vec<(u64, String)> {
 /// A test's store or patch of how a library sequence base is iterated (`__iter__`) changes what
 /// the loop over a `Rows` steps over for test code: the same loop in a test steps over
 /// something else, so it writes no item of the declared class. Production code keeps its report
-/// under the patch; the store also goes into the stores some module makes on a class
-/// (`StoresElsewhere::on_classes`), which production code reads too, so it loses it there.
+/// under the patch and under the store, which a test module makes for test code alone.
 #[test]
 fn a_test_rebinding_of_iteration_changes_the_items_for_test_code_alone() {
     let model = "class Rows(list[list[int]]):\n    pass\n";
@@ -789,27 +788,20 @@ fn a_test_rebinding_of_iteration_changes_the_items_for_test_code_alone() {
     let production = lines_in(&kept, "pkg/use.py");
     assert!(!production.is_empty());
     assert!(!lines_in(&kept, "tests/test_use.py").is_empty());
-    for (name, conftest, production_kept) in [
+    for (name, conftest) in [
         (
             "iter_stored_in_tests",
             format!("{iterate}Rows.__iter__ = _iterate\n"),
-            false,
         ),
         (
             "iter_patched_in_tests",
             format!(
                 "{iterate}def swap(monkeypatch):\n    monkeypatch.setattr(Rows, \"__iter__\", _iterate)\n"
             ),
-            true,
         ),
     ] {
         let p = reads_project(name, target, model, body, &conftest);
-        let expected = if production_kept {
-            production.clone()
-        } else {
-            Vec::new()
-        };
-        assert_eq!(lines_in(&p, "pkg/use.py"), expected, "{name}");
+        assert_eq!(lines_in(&p, "pkg/use.py"), production, "{name}");
         let in_tests = lines_in(&p, "tests/test_use.py");
         assert!(in_tests.is_empty(), "{name}: {in_tests:?}");
     }
