@@ -65,9 +65,9 @@ include = [
 # `uv run --only-group <group> --isolated <tool>`, which installs no heki build.
 [dependency-groups]
 scripts-tests = ["pytest==9.2.0", "pyyaml==6.0.4", "jsonschema==4.26.0"]
-sentinel = ["packaging==26.3"]
+sentinel = ["packaging==26.4"]
 docs = ["zensical==0.1.2"]
-release = ["twine", "packaging==26.3"]
+release = ["twine", "packaging==26.4"]
 hooks = ["pre-commit==4.7.0"]
 lint-workflows = ["zizmor"]
 
