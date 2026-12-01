@@ -30,6 +30,7 @@ use heki_ir::{
     Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator, VarId,
 };
 use heki_kb::StubLayers;
+use heki_kb::sqlite::part_names_file;
 use heki_kb::{
     ArgFact, CopyDepth, EcosystemEntry, EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind,
     FieldItems, LiteralValue,
@@ -12945,15 +12946,6 @@ pub(crate) fn arg_fact<'i>(
     }
 }
 
-/// Whether a database name opens a database in memory (`sqlite3.connect`), or opens none that
-/// heki can name: the empty name is a temporary database.
-pub(crate) fn in_memory_name(text: &str) -> bool {
-    text.is_empty()
-        || text == ":memory:"
-        || text.starts_with("file::memory:")
-        || text.contains("mode=memory")
-}
-
 /// Functions whose result is a path or text made only from their arguments, by the name the
 /// module resolves them to.
 const PATH_FUNCTIONS: &[&str] = &[
@@ -13059,7 +13051,7 @@ enum FilePart {
 
 /// What `var` is built from ([`path_step`]): a string literal or a module string constant bound
 /// once (`globals`, read by name, through an import, or as a module's attribute) names a file
-/// unless it has an in-memory form ([`in_memory_name`]), a module constant that names one
+/// when it does by itself ([`heki_kb::sqlite::part_names_file`]), a module constant that names one
 /// (`files`, [`ModuleDecls::file_constants`]) names one, and so does `__file__`. Anything else (a
 /// parameter, a phi, an f-string, an environment lookup, another attribute or call) may name an
 /// in-memory database.
@@ -13072,10 +13064,10 @@ fn file_part<'i>(
 ) -> FilePart {
     let names_file = |inst: &Inst| {
         files(inst)
-            || matches!(globals(inst), Some(LiteralValue::Str(text)) if !in_memory_name(&text))
+            || matches!(globals(inst), Some(LiteralValue::Str(text)) if part_names_file(&text))
     };
     match path_step(def, name_of, var) {
-        PathStep::Text(text) => FilePart::Leaf(!in_memory_name(text)),
+        PathStep::Text(text) => FilePart::Leaf(part_names_file(text)),
         PathStep::ModuleFile => FilePart::Leaf(true),
         PathStep::Copy(src) | PathStep::Parent(src) => FilePart::Made(vec![src]),
         PathStep::Concat(lhs, rhs) | PathStep::Join(lhs, rhs) => FilePart::Made(vec![lhs, rhs]),

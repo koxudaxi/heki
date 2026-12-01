@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
+pub mod sqlite;
 pub mod stubs;
 pub use stubs::{
     OwnedStubTable, StubCall, StubKind, StubLayers, StubMember, StubRows, StubSignature,
@@ -922,6 +923,12 @@ pub struct ArgCase {
     pub contains: Vec<String>,
     /// A value established to name a file ([`ArgFact::names_file`]).
     pub names_file: bool,
+    /// A database name `sqlite3.connect` opens there ([`sqlite::sqlite_opens`]): a string
+    /// literal, or for `disk` also a value established to name a file.
+    pub sqlite_database: Option<sqlite::SqliteOpens>,
+    /// The keyword whose argument turns URI names on for `sqlite_database`
+    /// ([`sqlite::turns_uri_on`]).
+    pub uri: Option<String>,
     pub effects: Option<Vec<ExecEffectKind>>,
     pub return_type: Option<String>,
     /// When the call waits in this case, instead of the entry's `emits`.
@@ -943,9 +950,9 @@ pub enum ArgLiteral {
 pub struct ArgFact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub literal: Option<LiteralValue>,
-    /// The value is established to name a file: a literal or a module constant bound once with
-    /// no in-memory form (`":memory:"`, `file::memory:`, `mode=memory`), `__file__`, or a path
-    /// built only from such parts.
+    /// The value is established to name a file: a literal or a module constant bound once that
+    /// names a database file by itself ([`sqlite::part_names_file`]), `__file__`, or a path built
+    /// only from such parts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub names_file: bool,
     /// The class of the value, when it is an instance of a known one.
@@ -1039,8 +1046,9 @@ impl std::hash::Hash for LiteralValue {
 }
 
 impl ArgCase {
-    /// Whether an argument `fact` describes passes every test the case sets.
-    pub fn holds(&self, fact: &ArgFact) -> bool {
+    /// Whether an argument `fact` describes passes every test the case sets, on a call that
+    /// turns URI names on (`uri`) or may not.
+    pub fn holds(&self, fact: &ArgFact, uri: bool) -> bool {
         let literal = fact.literal.as_ref();
         let text = match literal {
             Some(LiteralValue::Str(s)) => Some(s.as_str()),
@@ -1068,7 +1076,20 @@ impl ArgCase {
         let file = !self.names_file || fact.names_file;
         let numeric =
             !self.numeric_address || text.is_some_and(|t| t.parse::<std::net::IpAddr>().is_ok());
-        equals && prefix && nonempty && instance && flag && one_of && numeric && contains && file
+        let database = self.sqlite_database.is_none_or(|opens| match text {
+            Some(t) => sqlite::sqlite_opens(t, uri) == opens,
+            None => opens == sqlite::SqliteOpens::Disk && fact.names_file,
+        });
+        equals
+            && prefix
+            && nonempty
+            && instance
+            && flag
+            && one_of
+            && numeric
+            && contains
+            && file
+            && database
     }
 }
 
@@ -1094,9 +1115,12 @@ impl EcosystemEntry {
         &self,
         mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<&ArgCase> {
-        self.cases
-            .iter()
-            .find(|case| arg(case.arg, case.param.as_deref()).is_some_and(|fact| case.holds(&fact)))
+        self.cases.iter().find(|case| {
+            arg(case.arg, case.param.as_deref()).is_some_and(|fact| {
+                let uri = case.uri.as_deref().and_then(|keyword| arg(None, Some(keyword)));
+                case.holds(&fact, uri.as_ref().is_some_and(sqlite::turns_uri_on))
+            })
+        })
     }
 
     /// How calling or reading the symbol reads the environment, as `reads-environment`
@@ -5016,21 +5040,15 @@ mod tests {
                         };
                         vec![
                             in_memory(ArgCase {
-                                one_of: s(&[":memory:"]),
-                                ..ArgCase::default()
-                            }),
-                            in_memory(ArgCase {
-                                prefix: s(&["file::memory:"]),
-                                ..ArgCase::default()
-                            }),
-                            in_memory(ArgCase {
-                                contains: s(&["mode=memory"]),
+                                sqlite_database: Some(sqlite::SqliteOpens::Memory),
+                                uri: Some("uri".into()),
                                 ..ArgCase::default()
                             }),
                             ArgCase {
                                 arg: Some(0),
                                 param: Some("database".into()),
-                                names_file: true,
+                                sqlite_database: Some(sqlite::SqliteOpens::Disk),
+                                uri: Some("uri".into()),
                                 return_type: Some(SQLITE3_FILE.into()),
                                 emits: Some(Emits::Always),
                                 ..ArgCase::default()
@@ -7597,9 +7615,11 @@ mod tests {
                         || !case.one_of.is_empty()
                         || case.numeric_address
                         || !case.contains.is_empty()
-                        || case.names_file,
+                        || case.names_file
+                        || case.sqlite_database.is_some(),
                     "{symbol}"
                 );
+                assert!(case.uri.is_none() || case.sqlite_database.is_some(), "{symbol}");
                 assert!(
                     case.effects.is_some() || case.return_type.is_some() || case.emits.is_some(),
                     "{symbol}"
@@ -7971,7 +7991,7 @@ mod tests {
             (&numeric, flags(&["socket.AI_PASSIVE"]), false),
             (&numeric, lit(LiteralValue::Int(4)), false),
         ] {
-            assert_eq!(case.holds(&fact), holds, "{case:?} {fact:?}");
+            assert_eq!(case.holds(&fact, false), holds, "{case:?} {fact:?}");
         }
         let e = EcosystemEntry {
             cases: vec![off.clone(), url.clone()],

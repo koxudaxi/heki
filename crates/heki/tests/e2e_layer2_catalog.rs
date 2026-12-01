@@ -1820,6 +1820,171 @@ async def through_attribute_fstring() -> None:
     Data("x").read()
 "#;
 
+/// `sqlite3.connect` reads a `file:` name by SQLite's URI rules when `uri=True` (percent-decoding,
+/// the last `mode` option, `#` ending the URI, `vfs=memdb`, an authority SQLite rejects), and a
+/// name without `file:` as a plain file name. Without `uri=True` (or with a flag heki does not
+/// know) a `file:` name is a file only when its URI reading is one too, since a SQLite build may
+/// read URIs without the flag. A value built from parts names a file only when no part carries an
+/// in-memory form or query.
+#[test]
+fn sqlite_names_follow_the_uri_rules() {
+    let p = Project::new("cat_sqlite_uri_rules");
+    p.write("memory.py", URI_MEMORY_SHAPES);
+    p.write("disk.py", URI_DISK_SHAPES);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", "EFF101"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut got: Vec<(String, u64)> = diags
+        .iter()
+        .filter(|d| d["certainty"] == "exact")
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    got.dedup();
+    let disk = |line: u64| ("disk.py".to_owned(), line);
+    assert_eq!(
+        got,
+        [7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 51]
+            .into_iter()
+            .map(disk)
+            .collect::<Vec<_>>()
+    );
+}
+
+const URI_MEMORY_SHAPES: &str = r#"import sqlite3
+
+BASE = "file:shared.db"
+
+
+async def tn_percent_decoded() -> None:
+    sqlite3.connect("file:db0?mode=%6demory", uri=True).execute("SELECT 1")
+
+
+async def tn_uri_flag_one() -> None:
+    sqlite3.connect("file:x.db?mode=memory", uri=1).execute("SELECT 1")
+
+
+async def tn_decoded_memory_path() -> None:
+    sqlite3.connect("file:%3Amemory%3A", uri=True).execute("SELECT 1")
+
+
+async def tn_memdb() -> None:
+    sqlite3.connect("file:x.db?vfs=memdb", uri=True).execute("SELECT 1")
+
+
+async def tn_last_mode_is_memory() -> None:
+    sqlite3.connect("file:x.db?mode=rwc&mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tn_null_ends_the_value() -> None:
+    sqlite3.connect("file:x.db?mode=memory%00junk", uri=True).execute("SELECT 1")
+
+
+async def tn_query_added_to_a_constant() -> None:
+    sqlite3.connect(BASE + "?mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tn_uri_without_the_flag() -> None:
+    sqlite3.connect("file::memory:").execute("SELECT 1")
+
+
+async def tn_uri_flag_unknown(flag: bool) -> None:
+    sqlite3.connect("file:x.db?mode=memory", uri=flag).execute("SELECT 1")
+
+
+async def tn_empty_name() -> None:
+    sqlite3.connect("", uri=True).execute("SELECT 1")
+
+
+async def tn_rejected_authority() -> None:
+    sqlite3.connect("file://other/x.db", uri=True).execute("SELECT 1")
+
+
+def run(name: str) -> None:
+    sqlite3.connect(name, uri=True).execute("SELECT 1")
+
+
+async def tn_through_a_parameter() -> None:
+    run("file:x.db?mode=memory")
+
+
+async def tn_empty_option_name() -> None:
+    sqlite3.connect("file:x.db?=junk&mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tn_option_without_a_value() -> None:
+    sqlite3.connect("file:x.db?nolock&mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tn_rejected_mode() -> None:
+    sqlite3.connect("file:x.db?mode=MEMORY", uri=True).execute("SELECT 1")
+
+
+async def tn_another_vfs() -> None:
+    sqlite3.connect("file:x.db?vfs=custom", uri=True).execute("SELECT 1")
+
+
+async def tn_temporary_uri() -> None:
+    sqlite3.connect("file:?cache=private", uri=True).execute("SELECT 1")
+"#;
+
+const URI_DISK_SHAPES: &str = r#"import sqlite3
+
+URI = "file:normal.db?app_mode=memory"
+
+
+async def tp_unknown_option() -> None:
+    sqlite3.connect("file:normal.db?app_mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tp_plain_name_without_uri() -> None:
+    sqlite3.connect("mode=memory.sqlite3").execute("SELECT 1")
+
+
+async def tp_last_mode_is_a_file() -> None:
+    sqlite3.connect("file:x.db?mode=memory&mode=rwc", uri=True).execute("SELECT 1")
+
+
+async def tp_fragment() -> None:
+    sqlite3.connect("file:x.db#?mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tp_option_names_are_case_sensitive() -> None:
+    sqlite3.connect("file:x.db?MODE=memory", uri=True).execute("SELECT 1")
+
+
+async def tp_not_a_file_uri() -> None:
+    sqlite3.connect("x.db?mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tp_decoded_equals_separates_nothing() -> None:
+    sqlite3.connect("file:x.db?mode%3Dmemory", uri=True).execute("SELECT 1")
+
+
+async def tp_constant() -> None:
+    sqlite3.connect(URI, uri=True).execute("SELECT 1")
+
+
+async def tp_uri_flag_unknown(flag: bool) -> None:
+    sqlite3.connect("file:normal.db?app_mode=memory", uri=flag).execute("SELECT 1")
+
+
+async def tp_keyword_and_localhost() -> None:
+    sqlite3.connect(database="file://localhost/tmp/x.db", uri=True).execute("SELECT 1")
+
+
+def run(name: str) -> None:
+    sqlite3.connect(name, uri=True).execute("SELECT 1")
+
+
+async def tp_through_a_parameter() -> None:
+    run("file:x.db?mode=rwc")
+"#;
+
 const MEMORY_SHAPES_4: &str = r#"import sqlite3
 
 
