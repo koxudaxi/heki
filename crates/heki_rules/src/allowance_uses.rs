@@ -172,6 +172,17 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EntryMarks(Option<Arc<[AtomicBool]>>);
 
+/// Marks are where checks record uses, so they compare by identity: two lists of the same flags
+/// are still two places.
+impl PartialEq for EntryMarks {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+}
+
 impl EntryMarks {
     pub(crate) fn set(&self, position: usize) {
         if let Some(mark) = self.0.as_ref().and_then(|m| m.get(position)) {
@@ -192,7 +203,7 @@ impl EntryMarks {
 }
 
 /// The marks of the allowing keys of an owner contract's allowance.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct OwnerMarks {
     pub allowed: EntryMarks,
     pub exempt: EntryMarks,

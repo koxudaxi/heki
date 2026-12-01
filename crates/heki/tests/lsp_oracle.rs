@@ -240,6 +240,9 @@ const STORE_CALLING: &str = "from pkg.model import Registry, Vault\nfrom pkg.ops
 const SERVICE: &str =
     "from pkg.model import Registry, Vault\n\n\ndef sync(r: Registry, v: Vault):\n    return r\n";
 const SERVICE_CALLING: &str = "from pkg.model import Registry, Vault\nfrom pkg.ops import _append, _peek\n\n\ndef sync(r: Registry, v: Vault):\n    _append(r, 1)\n    return _peek(v)\n";
+// A helper handed on as a value judges its own accesses (`unresolved = "report"`).
+const OPS_HANDED: &str =
+    "from pkg.ops import _append\n\n\ndef register(hooks: list):\n    hooks.append(_append)\n";
 
 // Contract extensions (`MUT204`, `EFF201` reads / calls / allowed writes, `forbidden-readers`):
 // a private helper in another module constructs a guarded dataclass (no effect, so no summary
@@ -9048,6 +9051,23 @@ fn steps_contracts() -> Vec<Step> {
             vec![save("pkg/store.py", STORE)],
         )
         .present(&[("pkg/ops.py", "MUT201"), ("pkg/ops.py", "MUT203")]),
+        Step::new(
+            "the allowed caller calls the helpers again",
+            vec![save("pkg/store.py", STORE_CALLING)],
+        )
+        .absent(&[("pkg/ops.py", "MUT201")]),
+        // The functions handed on are part of the parsed contract, which the check of the
+        // helper's module does not read.
+        Step::new(
+            "a third module hands a helper on as a value: it reports itself",
+            vec![Action::Create("pkg/ops_handed.py", OPS_HANDED.to_owned())],
+        )
+        .present(&[("pkg/ops.py", "MUT201")]),
+        Step::new(
+            "the module handing it on is removed",
+            vec![Action::Delete("pkg/ops_handed.py")],
+        )
+        .absent(&[("pkg/ops.py", "MUT201")]),
     ]
 }
 

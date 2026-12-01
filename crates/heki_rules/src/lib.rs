@@ -989,7 +989,7 @@ pub struct ModuleUnit<'a> {
     pub lines: LineIndex,
 }
 
-#[derive(Debug, Clone, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum RuleConfigError {
     /// A `targets` / `write-targets` entry of `section` that is not `Class.attr`.
     #[error("invalid {section} target `{target}` (expected `Class.attr`)")]
@@ -1449,18 +1449,16 @@ type SharedReports = Vec<Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigE
 /// What the checks of one state of the index and the declarations share: the reports of the
 /// rules judged over the whole index ([`ProjectRun::Shared`]) and the contracts parsed against
 /// the project's classes and functions. A caller checking one file at a time (the LSP engine)
-/// keeps one and replaces it whenever an edit changes either. The parsed contracts are kept with
-/// what parsing them read of the declarations, which every check taking them records. The
-/// reports are not: what judging them read is the whole index, so the keeper judges them apart
-/// from its checks ([`Self::judge`]) and, when it replaces them, checks again only the files
-/// whose reports changed ([`Self::files_changed_from`]).
+/// keeps one and replaces it whenever an edit changes either. What judging the reports and
+/// parsing the contracts read is the whole index, which no check records: the keeper makes both
+/// apart from its checks ([`Self::judge`]) and, when it replaces them, checks again the files
+/// whose reports changed ([`Self::files_changed_from`]), and every file when the parsed
+/// contracts differ ([`Self::contracts_differ_from`]).
 #[derive(Default)]
 pub struct ProjectShared {
     kept: OnceLock<SharedReports>,
-    pub(crate) owner_rules:
-        heki_ir::walk::SharedMemo<(), mut_rules::OwnerRules, heki_effect::DeclKeys>,
-    pub(crate) boundaries:
-        heki_ir::walk::SharedMemo<(), eff_rules::ParsedBoundaries, heki_effect::DeclKeys>,
+    pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
+    pub(crate) boundaries: OnceLock<eff_rules::ParsedBoundaries>,
 }
 
 impl std::fmt::Debug for ProjectShared {
@@ -1512,6 +1510,16 @@ impl ProjectShared {
         changed.into_iter().cloned().collect()
     }
 
+    /// Whether the contracts parsed in `before` and in this state differ (not when either was
+    /// never parsed: no check took them).
+    pub fn contracts_differ_from(&self, before: &Self) -> bool {
+        fn differ<T: PartialEq>(now: &OnceLock<T>, then: &OnceLock<T>) -> bool {
+            matches!((now.get(), then.get()), (Some(now), Some(then)) if now != then)
+        }
+        differ(&self.owner_rules, &before.owner_rules)
+            || differ(&self.boundaries, &before.boundaries)
+    }
+
     /// The reports of each shared rule by file, when judged.
     fn report_lists(&self) -> impl Iterator<Item = &FxHashMap<PathBuf, Vec<Diagnostic>>> {
         self.kept.get().into_iter().flatten().flatten()
@@ -1519,6 +1527,10 @@ impl ProjectShared {
 
     fn of(&self, cx: &CheckContext<'_>) -> &SharedReports {
         self.kept.get_or_init(|| {
+            let (owners, boundaries) = (
+                || mut_rules::prepare_owner_rules(cx),
+                || eff_rules::prepare_boundaries(cx),
+            );
             let judge = |run: &ProjectRun| match run {
                 ProjectRun::Shared(rule) => {
                     let mut d = Vec::new();
@@ -1526,10 +1538,14 @@ impl ProjectShared {
                 }
                 ProjectRun::PerCheck(_) => None,
             };
-            // As the rules of a check: a recording keeps one log of reads.
+            // As the rules of a check: a recording keeps one log of reads. The contracts are
+            // parsed first, so no check parses them.
             if cx.decls.recording() {
+                owners();
+                boundaries();
                 PROJECT_RULES.iter().filter_map(judge).collect()
             } else {
+                rayon::join(owners, boundaries);
                 PROJECT_RULES.par_iter().filter_map(judge).collect()
             }
         })
@@ -2215,7 +2231,7 @@ pub(crate) fn names_module_literally(module: &str) -> bool {
 }
 
 /// One part of a [`DottedPattern`]: a literal name or a glob.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NamePart {
     text: String,
     /// `None` for a literal name, compared as a string.
@@ -2280,7 +2296,7 @@ impl NamePart {
 /// modules it names: the module part is compared with the whole module name and the qualname
 /// part with the whole qualname, so `pkg:*` leaves out the submodules of `pkg`, which a suffix or
 /// a glob spanning dots would take in.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DottedPattern {
     module: Option<NamePart>,
     /// The qualname part, or the whole text of a pattern without a module part.

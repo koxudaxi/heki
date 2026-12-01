@@ -10,7 +10,7 @@ use globset::{Glob, GlobMatcher, GlobSetBuilder};
 pub const MAX_GLOBS: usize = 256;
 
 /// Why a pattern does not compile.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
     Glob(#[from] globset::Error),
@@ -28,6 +28,13 @@ const BACKSLASH_ESCAPES: bool = cfg!(not(windows));
 #[derive(Debug, Clone)]
 pub struct AnyGlob {
     matchers: Vec<GlobMatcher>,
+}
+
+/// Matchers compiled from the same globs match the same names.
+impl PartialEq for AnyGlob {
+    fn eq(&self, other: &Self) -> bool {
+        self.globs().eq(other.globs())
+    }
 }
 
 impl AnyGlob {

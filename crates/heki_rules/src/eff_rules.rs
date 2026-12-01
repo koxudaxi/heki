@@ -1127,6 +1127,7 @@ static FORBID_EXPECTED: LazyLock<String> = LazyLock::new(|| {
 
 /// The parts of one parsed `[[tool.heki.effect-boundaries]]` contract that its allowing keys
 /// leave as they are: shared by the contract and its bare form ([`Boundary::bare`]).
+#[derive(PartialEq)]
 pub(crate) struct BoundaryContract {
     /// The contract's place among the effect boundaries ([`Diagnostic::contracts`]).
     index: usize,
@@ -1173,7 +1174,7 @@ pub(crate) struct BoundaryContract {
 
 /// The allowing keys of one parsed `[[tool.heki.effect-boundaries]]` contract; empty in its bare
 /// form ([`Boundary::bare`]).
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct BoundaryAllowances {
     allow_writes: Vec<ContractTarget>,
     allow_reads: Vec<ContractTarget>,
@@ -1185,6 +1186,7 @@ pub(crate) struct BoundaryAllowances {
 
 /// One `[[tool.heki.effect-boundaries]]` contract as parsed once per state of the index and the
 /// declarations ([`crate::ProjectShared`]).
+#[derive(PartialEq)]
 pub(crate) struct ParsedBoundary {
     contract: Arc<BoundaryContract>,
     allowances: Arc<BoundaryAllowances>,
@@ -1874,14 +1876,27 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
 
 /// The `effect-boundaries` contracts, parsed once per state of the index and the declarations
 /// ([`crate::ProjectShared`]): their targets and scopes name project classes and functions.
-fn parsed_boundaries(cx: &CheckContext<'_>) -> ParsedBoundaries {
-    (cx.shared_tables().boundaries).ask(cx.decls, (), || parse_boundaries(cx).map(Into::into))
+fn parsed_boundaries<'a>(cx: &CheckContext<'a>) -> &'a ParsedBoundaries {
+    (cx.shared_tables().boundaries).get_or_init(|| parse_boundaries(cx).map(Into::into))
+}
+
+/// Whether the check runs `EFF201`, which takes the parsed `effect-boundaries` contracts.
+fn judges_effect_boundaries(cx: &CheckContext<'_>) -> bool {
+    cx.selection.is_enabled("EFF201") && !cx.config.effect_boundaries.is_empty()
+}
+
+/// Parse the `effect-boundaries` contracts before the rules run when `EFF201` will take them
+/// ([`crate::ProjectShared`]): no check then reads what parsing them reads.
+pub(crate) fn prepare_boundaries(cx: &CheckContext<'_>) {
+    if judges_effect_boundaries(cx) {
+        parsed_boundaries(cx);
+    }
 }
 
 /// The boundaries of one check: each parsed contract with the tables and the budget of the
 /// check's searches.
 fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfigError> {
-    let parsed = parsed_boundaries(cx)?;
+    let parsed = parsed_boundaries(cx).clone()?;
     let globs = Rc::default();
     let call_edges = std::cell::OnceCell::new();
     let boundary = |p: &ParsedBoundary| {
@@ -1915,7 +1930,7 @@ pub(crate) fn eff201(
     cx: &CheckContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) -> Result<(), RuleConfigError> {
-    if !cx.selection.is_enabled("EFF201") || cx.config.effect_boundaries.is_empty() {
+    if !judges_effect_boundaries(cx) {
         return Ok(());
     }
     let boundaries = boundaries(cx)?;

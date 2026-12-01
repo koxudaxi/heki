@@ -36,6 +36,7 @@ use std::sync::Arc;
 
 /// One call target: a project function, a method (with its overrides in subclasses), or a class
 /// (constructing it).
+#[derive(PartialEq)]
 pub(crate) struct CallTargetPattern {
     /// The configured text (diagnostic target and baseline key).
     pub text: String,
@@ -61,6 +62,7 @@ pub(crate) struct CallTargetPattern {
 /// The call targets of one contract (`call-owners.targets`, `effect-boundaries.call-targets`),
 /// indexed so that the targets a call matches are looked up, not tried one by one: the cost of
 /// a contract grows with its call sites, whatever its number of targets.
+#[derive(PartialEq)]
 pub(crate) struct CallTargets {
     pub patterns: Vec<CallTargetPattern>,
     /// The functions and methods each target names, by target.
@@ -433,6 +435,13 @@ pub(crate) struct FunctionMatchers {
     outside: Vec<usize>,
 }
 
+/// The indexes are built from the matchers alone.
+impl PartialEq for FunctionMatchers {
+    fn eq(&self, other: &Self) -> bool {
+        self.matchers == other.matchers
+    }
+}
+
 impl FunctionMatchers {
     pub(crate) fn new(
         matchers: Vec<FunctionMatcher>,
@@ -669,7 +678,7 @@ pub(crate) fn is_position(key: &str) -> bool {
 }
 
 /// An entry of an argument list: the values a call may pass for its key.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ArgPattern {
     /// `=value`: that constant.
     Value(ArgValue),

@@ -855,10 +855,14 @@ impl Workspace {
 
     /// Replace the judgments over the whole index after a change of the index, the declarations,
     /// or the places the reports show (in the files of `units`, as [`Self::judge_shared`]): the
-    /// files whose reports from them changed.
+    /// files whose reports from them changed, or every file when the contracts every check takes
+    /// parse differently.
     fn rejudge_shared(&mut self, units: &[ModuleUnit<'_>]) -> Vec<PathBuf> {
         let before = std::mem::take(&mut self.project_shared);
         self.judge_shared(units);
+        if self.project_shared.contracts_differ_from(&before) {
+            return self.files.keys().cloned().collect();
+        }
         self.project_shared.files_changed_from(&before)
     }
 
