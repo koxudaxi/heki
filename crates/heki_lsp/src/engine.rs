@@ -45,6 +45,17 @@ pub enum EngineError {
     Baseline(Box<heki_diagnostics::BaselineError>),
 }
 
+impl EngineError {
+    /// The Ratchet baseline the load failed on: with the configuration unchanged, only a change
+    /// of that file can make the next load succeed.
+    pub fn baseline_path(&self) -> Option<PathBuf> {
+        match self {
+            Self::Baseline(e) => heki_env::Explain::explain(&**e).location.map(|l| l.path),
+            _ => None,
+        }
+    }
+}
+
 impl heki_env::Explain for EngineError {
     fn explain(&self) -> heki_env::Problem {
         match self {
