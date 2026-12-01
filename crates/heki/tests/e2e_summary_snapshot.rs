@@ -235,6 +235,8 @@ fn a_write_over_one_package_is_refused_while_it_imports_another_left_out() {
     assert_eq!(mut103(&p), vec![]);
 }
 
+// Windows file names cannot hold `:`, so a module named with a colon exists only on Unix.
+#[cfg(unix)]
 #[test]
 fn a_partial_write_drops_the_records_of_a_removed_function_in_a_module_named_with_a_colon() {
     let p = Project::new("snapshot_colon_module");
