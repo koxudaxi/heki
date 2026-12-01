@@ -4,7 +4,7 @@
 //! are reported), a baseline update refused, or pending `--diff` changes, 2 configuration / I/O /
 //! unknown rule / syntax errors.
 
-use crate::cache::{Cache, Findings, Key};
+use crate::cache::{Cache, Command, Findings, Key};
 use crate::failure;
 use crate::{AnalysisArgs, CheckArgs, ColorChoice, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
@@ -124,7 +124,8 @@ pub(crate) fn load(
     Ok((sources.parse()?, selection, snapshot))
 }
 
-fn read(
+/// [`load`] before the files are parsed: what a cache key is made of.
+pub(crate) fn read(
     paths: &[PathBuf],
     analysis: &AnalysisArgs,
     selectors: &Selectors,
@@ -207,20 +208,24 @@ fn analyze(
     )?;
     let reported = overrides.is_none();
     let judges_unmatched = reported && judges_unmatched(&sources)?;
-    let cache = overrides
-        .is_none()
-        .then(|| Cache::of(args, &sources.env))
-        .flatten()
-        .map(|cache| {
-            let key = Key::of(&sources, &selection, snapshot.as_ref(), judges_unmatched);
-            (cache, key)
-        });
+    // The runs that write what their analysis did keep no cache.
+    let cached_run = reported && args.report_suppressed.is_none() && args.walk_steps.is_none();
+    let cache = (cached_run
+        .then(|| Cache::of(&args.cache, &sources.env))
+        .flatten())
+    .map(|cache| {
+        let command = Command::Check { judges_unmatched };
+        let key = Key::of(&sources, &selection, snapshot.as_ref(), &command);
+        (cache, key)
+    });
     let heuristic_off = selection.heuristic_off().len();
     let snapshot_used = snapshot.is_some();
-    if let Some(found) = cache.as_ref().and_then(|(cache, key)| cache.read(key))
-        && (!(args.fix || args.diff) || !found.diags.iter().any(|d| applicable(d, args)))
+    if let Some(pack) = cache
+        .as_ref()
+        .and_then(|(cache, key)| cache.read::<Findings>(key))
+        && (!(args.fix || args.diff) || !pack.result().diags.iter().any(|d| applicable(d, args)))
     {
-        sources.restore_syntax_errors(&found.syntax_errors);
+        let found = pack.restore(&mut sources);
         let touched = Touched::of_run(args, paths, &sources)?;
         return Ok(Analyzed {
             project: sources.without_catalogs(),
@@ -240,7 +245,7 @@ fn analyze(
     if let Some((cache, key)) = &cache
         && !args.diff
     {
-        cache.write(key, &found, args.output_format);
+        cache.write(key, &indexed.project.errors, &found, args.output_format);
     }
     let Indexed {
         project,
@@ -289,16 +294,8 @@ fn find(
         .then(|| heki_rules::unmatched_entries(env, &indexed.index, &indexed.selection))
         .transpose()?;
     let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
-    let project = &indexed.project;
-    let syntax_errors = project
-        .errors
-        .iter()
-        .filter(|e| e.kind == heki_rules::project::FileErrorKind::Syntax)
-        .cloned()
-        .collect();
-    let imports = project.import_candidates();
+    let imports = indexed.project.import_candidates();
     let found = Findings {
-        syntax_errors,
         imports,
         diags,
         withheld,
@@ -652,9 +649,9 @@ impl Touched {
 /// Warn about the files PATHS name that `project` does not analyze, for a command that reports
 /// on everything it analyzes (`heki recommend`, `heki inspect`, `heki snapshot`): a file names
 /// its project, and with directories, it is analyzed only below them.
-pub(crate) fn warn_files_not_analyzed(
+pub(crate) fn warn_files_not_analyzed<T, C>(
     paths: &CommandPaths,
-    project: &Project,
+    project: &Project<T, C>,
     format: OutputFormat,
 ) {
     if let Some(named) = Touched::of(&[], &paths.files, project, &[]) {

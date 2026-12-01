@@ -153,7 +153,7 @@ enum Commands {
     #[command(after_long_help = help::INSPECT.render())]
     Inspect(InspectArgs),
     /// Experimental: advice on the configuration of a project, with counts from its analysis, and
-    /// the keys to add (it writes no file).
+    /// the keys to add (it changes no file of the project).
     #[command(after_long_help = help::RECOMMEND.render())]
     Recommend(RecommendArgs),
     /// Set up heki in a repository: a configuration file with the keys `heki recommend`
@@ -166,8 +166,8 @@ enum Commands {
     /// Print the version of this heki, and with `--changelog` what this release changed.
     #[command(after_long_help = help::VERSION.render())]
     Version(VersionArgs),
-    /// Remove the caches of `heki check` (`.heki_cache` folders) in the current directory and
-    /// below it.
+    /// Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the
+    /// current directory and below it.
     Clean,
     /// Internal/testing: dump `heki_semantic` scope tree as JSON for CPython `symtable` verification.
     #[command(hide = true)]
@@ -266,13 +266,8 @@ struct CheckArgs {
     /// files the paths leave out stay as they are.
     #[arg(long)]
     update_baseline: bool,
-    /// Read and write no cache: analyze the project again, and keep nothing of the run.
-    #[arg(short = 'n', long, env = "HEKI_NO_CACHE")]
-    no_cache: bool,
-    /// The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the
-    /// project root).
-    #[arg(long, env = "HEKI_CACHE_DIR", value_name = "CACHE_DIR")]
-    cache_dir: Option<PathBuf>,
+    #[command(flatten)]
+    cache: CacheArgs,
     /// Watch the directories given for file changes and re-run incrementally.
     #[arg(long, conflicts_with = "snapshot")]
     watch: bool,
@@ -349,6 +344,18 @@ struct AnalysisArgs {
     snapshot: Option<PathBuf>,
 }
 
+/// The cache of the commands that keep their result between runs over unchanged files.
+#[derive(Debug, Args)]
+struct CacheArgs {
+    /// Read and write no cache: analyze the project again, and keep nothing of the run.
+    #[arg(short = 'n', long, env = "HEKI_NO_CACHE")]
+    no_cache: bool,
+    /// The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the
+    /// project root).
+    #[arg(long, env = "HEKI_CACHE_DIR", value_name = "CACHE_DIR")]
+    cache_dir: Option<PathBuf>,
+}
+
 #[derive(Debug, Args)]
 struct InspectArgs {
     /// A dotted name (`pkg.mod.Class.method`, a dotted suffix such as `Class.method`, or a
@@ -413,6 +420,8 @@ struct RecommendArgs {
     diff: bool,
     #[command(flatten)]
     analysis: AnalysisArgs,
+    #[command(flatten)]
+    cache: CacheArgs,
 }
 
 #[derive(Debug, Args)]
