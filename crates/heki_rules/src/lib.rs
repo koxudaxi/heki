@@ -63,8 +63,8 @@ use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
 use heki_effect::{
-    CallHop, CallSite, ContractClass, EffectSummary, FileSummary, FuncKey, ModuleInput,
-    ProjectDecls, ProjectIndex,
+    Asker, CallHop, CallSite, ContractClass, DeclKeys, EffectSummary, FileSummary, FuncKey,
+    ModuleInput, ProjectDecls, ProjectIndex,
 };
 use heki_env::glob::AnyGlob;
 use heki_env::{Docs, Explain, HekiConfig, Problem, RuntimeProfile, Setting, Severity};
@@ -77,7 +77,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 
 /// The family a rule belongs to, which its code starts with.
@@ -1445,17 +1445,28 @@ enum ProjectRun {
 /// The reports of the [`ProjectRun::Shared`] rules (in the table's order) by file.
 type SharedReports = Vec<Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigError>>;
 
+/// What one state of the index and the declarations gives each check of it
+/// ([`ProjectShared::of`]).
+struct Judged {
+    reports: SharedReports,
+    /// `EFF117`'s view of the project while the rule is selected, with what building it read of
+    /// the declarations in a kept state: each check counts those reads as its own, so it records
+    /// what it would record had it built the view itself.
+    guarded: Option<(GuardedView, Arc<DeclKeys>)>,
+}
+
 /// What the checks of one state of the index and the declarations share: the reports of the
-/// rules judged over the whole index ([`ProjectRun::Shared`]) and the contracts parsed against
-/// the project's classes and functions. A caller checking one file at a time (the LSP engine)
-/// keeps one and replaces it whenever an edit changes either. What judging the reports and
-/// parsing the contracts read is the whole index, which no check records: the keeper makes both
-/// apart from its checks ([`Self::judge`]) and, when it replaces them, checks again the files
-/// whose reports changed ([`Self::files_changed_from`]), and every file when the parsed
-/// contracts differ ([`Self::contracts_differ_from`]).
+/// rules judged over the whole index ([`ProjectRun::Shared`]), the contracts parsed against the
+/// project's classes and functions, and `EFF117`'s view of the project ([`GuardedView`]). A
+/// caller checking one file at a time (the LSP engine) keeps one and replaces it whenever an
+/// edit changes either. What judging the reports and parsing the contracts read is the whole
+/// index, which no check records: the keeper makes both apart from its checks ([`Self::judge`])
+/// and, when it replaces them, checks again the files whose reports changed
+/// ([`Self::files_changed_from`]), and every file when the parsed contracts differ
+/// ([`Self::contracts_differ_from`]).
 #[derive(Default)]
 pub struct ProjectShared {
-    kept: OnceLock<SharedReports>,
+    kept: OnceLock<Judged>,
     pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
     pub(crate) boundaries: OnceLock<eff_rules::ParsedBoundaries>,
     pub(crate) import_targets: OnceLock<heki_effect::imports::ImportTargets>,
@@ -1477,15 +1488,11 @@ impl ProjectShared {
         let decls = extras
             .decls
             .expect("the engine judges with its declarations");
-        self.of(&check_context(
-            units,
-            config,
-            kb,
-            index,
-            selection,
-            extras,
-            (decls, self),
-        ));
+        self.of(
+            &check_context(units, config, kb, index, selection, extras, (decls, self)),
+            extras.layout.root,
+            true,
+        );
     }
 
     /// The files whose reports from the rules over the whole index differ between `before` and
@@ -1518,12 +1525,23 @@ impl ProjectShared {
         )
     }
 
-    /// The reports of each shared rule by file, when judged.
-    fn report_lists(&self) -> impl Iterator<Item = &FxHashMap<PathBuf, Vec<Diagnostic>>> {
-        self.kept.get().into_iter().flatten().flatten()
+    /// `EFF117`'s view of the project in this state, when judged with the rule selected.
+    pub fn guarded_view(&self) -> Option<&GuardedView> {
+        let (view, _) = self.kept.get()?.guarded.as_ref()?;
+        Some(view)
     }
 
-    fn of(&self, cx: &CheckContext<'_>) -> &SharedReports {
+    /// The reports of each shared rule by file, when judged.
+    fn report_lists(&self) -> impl Iterator<Item = &FxHashMap<PathBuf, Vec<Diagnostic>>> {
+        (self.kept.get().into_iter())
+            .flat_map(|judged| &judged.reports)
+            .flatten()
+    }
+
+    /// Judge this state for the project at `root` ([`GuardedView::of`]), once. `kept`: a caller
+    /// keeps the state for checks that record what they read (the LSP engine's), so what
+    /// building the view reads is recorded for them.
+    fn of(&self, cx: &CheckContext<'_>, root: &Path, kept: bool) -> &Judged {
         self.kept.get_or_init(|| {
             let (owners, boundaries, imports) = (
                 || mut_rules::prepare_owner_rules(cx),
@@ -1540,7 +1558,17 @@ impl ProjectShared {
             // The contracts are parsed first, so no check parses them. The engine judges before
             // its file checks, so no recording (one log of reads) is running here.
             rayon::join(owners, || rayon::join(boundaries, imports));
-            PROJECT_RULES.par_iter().filter_map(judge).collect()
+            let guarded = cx.selection.is_enabled("EFF117").then(|| {
+                let view = || GuardedView::of(cx.index, cx.decls, root, &cx.config.test_files);
+                let (view, reads) = if kept {
+                    cx.decls.record(view)
+                } else {
+                    (view(), DeclKeys::default())
+                };
+                (view, Arc::new(reads))
+            });
+            let reports = PROJECT_RULES.par_iter().filter_map(judge).collect();
+            Judged { reports, guarded }
         })
     }
 }
@@ -1687,7 +1715,7 @@ pub fn check_project(
         }
     };
     let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
-    let shared = shared.of(&cx);
+    let judged = shared.of(&cx, extras.layout.root, extras.project_shared.is_some());
     // Each rule reports into a list of its own, and the lists are joined in the table's order:
     // the reports, and the configuration error returned, are those of the rules run one after
     // another. A rule over the checked files reports in them only.
@@ -1710,7 +1738,7 @@ pub fn check_project(
         PROJECT_RULES.par_iter().map(&report).collect()
     };
     let mut out = Vec::new();
-    let mut shared_lists = shared.iter();
+    let mut shared_lists = judged.reports.iter();
     for d in reported {
         match d {
             Some(d) => out.extend(d?),
@@ -1735,12 +1763,13 @@ pub fn check_project(
         }),
         disabled_obligations: Vec::new(),
     };
-    let guarded = selection
-        .is_enabled("EFF117")
-        .then(|| GuardedView::of(index, decls, extras.layout.root, &config.test_files));
+    let guarded = (judged.guarded.as_ref()).map(|(view, reads)| {
+        ReadLog::replay(cx.decls, Arc::clone(reads));
+        view
+    });
     let check_unit = |u: &ModuleUnit<'_>| {
         let mut d = Vec::new();
-        if let Some(view) = &guarded {
+        if let Some(view) = guarded {
             eff_rules::eff117(&cx, view, u, &mut d);
         }
         eff_rules::eff118(&cx, u, &mut d);
@@ -1887,8 +1916,8 @@ impl<'a> CheckContext<'a> {
             .displays
             .iter()
             .filter(|(n, d)| {
-                self.decls
-                    .changed_elsewhere(&format!("{}.{n}", unit.input.module_name), d)
+                let fqn = format!("{}.{n}", unit.input.module_name);
+                (self.decls).changed_elsewhere(&fqn, d, Asker::of(unit.input.test_module))
             })
             .map(|(n, _)| n)
             .collect();

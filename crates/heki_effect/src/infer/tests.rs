@@ -35,6 +35,7 @@ fn input(b: &Built) -> ModuleInput<'_> {
         module_name: b.module_name.clone(),
         is_package: false,
         root_is_package: false,
+        test_module: false,
         content_hash: String::new(),
         semantic: &b.semantic,
         ir: &b.ir,
@@ -62,8 +63,9 @@ fn types_at(
     let built: Vec<Built> = files.iter().map(|(m, s)| build(m, s, version)).collect();
     let inputs: Vec<ModuleInput<'_>> = built.iter().map(input).collect();
     let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
-    let (decls, _) = project_decls_for(&inputs, &kb, None, false);
-    let cx = TypeCtx::new(&inputs[0], &decls, &kb);
+    let (passes, _) = project_decls_for(&inputs, &kb, None, false);
+    let decls = passes.completed();
+    let cx = TypeCtx::new(&inputs[0], decls, &kb);
     let f = built[0]
         .ir
         .functions
@@ -87,8 +89,9 @@ fn with_cx(files: &[(&str, &str)], check: impl FnOnce(&TypeCtx<'_>)) {
         .collect();
     let inputs: Vec<ModuleInput<'_>> = built.iter().map(input).collect();
     let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
-    let (decls, _) = project_decls_for(&inputs, &kb, None, false);
-    check(&TypeCtx::new(&inputs[0], &decls, &kb));
+    let (passes, _) = project_decls_for(&inputs, &kb, None, false);
+    let decls = passes.completed();
+    check(&TypeCtx::new(&inputs[0], decls, &kb));
 }
 
 /// A callee as `kind: targets`.

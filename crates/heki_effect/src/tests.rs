@@ -42,6 +42,7 @@ fn input(b: &Built) -> ModuleInput<'_> {
         module_name: b.module_name.clone(),
         is_package: b.is_package,
         root_is_package: false,
+        test_module: false,
         content_hash: b.hash.clone(),
         semantic: &b.semantic,
         ir: &b.ir,
@@ -1791,7 +1792,7 @@ fn py_implementation_takes_precedence_over_sibling_pyi_stub() {
     );
     // Editing the sibling `.pyi` stub leaves the `.py` implementation's decls and effects intact.
     let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
-    let mut decls = index.decl_passes();
+    let mut decls = DeclPasses::new(index.preferred_decls());
     let stub_src = "def helper() -> None: ...\ndef extra() -> None: ...\n";
     let stub_parsed = heki_ast::parse_module(stub_src).unwrap();
     let profile = RuntimeProfile::from(PythonVersion::PY315);
@@ -1803,11 +1804,13 @@ fn py_implementation_takes_precedence_over_sibling_pyi_stub() {
         module_name: "pkg.util".into(),
         is_package: false,
         root_is_package: false,
+        test_module: false,
         content_hash: String::new(),
         semantic: &stub_sem,
         ir: &stub_ir,
     };
-    let (_upd, decls_changed) = index.reanalyze_module_cached(&stub_input, &kb, None, &mut decls);
+    let (_upd, decls_changed, _) =
+        index.reanalyze_module_cached(&stub_input, &kb, None, &mut decls);
     assert!(decls_changed.is_empty());
     assert_eq!(
         index.file_of(&key("pkg.util", "helper")),

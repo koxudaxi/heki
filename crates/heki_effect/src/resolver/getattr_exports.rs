@@ -27,8 +27,8 @@
 //! modules change is the declarations' to see ([`ProjectDecls::served_by_getattr`]).
 
 use super::{
-    FunctionDecl, GetattrExports, HookArg, HookParam, KeyServes, MadeBy, MadeHook, ModuleDecls,
-    ProjectDecls, Symbol, Ty, TypeCtx, complete_decls,
+    Asker, FunctionDecl, GetattrExports, HookArg, HookParam, KeyServes, MadeBy, MadeHook,
+    ModuleDecls, ProjectDecls, Symbol, Ty, TypeCtx, complete_decls,
 };
 use crate::ModuleInput;
 use crate::infer::ParamCells;
@@ -42,21 +42,32 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Record the exports of the module's own hook and the hooks its functions can make.
+pub(super) fn record(input: &ModuleInput<'_>, decls: &mut ModuleDecls, kb: &EffectiveEcosystemKb) {
+    if input.ir.constants.dynamic {
+        return;
+    }
+    let functions = PlainFunctions::new(input.ir);
+    decls.getattr_exports = getattr_exports(input, decls, kb, &functions).map(Box::new);
+    decls.hook_factories = hook_factories(input, decls, kb, &functions).map(Box::new);
+}
+
 /// [`ModuleDecls::getattr_exports`] of the module `input` declares as `decls`, after its return
 /// facts: `None` for a module serving no name heki follows, and past the budget. A module binding
 /// names behind the IR (`exec`, a change through `globals()`, also the hook caching what it
 /// serves) may bind a name before the hook runs, and one binding the hook's name again
 /// (`__getattr__ = other`) may hold another hook: they serve none.
-pub(super) fn getattr_exports(
+fn getattr_exports(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     kb: &EffectiveEcosystemKb,
+    functions: &PlainFunctions<'_>,
 ) -> Option<GetattrExports> {
     let hook_bound_again = decls.rebound_definitions.contains("__getattr__")
         || decls.imports.contains_key("__getattr__")
         || decls.aliases.contains_key("__getattr__")
         || decls.alias_paths.contains_key("__getattr__");
-    if input.ir.constants.dynamic || hook_bound_again {
+    if hook_bound_again {
         return None;
     }
     let hook_global = format!("{}.__getattr__", decls.module_name);
@@ -73,6 +84,7 @@ pub(super) fn getattr_exports(
     let completed = own_completed(input, decls, kb);
     let cx = TypeCtx::new(input, &completed, kb);
     let decider = Decider {
+        functions,
         ir: input.ir,
         cx: &cx,
         project: &completed,
@@ -220,6 +232,7 @@ struct Decided {
 
 /// Reads hooks against the declarations of their module.
 struct Decider<'d> {
+    functions: &'d PlainFunctions<'d>,
     ir: &'d ModuleIr,
     cx: &'d TypeCtx<'d>,
     project: &'d ProjectDecls,
@@ -241,7 +254,7 @@ impl Decider<'_> {
         let any_keys: [(Box<str>, Option<Ty>); 1] =
             [(Box::from(ANY_KEY), Some(Ty::Ref(ANY_KEY.to_owned())))];
         let module_body = &self.ir.functions[self.ir.module_fn.0 as usize];
-        let called = loaded_functions(self.ir, hook);
+        let called = loaded_functions(self.functions, hook);
         let budget = Budget::of_functions(
             "heki_effect::resolver::getattr_exports",
             [hook, module_body]
@@ -324,10 +337,10 @@ impl Decider<'_> {
 }
 
 /// The functions of the module the hook `f` loads by name, which a walk of the hook may read.
-fn loaded_functions<'m>(ir: &'m ModuleIr, f: &IrFunction) -> Vec<&'m IrFunction> {
+fn loaded_functions<'m>(functions: &PlainFunctions<'m>, f: &IrFunction) -> Vec<&'m IrFunction> {
     let mut out: Vec<&IrFunction> = (f.blocks.iter().flat_map(|b| &b.insts))
         .filter_map(|i| match &i.kind {
-            InstKind::LoadGlobal { name, .. } => own_function(ir, name),
+            InstKind::LoadGlobal { name, .. } => functions.get(name),
             _ => None,
         })
         .collect();
@@ -336,14 +349,30 @@ fn loaded_functions<'m>(ir: &'m ModuleIr, f: &IrFunction) -> Vec<&'m IrFunction>
     out
 }
 
-/// The module's only plain `def` of the name `name` at module level: undecorated, so the name
-/// holds what the statement made, unless something binds it again.
-fn own_function<'m>(ir: &'m ModuleIr, name: &str) -> Option<&'m IrFunction> {
-    let mut named = (ir.functions.iter())
-        .filter(|f| f.qualname == name && f.enclosing == Some(ir.module_fn) && !f.is_class_body);
-    let f = named.next()?;
-    let plain = f.kind == FunctionKind::Sync && f.decorators.is_empty();
-    (plain && named.next().is_none()).then_some(f)
+/// Module-level functions by name. A decorated or asynchronous definition, or a second
+/// definition of any kind under the same name, prevents the name from identifying a plain def.
+struct PlainFunctions<'m>(FxHashMap<&'m str, Option<&'m IrFunction>>);
+
+impl<'m> PlainFunctions<'m> {
+    fn new(ir: &'m ModuleIr) -> Self {
+        let mut names = FxHashMap::default();
+        for f in ir
+            .functions
+            .iter()
+            .filter(|f| f.enclosing == Some(ir.module_fn) && !f.is_class_body)
+        {
+            let plain = f.kind == FunctionKind::Sync && f.decorators.is_empty();
+            names
+                .entry(f.qualname.as_str())
+                .and_modify(|entry| *entry = None)
+                .or_insert(plain.then_some(f));
+        }
+        Self(names)
+    }
+
+    fn get(&self, name: &str) -> Option<&'m IrFunction> {
+        self.0.get(name).copied().flatten()
+    }
 }
 
 /// Whether the hook may decide a name heki follows: it compares its name parameter `name` with
@@ -516,7 +545,11 @@ impl<'h> Hook<'h> {
         }
         let d = self.decider;
         let global = self.global_loaded(v)?;
-        Some((d.project.table(&format!("{}.{global}", d.module))?, false))
+        // Built once for every reader of the declarations: asks as production code.
+        Some((
+            (d.project).table(&format!("{}.{global}", d.module), Asker::Production)?,
+            false,
+        ))
     }
 
     /// The value `v` is (through copies) when it is read from a table by the hook's name.
@@ -594,7 +627,9 @@ impl<'h> Hook<'h> {
                 d.project.symbol(&format!("{}.{function}", d.module)),
                 Symbol::Function(..)
             );
-            own && own_function(d.ir, function)
+            own && d
+                .functions
+                .get(function)
                 .is_some_and(|f| calls_param(d, f, param, self.budget).is_some())
         })
     }
@@ -981,24 +1016,22 @@ const DATA_CLASSES: &[&str] = &[
 /// module-level functions every `return` of which gives the same functions that may take a
 /// name (a function nested in it or one of the module, also as items of a tuple display), with
 /// what each serves where heki follows it ([`made_hook`]).
-pub(super) fn hook_factories(
+fn hook_factories(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     kb: &EffectiveEcosystemKb,
+    functions: &PlainFunctions<'_>,
 ) -> Option<BTreeMap<String, Box<[MadeHook]>>> {
     let ir = input.ir;
-    if ir.constants.dynamic {
-        return None;
-    }
     let fixed = |f: &IrFunction| {
-        own_function(ir, &f.qualname).is_some_and(|g| g.id == f.id)
+        functions.get(&f.qualname).is_some_and(|g| g.id == f.id)
             && !decls.rebound_definitions.contains(&f.qualname)
             && !decls.imports.contains_key(&f.qualname)
     };
     let factories: Vec<(&IrFunction, ReturnedHooks<'_>)> = (ir.functions)
         .iter()
         .filter(|f| f.enclosing == Some(ir.module_fn) && fixed(f))
-        .filter_map(|f| Some((f, returned_hooks(ir, f)?)))
+        .filter_map(|f| Some((f, returned_hooks(ir, f, functions)?)))
         .collect();
     if factories.is_empty() {
         return None;
@@ -1006,6 +1039,7 @@ pub(super) fn hook_factories(
     let completed = own_completed(input, decls, kb);
     let cx = TypeCtx::new(input, &completed, kb);
     let decider = Decider {
+        functions,
         ir,
         cx: &cx,
         project: &completed,
@@ -1029,7 +1063,11 @@ pub(super) fn hook_factories(
 /// The functions that may take a name the factory `f` returns, by the item of the tuple it
 /// returns (`None`: the value itself), with the parameter the name arrives in: what every
 /// `return` of it gives alike.
-fn returned_hooks<'m>(ir: &'m ModuleIr, f: &IrFunction) -> Option<ReturnedHooks<'m>> {
+fn returned_hooks<'m>(
+    ir: &'m ModuleIr,
+    f: &IrFunction,
+    functions: &PlainFunctions<'m>,
+) -> Option<ReturnedHooks<'m>> {
     let shape = FnShape::new(f);
     let hook = |v: VarId| match &shape.inst(shape.copy_root(v))?.kind {
         InstKind::MakeClosure {
@@ -1039,7 +1077,7 @@ fn returned_hooks<'m>(ir: &'m ModuleIr, f: &IrFunction) -> Option<ReturnedHooks<
             let plain = g.kind == FunctionKind::Sync && !g.is_class_body;
             (plain && g.enclosing == Some(f.id)).then_some(g)
         }
-        InstKind::LoadGlobal { name, .. } => own_function(ir, name),
+        InstKind::LoadGlobal { name, .. } => functions.get(name),
         _ => None,
     };
     let mut returned: Option<Vec<(Option<u8>, &IrFunction)>> = None;

@@ -6136,7 +6136,8 @@ impl<'a> Extractor<'a> {
         if let Some(known) = self.constructors.borrow().get(class) {
             return *known;
         }
-        let found = (self.cx.project).constructor(class, |base| self.catalog_stores(base));
+        let found =
+            (self.cx.project).constructor(class, |base| self.catalog_stores(base), self.cx.asker());
         self.constructors.borrow_mut().insert(class.into(), found);
         found
     }
@@ -9082,7 +9083,7 @@ impl<'a> Extractor<'a> {
                 let new_recv = call
                     .constructs
                     .as_ref()
-                    .map(|c| !self.cx.project.may_reuse_instances(c));
+                    .map(|c| !self.cx.project.may_reuse_instances(c, self.cx.asker()));
                 for key in keys {
                     let cx = self.cx;
                     let decl = cx.project.function_decl(key).unwrap_or(&unknown);
@@ -10901,56 +10902,19 @@ impl<'a> Extractor<'a> {
     /// replace their targets while it runs: written at its definition, from the decorator's
     /// text, which names the target by a string constant or by a name its module binds.
     fn decorator_patches(&mut self) {
-        let module = self.cx.module;
-        for text in &self.f.decorators {
-            let Some(patch) = (module.decorator_symbol(text))
-                .and_then(|s| self.cx.kb.patch(&s))
-                .filter(|patch| patch.patcher)
-            else {
-                continue;
+        let writes = patches::decorator_writes(self.cx.module, self.cx.kb, &self.f.decorators);
+        for write in writes {
+            let kind = if write.items {
+                WriteKind::ContainerMut
+            } else {
+                WriteKind::SetAttr
             };
-            let (args, kwargs) = resolver::call_text_args(text);
-            let constant = |a: &str| resolver::string_literal(a).map(str::to_owned);
-            let string = |a: &str| constant(a).map(Some);
-            let writes = patches::patch_writes(patch, &args, &kwargs, string);
-            for write in writes {
-                let items = matches!(write, PatchWrite::Items { .. });
-                let (PatchWrite::Attr { holder, name, .. }
-                | PatchWrite::Items { holder, name, .. }) = write;
-                let name = match name {
-                    Name::Arg(a) => constant(a),
-                    name => name.named(),
-                };
-                let holder = match holder {
-                    // A namespace (`vars(pkg.api)`, `pkg.api.__dict__`) whose names the
-                    // decorator's text does not give: an unresolved write.
-                    Holder::Arg(a) if items && namespace_text(a) => Holder::Unknown,
-                    Holder::Arg(a) => module
-                        .resolve_dotted(a, false)
-                        .map_or(Holder::Unknown, Holder::Dotted),
-                    Holder::Dotted(d) => Holder::Dotted(d),
-                    Holder::Unknown => Holder::Unknown,
-                };
-                // The object `patch.dict(os.environ, ...)` is given is the container, which the
-                // string spelling names as its holder and its name.
-                let (holder, name) = match (&holder, items && name.is_none()) {
-                    (Holder::Dotted(d), true) if let Some((holder, name)) = d.rsplit_once('.') => {
-                        (Holder::Dotted(holder.to_owned()), Some(name.to_owned()))
-                    }
-                    _ => (holder, name),
-                };
-                let kind = if patch.writes == heki_kb::PatchWrites::Items {
-                    WriteKind::ContainerMut
-                } else {
-                    WriteKind::SetAttr
-                };
-                if self.contracts.is_some() {
-                    self.named_patch(&holder, name.as_deref(), kind, self.f.span);
-                } else if let (Holder::Dotted(text), Some(name)) = (&holder, &name) {
-                    // Without contracts only the imports' facts read a decorator's patches.
-                    let named = patches::named(self.cx.project, text);
-                    self.loads_dynamically |= imports::patch_reaches_imports(&named, name);
-                }
+            if self.contracts.is_some() {
+                self.named_patch(&write.holder, write.name.as_deref(), kind, self.f.span);
+            } else if let (Holder::Dotted(text), Some(name)) = (&write.holder, &write.name) {
+                // Without contracts only the imports' facts read a decorator's patches.
+                let named = patches::named(self.cx.project, text);
+                self.loads_dynamically |= imports::patch_reaches_imports(&named, name);
             }
         }
     }
@@ -12654,11 +12618,4 @@ struct HandedRun<'d> {
     /// The element of a tuple display the argument is at each item position the callee calls
     /// ([`SparseDecls::called_items`]), with whether it is awaited.
     items: Vec<(Option<VarId>, bool)>,
-}
-
-/// Whether the argument text `text` spells the namespace of an object (`vars(pkg.api)`,
-/// `pkg.api.__dict__`).
-fn namespace_text(text: &str) -> bool {
-    let text = text.trim();
-    text.ends_with(".__dict__") || text.starts_with("vars(") && text.ends_with(')')
 }

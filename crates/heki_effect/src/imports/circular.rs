@@ -14,7 +14,7 @@
 use super::{
     CycleGroup, ImportFailure, ImportForm, ImportGraph, ImportHop, ModuleRef, Named, Target, Timing,
 };
-use crate::resolver::ProjectDecls;
+use crate::resolver::{Asker, ProjectDecls};
 use heki_ir::walk::{Answer, BitSet, Budget, Closure};
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
@@ -215,9 +215,10 @@ impl ImportGraph<'_> {
                 let module = self.name(ModuleRef::Project(*from));
                 let named = matches!(&site.modules, Answer::Known(named)
                     if matches!(named.as_slice(), [Named::Module(n)] if n == module));
+                // Built once for every reader of the declarations: asks as production code.
                 if named
                     && decls.module(&format!("{module}.{name}")).is_none()
-                    && !decls.global_bound_elsewhere(module, name)
+                    && !decls.global_bound_elsewhere(module, name, Asker::Production)
                 {
                     out.insert((m, j), (*from, name.as_str()));
                 }

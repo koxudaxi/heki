@@ -98,6 +98,9 @@ pub struct EngineStats {
     pub last_summary_changed: bool,
     /// Outcome of the last edit: the module's declarations changed.
     pub last_decls_changed: bool,
+    /// Outcome of the last edit: the module's pass-1 declarations changed, which the other
+    /// modules' declarations are completed against (`false` for an unchanged text).
+    pub last_structure_changed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -353,9 +356,6 @@ pub struct Workspace {
     /// as of the file's latest analysis; kept while `MUT111` is selected: the files reading a
     /// property whose writes change need a new check.
     stale_writes: FxHashMap<PathBuf, BTreeSet<StaleWriteKey>>,
-    /// What `EFF117` reads of the whole project, as of the latest analysis; kept while the rule
-    /// is selected ([`Self::note_guarded`]).
-    guarded: Option<heki_rules::GuardedView>,
     /// The comparisons with `object()` sentinels in the functions of each file, as of the file's
     /// latest analysis; kept while `MUT118` is selected: the files with deep copies need a new
     /// check when they change.
@@ -602,7 +602,7 @@ impl Workspace {
             opt_in,
         } = IndexFacts::of(facts, env_cfg, &project.env.kb, &selection)
             .map_err(EngineError::Rules)?;
-        let summaries = summarize_project_with_reads(
+        let (summaries, decls) = summarize_project_with_reads(
             &project.inputs(),
             &project.unread,
             &project.env.kb,
@@ -665,7 +665,6 @@ impl Workspace {
             meta.example_digest =
                 (example_owners.as_ref()).map_or(0, |owners| example_digest(owners, &index, path));
         }
-        let decls = index.decl_passes();
         // The options of the rules (contract targets and patterns) are read by every check, and
         // an invalid one fails them all: the workspace fails to load, as `heki check` fails
         // before it reports anything.
@@ -689,9 +688,6 @@ impl Workspace {
         // of files take.
         check_project(&[], &env.cfg, &env.kb, &index, &selection, &extras)
             .map_err(EngineError::Rules)?;
-        let guarded = selection.is_enabled("EFF117").then(|| {
-            heki_rules::GuardedView::of(&index, decls.completed(), &env.root, &env.cfg.test_files)
-        });
         let stale_writes = if selection.is_enabled("MUT111") {
             stale_writes_by_file(&index, decls.completed(), &env.kb, |_| true)
         } else {
@@ -751,7 +747,6 @@ impl Workspace {
                 patching_builtins,
                 class_members,
                 stale_writes,
-                guarded,
                 sentinel_tests,
                 kept_removals,
                 import_report_files,
@@ -804,6 +799,7 @@ impl Workspace {
             text.to_owned(),
             &self.env.layout,
             self.env.runtime,
+            &self.env.cfg.test_files,
         )
     }
 
@@ -855,7 +851,7 @@ impl Workspace {
             .collect();
         // Baseline keys name the file, so the counts of one file are the counts of its keys.
         if let Some((_, baseline)) = &self.baseline {
-            baseline.keep_regressions(&mut diags, &|_| parsed.rel.clone());
+            baseline.keep_file_regressions(&mut diags, &|_| parsed.rel.clone());
         }
         Checked {
             diags,
@@ -926,18 +922,22 @@ impl Workspace {
     /// Replace the judgments over the whole index after a change of the index, the declarations,
     /// or the places the reports show (in the files of `units`, as [`Self::judge_shared`]): the
     /// files whose reports from them changed, or every file when the contracts every check takes
-    /// parse differently.
+    /// parse differently, and the files `EFF117` may report in differently
+    /// ([`Self::note_guarded`]).
     fn rejudge_shared(&mut self, units: &[ModuleUnit<'_>]) -> Vec<PathBuf> {
         let before = std::mem::take(&mut self.project_shared);
         self.judge_shared(units);
-        if self.project_shared.contracts_differ_from(&before) {
-            return self.files.keys().cloned().collect();
-        }
-        // The rules over the import graph report only in the files `import_report_files` lists:
-        // a target that moved changes the reports of those before and after it, which the
-        // update's `note_import_reports` re-checks.
-        self.import_targets_moved |= self.project_shared.import_targets_differ_from(&before);
-        self.project_shared.files_changed_from(&before)
+        let mut changed = if self.project_shared.contracts_differ_from(&before) {
+            self.files.keys().cloned().collect()
+        } else {
+            // The rules over the import graph report only in the files `import_report_files`
+            // lists: a target that moved changes the reports of those before and after it, which
+            // the update's `note_import_reports` re-checks.
+            self.import_targets_moved |= self.project_shared.import_targets_differ_from(&before);
+            self.project_shared.files_changed_from(&before)
+        };
+        changed.extend(self.note_guarded(&before));
+        changed
     }
 
     /// Diagnostics of `text` as `path` against the current index (the summaries are unchanged).
@@ -1162,30 +1162,23 @@ impl Workspace {
             .collect()
     }
 
-    /// Record what `EFF117` reads of the whole project against the current index: when the
-    /// states some writer changes holding a lock, those writers, or whether a thread runs them
-    /// changed, every file may report differently (a write in any file is reported against
-    /// them); when the functions a thread runs, called only holding a lock, or run only while
-    /// objects are built changed, their files may. Returns those files.
-    fn note_guarded(&mut self) -> Vec<PathBuf> {
-        let Some(before) = &self.guarded else {
+    /// Compare what `EFF117` reads of the whole project in `before` and in the current state:
+    /// when the states some writer changes holding a lock, those writers, or whether a thread
+    /// runs them changed, every file may report differently (a write in any file is reported
+    /// against them); when the functions a thread runs, called only holding a lock, or run only
+    /// while objects are built changed, their files may. Returns those files.
+    fn note_guarded(&self, before: &ProjectShared) -> Vec<PathBuf> {
+        let (Some(before), Some(now)) = (before.guarded_view(), self.project_shared.guarded_view())
+        else {
             return Vec::new();
         };
-        let now = heki_rules::GuardedView::of(
-            &self.index,
-            self.decls.completed(),
-            &self.env.root,
-            &self.env.cfg.test_files,
-        );
-        let affected: Vec<PathBuf> = if before.guards_differ(&now) {
+        if before.guards_differ(now) {
             self.index.files.keys().cloned().collect()
         } else {
-            (before.moved_functions(&now))
+            (before.moved_functions(now))
                 .filter_map(|k| self.index.file_of(k).map(Path::to_path_buf))
                 .collect()
-        };
-        self.guarded = Some(now);
-        affected
+        }
     }
 
     /// Record the sentinel comparisons in the functions of `path` against the current index; when
@@ -1256,7 +1249,7 @@ impl Workspace {
     }
 
     /// Re-summarize one parsed file; returns the update, what changed in the declarations,
-    /// whether the places other files' diagnostics can show changed ([`shown_places`]), and
+    /// whether its pass-1 declarations changed, whether the places other files' diagnostics can show changed ([`shown_places`]), and
     /// whether what the help of contract reports can name of it changed since its latest
     /// analysis (`heki_rules::example_digest`).
     fn summarize(
@@ -1265,6 +1258,7 @@ impl Workspace {
     ) -> (
         heki_effect::IncrementalUpdate,
         DeclKeys,
+        bool,
         bool,
         bool,
         Vec<PathBuf>,
@@ -1310,7 +1304,7 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        (out.0, out.1, moved, examples_moved, shared_changed)
+        (out.0, out.1, out.2, moved, examples_moved, shared_changed)
     }
 
     /// Files of the generators handed to the `changed` functions (`SiteRole::Through`): whether
@@ -1500,10 +1494,11 @@ impl Workspace {
     /// return its diagnostics plus the other files that need re-analysis.
     pub fn edit(&mut self, path: &Path, text: &str) -> EditOutcome {
         let (outcome, update) = self.analyze(path, text);
-        if let Some((summary_changed, decls_changed)) = update {
+        if let Some((summary_changed, decls_changed, structure_changed)) = update {
             self.stats.edited_reanalyses += 1;
             self.stats.last_summary_changed = summary_changed;
             self.stats.last_decls_changed = decls_changed;
+            self.stats.last_structure_changed = structure_changed;
         }
         outcome
     }
@@ -1520,9 +1515,9 @@ impl Workspace {
     }
 
     /// Re-summarize one file and check it. The second value is `(summary changed, declarations
-    /// changed)`, or `None` when the file does not parse: it then stays in the index as a module
+    /// changed, pass-1 declarations changed)`, or `None` when the file does not parse: it then stays in the index as a module
     /// heki knows nothing about ([`Self::unreadable`]).
-    fn analyze(&mut self, path: &Path, text: &str) -> (EditOutcome, Option<(bool, bool)>) {
+    fn analyze(&mut self, path: &Path, text: &str) -> (EditOutcome, Option<(bool, bool, bool)>) {
         let parsed = match self.parse(path, text) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -1537,7 +1532,7 @@ impl Workspace {
         let callers_before = self.caller_view(&parsed.path);
         let chains_before = chain_facts(&self.index, &parsed.path);
         let ecosystem_before = self.ecosystem_view(&parsed.path);
-        let (update, change, places_moved, examples_moved, shared_changed) =
+        let (update, change, restructured, places_moved, examples_moved, shared_changed) =
             self.summarize(&parsed);
         let callers_after = self.caller_view(&parsed.path);
         let chains_after = chain_facts(&self.index, &parsed.path);
@@ -1553,7 +1548,6 @@ impl Workspace {
         affected.extend(self.note_builtins(&parsed.path, parsed.patches_builtins()));
         affected.extend(self.note_class_members());
         affected.extend(self.note_stale_writes(&parsed.path));
-        affected.extend(self.note_guarded());
         affected.extend(self.note_sentinel_tests(&parsed.path));
         affected.extend(self.note_kept_removals(&parsed.path));
         affected.extend(self.note_import_reports(update.imports_changed));
@@ -1575,7 +1569,10 @@ impl Workspace {
             affected,
             error: None,
         };
-        (outcome, Some((update.summary_changed, !change.is_empty())))
+        (
+            outcome,
+            Some((update.summary_changed, !change.is_empty(), restructured)),
+        )
     }
 
     /// Re-analyze the `queued` files and, in turn, every file those re-analyses affect, until
@@ -1675,7 +1672,6 @@ impl Workspace {
         affected.extend(self.note_builtins(path, false));
         affected.extend(self.note_class_members());
         affected.extend(self.note_stale_writes(path));
-        affected.extend(self.note_guarded());
         affected.extend(self.note_sentinel_tests(path));
         affected.extend(self.note_kept_removals(path));
         affected.extend(self.note_import_reports(update.imports_changed));

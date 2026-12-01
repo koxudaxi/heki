@@ -22,9 +22,9 @@ $ cargo fmt --all -- --check
   usual time without hanging.
 - The `--fix` tests run the original and the rewritten programs on CPython and require identical
   output. They use `python3.15`, or the interpreter in `HEKI_TEST_PYTHON`.
-- Every `heki check` of the end-to-end tests that can use the cache runs twice, cold and then
-  warm from a fresh cache folder, and the test fails unless the warm run takes the stored result
-  and prints the same bytes.
+- Every `heki check` and `heki recommend` of the end-to-end tests that can use the cache runs
+  twice, cold and then warm from a fresh cache folder, and the test fails unless the warm run
+  takes the stored result and prints the same bytes.
 
 ### Coverage
 
@@ -276,6 +276,13 @@ annotating it, the statement using it as `{v}`, and the calls that make the valu
 reports are not the use's), run the test, and check every difference it prints: a difference is a
 new gap, which goes to `GAPS` only with the fact it lacks, or a bug.
 
+## Check latency
+
+`python3 scripts/bench_check.py --heki target/release/heki` times `heki check .` on the project
+`scripts/check_memory.py` generates: with an empty cache, with nothing changed, and after an
+edit that adds a report, each the median of seven runs (`--runs`). Compare two binaries on one
+machine with the same `RAYON_NUM_THREADS`.
+
 ## Memory
 
 ```console
@@ -295,8 +302,9 @@ $ python3 scripts/check_memory.py --heki target/release/heki
 - Each budget is the peak on CI's Linux runner when it was set, plus 25 %, except those of
   `heki recommend`, an experimental command that runs several analyses and that no editor waits
   on: the owner set them to 100 MiB. Another machine reads a few hundred bytes more or less,
-  from the length of the generated project's path. The `check`, `watch`, and `owners` budgets
-  were last set from main at 410c17b2 (57.48, 55.73, and 70.79 MiB on the runner). The margin
+  from the length of the generated project's path. The `check` and `owners` budgets
+  were last set from main at 410c17b2 (57.48 and 70.79 MiB on the runner); the `watch` budget
+  from 81.25 MiB, the engine holding pass 1 of every module next to the completed declarations. The margin
   is 25 % because a few percent made every change to the analysis fail the gate on noise; the gate
   is there for a large regression. The release
   build's budgets were set from the same commit (Linux 90.3, 102.4, and 106.3 MiB; macOS 75.4,

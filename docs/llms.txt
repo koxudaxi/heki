@@ -18,9 +18,9 @@
 | `heki snapshot` | Manage interprocedural effect summary snapshots (`MUT103`) |
 | `heki assumptions` | List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project |
 | `heki inspect` | Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts) |
-| `heki recommend` | Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it writes no file) |
+| `heki recommend` | Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project) |
 | `heki init` | Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options |
-| `heki clean` | Remove the caches of `heki check` (`.heki_cache` folders) in the current directory and below it |
+| `heki clean` | Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the current directory and below it |
 | `heki skill install` | Copy the Agent Skill this heki was built with into the coding agent's skills directory |
 | `heki version` | Print the version of this heki, and with `--changelog` what this release changed |
 

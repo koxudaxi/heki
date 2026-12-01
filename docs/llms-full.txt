@@ -43,7 +43,7 @@ $ uvx heki init      # write heki.toml and a Ratchet baseline, and set up coding
 ```
 
 The baseline holds today's reports, so only new ones fail. heki is pre-release, so pin the version
-in CI with `uvx heki==0.14.1 check`. The release notes list every change, and
+in CI with `uvx heki==0.14.2 check`. The release notes list every change, and
 [Adopting heki](https://heki.koxudaxi.dev/adoption/#stability-on-the-way-to-10) says what stays stable until 1.0.
 [Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix, and
 [Installation](https://heki.koxudaxi.dev/installation/) lists the other ways to install heki.
@@ -520,7 +520,7 @@ Record today's findings, so that only new ones fail, and commit `heki-baseline.t
 configuration, the hook, and the CI step:
 
 ```console
-$ uvx heki==0.14.1 check --baseline heki-baseline.toml --update-baseline
+$ uvx heki==0.14.2 check --baseline heki-baseline.toml --update-baseline
 ```
 
 ```toml
@@ -533,14 +533,14 @@ baseline = "heki-baseline.toml"
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.14.1
+    rev: v0.14.2
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
 
 ```yaml
 # A step of the CI job, with uv installed
-- run: uvx heki==0.14.1 check
+- run: uvx heki==0.14.2 check
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
@@ -670,7 +670,7 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.14.1 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.14.2 check --update-baseline`), so that only new ones fail.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]` or `# noqa` from hiding a report. In
   review and in CI, write `heki check --report-suppressed head.json` for the pull request and for
@@ -932,7 +932,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.14.1
+    rev: v0.14.2
     hooks:
       - id: heki
 ```
@@ -953,7 +953,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.14.1 check --touched
+            entry: uvx heki==0.14.2 check --touched
             language: system   # needs uv on PATH
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
@@ -973,7 +973,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.14.1]
+            additional_dependencies: [heki==0.14.2]
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
             pass_filenames: true
@@ -1018,14 +1018,14 @@ the run now.
 === "GitHub Actions annotations"
 
     ```yaml
-    - run: uvx heki==0.14.1 check --output-format github
+    - run: uvx heki==0.14.2 check --output-format github
     ```
 
 === "Code scanning (SARIF)"
 
     ```yaml
     # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.14.1 check --output-format sarif > heki.sarif || test "$?" -eq 1
+    - run: uvx heki==0.14.2 check --output-format sarif > heki.sarif || test "$?" -eq 1
     - uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: heki.sarif
@@ -1058,7 +1058,7 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.1 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.2 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
@@ -1075,7 +1075,7 @@ nothing.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
-request that deletes one should run the whole project (`uvx heki==0.14.1 check`). With
+request that deletes one should run the whole project (`uvx heki==0.14.2 check`). With
 `--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
 variable before it is tested, so the test holds under `set -o pipefail` too:
 
@@ -1083,9 +1083,9 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 - run: |
     deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml')
     if [ -n "$deleted" ]; then
-      uvx heki==0.14.1 check
+      uvx heki==0.14.2 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.1 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.2 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -1902,7 +1902,7 @@ against them. Replace `app` with your package.
               fetch-depth: 0   # the base branch is compared below
           - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
           - name: Walls
-            run: uvx heki==0.14.1 check
+            run: uvx heki==0.14.2 check
           - name: Compare with the base branch
             shell: bash
             env:
@@ -1911,12 +1911,12 @@ against them. Replace `app` with your package.
             run: |
               git worktree add ../base "origin/$BASE"
               keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
-              uvx heki==0.14.1 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
-              (cd ../base && uvx heki==0.14.1 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
+              uvx heki==0.14.2 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
+              (cd ../base && uvx heki==0.14.2 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
               new=$(diff <(keys "$RUNNER_TEMP/base.json") <(keys "$RUNNER_TEMP/head.json") | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
-              (cd ../base && uvx heki==0.14.1 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
-              uvx heki==0.14.1 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
+              (cd ../base && uvx heki==0.14.2 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
+              uvx heki==0.14.2 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
                 --report-suppressed "$RUNNER_TEMP/mut103.json"
               hidden=$(keys "$RUNNER_TEMP/mut103.json")
               test -z "$hidden" || { echo "Effect changes hidden by inline suppressions:"; echo "$hidden"; exit 1; }
@@ -2569,6 +2569,8 @@ The knowledge base names the calls that wait. Besides `requests` and `httpx.Clie
 A call through a module object resolves as the same call through an import of the module: `importlib.import_module("time")` and `__import__("time")` with a constant name (a relative one anchored at a constant package or at `__package__`), `sys.modules["time"]` with a constant key, and `getattr(m, "sleep")` on such a module. `__import__("a.b")` gives the package `a`, and the module `a.b` when it takes names: a tuple, or a list nothing changes before the call, fixes that. So `importlib.import_module("time").sleep(1)` in an `async def` is reported as `time.sleep(1)` is. A name, a package, or names to take that heki cannot fix leave the call unresolved, and `sys.modules["m"]` is taken to hold the module `m`. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
 A module variable of the standard library is an instance of the class its stub annotation declares, so a call through it resolves: `sys.stdout.write(...)`, `logging.root.getChild(...)`, `sys.modules[name].__name__`, and the names `from sys import stderr` binds. Passed on as it is, the variable has that class where a catalog row tests an argument's class: `logger.add(sys.stderr)` adds a stream sink, which opens no file. A catalog row for the variable's own member answers first (`os.environ.copy`, `unittest.mock.patch.dict`), a project module that stores the variable's name (`sys.stdout = Tee()`) keeps it unresolved, and the stubs give types only, never an effect: a method of the declared class gets one from a catalog row under its exact name, or from a `[[tool.heki.ecosystem]]` entry for it (`typing.TextIO.write`). An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
+
+A function or class that another module binds again holds what that binding may store, and a patch call counts as such a binding: `monkeypatch.setattr(api, "fetch", fake)`, `mock.patch("pkg.api.fetch")` in a `with`, started, or as a decorator, `mocker.patch.object(api, "Fetcher")`, as `api.fetch = fake` does. Where the binding runs decides who sees it. A test's patch or assignment (in a test file: under `tests/` or `test/`, a `test_*.py` or `*_test.py` file, a `conftest.py`, an app's `tests.py`, or a file the project's pytest settings name) runs only under the test runner. While it lasts, production code a test calls runs the double too, but heki checks production code as it runs in production: the binding counts only for calls in test files, and production code keeps its reports. A module's patch of its own name (`mock.patch("tests.test_api.helper")`, `@patch.object(LocalClass, "run")`) counts as its assignment of the name does. In production code, a patch (a pytest plugin the package ships) binds the name again for every caller, as `api.fetch = fake` there does. A call through the name that may run the double has its exact report turned heuristic (with `--heuristic`), with or without the patch's `new`, and a method call on an object a replaced class builds loses its report. A patch of another name, of an attribute of a local object, or of a name outside the project keeps the report.
 
 The typeshed stubs of `dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six` and `tensorflow` are bundled, so a call on what these libraries return resolves with no stubs installed: `parser.isoparse(text).isoformat()`, `six.ensure_str(value).upper()`, `load_workbook(path).copy_worksheet(sheet).title`, and an attribute of a value annotated with a library class (`ValidationError.message`). The types are those of the release range the stubs describe (assumption R10 in [Rule Precision](https://heki.koxudaxi.dev/precision/)). They give types and signatures only, never an effect: a catalog row or a `[[tool.heki.ecosystem]]` entry answers first, a project module of the same name is the project's, and a library class with a lowercase name (`pexpect.spawn(...)`) stays untyped. An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
@@ -3938,9 +3940,11 @@ def test_other(run): ...
 - A patch heki cannot tie to a target (an object of unknown class, a computed name, a string
   with a part heki cannot read) is an unresolved write: `MUT205` with `unresolved = "report"`.
 - The allowed and forbidden writers, `fresh-objects`, and the exemptions apply as for every
-  write. Contracts read patch calls; the inferred types do not yet, so a report in production
-  code that depends on a name a test patches stays, where an assignment of the name in the test
-  makes it unprovable.
+  write. The inferred types read a patch call as the assignment it stands for: a test's patch
+  or assignment of a name counts for calls in test files, and production code keeps its reports.
+  A test's assignment of a special method on a class (`Rows.__iter__ = f`) is the exception:
+  production code reads it too, while `monkeypatch.setattr(Rows, "__iter__", f)` counts for
+  test files alone.
 
 ## Symbols outside the project
 
@@ -5462,8 +5466,9 @@ Source: https://heki.koxudaxi.dev/recommend/
     still change in any release. See [Experimental Features](https://heki.koxudaxi.dev/experimental/).
 
 `heki recommend` analyzes a project as `heki check` does and prints advice on its
-configuration, with counts from the project and the keys to add to `[tool.heki]`. It writes no
-file and runs none of the project's code.
+configuration, with counts from the project and the keys to add to `[tool.heki]`. It changes no
+file of the project and runs none of the project's code; a run over unchanged files prints the
+report it keeps in the [cache](https://heki.koxudaxi.dev/configuration/#the-cache).
 
 ```console
 $ heki recommend
@@ -6231,7 +6236,7 @@ the same file is `services.api.app` and the import is not resolved. Put a `pypro
 | `include` | `[]` | Further TOML files of contract tables, their defaults tables, and groups, relative to this file. See [Several configuration files](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files). |
 | `groups` | none | Named lists of entries that a list uses as `@name`, each with an optional reason. See [Named groups](https://heki.koxudaxi.dev/contracts/governance/#named-groups). |
 | `baseline` | none | Ratchet baseline file, relative to the project root, used when `--baseline` is not given: by `heki check`, `--watch`, and the language server. See [Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines). |
-| `cache-dir` | `.heki_cache` | The folder of the cache of `heki check`, relative to the project root. `--cache-dir` and `HEKI_CACHE_DIR` override it. See [The cache](https://heki.koxudaxi.dev/configuration/#the-cache). |
+| `cache-dir` | `.heki_cache` | The folder of the cache of `heki check` and `heki recommend`, relative to the project root. `--cache-dir` and `HEKI_CACHE_DIR` override it. See [The cache](https://heki.koxudaxi.dev/configuration/#the-cache). |
 
 ### The default target version
 
@@ -6314,7 +6319,11 @@ rule selection, PATHS, working directory, and heki build are those of a stored r
 that result without analyzing the project again, byte for byte what the analysis prints. The
 baseline, `--touched`, `--fail-on`, `--output-format`, and `--color` act on the stored result, so
 they share it. A change to any analyzed file, the configuration, or heki analyzes the project
-again and replaces the result.
+again and replaces the result. A run reads the files and the configuration and looks the result
+up before it parses any Python file, so an unchanged run costs about the time of reading the
+files. heki compares what the files hold, not their modification times: an edit that keeps a
+file's size and time is analyzed. In a run over part of the project, the note naming the
+imported modules the paths leave out is made from the files on disk at each run.
 
 - `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
 - `heki clean` removes every `.heki_cache` folder in the current directory and below it.
@@ -6324,10 +6333,17 @@ again and replaces the result.
   ignored and written again. Each version folder keeps its 8 most recent results.
 - In CI, keep the folder between runs to reuse it, or leave it out: a run without it analyzes
   the project, as with `--no-cache`.
-- `--report-suppressed` and `--walk-steps` analyze the project each time, and so do `--watch`
-  and `--diff`. `--fix` analyzes the project each time to find fixes and stores the result of the
-  files as they are, so a check after a `--fix` that fixed nothing prints it; a `--fix` that
-  changes files reports and stores the result of the fixed files.
+- `--report-suppressed` and `--walk-steps` analyze the project each time, and `--watch` keeps
+  its own index. `--fix` and `--diff` take a stored result that holds no fix they would apply;
+  otherwise they analyze the project to make the fixes. `--diff` writes no result. `--fix`
+  stores the result of the files on disk, also after it fixed them.
+
+`heki recommend` keeps the report it prints in the same folder, and takes `-n` and `--cache-dir`
+as `heki check` does. A run whose files, configuration, rule selection, PATHS, options, working
+directory, and heki build are those of a stored report, with the same baseline, the same
+type checker configuration, the same saved summary snapshot, and the same Python files left out
+of PATHS, prints that report byte for byte without analyzing the project. It looks the report up as
+`heki check` does, before it parses the analyzed files. Each command reads only its own results.
 
 ## Rule selection: `[tool.heki.lint]`
 
@@ -6726,11 +6742,11 @@ Commands:
   snapshot     Manage interprocedural effect summary snapshots (`MUT103`)
   assumptions  List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project
   inspect      Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
-  recommend    Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it writes no file)
+  recommend    Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
   init         Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
   skill        Experimental: install heki's Agent Skill where a coding agent reads skills
   version      Print the version of this heki, and with `--changelog` what this release changed
-  clean        Remove the caches of `heki check` (`.heki_cache` folders) in the current directory and below it
+  clean        Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the current directory and below it
   help         Print this message or the help of the given subcommand(s)
 
 Options:
@@ -7215,7 +7231,7 @@ Output for programs:
 ## `heki recommend`
 
 ```text
-Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it writes no file)
+Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
 
 Usage: heki recommend [OPTIONS] [PATHS]...
 
@@ -7272,6 +7288,16 @@ Options:
 
       --snapshot <PATH>
           Summary snapshot (`heki snapshot` output) that `MUT103` compares with, in place of `.heki-summary-snapshot.json` at the project root. A file that is missing, unreadable, malformed or of an unsupported version is an error (exit code 2), and so is a run in which `MUT103` is not enabled
+
+  -n, --no-cache
+          Read and write no cache: analyze the project again, and keep nothing of the run
+          
+          [env: HEKI_NO_CACHE=]
+
+      --cache-dir <CACHE_DIR>
+          The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the project root)
+          
+          [env: HEKI_CACHE_DIR=]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -7376,7 +7402,7 @@ Examples:
 ## `heki clean`
 
 ```text
-Remove the caches of `heki check` (`.heki_cache` folders) in the current directory and below it
+Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the current directory and below it
 
 Usage: heki clean
 

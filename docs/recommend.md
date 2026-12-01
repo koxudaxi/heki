@@ -6,8 +6,9 @@
     still change in any release. See [Experimental Features](experimental.md).
 
 `heki recommend` analyzes a project as `heki check` does and prints advice on its
-configuration, with counts from the project and the keys to add to `[tool.heki]`. It writes no
-file and runs none of the project's code.
+configuration, with counts from the project and the keys to add to `[tool.heki]`. It changes no
+file of the project and runs none of the project's code; a run over unchanged files prints the
+report it keeps in the [cache](configuration.md#the-cache).
 
 ```console
 $ heki recommend

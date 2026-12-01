@@ -713,7 +713,8 @@ impl ProjectDecls {
             (!d.members.contains(attr) || !d.properties.contains(attr) && binding_is_field())
                 && !stored
                 && !self.stores_any_attr(c, d)
-                && !self.rebound_elsewhere(&format!("{c}.{attr}"))
+                // Built once for every reader of the declarations: asks as production code.
+                && !self.rebound_elsewhere(&format!("{c}.{attr}"), super::Asker::Production)
         })
     }
 
@@ -2916,7 +2917,8 @@ impl ProjectDecls {
                     && self.own_method(c, attr).is_none()
                     && self.class_aliases(c, attr).is_none()
                     && !self.stores_any_attr(c, d)
-                    && !self.rebound_elsewhere(&format!("{c}.{attr}"))
+                    // Built once for every reader of the declarations: asks as production code.
+                    && !self.rebound_elsewhere(&format!("{c}.{attr}"), super::Asker::Production)
             })
         })
     }

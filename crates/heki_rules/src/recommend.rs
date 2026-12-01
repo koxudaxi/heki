@@ -110,6 +110,35 @@ pub struct Request<'a> {
     pub focus: Option<Focus>,
     /// Also apply the exact suggestion groups to the files' text ([`Advice::edited`]).
     pub diff: bool,
+    /// What the advice reads of the disk besides the project.
+    pub surroundings: Surroundings,
+}
+
+/// What the advice reads of the disk besides the project's files and configuration, read before
+/// it: the same project, request, and surroundings give the same advice.
+#[derive(Debug)]
+pub struct Surroundings {
+    /// The Python files below the root the paths leave out, and those files as read (none when
+    /// the census was cut short: the advice reads no file then).
+    left_out: (LeftOut, Vec<blind_spots::LeftOutFile>),
+    /// Whether a summary snapshot is saved at the project root.
+    snapshot_saved: bool,
+    /// The type checker the project configures.
+    type_checker: types::TypeChecker,
+}
+
+impl Surroundings {
+    /// The surroundings of `project`, with paths written by `shown`.
+    pub fn read<T, C>(
+        project: &Project<T, C>,
+        shown: &dyn Fn(&Path) -> String,
+    ) -> Result<Self, ProjectError> {
+        Ok(Self {
+            left_out: left_out(project, shown)?,
+            snapshot_saved: project.env.root.join(crate::SNAPSHOT_FILE).is_file(),
+            type_checker: types::type_checker(&project.env.root, shown),
+        })
+    }
 }
 
 /// The section `heki recommend --focus` prints in full, alone. The analysis is the same: the
@@ -355,21 +384,25 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         all,
         focus,
         diff,
+        surroundings,
     } = request;
+    let Surroundings {
+        left_out: (left_out, left_out_files),
+        snapshot_saved,
+        type_checker,
+    } = surroundings;
     let listing = match (all, focus) {
         (true, _) => types::Listing::Every,
         (false, Some(Focus::Types)) => types::Listing::Exact,
         (false, None) => types::Listing::First,
     };
     let env = &project.env;
-    let snapshot_saved = env.root.join(crate::SNAPSHOT_FILE).is_file();
     // Without a configuration file, the keys go into a new `pyproject.toml`.
     let layout = env
         .config_file
         .as_deref()
         .map_or(ConfigLayout::PyProject, ConfigLayout::of);
     let config_file = env.config_file.as_deref().map(shown);
-    let (left_out, left_out_paths) = left_out(&project, shown)?;
     let functions = project.files.iter().map(|f| f.ir.functions.len()).sum();
     let files = project.files.len();
     let selection = discovery_selection(&env.cfg.lint, &current)?;
@@ -436,7 +469,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     drop((tests, apart));
     // The annotation trial builds its index from the discovery index's files: the discovery
     // index is gone afterwards.
-    let suggestions = types::suggest(&mut discovery, &current, diags, shown)?;
+    let suggestions = types::suggest(&mut discovery, &current, diags, type_checker, shown)?;
     if suggestions.tried {
         runs.push(Run {
             label: RunLabel::AnnotationTrial,
@@ -446,8 +479,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     // end of the function.)
     let Indexed { project, index, .. } = discovery;
     drop(index);
-    let left_out_paths = (!left_out.truncated).then_some(&left_out_paths[..]);
-    let roots = blind_spots::source_roots(&project, left_out_paths, baseline.as_ref(), shown);
+    let left_out_files = (!left_out.truncated).then_some(&left_out_files[..]);
+    let roots = blind_spots::source_roots(&project, left_out_files, baseline.as_ref(), shown);
     if !roots.candidates.is_empty() {
         runs.push(Run {
             label: RunLabel::SourceRoots,
@@ -826,17 +859,24 @@ fn printed(diags: impl IntoIterator<Item = Diagnostic>) -> Vec<Diagnostic> {
 /// The Python files that discovery from the project root finds (with the same ignore files and
 /// `exclude`) and the paths analyzed leave out, as the output writes them, then as paths. Paths
 /// that hold the root leave nothing out.
-fn left_out(
-    project: &Project,
+fn left_out<T, C>(
+    project: &Project<T, C>,
     shown: &dyn Fn(&Path) -> String,
-) -> Result<(LeftOut, Vec<PathBuf>), ProjectError> {
+) -> Result<(LeftOut, Vec<blind_spots::LeftOutFile>), ProjectError> {
     let (found, complete) = paths_leave_out(project, MAX_LISTED, MAX_CENSUS_ENTRIES)?;
     let left_out = LeftOut {
         python_files: found.len(),
         files: found.iter().map(|p| shown(p)).collect(),
         truncated: !complete,
     };
-    Ok((left_out, found))
+    let files = if complete {
+        (found.into_iter())
+            .map(|path| blind_spots::LeftOutFile::read(project, path))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok((left_out, files))
 }
 
 /// The note on the Python files below the root the paths leave out, when there are any.
