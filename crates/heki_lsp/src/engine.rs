@@ -634,7 +634,7 @@ impl Workspace {
             snapshot: snapshot.as_ref(),
             decls: Some(decls.completed()),
             project_patches_builtins: Some(false),
-            text_of: None,
+            text_of: Some(&read_text),
             open_premises: false,
             layout: ProjectLayout {
                 root: &env.root,
