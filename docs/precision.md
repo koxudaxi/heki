@@ -211,8 +211,10 @@ Exact claims hold in every run consistent with eight assumptions:
   a path object), as a function, a lambda, or a stream of a class heki does not know opens none.
   So are the calls that take a path or a file object (`zipfile.ZipFile`, `torch.load`,
   `torch.save`, `pandas.read_sas`): they touch the file system on every call only when heki
-  establishes a path, as a file object of a class heki does not know may be a buffer in memory,
-  and so do the reads and writes of the members of an archive only when it was opened on one.
+  establishes a path, as a file object of a class heki does not know may be a buffer in memory.
+  The member calls an archive answers from its file (`read`, `open`, `writestr`, `testzip`) do
+  only on an archive opened on a path; extracting members and `write(filename)` touch it on any
+  archive.
   In the same way, an
   argument selects none of the cases of its call's catalog entry unless heki establishes
   otherwise, so the call has the entry's own effects: `open(name)` opens a path, not a file

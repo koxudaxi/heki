@@ -57,8 +57,9 @@ Its premises:
   or the network; a pandas or polars reader whose source may be a URL; and a call that takes a
   path or a file object (`zipfile.ZipFile`, `torch.load`, `torch.save`, `pandas.read_sas`, a
   loguru sink) given a value heki does not establish as a path (a string or a path object), which
-  may be a buffer in memory, and a read or a write of a member of an archive opened on one or
-  heki cannot place. A call whose case an argument from the caller can select counts too.
+  may be a buffer in memory, and `read`, `open`, `writestr`, or `testzip` on an archive opened on
+  one or that heki cannot place. A call whose case an argument from the caller can select counts
+  too.
 
 Not part of the claim: how long the call blocks, and how often the reported call runs.
 
