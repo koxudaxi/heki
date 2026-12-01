@@ -18,9 +18,9 @@ use heki_env::{Docs, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedE
 use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::exempted::DecoratorAt;
 use heki_rules::project::{
-    CommandPaths, Facts, FileError, FileErrorKind, Hidden, IndexFacts, Indexed, ParsedFile, Project, ProjectEnv,
-    ProjectOptions, RulesRun, baseline_key, canonical, canonical_allowing_missing,
-    imports_left_out, paths_leave_out, rel_posix,
+    CommandPaths, Facts, FileError, FileErrorKind, Hidden, IndexFacts, Indexed, ParsedFile,
+    Project, ProjectEnv, ProjectOptions, RulesRun, baseline_key, canonical,
+    canonical_allowing_missing, imports_left_out, paths_leave_out, rel_posix,
 };
 use heki_rules::{
     RuleSelection, SNAPSHOT_FILE, Selectors, SummarySnapshot, find_rule, fixes_unconditionally,

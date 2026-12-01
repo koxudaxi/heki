@@ -1978,7 +1978,10 @@ fn a_run_of_everything_ends_with_the_way_out_of_files_that_do_not_parse() {
     // A run over named files, and `--touched`, keep their own behaviour.
     for args in [&["src/p/a.py"][..], &["--touched", "src/p/a.py"]] {
         let (_, _, stderr) = p.heki(args);
-        assert!(!stderr.contains("could not be parsed"), "{args:?}: {stderr}");
+        assert!(
+            !stderr.contains("could not be parsed"),
+            "{args:?}: {stderr}"
+        );
     }
     // An unreadable file is not one `heki init` excludes.
     let q = Project::new("fixture_errors_way_out_unreadable");
