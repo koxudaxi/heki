@@ -9235,6 +9235,7 @@ fn steps_contracts() -> Vec<Step> {
 const STORE_WRITING: &str = "from pkg.model import Registry, Vault\n\n\nclass Store:\n    def put(self, r: Registry, x):\n        r.entries.append(x)\n";
 const STORE_WRITING_MOVED: &str = "from pkg.model import Registry, Vault\n\n\n# The store.\nclass Store:\n    def put(self, r: Registry, x):\n        r.entries.append(x)\n";
 const STORE_MORE: &str = "from pkg.ledger import Ledger\nfrom pkg.model import Registry, Vault\n\n\nclass Store:\n    def add(self, r: Registry):\n        r.entries.append(1)\n\n    def look(self, v: Vault):\n        return v.secret\n\n    def pay(self, l: Ledger):\n        return l.post(1)\n";
+const STORE_MORE_SILENT: &str = "from pkg.ledger import Ledger\nfrom pkg.model import Registry, Vault\n\n\nclass Store:\n    def add(self, r: Registry):\n        return 1\n\n    def look(self, v: Vault):\n        return v.secret\n\n    def pay(self, l: Ledger):\n        return l.post(1)\n";
 // A subclass of the call target `Receipt`, constructed outside the allowed callers, and the
 // allowed `Store` starting to construct it.
 const SLIPS: &str = "from pkg.ledger import Receipt\n\n\nclass Slip(Receipt):\n    pass\n\n\ndef issue():\n    return Slip(1)\n";
@@ -9271,6 +9272,16 @@ fn steps_allowed_examples() -> Vec<Step> {
         Step::new(
             "a new module defines another allowed writer, reader, and caller",
             vec![Action::Create("pkg/store_more.py", STORE_MORE.to_owned())],
+        )
+        .present(&[("pkg/ops.py", "MUT201")]),
+        Step::new(
+            "the allowed writer of the new module stops writing the target",
+            vec![save("pkg/store_more.py", STORE_MORE_SILENT)],
+        )
+        .present(&[("pkg/ops.py", "MUT201")]),
+        Step::new(
+            "the allowed writer of the new module writes the target again",
+            vec![save("pkg/store_more.py", STORE_MORE)],
         )
         .present(&[("pkg/ops.py", "MUT201")]),
         Step::new(
@@ -11904,7 +11915,8 @@ const CYCLES_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect
 const TYPED_F: &str = "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.g\n";
 
 /// `IMP101` reads the imports of every module: an edit of one module's imports closes or breaks
-/// a cycle reported in another, also an import leaving `TYPE_CHECKING` and, once `cycle-edges`
+/// a cycle reported in another, a module sorting first that joins the cycle moves the report to
+/// the module importing it, also an import leaving `TYPE_CHECKING` and, once `cycle-edges`
 /// counts them, an import added inside a function, which changes no declaration of its module.
 /// The report's related location moves with the import, a package's `__init__` closes a cycle
 /// through the parent package an import loads first, a module created turns a `from` import of
@@ -11927,6 +11939,24 @@ fn lsp_diagnostics_equal_a_full_check_through_import_cycles() {
             vec![save("pkg/b.py", "import json\nimport pkg.a\n")],
         )
         .present(&[("pkg/b.py", "IMP101")]),
+        Step::new(
+            "the cycle runs through a module sorting first, which another module imports",
+            vec![
+                Action::Create("pkg/_first.py", "import pkg.b\n".to_owned()),
+                save("pkg/a.py", "import pkg.base\nimport pkg._first\n"),
+            ],
+        )
+        .present(&[("pkg/a.py", "IMP101")])
+        .absent(&[("pkg/b.py", "IMP101")]),
+        Step::new(
+            "the module sorting first is gone and the first module imports the other again",
+            vec![
+                Action::Delete("pkg/_first.py"),
+                save("pkg/a.py", "import pkg.base\nimport pkg.b\n"),
+            ],
+        )
+        .present(&[("pkg/b.py", "IMP101")])
+        .absent(&[("pkg/a.py", "IMP101")]),
         Step::new(
             "the first module's import moves down a line",
             vec![save("pkg/a.py", "import pkg.base\n\nimport pkg.b\n")],
