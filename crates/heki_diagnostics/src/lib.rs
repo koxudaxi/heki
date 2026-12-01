@@ -1264,24 +1264,6 @@ pub enum BaselineError {
     },
 }
 
-impl BaselineError {
-    /// The baseline file that could not be read, written, or accepted.
-    pub fn path(&self) -> &Path {
-        match self {
-            Self::Read { path, .. }
-            | Self::Write { path, .. }
-            | Self::Toml { path, .. }
-            | Self::Version { path, .. }
-            | Self::Duplicate { path, .. }
-            | Self::GroupsBeforeV4 { path, .. }
-            | Self::MissingCount { path, .. }
-            | Self::DuplicateGroup { path, .. }
-            | Self::BlankReason { path, .. }
-            | Self::UnknownGroup { path, .. } => path,
-        }
-    }
-}
-
 impl heki_env::Explain for BaselineError {
     fn explain(&self) -> heki_env::Problem {
         // `--update-baseline` reads an existing baseline first, so it fails on these two as well.

@@ -279,7 +279,7 @@ impl State {
             Ok((ws, errors)) => (ws, errors.iter().map(ToString::to_string).collect()),
             Err(e) => {
                 self.workspace = None;
-                self.baseline = e.baseline_path().map(Path::to_path_buf);
+                self.baseline = e.baseline_path();
                 let pubs = files.iter().filter_map(|p| self.clear(p)).collect();
                 // What `heki check` prints for the same configuration.
                 let problem = e.explain().locate(opts.config_file().as_deref());
