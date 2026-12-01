@@ -339,6 +339,9 @@ pub struct Workspace {
     /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, `IMP301`, or `IMP302`
     /// is selected (`Workspace::note_import_reports`).
     import_report_files: Vec<PathBuf>,
+    /// Whether the targets of the project's imports moved since the last `note_import_reports`
+    /// ([`ProjectShared::import_targets_differ_from`]).
+    import_targets_moved: bool,
     /// What the configured contracts read across functions (`Workspace::affected_by`).
     reach: ContractReach,
     stats: EngineStats,
@@ -714,6 +717,7 @@ impl Workspace {
                 sentinel_tests,
                 kept_removals,
                 import_report_files,
+                import_targets_moved: false,
                 reach,
                 stats,
             },
@@ -863,6 +867,10 @@ impl Workspace {
         if self.project_shared.contracts_differ_from(&before) {
             return self.files.keys().cloned().collect();
         }
+        // The rules over the import graph report only in the files `import_report_files` lists:
+        // a target that moved changes the reports of those before and after it, which the
+        // update's `note_import_reports` re-checks.
+        self.import_targets_moved |= self.project_shared.import_targets_differ_from(&before);
         self.project_shared.files_changed_from(&before)
     }
 
@@ -1139,6 +1147,7 @@ impl Workspace {
     /// (`imports_changed`), or those files did, the files reporting before and after need a new
     /// check, and are returned.
     fn note_import_reports(&mut self, imports_changed: bool) -> Vec<PathBuf> {
+        let imports_changed = imports_changed || std::mem::take(&mut self.import_targets_moved);
         let now = import_report_files(
             &self.env,
             &self.selection,

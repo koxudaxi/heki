@@ -11778,6 +11778,25 @@ fn lsp_diagnostics_equal_a_full_check_through_import_cycles() {
             vec![Action::Write("heki-baseline.toml", group_baseline("pkg.h, pkg.j"))],
         )
         .present(&[("pkg/i.py", "IMP101")]),
+        Step::new(
+            "a module imports a name its package binds, which the package's submodule imports",
+            vec![
+                Action::Create("rel/__init__.py", "b = 1\n".to_owned()),
+                Action::Create("rel/a.py", "from rel import b\n".to_owned()),
+                Action::Create("rel/b.py", "import rel.a\n".to_owned()),
+            ],
+        )
+        .absent(&[("rel/b.py", "IMP101")]),
+        Step::new(
+            "the package stops binding the name: the import loads the submodule",
+            vec![save("rel/__init__.py", "")],
+        )
+        .present(&[("rel/b.py", "IMP101")]),
+        Step::new(
+            "the package binds the name again",
+            vec![save("rel/__init__.py", "b = 1\n")],
+        )
+        .absent(&[("rel/b.py", "IMP101")]),
     ];
     run_steps(s, &steps);
 }

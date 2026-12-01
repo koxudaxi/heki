@@ -1459,6 +1459,7 @@ pub struct ProjectShared {
     kept: OnceLock<SharedReports>,
     pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
     pub(crate) boundaries: OnceLock<eff_rules::ParsedBoundaries>,
+    pub(crate) import_targets: OnceLock<heki_effect::imports::ImportTargets>,
 }
 
 impl std::fmt::Debug for ProjectShared {
@@ -1520,6 +1521,15 @@ impl ProjectShared {
             || differ(&self.boundaries, &before.boundaries)
     }
 
+    /// Whether the targets of the project's imports resolved in `before` and in this state
+    /// differ (not when either was never resolved: no rule over the import graph ran).
+    pub fn import_targets_differ_from(&self, before: &Self) -> bool {
+        matches!(
+            (self.import_targets.get(), before.import_targets.get()),
+            (Some(now), Some(then)) if now != then
+        )
+    }
+
     /// The reports of each shared rule by file, when judged.
     fn report_lists(&self) -> impl Iterator<Item = &FxHashMap<PathBuf, Vec<Diagnostic>>> {
         self.kept.get().into_iter().flatten().flatten()
@@ -1527,9 +1537,10 @@ impl ProjectShared {
 
     fn of(&self, cx: &CheckContext<'_>) -> &SharedReports {
         self.kept.get_or_init(|| {
-            let (owners, boundaries) = (
+            let (owners, boundaries, imports) = (
                 || mut_rules::prepare_owner_rules(cx),
                 || eff_rules::prepare_boundaries(cx),
+                || imp_rules::prepare_import_targets(cx),
             );
             let judge = |run: &ProjectRun| match run {
                 ProjectRun::Shared(rule) => {
@@ -1543,9 +1554,10 @@ impl ProjectShared {
             if cx.decls.recording() {
                 owners();
                 boundaries();
+                imports();
                 PROJECT_RULES.iter().filter_map(judge).collect()
             } else {
-                rayon::join(owners, boundaries);
+                rayon::join(owners, || rayon::join(boundaries, imports));
                 PROJECT_RULES.par_iter().filter_map(judge).collect()
             }
         })

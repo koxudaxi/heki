@@ -27,7 +27,7 @@ pub(crate) fn imp102(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     if !cx.selection.is_enabled("IMP102") || cx.units.is_empty() {
         return;
     }
-    let graph = ImportGraph::build(cx.index.files.values(), cx.decls);
+    let graph = super::project_graph(cx);
     let failures = failures(&graph, cx.decls);
     if failures.is_empty() {
         return;
