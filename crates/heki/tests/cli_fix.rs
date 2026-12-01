@@ -306,6 +306,32 @@ fn snapshot_write_and_mut103_regressions() {
     assert_eq!(p.check(&["--extend-select", "MUT103"]).0, 2);
 }
 
+#[test]
+fn touched_snapshot_under_its_own_name_selects_every_report() {
+    let p = Project::new("touched_snapshot");
+    let before = "def add(items, x):\n    return items + [x]\n";
+    let after = "def add(items, x):\n    items.append(x)\n    return items\n";
+    // The default name and a name of its own gate the same way.
+    for (name, named) in [
+        (".heki-summary-snapshot.json", None),
+        ("contract.json", Some(["--snapshot", "contract.json"])),
+    ] {
+        p.write("pkg/__init__.py", "").write("pkg/api.py", before);
+        let snapshot = p.heki(&["snapshot"]).1;
+        p.write(name, &snapshot);
+        p.write("pkg/api.py", after);
+        let check = |touched: &str| {
+            let mut args = vec!["--select", "MUT103"];
+            args.extend(named.iter().flatten());
+            args.extend(["--touched", touched]);
+            p.check(&args).0
+        };
+        assert_eq!(check(name), 1, "{name}");
+        // A file the regression does not reach selects nothing.
+        assert_eq!(check("pkg/__init__.py"), 0, "{name}");
+    }
+}
+
 const SNAPSHOT_BASE_API: &str =
     "from pkg import _helper\n\n\ndef run():\n    return _helper.pause()\n";
 

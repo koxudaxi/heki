@@ -860,7 +860,8 @@ pub(crate) fn baseline_path(analysis: &AnalysisArgs, env: &ProjectEnv) -> Option
 }
 
 /// The files whose change can move any report: the configuration files at the project root
-/// (`heki_lsp::CONFIG_FILES`, with the summary snapshot), `--config`, and the Ratchet baseline.
+/// (`heki_lsp::CONFIG_FILES`, with the default summary snapshot), `--config`, the summary
+/// snapshot `--snapshot` names, and the Ratchet baseline.
 /// `--watch` reloads the whole workspace when one changes, and naming one in `--touched` or
 /// PATHS selects every report.
 pub(crate) fn project_wide_files(analysis: &AnalysisArgs, env: &ProjectEnv) -> Vec<PathBuf> {
@@ -869,6 +870,7 @@ pub(crate) fn project_wide_files(analysis: &AnalysisArgs, env: &ProjectEnv) -> V
         .map(|n| root.join(n))
         .collect();
     files.extend(analysis.config.clone());
+    files.extend(analysis.snapshot.clone());
     files.extend(env.cfg.sources.included.iter().cloned());
     files.extend(baseline_path(analysis, env));
     files
