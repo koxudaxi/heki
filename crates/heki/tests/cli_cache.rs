@@ -385,6 +385,33 @@ fn recommend_analyzes_again_after_a_change_of_what_its_report_reads() {
     });
 }
 
+/// What a left-out file imports decides whether a source root keeps every module it resolves, so
+/// the key holds the file's contents, not only its name.
+#[test]
+fn recommend_analyzes_again_after_an_edit_of_a_file_the_paths_leave_out() {
+    let p = Project::new("cache_left_out_contents");
+    p.write("backend/config/env.py", BLOCKS)
+        .write("backend/app.py", "import config.env\n")
+        .write("tools.py", "x = 1\n");
+    let args = ["backend", "--output-format", "json"];
+    let fresh = || recommend(&p.dir, &args, &[("HEKI_NO_CACHE", "true")]);
+    let before = recommend(&p.dir, &args, &[]);
+    assert_eq!(before, recommend(&p.dir, &args, &[]), "warm");
+    assert_eq!(before, fresh());
+    assert!(
+        String::from_utf8_lossy(&before.stdout).contains("\"backend\""),
+        "the source root is suggested: {before:?}"
+    );
+    p.write("tools.py", "import backend.config.env\n");
+    let after = recommend(&p.dir, &args, &[]);
+    assert_eq!(
+        after,
+        fresh(),
+        "the cache kept the report of the old tools.py"
+    );
+    assert_ne!(after, before, "the import changes the advice");
+}
+
 #[test]
 fn recommend_with_no_cache_reads_and_writes_none() {
     let p = advised();

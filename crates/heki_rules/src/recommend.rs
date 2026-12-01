@@ -118,8 +118,9 @@ pub struct Request<'a> {
 /// it: the same project, request, and surroundings give the same advice.
 #[derive(Debug)]
 pub struct Surroundings {
-    /// The Python files below the root the paths leave out, and their paths.
-    left_out: (LeftOut, Vec<PathBuf>),
+    /// The Python files below the root the paths leave out, and those files as read (none when
+    /// the census was cut short: the advice reads no file then).
+    left_out: (LeftOut, Vec<blind_spots::LeftOutFile>),
     /// Whether a summary snapshot is saved at the project root.
     snapshot_saved: bool,
     /// The type checker the project configures.
@@ -383,7 +384,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         surroundings,
     } = request;
     let Surroundings {
-        left_out: (left_out, left_out_paths),
+        left_out: (left_out, left_out_files),
         snapshot_saved,
         type_checker,
     } = surroundings;
@@ -475,8 +476,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     // end of the function.)
     let Indexed { project, index, .. } = discovery;
     drop(index);
-    let left_out_paths = (!left_out.truncated).then_some(&left_out_paths[..]);
-    let roots = blind_spots::source_roots(&project, left_out_paths, baseline.as_ref(), shown);
+    let left_out_files = (!left_out.truncated).then_some(&left_out_files[..]);
+    let roots = blind_spots::source_roots(&project, left_out_files, baseline.as_ref(), shown);
     if !roots.candidates.is_empty() {
         runs.push(Run {
             label: RunLabel::SourceRoots,
@@ -858,14 +859,21 @@ fn printed(diags: impl IntoIterator<Item = Diagnostic>) -> Vec<Diagnostic> {
 fn left_out(
     project: &Project,
     shown: &dyn Fn(&Path) -> String,
-) -> Result<(LeftOut, Vec<PathBuf>), ProjectError> {
+) -> Result<(LeftOut, Vec<blind_spots::LeftOutFile>), ProjectError> {
     let (found, complete) = paths_leave_out(project, MAX_LISTED, MAX_CENSUS_ENTRIES)?;
     let left_out = LeftOut {
         python_files: found.len(),
         files: found.iter().map(|p| shown(p)).collect(),
         truncated: !complete,
     };
-    Ok((left_out, found))
+    let files = if complete {
+        (found.into_iter())
+            .map(|path| blind_spots::LeftOutFile::read(project, path))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok((left_out, files))
 }
 
 /// The note on the Python files below the root the paths leave out, when there are any.

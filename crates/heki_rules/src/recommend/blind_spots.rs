@@ -699,8 +699,8 @@ struct TreeFile<'p> {
 
 enum Read<'p> {
     Analyzed(&'p ParsedFile),
-    /// A file the paths given leave out: its imports, and the qualnames of its definitions.
-    LeftOut(Vec<ModuleImport>, Vec<String>),
+    /// A file the paths given leave out, as [`Surroundings`](super::Surroundings) read it.
+    LeftOut(&'p LeftOutFacts),
     /// A file heki cannot read or parse: only the module it defines counts.
     Unread,
 }
@@ -709,7 +709,7 @@ impl TreeFile<'_> {
     fn imports(&self) -> &[ModuleImport] {
         match &self.read {
             Read::Analyzed(f) => &f.semantic.imports,
-            Read::LeftOut(imports, _) => imports,
+            Read::LeftOut(facts) => &facts.imports,
             Read::Unread => &[],
         }
     }
@@ -718,7 +718,7 @@ impl TreeFile<'_> {
     fn definitions(&self) -> Vec<&str> {
         match &self.read {
             Read::Analyzed(f) => definitions(f).collect(),
-            Read::LeftOut(_, names) => names.iter().map(String::as_str).collect(),
+            Read::LeftOut(facts) => facts.names.iter().map(String::as_str).collect(),
             Read::Unread => Vec::new(),
         }
     }
@@ -729,10 +729,46 @@ fn definitions(f: &ParsedFile) -> impl Iterator<Item = &str> {
         .chain(f.semantic.classes.iter().map(|c| c.qualname.as_str()))
 }
 
+/// What the advice uses of a file the paths given leave out: its imports, and the qualnames of
+/// its definitions.
+#[derive(Debug)]
+pub struct LeftOutFacts {
+    path: PathBuf,
+    /// Relative to the project root, POSIX.
+    rel: String,
+    imports: Vec<ModuleImport>,
+    names: Vec<String>,
+}
+
+/// A file the paths given leave out, read once: `None` when heki cannot read or parse it.
+#[derive(Debug)]
+pub struct LeftOutFile {
+    path: PathBuf,
+    read: Option<LeftOutFacts>,
+}
+
+impl LeftOutFile {
+    pub(super) fn read(project: &Project, path: PathBuf) -> Self {
+        let env = &project.env;
+        let read = heki_ast::read_source(&path)
+            .ok()
+            .and_then(|source| {
+                parse_source(&path, &env.root, source, &env.layout, env.runtime).ok()
+            })
+            .map(|f| LeftOutFacts {
+                names: definitions(&f).map(str::to_owned).collect(),
+                imports: f.semantic.imports,
+                path: f.path,
+                rel: f.rel,
+            });
+        Self { path, read }
+    }
+}
+
 /// The Python files below the project root that `heki check` on the root reads: those analyzed,
 /// in the order of `Project::files` (so that an index of one is its index there), those
-/// `left_out` names, read here, then those heki cannot read or parse.
-fn python_files<'p>(project: &'p Project, left_out: &[PathBuf]) -> Vec<TreeFile<'p>> {
+/// `left_out` holds, then those heki cannot read or parse.
+fn python_files<'p>(project: &'p Project, left_out: &'p [LeftOutFile]) -> Vec<TreeFile<'p>> {
     let env = &project.env;
     let mut tree: Vec<TreeFile<'p>> = (project.files.iter())
         .map(|f| TreeFile {
@@ -748,22 +784,16 @@ fn python_files<'p>(project: &'p Project, left_out: &[PathBuf]) -> Vec<TreeFile<
             read: Read::Unread,
         })
         .collect();
-    for path in left_out {
-        let parsed = heki_ast::read_source(path).ok().and_then(|source| {
-            parse_source(path, &env.root, source, &env.layout, env.runtime).ok()
-        });
-        match parsed {
-            Some(f) => {
-                let names = definitions(&f).map(str::to_owned).collect();
-                tree.push(TreeFile {
-                    path: Cow::Owned(f.path),
-                    rel: Cow::Owned(f.rel),
-                    read: Read::LeftOut(f.semantic.imports, names),
-                });
-            }
+    for file in left_out {
+        match &file.read {
+            Some(facts) => tree.push(TreeFile {
+                path: Cow::Borrowed(&facts.path),
+                rel: Cow::Borrowed(&facts.rel),
+                read: Read::LeftOut(facts),
+            }),
             None => unread.push(TreeFile {
-                path: Cow::Owned(display_path(path)),
-                rel: Cow::Owned(rel_posix(path, &env.root)),
+                path: Cow::Owned(display_path(&file.path)),
+                rel: Cow::Owned(rel_posix(&file.path, &env.root)),
                 read: Read::Unread,
             }),
         }
@@ -903,7 +933,7 @@ struct Unresolved {
 /// package the catalog covers is no candidate's, and neither is one whose path is below several
 /// directories none of which holds the importing file. The candidates resolving the most imports
 /// are tried first, each with the ones already taken, over every Python file below the project
-/// root (those `left_out` names, the files the paths given leave out, included; when it is
+/// root (those `left_out` holds, the files the paths given leave out, included; when it is
 /// `None`, there are more than heki reads, and none is tried): one enters the block when its
 /// imports resolve into its own files, no two files of one kind define one module that did not
 /// before, every import that resolves now and every import of a candidate taken still names the
@@ -913,7 +943,7 @@ struct Unresolved {
 /// another root than the importing file's stays out, and the others are tried again.
 pub(super) fn source_roots(
     project: &Project,
-    left_out: Option<&[PathBuf]>,
+    left_out: Option<&[LeftOutFile]>,
     baseline: Option<&RatchetBaseline>,
     shown: &dyn Fn(&Path) -> String,
 ) -> SourceRoots {
