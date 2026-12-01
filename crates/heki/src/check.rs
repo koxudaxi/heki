@@ -18,7 +18,7 @@ use heki_env::{Docs, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedE
 use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::exempted::DecoratorAt;
 use heki_rules::project::{
-    CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedFile, Project, ProjectEnv,
+    CommandPaths, Facts, FileError, FileErrorKind, Hidden, IndexFacts, Indexed, ParsedFile, Project, ProjectEnv,
     ProjectOptions, RulesRun, baseline_key, canonical, canonical_allowing_missing,
     imports_left_out, paths_leave_out, rel_posix,
 };
@@ -1282,7 +1282,31 @@ fn report(
     } else {
         ExitCode::SUCCESS
     };
-    finish(args.output_format, &failure::of_files(errors), code)
+    let code = finish(
+        args.output_format,
+        &failure::of_files(errors.iter().copied()),
+        code,
+    )?;
+    if touched.is_none() {
+        unparsable_note(&errors, fmt);
+    }
+    Ok(code)
+}
+
+/// The last line of a run without `--touched` that met files that do not parse, in every format: the
+/// way out is `heki init`, or `extend-exclude`. An unreadable file is not one `heki init`
+/// excludes, so it is not counted.
+fn unparsable_note(errors: &[&FileError], fmt: OutputFormat) {
+    let count = errors
+        .iter()
+        .filter(|e| e.kind == FileErrorKind::Syntax)
+        .count();
+    if count > 0 {
+        log!(
+            fmt,
+            "{count} file(s) could not be parsed; run `heki init` to exclude them, or add them to `extend-exclude`"
+        );
+    }
 }
 
 /// Print the contract entries that match nothing in the analyzed files, as

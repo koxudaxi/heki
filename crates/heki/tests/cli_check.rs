@@ -1959,6 +1959,37 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
 }
 
 #[test]
+fn a_run_of_everything_ends_with_the_way_out_of_files_that_do_not_parse() {
+    let p = Project::new("fixture_errors_way_out");
+    p.write("src/p/__init__.py", "")
+        .write("src/p/a.py", "def f():\n    return 1\n")
+        .write("tests/data/bad1.py", "def f(:\n")
+        .write("tests/data/bad2.py", "x = = 1\n");
+    let line = "2 file(s) could not be parsed; run `heki init` to exclude them, or add them to `extend-exclude`";
+    for format in ["full", "concise", "json"] {
+        let (code, stdout, stderr) = p.heki(&["--output-format", format]);
+        assert_eq!(code, 2, "{format}: {stderr}");
+        assert_eq!(stderr.lines().last(), Some(line), "{format}: {stderr}");
+        assert!(stderr.contains("error: tests/data/bad1.py:1:7"), "{stderr}");
+        if format == "json" {
+            assert_eq!(stdout.trim(), "[]", "{stdout}");
+        }
+    }
+    // A run over named files, and `--touched`, keep their own behaviour.
+    for args in [&["src/p/a.py"][..], &["--touched", "src/p/a.py"]] {
+        let (_, _, stderr) = p.heki(args);
+        assert!(!stderr.contains("could not be parsed"), "{args:?}: {stderr}");
+    }
+    // An unreadable file is not one `heki init` excludes.
+    let q = Project::new("fixture_errors_way_out_unreadable");
+    q.write("a.py", "x = 1\n");
+    std::fs::write(q.dir.join("b.py"), b"x = '\xff'\n").unwrap();
+    let (code, _, stderr) = q.heki(&[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(!stderr.contains("could not be parsed"), "{stderr}");
+}
+
+#[test]
 fn touched_runs_show_every_regression_and_judge_the_stale_entries_they_show() {
     let p = touched_project("touched_baseline");
     p.write(
