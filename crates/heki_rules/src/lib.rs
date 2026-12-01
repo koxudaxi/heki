@@ -1527,13 +1527,19 @@ struct Judged {
     /// the declarations in a kept state: each check counts those reads as its own, so it records
     /// what it would record had it built the view itself.
     guarded: Option<(GuardedView, Arc<DeclKeys>)>,
+    /// What `MUT202` reads besides the function it checks, with what building it read of the
+    /// declarations in a kept state, counted as each check's own as `guarded`'s.
+    readonly: (
+        Result<mut_rules::ReadOnlyReturns, RuleConfigError>,
+        Arc<DeclKeys>,
+    ),
 }
 
 /// What the checks of one state of the index and the declarations share: the reports of the
 /// rules judged over the whole index ([`ProjectRun::Shared`]), the contracts parsed against the
-/// project's classes and functions, and `EFF117`'s view of the project ([`GuardedView`]). A
-/// caller checking one file at a time (the LSP engine) keeps one and replaces it whenever an
-/// edit changes either. What judging the reports and parsing the contracts read is the whole
+/// project's classes and functions, `EFF117`'s view of the project ([`GuardedView`]), and what
+/// `MUT202` reads of every function (`ReadOnlyReturns`). A caller checking one file at a time
+/// (the LSP engine) keeps one and replaces it whenever an edit changes either. What judging the reports and parsing the contracts read is the whole
 /// index, which no check records: the keeper makes both apart from its checks ([`Self::judge`])
 /// and, when it replaces them, checks again the files whose reports changed
 /// ([`Self::files_changed_from`]), and every file when the parsed contracts differ
@@ -1614,7 +1620,7 @@ impl ProjectShared {
 
     /// Judge this state for the project at `root` ([`GuardedView::of`]), once. `kept`: a caller
     /// keeps the state for checks that record what they read (the LSP engine's), so what
-    /// building the view reads is recorded for them.
+    /// building the view and `MUT202`'s table reads is recorded for them.
     fn of(&self, cx: &CheckContext<'_>, root: &Path, kept: bool) -> &Judged {
         self.kept.get_or_init(|| {
             let (owners, boundaries, imports) = (
@@ -1633,18 +1639,30 @@ impl ProjectShared {
             // its file checks, so no recording (one log of reads) is running here.
             rayon::join(owners, || rayon::join(boundaries, imports));
             let guarded = cx.selection.is_enabled("EFF117").then(|| {
-                let view = || GuardedView::of(cx.index, cx.decls, root, &cx.config.test_files);
-                let (view, reads) = if kept {
-                    cx.decls.record(view)
-                } else {
-                    (view(), DeclKeys::default())
-                };
-                (view, Arc::new(reads))
+                recorded(cx.decls, kept, || {
+                    GuardedView::of(cx.index, cx.decls, root, &cx.config.test_files)
+                })
             });
+            let readonly = recorded(cx.decls, kept, || mut_rules::ReadOnlyReturns::new(cx));
             let reports = PROJECT_RULES.par_iter().filter_map(judge).collect();
-            Judged { reports, guarded }
+            Judged {
+                reports,
+                guarded,
+                readonly,
+            }
         })
     }
+}
+
+/// What `build` makes of one state, with what it read of `decls` when the state is `kept`
+/// ([`ProjectShared::of`]): each check replays those reads as its own.
+fn recorded<T>(decls: &ProjectDecls, kept: bool, build: impl FnOnce() -> T) -> (T, Arc<DeclKeys>) {
+    let (built, reads) = if kept {
+        decls.record(build)
+    } else {
+        (build(), DeclKeys::default())
+    };
+    (built, Arc::new(reads))
 }
 
 fn by_file(reports: Vec<Diagnostic>) -> FxHashMap<PathBuf, Vec<Diagnostic>> {
@@ -1826,7 +1844,9 @@ pub fn check_project(
     if let Some(snap) = extras.snapshot {
         snapshot::mut103(&cx, snap, &mut out);
     }
-    let readonly = mut_rules::ReadOnlyReturns::new(&cx)?;
+    let (readonly, reads) = &judged.readonly;
+    ReadLog::replay(cx.decls, Arc::clone(reads));
+    let readonly = readonly.as_ref().map_err(Clone::clone)?;
     let path_boundaries = eff_rules::PathBoundaries::new(&cx)?;
     // Assumption A1(b) is project-wide: one module patching `builtins` taints them all.
     let opt_opts = heki_soundness::AnalysisOptions {
@@ -1849,7 +1869,7 @@ pub fn check_project(
         eff_rules::eff118(&cx, u, &mut d);
         project::exemption_without_reason(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
-        mut_rules::mut202(&cx, u, &readonly, &mut d);
+        mut_rules::mut202(&cx, u, readonly, &mut d);
         mut_rules::mut119(&cx, u, &mut d);
         eff_rules::eff102_103(&cx, u, &mut d);
         eff_rules::eff106(&cx, u, &mut d);

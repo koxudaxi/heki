@@ -7206,6 +7206,56 @@ fn two_catalog_tables(fail: bool) -> String {
     )
 }
 
+// `MUT202` over a declared producer that is a property by its decorator's alias, read on an
+// instance of a subclass defined in a third module: the alias's import decides whether reading
+// the attribute calls the producer, and the module changing the value imports nothing of the
+// producer's module.
+const LARDER: &str = "from functools import cached_property as prop\n\n\nclass Larder:\n    @prop\n    def items(self) -> list:\n        return []\n";
+const LARDER_PANTRY: &str = "from pkg.larder import Larder\n\n\nclass Pantry(Larder):\n    pass\n";
+const LARDER_USER: &str =
+    "from pkg.larder_pantry import Pantry\n\n\ndef stock(s: Pantry):\n    s.items.append(1)\n";
+
+/// The configuration with a `readonly-returns` table over the property `Larder.items`.
+fn larder_table() -> String {
+    format!(
+        "{CONFIG}\n[[tool.heki.readonly-returns]]\nname = \"larder\"\nproducers = [\"pkg.larder.Larder.items\"]\n"
+    )
+}
+
+/// `MUT202` through a declared producer read as a property: whether its decorator names a
+/// property is read from the declarations of the producer's module, once for every check, so an
+/// edit of that module's imports alone re-checks the module changing the value.
+fn steps_readonly_property_producers() -> Vec<Step> {
+    let larder_as = |import: &str| LARDER.replace("from functools import cached_property", import);
+    vec![
+        Step::new(
+            "another module changes what a declared cached property of a base class returns",
+            vec![
+                Action::Configure(larder_table()),
+                Action::Create("pkg/larder.py", LARDER.to_owned()),
+                Action::Create("pkg/larder_pantry.py", LARDER_PANTRY.to_owned()),
+                Action::Create("pkg/larder_user.py", LARDER_USER.to_owned()),
+            ],
+        )
+        .present(&[("pkg/larder_user.py", "MUT202")]),
+        Step::new(
+            "the decorator's alias names `typing.final` instead: reading the attribute calls nothing",
+            vec![Action::Save("pkg/larder.py", larder_as("from typing import final"))],
+        )
+        .absent(&[("pkg/larder_user.py", "MUT202")]),
+        Step::new(
+            "the alias names `functools.cached_property` again",
+            vec![save("pkg/larder.py", LARDER)],
+        )
+        .present(&[("pkg/larder_user.py", "MUT202")]),
+        Step::new(
+            "the alias names the builtin `property`",
+            vec![Action::Save("pkg/larder.py", larder_as("from builtins import property"))],
+        )
+        .present(&[("pkg/larder_user.py", "MUT202")]),
+    ]
+}
+
 /// `MUT202` per contract: which `readonly-returns` tables protect what a wrapper in another
 /// module returns is a fact of the wrapper's summary, though the caller's report reads the same
 /// with either: returning an item of the producer's value leaves it to the deep table.
@@ -10833,6 +10883,7 @@ sessions!(editing, Session::start, {
     queue_capacity: steps_queue_capacity,
     mut114_mut202_mut208: steps_mut114_mut202_mut208,
     readonly_contracts: steps_readonly_contracts,
+    readonly_property_producers: steps_readonly_property_producers,
     mut114_targets: steps_mut114_targets,
     mut115: steps_mut115,
     item_changes: steps_item_changes,
