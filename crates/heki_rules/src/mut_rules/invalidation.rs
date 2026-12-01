@@ -1,6 +1,5 @@
 //! `MUT208` (`write-without-invalidation`): a write to a declared `invalidation` target that
-//! some normal path of the writing function leaves unannounced (docs/ANALYSIS_AND_KB_SPEC.md
-//! section 2.3).
+//! some normal path of the writing function leaves unannounced.
 //!
 //! The summaries carry the facts (`heki_effect::invalidation`): each function's writes that no
 //! invalidator follows on every path to a normal return, directly or through calls, with the

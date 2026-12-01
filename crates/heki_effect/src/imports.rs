@@ -1,10 +1,10 @@
-//! Import facts (ADR-022): every place a module imports another, when it runs, and what loading
+//! Import facts: every place a module imports another, when it runs, and what loading
 //! a module loads while it loads. This module is the one home of which module an import site
 //! loads ([`ImportGraph::target`]); no rule resolves an import itself.
 //!
 //! The facts of each file ([`ModuleImports`]) are local and IR-free, kept in
 //! [`crate::FileSummary::imports`] with [`crate::OptInFacts::imports`]. The graph is built per
-//! check from them and the project declarations, and never kept in the index (ADR-017).
+//! check from them and the project declarations, and never kept in the index.
 
 mod circular;
 mod cuts;

@@ -128,13 +128,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-      - name: "ADR-004: heki_soundness never depends on heki_effect"
+      - name: "heki_soundness never depends on heki_effect"
         run: |
           if cargo tree -p heki_soundness -e normal,build,dev | grep -q heki_effect; then
             echo "heki_soundness depends on heki_effect" >&2
             exit 1
           fi
-      - name: "ADR-009 / ADR-016: ruff crates are used by heki_ast only"
+      - name: "ruff crates are used by heki_ast only"
         run: |
           for crate in ruff_python_parser ruff_python_ast ruff_text_size; do
             # The ruff crates depend on each other; only heki's own crates count as users.
@@ -162,7 +162,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps: &test-build-steps
       - name: Allow long paths in git checkouts
-        # The ruff crates come from a git tag (ADR-009 / ADR-016), and the ruff repository holds
+        # The ruff crates come from a git tag, and the ruff repository holds
         # test snapshots whose paths pass Windows' 260-character limit once cargo checks them out.
         if: runner.os == 'Windows'
         run: git config --system core.longpaths true

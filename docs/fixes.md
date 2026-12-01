@@ -54,7 +54,7 @@ A rewrite keeps the program's behavior when the function returns an equal result
 same exception type, makes the same calls into other code in the same order, changes shared
 objects the same way, and ends the same way. Run time, memory, `id()` values, traceback line
 numbers, and the messages of builtin exceptions are not kept
-([observational equivalence](https://github.com/koxudaxi/heki/blob/main/ARCHITECTURE.md#31-observational-equivalence)):
+(observational equivalence):
 after an `OPT120` fix, `q[0]` of an empty queue still raises `IndexError`, with the message of a
 `deque`.
 

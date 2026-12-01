@@ -1,4 +1,4 @@
-//! What a project's `pyproject.toml` declares about the distribution it builds (ADR-022): its
+//! What a project's `pyproject.toml` declares about the distribution it builds: its
 //! dependencies, extras, and development groups, its entry points, and the import packages its
 //! build backend ships. These are facts about the project, read next to `requires-python`, not
 //! heki settings; a malformed entry only loses what heki reads from it.

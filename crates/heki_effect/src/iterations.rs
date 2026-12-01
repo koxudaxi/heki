@@ -1,4 +1,4 @@
-//! `MUT113` facts (docs/ANALYSIS_AND_KB_SPEC.md section 2.3): where a method iterates a
+//! `MUT113` facts: where a method iterates a
 //! container of its own instance (`for k in self.items:`, `yield from self.items.values()`), and
 //! how a function changes such containers in place.
 //!

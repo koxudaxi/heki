@@ -1,4 +1,4 @@
-//! Backward liveness over the SSA-CFG (docs/ANALYSIS_AND_KB_SPEC.md section 3.3).
+//! Backward liveness over the SSA-CFG.
 //!
 //! A handler (`exc_target`) is entered from an instruction of the block that may raise or
 //! from its `raise`, so what is live at the handler is live before each of those

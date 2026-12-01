@@ -1,5 +1,5 @@
 //! `heki check --fix` / `--diff` and `heki snapshot` + `MUT103`, end to end
-//! (docs/fixes.md, ARCHITECTURE.md section 3.3).
+//! (docs/fixes.md).
 //!
 //! The differential gate runs `tests/difftest/opt_rewrites.py` on real CPython before and after
 //! the fixes and requires byte-identical output.
@@ -273,7 +273,7 @@ fn snapshot_write_and_mut103_regressions() {
     );
     // MUT103 is opt-in.
     assert_eq!(p.check(&[]).0, 0);
-    // `heki snapshot summary --write` (ARCHITECTURE.md spelling) refreshes it.
+    // `heki snapshot summary --write` refreshes it.
     assert_eq!(p.heki(&["snapshot", "summary", "--write"]).0, 0);
     assert_eq!(p.check(&["--extend-select", "MUT103"]).0, 0);
 

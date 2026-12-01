@@ -1,6 +1,6 @@
 //! Shared SSA-CFG Intermediate Representation for both `heki_soundness` and `heki_effect`.
 //!
-//! Key invariants (see `docs/ANALYSIS_AND_KB_SPEC.md` Section 1):
+//! Key invariants:
 //! - Left-to-right explicit evaluation order and explicit `exc_target` exception edges.
 //! - `for` / `async for` headers (`for.iter` + `MakeIter`) are lowered OUTSIDE the loop body
 //!   (depth `d`), while `IterNext` and body statements live at depth `d + 1`.

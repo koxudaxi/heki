@@ -1,5 +1,5 @@
 //! Incremental LSP server for `heki server` / `heki lsp`, and the engine behind
-//! `heki check --watch` (ADR-017, ARCHITECTURE.md section 8).
+//! `heki check --watch`.
 //!
 //! - The background workspace index keeps `heki_effect::ProjectIndex` (lightweight
 //!   `FileSummary` + reverse call graph) and drops IR bodies.
@@ -19,7 +19,7 @@ pub use server::run_stdio;
 
 #[cfg(test)]
 mod invariant_tests {
-    /// ADR-017: the resident state (`Workspace`, the server's `State`) never holds IR or
+    /// The resident state (`Workspace`, the server's `State`) never holds IR or
     /// semantic models — only summaries, metadata, and open documents' text.
     #[test]
     fn resident_state_holds_no_ir() {
@@ -45,7 +45,7 @@ mod invariant_tests {
                 ] {
                     assert!(
                         !body.contains(forbidden),
-                        "ADR-017 VIOLATION: `{name}` keeps `{forbidden}` resident"
+                        "ARCHITECTURE VIOLATION: `{name}` keeps `{forbidden}` resident"
                     );
                 }
             }

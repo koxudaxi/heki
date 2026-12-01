@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Layer 1 sentinel: verify `kb/soundness/*.toml` against the running CPython (3.11-3.15).
 
-Checks (docs/ANALYSIS_AND_KB_SPEC.md section 4.1):
+Checks:
   1. No advisory (Layer 2) field and no unknown field appears in a Layer 1 file.
   2. Every `retained_in_return` API returns a derived reference that observes a later mutation of
      the retained argument, and the KB marks exactly the argument positions the scenario retains.
@@ -36,7 +36,7 @@ KB_DIR = Path(__file__).resolve().parents[2] / "kb" / "soundness"
 
 ALLOWED_FIELDS = {"symbol", "return_exact_type", "param_effects", "verified_max_python"}
 REQUIRED_FIELDS = {"symbol", "param_effects", "verified_max_python"}
-# Layer 2 (advisory) fields: they must never appear in Layer 1 (ADR-005).
+# Layer 2 (advisory) fields: they must never appear in Layer 1.
 ADVISORY_FIELDS = {
     "effects",
     "async_safe",

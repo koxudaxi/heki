@@ -1,4 +1,4 @@
-//! `MUT101` facts (docs/ANALYSIS_AND_KB_SPEC.md section 2.3): a method's own writes of `self`
+//! `MUT101` facts: a method's own writes of `self`
 //! attributes, and the control flow from them to the points that invalidate or read a cached
 //! property of its instance.
 //!

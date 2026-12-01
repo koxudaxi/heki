@@ -43,7 +43,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import tomllib
 from pathlib import Path
 
 import ansi_svg
@@ -94,7 +93,7 @@ TERMINAL_COLUMNS = 100
 EXAMPLE_IMAGE_TITLE = "heki check on the example of the README"
 # What a rule's default severity says, by the consequence of the code it reports.
 CONSEQUENCES = {"bug": "a bug", "minor-bug": "a bug that is rarely harmful", "slowdown": "slower code"}
-# The section of every rule's documentation that lists the premises of its claim (ADR-018).
+# The section of every rule's documentation that lists the premises of its claim.
 CLAIM_SECTION = "## What a report states"
 
 FAMILIES = {
@@ -645,16 +644,9 @@ def stale_opt_in_lists(rules: list[dict]) -> list[str]:
 
 
 def hand_written_pages() -> list[Path]:
-    """The README, `ARCHITECTURE.md`, and the site's pages; not the internal design docs, whose
-    tables record measurements and decisions of their time."""
-    site = tomllib.loads((ROOT / "zensical.toml").read_text(encoding="utf-8"))["project"]
-    internal = {DOCS / name for name in site["exclude_docs"].split()}
+    """The README, `ARCHITECTURE.md`, and the site's pages."""
     pages = [ROOT / "README.md", ROOT / "ARCHITECTURE.md", *sorted(DOCS.glob("*.md"))]
-    return [
-        p
-        for p in pages
-        if p not in internal and not p.read_text(encoding="utf-8").startswith(GENERATED)
-    ]
+    return [p for p in pages if not p.read_text(encoding="utf-8").startswith(GENERATED)]
 
 
 def stale_release_pins() -> list[str]:

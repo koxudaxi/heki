@@ -1,5 +1,5 @@
 //! The eight Family 3 (`OPT`) rules: IR patterns, Proof Obligations, Profitability, and minimal
-//! byte-span [`TextEdit`]s (docs/ANALYSIS_AND_KB_SPEC.md section 3.3).
+//! byte-span [`TextEdit`]s.
 //!
 //! A candidate is produced for every pattern occurrence; [`OptCandidate::is_reportable`]
 //! decides whether it becomes a diagnostic (not `Disproved`, profitable, and the container's
@@ -68,7 +68,7 @@ impl OptRule {
         }
     }
 
-    /// `Unconditional` only for `OPT101` / `OPT102` (ADR-011).
+    /// `Unconditional` only for `OPT101` / `OPT102`.
     pub fn profitability(self) -> ProfitabilityTier {
         match self {
             Self::Opt101 | Self::Opt102 => ProfitabilityTier::Unconditional,

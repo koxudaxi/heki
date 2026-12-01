@@ -30,7 +30,7 @@
 //! as "no finding", and a heuristic report states its own choice where it reads the answer.
 //!
 //! `Memo`, `Recursion`, `Closure`, and `Budget` are `!Sync`: they live in their owner for one
-//! analysis, never in the shared project index (ADR-017), which must be `Sync`.
+//! analysis, never in the shared project index, which must be `Sync`.
 
 mod join;
 mod shape;
