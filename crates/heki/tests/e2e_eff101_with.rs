@@ -80,3 +80,32 @@ def sync_with():
     assert_eq!(found[0].1, "direct");
     assert_eq!(found[1].1, "via_with");
 }
+
+#[test]
+fn with_statement_reports_a_blocking_file_call_under_eff105_alone() {
+    let p = Project::new("eff105_with");
+    p.write(
+        "m.py",
+        r#"class Files:
+    def __enter__(self):
+        open("x").read()
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+
+async def via_with():
+    with Files():
+        pass
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", "EFF105"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let found: Vec<_> = diags
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(found, ["via_with"], "{stdout}");
+}

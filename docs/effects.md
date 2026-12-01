@@ -76,6 +76,11 @@ a generator function, an `async def` the call does not await, or a function an o
 decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
 helper, a function the helper hands the value on to, or the function handed over.
 
+A `with` statement in an `async def` runs the `__enter__` and `__exit__` of the project class it opens,
+so a blocking call in one of them is reported at the `with` statement, as a heuristic report (the
+same call written out is exact). The rule that fits the call reports it: `EFF101` for a wait, `EFF105`
+for the file system. `async with` is not followed: its `__aenter__` and `__aexit__` run on the loop.
+
 In an [effect boundary](#contracts-for-execution-effects) (`EFF201`, heuristic, contract), a
 call of such a parameter is judged by what every followed call binds it to: the functions, or
 the modules' functions of the member's name, and their effects. With `unresolved = "report"`,
