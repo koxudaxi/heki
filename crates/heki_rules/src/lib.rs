@@ -64,8 +64,7 @@ use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
 use heki_effect::{
     Asker, CallHop, CallSite, ContractClass, DeclKeys, EffectSummary, FileSummary, FuncKey,
-    ModuleInput,
-    ProjectDecls, ProjectIndex,
+    ModuleInput, ProjectDecls, ProjectIndex,
 };
 use heki_env::glob::AnyGlob;
 use heki_env::{Docs, Explain, HekiConfig, Problem, RuntimeProfile, Setting, Severity};
