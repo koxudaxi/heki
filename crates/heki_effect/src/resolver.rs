@@ -324,6 +324,15 @@ pub struct ModuleLayout {
 }
 
 impl ModuleLayout {
+    /// The `pyproject.toml` of every workspace member of the project at `root`: the files that
+    /// decide which packages the layout holds ([`Self::detect`]), besides the root's own.
+    pub fn member_manifests(root: &Path, cfg: &HekiConfig) -> Vec<PathBuf> {
+        let is_file = |p: &Path| p.is_file();
+        (workspace::member_dirs(root, &cfg.workspaces, &is_file).into_iter())
+            .map(|member| root.join(member).join("pyproject.toml"))
+            .collect()
+    }
+
     /// The layout of the project at `root`: the `src` setting's directories, else the ones ty
     /// detects ([`detect_source_roots`]) and those of the members of the project's uv, Hatch,
     /// and PDM workspaces (`HekiConfig::workspaces`).

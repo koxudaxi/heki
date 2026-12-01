@@ -435,7 +435,7 @@ report cannot be told from the code after it, so:
 - With a baseline, every regression is shown and fails the run, wherever it is (see below).
 - A configuration file can change any report, so naming one (`pyproject.toml`, `heki.toml`,
   `.heki.toml`, or `hatch.toml` at the root, a file the configuration
-  [includes](contracts/governance.md#several-configuration-files), the summary snapshot, the baseline)
+  [includes](contracts/governance.md#several-configuration-files), the `pyproject.toml` of a workspace member, the summary snapshot, the baseline)
   shows every report, as a run without `--touched` does: a contract added to `heki.toml` is checked in the
   whole project.
 
@@ -592,7 +592,8 @@ analyzed file (a typo, a file outside the analyzed directories, an excluded one)
 warning, and the run goes on with the others. With `--unmatched-paths error` (or
 [`unmatched-paths = "error"`](configuration.md#rule-selection-toolhekilint) in `[tool.heki.lint]`),
 it stops the run with exit code 2 instead, so a wrong path fails the job rather than passing it on
-nothing.
+nothing. A directory given as a path that holds no analyzed file (every Python file in it is
+excluded, or it has none) is named and stopped the same way.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
