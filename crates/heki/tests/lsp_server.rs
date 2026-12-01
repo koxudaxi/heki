@@ -85,6 +85,11 @@ fn lsp_session_publishes_fixes_and_cuts_off_unchanged_summaries() {
         json!({"line": 10, "character": 19})
     );
 
+    // A range on a line without a diagnostic gets no action.
+    let elsewhere =
+        json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}});
+    assert!(lsp.code_actions(&api, &elsewhere, &[]).is_empty());
+
     // A comment-only edit: Early Cutoff, no other file re-analyzed.
     let commented = format!("# a comment\n{API}");
     lsp.notify(

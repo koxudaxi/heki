@@ -30,13 +30,12 @@ use tower_lsp::lsp_types::{
 pub const REWRITE_KIND: &str = "refactor.rewrite.heki";
 
 /// Byte offset → LSP position (0-based line, UTF-16 character).
-pub fn position(text: &str, offset: u32) -> Position {
+pub fn position(text: &str, lines: &LineIndex, offset: u32) -> Position {
     let offset = (offset as usize).min(text.len());
     let offset = (0..=offset)
         .rev()
         .find(|&o| text.is_char_boundary(o))
         .unwrap_or(0);
-    let lines = LineIndex::from_source(text);
     let line = lines.line(offset as u32);
     let line_start = lines.line_start(line).unwrap_or(0) as usize;
     Position {
@@ -45,10 +44,10 @@ pub fn position(text: &str, offset: u32) -> Position {
     }
 }
 
-pub fn range(text: &str, span: Span) -> Range {
+pub fn range(text: &str, lines: &LineIndex, span: Span) -> Range {
     Range {
-        start: position(text, span.start),
-        end: position(text, span.end),
+        start: position(text, lines, span.start),
+        end: position(text, lines, span.end),
     }
 }
 
@@ -83,9 +82,10 @@ fn line_position(text: Option<&str>, line: u32, column: u32) -> Position {
 pub fn diagnostic(
     d: &Diagnostic,
     text: &str,
+    lines: &LineIndex,
     text_of: &dyn Fn(&Path) -> Option<String>,
 ) -> tower_lsp::lsp_types::Diagnostic {
-    let own_range = range(text, d.span);
+    let own_range = range(text, lines, d.span);
     let help = d.help.as_ref().and_then(|help| {
         Some(DiagnosticRelatedInformation {
             location: Location {
@@ -104,7 +104,7 @@ pub fn diagnostic(
             Some(DiagnosticRelatedInformation {
                 location: Location {
                     uri,
-                    range: range(&other, r.span),
+                    range: range(&other, &LineIndex::from_source(&other), r.span),
                 },
                 message: r.message.clone(),
             })
@@ -142,6 +142,19 @@ pub fn diagnostic(
 fn touches(a: &Range, b: &Range) -> bool {
     let le = |x: &Position, y: &Position| (x.line, x.character) <= (y.line, y.character);
     le(&a.start, &b.end) && le(&b.start, &a.end)
+}
+
+/// The diagnostics whose range touches `request`; only these are converted for a code action.
+pub fn touching<'d>(
+    text: &str,
+    lines: &LineIndex,
+    diags: &'d [Diagnostic],
+    request: &Range,
+) -> Vec<&'d Diagnostic> {
+    diags
+        .iter()
+        .filter(|d| touches(&range(text, lines, d.span), request))
+        .collect()
 }
 
 /// Where `# heki: ignore[CODE]` goes to suppress a diagnostic on 1-based `line`: the end of the
@@ -199,21 +212,18 @@ fn applies_cleanly(text: &str, fix: &[heki_diagnostics::TextEdit]) -> bool {
     pass.refused.is_none() && !pass.applied.is_empty()
 }
 
-/// Code actions for the diagnostics of the document touching `range`.
+/// Code actions for `diags`, the diagnostics of the document touching the requested range
+/// (`touching`), with their converted forms `lsp_diags`.
 pub fn code_actions(
     target: &EditTarget<'_>,
     text: &str,
-    diags: &[Diagnostic],
+    lines: &LineIndex,
+    diags: &[&Diagnostic],
     lsp_diags: &[tower_lsp::lsp_types::Diagnostic],
-    request: &Range,
 ) -> Vec<CodeAction> {
     let mut out = Vec::new();
-    let lines = LineIndex::from_source(text);
     let parsed = heki_ast::parse_module(text).ok();
     for (d, ld) in diags.iter().zip(lsp_diags) {
-        if !touches(&ld.range, request) {
-            continue;
-        }
         let on_suppression = is_suppression_report(&d.rule_code);
         if let Some(fix) = d.fix.as_ref().filter(|fix| applies_cleanly(text, fix)) {
             let unconditional = fixes_unconditionally(d);
@@ -222,7 +232,7 @@ pub fn code_actions(
             let edits = fix
                 .iter()
                 .map(|e| TextEdit {
-                    range: range(text, e.span),
+                    range: range(text, lines, e.span),
                     new_text: e.replacement.clone(),
                 })
                 .collect();
@@ -258,7 +268,7 @@ pub fn code_actions(
         if on_suppression {
             continue;
         }
-        let Some(at) = suppression_point(text, &lines, parsed.as_ref(), d.line) else {
+        let Some(at) = suppression_point(text, lines, parsed.as_ref(), d.line) else {
             continue;
         };
         out.push(CodeAction {
@@ -287,7 +297,7 @@ mod tests {
         let text = "a = 1\nb = \"£😀\" + c\n";
         let c = text.find("c\n").unwrap() as u32;
         assert_eq!(
-            position(text, c),
+            position(text, &LineIndex::from_source(text), c),
             Position {
                 line: 1,
                 character: 12
@@ -295,8 +305,9 @@ mod tests {
         );
         // An offset inside a multi-byte character snaps back to its start.
         let e = text.find('£').unwrap() as u32 + 1;
-        assert_eq!(position(text, e).character, 5);
-        assert_eq!(position(text, 10_000).line, 2);
+        let lines = LineIndex::from_source(text);
+        assert_eq!(position(text, &lines, e).character, 5);
+        assert_eq!(position(text, &lines, 10_000).line, 2);
     }
 
     #[test]
@@ -348,17 +359,13 @@ mod tests {
             version: None,
         };
         let actions = |d: &Diagnostic| {
-            let lsp = diagnostic(d, text, &|_| None);
-            let titles: Vec<String> = code_actions(
-                &target,
-                text,
-                std::slice::from_ref(d),
-                std::slice::from_ref(&lsp),
-                &lsp.range,
-            )
-            .into_iter()
-            .map(|a| a.title)
-            .collect();
+            let lines = LineIndex::from_source(text);
+            let lsp = diagnostic(d, text, &lines, &|_| None);
+            let titles: Vec<String> =
+                code_actions(&target, text, &lines, &[d], std::slice::from_ref(&lsp))
+                    .into_iter()
+                    .map(|a| a.title)
+                    .collect();
             titles
         };
         assert_eq!(
@@ -378,7 +385,8 @@ mod tests {
     #[test]
     fn positions_count_cr_and_crlf_line_breaks() {
         let text = "a\rb\r\nc";
-        let at = |c: char| position(text, text.find(c).unwrap() as u32);
+        let lines = LineIndex::from_source(text);
+        let at = |c: char| position(text, &lines, text.find(c).unwrap() as u32);
         assert_eq!(
             [at('a'), at('b'), at('c')].map(|p| (p.line, p.character)),
             [(0, 0), (1, 0), (2, 0)]

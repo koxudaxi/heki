@@ -26,6 +26,7 @@
 
 use crate::convert;
 use crate::engine::{CONFIG_FILES, Selectors, Source, Workspace};
+use heki_ast::LineIndex;
 use heki_diagnostics::Diagnostic;
 use heki_effect::ModuleLayout;
 use heki_env::Explain as _;
@@ -220,9 +221,10 @@ impl State {
         } else {
             self.text_of(path)?
         };
+        let lines = LineIndex::from_source(&text);
         let lsp = diags
             .iter()
-            .map(|d| convert::diagnostic(d, &text, &|p| self.text_of(p)))
+            .map(|d| convert::diagnostic(d, &text, &lines, &|p| self.text_of(p)))
             .collect();
         // Analyses run on the documents as they are under the state lock, so the version now
         // is the version analyzed.
@@ -853,26 +855,66 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return Ok(None);
         };
-        let st = lock(&self.state);
-        let (Some(doc), Some(published)) = (st.docs.get(&path), st.diags.get(&path)) else {
-            return Ok(None);
+        let (text, uri, version, hits, mut texts, on_disk) = {
+            let st = lock(&self.state);
+            let (Some(doc), Some(published)) = (st.docs.get(&path), st.diags.get(&path)) else {
+                return Ok(None);
+            };
+            // Edits computed on another version of the document (an edit is waiting for its
+            // debounced analysis) would land on the wrong text.
+            if published.version != Some(doc.version) {
+                return Ok(None);
+            }
+            let lines = LineIndex::from_source(&doc.text);
+            let hits: Vec<_> =
+                convert::touching(&doc.text, &lines, &published.diags, &params.range)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+            let (mut texts, mut on_disk) = (FxHashMap::default(), Vec::new());
+            for p in hits.iter().flat_map(|d| {
+                let related = d.related.iter().map(|r| &r.path);
+                related.chain(d.contract_locations.iter().map(|c| &c.path))
+            }) {
+                match st.docs.get(p) {
+                    Some(d) => {
+                        texts.insert(p.clone(), Some(d.text.clone()));
+                    }
+                    None if st.deleted.contains(p) => {
+                        texts.insert(p.clone(), None);
+                    }
+                    None => on_disk.push(p.clone()),
+                }
+            }
+            let version = st.versioned_edits.then_some(doc.version);
+            (
+                doc.text.clone(),
+                doc.uri.clone(),
+                version,
+                hits,
+                texts,
+                on_disk,
+            )
         };
-        // Edits computed on another version of the document (an edit is waiting for its
-        // debounced analysis) would land on the wrong text.
-        if published.version != Some(doc.version) {
-            return Ok(None);
+        if hits.is_empty() {
+            return Ok(Some(Vec::new()));
         }
-        let lsp: Vec<_> = published
-            .diags
+        // Related files outside the open documents are read without the state lock.
+        for p in on_disk {
+            let text = match Source::read(&p) {
+                Source::Text(text) => Some(text),
+                Source::Unreadable(_) | Source::Gone => None,
+            };
+            texts.insert(p, text);
+        }
+        let lines = LineIndex::from_source(&text);
+        let lsp: Vec<_> = hits
             .iter()
-            .map(|d| convert::diagnostic(d, &doc.text, &|p| st.text_of(p)))
+            .map(|d| convert::diagnostic(d, &text, &lines, &|p| texts.get(p).cloned().flatten()))
             .collect();
-        let target = convert::EditTarget {
-            uri: &doc.uri,
-            version: st.versioned_edits.then_some(doc.version),
-        };
-        let actions =
-            convert::code_actions(&target, &doc.text, &published.diags, &lsp, &params.range);
+        let target = convert::EditTarget { uri: &uri, version };
+        let refs: Vec<_> = hits.iter().collect();
+        let actions = convert::code_actions(&target, &text, &lines, &refs, &lsp);
         Ok(Some(
             actions
                 .into_iter()
