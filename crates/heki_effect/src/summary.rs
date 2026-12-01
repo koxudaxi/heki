@@ -1728,7 +1728,8 @@ impl<'a> Extractor<'a> {
             unawaited: Vec::new(),
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
-        ex.special_methods = contracts.is_some_and(|c| c.special_method_calls());
+        ex.special_methods =
+            opt_in.special_methods || contracts.is_some_and(|c| c.special_method_calls());
         let handed = contracts.is_some_and(|c| c.judges_handed_objects()) && !f.params.is_empty();
         ex.track = ex.ownership && (ex.may_construct() || handed);
         ex.build_same_objects();

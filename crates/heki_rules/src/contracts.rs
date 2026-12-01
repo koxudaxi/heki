@@ -890,6 +890,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         suggestions: false,
         dispatch: false,
         class_owners: false,
+        special_methods: selection.is_enabled("EFF101"),
     }
 }
 
