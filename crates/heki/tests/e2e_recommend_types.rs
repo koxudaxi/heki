@@ -2710,6 +2710,10 @@ fn narrowed_project(name: &str) -> Project {
                 len("_count")
             ),
         )
+        .write(
+            "pkg/api.py",
+            "def named(rows: list[str]) -> bool:\n    return \"a\" in rows\n",
+        )
         .write("pkg/_impl/__init__.py", "")
         .write("pkg/_impl/helpers.py", &len("scan"))
         .write(
@@ -2763,7 +2767,8 @@ fn only_path_and_only_private_narrow_the_output_and_the_diff_alike() {
         private,
         names(&[&["Table._fill", "Wide._fill"], &["_count"], &["scan"]])
     );
-    assert_eq!(out, serde_json::json!({"exact": 2, "heuristic": 0}));
+    // The heuristic group `named` (a `list[str]` parameter) is public: it is left out and counted.
+    assert_eq!(out, serde_json::json!({"exact": 2, "heuristic": 1}));
     // A directory names the files below it; a group with a file outside every glob is left out
     // whole, as `--diff` applies a group whole.
     let (below, _) = narrowed(&p, &["--only-path", "pkg/_impl"]);
@@ -2783,7 +2788,7 @@ fn only_path_and_only_private_narrow_the_output_and_the_diff_alike() {
     let text = types_text(&p, &["--only-private"]);
     assert!(
         text.contains(
-            "  --only-path and --only-private leave out 2 exact and 0 heuristic group(s)\n"
+            "  --only-path and --only-private leave out 2 exact and 1 heuristic group(s)\n"
         ),
         "{text}"
     );
@@ -2803,7 +2808,7 @@ fn only_path_and_only_private_narrow_the_output_and_the_diff_alike() {
     // Narrowed to nothing, the section says so instead of finding nothing.
     let text = types_text(&p, &["--only-path", "docs"]);
     assert!(
-        text.contains("leave out 5 exact and 0 heuristic group(s)\n"),
+        text.contains("leave out 5 exact and 1 heuristic group(s)\n"),
         "{text}"
     );
     assert!(!text.contains("No read-only parameter"), "{text}");

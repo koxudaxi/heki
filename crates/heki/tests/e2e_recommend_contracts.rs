@@ -360,15 +360,17 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     assert_eq!(
         items["entry"],
         json!({"name": "attributes written by app.store:Store.*",
-               "targets": ["app.models:Base.x", "app.models:Order.items"],
-               "allowed-writers": ["app.store:Store.*"], "unresolved": "report"})
+               "targets": ["app.models:Base.*", "app.models:Cart.*", "app.models:Order.items",
+                           "app.models:Order.tags"],
+               "allowed-writers": ["app.store:Store.*"], "unresolved": "ignore"})
     );
-    assert_eq!(items["candidates"], json!(2));
+    assert_eq!(items["candidates"], json!(4));
     assert_eq!(
         items["evidence"],
         json!({
-            "functions": {"count": 4, "items": ["app.store.Store.add_item", "app.store.Store.clear",
-                                                "app.store.Store.set_base", "app.store.Store.set_sub"],
+            "functions": {"count": 6, "items": ["app.store.Store.add_item", "app.store.Store.cart_tag",
+                                                "app.store.Store.clear", "app.store.Store.set_base",
+                                                "app.store.Store.set_sub", "app.store.Store.tag"],
                           "truncated": false},
             "modules": {"count": 1, "items": ["app.store"], "truncated": false},
             "audience": {"count": 2, "items": ["app.api", "app.views"], "truncated": false},
@@ -376,10 +378,9 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
             "unseen": {"count": 0, "items": [], "truncated": false},
         })
     );
-    assert_eq!(
-        items["trial"],
-        json!({"reports": {"MUT201": 0, "MUT205": 0}, "suppressed": 0, "examples": []})
-    );
+    // `items` and `tags` are one block, and a block has one trial: it carries the access of
+    // `tags` below.
+    assert_eq!(items["trial"]["reports"], json!({"MUT201": 0, "MUT205": 1}));
     // An access of `tags` on an object of unknown class: either class's, so both candidates
     // count it, and their block counts it once.
     let tags = candidate(&report, "write-owners", "app.models:Order.tags");
@@ -448,18 +449,16 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201", "--all"]);
     let text = section(&out);
     for line in [
-        "  write-owners  app.models:Base.x, app.models:Order.items  high\n    written by 4 \
-         function(s), all in app.store (Store.add_item, Store.clear, Store.set_base, ...), \
-         changed in place; read in 2 other module(s)\n",
-        "    trial: MUT201 0, MUT205 0 (unresolved = \"report\")\n",
-        "  write-owners  app.models:Cart.*, app.models:Order.tags  medium\n    written by 2 \
-         function(s), all in app.store (Store.cart_tag, Store.tag), changed in place; read in 2 \
-         other module(s)\n",
+        "  write-owners  app.models:Base.*, app.models:Cart.*, app.models:Order.items, ... (4 in \
+         all)  medium\n    written by 6 function(s), all in app.store (Store.add_item, \
+         Store.cart_tag, Store.clear, ...), changed in place; read in 2 other module(s)\n",
         "    trial: MUT201 0, MUT205 1 (sites below), so unresolved = \"ignore\"\n",
         "  write-owners  app.models:Order.kind, app.models:Order.oid  high\n    written only \
          while their objects are constructed; read in 2 other module(s)\n",
-        "  read-owners  app.models:Order._cache  high\n    read by 1 function(s), all in \
-         app.models (Order.lookup); the class is used in 4 other module(s)\n",
+        "  read-owners  app.models:Order._cache, app.models:Order._hits  medium\n    read by 2 \
+         function(s), all in app.models (Order.hit, Order.lookup); their classes are used in 4 \
+         other module(s)\n",
+        "    trial: MUT203 0, MUT206 1 (sites below), so unresolved = \"ignore\"\n",
         "  read-owners  app.models:Order._level  high\n    read by 2 function(s), outside \
          app.models only through their own receiver (app.models.Order.level, \
          app.rush.Rush.speed); the class is used in 4 other module(s)\n",
@@ -480,8 +479,9 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     assert!(
         block.contains(
             "[[tool.heki.write-owners]]\nname = \"attributes written by app.store:Store.*\"\n\
-             targets = [\"app.models:Base.x\", \"app.models:Order.items\"]\n\
-             allowed-writers = [\"app.store:Store.*\"]\nunresolved = \"report\"\n"
+             targets = [\"app.models:Base.*\", \"app.models:Cart.*\", \"app.models:Order.items\", \
+             \"app.models:Order.tags\"]\n\
+             allowed-writers = [\"app.store:Store.*\"]\nunresolved = \"ignore\"\n"
         ),
         "{block}"
     );
@@ -538,8 +538,8 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
     for line in [
         "    app.models:Cart.* names every attribute of the class and its subclasses, also those \
          added later, in place of app.models:Cart.tags\n",
-        "    app.models:Base.* was tried in place of app.models:Base.x (MUT201 0, MUT205 1): \
-         MUT205 at app/admin.py:14, so the block lists the targets\n",
+        "    app.models:Base.* names every attribute of the class and its subclasses, also those \
+         added later, in place of app.models:Base.x\n",
     ] {
         assert!(text.contains(line), "{line}\nin\n{text}");
     }
@@ -828,7 +828,7 @@ fn effect_boundaries_cover_modules_and_packages_reaching_no_blocking_call() {
     assert!(
         section(&out).contains(
             "  effect-boundaries  app.domain, app.payments, app.pricing, ... (4 in all)  medium\n    \
-             12 function(s) in 6 module(s) reach no blocking call heki sees; called from 2 other \
+             12 function(s) in 6 module(s) reach no blocking call heki sees; called from 3 other \
              module(s); 2 reach code heki does not see (app.payments.charge, \
              app.payments.refund)\n    trial: EFF201 0\n"
         ),
@@ -1394,7 +1394,8 @@ fn reports_an_inline_suppression_drops_are_counted_apart() {
     let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
     assert!(
         section(&out).contains(
-            "    trial: MUT201 0, MUT205 0; 1 suppressed inline (unresolved = \"report\")\n"
+            "    trial: MUT201 0, MUT205 1; 1 suppressed inline (sites below), so unresolved = \
+             \"ignore\"\n"
         ),
         "{out}"
     );
@@ -1428,8 +1429,8 @@ fn a_scope_of_many_functions_lists_the_first_fifty() {
     let (_, out, _) = p.heki(&["recommend"]);
     assert!(
         section(&out).contains(
-            "    60 function(s) in 1 module(s) reach no blocking call heki sees; 55 reach code heki \
-             does not see (wide.f00, wide.f01, wide.f02, ...)\n"
+            "    60 function(s) in 1 module(s) reach no blocking call heki sees; called from 1 other \
+             module(s); 55 reach code heki does not see (wide.f00, wide.f01, wide.f02, ...)\n"
         ),
         "{out}"
     );
@@ -1449,7 +1450,13 @@ fn a_block_setting_src_leaves_contracts_to_a_run_with_it() {
         "from config.env import load\nimport config.env\n\n\nasync def handler():\n    return \
          load()\n\n\nasync def other():\n    return config.env.load()\n",
     )
-    .write("backend/pricing.py", &layers_module("price"));
+    .write(
+        "backend/pricing.py",
+        &format!(
+            "{}async def serve() -> int:\n    return price_0()\n",
+            layers_module("price")
+        ),
+    );
     let report = recommend_json(&p, &[]);
     assert_eq!(report["config"]["src"], json!(["backend"]));
     assert_eq!(
@@ -1767,7 +1774,7 @@ fn the_wall_for_an_agent_is_the_high_block_with_the_most_modules_around_it() {
     assert_eq!(
         wall(&q, &[]),
         "the effect-boundaries table \"scopes without blocking calls\" (medium): 12 function(s) \
-         of app.domain and 3 more reach no blocking call heki sees, called from 2 other \
+         of app.domain and 3 more reach no blocking call heki sees, called from 3 other \
          module(s); with fail = true, heki check fails on an edit that makes one reach a \
          blocking call (Contract candidates; the table is in the keys at the end)"
     );
