@@ -48,7 +48,7 @@ use tower_lsp::lsp_types::{
     FileChangeType, FileEvent, FileSystemWatcher, GlobPattern, InitializeParams, InitializeResult,
     InitializedParams, MessageType, Registration, SaveOptions, ServerCapabilities, ServerInfo,
     TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
-    TextDocumentSyncSaveOptions, Url,
+    TextDocumentSyncSaveOptions, Unregistration, Url,
 };
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
@@ -72,6 +72,10 @@ struct State {
     /// The Ratchet baseline the configuration names, as the last load resolved it, also when
     /// that load failed on it: its repair reloads the workspace.
     baseline: Option<PathBuf>,
+    /// The baseline path the client was asked to watch (see [`State::baseline_watch_change`]).
+    watched_baseline: Option<PathBuf>,
+    /// Workspace folders after the first: one folder is checked per server.
+    unchecked_folders: Vec<String>,
     docs: FxHashMap<PathBuf, Doc>,
     /// Last published heki diagnostics per file (code actions read them).
     diags: FxHashMap<PathBuf, Published>,
@@ -440,6 +444,20 @@ impl State {
     /// `__init__.py`) switched the module layout the workspace was indexed with
     /// (`ModuleLayout`): module names under `src/`, or relative imports climbing to the root,
     /// change with it.
+    /// What the client has to be told so that it watches the baseline the last load named: the
+    /// registration made for another baseline is withdrawn, then the new one is made.
+    fn baseline_watch_change(&mut self) -> Option<(bool, Option<Registration>)> {
+        if !self.watch_files || self.watched_baseline == self.baseline {
+            return None;
+        }
+        let withdraw = self.watched_baseline.is_some();
+        self.watched_baseline.clone_from(&self.baseline);
+        Some((
+            withdraw,
+            self.baseline.as_deref().map(baseline_registration),
+        ))
+    }
+
     fn layout_changed(&self) -> bool {
         self.workspace.as_ref().is_some_and(|ws| {
             let gone = |p: &Path| self.deleted.contains(p);
@@ -522,6 +540,24 @@ fn source_of(docs: &FxHashMap<PathBuf, Doc>, deleted: &FxHashSet<PathBuf>, path:
     }
 }
 
+const BASELINE_WATCH_ID: &str = "heki-baseline";
+
+/// `workspace/didChangeWatchedFiles` registration for the one file the loaded baseline is read
+/// from, whatever its name.
+fn baseline_registration(path: &Path) -> Registration {
+    let options = DidChangeWatchedFilesRegistrationOptions {
+        watchers: vec![FileSystemWatcher {
+            glob_pattern: GlobPattern::String(path.to_string_lossy().replace('\\', "/")),
+            kind: None,
+        }],
+    };
+    Registration {
+        id: BASELINE_WATCH_ID.into(),
+        method: "workspace/didChangeWatchedFiles".into(),
+        register_options: serde_json::to_value(options).ok(),
+    }
+}
+
 /// `workspace/didChangeWatchedFiles` registration for Python files and the configuration.
 fn watched_files_registration() -> Registration {
     let watcher = |glob: String| FileSystemWatcher {
@@ -593,6 +629,28 @@ impl Backend {
         drop(gate);
     }
 
+    /// Make the client watch the baseline file the last load read, when its name is not one of
+    /// the watched patterns. The client's answers are not awaited.
+    fn watch_baseline(&self) {
+        let Some((withdraw, register)) = lock(&self.state).baseline_watch_change() else {
+            return;
+        };
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            if withdraw {
+                let _ = client
+                    .unregister_capability(vec![Unregistration {
+                        id: BASELINE_WATCH_ID.into(),
+                        method: "workspace/didChangeWatchedFiles".into(),
+                    }])
+                    .await;
+            }
+            if let Some(registration) = register {
+                let _ = client.register_capability(vec![registration]).await;
+            }
+        });
+    }
+
     /// Run the analysis `f` on the state in a blocking task, once the analyses asked for before
     /// it have run. A panic in `f` yields `T::default()` (nothing to publish). Returns its
     /// result and the gate its publications go out through ([`Self::send`]).
@@ -656,6 +714,9 @@ impl LanguageServer for Backend {
             .and_then(|u| u.to_file_path().ok())
             .or_else(|| std::env::current_dir().ok())
             .map(|dir| folder_path(&dir));
+        let unchecked_folders = (params.workspace_folders.iter().flatten().skip(1))
+            .map(|f| f.name.clone())
+            .collect();
         let workspace = params.capabilities.workspace;
         let watch_files = workspace
             .as_ref()
@@ -668,6 +729,7 @@ impl LanguageServer for Backend {
             .unwrap_or(false);
         let mut st = lock(&self.state);
         st.root = root;
+        st.unchecked_folders = unchecked_folders;
         st.watch_files = watch_files;
         st.versioned_edits = versioned_edits;
         drop(st);
@@ -728,6 +790,18 @@ impl LanguageServer for Backend {
                 .await;
         }
         Self::send(&work, &self.client, gate, pubs, errors).await;
+        self.watch_baseline();
+        let unchecked = lock(&self.state).unchecked_folders.join(", ");
+        if !unchecked.is_empty() {
+            self.client
+                .show_message(
+                    MessageType::WARNING,
+                    format!(
+                        "heki checks the first workspace folder only; not checked: {unchecked}"
+                    ),
+                )
+                .await;
+        }
     }
 
     async fn shutdown(&self) -> RpcResult<()> {
@@ -841,6 +915,7 @@ impl LanguageServer for Backend {
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
+        self.watch_baseline();
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {

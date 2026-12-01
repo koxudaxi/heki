@@ -1000,6 +1000,78 @@ fn lsp_reloads_when_a_file_the_configuration_includes_changes() {
 }
 
 #[test]
+fn lsp_watches_the_baseline_file_whatever_its_name() {
+    let p = Project::new("lsp_baseline_name");
+    let text = "import time\n\n\nasync def h():\n    time.sleep(1)\n";
+    let entry = |qualname: &str| {
+        format!(
+            "version = 2\n\n[[entries]]\npath = \"a.py\"\nqualname = \"{qualname}\"\nrule_code = \"EFF101\"\ntarget = \"time.sleep\"\ncount = 1\n"
+        )
+    };
+    p.write("a.py", text)
+        .write("heki.toml", "baseline = \"accepted.baseline\"\n")
+        .write("accepted.baseline", &entry("other"));
+    let a = uri(&p.dir.join("a.py"));
+    let baseline = uri(&p.dir.join("accepted.baseline"));
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": uri(&p.dir),
+            "capabilities": {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}},
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    let registration = lsp.wait("the registration of the baseline", |m| {
+        m["method"] == "client/registerCapability"
+            && m["params"]["registrations"][0]["id"] == "heki-baseline"
+    });
+    let glob =
+        registration["params"]["registrations"][0]["registerOptions"]["watchers"][0]["globPattern"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    assert!(glob.ends_with("/accepted.baseline"), "{glob}");
+    lsp.open(&a, text);
+    lsp.diagnostics(&a, |d| !d.is_empty());
+    p.write("accepted.baseline", &entry("h"));
+    lsp.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": baseline, "type": 2}]}),
+    );
+    lsp.diagnostics(&a, <[Value]>::is_empty);
+    lsp.stop(true);
+}
+
+#[test]
+fn lsp_warns_about_the_workspace_folders_it_does_not_check() {
+    let p = Project::new("lsp_folders");
+    p.write("a.py", "x = 1\n");
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "workspaceFolders": [
+                {"uri": uri(&p.dir), "name": "first"},
+                {"uri": uri(&p.dir), "name": "second"},
+                {"uri": uri(&p.dir), "name": "third"},
+            ],
+            "capabilities": {},
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    let shown = lsp.wait("the warning about the folders", |m| {
+        m["method"] == "window/showMessage"
+    });
+    assert_eq!(shown["params"]["type"], 2);
+    let message = shown["params"]["message"].as_str().unwrap();
+    assert!(message.ends_with("second, third"), "{message}");
+    lsp.stop(true);
+}
+
+#[test]
 fn lsp_reloads_when_a_broken_baseline_is_repaired() {
     let p = Project::new("lsp_broken_baseline");
     let text = "import time\n\n\nasync def h():\n    time.sleep(1)\n";
