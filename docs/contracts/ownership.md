@@ -43,7 +43,7 @@ unresolved = "report"
 | `include-overrides` | `false` | `true`: an entry naming a method (`Class.method`, `module:Class.method`) in `allowed-writers`, `forbidden-writers`, and the `exempt-methods` patterns also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `unlisted-dict-keys` | `"ignore"` | `"ignore"` or `"report"`: whether a `__dict__` key of a target's class that no `write-owners` target names is reported when it is written; with `unresolved = "report"`, also on an object of unknown class (`MUT205`). |
 | `unlisted-attributes` | `"ignore"` | `"ignore"`, `"report"`, or `"inventory"`: whether an attribute of a target's class that no `write-owners` target names is reported when it is written (any write but a `__dict__` key, which is `unlisted-dict-keys`'s); with `unresolved = "report"`, also on an object of unknown class (`MUT205`). `"inventory"` also reports the attributes the class body declares and the class's own initializers set. |
-| `universe` | `[]` | Class patterns (subclasses included, so no `+` suffix): with `unlisted-attributes = "report"` or `"inventory"`, each attribute one of these classes declares itself that no `write-owners` target names is reported (`MUT201`). See [Unlisted attributes of a universe](#unlisted-attributes-of-a-universe). |
+| `universe` | `[]` | Class patterns (subclasses included, so no `+` suffix): with `unlisted-attributes = "report"` or `"inventory"`, each attribute one of these classes declares itself that no `write-owners` target names is reported (`MUT201`), and unlisted attributes are judged on these classes only. See [Unlisted attributes of a universe](#unlisted-attributes-of-a-universe). |
 
 A container entry (`Class.attr["key"]`):
 
@@ -267,9 +267,11 @@ An attribute a base class outside the universe declares is not reported, and a d
 a subclass of a universe class counts as the subclass's own. An attribute declared in the class
 body and again in `__init__` is reported at each declaration. A declaration is reported once, by
 the first contract whose universe holds the class. A write of an unlisted attribute outside the
-initializer is reported as with `unlisted-attributes = "report"` alone; in the defaults table,
-that key applies to every contract, so each contract also reports such writes on the classes its
-targets cover. The universe changes no other report: a `targets` entry is an
+initializer is reported as with `unlisted-attributes = "report"` alone, but only on a class of the
+universe: the universe is the set of classes `unlisted-attributes` judges. In the defaults table
+both keys apply to every contract, so a contract whose targets cover other classes reports no
+unlisted attribute there (`MUT201`, nor `MUT205` for a write on an object of unknown class).
+`unlisted-dict-keys` is not scoped by the universe, and a `targets` entry is an
 [entry that matches nothing](governance.md#entries-that-match-nothing) just as in a contract
 without one.
 

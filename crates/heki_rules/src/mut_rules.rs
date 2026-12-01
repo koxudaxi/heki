@@ -3589,26 +3589,36 @@ pub(crate) struct OwnerRule {
     /// target names are reported too.
     report_unlisted_keys: bool,
     /// `unlisted-attributes = "report"`: the attributes of the targets' classes that no target
-    /// names are reported too.
+    /// names are reported too, of the classes of [`Self::universe`] only when it is set
+    /// ([`Self::unlisted_attributes_cover`]).
     report_unlisted_attrs: bool,
     /// `unlisted-attributes = "inventory"`: also the attributes the class body declares and the
     /// class's own initializers set ([`Self::report_unlisted_attrs`] holds too).
     inventory_attrs: bool,
-    /// The classes of `universe` (fqn), whose own declarations no target names are reported
-    /// with [`Self::report_unlisted_attrs`] ([`universe_declarations`]).
-    universe: FxHashSet<String>,
+    /// The classes of `universe` (fqn), when the contract sets it: the only classes whose
+    /// attributes [`Self::report_unlisted_attrs`] judges, and whose own declarations no target
+    /// names are reported ([`universe_declarations`]).
+    universe: Option<FxHashSet<String>>,
 }
 
 impl OwnerRule {
-    /// Whether the contract reports a write of `kind` of a member of its targets' classes that
-    /// no target names: a key written through the namespace (`dict_direct`) with
-    /// `unlisted-dict-keys`, an attribute written any other way with `unlisted-attributes`.
-    fn reports_unlisted(&self, kind: WriteKind) -> bool {
+    /// Whether the contract reports a write of `kind` of a member of `class` (fqn, one of its
+    /// targets' classes) that no target names: a key written through the namespace
+    /// (`dict_direct`) with `unlisted-dict-keys`, an attribute written any other way with
+    /// `unlisted-attributes` ([`Self::unlisted_attributes_cover`]).
+    fn reports_unlisted(&self, kind: WriteKind, class: &str) -> bool {
         if kind == WriteKind::DictDirect {
             self.report_unlisted_keys
         } else {
-            self.report_unlisted_attrs
+            self.unlisted_attributes_cover(class)
         }
+    }
+
+    /// Whether `unlisted-attributes` judges the attributes of `class` (fqn), in its write
+    /// reports and its declaration reports alike: with a `universe`, the classes it holds
+    /// (their subclasses included); without one, every class.
+    fn unlisted_attributes_cover(&self, class: &str) -> bool {
+        self.report_unlisted_attrs && self.universe.as_ref().is_none_or(|u| u.contains(class))
     }
 
     /// What `site` writes of the contract: the targets it hits, or a member of an object of a
@@ -3626,7 +3636,7 @@ impl OwnerRule {
         if !hits.is_empty()
             || site.attr == ITEMS_ATTR
             || site.passed
-            || !self.reports_unlisted(site.kind)
+            || !self.reports_unlisted(site.kind, &site.class_qualname)
             || named.names(&site.class_qualname, &site.attr)
         {
             return hits
@@ -3749,7 +3759,9 @@ fn inventory_declarations<'c>(
             }
             let declared = class_body_names(f, unit.input.semantic);
             let key = CheckContext::key(unit, f);
-            for (r, rule) in rules.iter().enumerate().filter(|(_, r)| r.inventory_attrs) {
+            let inventories = (rules.iter().enumerate())
+                .filter(|(_, r)| r.inventory_attrs && r.unlisted_attributes_cover(&class));
+            for (r, rule) in inventories {
                 let (judged, _) = rule.allowance.judged_access(cx.decls, &key, 0u64);
                 if rule.allowance.allows(&judged) || !rule.allowance.in_scope(&judged) {
                     continue;
@@ -3796,11 +3808,19 @@ fn inventory_declarations<'c>(
     }
 }
 
-/// The contract that reports the declarations of the universe class `class` no target names:
-/// the first whose `universe` holds it and that reports unlisted attributes. Folded from the
-/// defaults table, one universe is every contract's, and a declaration is reported once.
-fn universe_contract(rules: &[OwnerRule], class: &str) -> Option<usize> {
-    (rules.iter()).position(|r| r.report_unlisted_attrs && r.universe.contains(class))
+/// The contract that reports the declarations of the universe class `class` no target names,
+/// with its universe: the first whose `universe` holds it and that reports unlisted attributes.
+/// Folded from the defaults table, one universe is every contract's, and a declaration is
+/// reported once.
+fn universe_contract<'r>(
+    rules: &'r [OwnerRule],
+    class: &str,
+) -> Option<(usize, &'r FxHashSet<String>)> {
+    (rules.iter().enumerate()).find_map(|(r, rule)| {
+        let universe = rule.universe.as_ref()?;
+        rule.unlisted_attributes_cover(class)
+            .then_some((r, universe))
+    })
 }
 
 /// Add the `MUT201` report of the attribute `attr` that the universe class `class` declares in
@@ -3829,7 +3849,7 @@ fn add_universe_declaration<'c>(
         span,
         (r, name),
         (func.fqn(), span),
-        None,
+        rules[r].note.as_deref(),
         || {
             format!(
                 "`{}` declares `{member}` ({how}), an attribute no target names, of a class in the universe of {}",
@@ -3851,7 +3871,7 @@ fn universe_declarations<'c>(
     for unit in cx.units {
         for f in unit.input.ir.functions.iter().filter(|f| f.is_class_body) {
             let class = format!("{}.{}", unit.input.module_name, f.qualname);
-            let Some(r) = universe_contract(rules, &class) else {
+            let Some((r, _)) = universe_contract(rules, &class) else {
                 continue;
             };
             let key = CheckContext::key(unit, f);
@@ -3884,10 +3904,10 @@ fn universe_initializer_write<'c>(
     reports: &mut MergedReports<'c, usize>,
 ) -> bool {
     let binds = matches!(site.kind, WriteKind::DirectAttr | WriteKind::SetAttr);
-    if let Some(r) = universe_contract(rules, &site.class_qualname)
+    if let Some((r, universe)) = universe_contract(rules, &site.class_qualname)
         && binds
         && site.via_chain.is_empty()
-        && initializes_itself(cx, key, &rules[r].universe, site.obj_params)
+        && initializes_itself(cx, key, universe, site.obj_params)
         && !named.names(&site.class_qualname, &site.attr)
     {
         let at = (unit.input.path.as_path(), key, site.span);
@@ -4128,7 +4148,11 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             )? == "report",
             report_unlisted_attrs: unlisted_attributes != "ignore",
             inventory_attrs: unlisted_attributes == "inventory",
-            universe: class_patterns(cx, (&rule.universe, "write-owners.universe"), &all_classes)?,
+            universe: (!rule.universe.is_empty())
+                .then(|| {
+                    class_patterns(cx, (&rule.universe, "write-owners.universe"), &all_classes)
+                })
+                .transpose()?,
         });
     }
     Ok(rules)

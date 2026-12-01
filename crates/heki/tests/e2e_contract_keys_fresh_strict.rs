@@ -5507,3 +5507,68 @@ fn a_universe_judges_the_targets_of_its_contracts() {
         "{stderr}"
     );
 }
+
+/// With a `universe`, `unlisted-attributes` judges the classes of the universe (their subclasses
+/// included) only, in its write reports as in its declaration reports. In the defaults form, an
+/// unlisted attribute written on a class a contract's targets cover outside the universe is not
+/// reported (`MUT201`), nor one written on an object of unknown class whose classes it may be new
+/// to are all outside the universe (`MUT205`); a write on a universe class still is. A target
+/// write and a `__dict__` key (`unlisted-dict-keys`) are judged as without a universe, a
+/// declaration report carries the contract's `message`, and `inventory` adds no declaration of a
+/// class outside the universe.
+#[test]
+fn a_universe_scopes_the_writes_of_unlisted_attributes() {
+    let u = "pkg/use.py";
+    let mode = "unlisted-attributes = \"report\"\nunresolved = \"report\"\n\
+                unlisted-dict-keys = \"report\"\nmessage = \"List it in the field table.\"\n";
+    let with_universe = |name: &str, universe: &str| {
+        let p = unlisted_attrs_project(name, mode);
+        let defaults = format!(
+            "[tool.heki.write-owners-defaults]\nuniverse = {universe}\n\n[[tool.heki.write-owners]]"
+        );
+        let pyproject = p.read("pyproject.toml");
+        p.write(
+            "pyproject.toml",
+            &pyproject.replacen("[[tool.heki.write-owners]]", &defaults, 1),
+        );
+        p
+    };
+    let listed = d(u, 5, "MUT201", "rename", "pkg.model.Field.name");
+    let key = d(u, 29, "MUT201", "namespace_key", "Field._cache");
+    let p = with_universe("universe_scopes_outside", "[\"pkg.model.Other\"]");
+    let diags = diagnostics(&p, &[]);
+    let declared = d(
+        "pkg/model.py",
+        21,
+        "MUT201",
+        "Other.__init__",
+        "Other.alias",
+    );
+    assert_eq!(found(&diags), vec![declared, listed.clone(), key.clone()]);
+    assert_eq!(diags[0]["help"], "List it in the field table.");
+    // `inventory` takes no declaration of a class outside the universe either.
+    let pyproject = p.read("pyproject.toml");
+    p.write(
+        "pyproject.toml",
+        &pyproject.replace(
+            "unlisted-attributes = \"report\"",
+            "unlisted-attributes = \"inventory\"",
+        ),
+    );
+    assert_eq!(found(&diagnostics(&p, &[])), found(&diags));
+    let p = with_universe("universe_scopes_subclass", "[\"pkg.model.Sub\"]");
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            listed,
+            d(u, 25, "MUT201", "on_a_subclass", "Sub.alias"),
+            key,
+            d(u, 47, "MUT205", "untyped", "alias"),
+        ]
+    );
+    assert_eq!(
+        message_at(&diags, u, 47),
+        "`untyped` writes `alias` (by attribute), an attribute no target names, on an object of unknown class outside the write owners of `fields`: heki cannot tell whether it writes `pkg.model.Sub.alias`"
+    );
+}
