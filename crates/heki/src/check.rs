@@ -618,11 +618,10 @@ fn fix_in_memory(args: &CheckArgs, paths: &CommandPaths) -> Result<FixRun> {
     let mut originals: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut applied_to: FxHashMap<PathBuf, usize> = FxHashMap::default();
     let mut total = 0;
-    let mut last;
     let mut not_touched;
     let mut passes = 0;
     let mut refused: Vec<String> = Vec::new();
-    loop {
+    let last = loop {
         let a = analyze(args, paths, Some(&overrides))?;
         let by_path;
         (by_path, not_touched) =
@@ -643,11 +642,10 @@ fn fix_in_memory(args: &CheckArgs, paths: &CommandPaths) -> Result<FixRun> {
         }
         total += pass;
         passes += 1;
-        last = a;
         if pass == 0 || passes == MAX_FIX_PASSES {
-            break;
+            break a;
         }
-    }
+    };
     let files = originals
         .into_iter()
         .filter_map(|(path, original)| {
