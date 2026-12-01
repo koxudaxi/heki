@@ -683,6 +683,35 @@ fn github_output_never_lets_project_text_start_a_log_line() {
     assert!(text.contains("`x\n::error"), "{text}");
 }
 
+/// A comparison of the whole project reports the files whose reports grew and lists the entries
+/// of the other files that allow more than they match, whichever file each is in.
+#[test]
+fn a_baseline_comparison_lists_the_entries_of_every_file_with_the_regressions() {
+    let p = Project::new("baseline_files");
+    let twice = format!("{BLOCKING}    time.sleep(2)\n");
+    p.write("a.py", BLOCKING)
+        .write("b.py", &twice)
+        .write("c.py", BLOCKING)
+        .write("d.py", BLOCKING);
+    assert_eq!(p.heki(&["--baseline", "b.toml", "--update-baseline"]).0, 0);
+    // `a.py` grows, `b.py` shrinks, `c.py` is fixed, and `d.py` stays.
+    p.write("a.py", &twice)
+        .write("b.py", BLOCKING)
+        .write("c.py", "async def handler():\n    return 1\n");
+    let (code, stdout, stderr) = p.heki(&["--baseline", "b.toml", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(sites(&stdout), ["a.py:4:5", "a.py:5:5"], "{stdout}");
+    let entries: Vec<&str> = (stderr.lines())
+        .filter(|l| l.contains("baseline entry"))
+        .collect();
+    let expected = [
+        "note: baseline entry b.py::handler EFF101 `time.sleep` can shrink 2 -> 1 (`--update-baseline`)",
+        "note: baseline entry c.py::handler EFF101 `time.sleep` can shrink 1 -> 0 (`--update-baseline`)",
+        "note: baseline entry a.py::handler EFF101 `time.sleep` allows 1 site(s), found 2",
+    ];
+    assert_eq!(entries, expected, "{stderr}");
+}
+
 #[test]
 fn ratchet_baselines_listing_one_key_twice_are_rejected() {
     let p = Project::new("baseline_twice");
