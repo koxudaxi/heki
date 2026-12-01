@@ -652,7 +652,13 @@ impl Touched {
     /// excluded.
     fn empty_directories<T, C>(given: &[PathBuf], project: &Project<T, C>) -> Option<String> {
         let analyzed = |dir: &Path| -> bool {
-            let held = |path: &PathBuf| canonical(path).is_ok_and(|p| p.starts_with(dir));
+            // The file's own spelling stays: discovery lists a symbolic link to a file under the
+            // directory that holds the link, and only its directory is resolved.
+            let held = |path: &PathBuf| {
+                let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+                let parent = canonical(parent.unwrap_or(Path::new("."))).ok();
+                parent.is_some_and(|parent| parent.starts_with(dir))
+            };
             (project.files.iter().map(|f| &f.path))
                 .chain(project.errors.iter().map(|e| &e.path))
                 .any(held)

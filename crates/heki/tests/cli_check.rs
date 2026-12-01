@@ -1553,6 +1553,23 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn unmatched_paths_counts_a_file_symlinked_from_outside_the_directory() {
+    let p = Project::new("unmatched_symlinked_files");
+    p.write("shared/a.py", BLOCKING).write("src/.keep", "");
+    std::os::unix::fs::symlink(p.dir.join("shared/a.py"), p.dir.join("src/a.py")).unwrap();
+    let (code, _, stderr) = p.heki(&[
+        "--output-format",
+        "concise",
+        "src",
+        "--unmatched-paths",
+        "error",
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(!stderr.contains("director(ies)"), "{stderr}");
+}
+
 #[test]
 fn unmatched_paths_covers_a_directory_with_no_analyzed_file() {
     let p = touched_project("unmatched_directory");
