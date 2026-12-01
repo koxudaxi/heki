@@ -292,6 +292,57 @@ call-targets = ["pkg.store.load"]
     );
 }
 
+/// A write in a class body at module level of an attribute no target names is the class's, and
+/// a `universe` scopes it as any other write: an object of a universe class is reported under
+/// the class, one of a class outside the universe is not.
+#[test]
+fn a_class_body_write_of_an_unlisted_attribute_in_the_universe_is_the_class() {
+    let p = Project::new("class_bodies_universe");
+    p.write("src/pkg/__init__.py", "")
+        .write(
+            "src/pkg/store.py",
+            r#"class Store:
+    def __init__(self) -> None:
+        self.owner = ""
+
+
+class Cache:
+    def __init__(self) -> None:
+        self.size = 0
+
+
+STORE = Store()
+CACHE = Cache()
+"#,
+        )
+        .write(
+            "src/pkg/body.py",
+            r#"from pkg.store import CACHE, STORE
+
+
+class Settings:
+    STORE.alias = "settings"
+    CACHE.extra = 1
+"#,
+        )
+        .write(
+            "heki.toml",
+            r#"[write-owners-defaults]
+universe = ["pkg.store.Store"]
+unlisted-attributes = "report"
+
+[[write-owners]]
+name = "state"
+targets = ["pkg.store.Store.owner", "pkg.store.Cache.size"]
+allowed-writers = ["pkg.store:*"]
+"#,
+        );
+    assert_eq!(
+        found(&p),
+        vec![d("src/pkg/body.py", 5, 5, "MUT201", "Settings")]
+    );
+}
+
 /// `(line, rule)` of each report of `rules` on `app.py` holding `source`.
 fn rules_on(name: &str, rules: &str, source: &str) -> Vec<(u64, String)> {
     let p = Project::new(name);

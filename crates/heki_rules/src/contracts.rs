@@ -1069,6 +1069,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             ),
             ("exempt-methods", &r.exempt_methods[..]),
             ("allowed-protocols", &r.allowed_protocols[..]),
+            ("universe", &r.universe[..]),
         ];
         add(&mut out, "write-owners", &r.name, &lists);
     }

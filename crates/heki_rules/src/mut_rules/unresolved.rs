@@ -19,7 +19,7 @@ use super::{
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::{Access, Construction, FuncKey, Unresolved};
+use heki_effect::{Access, Construction, FuncKey, Unresolved, WriteKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -42,8 +42,8 @@ pub(super) fn mut205(
     // unknown class, built once per rule.
     let mut every_family: Vec<Option<FxHashSet<String>>> = vec![None; strict.len()];
     // The classes each rule's attributes and `__dict__` keys no target names may be new
-    // members of, by rule and name, found once rather than once per write.
-    let mut unlisted_by_key: FxHashMap<(usize, &str), Option<FxHashSet<String>>> =
+    // members of, by rule, whether a key, and name, found once rather than once per write.
+    let mut unlisted_by_key: FxHashMap<(usize, bool, &str), Option<FxHashSet<String>>> =
         FxHashMap::default();
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
@@ -53,14 +53,10 @@ pub(super) fn mut205(
                     .filter(|t| t.may_write_unresolved(&w.what))
                     .collect();
                 let unlisted = match &w.what {
-                    Unresolved::Receiver(attr)
-                        if hits.is_empty() && rule.reports_unlisted(w.kind) =>
-                    {
-                        unlisted_by_key
-                            .entry((r, attr.as_str()))
-                            .or_insert_with(|| unlisted_key_classes(rule, named, attr))
-                            .as_ref()
-                    }
+                    Unresolved::Receiver(attr) if hits.is_empty() => unlisted_by_key
+                        .entry((r, w.kind == WriteKind::DictDirect, attr.as_str()))
+                        .or_insert_with(|| unlisted_key_classes(rule, named, w.kind, attr))
+                        .as_ref(),
                     _ => None,
                 };
                 if hits.is_empty() && unlisted.is_none()
@@ -198,17 +194,19 @@ pub(super) fn mut205(
 }
 
 /// The classes of `rule`'s targets that the attribute or constant `__dict__` key `key`, written
-/// on an object of unknown class, would be a new member of (`unlisted-attributes`,
-/// `unlisted-dict-keys`): those no `write-owners` target covering them names it for (`named`),
-/// as `MUT201` judges a typed object. `None` when every class has a target naming the key.
+/// on an object of unknown class by a write of `kind`, would be a new member of
+/// (`unlisted-attributes`, `unlisted-dict-keys`): those the rule reports such a write on and no
+/// `write-owners` target covering them names it for (`named`), as `MUT201` judges a typed
+/// object. `None` when there is no such class.
 fn unlisted_key_classes(
     rule: &OwnerRule,
     named: &NamedMembers<'_>,
+    kind: WriteKind,
     key: &str,
 ) -> Option<FxHashSet<String>> {
     let classes: FxHashSet<String> = (rule.targets.iter())
         .flat_map(|t| &t.classes)
-        .filter(|c| !named.names(c, key))
+        .filter(|c| rule.reports_unlisted(kind, c) && !named.names(c, key))
         .cloned()
         .collect();
     (!classes.is_empty()).then_some(classes)

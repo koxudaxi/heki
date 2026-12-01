@@ -25,7 +25,7 @@ use heki_env::HekiConfig;
 use heki_ir::walk::{self, Answer, Budget, FnShape, Join, Sparse, Use, Visit, fixpoint, reach};
 use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::EffectiveEcosystemKb;
-use heki_semantic::mangling;
+use heki_semantic::{ClassInfo, SemanticModel, mangling};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
@@ -3624,23 +3624,36 @@ pub(crate) struct OwnerRule {
     /// target names are reported too.
     report_unlisted_keys: bool,
     /// `unlisted-attributes = "report"`: the attributes of the targets' classes that no target
-    /// names are reported too.
+    /// names are reported too, of the classes of [`Self::universe`] only when it is set
+    /// ([`Self::unlisted_attributes_cover`]).
     report_unlisted_attrs: bool,
     /// `unlisted-attributes = "inventory"`: also the attributes the class body declares and the
     /// class's own initializers set ([`Self::report_unlisted_attrs`] holds too).
     inventory_attrs: bool,
+    /// The classes of `universe` (fqn), when the contract sets it: the only classes whose
+    /// attributes [`Self::report_unlisted_attrs`] judges, and whose own declarations no target
+    /// names are reported ([`universe_declarations`]).
+    universe: Option<FxHashSet<String>>,
 }
 
 impl OwnerRule {
-    /// Whether the contract reports a write of `kind` of a member of its targets' classes that
-    /// no target names: a key written through the namespace (`dict_direct`) with
-    /// `unlisted-dict-keys`, an attribute written any other way with `unlisted-attributes`.
-    fn reports_unlisted(&self, kind: WriteKind) -> bool {
+    /// Whether the contract reports a write of `kind` of a member of `class` (fqn, one of its
+    /// targets' classes) that no target names: a key written through the namespace
+    /// (`dict_direct`) with `unlisted-dict-keys`, an attribute written any other way with
+    /// `unlisted-attributes` ([`Self::unlisted_attributes_cover`]).
+    fn reports_unlisted(&self, kind: WriteKind, class: &str) -> bool {
         if kind == WriteKind::DictDirect {
             self.report_unlisted_keys
         } else {
-            self.report_unlisted_attrs
+            self.unlisted_attributes_cover(class)
         }
+    }
+
+    /// Whether `unlisted-attributes` judges the attributes of `class` (fqn), in its write
+    /// reports and its declaration reports alike: with a `universe`, the classes it holds
+    /// (their subclasses included); without one, every class.
+    fn unlisted_attributes_cover(&self, class: &str) -> bool {
+        self.report_unlisted_attrs && self.universe.as_ref().is_none_or(|u| u.contains(class))
     }
 
     /// What `site` writes of the contract: the targets it hits, or a member of an object of a
@@ -3658,7 +3671,7 @@ impl OwnerRule {
         if !hits.is_empty()
             || site.attr == ITEMS_ATTR
             || site.passed
-            || !self.reports_unlisted(site.kind)
+            || !self.reports_unlisted(site.kind, &site.class_qualname)
             || named.names(&site.class_qualname, &site.attr)
         {
             return hits
@@ -3721,21 +3734,34 @@ impl<'r> NamedMembers<'r> {
 }
 
 /// The names a class body binds, each with its first binding or annotation: the attributes a
-/// class declares itself (`seed: int = 0`, `seed = 0`, `seed: int`), without the methods and
-/// nested classes (a definition binds its name to the function or class it makes) and the
-/// dunder names (`__slots__`, `__doc__`) the interpreter reads.
-fn class_body_names(f: &IrFunction) -> BTreeMap<&str, Span> {
-    let copies = f
-        .blocks
-        .iter()
-        .flat_map(|b| &b.insts)
-        .filter_map(|i| match &i.kind {
-            InstKind::Copy { dst, .. } => f.var_name(*dst).map(|name| (name, i.span)),
-            _ => None,
-        });
+/// class declares itself (`seed: int = 0`, `seed = 0`, `seed: int`, `seed = seed`), without the
+/// methods, nested classes, and imports (they bind their name to the function, class, or module
+/// they make), the names the body declares `global` or `nonlocal` (their assignments bind no
+/// class attribute), and the dunder names (`__slots__`, `__doc__`) the interpreter reads. The bindings
+/// are the class scope's: the IR holds no instruction for `seed = seed`, whose value already
+/// has the name it is bound to.
+fn class_body_names<'f>(f: &'f IrFunction, semantic: &'f SemanticModel) -> BTreeMap<&'f str, Span> {
+    let class = (f.owner_class).and_then(|id| semantic.classes.get(id.0 as usize));
+    let scope = class.and_then(|c| semantic.scopes.get(c.scope.0 as usize));
+    let made = |c: &ClassInfo, name: &str| {
+        c.methods.iter().any(|m| m == name)
+            || (semantic.classes.iter()).any(|n| n.parent_class == Some(c.id) && n.name == name)
+            || (semantic.imports.iter()).any(|i| i.scope == c.scope && i.bound_name == name)
+    };
+    let bound = (class.zip(scope).into_iter())
+        .flat_map(|(c, sc)| {
+            let outside = move |name: &str| {
+                sc.global_decls
+                    .iter()
+                    .chain(&sc.nonlocal_decls)
+                    .any(|n| n == name)
+            };
+            (sc.bindings.iter()).filter(move |b| !made(c, &b.name) && !outside(&b.name))
+        })
+        .map(|b| (b.name.as_str(), b.span));
     let annotated = (f.local_annotations.iter()).map(|a| (a.target.as_str(), a.span));
     let mut out: BTreeMap<&str, Span> = BTreeMap::new();
-    for (name, span) in copies.chain(annotated) {
+    for (name, span) in bound.chain(annotated) {
         let dunder = name.starts_with("__") && name.ends_with("__");
         if name.contains('.') || dunder {
             continue;
@@ -3748,8 +3774,8 @@ fn class_body_names(f: &IrFunction) -> BTreeMap<&str, Span> {
 
 /// `unlisted-attributes = "inventory"`: the attributes the body of a class some targets cover
 /// declares that no `write-owners` target names are `MUT201` writes of the class body, judged
-/// as the writes of the contract are (a class body belongs to the function running the class
-/// statement) and reported at the declaration.
+/// as the writes of the contract are ([`Allowance::judged`]: the code of a class statement the
+/// module body runs is its class's) and reported at the declaration.
 fn inventory_declarations<'c>(
     cx: &CheckContext<'c>,
     rules: &[OwnerRule],
@@ -3762,9 +3788,15 @@ fn inventory_declarations<'c>(
     for unit in cx.units {
         for f in unit.input.ir.functions.iter().filter(|f| f.is_class_body) {
             let class = format!("{}.{}", unit.input.module_name, f.qualname);
-            let declared = class_body_names(f);
+            // The universe reports the declarations of its classes once, whoever runs them.
+            if universe_contract(rules, &class).is_some() {
+                continue;
+            }
+            let declared = class_body_names(f, unit.input.semantic);
             let key = CheckContext::key(unit, f);
-            for (r, rule) in rules.iter().enumerate().filter(|(_, r)| r.inventory_attrs) {
+            let inventories = (rules.iter().enumerate())
+                .filter(|(_, r)| r.inventory_attrs && r.unlisted_attributes_cover(&class));
+            for (r, rule) in inventories {
                 let (judged, _) = rule.allowance.judged_access(cx.decls, &key, 0u64);
                 if rule.allowance.allows(&judged) || !rule.allowance.in_scope(&judged) {
                     continue;
@@ -3809,6 +3841,123 @@ fn inventory_declarations<'c>(
             }
         }
     }
+}
+
+/// The contract that reports the declarations of the universe class `class` no target names,
+/// with its universe: the first whose `universe` holds it and that reports unlisted attributes.
+/// Folded from the defaults table, one universe is every contract's, and a declaration is
+/// reported once.
+fn universe_contract<'r>(
+    rules: &'r [OwnerRule],
+    class: &str,
+) -> Option<(usize, &'r FxHashSet<String>)> {
+    (rules.iter().enumerate()).find_map(|(r, rule)| {
+        let universe = rule.universe.as_ref()?;
+        rule.unlisted_attributes_cover(class)
+            .then_some((r, universe))
+    })
+}
+
+/// Add the `MUT201` report of the attribute `attr` that the universe class `class` declares in
+/// `func`, at `span`, `how` (`in the class body`), under the contract `r`. No writer is judged:
+/// the declaration is reported because no target names it.
+#[allow(clippy::too_many_arguments)]
+fn add_universe_declaration<'c>(
+    cx: &CheckContext<'c>,
+    rules: &[OwnerRule],
+    (path, func, span): (&'c Path, &FuncKey, Span),
+    (r, class, attr, how): (usize, &str, &str, &str),
+    reports: &mut MergedReports<'c, usize>,
+) {
+    let qualname = cx.decls.class_qualname(class).unwrap_or(class);
+    let (text, member) = (format!("{qualname}.{attr}"), format!("{class}.{attr}"));
+    let quoted = format!("`{member}`");
+    let name = Named {
+        target: &text,
+        named: &quoted,
+        rank: 0,
+        contract: r,
+    };
+    reports.add(
+        path,
+        func,
+        span,
+        (r, name),
+        (func.fqn(), span),
+        rules[r].note.as_deref(),
+        || {
+            format!(
+                "`{}` declares `{member}` ({how}), an attribute no target names, of a class in the universe of {}",
+                func.qualname, rules[r].label
+            )
+        },
+        Vec::new,
+    );
+}
+
+/// `universe`: the attributes the class body of a universe class binds that no `write-owners`
+/// target names ([`universe_contract`]).
+fn universe_declarations<'c>(
+    cx: &CheckContext<'c>,
+    rules: &[OwnerRule],
+    named: &NamedMembers<'_>,
+    reports: &mut MergedReports<'c, usize>,
+) {
+    for unit in cx.units {
+        for f in unit.input.ir.functions.iter().filter(|f| f.is_class_body) {
+            let class = format!("{}.{}", unit.input.module_name, f.qualname);
+            let Some((r, _)) = universe_contract(rules, &class) else {
+                continue;
+            };
+            let key = CheckContext::key(unit, f);
+            for (attr, span) in class_body_names(f, unit.input.semantic) {
+                if !named.names(&class, attr) {
+                    let at = (unit.input.path.as_path(), &key, span);
+                    add_universe_declaration(
+                        cx,
+                        rules,
+                        at,
+                        (r, &class, attr, "in the class body"),
+                        reports,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `universe`: an attribute a universe class's own initializer binds on its own instance
+/// (`self.x = v`, `setattr(self, "x", v)`) that no `write-owners` target names
+/// ([`universe_contract`]). A write a callee hands up is the callee's (the initializer of a
+/// base the universe may not hold), and a change of a container the attribute holds declares
+/// nothing. `owner` holds the write (`ProjectIndex::owner_at`): the code of a class statement
+/// is its class's, never an initializer. Whether it reported one.
+fn universe_initializer_write<'c>(
+    cx: &CheckContext<'c>,
+    rules: &[OwnerRule],
+    named: &NamedMembers<'_>,
+    (unit, owner, site): (&'c ModuleUnit<'c>, &FuncKey, &TypedFieldWriteSite),
+    reports: &mut MergedReports<'c, usize>,
+) -> bool {
+    let binds = matches!(site.kind, WriteKind::DirectAttr | WriteKind::SetAttr);
+    if let Some((r, universe)) = universe_contract(rules, &site.class_qualname)
+        && binds
+        && site.via_chain.is_empty()
+        && initializes_itself(cx, owner, universe, site.obj_params)
+        && !named.names(&site.class_qualname, &site.attr)
+    {
+        let at = (unit.input.path.as_path(), owner, site.span);
+        let how = "in its own initializer";
+        add_universe_declaration(
+            cx,
+            rules,
+            at,
+            (r, &site.class_qualname, &site.attr, how),
+            reports,
+        );
+        return true;
+    }
+    false
 }
 
 /// The name a report of the write `site` of the target `t` gives the target ([`matched_name`]):
@@ -4001,11 +4150,14 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
                 "write-owners",
                 index,
             ));
-        let mut forbid_cached = FxHashSet::default();
-        for p in &rule.forbid_cached_property_on {
-            let p = DottedPattern::new(p, "write-owners.forbid-cached-property-on")?;
-            forbid_cached.extend(class_set(cx, &p, &all_classes, Subclasses::Covered));
-        }
+        let forbid_cached = class_patterns(
+            cx,
+            (
+                &rule.forbid_cached_property_on,
+                "write-owners.forbid-cached-property-on",
+            ),
+            &all_classes,
+        )?;
         let unlisted_attributes = mode(
             rule.unlisted_attributes.as_deref(),
             UNLISTED_ATTRIBUTES,
@@ -4033,9 +4185,28 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             )? == "report",
             report_unlisted_attrs: unlisted_attributes != "ignore",
             inventory_attrs: unlisted_attributes == "inventory",
+            universe: (!rule.universe.is_empty())
+                .then(|| {
+                    class_patterns(cx, (&rule.universe, "write-owners.universe"), &all_classes)
+                })
+                .transpose()?,
         });
     }
     Ok(rules)
+}
+
+/// The project classes the class patterns of a contract key name, their subclasses included.
+fn class_patterns(
+    cx: &CheckContext<'_>,
+    (patterns, context): (&[String], &'static str),
+    all: &[ContractClass],
+) -> Result<FxHashSet<String>, RuleConfigError> {
+    let mut out = FxHashSet::default();
+    for p in patterns {
+        let p = DottedPattern::new(p, context)?;
+        out.extend(class_set(cx, &p, all, Subclasses::Covered));
+    }
+    Ok(out)
 }
 
 /// `MUT205`: the writes of a `write-owners` contract with `unresolved = "report"` that heki
@@ -4102,6 +4273,13 @@ pub(crate) fn mut201(
             for site in &s.typed_field_write_sites {
                 let span = site.via_chain.first().map_or(site.span, |h| h.span);
                 let owner = cx.index.owner_at(key, span);
+                let declared = universe_initializer_write(
+                    cx,
+                    &rules,
+                    &named_members,
+                    (unit, owner, site),
+                    &mut reports,
+                );
                 for (r, rule) in rules.iter().enumerate() {
                     // Constructing an object is no write of its owners' state.
                     if rule.allow_fresh && site.construction == Construction::Yes {
@@ -4133,6 +4311,10 @@ pub(crate) fn mut201(
                         };
                         let inventory =
                             rule.inventory_attrs && matches!(written, Written::Unlisted(_));
+                        // The universe reports the declaration once, whoever writes it.
+                        if inventory && declared {
+                            continue;
+                        }
                         let (family, slot) = if inventory {
                             (&no_family, rule.targets.len())
                         } else {
@@ -4271,6 +4453,7 @@ pub(crate) fn mut201(
         }
     }
     inventory_declarations(cx, &rules, &named_members, &mut reports);
+    universe_declarations(cx, &rules, &named_members, &mut reports);
     reports.emit(cx, ("MUT201", "allowed writers"), out, |examples| {
         let owners = |k: &FuncKey| rules.iter().any(|r| r.allowance.names_place(k));
         for (key, path, s) in place_functions(cx, owners) {
