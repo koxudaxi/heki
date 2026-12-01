@@ -6,7 +6,7 @@
 //! command writes no file and exits with 0 once the prompt is printed.
 
 use crate::check::{
-    Touched, baseline_path, check_selectors, fail_on, load_and_index, show_paths, shown_dir,
+    RunBaseline, Touched, check_selectors, fail_on, load_and_index, show_paths, shown_dir,
     shown_errors, shown_text,
 };
 use crate::{CheckArgs, OutputFormat};
@@ -166,16 +166,13 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     )?;
     let (mut diags, withheld) = indexed.diagnose()?;
     let project = &indexed.project;
-    let baseline = baseline_path(&args.analysis, &project.env);
-    if let Some(path) = &baseline {
-        heki_rules::load_baseline(path)?
-            .keep_regressions(&mut diags, &baseline_key(&project.files));
-    }
+    let baseline = RunBaseline::load(args, &project.env)?;
     let touched = Touched::of_run(args, &paths, project)?;
     if let Some(touched) = &touched {
         touched.warn(args.output_format);
-        touched.keep(&mut diags, baseline.is_some());
     }
+    baseline.keep_shown(&mut diags, &baseline_key(&project.files), touched.as_ref())?;
+    let baseline = baseline.path;
     fold_root_causes(&mut diags);
     show_paths(&mut diags);
     let selection = &indexed.selection;
