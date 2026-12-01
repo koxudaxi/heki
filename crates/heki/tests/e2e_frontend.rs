@@ -2134,6 +2134,33 @@ fn dump_commands_report_read_and_syntax_errors() {
     }
 }
 
+#[test]
+fn encoding_declaration_search_follows_physical_line_ends() {
+    let p = Project::new("fe_coding_line_ends");
+    for (style, br) in [("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r")] {
+        // A `coding:` in the body is a string, not a declaration.
+        let body = format!("# header{br}s = \"coding: ascii\"{br}t = \"\u{e9}\"{br}");
+        std::fs::write(p.dir.join(format!("body_{style}.py")), body).unwrap();
+        // The same words on line 2 of a comment-led file declare Latin-1.
+        let declared = format!("# header{br}# coding: latin-1{br}\u{e9} = 1{br}");
+        let declared = declared.replace('\u{e9}', "\u{0}");
+        let mut bytes = declared.into_bytes();
+        let at = bytes.iter().position(|&b| b == 0).unwrap();
+        bytes[at] = 0xe9;
+        std::fs::write(p.dir.join(format!("declared_{style}.py")), bytes).unwrap();
+        let (code, _, stderr) = p.heki(&["dump-semantic", &format!("body_{style}.py")]);
+        assert_eq!(code, 0, "{style}: {stderr}");
+        let (code, stdout, stderr) = p.heki(&["dump-semantic", &format!("declared_{style}.py")]);
+        assert_eq!(code, 0, "{style}: {stderr}");
+        assert!(stdout.contains("\"\u{e9}\""), "{style}: {stdout}");
+        // A declaration on line 1 is honoured in each style.
+        let first = format!("# coding: latin-1{br}x = 1{br}");
+        std::fs::write(p.dir.join(format!("first_{style}.py")), first).unwrap();
+        let (code, _, stderr) = p.heki(&["dump-semantic", &format!("first_{style}.py")]);
+        assert_eq!(code, 0, "{style}: {stderr}");
+    }
+}
+
 // ============================================================================== symtable
 
 /// The corpus is a CPython-verified oracle: `heki dump-semantic` agrees with CPython
