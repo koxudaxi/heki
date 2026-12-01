@@ -549,3 +549,26 @@ fn a_read_no_candidate_can_have_is_one_of_unknown_class() {
         "{found:?}"
     );
 }
+
+/// A dunder name is `object`'s or `type`'s on every class, so a read of one through the classes a
+/// pattern guessed keeps all of them, and the reports of the other reads do not change.
+#[test]
+fn a_dunder_read_through_guessed_classes_keeps_every_class() {
+    let p = project(
+        "lambda_parameter_classes_dunder",
+        "lambda-parameters = [\"Parser\", \"pkg.state.*\"]\n",
+    );
+    let tables = format!(
+        "{TABLES}EXTRA = PassSpec(\"dunder\", run_pass, when=lambda _, state: bool(state.__doc__))\n"
+    );
+    p.write("pkg/tables.py", &tables);
+    let found: Vec<_> = reports(&p).into_iter().filter(|r| r.0 <= 15).collect();
+    assert_eq!(
+        found,
+        vec![
+            read(13, "pkg.host.Parser.results", 3),
+            read(15, "pkg.state.Snapshot.models", 1),
+            read(15, "pkg.state.State.models", 1),
+        ]
+    );
+}

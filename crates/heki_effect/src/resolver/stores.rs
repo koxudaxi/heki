@@ -4278,20 +4278,17 @@ impl ProjectDecls {
             return true;
         }
         let class = self.canonical(class);
-        if self.class(&class).is_none() {
-            return true;
-        }
-        let key = (class.clone(), attr.to_owned());
-        self.kept(&self.attr_candidates, key, || {
-            self.family_may_have_attr(&class, attr)
+        self.class(&class).is_none_or(|decl| {
+            let key = (class.clone(), attr.to_owned());
+            self.kept(&self.attr_candidates, key, || {
+                self.family_may_have_attr(&class, decl, attr)
+            })
         })
     }
 
-    /// [`Self::may_have_attr`] for the canonical project class `class`, walking its family.
-    fn family_may_have_attr(&self, class: &str, attr: &str) -> bool {
-        let Some(decl) = self.class(class) else {
-            return true;
-        };
+    /// [`Self::may_have_attr`] for the canonical project class `class` declared by `decl`,
+    /// walking its family.
+    fn family_may_have_attr(&self, class: &str, decl: &ClassDecl, attr: &str) -> bool {
         // A store through a receiver of no class heki knows may bind the name on any class.
         if self.attr_stored_untyped(attr) {
             return true;
@@ -4321,16 +4318,15 @@ impl ProjectDecls {
         }
         // The family holds every project class along the MROs of its members: one pass over it
         // and over each member's own bases reaches every class an instance may be of.
-        self.instance_family(class).iter().any(|member| {
-            let Some(decl) = self.class(member) else {
-                return false;
-            };
-            gives(member, decl)
-                || decl.bases.iter().any(|base| {
-                    let base = self.canonical(base);
-                    self.class(&base).is_none() && !NAMELESS_BASES.contains(&base.as_str())
-                })
-        })
+        (self.instance_family(class).iter())
+            .filter_map(|m| Some((m, self.class(m)?)))
+            .any(|(member, decl)| {
+                gives(member, decl)
+                    || decl.bases.iter().any(|base| {
+                        let base = self.canonical(base);
+                        self.class(&base).is_none() && !NAMELESS_BASES.contains(&base.as_str())
+                    })
+            })
     }
 
     /// Whether the only stores heki cannot name in instances of the project class `class` are
