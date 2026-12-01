@@ -98,6 +98,11 @@ does.
   facts are computed again; a call site that only moved still updates the positions that other
   files' diagnostics show. Otherwise the callers on the reverse call graph are re-evaluated, and
   so are the files that read a changed declaration.
+- The files an edit affects are re-analyzed in waves (`Workspace::refresh_all`): the next files
+  of the queue are summarized and checked side by side against the state before them, then
+  taken one at a time in the queue's order, each keeping its summary while the re-analyses
+  before it leave the declarations and the modules as they were, and its check while they
+  change nothing another file reads. The index and the reports are those of one file at a time.
 - `crates/heki/tests/lsp_oracle.rs` compares the server with `heki check` after every step of
   an editing session, so the incremental index always equals a full build.
 

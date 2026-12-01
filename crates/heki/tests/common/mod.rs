@@ -156,6 +156,11 @@ impl Drop for Project {
     }
 }
 
+/// The worker threads of a `heki` a test starts: the tests run side by side, and a `--watch` run
+/// re-analyzes files side by side like a server, so their threads together stay near the core
+/// count. A test that needs another count sets `RAYON_NUM_THREADS` on the command afterwards.
+const SPAWN_THREADS: (&str, &str) = ("RAYON_NUM_THREADS", "2");
+
 /// `path` as heki's reports write it: with `/` separators on every platform.
 /// The real `heki` binary, run as from a terminal wherever the tests run: without the variables
 /// that choose `heki check`'s output format (`GITHUB_ACTIONS` is set in CI).
@@ -166,7 +171,8 @@ pub fn heki_command() -> Command {
         .env_remove("GITHUB_ACTIONS")
         .env_remove("HEKI_OUTPUT_FORMAT")
         .env_remove("HEKI_CACHE_DIR")
-        .env("HEKI_NO_CACHE", "true");
+        .env("HEKI_NO_CACHE", "true")
+        .env(SPAWN_THREADS.0, SPAWN_THREADS.1);
     command
 }
 

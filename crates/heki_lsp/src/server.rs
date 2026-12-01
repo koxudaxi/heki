@@ -20,9 +20,10 @@
 //!   open documents, and the work still in flight (`Activity`), which lets a client wait until
 //!   every analysis has been published without timing assumptions.
 //!
-//! Publications are created under the state lock and sent after it; an older publication of a
-//! file that a newer one replaced is dropped (`Backend::send`), so the client always ends with
-//! the newest diagnostics of each file.
+//! Publications are created under the state lock and sent after it, one analysis's after the
+//! other's in the order the analyses ran (`Backend::blocking`), so the client receives the same
+//! sequence whatever the time each analysis takes, and ends with the newest diagnostics of each
+//! file.
 
 use crate::convert;
 use crate::engine::{CONFIG_FILES, Selectors, Source, Workspace};
@@ -84,10 +85,6 @@ struct State {
     deleted: FxHashSet<PathBuf>,
     /// Debounce tokens per document.
     generation: FxHashMap<PathBuf, u64>,
-    /// The latest publication created for each file (`Publish::seq`): an older one that has
-    /// not gone out yet is dropped, so the client ends with the newest diagnostics.
-    latest_publication: FxHashMap<PathBuf, u64>,
-    publications: u64,
 }
 
 /// The diagnostics last published for a file, and the version of the document they were
@@ -113,7 +110,8 @@ struct Activity {
     /// Analyses run one at a time, in the order of the messages that asked for them (see
     /// `Backend::blocking`).
     turn: Arc<tokio::sync::Mutex<()>>,
-    /// Publications go out one at a time (see `Backend::send`).
+    /// Publications go out one batch at a time, in the order the analyses that made them ran
+    /// (see `Backend::blocking`).
     gate: tokio::sync::Mutex<()>,
 }
 
@@ -135,9 +133,8 @@ impl Drop for Work {
 
 /// One `publishDiagnostics` notification.
 struct Publish {
-    /// The file it is for, and its place among the publications created (`State::stamp`).
+    /// The file it is for.
     path: PathBuf,
-    seq: u64,
     uri: Url,
     diagnostics: Vec<tower_lsp::lsp_types::Diagnostic>,
     version: Option<i32>,
@@ -198,14 +195,6 @@ impl State {
         }
     }
 
-    /// The sequence number of a new publication for `path`, now its latest.
-    fn stamp(&mut self, path: &Path) -> u64 {
-        self.publications += 1;
-        self.latest_publication
-            .insert(path.to_path_buf(), self.publications);
-        self.publications
-    }
-
     fn uri_of(&self, path: &Path) -> Option<Url> {
         match self.docs.get(path) {
             Some(d) => Some(d.uri.clone()),
@@ -236,7 +225,6 @@ impl State {
             .insert(path.to_path_buf(), Published { version, diags });
         Some(Publish {
             path: path.to_path_buf(),
-            seq: self.stamp(path),
             uri,
             diagnostics: lsp,
             version,
@@ -322,7 +310,6 @@ impl State {
         Some(Publish {
             uri: self.uri_of(path)?,
             path: path.to_path_buf(),
-            seq: self.stamp(path),
             diagnostics: Vec::new(),
             version: None,
         })
@@ -503,7 +490,6 @@ impl State {
         }
         self.diags.remove(path);
         pubs.push(Publish {
-            seq: self.stamp(path),
             path: path.to_path_buf(),
             uri,
             diagnostics: Vec::new(),
@@ -579,13 +565,14 @@ impl Backend {
         }
     }
 
-    /// Log `errors` and send `pubs`. Publications are created under the state lock but sent
-    /// after it, so one gate sends them one at a time and drops any that a newer publication
-    /// of the same file replaced: the client ends with the newest diagnostics of each file.
+    /// Log `errors` and send `pubs` through the `gate` [`Self::blocking`] took for them. A
+    /// file published twice in one batch (re-analyzed again after the files it affected) goes
+    /// out once, with its latest diagnostics; a later batch goes out later, so the client ends
+    /// with the newest diagnostics of each file.
     async fn send(
         work: &Work,
         client: &Client,
-        state: &Mutex<State>,
+        gate: tokio::sync::MutexGuard<'_, ()>,
         pubs: Vec<Publish>,
         errors: Vec<String>,
     ) {
@@ -594,39 +581,43 @@ impl Backend {
                 .log_message(MessageType::WARNING, format!("heki: {e}"))
                 .await;
         }
-        let _gate = work.0.gate.lock().await;
-        let current = |p: &Publish| lock(state).latest_publication.get(&p.path) == Some(&p.seq);
-        for p in pubs.into_iter().filter(current) {
+        let latest: FxHashMap<PathBuf, usize> = (pubs.iter().enumerate())
+            .map(|(i, p)| (p.path.clone(), i))
+            .collect();
+        for (_, p) in (pubs.into_iter().enumerate()).filter(|(i, p)| latest[&p.path] == *i) {
             client
                 .publish_diagnostics(p.uri, p.diagnostics, p.version)
                 .await;
             work.0.published.fetch_add(1, Ordering::SeqCst);
         }
+        drop(gate);
     }
 
     /// Run the analysis `f` on the state in a blocking task, once the analyses asked for before
-    /// it have run. A panic in `f` yields `T::default()` (nothing to publish).
+    /// it have run. A panic in `f` yields `T::default()` (nothing to publish). Returns its
+    /// result and the gate its publications go out through ([`Self::send`]).
     ///
     /// Each analysis leaves the index the next one reads, and the files it affects wait for a
     /// save, so the order of the analyses decides what is published: a document opened after a
     /// module it imports has to be analyzed after that module entered the index. The blocking
     /// pool takes the state lock in no particular order; the turn is a fair lock that a handler
     /// queues for before its first other `await`, and handlers are first polled in message order
-    /// (a debounced edit queues when its delay ends). The blocking task holds the turn until `f`
-    /// returns.
-    async fn blocking<T: Default + Send + 'static>(
-        work: &Work,
+    /// (a debounced edit queues when its delay ends). The turn is held until `f` has returned
+    /// and the handler has queued for the gate, also a fair lock, so batches go out in the order
+    /// the analyses ran, whatever the time each takes to send.
+    async fn blocking<'w, T: Default + Send + 'static>(
+        work: &'w Work,
         state: &Arc<Mutex<State>>,
         f: impl FnOnce(&mut State) -> T + Send + 'static,
-    ) -> T {
+    ) -> (T, tokio::sync::MutexGuard<'w, ()>) {
         let turn = Arc::clone(&work.0.turn).lock_owned().await;
         let state = Arc::clone(state);
-        tokio::task::spawn_blocking(move || {
-            let _turn = turn;
-            f(&mut lock(&state))
-        })
-        .await
-        .unwrap_or_default()
+        let out = tokio::task::spawn_blocking(move || f(&mut lock(&state)))
+            .await
+            .unwrap_or_default();
+        let gate = work.0.gate.lock().await;
+        drop(turn);
+        (out, gate)
     }
 
     /// `heki/stats`: engine counters plus whether the index is ready, how many documents are
@@ -724,7 +715,7 @@ impl LanguageServer for Backend {
             });
         }
         let started = Instant::now();
-        let (pubs, errors, indexed) = Self::blocking(&work, &self.state, State::load).await;
+        let ((pubs, errors, indexed), gate) = Self::blocking(&work, &self.state, State::load).await;
         if let Some(n) = indexed {
             self.client
                 .log_message(
@@ -736,7 +727,7 @@ impl LanguageServer for Backend {
                 )
                 .await;
         }
-        Self::send(&work, &self.client, &self.state, pubs, errors).await;
+        Self::send(&work, &self.client, gate, pubs, errors).await;
     }
 
     async fn shutdown(&self) -> RpcResult<()> {
@@ -759,7 +750,7 @@ impl LanguageServer for Backend {
                 version: params.text_document.version,
             },
         );
-        let (pubs, errors) = Self::blocking(&work, &self.state, move |st| {
+        let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
             let text = st.docs.get(&path).map(|d| d.text.clone());
             let (p, e) = text
                 .map(|text| st.reanalyze(&path, &text))
@@ -767,7 +758,7 @@ impl LanguageServer for Backend {
             (p.into_iter().collect(), e.into_iter().collect())
         })
         .await;
-        Self::send(&work, &self.client, &self.state, pubs, errors).await;
+        Self::send(&work, &self.client, gate, pubs, errors).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
@@ -795,7 +786,7 @@ impl LanguageServer for Backend {
         let client = self.client.clone();
         tokio::spawn(async move {
             tokio::time::sleep(DEBOUNCE).await;
-            let (pubs, errors) = Self::blocking(&work, &state, move |st| {
+            let ((pubs, errors), gate) = Self::blocking(&work, &state, move |st| {
                 if st.generation.get(&path) != Some(&generation) {
                     return (Vec::new(), Vec::new());
                 }
@@ -806,7 +797,7 @@ impl LanguageServer for Backend {
                 (p.into_iter().collect(), e.into_iter().collect())
             })
             .await;
-            Self::send(&work, &client, &state, pubs, errors).await;
+            Self::send(&work, &client, gate, pubs, errors).await;
         });
     }
 
@@ -823,7 +814,7 @@ impl LanguageServer for Backend {
                 doc.text = text;
             }
         }
-        let (pubs, errors) = Self::blocking(&work, &self.state, move |st| {
+        let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
             if st.layout_changed() {
                 let (pubs, errors, _) = st.load();
                 return (pubs, errors);
@@ -840,16 +831,16 @@ impl LanguageServer for Backend {
             (pubs, errors)
         })
         .await;
-        Self::send(&work, &self.client, &self.state, pubs, errors).await;
+        Self::send(&work, &self.client, gate, pubs, errors).await;
     }
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         let work = Work::start(&self.activity);
-        let (pubs, errors) = Self::blocking(&work, &self.state, move |st| {
+        let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
             st.files_changed(params.changes)
         })
         .await;
-        Self::send(&work, &self.client, &self.state, pubs, errors).await;
+        Self::send(&work, &self.client, gate, pubs, errors).await;
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
@@ -859,9 +850,9 @@ impl LanguageServer for Backend {
         };
         let closed = lock(&self.state).docs.remove(&path).map(|d| d.text);
         let uri = params.text_document.uri;
-        let (pubs, errors) =
+        let ((pubs, errors), gate) =
             Self::blocking(&work, &self.state, move |st| st.closed(&path, uri, closed)).await;
-        Self::send(&work, &self.client, &self.state, pubs, errors).await;
+        Self::send(&work, &self.client, gate, pubs, errors).await;
     }
 
     async fn code_action(&self, params: CodeActionParams) -> RpcResult<Option<CodeActionResponse>> {

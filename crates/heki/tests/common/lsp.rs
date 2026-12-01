@@ -29,6 +29,10 @@ pub struct Lsp {
     pub latest: BTreeMap<String, Vec<Value>>,
 }
 
+/// The worker threads of a server a test starts: the tests run side by side, each with its own
+/// server re-analyzing files side by side, so their threads together stay near the core count.
+const SERVER_THREADS: (&str, &str) = ("RAYON_NUM_THREADS", "2");
+
 impl Lsp {
     /// Start `heki <args>`, a `server` command, with `--heuristic` after the command (as
     /// `Project::check` passes it; `--no-heuristic` in `args` turns it off again).
@@ -36,14 +40,15 @@ impl Lsp {
         Self::start_with_env(dir, args, &[])
     }
 
-    /// [`Lsp::start`] with the environment variables `env` set for the server.
+    /// [`Lsp::start`] with the environment variables `env` set for the server, after
+    /// [`SERVER_THREADS`].
     pub fn start_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Self {
         let (command, options) = args.split_first().expect("a server command");
         let mut child = Command::new(env!("CARGO_BIN_EXE_heki"))
             .arg(command)
             .arg("--heuristic")
             .args(options)
-            .envs(env.iter().copied())
+            .envs(std::iter::once(SERVER_THREADS).chain(env.iter().copied()))
             .current_dir(dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
