@@ -9821,7 +9821,9 @@ opaque_to_layer3 = true
 # fsspec for the object stores), an in-memory buffer (`io.StringIO` / `io.BytesIO`) is parsed
 # without I/O. `read_hdf` / `read_spss` take local paths only; `read_sas` is not listed as
 # reading URLs. A reader of URLs is not established to touch the file system for a source heki
-# cannot evaluate, which may be a URL (`emits = "may-avoid-the-file-system"`).
+# cannot evaluate, which may be a URL (`emits = "may-avoid-the-file-system"`), and neither is
+# `read_sas` for a source heki does not establish as a path (a string or a path object), which
+# may be a buffer in memory.
 
 [[entries]]
 symbol = "pandas.read_csv"
@@ -9941,8 +9943,11 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "pandas.read_sas"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 cases = [
     { arg = 0, param = "filepath_or_buffer", instance_of = ["io.StringIO", "io.BytesIO"], effects = [] },
+    { arg = 0, param = "filepath_or_buffer", names_file = true, emits = "always" },
+    { arg = 0, param = "filepath_or_buffer", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], emits = "always" },
 ]
 opaque_to_layer3 = true
 
@@ -10083,21 +10088,29 @@ opaque_to_layer3 = true
 
 # --- Data: torch serialization ---
 # `torch.load(f)` / `torch.save(obj, f)` read and write the file `f` names (EFF105, opt-in); an
-# in-memory buffer is read or written without I/O.
+# in-memory buffer is read or written without I/O. Only an `f` heki establishes as a path (a
+# string or a path object) is a file on every call; any other file object may be a buffer
+# (`emits = "may-avoid-the-file-system"`).
 
 [[entries]]
 symbol = "torch.load"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 cases = [
     { arg = 0, param = "f", instance_of = ["io.BytesIO"], effects = [] },
+    { arg = 0, param = "f", names_file = true, emits = "always" },
+    { arg = 0, param = "f", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], emits = "always" },
 ]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "torch.save"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 cases = [
     { arg = 1, param = "f", instance_of = ["io.BytesIO"], effects = [] },
+    { arg = 1, param = "f", names_file = true, emits = "always" },
+    { arg = 1, param = "f", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], emits = "always" },
 ]
 opaque_to_layer3 = true
 

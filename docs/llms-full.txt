@@ -8225,6 +8225,10 @@ Exact claims hold in every run consistent with eight assumptions:
   connection waits only when heki establishes that it was opened on a file. So is loguru's
   `logger.add`: a sink opens a file on every call only when heki establishes a path (a string or
   a path object), as a function, a lambda, or a stream of a class heki does not know opens none.
+  So are the calls that take a path or a file object (`zipfile.ZipFile`, `torch.load`,
+  `torch.save`, `pandas.read_sas`): they touch the file system on every call only when heki
+  establishes a path, as a file object of a class heki does not know may be a buffer in memory,
+  and so do the reads and writes of the members of an archive only when it was opened on one.
   In the same way, an
   argument selects none of the cases of its call's catalog entry unless heki establishes
   otherwise, so the call has the entry's own effects: `open(name)` opens a path, not a file

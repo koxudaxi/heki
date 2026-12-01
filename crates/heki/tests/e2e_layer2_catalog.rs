@@ -5102,8 +5102,19 @@ fn numpy_r_and_c_concatenations_accumulate() {
     );
 }
 
-const ZIP: &str = r#"import io
+/// Files that open zip archives and load or save torch and SAS data over paths, buffers, and
+/// file objects heki cannot type.
+const FILES_OR_FILE_OBJECTS: [(&str, &str); 4] = [
+    (
+        "app.py",
+        r#"import io
+import typing
 import zipfile
+from pathlib import Path
+
+from archives import first_member
+
+ARCHIVE = "a.zip"
 
 
 async def tp_path():
@@ -5123,24 +5134,348 @@ async def tp_buffer_extracted(data: bytes):
 
 async def tp_unknown_file(f):
     return zipfile.ZipFile(f).namelist()
-"#;
 
-/// An archive over a path opens and reads the file; one over an `io.BytesIO` buffer is in
-/// memory until its members are extracted; a file object heki cannot type may be a file.
+
+async def tp_upload(upload):
+    with zipfile.ZipFile(upload.file) as zf:
+        return zf.read("a.txt")
+
+
+async def tp_binary_io(f: typing.BinaryIO):
+    zf = zipfile.ZipFile(file=f)
+    zf.testzip()
+
+
+async def tp_path_or_file(upload, use_upload):
+    src = ARCHIVE
+    if use_upload:
+        src = upload.file
+    zipfile.ZipFile(src).open("x")
+
+
+async def tp_archive_given(zf: zipfile.ZipFile):
+    zf.extractall("out")
+    zf.read("x")
+
+
+async def tp_path_members(path: str):
+    zf = zipfile.ZipFile(path, "a")
+    zf.writestr("y", b"")
+    zf.testzip()
+    zf.open("x")
+    zf.extract("x")
+    zf.write("local.txt")
+
+
+async def tp_constant_and_path_object():
+    zipfile.ZipFile(ARCHIVE).read("x")
+    zipfile.ZipFile(Path("b.zip")).read("x")
+    zipfile.ZipFile(file=Path("c.zip"))
+
+
+async def tn_buffer_keyword(data: bytes):
+    zipfile.ZipFile(file=io.BytesIO(data)).read("x")
+
+
+async def tp_helper_path():
+    first_member("a.zip")
+
+
+async def tp_helper_upload(upload):
+    first_member(upload.file)
+
+
+async def tp_path_or_binary(src: str | typing.BinaryIO):
+    zipfile.ZipFile(src).read("x")
+"#,
+    ),
+    (
+        "archives.py",
+        r#"import zipfile
+
+
+def first_member(src):
+    return zipfile.ZipFile(src).read("x")
+"#,
+    ),
+    (
+        "models.py",
+        r#"import io
+from pathlib import Path
+
+import torch
+
+
+async def tp_load_path(path: str):
+    torch.load(path)
+
+
+async def tp_load_unknown(f):
+    torch.load(f)
+
+
+async def tp_load_upload(upload):
+    torch.load(upload.file)
+
+
+async def tn_load_buffer(data: bytes):
+    torch.load(io.BytesIO(data))
+
+
+async def tp_save(model, f, path: Path):
+    torch.save(model, f)
+    torch.save(model, path)
+    torch.save(model, "m.pt")
+    torch.save(model, f=io.BytesIO())
+"#,
+    ),
+    (
+        "tables.py",
+        r#"import io
+
+import pandas as pd
+
+
+async def tp_sas(path: str, upload, data: bytes):
+    pd.read_sas(path)
+    pd.read_sas(upload.file)
+    pd.read_sas(io.BytesIO(data))
+    pd.read_sas("a.sas7bdat")
+"#,
+    ),
+];
+
+/// `(path, line, certainty, qualname, target)` of every report `heki check` with `rules` gives
+/// on `files`, sorted.
+fn check_files_certainties(
+    name: &str,
+    files: &[(&str, &str)],
+    rules: &str,
+) -> Vec<(String, u64, String, String, String)> {
+    let p = Project::new(name);
+    for (rel, source) in files {
+        p.write(rel, source);
+    }
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", rules]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut out: Vec<_> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+                d["qualname"].as_str().unwrap().to_owned(),
+                d["target"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn certain(
+    path: &str,
+    line: u64,
+    certainty: &str,
+    qualname: &str,
+    target: &str,
+) -> (String, u64, String, String, String) {
+    (
+        path.into(),
+        line,
+        certainty.into(),
+        qualname.into(),
+        target.into(),
+    )
+}
+
+/// An archive over a path, and its members, touch the file system on every call; one over an
+/// `io.BytesIO` buffer is in memory until its members are extracted; one over any other file
+/// object, or one heki cannot place, may be in memory, which only a heuristic report states.
+/// What a parameter holds is the caller's to choose, so a call given one is heuristic also where
+/// its annotation names a path. Loading or saving torch data and reading SAS data take a path or
+/// a file object the same way.
 #[test]
-fn zip_archives_touch_the_file_system_only_over_a_file() {
+fn files_are_touched_on_every_call_only_through_a_path() {
     assert_eq!(
-        check("l2_zip", "app.py", ZIP, "EFF105"),
+        check_files_certainties("l2_zip", &FILES_OR_FILE_OBJECTS, "EFF105"),
         vec![
-            d(6, "EFF105", "tp_path", "zipfile.ZipFile"),
-            d(7, "EFF105", "tp_path", "zipfile.ZipFile.read"),
-            d(
-                17,
-                "EFF105",
+            certain("app.py", 12, "exact", "tp_path", "zipfile.ZipFile"),
+            certain("app.py", 13, "exact", "tp_path", "zipfile.ZipFile.read"),
+            certain(
+                "app.py",
+                23,
+                "exact",
                 "tp_buffer_extracted",
                 "zipfile.ZipFile.extractall"
             ),
-            d(21, "EFF105", "tp_unknown_file", "zipfile.ZipFile"),
+            certain(
+                "app.py",
+                27,
+                "heuristic",
+                "tp_unknown_file",
+                "zipfile.ZipFile"
+            ),
+            certain("app.py", 31, "heuristic", "tp_upload", "zipfile.ZipFile"),
+            certain(
+                "app.py",
+                32,
+                "heuristic",
+                "tp_upload",
+                "zipfile.ZipFile.read"
+            ),
+            certain("app.py", 36, "heuristic", "tp_binary_io", "zipfile.ZipFile"),
+            certain(
+                "app.py",
+                37,
+                "heuristic",
+                "tp_binary_io",
+                "zipfile.ZipFile.testzip"
+            ),
+            certain(
+                "app.py",
+                44,
+                "heuristic",
+                "tp_path_or_file",
+                "zipfile.ZipFile"
+            ),
+            certain(
+                "app.py",
+                44,
+                "heuristic",
+                "tp_path_or_file",
+                "zipfile.ZipFile.open"
+            ),
+            certain(
+                "app.py",
+                48,
+                "exact",
+                "tp_archive_given",
+                "zipfile.ZipFile.extractall"
+            ),
+            certain(
+                "app.py",
+                49,
+                "heuristic",
+                "tp_archive_given",
+                "zipfile.ZipFile.read"
+            ),
+            certain(
+                "app.py",
+                53,
+                "heuristic",
+                "tp_path_members",
+                "zipfile.ZipFile"
+            ),
+            certain(
+                "app.py",
+                54,
+                "exact",
+                "tp_path_members",
+                "zipfile.ZipFile.writestr"
+            ),
+            certain(
+                "app.py",
+                55,
+                "exact",
+                "tp_path_members",
+                "zipfile.ZipFile.testzip"
+            ),
+            certain(
+                "app.py",
+                56,
+                "exact",
+                "tp_path_members",
+                "zipfile.ZipFile.open"
+            ),
+            certain(
+                "app.py",
+                57,
+                "exact",
+                "tp_path_members",
+                "zipfile.ZipFile.extract"
+            ),
+            certain(
+                "app.py",
+                58,
+                "exact",
+                "tp_path_members",
+                "zipfile.ZipFile.write"
+            ),
+            certain(
+                "app.py",
+                62,
+                "exact",
+                "tp_constant_and_path_object",
+                "zipfile.ZipFile"
+            ),
+            certain(
+                "app.py",
+                62,
+                "exact",
+                "tp_constant_and_path_object",
+                "zipfile.ZipFile.read"
+            ),
+            certain(
+                "app.py",
+                63,
+                "exact",
+                "tp_constant_and_path_object",
+                "zipfile.ZipFile"
+            ),
+            certain(
+                "app.py",
+                63,
+                "exact",
+                "tp_constant_and_path_object",
+                "zipfile.ZipFile.read"
+            ),
+            certain(
+                "app.py",
+                64,
+                "exact",
+                "tp_constant_and_path_object",
+                "zipfile.ZipFile"
+            ),
+            certain("app.py", 72, "exact", "tp_helper_path", "zipfile.ZipFile"),
+            certain(
+                "app.py",
+                76,
+                "heuristic",
+                "tp_helper_upload",
+                "zipfile.ZipFile.read"
+            ),
+            certain(
+                "app.py",
+                80,
+                "heuristic",
+                "tp_path_or_binary",
+                "zipfile.ZipFile"
+            ),
+            certain(
+                "app.py",
+                80,
+                "heuristic",
+                "tp_path_or_binary",
+                "zipfile.ZipFile.read"
+            ),
+            certain("models.py", 8, "heuristic", "tp_load_path", "torch.load"),
+            certain(
+                "models.py",
+                12,
+                "heuristic",
+                "tp_load_unknown",
+                "torch.load"
+            ),
+            certain("models.py", 16, "heuristic", "tp_load_upload", "torch.load"),
+            certain("models.py", 24, "heuristic", "tp_save", "torch.save"),
+            certain("models.py", 25, "heuristic", "tp_save", "torch.save"),
+            certain("models.py", 26, "exact", "tp_save", "torch.save"),
+            certain("tables.py", 7, "heuristic", "tp_sas", "pandas.read_sas"),
+            certain("tables.py", 8, "heuristic", "tp_sas", "pandas.read_sas"),
+            certain("tables.py", 10, "exact", "tp_sas", "pandas.read_sas"),
         ]
     );
 }

@@ -3252,6 +3252,37 @@ mod tests {
     ];
 
     /// The source of a reader is a URL to download (`effects`) or a buffer to parse.
+    /// The classes of a value that is a path, not a file object.
+    const PATH_CLASSES: &[&str] = &[
+        "builtins.str",
+        "pathlib.Path",
+        "pathlib.PosixPath",
+        "pathlib.WindowsPath",
+    ];
+
+    /// The cases of an argument that is a path or a file object where heki establishes a path
+    /// (a `names_file` value, a string, or a path object): only these touch the file system on
+    /// every call, any other file object may be a buffer in memory.
+    fn path_cases(arg: u8, param: &str, return_type: Option<&str>) -> [ArgCase; 2] {
+        let opens = |case: ArgCase| ArgCase {
+            arg: Some(arg),
+            param: Some(param.into()),
+            emits: Some(Emits::Always),
+            return_type: return_type.map(Into::into),
+            ..case
+        };
+        [
+            opens(ArgCase {
+                names_file: true,
+                ..ArgCase::default()
+            }),
+            opens(ArgCase {
+                instance_of: s(PATH_CLASSES),
+                ..ArgCase::default()
+            }),
+        ]
+    }
+
     fn source_case(param: &str, url: bool) -> ArgCase {
         ArgCase {
             arg: Some(0),
@@ -3770,6 +3801,8 @@ mod tests {
     const FAST_ACQUIRE_LOCK: &str = "anyio.Lock(fast_acquire=True)";
     /// A zip archive over an `io.BytesIO` buffer, whose members are in memory.
     const ZIP_BUFFER: &str = "zipfile.ZipFile(io.BytesIO)";
+    /// A zip archive over a path heki establishes, whose members are in the file.
+    const ZIP_PATH: &str = "zipfile.ZipFile(path)";
     const FAST_ACQUIRE_SEMAPHORE: &str = "anyio.Semaphore(fast_acquire=True)";
 
     /// The AnyIO awaits that check for cancellation; `to_thread.run_sync` and its siblings carry
@@ -5815,7 +5848,10 @@ mod tests {
             (
                 s(&["zipfile.ZipFile"]),
                 EcosystemEntry {
-                    cases: vec![in_memory("file", &["io.BytesIO"], Some(ZIP_BUFFER))],
+                    cases: [in_memory("file", &["io.BytesIO"], Some(ZIP_BUFFER))]
+                        .into_iter()
+                        .chain(path_cases(0, "file", Some(ZIP_PATH)))
+                        .collect(),
                     exit_suppresses: Some(false),
                     ..entry(&[BlockingFs])
                 },
@@ -5906,18 +5942,21 @@ mod tests {
                 returning("builtins.str", entry(&[])),
             ),
         ];
-        // The buffer's members are the archive's, under their own names.
+        // The members of the archives over a buffer and over a path are the archive's, under
+        // their own names.
         for method in zip_members.into_iter().chain(zip_disk) {
-            let effects: &[ExecEffectKind] = if zip_disk.contains(&method) {
-                &[BlockingFs]
-            } else {
-                &[]
-            };
-            let e = EcosystemEntry {
-                return_type: (method == "read").then(|| "builtins.bytes".into()),
-                ..entry(effects)
-            };
-            out.push((vec![format!("{ZIP_BUFFER}.{method}")], e));
+            for (class, in_memory) in [(ZIP_BUFFER, true), (ZIP_PATH, false)] {
+                let effects: &[ExecEffectKind] = if in_memory && !zip_disk.contains(&method) {
+                    &[]
+                } else {
+                    &[BlockingFs]
+                };
+                let e = EcosystemEntry {
+                    return_type: (method == "read").then(|| "builtins.bytes".into()),
+                    ..entry(effects)
+                };
+                out.push((vec![format!("{class}.{method}")], e));
+            }
         }
         for logger in ["loguru.logger", "loguru._logger.Logger"] {
             out.push((with_prefix(logger, LOG_LEVELS), excluded.clone()));
@@ -5932,32 +5971,13 @@ mod tests {
                 "logging.Handler",
                 "logging.StreamHandler",
             ];
-            // Only a sink heki establishes as a path opens the file on every call.
-            let opens = |case: ArgCase| ArgCase {
-                arg: Some(0),
-                param: Some("sink".into()),
-                emits: Some(Emits::Always),
-                ..case
-            };
             out.push((
                 s(&[&format!("{logger}.add")]),
                 EcosystemEntry {
-                    cases: vec![
-                        in_memory("sink", &streams, None),
-                        opens(ArgCase {
-                            names_file: true,
-                            ..ArgCase::default()
-                        }),
-                        opens(ArgCase {
-                            instance_of: s(&[
-                                "builtins.str",
-                                "pathlib.Path",
-                                "pathlib.PosixPath",
-                                "pathlib.WindowsPath",
-                            ]),
-                            ..ArgCase::default()
-                        }),
-                    ],
+                    cases: [in_memory("sink", &streams, None)]
+                        .into_iter()
+                        .chain(path_cases(0, "sink", None))
+                        .collect(),
                     ..entry(&[BlockingFs])
                 },
             ));
@@ -6101,11 +6121,23 @@ mod tests {
             ),
             (
                 s(&["torch.load"]),
-                with_cases(vec![buffer(0)], entry(&[BlockingFs])),
+                with_cases(
+                    [buffer(0)]
+                        .into_iter()
+                        .chain(path_cases(0, "f", None))
+                        .collect(),
+                    entry(&[BlockingFs]),
+                ),
             ),
             (
                 s(&["torch.save"]),
-                with_cases(vec![buffer(1)], entry(&[BlockingFs])),
+                with_cases(
+                    [buffer(1)]
+                        .into_iter()
+                        .chain(path_cases(1, "f", None))
+                        .collect(),
+                    entry(&[BlockingFs]),
+                ),
             ),
             (
                 // Local paths only.
@@ -6115,7 +6147,10 @@ mod tests {
             (
                 s(&["pandas.read_sas"]),
                 with_cases(
-                    vec![source_case("filepath_or_buffer", false)],
+                    [source_case("filepath_or_buffer", false)]
+                        .into_iter()
+                        .chain(path_cases(0, "filepath_or_buffer", None))
+                        .collect(),
                     entry(&[BlockingFs]),
                 ),
             ),
@@ -6603,6 +6638,14 @@ mod tests {
                     "pathlib.Path.is_junction",
                     "loguru.logger.add",
                     "loguru._logger.Logger.add",
+                    "zipfile.ZipFile",
+                    "zipfile.ZipFile.read",
+                    "zipfile.ZipFile.open",
+                    "zipfile.ZipFile.writestr",
+                    "zipfile.ZipFile.testzip",
+                    "torch.load",
+                    "torch.save",
+                    "pandas.read_sas",
                 ]
                 .contains(&symbol)
                 || symbol.starts_with("psutil.")
@@ -7283,8 +7326,10 @@ mod tests {
                             })
                     })
                     .or_else(|| {
-                        let method = symbol.strip_prefix(&format!("{ZIP_BUFFER}."))?;
-                        Some(format!("zipfile.ZipFile.{method}"))
+                        [ZIP_BUFFER, ZIP_PATH].iter().find_map(|class| {
+                            let method = symbol.strip_prefix(&format!("{class}."))?;
+                            Some(format!("zipfile.ZipFile.{method}"))
+                        })
                     });
                 let writes_in_order = ORDERED_OUTPUTS
                     .iter()
