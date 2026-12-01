@@ -142,6 +142,28 @@ fn diff_previews_without_writing() {
     assert_eq!((code, stdout.as_str()), (0, ""));
 }
 
+/// A `--fix` run that has nothing to apply reports what a plain `check` reports.
+#[test]
+fn fix_without_applicable_fixes_reports_as_check_does() {
+    let p = Project::new("fix_nothing");
+    p.write(
+        "a.py",
+        "from functools import cached_property\n\n\nclass Cart:\n    def __init__(self):\n        self.items = []\n\n    @cached_property\n    def total(self):\n        return len(self.items)\n\n    def drop(self):\n        del self.items\n",
+    );
+    for format in ["full", "json"] {
+        let (code, stdout, stderr) = p.check(&["--select", "MUT101", "--output-format", format]);
+        assert_eq!(code, 1, "{stderr}");
+        assert!(stdout.contains("MUT101"), "{stdout}");
+        let (fix_code, fix_stdout, fix_stderr) =
+            p.check(&["--fix", "--select", "MUT101", "--output-format", format]);
+        assert_eq!((fix_code, &fix_stdout), (code, &stdout));
+        assert!(
+            fix_stderr.contains("Fixed 0 issue(s) in 0 file(s)."),
+            "{fix_stderr}"
+        );
+    }
+}
+
 /// `--touched` fixes, previews, and fails on only the reports it shows.
 #[test]
 fn touched_runs_fix_only_the_reports_they_show() {
@@ -304,6 +326,32 @@ fn snapshot_write_and_mut103_regressions() {
     assert_eq!(p.check(&["--extend-select", "MUT103"]).0, 2);
     p.write(".heki-summary-snapshot.json", "not json");
     assert_eq!(p.check(&["--extend-select", "MUT103"]).0, 2);
+}
+
+#[test]
+fn touched_snapshot_under_its_own_name_selects_every_report() {
+    let p = Project::new("touched_snapshot");
+    let before = "def add(items, x):\n    return items + [x]\n";
+    let after = "def add(items, x):\n    items.append(x)\n    return items\n";
+    // The default name and a name of its own gate the same way.
+    for (name, named) in [
+        (".heki-summary-snapshot.json", None),
+        ("contract.json", Some(["--snapshot", "contract.json"])),
+    ] {
+        p.write("pkg/__init__.py", "").write("pkg/api.py", before);
+        let snapshot = p.heki(&["snapshot"]).1;
+        p.write(name, &snapshot);
+        p.write("pkg/api.py", after);
+        let check = |touched: &str| {
+            let mut args = vec!["--select", "MUT103"];
+            args.extend(named.iter().flatten());
+            args.extend(["--touched", touched]);
+            p.check(&args).0
+        };
+        assert_eq!(check(name), 1, "{name}");
+        // A file the regression does not reach selects nothing.
+        assert_eq!(check("pkg/__init__.py"), 0, "{name}");
+    }
 }
 
 const SNAPSHOT_BASE_API: &str =

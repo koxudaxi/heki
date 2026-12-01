@@ -583,14 +583,14 @@ fn files_that_cannot_be_analyzed_are_excluded_and_the_baseline_is_written() {
     let config = p.read("heki.toml");
     assert!(
         config.contains(
-            "baseline = \"heki-baseline.toml\"\n# files that do not parse\nextend-exclude = [\"./broken.py\", \"./data/a[[]1[]].py\"]\n"
+            "baseline = \"heki-baseline.toml\"\n# files that cannot be parsed or decoded\nextend-exclude = [\"./broken.py\", \"./data/a[[]1[]].py\"]\n"
         ),
         "{config}"
     );
     assert!(p.dir.join("heki-baseline.toml").exists());
     assert!(
         stderr.contains(
-            "heki.toml excludes 2 file(s) that do not parse (`extend-exclude`): ./broken.py, ./data/a[[]1[]].py\n"
+            "heki.toml excludes 2 file(s) that cannot be parsed or decoded (`extend-exclude`): ./broken.py, ./data/a[[]1[]].py\n"
         ),
         "{stderr}"
     );
@@ -670,9 +670,30 @@ fn a_backslash_in_the_name_of_a_file_that_does_not_parse_is_escaped() {
     assert_eq!(code, 0, "{stderr}");
 }
 
+#[test]
+fn a_file_that_does_not_decode_is_excluded_like_one_that_does_not_parse() {
+    let p = Project::new("init_undecodable");
+    p.write("a.py", "x = 1\n").write("bad.py", "def f(:\n");
+    std::fs::write(p.dir.join("b.py"), b"x = '\xff'\n").unwrap();
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(
+        config.contains("extend-exclude = [\"./b.py\", \"./bad.py\"]"),
+        "{config}"
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        !stderr.contains("could not be parsed or decoded"),
+        "{stderr}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
-fn a_file_that_cannot_be_read_is_not_excluded_and_keeps_the_exit_code() {
+fn a_file_that_cannot_be_read_is_not_excluded_though_an_undecodable_one_is_and_keeps_the_exit_code()
+{
     use std::os::unix::fs::PermissionsExt as _;
     let p = Project::new("init_unreadable");
     p.write("app.py", BLOCKING);
@@ -684,7 +705,12 @@ fn a_file_that_cannot_be_read_is_not_excluded_and_keeps_the_exit_code() {
     let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--baseline"]);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(code, 2, "{stderr}");
-    assert!(!p.read("heki.toml").contains("extend-exclude"));
+    // The undecodable file is excluded; the locked one is only reported.
+    let config = p.read("heki.toml");
+    assert!(
+        config.contains("extend-exclude = [\"./latin.py\"]"),
+        "{config}"
+    );
     assert!(stderr.contains("baseline"), "{stderr}");
 }
 

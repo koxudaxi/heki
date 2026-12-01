@@ -26,6 +26,7 @@
 
 use crate::convert;
 use crate::engine::{CONFIG_FILES, Selectors, Source, Workspace};
+use heki_ast::LineIndex;
 use heki_diagnostics::Diagnostic;
 use heki_effect::ModuleLayout;
 use heki_env::Explain as _;
@@ -67,6 +68,9 @@ struct State {
     /// The client registers file watchers on request (`workspace/didChangeWatchedFiles`).
     watch_files: bool,
     workspace: Option<Workspace>,
+    /// The Ratchet baseline the configuration names, as the last load resolved it, also when
+    /// that load failed on it: its repair reloads the workspace.
+    baseline: Option<PathBuf>,
     docs: FxHashMap<PathBuf, Doc>,
     /// Last published heki diagnostics per file (code actions read them).
     diags: FxHashMap<PathBuf, Published>,
@@ -220,9 +224,10 @@ impl State {
         } else {
             self.text_of(path)?
         };
+        let lines = LineIndex::from_source(&text);
         let lsp = diags
             .iter()
-            .map(|d| convert::diagnostic(d, &text, &|p| self.text_of(p)))
+            .map(|d| convert::diagnostic(d, &text, &lines, &|p| self.text_of(p)))
             .collect();
         // Analyses run on the documents as they are under the state lock, so the version now
         // is the version analyzed.
@@ -276,6 +281,7 @@ impl State {
             Ok((ws, errors)) => (ws, errors.iter().map(ToString::to_string).collect()),
             Err(e) => {
                 self.workspace = None;
+                self.baseline = e.baseline_path();
                 let pubs = files.iter().filter_map(|p| self.clear(p)).collect();
                 // What `heki check` prints for the same configuration.
                 let problem = e.explain().locate(opts.config_file().as_deref());
@@ -301,6 +307,7 @@ impl State {
                 (p, diags)
             })
             .collect();
+        self.baseline = ws.baseline_path().map(Path::to_path_buf);
         self.workspace = Some(ws);
         let pubs = checked
             .into_iter()
@@ -388,10 +395,6 @@ impl State {
         // `heki check --watch` does.
         let workspace_root = self.root.as_deref().unwrap_or(Path::new("."));
         let config_root = find_root(workspace_root, workspace_root);
-        let baseline = self
-            .workspace
-            .as_ref()
-            .and_then(|ws| ws.baseline_path().map(Path::to_path_buf));
         // A file the configuration includes is part of it, also when the configuration as
         // loaded last was invalid.
         let included = heki_env::HekiConfig::file_in(&config_root)
@@ -405,7 +408,7 @@ impl State {
                 || included.iter().any(|i| i == p)
                 || p.file_name()
                     .is_some_and(|n| IGNORE_FILES.iter().any(|i| n == *i))
-                || baseline.as_deref() == Some(p)
+                || self.baseline.as_deref() == Some(p)
         };
         if changes.iter().any(|(p, _)| reloads(p)) || self.layout_changed() {
             let (pubs, errors, _) = self.load();
@@ -507,6 +510,18 @@ impl State {
             version: None,
         });
         (pubs, errors)
+    }
+}
+
+/// The text of a related file: the open document or deletion `texts` holds, else the disk,
+/// read here without the state lock and dropped once its locations are converted.
+fn related_text(texts: &FxHashMap<PathBuf, Option<String>>, path: &Path) -> Option<String> {
+    match texts.get(path) {
+        Some(text) => text.clone(),
+        None => match Source::read(path) {
+            Source::Text(text) => Some(text),
+            Source::Unreadable(_) | Source::Gone => None,
+        },
     }
 }
 
@@ -853,26 +868,51 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return Ok(None);
         };
-        let st = lock(&self.state);
-        let (Some(doc), Some(published)) = (st.docs.get(&path), st.diags.get(&path)) else {
-            return Ok(None);
+        let (text, uri, version, hits, texts) = {
+            let st = lock(&self.state);
+            let (Some(doc), Some(published)) = (st.docs.get(&path), st.diags.get(&path)) else {
+                return Ok(None);
+            };
+            // Edits computed on another version of the document (an edit is waiting for its
+            // debounced analysis) would land on the wrong text.
+            if published.version != Some(doc.version) {
+                return Ok(None);
+            }
+            let lines = LineIndex::from_source(&doc.text);
+            let hits: Vec<_> =
+                convert::touching(&doc.text, &lines, &published.diags, &params.range)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+            let mut texts = FxHashMap::default();
+            for p in hits.iter().flat_map(|d| {
+                let related = d.related.iter().map(|r| &r.path);
+                related.chain(d.contract_locations.iter().map(|c| &c.path))
+            }) {
+                match st.docs.get(p) {
+                    Some(d) => {
+                        texts.insert(p.clone(), Some(d.text.clone()));
+                    }
+                    None if st.deleted.contains(p) => {
+                        texts.insert(p.clone(), None);
+                    }
+                    None => {}
+                }
+            }
+            let version = st.versioned_edits.then_some(doc.version);
+            (doc.text.clone(), doc.uri.clone(), version, hits, texts)
         };
-        // Edits computed on another version of the document (an edit is waiting for its
-        // debounced analysis) would land on the wrong text.
-        if published.version != Some(doc.version) {
-            return Ok(None);
+        if hits.is_empty() {
+            return Ok(Some(Vec::new()));
         }
-        let lsp: Vec<_> = published
-            .diags
+        let lines = LineIndex::from_source(&text);
+        let lsp: Vec<_> = hits
             .iter()
-            .map(|d| convert::diagnostic(d, &doc.text, &|p| st.text_of(p)))
+            .map(|d| convert::diagnostic(d, &text, &lines, &|p| related_text(&texts, p)))
             .collect();
-        let target = convert::EditTarget {
-            uri: &doc.uri,
-            version: st.versioned_edits.then_some(doc.version),
-        };
-        let actions =
-            convert::code_actions(&target, &doc.text, &published.diags, &lsp, &params.range);
+        let target = convert::EditTarget { uri: &uri, version };
+        let refs: Vec<_> = hits.iter().collect();
+        let actions = convert::code_actions(&target, &text, &lines, &refs, &lsp);
         Ok(Some(
             actions
                 .into_iter()

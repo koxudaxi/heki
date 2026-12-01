@@ -44,8 +44,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::BuildHasher;
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 mod binding;
 mod chained_methods;
@@ -3396,11 +3396,82 @@ fn note(keys: &mut BTreeSet<String>, key: &str) {
     }
 }
 
-/// The keys analyses read while [`ProjectDecls::record`] runs.
+/// The keys analyses read while [`ProjectDecls::record`] runs. Each thread keeps its own
+/// recordings, so files checked side by side each get their own reads; a recording therefore
+/// runs no work on other threads.
 #[derive(Debug, Default)]
 struct Recorder {
-    on: AtomicBool,
-    keys: Mutex<Recorded>,
+    /// The recordings running on any thread: without one, a read looks up no thread's
+    /// recordings.
+    active: AtomicUsize,
+}
+
+thread_local! {
+    /// The recordings running on this thread, innermost last, by the address of their
+    /// recorder.
+    static RECORDINGS: RefCell<Vec<(usize, Recorded)>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Recorder {
+    fn id(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
+    /// Whether a recording of this recorder runs on this thread.
+    fn on(&self) -> bool {
+        self.with(|_| ()).is_some()
+    }
+
+    /// `f` on this thread's recording of this recorder, if one runs.
+    fn with<T>(&self, f: impl FnOnce(&mut Recorded) -> T) -> Option<T> {
+        if self.active.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        RECORDINGS.with_borrow_mut(|running| {
+            (running.iter_mut().rev())
+                .find(|(id, _)| *id == self.id())
+                .map(|(_, recorded)| f(recorded))
+        })
+    }
+
+    /// Put `with` in place of what this thread's running recording read so far.
+    fn swap(&self, with: Recorded) -> Recorded {
+        self.with(|recorded| std::mem::replace(recorded, with))
+            .expect("only called while a recording runs on this thread")
+    }
+
+    fn record<T>(&self, f: impl FnOnce() -> T) -> (T, Recorded) {
+        RECORDINGS.with_borrow_mut(|running| running.push((self.id(), Recorded::default())));
+        self.active.fetch_add(1, Ordering::SeqCst);
+        let mut recorded = None;
+        let out = {
+            let _running = Running {
+                recorder: self,
+                recorded: &mut recorded,
+            };
+            f()
+        };
+        (out, recorded.expect("taken when the recording ended"))
+    }
+}
+
+/// Ends a recording of this thread when its work returns, and also when it unwinds: the thread
+/// keeps no recording of declarations that may be gone.
+struct Running<'r> {
+    recorder: &'r Recorder,
+    recorded: &'r mut Option<Recorded>,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let id = self.recorder.id();
+        self.recorder.active.fetch_sub(1, Ordering::SeqCst);
+        *self.recorded = Some(RECORDINGS.with_borrow_mut(|running| {
+            let at = (running.iter().rposition(|(of, _)| *of == id))
+                .expect("the recording `Recorder::record` pushed");
+            running.remove(at).1
+        }));
+    }
 }
 
 /// What a recording has read so far.
@@ -3905,7 +3976,7 @@ impl ReadLog for ProjectDecls {
     type Reads = DeclKeys;
 
     fn recording(&self) -> bool {
-        self.recorder.on.load(Ordering::Relaxed)
+        self.recorder.on()
     }
 
     fn isolated<A>(&self, decide: impl FnOnce() -> A) -> (A, Arc<DeclKeys>) {
@@ -3947,25 +4018,13 @@ impl ProjectDecls {
     /// Run `f` and return, with its result, the keys it read of these declarations (through
     /// any lookup: names, classes and their hierarchies, functions, property names).
     pub fn record<T>(&self, f: impl FnOnce() -> T) -> (T, DeclKeys) {
-        self.recorder.on.store(true, Ordering::SeqCst);
-        let out = f();
-        self.recorder.on.store(false, Ordering::SeqCst);
-        let keys = std::mem::take(&mut *self.recorded()).into_keys();
-        (out, keys)
-    }
-
-    fn recorded(&self) -> MutexGuard<'_, Recorded> {
-        self.recorder
-            .keys
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        let (out, recorded) = self.recorder.record(f);
+        (out, recorded.into_keys())
     }
 
     /// Note a key read during [`Self::record`].
     fn read(&self, note: impl FnOnce(&mut DeclKeys)) {
-        if self.recorder.on.load(Ordering::Relaxed) {
-            note(&mut self.recorded().keys);
-        }
+        self.recorder.with(|recorded| note(&mut recorded.keys));
     }
 
     /// What differs in the derived indexes between `before` (an earlier version,
@@ -4107,9 +4166,9 @@ impl ProjectDecls {
         self.elsewhere = stores::Elsewhere::default();
         self.getattr_open.clear();
         // Maintenance, not a lookup of an analysis.
-        let recording = std::mem::replace(self.recorder.on.get_mut(), false);
+        let recording = std::mem::take(self.recorder.active.get_mut());
         self.build_indexes();
-        *self.recorder.on.get_mut() = recording;
+        *self.recorder.active.get_mut() = recording;
     }
 
     /// Clear the answers kept along the bases of classes: the MROs, the first definitions along
@@ -5497,7 +5556,7 @@ impl ProjectDecls {
         key: K,
         compute: impl FnOnce() -> T,
     ) -> T {
-        let recording = self.recorder.on.load(Ordering::Relaxed);
+        let recording = self.recorder.on();
         // An answer kept without its reads is computed again while recording, to record them.
         let shard = cache.shard(&key);
         let known = shard
@@ -5508,17 +5567,16 @@ impl ProjectDecls {
             .cloned();
         if let Some(known) = known {
             if let Some(reads) = known.reads.filter(|_| recording) {
-                self.recorded().replayed.push(reads);
+                self.replay(reads);
             }
             return known.value;
         }
         let (value, reads) = if recording {
             // What this computation reads, apart from what the recording read before.
-            let before = std::mem::take(&mut *self.recorded());
+            let before = self.recorder.swap(Recorded::default());
             let value = compute();
-            let mut recorded = self.recorded();
-            let reads = Arc::new(std::mem::replace(&mut *recorded, before).into_keys());
-            recorded.replayed.push(Arc::clone(&reads));
+            let reads = Arc::new(self.recorder.swap(before).into_keys());
+            self.replay(Arc::clone(&reads));
             (value, Some(reads))
         } else {
             (compute(), None)
@@ -5565,7 +5623,7 @@ impl ProjectDecls {
         &self,
         name: &CapacityOf,
     ) -> Option<(CapacityOf, Option<Arc<DeclKeys>>)> {
-        let recording = self.recorder.on.load(Ordering::Relaxed);
+        let recording = self.recorder.on();
         self.capacities
             .shard(name)
             .read()
@@ -5591,20 +5649,18 @@ impl ProjectDecls {
     /// Run `f`, and return with its result what it read of these declarations while recording
     /// (`None` when not recording), apart from what the recording read before.
     pub(crate) fn reads_of<T>(&self, f: impl FnOnce() -> T) -> (T, Option<DeclKeys>) {
-        if !self.recorder.on.load(Ordering::Relaxed) {
+        if !self.recorder.on() {
             return (f(), None);
         }
-        let before = std::mem::take(&mut *self.recorded());
+        let before = self.recorder.swap(Recorded::default());
         let out = f();
-        let reads = std::mem::replace(&mut *self.recorded(), before).into_keys();
+        let reads = self.recorder.swap(before).into_keys();
         (out, Some(reads))
     }
 
     /// Add what computing a kept answer read to the recording.
     pub(crate) fn replay(&self, reads: Arc<DeclKeys>) {
-        if self.recorder.on.load(Ordering::Relaxed) {
-            self.recorded().replayed.push(reads);
-        }
+        self.recorder.with(|recorded| recorded.replayed.push(reads));
     }
 
     /// What the classes whose stores an instance of `class` may hold record of `attr`
@@ -9129,8 +9185,7 @@ pub(crate) fn own_module_decls(
     let (completed, reads) = if track {
         complete_against(input, structural, &passes.structural, kb)
     } else {
-        // A recording turns on the one recorder of pass 1, and every thread reading pass 1
-        // then waits on its lock: modules completed side by side record nothing.
+        // Without `track` the completion records nothing.
         let completed = complete_decls(input, structural, &passes.structural, kb);
         (completed, DeclKeys::default())
     };
@@ -9168,10 +9223,16 @@ pub(crate) fn project_decls_for(
     };
     // A module's structural declarations depend on it and the catalog only (indexed collect:
     // input order).
-    let structural: Vec<(PathBuf, Arc<ModuleDecls>)> = modules
-        .par_iter()
-        .map(|m| (m.path.clone(), Arc::new(structural_decls(m, kb))))
-        .collect();
+    let structural_of = |m: &ModuleInput<'_>| (m.path.clone(), Arc::new(structural_decls(m, kb)));
+    // A recording run completes and summarizes one module at a time on this thread, so it makes
+    // these here too: made on the pool's threads, they would leave the memory those threads
+    // allocated and freed with them, which nothing after them reuses, and the peak memory of the
+    // language server's engine would grow by that much per thread.
+    let structural: Vec<(PathBuf, Arc<ModuleDecls>)> = if track {
+        modules.iter().map(structural_of).collect()
+    } else {
+        modules.par_iter().map(structural_of).collect()
+    };
     let others = others.unwrap_or_default();
     let pass1 = ProjectDecls::new(order(
         others

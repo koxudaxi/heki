@@ -278,7 +278,7 @@ questions, analyzes the project as `heki check` and `heki recommend` do, and wri
   from `requires-python` and the keys `heki recommend` proposes (experimental), commented
   out: `heki check` reports what it reported before until you remove the `#` of a key.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
-  only new reports fail. A file that does not parse is named in `extend-exclude`, so that the
+  only new reports fail. A file that does not parse or decode is named in `extend-exclude`, so that the
   baseline is written and `heki check` passes over it; the summary lists these files.
 - When you set up the coding agents, the [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental)
   (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
@@ -479,7 +479,7 @@ writes to stderr are not colored.
 | ---- | ------- |
 | `0` | no diagnostics, or only warnings and heuristic reports (they are printed) |
 | `1` | an exact error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used; also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), or `--diff` would change files |
-| `2` | configuration error, unknown rule, or a file that cannot be read or has a syntax error; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note |
+| `2` | configuration error, unknown rule, or a file that cannot be read or has a syntax error; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note; a plain `heki check` run (no `--diff`, no baseline update) over every file prints the reports of the others first, then ends with a line that counts the files with a syntax error or that cannot be decoded and names `heki init` and `extend-exclude` as the way out (on stderr, also with `--output-format json`) |
 
 
 ---
@@ -703,23 +703,15 @@ their modules):
 
 ```toml
 # heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).
-version = 3
-
-[[entries]]
-path = "app/api.py"
-qualname = "get_user"
-rule_code = "EFF101"
-target = "requests.get"
-count = 1
-
-[[entries]]
-path = "app/jobs.py"
-qualname = "refresh"
-rule_code = "EFF101"
-target = "time.sleep"
-count = 2
-heuristic = 1
+version = 5
+entries = [
+  { rule_code = "EFF101", path = "app/api.py", qualname = "get_user", target = "requests.get" },
+  { rule_code = "EFF101", path = "app/jobs.py", qualname = "refresh", target = "time.sleep", count = 2, heuristic = 1 },
+]
 ```
+
+One entry takes one line, and `count = 1` and `heuristic = 0` are left out. Version 3 and 4 files
+write each entry as a `[[entries]]` table with every key, and are read the same way.
 
 The recorded set can only shrink:
 
@@ -773,7 +765,7 @@ error: baseline entry app/x.py::f MUT204 `app.db:Session.commit` can shrink 2 ->
 ### Reasons for entries
 
 A baseline that shrinks over time can say why each part of it is still there. Give it
-`version = 4`, declare `[[groups]]` with a `name` and a `reason`, and put an entry in one with
+`version = 4` (or 5), declare `[[groups]]` with a `name` and a `reason`, and put an entry in one with
 `group`:
 
 ```toml
@@ -797,8 +789,8 @@ group = "legacy-sleeps"
 - `--update-baseline` keeps the group of every entry it keeps, also of an entry that shrinks,
   and of the [import cycle groups](https://heki.koxudaxi.dev/adoption/#import-cycle-groups) an entry shrinks or splits to (when all
   the entries holding one name the same group). It never puts a new entry in a group, and drops
-  a group left without entries. It writes `version = 4` only while the file has a group, and
-  `version = 3` otherwise.
+  a group left without entries. A version 4 file stays version 4 only while it has a group, and
+  becomes version 3 otherwise; a version 5 file stays version 5.
 - With `baseline-reasons = "required"`, every entry in no group is an error (exit code 1):
 
   ```toml
@@ -850,7 +842,11 @@ heki 0.5.0 and earlier cannot read:
 - `--update-baseline` compares in the file's own terms first, so nothing that grew is taken in,
   then rewrites the file.
 
-A version 4 file is a version 3 file with [groups](https://heki.koxudaxi.dev/adoption/#reasons-for-entries).
+A version 4 file is a version 3 file with [groups](https://heki.koxudaxi.dev/adoption/#reasons-for-entries). A version 5 file has the
+same contents as a version 4 file, written with one inline table per entry and group, and leaves
+out a `count` of 1 and a `heuristic` of 0, so a change of one site is one line in a diff. A new
+baseline has version 5; `--update-baseline` keeps the version of a file of version 3 to 5, and
+heki 0.14.1 and earlier cannot read version 5.
 
 A version this heki does not know is an error, and so is a file listing one entry twice (a hand
 merge of two baselines).
@@ -1241,7 +1237,7 @@ or where the code is named. The old codes and names are not kept.
 
 ### From heki 0.5 and earlier
 
-- `--update-baseline` writes `version = 3`, which heki 0.5.0 and earlier refuse: update heki
+- `--update-baseline` keeps `version = 3` in a version 3 file, which heki 0.5.0 and earlier refuse: update heki
   everywhere the baseline is read (the pre-commit `rev`, CI) before committing a rewritten
   baseline. A file of version 2 is read as before, with a note ([What an entry
   allows](https://heki.koxudaxi.dev/adoption/#what-an-entry-allows)).
@@ -6857,6 +6853,7 @@ Options:
           - baseline-2:          A Ratchet baseline file, version 2 (counts violation sites)
           - baseline-3:          A Ratchet baseline file, version 3 (counts sites and the heuristic ones)
           - baseline-4:          A Ratchet baseline file, version 4 (version 3 with groups that give entries a reason)
+          - baseline-5:          A Ratchet baseline file, version 5 (version 4 written with one inline table per entry)
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
           - rule-1:              The output of `heki rule --output-format json`
@@ -7444,8 +7441,9 @@ and coding agents can check what they read. The schemas are in
 | Effect summary snapshot | `heki snapshot --write`, or `heki snapshot` on stdout | [summary-snapshot-1](https://heki.koxudaxi.dev/schemas/summary-snapshot-1.json) |
 | Ratchet baseline, version 1 | files written before baselines counted sites | [baseline-1](https://heki.koxudaxi.dev/schemas/baseline-1.json) |
 | Ratchet baseline, version 2 | files that count sites | [baseline-2](https://heki.koxudaxi.dev/schemas/baseline-2.json) |
-| Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline`, for a file without groups | [baseline-3](https://heki.koxudaxi.dev/schemas/baseline-3.json) |
-| Ratchet baseline, version 4 | `heki check --baseline FILE --update-baseline`, for a file with [groups](https://heki.koxudaxi.dev/adoption/#reasons-for-entries) | [baseline-4](https://heki.koxudaxi.dev/schemas/baseline-4.json) |
+| Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline`, for a version 3 file | [baseline-3](https://heki.koxudaxi.dev/schemas/baseline-3.json) |
+| Ratchet baseline, version 4 | `heki check --baseline FILE --update-baseline`, for a version 4 file with [groups](https://heki.koxudaxi.dev/adoption/#reasons-for-entries) | [baseline-4](https://heki.koxudaxi.dev/schemas/baseline-4.json) |
+| Ratchet baseline, version 5 | `heki check --baseline FILE --update-baseline`, for a new file and a version 5 file | [baseline-5](https://heki.koxudaxi.dev/schemas/baseline-5.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](https://heki.koxudaxi.dev/schemas/inspect-1.json) |
 | Import facts | `heki inspect --imports MODULE --output-format json` | [inspect-imports-1](https://heki.koxudaxi.dev/schemas/inspect-imports-1.json) |
 | Rule metadata | `heki rule [CODE] --output-format json` | [rule-1](https://heki.koxudaxi.dev/schemas/rule-1.json) |

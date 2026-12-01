@@ -11213,6 +11213,17 @@ fn steps_baseline() -> Vec<Step> {
             vec![Action::Write("heki-baseline.toml", handler_baseline(2))],
         )
         .absent(&[("app/handler.py", "EFF101")]),
+        Step::new(
+            "the baseline is no valid TOML: nothing is checked",
+            vec![Action::Write("heki-baseline.toml", "version = [\n".into())],
+        )
+        .absent(&[("app/handler.py", "EFF101"), ("app/dup_user.py", "EFF101")]),
+        Step::new(
+            "the baseline is repaired",
+            vec![Action::Write("heki-baseline.toml", handler_baseline(2))],
+        )
+        .absent(&[("app/handler.py", "EFF101")])
+        .present(&[("app/dup_user.py", "EFF101")]),
     ]
 }
 

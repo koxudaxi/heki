@@ -307,10 +307,12 @@ $ python3 scripts/check_memory.py --heki target/release/heki
   `async def` entry points, and many modules and classes (every file's check reads the project's
   declarations).
 
-At release time (`release.yml` runs CI on the release commit) and on a manual CI run, a release
-build also runs the three modes of `heki check` and `--watch`, and its peak memory as the system sees it, the lowest of three
-runs, stays under a coarse budget: about 25 % above it when the budget was set. This peak also
-holds what the heap count leaves out: the allocator's fragmentation, its mappings, and the code.
+On every CI run (pull requests, pushes to main, and the release commit, which `release.yml` runs
+CI on), a release build also runs the three modes of `heki check` and `--watch`, and its peak
+memory as the system sees it, the lowest of three runs, stays under a coarse budget: about 25 %
+above it when the budget was set. This peak also holds what the heap count leaves out: the
+allocator's fragmentation, what the threads of the parallel work keep (a counting build runs that
+work on one thread), its mappings, and the code.
 It is the resident set size on Linux and the physical footprint on macOS, each platform with its
 own budgets.
 

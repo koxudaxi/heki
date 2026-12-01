@@ -93,6 +93,9 @@ enum JsonSchemaTarget {
     /// A Ratchet baseline file, version 4 (version 3 with groups that give entries a reason).
     #[value(name = "baseline-4")]
     Baseline4,
+    /// A Ratchet baseline file, version 5 (version 4 written with one inline table per entry).
+    #[value(name = "baseline-5")]
+    Baseline5,
     /// The output of `heki inspect --output-format json`.
     #[value(name = "inspect-1")]
     Inspect1,

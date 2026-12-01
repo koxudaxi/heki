@@ -272,11 +272,11 @@ fn ratchet_baseline_update_and_compare() {
     assert_eq!(code, 0, "{stderr}");
     let text = std::fs::read_to_string(p.dir.join("heki-baseline.toml")).unwrap();
     assert!(
-        text.contains("[[entries]]") && text.contains("rule_code = \"EFF101\""),
+        text.contains("version = 5\nentries = [") && text.contains("rule_code = \"EFF101\""),
         "{text}"
     );
     assert!(
-        text.contains("path = \"a.py\"") && text.contains("count = 1"),
+        text.contains("path = \"a.py\"") && !text.contains("count ="),
         "{text}"
     );
 
@@ -729,7 +729,7 @@ fn update_baseline_only_shrinks_an_existing_baseline() {
         recorded
     );
     // A version this heki does not know is not overwritten either.
-    p.write("b.toml", &recorded.replace("version = 3", "version = 9"));
+    p.write("b.toml", &recorded.replace("version = 5", "version = 9"));
     let (code, _, stderr) = p.heki(&update);
     assert_eq!(code, 2);
     assert!(stderr.contains("has version 9"), "{stderr}");
@@ -757,9 +757,9 @@ fn a_baseline_entry_of_a_heuristic_report_does_not_allow_an_exact_one() {
     let (code, _, stderr) = p.heki(&update);
     assert_eq!(code, 0, "{stderr}");
     let recorded = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
-    assert!(recorded.contains("\nversion = 3\n"), "{recorded}");
+    assert!(recorded.contains("\nversion = 5\n"), "{recorded}");
     assert!(
-        recorded.contains("target = \"subprocess.run\"\ncount = 1\nheuristic = 1\n"),
+        recorded.contains("target = \"subprocess.run\", heuristic = 1 }"),
         "{recorded}"
     );
     // The entry allowed the weaker claim: the exact report is a regression, with or without
@@ -807,7 +807,7 @@ fn an_exact_report_that_turns_heuristic_passes_and_its_entry_can_shrink() {
     assert_eq!(p.heki(&update).0, 0);
     let recorded = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
     assert!(
-        recorded.contains("target = \"subprocess.check_call\"\ncount = 1\n")
+        recorded.contains("target = \"subprocess.check_call\" }")
             && !recorded.contains("heuristic ="),
         "{recorded}"
     );
@@ -837,7 +837,7 @@ fn an_exact_report_that_turns_heuristic_passes_and_its_entry_can_shrink() {
     assert_eq!(p.heki(&update).0, 0);
     let shrunk = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
     assert!(
-        shrunk.contains("target = \"subprocess.check_call\"\ncount = 1\nheuristic = 1\n"),
+        shrunk.contains("target = \"subprocess.check_call\", heuristic = 1 }"),
         "{shrunk}"
     );
     let (code, _, stderr) = p.heki(&["--baseline", "b.toml"]);
@@ -857,8 +857,9 @@ fn version_2_baselines_are_compared_as_before_until_they_are_rewritten() {
     // As heki wrote it before entries recorded their heuristic sites.
     let v2 = std::fs::read_to_string(p.dir.join("b.toml"))
         .unwrap()
-        .replace("version = 3", "version = 2")
-        .replace("heuristic = 1\n", "");
+        .replace("version = 5", "version = 2")
+        .replace(", heuristic = 1", "")
+        .replace(" },", ", count = 1 },");
     p.write("b.toml", &v2);
     p.write("a.py", &unguarded(GUARDED_TOOL));
     let note = "note: baseline b.toml does not record which sites were heuristic (written before version 3), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them";
@@ -906,7 +907,8 @@ fn a_version_2_entry_of_an_exact_report_keeps_the_call_the_report_names() {
     let v3 = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
     assert!(v3.contains("target = \"subprocess.check_call\""), "{v3}");
     let v2 = v3
-        .replace("version = 3", "version = 2")
+        .replace("version = 5", "version = 2")
+        .replace(" },", ", count = 1 },")
         .replace("subprocess.check_call", "subprocess.run");
     p.write("b.toml", &v2);
     let (code, stdout, stderr) = p.heki(&check);
@@ -915,7 +917,12 @@ fn a_version_2_entry_of_an_exact_report_keeps_the_call_the_report_names() {
     assert!(!stderr.contains("Ratchet regression"), "{stderr}");
     // `--update-baseline` rewrites it as version 3, keyed as version 3 keys, and that passes.
     assert_eq!(p.heki(&update).0, 0);
-    assert_eq!(std::fs::read_to_string(p.dir.join("b.toml")).unwrap(), v3);
+    let rewritten = std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
+    assert!(rewritten.contains("version = 3\n"), "{rewritten}");
+    assert!(
+        rewritten.contains("target = \"subprocess.check_call\"\ncount = 1\n"),
+        "{rewritten}"
+    );
     let (code, stdout, stderr) = p.heki(&check);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(!stderr.contains("note: baseline"), "{stderr}");
@@ -1956,6 +1963,44 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
         ),
         "{stderr}"
     );
+}
+
+#[test]
+fn a_run_of_everything_ends_with_the_way_out_of_files_that_do_not_parse() {
+    let p = Project::new("fixture_errors_way_out");
+    p.write("src/p/__init__.py", "")
+        .write("src/p/a.py", "def f():\n    return 1\n")
+        .write("tests/data/bad1.py", "def f(:\n")
+        .write("tests/data/bad2.py", "x = = 1\n");
+    let line = "2 file(s) could not be parsed or decoded; run `heki init` to exclude them in a project without a configuration, or add them to `extend-exclude`";
+    for format in ["full", "concise", "json"] {
+        let (code, stdout, stderr) = p.heki(&["--output-format", format]);
+        assert_eq!(code, 2, "{format}: {stderr}");
+        assert_eq!(stderr.lines().last(), Some(line), "{format}: {stderr}");
+        assert!(stderr.contains("error: tests/data/bad1.py:1:7"), "{stderr}");
+        if format == "json" {
+            assert_eq!(stdout.trim(), "[]", "{stdout}");
+        }
+    }
+    // A run over named files, and `--touched`, keep their own behaviour.
+    for args in [&["src/p/a.py"][..], &["--touched", "src/p/a.py"]] {
+        let (_, _, stderr) = p.heki(args);
+        assert!(
+            !stderr.contains("could not be parsed or decoded"),
+            "{args:?}: {stderr}"
+        );
+    }
+    // A file that does not decode is counted with them.
+    let q = Project::new("fixture_errors_way_out_undecodable");
+    q.write("a.py", "x = 1\n").write("bad.py", "def f(:\n");
+    std::fs::write(q.dir.join("b.py"), b"x = '\xff'\n").unwrap();
+    let (code, _, stderr) = q.heki(&[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("error: b.py: cannot read the file"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.lines().last(), Some(line), "{stderr}");
 }
 
 #[test]
