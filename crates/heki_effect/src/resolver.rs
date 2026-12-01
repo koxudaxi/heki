@@ -13996,12 +13996,13 @@ impl<'a> TypeCtx<'a> {
     /// `recv` may be runs the first method of `chain` it has, and a later one only when it
     /// certainly lacks the earlier ones ([`ProjectDecls::lacks_member`]). Python looks the
     /// method up on the class, so a value stored on the instance never counts, and a class
-    /// object runs its metaclass's method, which heki does not follow; a class whose method is a
-    /// library's adds nothing. What the classes run as project code are the candidates of one
-    /// call, whichever method of the chain each class runs, as for a method call on a value of
-    /// one of several classes; only methods that bind the receiver and methods that do not (a
-    /// `staticmethod` assigned in the class body) are separate calls, so that each binds its
-    /// arguments as its callees take them.
+    /// object runs its metaclass's method, which heki does not follow. What the classes run are
+    /// the candidates of one call, whichever method of the chain each class runs, as for a
+    /// method call on a value of one of several classes ([`union_targets`]): a class lacking
+    /// every method of the chain adds nothing, and one running a library's method or a method
+    /// heki does not resolve leaves the operation unresolved (no call). Only methods that bind
+    /// the receiver and methods that do not (a `staticmethod` assigned in the class body) are
+    /// separate calls, so that each binds its arguments as its callees take them.
     pub(crate) fn special_method_targets(&self, recv: &Val, chain: &[&str]) -> Vec<Callee> {
         let classes: Vec<Recv<'_>> = match self.dispatch_classes(Some(recv)) {
             Some(classes) => classes.iter().map(|c| Recv::Inst(c)).collect(),
@@ -14035,7 +14036,7 @@ impl<'a> TypeCtx<'a> {
                         break;
                     }
                     _ if self.project.lacks_member(class, method, self.kb) => {}
-                    _ => break,
+                    _ => return Vec::new(),
                 }
             }
         }

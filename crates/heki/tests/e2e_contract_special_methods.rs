@@ -313,6 +313,10 @@ def starred(r: Resolver) -> int:
     return len(*r)
 
 
+def mixed(x: Resolver | list) -> int:
+    return len(x)
+
+
 def listed(values: Listed, item) -> bool:
     return item in values
 
