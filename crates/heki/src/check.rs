@@ -602,12 +602,11 @@ impl BaselineView<'_> {
 struct FixRun {
     fixes: usize,
     files: Vec<FixedFile>,
-    /// Read / syntax errors of the last pass.
-    errors: Vec<FileError>,
     /// Files whose fixes would not parse, left unchanged.
     refused: Vec<String>,
-    /// The files of `--touched` in the last pass.
-    touched: Option<Touched>,
+    /// The last pass: its read / syntax errors and the files of `--touched`. When no fix applied
+    /// it is the analysis of the files on disk.
+    last: Analyzed,
     /// The fixes of shown reports in files that are not touched, left unapplied in the last
     /// pass.
     not_touched: usize,
@@ -619,18 +618,15 @@ fn fix_in_memory(args: &CheckArgs, paths: &CommandPaths) -> Result<FixRun> {
     let mut originals: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut applied_to: FxHashMap<PathBuf, usize> = FxHashMap::default();
     let mut total = 0;
-    let mut errors;
-    let mut touched;
+    let mut last;
     let mut not_touched;
     let mut passes = 0;
     let mut refused: Vec<String> = Vec::new();
     loop {
         let a = analyze(args, paths, Some(&overrides))?;
-        errors = a.project.errors;
-        touched = a.touched;
         let by_path;
         (by_path, not_touched) =
-            fixes_to_apply(&a.diags, touched.as_ref(), &|d| applicable(d, args));
+            fixes_to_apply(&a.diags, a.touched.as_ref(), &|d| applicable(d, args));
         let mut pass = 0;
         for file in &a.project.files {
             let Some(groups) = by_path.get(file.path.as_path()) else {
@@ -647,6 +643,7 @@ fn fix_in_memory(args: &CheckArgs, paths: &CommandPaths) -> Result<FixRun> {
         }
         total += pass;
         passes += 1;
+        last = a;
         if pass == 0 || passes == MAX_FIX_PASSES {
             break;
         }
@@ -670,9 +667,8 @@ fn fix_in_memory(args: &CheckArgs, paths: &CommandPaths) -> Result<FixRun> {
     Ok(FixRun {
         fixes: total,
         files,
-        errors,
         refused,
-        touched,
+        last,
         not_touched,
     })
 }
@@ -755,7 +751,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     }
     if args.diff {
         let run = fix_in_memory(args, &paths)?;
-        if let Some(touched) = &run.touched {
+        if let Some(touched) = &run.last.touched {
             touched.warn(args.output_format);
         }
         for f in &run.files {
@@ -772,13 +768,18 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         } else {
             ExitCode::from(1)
         };
-        let shown = Touched::errors(run.touched.as_ref(), &run.errors, args.output_format);
+        let shown = Touched::errors(
+            run.last.touched.as_ref(),
+            &run.last.project.errors,
+            args.output_format,
+        );
         let mut errors = failure::of_files(shown);
         errors.extend(run.refused.iter().map(Problem::new));
         return finish(args.output_format, &errors, code);
     }
     let mut refused = Vec::new();
     let mut conflicts = Vec::new();
+    let mut first = None;
     if args.fix {
         let run = fix_in_memory(args, &paths)?;
         let (fixes, written);
@@ -786,8 +787,15 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         eprintln!("Fixed {fixes} issue(s) in {written} file(s).");
         eprint!("{}", not_touched_note(run.not_touched));
         refused = run.refused;
+        // With nothing to fix the first analysis is the one of the files on disk.
+        if run.fixes == 0 {
+            first = Some(run.last);
+        }
     }
-    let mut analyzed = analyze(args, &paths, None)?;
+    let mut analyzed = match first {
+        Some(analyzed) => analyzed,
+        None => analyze(args, &paths, None)?,
+    };
     analyzed.project.errors.extend(conflicts);
     let diags = std::mem::take(&mut analyzed.diags);
     if let Some(path) = &args.report_suppressed {

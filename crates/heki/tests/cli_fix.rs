@@ -142,6 +142,24 @@ fn diff_previews_without_writing() {
     assert_eq!((code, stdout.as_str()), (0, ""));
 }
 
+/// A `--fix` run that has nothing to apply reports what a plain `check` reports.
+#[test]
+fn fix_without_applicable_fixes_reports_as_check_does() {
+    let p = Project::new("fix_nothing");
+    p.write(
+        "a.py",
+        "def sd_membership(probes):\n    allowed = list(range(0, 50, 3))\n    hits = []\n    for p in range(probes):\n        if p in allowed:\n            hits.append(p)\n    return hits\n",
+    );
+    for format in ["text", "json"] {
+        let (code, stdout, stderr) = p.check(&["--output-format", format]);
+        assert_eq!(code, 1, "{stderr}");
+        assert!(stdout.contains("OPT"), "{stdout}");
+        let (fix_code, fix_stdout, fix_stderr) = p.check(&["--fix", "--output-format", format]);
+        assert_eq!((fix_code, &fix_stdout), (code, &stdout));
+        assert!(fix_stderr.contains("Fixed 0 issue(s) in 0 file(s)."), "{fix_stderr}");
+    }
+}
+
 /// `--touched` fixes, previews, and fails on only the reports it shows.
 #[test]
 fn touched_runs_fix_only_the_reports_they_show() {
