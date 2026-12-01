@@ -5189,6 +5189,12 @@ mod tests {
                 s(&["httpx.Client"]),
                 with_cases(
                     vec![
+                        ArgCase {
+                            param: Some("mounts".into()),
+                            passed: true,
+                            return_type: Some(HTTPX_OTHER_TRANSPORT.into()),
+                            ..ArgCase::default()
+                        },
                         transport(&["httpx.HTTPTransport"], "httpx.Client"),
                         transport(
                             &[
@@ -5201,12 +5207,6 @@ mod tests {
                         ArgCase {
                             passed: true,
                             ..transport(&[], HTTPX_OTHER_TRANSPORT)
-                        },
-                        ArgCase {
-                            param: Some("mounts".into()),
-                            passed: true,
-                            return_type: Some(HTTPX_OTHER_TRANSPORT.into()),
-                            ..ArgCase::default()
                         },
                     ],
                     entry(&[UnpooledClientAlloc]),
