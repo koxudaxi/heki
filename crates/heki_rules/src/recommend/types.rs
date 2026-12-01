@@ -2625,7 +2625,8 @@ fn edited_file(
         &env.layout,
         env.runtime,
         &env.cfg.test_files,
-    )?;
+    );
+    let parsed = parsed?;
     Ok((parsed, map))
 }
 
