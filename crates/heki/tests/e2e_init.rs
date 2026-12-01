@@ -595,6 +595,40 @@ fn files_that_cannot_be_parsed_stay_checked_and_are_listed_to_repair_by_default(
 }
 
 #[test]
+fn the_question_about_files_that_cannot_be_parsed_is_answered_or_needs_an_option() {
+    let p = Project::new("init_unparseable_question");
+    p.write("app.py", BLOCKING);
+    p.write("broken.py", "def (:\n");
+    let args = [
+        "--config",
+        "heki.toml",
+        "--no-recommend",
+        "--baseline",
+        "--agents-md",
+    ];
+    // Without a terminal the question stops the run and names the option that answers it.
+    let (code, _, stderr) = p.heki(&[&["init"][..], &args].concat());
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("1 file(s) cannot be parsed or decoded: exclude them from the checks (`extend-exclude`) instead of repairing them?\n  = help: pass `--yes` to take the default answers, or answer this question with `--exclude-unparseable`\n"),
+        "{stderr}"
+    );
+    assert!(!p.dir.join("heki.toml").exists());
+    // No: the file stays checked and is listed to repair.
+    let (code, _, stderr) = answered(&p, &args, "n\n");
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!p.read("heki.toml").contains("extend-exclude"));
+    assert!(stderr.contains("stay checked"), "{stderr}");
+    // Yes: it goes to `extend-exclude`.
+    let p = Project::new("init_unparseable_question_yes");
+    p.write("app.py", BLOCKING);
+    p.write("broken.py", "def (:\n");
+    let (code, _, stderr) = answered(&p, &args, "y\n");
+    assert_eq!(code, 0, "{stderr}");
+    assert!(p.read("heki.toml").contains("extend-exclude"));
+}
+
+#[test]
 fn exclude_unparseable_works_without_recommend_and_baseline() {
     let p = Project::new("init_exclude_only");
     p.write("app.py", "x = 1\n");
