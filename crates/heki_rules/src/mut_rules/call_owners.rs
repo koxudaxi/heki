@@ -7,6 +7,7 @@
 //! facts.
 
 use super::{
+    class_owner,
     ANY_RECEIVER, AccessGroups, Allowance, AllowanceKeys, DelegatedReport, FunctionMatcher,
     InsideAllowed, MemberPattern, MergedReports, Named, Overrides, References, Sites,
     allows_own_receiver, attribution, binds_receiver, counts_references, decorated_for,
@@ -1278,12 +1279,14 @@ pub(crate) fn mut204<'c>(
                     let obj = receiver_params(site);
                     let looked_up = looked_up_params(cx, site);
                     let allowance = rule.allowance_for(&group);
+                    let owner = cx.index.owner_at(key, site.span);
+                    let class = class_owner(&owner);
                     let walk = || {
                         delegated_reports(
                             cx,
                             &sites,
                             (&allowance, &family),
-                            (key, obj, looked_up),
+                            (owner, obj, looked_up),
                             inside,
                         )
                     };
@@ -1300,7 +1303,8 @@ pub(crate) fn mut204<'c>(
                         |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                             add_call_report(cx, reports, rule, &call, r, sites);
                         };
-                    let access = (obj, looked_up, c, family_id, target.clone(), called.clone());
+                    let access =
+                        (class, obj, looked_up, c, family_id, target.clone(), called.clone());
                     let site_id = (caller.clone(), site.span);
                     access_groups.report(&mut reports, access, site_id, walk, add);
                 }
@@ -1342,13 +1346,16 @@ pub(crate) fn mut204<'c>(
                 };
                 let inside = &mut outside[c][t];
                 let allowance = rule.allowance_for(&[t]);
+                let owner = cx.index.owner_at(key, a.span);
+                let class = class_owner(&owner);
                 let walk =
-                    || delegated_reports(cx, &sites, (&allowance, &no_family), (key, 0, 0), inside);
+                    || delegated_reports(cx, &sites, (&allowance, &no_family), (owner, 0, 0), inside);
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                     add_call_report(cx, reports, rule, &call, r, sites);
                 };
                 let site_id = (key.fqn(), a.span);
-                access_groups.report(&mut reports, (c, t, called.clone()), site_id, walk, add);
+                let group = (class, c, t, called.clone());
+                access_groups.report(&mut reports, group, site_id, walk, add);
             }
         }
         // A call heki binds to no project code is a call of each target naming every callee
@@ -1369,15 +1376,18 @@ pub(crate) fn mut204<'c>(
                     };
                     let inside = &mut outside[c][t];
                     let allowance = rule.allowance_for(&[t]);
+                    let owner = cx.index.owner_at(key, u.span);
+                    let class = class_owner(&owner);
                     let walk = || {
-                        delegated_reports(cx, &sites, (&allowance, &no_family), (key, 0, 0), inside)
+                        delegated_reports(cx, &sites, (&allowance, &no_family), (owner, 0, 0), inside)
                     };
                     let add =
                         |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                             add_call_report(cx, reports, rule, &call, r, sites);
                         };
                     let site_id = (key.fqn(), u.span);
-                    access_groups.report(&mut reports, (c, t, called.clone()), site_id, walk, add);
+                    let group = (class, c, t, called.clone());
+                    access_groups.report(&mut reports, group, site_id, walk, add);
                 }
             }
         }

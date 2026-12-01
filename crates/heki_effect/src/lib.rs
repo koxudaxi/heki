@@ -3349,6 +3349,21 @@ pub struct OptInTables {
     /// lambda scope). Read through [`FileSummary::lambda_parameters`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub lambda_parameters: BTreeSet<String>,
+    /// The classes whose `class` statement the module body runs, nested classes included, in
+    /// source order: the owners the contracts name for the code of their statements (empty
+    /// unless an ownership contract is configured, [`Contracts::ownership`]). Read through
+    /// [`FileSummary::class_owner_at`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub class_owners: Vec<ClassOwner>,
+}
+
+/// A class whose `class` statement the module body runs ([`OptInTables::class_owners`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassOwner {
+    /// The statement without its decorators ([`heki_ir::IrFunction::undecorated`]): its bases,
+    /// keywords, type parameters, and body.
+    pub span: Span,
+    pub qualname: String,
 }
 
 /// A call heki binds to no project function or class: of a function or class outside the
@@ -3422,6 +3437,16 @@ impl FileSummary {
             .iter()
             .flat_map(|t| &t.unawaited_handoffs)
             .map(|(f, handoffs)| (f, handoffs.as_slice()))
+    }
+
+    /// The innermost class of [`OptInTables::class_owners`] whose statement holds `span`, the
+    /// code of the module body at `span` belongs to.
+    pub fn class_owner_at(&self, span: Span) -> Option<&str> {
+        let owners = self.opt_in_tables.iter().flat_map(|t| &t.class_owners);
+        owners
+            .filter(|c| c.span.start <= span.start && span.end <= c.span.end)
+            .min_by_key(|c| c.span.end - c.span.start)
+            .map(|c| c.qualname.as_str())
     }
 
     /// The opt-in tables of the file, made when it first has one of their facts.
@@ -4543,6 +4568,23 @@ impl ProjectIndex {
     /// Defining file of a summarized function.
     pub fn file_of(&self, func: &FuncKey) -> Option<&Path> {
         self.func_files.get(func).map(PathBuf::as_path)
+    }
+
+    /// The owner the contracts name for the code at `span` in `func`: the innermost class whose
+    /// `class` statement the module body runs and that holds `span` (its bases, keywords, and
+    /// body, not its decorators; [`FileSummary::class_owner_at`]), or `func` itself. A class
+    /// statement in a function runs once per call, so its code stays that function's.
+    pub fn owner_at<'k>(&self, func: &'k FuncKey, span: Span) -> std::borrow::Cow<'k, FuncKey> {
+        let class = (func.qualname == "<module>")
+            .then(|| self.files.get(self.func_files.get(func)?)?.class_owner_at(span))
+            .flatten();
+        match class {
+            Some(qualname) => std::borrow::Cow::Owned(FuncKey {
+                module: func.module.clone(),
+                qualname: qualname.to_owned(),
+            }),
+            None => std::borrow::Cow::Borrowed(func),
+        }
     }
 
     /// The declaration of a summarized function, from its file's declarations.

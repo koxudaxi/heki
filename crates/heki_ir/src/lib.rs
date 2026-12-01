@@ -919,6 +919,10 @@ pub struct IrFunction {
     pub loop_carried: Vec<LoopCarriedInfo>,
     pub a1_hazards: Vec<A1Hazard>,
     pub span: Span,
+    /// The statement without its decorators, from the name of a `def` or `class` to its end:
+    /// the code of the statement that its decorators, evaluated before it by the enclosing code,
+    /// are not part of. [`Self::span`] for the module body and the scopes of expressions.
+    pub undecorated: Span,
     pub is_module_body: bool,
     pub is_class_body: bool,
     /// A `def` whose body states nothing of its own: a docstring, `pass`, `...`, and at most

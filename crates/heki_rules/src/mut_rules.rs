@@ -2289,9 +2289,10 @@ impl Allowance {
     /// The function an access made in `func` is judged in: `func`, or with `attribution =
     /// "lexical"` the function whose code holds it. A lambda, comprehension, or generator
     /// expression has no name a pattern could give, so its code belongs to the function it is
-    /// written in, and a class body's to the function running the class statement (the module
-    /// body at module level, and the function declaring the class's name `global` for a class
-    /// named as a module-level one, `ModuleDecls::made_in`).
+    /// written in. A class body's code is the class's when the module body runs its class
+    /// statement (`ProjectIndex::owner_at`), and otherwise the function's that runs it once per
+    /// call: the function holding a local class, or the function declaring the class's name
+    /// `global` for a class named as a module-level one (`ModuleDecls::made_in`).
     pub(crate) fn judged<'k>(
         &self,
         decls: &ProjectDecls,
@@ -2305,17 +2306,21 @@ impl Allowance {
         // (`class A` holding `global B; class B`, whose body holds `global A; class A`): a maker
         // passed already is not taken again, and the code goes to the class's holder instead.
         let mut passed: Vec<&str> = Vec::new();
+        let module = decls.module(&func.module);
         loop {
             let (holder, last) = match qualname.rsplit_once('.') {
                 Some((holder, last)) => (Some(holder), last),
                 None => (None, qualname),
             };
             let synthetic = last.starts_with('<') && qualname != "<module>";
-            if !synthetic && !decls.is_project_class(&format!("{}.{qualname}", func.module)) {
+            if !synthetic
+                && (!decls.is_project_class(&format!("{}.{qualname}", func.module))
+                    || !made_in_function(module, qualname))
+            {
                 break;
             }
             passed.push(qualname);
-            let runner = (decls.module(&func.module))
+            let runner = module
                 .and_then(|m| m.made_in.as_deref()?.get(qualname))
                 .filter(|runner| !synthetic && !passed.contains(&runner.as_str()));
             qualname = match runner {
@@ -2374,6 +2379,16 @@ impl Allowance {
             format!("outside the {owners} of {label}")
         }
     }
+}
+
+/// Whether a function runs the `class` statement of the class `qualname` of `module`, once per
+/// call: the class is local to a function, or it or a class holding it is made under a `global`
+/// declaration in a function (`ModuleDecls::made_in`).
+fn made_in_function(module: Option<&heki_effect::ModuleDecls>, qualname: &str) -> bool {
+    let made_in = module.and_then(|m| m.made_in.as_deref());
+    qualname.contains("<locals>")
+        || std::iter::successors(Some(qualname), |q| Some(q.rsplit_once('.')?.0))
+            .any(|q| made_in.is_some_and(|m| m.contains_key(q)))
 }
 
 /// A private helper delegates responsibility to its project callers: the call sites that run
@@ -3821,9 +3836,11 @@ fn named_writes<'c>(
             for k in access_hits(&rule.targets, &rule.external, a, true) {
                 let (t, inside) = (&rule.targets[k], &mut inside[k]);
                 let named = matched_name(&t.text, || a.shown());
+                let owner = cx.index.owner_at(key, a.span);
+                let class = class_owner(&owner);
                 let walk = || {
                     let family = (&rule.allowance, &t.classes);
-                    delegated_reports(cx, sites, family, (key, 0, 0), inside)
+                    delegated_reports(cx, sites, family, (owner, 0, 0), inside)
                 };
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                     let Some(unit) = cx.index.file_of(&r.func).and_then(|p| cx.unit(p)) else {
@@ -3864,7 +3881,7 @@ fn named_writes<'c>(
                         chain,
                     );
                 };
-                let group = (contract, k, named.clone());
+                let group = (class, contract, k, named.clone());
                 groups.report(reports, group, (key.fqn(), a.span), walk, add);
             }
         }
@@ -6057,6 +6074,12 @@ struct ReadOwnerRule<'r> {
     report_unresolved: bool,
 }
 
+/// The class [`heki_effect::ProjectIndex::owner_at`] names in place of the module body, which
+/// keeps the accesses of different owners in different [`AccessGroups`].
+pub(crate) fn class_owner(owner: &std::borrow::Cow<'_, FuncKey>) -> Option<String> {
+    matches!(owner, std::borrow::Cow::Owned(_)).then(|| owner.qualname.clone())
+}
+
 /// Where one access (a read, a call) is reported.
 pub(crate) struct DelegatedReport {
     pub func: FuncKey,
@@ -6294,12 +6317,14 @@ pub(crate) fn mut203<'c>(
                     continue;
                 }
                 let named = read_member(t, read);
+                let owner = cx.index.owner_at(key, read.span);
+                let class = class_owner(&owner);
                 let walk = || {
                     delegated_reports(
                         cx,
                         &sites,
                         (&rule.allowance, &t.classes),
-                        (key, read.obj_params, read.obj_params),
+                        (owner, read.obj_params, read.obj_params),
                         inside,
                     )
                 };
@@ -6313,7 +6338,7 @@ pub(crate) fn mut203<'c>(
                     };
                     add_read_report(cx, reports, rule, &made, r, sites);
                 };
-                let group = (read.obj_params, contract, k, named.clone());
+                let group = (class, read.obj_params, contract, k, named.clone());
                 groups.report(&mut reports, group, (reader.clone(), read.span), walk, add);
             }
         }
@@ -6324,12 +6349,14 @@ pub(crate) fn mut203<'c>(
                 for k in access_hits(&rule.targets, &rule.external, a, false) {
                     let (t, inside) = (&rule.targets[k], &mut inside[k]);
                     let named = matched_name(&t.text, || a.shown());
+                    let owner = cx.index.owner_at(key, a.span);
+                    let class = class_owner(&owner);
                     let walk = || {
                         delegated_reports(
                             cx,
                             &sites,
                             (&rule.allowance, &t.classes),
-                            (key, 0, 0),
+                            (owner, 0, 0),
                             inside,
                         )
                     };
@@ -6344,7 +6371,7 @@ pub(crate) fn mut203<'c>(
                             };
                             add_read_report(cx, reports, rule, &read, r, sites);
                         };
-                    let group = (0, contract, k, named.clone());
+                    let group = (class, 0, contract, k, named.clone());
                     groups.report(&mut reports, group, (reader.clone(), a.span), walk, add);
                 }
             }
@@ -6491,9 +6518,23 @@ pub(crate) fn delegated_reports<'k>(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
     (allowance, family): (&Allowance, &FxHashSet<String>),
-    (func, obj, looked_up): (&'k FuncKey, u64, u64),
+    (func, obj, looked_up): (std::borrow::Cow<'k, FuncKey>, u64, u64),
     inside: &mut InsideAllowed<'k>,
 ) -> Vec<DelegatedReport> {
+    let func = match func {
+        std::borrow::Cow::Borrowed(func) => func,
+        // The code of a class statement the module body runs (`ProjectIndex::owner_at`): no call
+        // runs it, so no caller makes it run inside an allowed context.
+        std::borrow::Cow::Owned(class) => {
+            let reported = !allowance.allows(&class) && allowance.in_scope(&class);
+            return (reported.then_some(DelegatedReport {
+                func: class,
+                chain: Vec::new(),
+            }))
+            .into_iter()
+            .collect();
+        }
+    };
     if allowance.is_lexical() {
         let (judged, (judged_obj, judged_looked_up)) =
             allowance.judged_access(cx.decls, func, (obj, looked_up));
