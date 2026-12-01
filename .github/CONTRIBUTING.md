@@ -32,16 +32,11 @@ issues or pull requests without your review.
 Pull requests without a use case or a reproduction, and pull requests for planned work, may be closed without comment.
 This keeps the maintainer's time for the reviews that help users.
 
-## Required reading
+## Where to start
 
-In this order, as [AGENTS.md](../AGENTS.md) lists:
-
-1. [ARCHITECTURE.md](../ARCHITECTURE.md)
-2. [docs/scope.md](../docs/scope.md)
-3. [docs/ANALYSIS_AND_KB_SPEC.md](../docs/ANALYSIS_AND_KB_SPEC.md)
-4. [docs/DESIGN_HISTORY_AND_ADR.md](../docs/DESIGN_HISTORY_AND_ADR.md)
-
-When a document and the code disagree, update the document in the same change.
+[ARCHITECTURE.md](../ARCHITECTURE.md) maps the code base, [docs/scope.md](../docs/scope.md) says what heki checks,
+and [AGENTS.md](../AGENTS.md) lists the rules every change keeps. Read them and the code where you work. A change
+updates the user documentation in `docs/` and the rule pages in `crates/heki_rules/rule-docs/` that cover it.
 
 ## Checks
 
@@ -96,12 +91,10 @@ uvx --python 3.12 --from "pytest==8.4.2" --with "pyyaml==6.0.3" --with "jsonsche
 A new rule has to pass the gate in [docs/scope.md](../docs/scope.md#how-a-rule-gets-into-heki). A check that the syntax
 of one file decides belongs to a linter, a type error to a type checker, and what one import statement decides (its
 order, its form, a banned name) to a linter. heki takes what needs control flow, the call graph, alias facts, or the
-project's import facts, which include the import walls and import cycles of ADR-022.
+project's import facts, which include import walls and import cycles.
 
 A new rule is also measured on a corpus and reviewed by hand before it is enabled by default. The maintainer runs the
 corpus: say in the pull request whether the rule can make exact reports, and the maintainer takes it from there.
-
-Rules the earlier measurements rejected are not revived without new evidence; [AGENTS.md](../AGENTS.md) lists them.
 
 ## Code and tests
 

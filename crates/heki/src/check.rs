@@ -961,7 +961,7 @@ fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputForm
             "note: baseline {path} does not record which sites were heuristic (written before version {}), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them",
             BaselineVersion::V3.number()
         ),
-        BaselineVersion::V3 | BaselineVersion::V4 => {}
+        BaselineVersion::V3 | BaselineVersion::V4 | BaselineVersion::V5 => {}
     }
 }
 
@@ -1282,7 +1282,31 @@ fn report(
     } else {
         ExitCode::SUCCESS
     };
-    finish(args.output_format, &failure::of_files(errors), code)
+    let finished = finish(
+        args.output_format,
+        &failure::of_files(errors.iter().copied()),
+        code,
+    );
+    if touched.is_none() {
+        unparsable_note(&errors, fmt);
+    }
+    finished
+}
+
+/// The last line of a run without `--touched` that met files that do not parse or decode, in every
+/// format: the way out is `heki init`, or `extend-exclude`. An unreadable file is not one
+/// `heki init` excludes, so it is not counted.
+fn unparsable_note(errors: &[&FileError], fmt: OutputFormat) {
+    let count = errors
+        .iter()
+        .filter(|e| e.kind.is_excluded_by_init())
+        .count();
+    if count > 0 {
+        log!(
+            fmt,
+            "{count} file(s) could not be parsed or decoded; run `heki init` to exclude them in a project without a configuration, or add them to `extend-exclude`"
+        );
+    }
 }
 
 /// Print the contract entries that match nothing in the analyzed files, as
@@ -1429,7 +1453,7 @@ fn shown_root(root: &Path) -> String {
 
 /// `heki snapshot [PATHS...] [--write]`: print or save the normalized summaries (`MUT103`).
 pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
-    // `heki snapshot summary --write` (ARCHITECTURE.md spelling) is accepted as an alias.
+    // `heki snapshot summary --write` is accepted as an alias.
     let paths: Vec<PathBuf> = args
         .paths
         .iter()

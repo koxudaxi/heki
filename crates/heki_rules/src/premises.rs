@@ -20,8 +20,8 @@
 //!   "Rewrite proven safe" per proof obligation, [`OBLIGATION_CAUSES`]), `OPT113`, `DATA101`,
 //!   `MUT110`, and `MUT114`.
 //! - The exact tier of a size-dependent `OPT` rewrite and of `OPT113` also asks for a
-//!   [`Condition`] that is no premise: "Trip count open" (Safety × Profitability, ADR-007 and
-//!   ADR-011: the claim holds over a loop the code counts, the change does not pay off there). A
+//!   [`Condition`] that is no premise: "Trip count open" (Safety × Profitability:
+//!   the claim holds over a loop the code counts, the change does not pay off there). A
 //!   report heuristic only for it records the condition with its cause ([`ConditionCause`]) in
 //!   the same list, so every heuristic report names why it is not exact, while the premise rows,
 //!   the claims, and the oracle's strips stay as they are.
@@ -1014,14 +1014,14 @@ pub const NOT_INSTALLED_NAMES: OpenCause = OpenCause {
 
 pub const NO_DYNAMIC_LOADING: Premise = Premise {
     name: "No dynamic loading",
-    states: "no code of the package, nor of a project module it may import, uses the import system's tables (`sys.modules`, `sys.meta_path`, `sys.path_hooks`, `sys.path`, `sys.path_importer_cache`) but to read them, replaces or hands on its import functions, calls or hands on `importlib`'s loaders (`importlib.reload`, `importlib.util`, `importlib.machinery`, an entry point's `load`), `runpy` or `pkgutil`'s importers, or `site.addsitedir`, runs code by `exec` or `eval`, or gives an object another class: an import then finds the module heki names",
+    states: "no code of the package, nor of a project module it may import, uses the import system's tables (`sys.modules`, `sys.meta_path`, `sys.path_hooks`, `sys.path`, `sys.path_importer_cache`) but to read them, changes a package's `__path__`, replaces or hands on its import functions, calls or hands on `importlib`'s loaders (`importlib.reload`, `importlib.util`, `importlib.machinery`, an entry point's `load`), `runpy` or `pkgutil`'s importers, or `site.addsitedir`, runs code by `exec` or `eval`, or gives an object another class: an import then finds the module heki names",
     decided_in: &["heki_effect::imports::ImportGraph::may_load_dynamically"],
 };
 
 pub const MAY_LOAD_DYNAMICALLY: OpenCause = OpenCause {
     id: "dynamic-loading",
     premise: &NO_DYNAMIC_LOADING,
-    states: "code of the package, or of a project module it may import, changes a table of the import system or hands it on, replaces or hands on an import function, calls or hands on a loader of `importlib`, `runpy`, `pkgutil` or `site`, runs code by `exec` or `eval`, or stores an object's `__class__`",
+    states: "code of the package, or of a project module it may import, changes a table of the import system or hands it on, replaces or hands on an import function, calls or hands on a loader of `importlib`, `runpy`, `pkgutil` or `site`, runs code by `exec` or `eval`, or stores an object's `__class__` or a package's `__path__`",
     closer: Closer::Code,
 };
 
@@ -1254,8 +1254,8 @@ pub fn cause(premise: &str, id: &str) -> Option<&'static OpenCause> {
 
 /// A condition of an exact rule's exact tier that is no premise of its claim: the claim is true
 /// whatever it says (the rule pages say so under "Not part of the claim"), and a report is exact
-/// only when it holds because the change then pays off (Safety × Profitability, ADR-007,
-/// ADR-011). The premise rows, the claims, and the oracle's strips do not list it.
+/// only when it holds because the change then pays off (Safety × Profitability).
+/// The premise rows, the claims, and the oracle's strips do not list it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Condition {
     pub name: &'static str,

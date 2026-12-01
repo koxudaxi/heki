@@ -1,6 +1,5 @@
 //! Set iteration order (`EFF112`): where a function takes the order of a set whose elements'
-//! hashes change between runs, and where that order goes (docs/ANALYSIS_AND_KB_SPEC.md section
-//! 2.4).
+//! hashes change between runs, and where that order goes.
 //!
 //! - **Set order**: a value is a `set` or `frozenset` by construction (a display, a
 //!   comprehension, `set()`, `frozenset()`, a set operator with such an operand, a module

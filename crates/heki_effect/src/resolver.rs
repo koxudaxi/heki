@@ -1,7 +1,7 @@
 //! Module names, import maps, project declarations, and the 4-priority lightweight receiver
 //! type resolution (Advisory lane only; never reports type errors).
 //!
-//! Priorities (docs/ANALYSIS_AND_KB_SPEC.md section 2.1):
+//! Priorities:
 //! 1. Exact: local construction and direct imports (`LoadGlobal`, `Import`, `AttrLoad` on a
 //!    module, calls of classes, `AllocBuiltin`, `Copy`).
 //! 2. Typed: PEP 484 parameter / local / return annotations, `self` / `cls`.
@@ -3275,7 +3275,7 @@ const TYPED_DICT_KEYLESS_BASES: &[&str] = &[
 /// Keys into the project declarations: what one analysis read of them
 /// ([`ProjectDecls::record`]), or what an update changed in them ([`DeclPasses`]). An analysis
 /// that read a key an update changed may come out differently: incremental re-analysis goes by
-/// this (ADR-017).
+/// this.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeclKeys {
     /// Module names looked up, whether or not such a module exists (one that appears or
@@ -7957,7 +7957,7 @@ impl ProjectDecls {
     /// declare the member on it or along its MRO (`OrderedDict.move_to_end`), and no class an
     /// instance may be ([`Self::value_classes`]) binds a member the stubs declare there or a
     /// name starting with an underscore, in its body or after it. A member resolved from the
-    /// stubs carries no effects (ADR-005), so it stands only for code that runs no project
+    /// stubs carries no effects, so it stands only for code that runs no project
     /// code: such a class calls the instance's own methods where the stubs declare them, and
     /// its special methods and private helpers (`__missing__`, `StackSummary._should_show_carets`),
     /// which the stubs may leave out and an override would replace. Another
@@ -9086,10 +9086,16 @@ pub(crate) fn project_decls_for(
     };
     // A module's structural declarations depend on it and the catalog only (indexed collect:
     // input order).
-    let structural: Vec<(PathBuf, Arc<ModuleDecls>)> = modules
-        .par_iter()
-        .map(|m| (m.path.clone(), Arc::new(structural_decls(m, kb))))
-        .collect();
+    let structural_of = |m: &ModuleInput<'_>| (m.path.clone(), Arc::new(structural_decls(m, kb)));
+    // A recording run completes and summarizes one module at a time on this thread, so it makes
+    // these here too: made on the pool's threads, they would leave the memory those threads
+    // allocated and freed with them, which nothing after them reuses, and the peak memory of the
+    // language server's engine would grow by that much per thread.
+    let structural: Vec<(PathBuf, Arc<ModuleDecls>)> = if track {
+        modules.iter().map(structural_of).collect()
+    } else {
+        modules.par_iter().map(structural_of).collect()
+    };
     let others = others.unwrap_or_default();
     let pass1 = ProjectDecls::new(order(
         others
@@ -14061,6 +14067,60 @@ impl<'a> TypeCtx<'a> {
             ),
             None => self.method_call_targets(recv.and_then(Val::recv), method),
         }
+    }
+
+    /// What an operation looking up the special methods `chain` on the class of `recv` runs
+    /// (`len(x)` runs `type(x).__len__`, a truth test `__bool__` or else `__len__`): each class
+    /// `recv` may be runs the first method of `chain` it has, and a later one only when it
+    /// certainly lacks the earlier ones ([`ProjectDecls::lacks_member`]). Python looks the
+    /// method up on the class, so a value stored on the instance never counts, and a class
+    /// object runs its metaclass's method, which heki does not follow. What the classes run are
+    /// the candidates of one call, whichever method of the chain each class runs, as for a
+    /// method call on a value of one of several classes ([`union_targets`]): a class lacking
+    /// every method of the chain adds nothing, and one running a library's method or a method
+    /// heki does not resolve leaves the operation unresolved (no call). Only methods that bind
+    /// the receiver and methods that do not (a `staticmethod` assigned in the class body) are
+    /// separate calls, so that each binds its arguments as its callees take them.
+    pub(crate) fn special_method_targets(&self, recv: &Val, chain: &[&str]) -> Vec<Callee> {
+        let classes: Vec<(&str, bool)> = match (self.dispatch_classes(Some(recv)), recv) {
+            (Some(classes), _) => classes.iter().map(|c| (c.as_str(), false)).collect(),
+            (None, Val::Inst(class, exact)) => vec![(class.as_str(), *exact)],
+            (None, _) => Vec::new(),
+        };
+        let mut out: Vec<Callee> = Vec::new();
+        for (class, exact) in classes {
+            let recv = if exact {
+                Recv::Exact(class)
+            } else {
+                Recv::Inst(class)
+            };
+            for &method in chain {
+                let callee = self
+                    .alias_call_targets(recv, method)
+                    .unwrap_or_else(|| match recv {
+                        Recv::Exact(class) => self.project.class_targets(class, method, self.kb),
+                        _ => self.project.method_targets(class, method, false, self.kb),
+                    });
+                match callee {
+                    Callee::Project(keys, binds) if !keys.is_empty() => {
+                        let same_binding =
+                            |c: &&mut Callee| matches!(c, Callee::Project(_, b) if *b == binds);
+                        match out.iter_mut().find(same_binding) {
+                            Some(Callee::Project(known, _)) => {
+                                let new: Vec<FuncKey> =
+                                    keys.into_iter().filter(|k| !known.contains(k)).collect();
+                                known.extend(new);
+                            }
+                            _ => out.push(Callee::Project(keys, binds)),
+                        }
+                        break;
+                    }
+                    _ if self.project.lacks_member(class, method, self.kb) => {}
+                    _ => return Vec::new(),
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn method_call_targets(&self, recv: Option<Recv<'_>>, method: &str) -> Callee {

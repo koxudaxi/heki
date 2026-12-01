@@ -110,7 +110,7 @@ pub enum Consequence {
     Slowdown,
 }
 
-/// When a rule runs without being named by its code or name (ADR-018).
+/// When a rule runs without being named by its code or name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Activation {
@@ -226,9 +226,8 @@ impl RuleMeta {
 
 /// The certainty of the eight Soundness-lane `OPT` rules (`OPT101`-`OPT103`, `OPT110`, `OPT111`,
 /// `OPT120`, `OPT121`, `OPT130`). Their exact tier is the reports whose rewrite is proven safe,
-/// the others are heuristic whatever this says (ADR-018, decision 9). They are certified
-/// together. Only `OPT101` and `OPT102`, whose rewrite is faster for every input, run by default
-/// (ADR-018, decision 13 and its amendment).
+/// the others are heuristic whatever this says. They are certified
+/// together. Only `OPT101` and `OPT102`, whose rewrite is faster for every input, run by default.
 const PROVEN_OPT_TIER: Certainty = Certainty::Exact;
 
 /// Core v1.0 rule catalog (empirically validated in Stage 0-A + `dcg` study).

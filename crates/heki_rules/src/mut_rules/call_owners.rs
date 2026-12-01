@@ -1086,7 +1086,7 @@ fn add_call_report<'c>(
     r: &DelegatedReport,
     sites: Sites,
 ) {
-    let file = cx.index.file_of(&r.func).expect("summarized");
+    let file = r.file(cx.index, call.caller);
     let ((path, span), (contract, rank), (target, called)) = (call.at, call.group, call.texts);
     let name = Named {
         target,

@@ -1,4 +1,4 @@
-//! `MUT208` facts (docs/ANALYSIS_AND_KB_SPEC.md section 2.3): after a write to a declared
+//! `MUT208` facts: after a write to a declared
 //! `invalidation` target, every path to the function's normal return must reach a call that
 //! announces the change.
 //!

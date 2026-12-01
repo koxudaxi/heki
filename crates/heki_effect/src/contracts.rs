@@ -92,6 +92,12 @@ pub trait Contracts: Debug + Send + Sync {
     /// cannot tie to a class.
     fn ownership(&self) -> bool;
 
+    /// Whether a contract that follows calls is declared (an ownership contract or a
+    /// `call-owners` contract): an operation running a special method of an instance of a
+    /// project class (`len(x)`, `x == y`, `x[k]`, `for` over `x`, `with x`) is then a call site
+    /// of that method.
+    fn special_method_calls(&self) -> bool;
+
     /// Whether an `invalidation` target's class or a `readonly-returns` producer has a module
     /// part: only then does a [`ContractClass`] carry its qualname.
     fn names_class_modules(&self) -> bool;

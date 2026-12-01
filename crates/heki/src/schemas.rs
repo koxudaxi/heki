@@ -58,6 +58,7 @@ pub(crate) fn json_schema(target: JsonSchemaTarget) -> String {
         T::Baseline2 => heki_diagnostics::baseline_schema(BaselineVersion::V2),
         T::Baseline3 => heki_diagnostics::baseline_schema(BaselineVersion::V3),
         T::Baseline4 => heki_diagnostics::baseline_schema(BaselineVersion::V4),
+        T::Baseline5 => heki_diagnostics::baseline_schema(BaselineVersion::V5),
         T::Inspect1 => {
             published_schema::<InspectOutput>("inspect-1", "heki inspect --output-format json")
         }

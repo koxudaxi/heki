@@ -1,6 +1,6 @@
 //! Advisory / Effect lane (`Family 1: MUT1xx/MUT2xx` & `Family 2: EFF/DATA`).
 //!
-//! Designed from Day 1 for **incremental LSP execution** (ADR-017):
+//! Designed from Day 1 for **incremental LSP execution**:
 //! - Per-file `FileSummary` is stored in memory; `IrFunction` bodies are NOT retained
 //!   after summarization. A `FileSummary` keeps the function's *local* facts
 //!   (`local_functions` + `call_sites`), so interprocedural propagation can be recomputed
@@ -9,7 +9,7 @@
 //!   (**Early Cutoff**): if summaries did not change (>95% of edits), reverse call-graph
 //!   propagation is skipped completely.
 //!
-//! Pipeline (docs/ANALYSIS_AND_KB_SPEC.md section 2):
+//! Pipeline:
 //! 1. `resolver`: module names, import maps, project declarations, 4-priority receiver types, CHA.
 //! 2. `summary`: local (one function) effect extraction into `EffectSummary` + `CallSite`s,
 //!    with the guards of each effect and call site (`guards`).
@@ -3606,7 +3606,7 @@ pub struct ProjectIndex {
 
 // The index is shared between the threads of a check, so it must stay `Sync`. The engines of
 // `heki_ir::walk` that keep per-check state are not, so one stored in the index fails to compile
-// here: their memos live in their owner for one analysis (ADR-017).
+// here: their memos live in their owner for one analysis.
 const _: () = {
     struct Shared<T: Sync>(std::marker::PhantomData<T>);
     let _ = Shared::<ProjectIndex>(std::marker::PhantomData);

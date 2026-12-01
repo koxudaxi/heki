@@ -6,7 +6,7 @@ For each distribution, the releases checked are the oldest and the newest its `v
 admits and the first and the last of each major release in between (final releases only, not
 yanked). Each is installed in a throwaway virtual environment of its own, with its dependencies
 as they were a day after its upload (`uv pip install --exclude-newer`), and checked in a child
-interpreter there (docs/ANALYSIS_AND_KB_SPEC.md section 4.2):
+interpreter there:
   1. Every `[[attributes]]` row under the distribution's packages: reading the attribute on an
      instance of the row's class gives an instance of exactly the row's `type` (`Self`: the class of the instance read). The instances
      come from the constructors below (`CONSTRUCTORS`, which do no I/O) and from the rows

@@ -2,7 +2,7 @@
 //! generic containers (`list[Model]`, `dict[str, Model]`, `tuple[Model, int]`,
 //! `Iterator[Model]`), so that the items a value yields when it is iterated, subscripted, or
 //! unpacked have a class too. Types are hints for finding call targets and the classes of
-//! accessed attributes; they never reach the Soundness lane (ADR-004).
+//! accessed attributes; they never reach the Soundness lane.
 
 use std::sync::Arc;
 

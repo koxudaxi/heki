@@ -1,6 +1,6 @@
 //! Isolated Python parser facade over `ruff_python_parser` / `ruff_python_ast`.
 //!
-//! Architecture Invariant (ADR-009):
+//! Architecture Invariant:
 //! No crate outside `heki_ast` may depend directly on `ruff_python_*`.
 //! All downstream crates consume `heki_ast`'s stable span, AST, and PEP 810
 //! lazy-import abstractions.

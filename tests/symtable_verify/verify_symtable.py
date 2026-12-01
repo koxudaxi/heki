@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bidirectional CPython `symtable` differential verifier for `heki_semantic` (ADR-015).
+"""Bidirectional CPython `symtable` differential verifier for `heki_semantic`.
 
 Compares `heki dump-semantic <file> --target-version py3XX` against the running
 CPython interpreter's `symtable.symtable()` across CPython 3.11 / 3.12 / 3.13 / 3.14 / 3.15:

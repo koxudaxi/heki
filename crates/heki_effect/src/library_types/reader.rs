@@ -1,5 +1,5 @@
 //! The declaration reader: the `.pyi` stubs under a directory, each module's AST read through
-//! `heki_ast` (ADR-009), as rows of the grammar `scripts/build_typeshed_kb.py` defines in its
+//! `heki_ast`, as rows of the grammar `scripts/build_typeshed_kb.py` defines in its
 //! docstring (`C`, `A`, `F`, `R`, `P`, `V`). The reader gives the script's rows for the same
 //! files; `tests/library_types/differential.py` holds it to the script on typeshed.
 //!

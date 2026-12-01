@@ -103,7 +103,7 @@ questions, analyzes the project as `heki check` and `heki recommend` do, and wri
   from `requires-python` and the keys `heki recommend` proposes (experimental), commented
   out: `heki check` reports what it reported before until you remove the `#` of a key.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
-  only new reports fail. A file that does not parse is named in `extend-exclude`, so that the
+  only new reports fail. A file that does not parse or decode is named in `extend-exclude`, so that the
   baseline is written and `heki check` passes over it; the summary lists these files.
 - When you set up the coding agents, the [Agent Skill](coding-agents.md#agent-skill-experimental)
   (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
@@ -304,4 +304,4 @@ writes to stderr are not colored.
 | ---- | ------- |
 | `0` | no diagnostics, or only warnings and heuristic reports (they are printed) |
 | `1` | an exact error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used; also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](configuration.md#unused-suppressions), or `--diff` would change files |
-| `2` | configuration error, unknown rule, or a file that cannot be read or has a syntax error; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note |
+| `2` | configuration error, unknown rule, or a file that cannot be read or has a syntax error; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note; a plain `heki check` run (no `--diff`, no baseline update) over every file prints the reports of the others first, then ends with a line that counts the files with a syntax error or that cannot be decoded and names `heki init` and `extend-exclude` as the way out (on stderr, also with `--output-format json`) |

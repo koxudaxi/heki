@@ -22,8 +22,9 @@ Two measures:
   the command alone. No allocator cache, memory pressure, or thread timing moves it, so every
   run reads the same bytes and one run per mode suffices. The total of the bytes allocated is
   printed with it.
-- `rss`, at release time: the peak memory of a release build as the system sees it, which also
-  holds the allocator's fragmentation, its mappings, and the code. Each mode runs three times
+- `rss`, on every CI run: the peak memory of a release build as the system sees it, which also
+  holds the allocator's fragmentation, what the threads of the parallel work keep, its
+  mappings, and the code. Each mode runs three times
   and the lowest peak counts: the physical footprint on macOS (`/usr/bin/time -l`; unlike the
   resident set size it does not drop when the system compresses memory) and the resident set
   size on Linux (`wait4`). The allocators differ, so each platform has its own budgets.
@@ -69,7 +70,7 @@ HEAP_BUDGETS_MIB = {
     "recommend-owners": 100.0,
 }
 
-# RSS budgets in MiB per platform and mode, a coarse check at release time: the lowest of three
+# RSS budgets in MiB per platform and mode, a coarse check on every CI run: the lowest of three
 # runs at calibration plus 25 %.
 RSS_BUDGETS_MIB = {
     # Peak physical footprint.

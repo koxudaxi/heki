@@ -499,15 +499,45 @@ fn baseline_entries_keep_their_groups_through_an_update() {
     let (code, _, stderr) = p.heki(&update);
     assert_eq!(code, 0, "{stderr}");
     let recorded = p.read("b.toml");
+    let inline = format!(
+        "{HEADER}version = 5\nentries = [\n  {{ rule_code = \"EFF101\", path = \"a.py\", qualname = \"handler\", target = \"time.sleep\", count = 2 }},\n  {{ rule_code = \"EFF101\", path = \"a.py\", qualname = \"other\", target = \"time.sleep\" }},\n]\n"
+    );
+    assert_eq!(recorded, inline);
+    // A version 5 file is read and written as it is.
+    assert_eq!(p.heki(&update).0, 0);
+    assert_eq!(p.read("b.toml"), inline);
+    // So is a version 3 file, with every key of every entry.
     let plain = format!(
         "{HEADER}version = 3\n{}{}",
         sleep_entry("handler", 2, ""),
         sleep_entry("other", 1, "")
     );
-    assert_eq!(recorded, plain);
-    // A version 3 file is read and written as it is.
+    p.write("b.toml", &plain);
+    assert_eq!(p.heki(&["check", "--baseline", "b.toml"]).0, 0);
     assert_eq!(p.heki(&update).0, 0);
     assert_eq!(p.read("b.toml"), plain);
+    // A rise is one new line in a version 5 file, and a fall changes one line.
+    p.write("b.toml", &inline);
+    p.write("a.py", &BLOCKING.replace("    time.sleep(2)\n", ""));
+    assert_eq!(p.heki(&update).0, 0);
+    assert_eq!(p.read("b.toml"), inline.replace(", count = 2 }", " }"));
+    p.write("a.py", BLOCKING);
+    assert_eq!(p.heki(&["check", "--baseline", "b.toml"]).0, 1);
+    // A version 5 file with groups keeps its inline form.
+    p.write(
+        "b.toml",
+        "version = 5\ngroups = [\n  { name = \"legacy\", reason = \"Predates the \\\"rule\\\" in a\\\\b.\" },\n]\nentries = [\n  { rule_code = \"EFF101\", path = \"a.py\", qualname = \"handler\", target = \"time.sleep\", count = 2, group = \"legacy\" },\n  { rule_code = \"EFF101\", path = \"a.py\", qualname = \"other\", target = \"time.sleep\" },\n]\n",
+    );
+    let grouped_inline = format!("{HEADER}{}", p.read("b.toml"));
+    assert_eq!(p.heki(&update).0, 0);
+    assert_eq!(p.read("b.toml"), grouped_inline);
+    // Only version 5 leaves a `count` out.
+    p.write("b.toml", &plain.replace("count = 2\n", ""));
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("without a `count`"), "{stderr}");
+    p.write("a.py", BLOCKING);
+    p.write("b.toml", &plain);
 
     let grouped = |handler: u32| {
         format!(

@@ -122,6 +122,8 @@ fn written_name(c: &ContractClass) -> &str {
 pub(crate) struct ConfigContracts {
     /// [`Contracts::ownership`].
     ownership: bool,
+    /// [`Contracts::special_method_calls`].
+    special_method_calls: bool,
     /// [`Contracts::names_class_modules`].
     class_modules: bool,
     producers: ReadOnlyProducers,
@@ -395,6 +397,7 @@ impl ConfigContracts {
                 .any(|(_, class, _)| class.module().is_some());
         Ok(Self {
             ownership: declares_ownership(config),
+            special_method_calls: declares_ownership(config) || !config.call_owners.is_empty(),
             class_modules,
             producers,
             invalidations,
@@ -542,6 +545,10 @@ fn last_names(
 impl Contracts for ConfigContracts {
     fn ownership(&self) -> bool {
         self.ownership
+    }
+
+    fn special_method_calls(&self) -> bool {
+        self.special_method_calls
     }
 
     fn names_class_modules(&self) -> bool {
@@ -795,15 +802,14 @@ fn mask(contracts: &[InvalidationNames], has: impl Fn(&InvalidationNames) -> boo
 }
 
 /// The contracts of `config` the summaries depend on (`None` when it declares no producer, no
-/// ownership contract, no strict `call-owners` contract, and no call contract counting
-/// references, so nothing is computed for them).
+/// contract that follows calls, and nothing else they compute facts for).
 pub fn summary_contracts(
     config: &HekiConfig,
     kb: &EffectiveEcosystemKb,
 ) -> Result<Option<Arc<dyn Contracts>>, RuleConfigError> {
     let contracts = ConfigContracts::new(config, kb)?;
     if contracts.producers.is_empty()
-        && !contracts.ownership
+        && !contracts.special_method_calls
         && contracts.unresolved_reads.is_empty()
         && contracts.unresolved_calls.is_empty()
         && contracts.references == References::Ignored
