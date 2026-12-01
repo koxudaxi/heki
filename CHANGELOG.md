@@ -7,6 +7,159 @@ configuration keys, diagnostics, and output formats, except what the
 [stability policy](docs/adoption.md#stability-on-the-way-to-10) keeps stable; each change is listed
 under "Breaking changes".
 
+## [0.14.2] - 2026-12-01
+
+### Breaking changes
+
+- Contracts follow the special methods an operation runs, with one lookup on the class of an
+  instance of a project class. These are truth tests and `bool(x)` (`__bool__`, else `__len__`),
+  `len(x)`, `in` (`__contains__` when the class defines it), comparisons (the left operand's
+  method, and `__eq__` for `!=` when the class has no `__ne__`), subscripts (`__getitem__`,
+  `__setitem__`, `__delitem__`), and `with` (`__enter__`, `__exit__`). `write-owners`,
+  `read-owners`, `call-owners`, `invalidation`, and effect boundaries now see what such a method
+  reads, writes, and calls as the operation's function does, so `bool(parser.resolver)` in a
+  boundary scope reports the read its `__len__` makes. A value stored on the instance, a class
+  object, a value of unknown class, iteration, reflected methods, operators, f-strings, and
+  `async with` change nothing. Projects that declare none of these contracts are not affected
+  (#991, #988).
+- A method that such an operation runs only inside the allowed writers of a `write-owners`
+  contract is allowed too. A class's own `__setitem__` that only `c[k] = v` in an allowed writer
+  runs no longer reports the write it makes (#991, #988).
+- A contract read `x.name` through a value of several classes (a union, a protocol, a
+  `lambda-parameters` pattern) is now a read of only the classes that may have `name`. A class may
+  have it when the class, a base, or a subclass declares it or the code stores it, and a class may
+  have any name when heki cannot list its names (`__getattr__`, `__getattribute__`, a store under
+  a computed name, `__slots__`, a metaclass, a base outside the project). Reports that named a
+  class without the attribute go away, and a read no class can have is judged as one on an object
+  of unknown class (#994, #989).
+- A `__setstate__` that restores the namespace from its state (`self.__dict__.update(state)`) no
+  longer lets its class have any member in contracts, so glob targets of the class stop matching
+  every name read on objects of unknown class (#994, #989).
+- `IMP301` (development dependency at import time) now judges the same base modules as `IMP302`,
+  the top-level packages and the modules script entry points name. A package module that no base
+  module loads, such as a helper for users' tests, a type checker or documentation plugin, or an
+  integration the user imports, is no longer reported. Its message now ends as the message of
+  `IMP302` does, with "`import pkg` needs it". When several distributions may provide the module,
+  both rules now say "needs one of them" instead of "needs them" (#964).
+- `IMP301` and `IMP302` no longer treat plugin entry points (`[project.entry-points.<group>]`) as
+  base modules, since the program that defines the group loads them with what it installs. A
+  top-level module that only plugin entry points name is no base module either, unless the project
+  is named like it (#964).
+- `IMP301` and `IMP302` give no report for an import whose missing module reaches an
+  `except ImportError` or `except ModuleNotFoundError` clause that raises it again or raises an
+  error of its own (an install hint), around the import or around an import leading to it.
+  `IMP104` and the other import rules are unchanged (#964).
+- A baseline heki writes anew is version 5, with one inline table per entry and the keys that hold
+  their default (`count = 1`, `heuristic = 0`) left out, so a rise or a fall of one site changes
+  one line. heki 0.14.1 and earlier cannot read version 5. Baselines of versions 1 to 4 are still
+  read, and `--update-baseline` keeps writing the version of the file it updates (#1015, #1005).
+
+### Added
+
+- `heki check` keeps what its analysis found in a cache, as Ruff does. The cache is on by default
+  and lives in `.heki_cache` in the project root, and a cache folder heki creates holds its own
+  `.gitignore`. A run over unchanged files, configuration, and heki prints the stored result
+  without analyzing again, byte for byte what the analysis prints, and the baseline, `--touched`,
+  and the output options act on it. `-n` / `--no-cache` or `HEKI_NO_CACHE=true` turns the cache
+  off for a run, `cache-dir` in `[tool.heki]`, `--cache-dir`, or `HEKI_CACHE_DIR` moves it, and
+  `heki clean` removes the `.heki_cache` folders below the current directory (#1016, #979).
+
+### Changed
+
+- `IMP102` lists the premises of its claim (Chain, Not loaded before, No ImportError handler, Not
+  a submodule, Not bound yet, Not bound elsewhere, Nothing else loads the cycle, Installed names,
+  No dynamic loading) and decides which reports keep them all, which is a failure whose modules are
+  all package code, in a package none of whose code (or code of a project module it may import)
+  changes `sys.modules` or a package's `__path__`, calls `importlib`'s loaders, `runpy` or
+  `pkgutil`'s importers, or replaces an object's `__class__`. Other reports record "Installed
+  names" or "No dynamic loading" as open. The rule stays opt-in and heuristic until a review of its
+  reports certifies the claim. The premise "No handler" of the rule page is now named "No
+  ImportError handler" (#963, #1000).
+- `heki check` without `--touched` ends a run that met files with a syntax error, or with bytes
+  that are not text in their encoding, with one line on stderr that counts them and says to run
+  `heki init` to exclude them in a project without a configuration, or to add them to
+  `extend-exclude`. The reports of the other files and the summary are printed as before, the exit
+  code stays 2, and the JSON output on stdout is unchanged (#1014, #981).
+- `heki init` also writes the files that cannot be decoded into `extend-exclude`, as it does for
+  files that do not parse. A file that cannot be read for another reason stays reported (#1014,
+  #981).
+- `heki check --fix` analyzes the project once when there is nothing to fix. It used to analyze it
+  twice and report the second result. Output and exit code are unchanged, and a run that applies
+  fixes still analyzes the fixed files again before it reports (#1027, #1022).
+- `heki check` runs the rules over the whole project, among them the contract rules (`MUT201`,
+  `MUT203`, `MUT204`, `MUT208`, `IMP201`, `EFF201`), in parallel instead of one after another, and
+  `MUT203` looks up the read targets of a read's class instead of trying each. Reports are
+  unchanged. Peak memory grows, as the rules hold their state at the same time (#987, #978).
+- `heki check` with contracts and `heki recommend` take less time on projects whose contracts list
+  many targets. The member names an access of an unknown class is compared with are each kept
+  once, the protocol test of a typed read runs before its attribute pattern, and the classes a
+  class part of a target names are found once per class. Reports are unchanged (#985, #978).
+- `heki recommend` makes the project's declarations once and reuses them for its discovery run and
+  its contract, pattern, and verification trials, and the annotation trial keeps each file's
+  summary instead of making it again for every analysis. The structural declarations of the
+  modules are made in parallel, which `heki check` gains from too. Reports are unchanged (#986,
+  #978).
+- The annotation trial of `heki recommend` completes the declarations of the files it analyzes
+  side by side, without recording what the completion reads (the recording made every thread wait
+  on one lock), and starts with its largest files. Reports are unchanged (#998, #978).
+- `heki check --watch` and the language server judge the read, write, and call owner contracts
+  (`MUT203`, `MUT204`, `MUT205`, `MUT207`) once for each state of the project instead of once in
+  every file check, and parse the `write-owners` and `effect-boundaries` contracts once per state
+  as well. After an edit they check again the files whose reports from these rules changed, and
+  every file only when the parsed contracts differ from the ones before, as when an edit adds a
+  subclass of a target class or hands on a function as a value. Reports are unchanged (#995, #996,
+  #999, #993).
+- `heki check --watch` and the language server resolve the import targets of the project once per
+  state for the import graph rules (`IMP101`, `IMP102`, `IMP301`, `IMP302`), so an edit that
+  changes the declarations of a module no longer checks every file again. It checks again the
+  files whose own analysis resolves a name in that module. Reports are unchanged (#999, #993).
+- `heki check --watch` and the language server check the files of the first report side by side
+  and take the results in path order. Reports are unchanged (#1003, #993).
+- The language server answers a code-action request by converting only the diagnostics that touch
+  the requested range, with one line index per request, and reads related files outside the state
+  lock. A request for a range with no diagnostic no longer costs time proportional to the number
+  of diagnostics in the document (#1029, #1023).
+- The times of these changes were measured on one project of 436 source files with about 470
+  contract targets, each change against the code before it. `heki check` with contracts went from
+  19.5 s to 11.9 s with #985, and from 13 s to 8 s with #987 on a MacBook Pro M2 Pro, where its
+  peak memory grew by about 200 MB. `heki check` with the default rules went from 3.8 s to 2.3 s
+  with #986 on a Linux host. `heki recommend` with the configuration went from 96 s to 57 s with
+  #985, from 98.5 s to 87.9 s with #986 on the Linux host, and from 43.6 s to 29.4 s with #998 on
+  the MacBook Pro, where `heki recommend` without a configuration went from 25.5 s to 13.0 s and
+  the peak memory of `heki recommend` from 2.1 GB to 1.1 GB. With contracts, a file check of
+  `--watch` and the language server took about 4.2 s before #995, about 1.3 s after it, and about
+  0.1 s after #996, and their first report went from about 36 s to about 7 s with #1003 on the
+  MacBook Pro.
+- On the corpus of 378 projects, the default output of 0.14.2 holds the same 480 reports in the
+  same 82 projects as 0.14.1. None is added, removed or changed. With every rule selected, the
+  output holds the same 19,771 reports, 2,582 exact and 17,189 heuristic, and none is added,
+  removed or changed. The corpus has no contracts, so the contract changes above show only on
+  projects that declare them, and the import rule changes (#963, #964) leave its output as it was.
+  On a project of 436 source files with contracts and a baseline, `heki check` with its
+  contracts, and with every rule selected with and without `--heuristic`, prints the same output
+  as 0.14.1.
+
+### Fixed
+
+- `heki check --touched` treats a summary snapshot given with `--snapshot` as a file that selects
+  every report, as it already did for the default `.heki-summary-snapshot.json`. A gate that
+  touched a snapshot under its own name used to drop the regressions that snapshot reports (#1025,
+  #1019).
+- The language server diagnoses again once a broken Ratchet baseline is repaired. A baseline that
+  fails to load (for example a TOML syntax error) stops the analysis, and saving the fixed file now
+  reloads the workspace, also when the server started with the broken baseline (#1030, #1020).
+- A `coding:` in the body of a file whose lines end with CR alone is no longer read as an encoding
+  declaration. heki looks for the declaration only on the first two physical lines, whatever the
+  line ends (#1026, #1021).
+
+### Documentation
+
+- The contract tables moved from the configuration page to their own pages under `contracts/`,
+  one each for the overview, ownership, effects and paths, imports, and governance. The overview
+  starts with the three settings that change reports most and a table of the keys each kind takes.
+  Links to the old sections still lead to them (#984).
+- The site navigation is grouped into Start, Guides, Reference, and Background (#984).
+
 ## [0.14.1] - 2026-12-01
 
 ### Breaking changes
@@ -4621,6 +4774,7 @@ The first public preview.
 - Wheels for Linux (x86_64 and aarch64 with glibc, x86_64 with musl), macOS (arm64 and x86_64),
   and Windows (x86_64), and a source distribution.
 
+[0.14.2]: https://github.com/koxudaxi/heki/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/koxudaxi/heki/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/koxudaxi/heki/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/koxudaxi/heki/compare/v0.12.0...v0.13.0
