@@ -132,14 +132,55 @@ fn take<F>(slot: &Mutex<Option<F>>) -> F {
 /// [`thread_stack`]. A counting build (`count-alloc`) runs the parallel work on the calling
 /// thread alone: a second thread's timing would move the peak between runs.
 fn build_thread_pool() -> anyhow::Result<()> {
-    let pool = rayon::ThreadPoolBuilder::new().spawn_handler(|worker| {
+    let mut pool = rayon::ThreadPoolBuilder::new().spawn_handler(|worker| {
         match spawn_sized(worker.name().map(str::to_owned), move || worker.run()) {
             Ok(_) => Ok(()),
             Err(work) => std::thread::Builder::new().spawn(work).map(drop),
         }
     });
+    if let Some(threads) = threads_within_limit() {
+        pool = pool.num_threads(threads);
+    }
     #[cfg(feature = "count-alloc")]
     let pool = pool.num_threads(1).use_current_thread();
     pool.build_global()
         .map_err(|e| anyhow::anyhow!("cannot create the threads that analyze source: {e}"))
+}
+
+/// The pool's threads where a limit on virtual memory holds fewer analysis stacks than the
+/// pool would get: the stacks, the command's own thread among them, reserve at most half of the
+/// limit. The rest holds the program, the heap, a malloc arena (64 MiB of address space with
+/// glibc) for each thread that allocates, and the language server's protocol threads: 24
+/// threads of 256 MiB and their arenas fill 8 GiB, and the next thread cannot start. `None`
+/// without a limit, or where the analysis threads have the default stack.
+fn threads_within_limit() -> Option<usize> {
+    let stacks = address_space_limit()? / 2 / thread_stack()?;
+    let room = stacks.saturating_sub(1).max(1);
+    (room < requested_threads()).then_some(room)
+}
+
+/// The size rayon gives the pool: `RAYON_NUM_THREADS`, or a thread per logical CPU.
+fn requested_threads() -> usize {
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let set = std::env::var("RAYON_NUM_THREADS")
+        .ok()
+        .and_then(|n| n.parse().ok());
+    set.filter(|&n: &usize| n > 0).unwrap_or(cpus)
+}
+
+/// The soft limit on the address space (`ulimit -v`) in bytes, which Linux checks every
+/// reservation against, stacks and malloc arenas included.
+#[cfg(target_os = "linux")]
+fn address_space_limit() -> Option<usize> {
+    let limits = std::fs::read_to_string("/proc/self/limits").ok()?;
+    let line = limits
+        .lines()
+        .find_map(|l| l.strip_prefix("Max address space"))?;
+    line.split_whitespace().next()?.parse().ok()
+}
+
+/// macOS does not enforce a limit on the address space, and Windows has none.
+#[cfg(not(target_os = "linux"))]
+fn address_space_limit() -> Option<usize> {
+    None
 }

@@ -958,6 +958,25 @@ async fn analyze<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -
     result.await.ok()?.ok()
 }
 
+/// The runtime of the threads that handle the protocol. Tokio reports a thread the host refuses
+/// to create only by panicking, and the unwinding then waits for the threads it already started,
+/// which never stop: the server would hang without an answer. Nothing else runs while the
+/// runtime starts, so a panic then ends the process with the error, as a pool the host refuses
+/// does.
+fn protocol_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|panic| {
+        let reason = panic.payload_as_str().unwrap_or_default();
+        eprintln!("error: cannot create the threads that handle the protocol: {reason}");
+        std::process::exit(2);
+    }));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build();
+    std::panic::set_hook(report);
+    runtime
+}
+
 /// How much of the client's input the server reads ahead of the protocol loop. A handler that
 /// needs the state waits while an analysis holds it, and the loop waits with it; stdin is read
 /// apart from the loop so that its end is seen at once. Past this much unread input the client
@@ -970,9 +989,7 @@ const INPUT_READ_AHEAD: usize = 8 << 20;
 /// whether the session ended as the protocol asks, after `shutdown`: the exit code is then 0,
 /// else 1. The analyses run on the global thread pool ([`analyze`]).
 pub fn run_stdio(selectors: Selectors) -> std::io::Result<bool> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+    let runtime = protocol_runtime()?;
     let shut_down = runtime.block_on(async {
         let (service, socket) = LspService::build(|client| Backend::new(client, selectors))
             .custom_method("heki/stats", Backend::stats)

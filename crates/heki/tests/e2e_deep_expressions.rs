@@ -238,23 +238,42 @@ fn the_language_server_answers_under_a_limit_on_virtual_memory() {
 /// and ends before reading a message, instead of leaving the client without an answer.
 #[test]
 fn a_language_server_without_its_threads_ends_with_an_error() {
-    let p = Project::new("deep_expressions_server_no_threads");
     let stack = (1usize << 62).to_string();
-    let out = Command::new(env!("CARGO_BIN_EXE_heki"))
-        .args(["server", "--stdio"])
-        .env("HEKI_ANALYSIS_STACK", &stack)
-        .env("RUST_MIN_STACK", &stack)
-        .current_dir(&p.dir)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    let stderr =
+        server_without_threads(&[("HEKI_ANALYSIS_STACK", &stack), ("RUST_MIN_STACK", &stack)]);
     assert!(
         stderr.contains("error: cannot create the threads that analyze source"),
         "{stderr}"
     );
-    assert!(out.stdout.is_empty());
+}
+
+/// The same for the threads that handle the protocol, which get the stack of the threads
+/// spawned without a size (`RUST_MIN_STACK`), while the analysis threads get theirs.
+#[test]
+fn a_language_server_without_its_protocol_threads_ends_with_an_error() {
+    let stack = (1usize << 62).to_string();
+    let stderr = server_without_threads(&[("RUST_MIN_STACK", &stack)]);
+    assert!(
+        stderr.contains("error: cannot create the threads that handle the protocol"),
+        "{stderr}"
+    );
+}
+
+/// The standard error of `heki server --stdio` started with `env`, which ends with exit code 2
+/// and no message on its standard output.
+fn server_without_threads(env: &[(&str, &str)]) -> String {
+    let p = Project::new("deep_expressions_server_no_threads");
+    let out = Command::new(env!("CARGO_BIN_EXE_heki"))
+        .args(["server", "--stdio"])
+        .envs(env.iter().copied())
+        .current_dir(&p.dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(out.stdout.is_empty(), "{stderr}");
+    stderr
 }
 
 /// A host that refuses the analysis stack (a limit on virtual memory; here a stack larger than
