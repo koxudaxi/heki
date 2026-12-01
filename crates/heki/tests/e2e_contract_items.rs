@@ -226,7 +226,8 @@ fn an_items_target_names_every_change_of_an_item() {
 
 /// `Class["key"]` names the entry of that constant key, as `Class.attr["key"]` does: not a
 /// write under another or a computed key, nor of every item at once. A class's own methods
-/// are writers like any other, also the `__setitem__` replacing the item store.
+/// are writers like any other, also the `__setitem__` replacing the item store, which runs only
+/// inside the store `c["k"] = 1` of `checked`, an allowed writer, and so is allowed.
 #[test]
 fn an_entry_target_names_one_item_and_own_methods_are_writers() {
     let contract = "[[tool.heki.write-owners]]\nname = \"typing\"\n\
@@ -235,18 +236,11 @@ fn an_entry_target_names_one_item_and_own_methods_are_writers() {
          targets = [\"pkg.containers.Checked[*]\"]\nallowed-writers = [\"pkg.run.*\"]\n";
     let p = items_project("items_entry", contract);
     let diags = diagnostics(&p);
-    let (c, r) = ("pkg/containers.py", "pkg/run.py");
+    let r = "pkg/run.py";
     let typing = "pkg.containers.Imp*[\"typing\"]";
     assert_eq!(
         found(&diags),
         vec![
-            d(
-                c,
-                15,
-                "MUT201",
-                "Checked.__setitem__",
-                "pkg.containers.Checked[*]"
-            ),
             d(r, 6, "MUT201", "run", typing),
             d(r, 24, "MUT201", "through_attribute", typing),
         ]

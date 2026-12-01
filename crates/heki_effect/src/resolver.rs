@@ -14008,6 +14008,60 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// What an operation looking up the special methods `chain` on the class of `recv` runs
+    /// (`len(x)` runs `type(x).__len__`, a truth test `__bool__` or else `__len__`): each class
+    /// `recv` may be runs the first method of `chain` it has, and a later one only when it
+    /// certainly lacks the earlier ones ([`ProjectDecls::lacks_member`]). Python looks the
+    /// method up on the class, so a value stored on the instance never counts, and a class
+    /// object runs its metaclass's method, which heki does not follow. What the classes run are
+    /// the candidates of one call, whichever method of the chain each class runs, as for a
+    /// method call on a value of one of several classes ([`union_targets`]): a class lacking
+    /// every method of the chain adds nothing, and one running a library's method or a method
+    /// heki does not resolve leaves the operation unresolved (no call). Only methods that bind
+    /// the receiver and methods that do not (a `staticmethod` assigned in the class body) are
+    /// separate calls, so that each binds its arguments as its callees take them.
+    pub(crate) fn special_method_targets(&self, recv: &Val, chain: &[&str]) -> Vec<Callee> {
+        let classes: Vec<(&str, bool)> = match (self.dispatch_classes(Some(recv)), recv) {
+            (Some(classes), _) => classes.iter().map(|c| (c.as_str(), false)).collect(),
+            (None, Val::Inst(class, exact)) => vec![(class.as_str(), *exact)],
+            (None, _) => Vec::new(),
+        };
+        let mut out: Vec<Callee> = Vec::new();
+        for (class, exact) in classes {
+            let recv = if exact {
+                Recv::Exact(class)
+            } else {
+                Recv::Inst(class)
+            };
+            for &method in chain {
+                let callee = self
+                    .alias_call_targets(recv, method)
+                    .unwrap_or_else(|| match recv {
+                        Recv::Exact(class) => self.project.class_targets(class, method, self.kb),
+                        _ => self.project.method_targets(class, method, false, self.kb),
+                    });
+                match callee {
+                    Callee::Project(keys, binds) if !keys.is_empty() => {
+                        let same_binding =
+                            |c: &&mut Callee| matches!(c, Callee::Project(_, b) if *b == binds);
+                        match out.iter_mut().find(same_binding) {
+                            Some(Callee::Project(known, _)) => {
+                                let new: Vec<FuncKey> =
+                                    keys.into_iter().filter(|k| !known.contains(k)).collect();
+                                known.extend(new);
+                            }
+                            _ => out.push(Callee::Project(keys, binds)),
+                        }
+                        break;
+                    }
+                    _ if self.project.lacks_member(class, method, self.kb) => {}
+                    _ => return Vec::new(),
+                }
+            }
+        }
+        out
+    }
+
     pub(crate) fn method_call_targets(&self, recv: Option<Recv<'_>>, method: &str) -> Callee {
         let recv = recv.filter(|r| !r.says_nothing());
         let declared = match recv {

@@ -14203,3 +14203,53 @@ fn lsp_diagnostics_equal_a_full_check_for_type_of_a_protocol_and_getattr_across_
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     s.lsp.stop(true);
 }
+
+// ------------------------------------------------- special methods of another module's class
+
+// A truth test of an instance of another module's class runs its `__bool__`, or its `__len__`
+// when the class has none: an effect boundary follows the method the class has after each edit.
+const SPECIAL_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.site\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"Resolver.records\"]\n";
+const SPECIAL_MODEL: &str = "class Resolver:\n    def __init__(self, records):\n        self.records = records\n\n    def __len__(self):\n        return 0\n";
+const SPECIAL_SITE: &str =
+    "from pkg.model import Resolver\n\n\ndef gate(r: Resolver) -> bool:\n    return bool(r)\n";
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_special_methods_across_modules() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/model.py", SPECIAL_MODEL.to_owned()),
+        ("pkg/site.py", SPECIAL_SITE.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_special", SPECIAL_CONFIG, files, false);
+    let reads = SPECIAL_MODEL.replace("return 0", "return len(self.records)");
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(&[("pkg/site.py", "EFF201")]),
+        Step::new(
+            "the class's `__len__` reads the records",
+            vec![save("pkg/model.py", &reads)],
+        )
+        .present(&[("pkg/site.py", "EFF201")]),
+        Step::new(
+            "the class gets a `__bool__`, which the truth test runs instead",
+            vec![save(
+                "pkg/model.py",
+                &format!("{reads}\n    def __bool__(self):\n        return True\n"),
+            )],
+        )
+        .absent(&[("pkg/site.py", "EFF201")]),
+        Step::new(
+            "the `__bool__` is removed again",
+            vec![save("pkg/model.py", &reads)],
+        )
+        .present(&[("pkg/site.py", "EFF201")]),
+        Step::new(
+            "the class loses its `__len__`",
+            vec![save(
+                "pkg/model.py",
+                "class Resolver:\n    def __init__(self, records):\n        self.records = records\n",
+            )],
+        )
+        .absent(&[("pkg/site.py", "EFF201")]),
+    ];
+    run_steps(s, &steps);
+}

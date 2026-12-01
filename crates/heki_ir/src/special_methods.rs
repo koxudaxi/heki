@@ -22,6 +22,27 @@ pub struct SpecialMethods {
     pub keyed: bool,
 }
 
+impl SpecialMethods {
+    /// What a truth test of `value` looks up (`bool(value)`).
+    pub fn truth_test(value: VarId) -> Self {
+        Self::on(value, TRUTH)
+    }
+
+    /// What `len(value)` looks up.
+    pub fn size(value: VarId) -> Self {
+        Self::on(value, &["__len__"])
+    }
+
+    fn on(value: VarId, methods: &'static [&'static str]) -> Self {
+        Self {
+            value,
+            methods,
+            item_methods: &[],
+            keyed: false,
+        }
+    }
+}
+
 /// A key of a mapping or a set is hashed and compared with the keys stored.
 const HASHED: &[&str] = &["__hash__", "__eq__"];
 /// A subscript's key: hashed for a mapping, converted to an index for a sequence.
@@ -340,12 +361,7 @@ impl BasicBlock {
                     .insts
                     .iter()
                     .any(|i| matches!(i.kind, InstKind::IterNext { dst, .. } if dst == cond));
-                (!steps).then_some(SpecialMethods {
-                    value: cond,
-                    methods: TRUTH,
-                    item_methods: &[],
-                    keyed: false,
-                })
+                (!steps).then_some(SpecialMethods::truth_test(cond))
             }
             Terminator::Jump(_)
             | Terminator::Return(_)
