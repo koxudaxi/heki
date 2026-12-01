@@ -1682,7 +1682,8 @@ impl Workspace {
         // re-analyses before it leave the declarations and the modules of the index as they
         // were, its check while they are quiet. So each outcome is the one-at-a-time outcome.
         // A re-analysis that changes the declarations drops the rest of the wave and the next
-        // file is re-analyzed alone, as changes come in runs (an edit of many files); one that
+        // wave is two files, so a file that keeps its declarations is seen again (a file taken
+        // alone has no summary computed ahead, so it never could); one that
         // is not quiet drops the rest's checks, and the next wave computes checks only after a
         // quiet one. A wave used to its end doubles the next one, up to twice the threads: a
         // wave holds its files parsed until they are taken, so what it holds stays a fixed
@@ -1692,6 +1693,7 @@ impl Workspace {
         let most = threads * threads.min(2);
         let mut speculated: FxHashMap<PathBuf, Option<Speculated>> = FxHashMap::default();
         let mut wave = threads;
+        let restart = most.min(2);
         let mut checks = true;
         while let Some(path) = queue.pop_first() {
             // What a wave holds counts the files left of the waves before it.
@@ -1717,7 +1719,7 @@ impl Workspace {
                     checks = quiet;
                     if !decls_kept {
                         speculated.clear();
-                        wave = 1;
+                        wave = restart;
                     } else {
                         if !quiet {
                             for (_, check) in speculated
@@ -1737,13 +1739,13 @@ impl Workspace {
                 }
                 Source::Unreadable(_) => {
                     speculated.clear();
-                    wave = 1;
+                    wave = restart;
                     queue.extend(self.unreadable(&path));
                     None
                 }
                 Source::Gone => {
                     speculated.clear();
-                    wave = 1;
+                    wave = restart;
                     queue.extend(self.remove(&path));
                     None
                 }
