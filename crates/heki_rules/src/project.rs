@@ -1988,13 +1988,17 @@ impl RulesRun<'_> {
         }
     }
 
+    /// Whether the check ran the rule of the baseline entry `key` on every one of `files`, the
+    /// files of the entry ([`Project::entry_files`]).
+    pub fn runs_entry_rule(&self, key: &BaselineKey, files: &[&str]) -> bool {
+        files.iter().all(|f| self.reports(&key.rule_code, f))
+    }
+
     /// Whether the check judged the baseline entry `key`: its files were checked (`checked`
     /// holds the project-relative paths) and its rule ran there. `files` are the files of the
     /// entry ([`Project::entry_files`]): every one must be checked and run the rule.
     fn judges_entry(&self, key: &BaselineKey, files: &[&str], checked: &FxHashSet<&str>) -> bool {
-        files
-            .iter()
-            .all(|f| checked.contains(f) && self.reports(&key.rule_code, f))
+        files.iter().all(|f| checked.contains(f)) && self.runs_entry_rule(key, files)
     }
 
     /// Whether the baseline entry `key`, which `found` reports of this check matched (the
