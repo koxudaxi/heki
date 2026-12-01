@@ -8490,6 +8490,55 @@ fn the_runs_of_the_entries_of_one_cycle_share_one_budget() {
     );
 }
 
+/// The package `pkg`, whose `pkg.a` imported first fails in `pkg/b.py`, with `plugins` modules
+/// under `pkg.plugins` and as many functions each importing one of them by a name heki reads up
+/// to the package (`f"pkg.plugins.{name}"`), with `IMP102` selected: each of these imports may
+/// load every plugin.
+fn plugins_imported_by_prefix(plugins: usize) -> Project {
+    let p = Project::new("bounds_plugins_imported_by_prefix");
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/a.py",
+        "from pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n",
+    );
+    p.write(
+        "pkg/b.py",
+        "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a\n",
+    );
+    p.write("pkg/plugins/__init__.py", "");
+    let mut loader = String::from("import importlib\n");
+    for i in 0..plugins {
+        p.write(&format!("pkg/plugins/p{i}.py"), "");
+        loader.push_str(&format!(
+            "\n\ndef load_{i}(name):\n    return importlib.import_module(f\"pkg.plugins.{{name}}\")\n"
+        ));
+    }
+    p.write("pkg/loader.py", &loader);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\nversion = \"0\"\n\n[tool.heki.lint]\nselect = [\"IMP102\"]\n",
+    );
+    p
+}
+
+/// Whether the package may load modules dynamically is one walk through what its imports may
+/// load, where an import by prefix may load every plugin: it takes a step per module, past a
+/// budget proportional to the import graph, and the failure's premise stays open there.
+#[test]
+fn the_walk_through_imports_by_prefix_stops_at_its_budget() {
+    let diags = check_past_budgets(
+        2_000,
+        &["import_dynamic_loading"],
+        plugins_imported_by_prefix,
+    );
+    let reports: Vec<&Value> = (diags.iter())
+        .filter(|d| d["rule_code"] == "IMP102")
+        .collect();
+    assert_eq!(reports.len(), 1, "{reports:#?}");
+    assert_eq!(reports[0]["path"], "pkg/b.py");
+    assert_eq!(reports[0]["certainty"], "heuristic");
+}
+
 /// A package whose `__init__` imports thousands of submodules, each importing `json`.
 fn package_of_submodules(submodules: usize) -> Project {
     let p = Project::new("bounds_import_package");
@@ -12185,6 +12234,54 @@ fn the_uses_of_many_lambdas_in_one_function_are_found_in_one_pass() {
     check_linear(LAMBDA_USES, |lambdas| {
         let p = Project::new(&format!("bounds_lambda_uses_{lambdas}"));
         p.write("m.py", &many_lambdas_in_a_coroutine(lambdas));
+        p
+    });
+}
+
+/// A base with `n` subclasses, and `n` functions each reading a name the base lacks from a typed
+/// parameter.
+fn reads_of_an_absent_name_on_a_wide_family(n: usize) -> String {
+    let mut text =
+        String::from("class Base:\n    def poke(self) -> bool:\n        return True\n\n\n");
+    for i in 0..n {
+        text.push_str(&format!("class Sub{i}(Base):\n    pass\n\n\n"));
+    }
+    for i in 0..n {
+        text.push_str(&format!(
+            "def read{i}(b: Base) -> None:\n    b.absent\n\n\n"
+        ));
+    }
+    text
+}
+
+/// Whether a class family can have a name is decided once for the class and the name: a typed
+/// read of a name the class lacks does not walk the family again for each read site.
+#[test]
+fn many_reads_of_an_absent_name_on_a_wide_class_family_walk_the_family_once() {
+    check_linear(2000, |n| {
+        let p = Project::new(&format!("bounds_absent_reads_{n}"));
+        p.write("m.py", &reads_of_an_absent_name_on_a_wide_family(n));
+        p
+    });
+}
+
+/// A chain of `n` classes, each the base of the next, and one typed read of a name none has.
+fn read_of_an_absent_name_on_a_deep_chain(n: usize) -> String {
+    let mut text = String::from("class C0:\n    pass\n\n\n");
+    for i in 1..=n {
+        text.push_str(&format!("class C{i}(C{}):\n    pass\n\n\n", i - 1));
+    }
+    text.push_str("def read(x: C0) -> None:\n    x.absent\n");
+    text
+}
+
+/// A read of a name on the root of a long chain of subclasses visits each class of the chain
+/// once, not each class's whole MRO.
+#[test]
+fn a_read_of_an_absent_name_on_a_deep_class_chain_visits_each_class_once() {
+    check_linear(2000, |n| {
+        let p = Project::new(&format!("bounds_absent_chain_{n}"));
+        p.write("m.py", &read_of_an_absent_name_on_a_deep_chain(n));
         p
     });
 }

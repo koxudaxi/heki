@@ -314,3 +314,261 @@ fn a_holder_annotation_with_subscripts_types_the_parameter() {
         .write("pkg/gates.py", HELD);
     assert_eq!(reports(&p), vec![read(7, "pkg.host.Parser.results", 3)]);
 }
+
+const BASES: &str =
+    "class Base:\n    def __init__(self) -> None:\n        self.models: list[int] = []\n";
+
+const FILL: &str =
+    "from pkg.state import Stored\n\n\ndef fill(s: Stored) -> None:\n    s.models = []\n";
+
+const INHERITED: &str = "
+
+class Finished:
+    with_import: bool = False
+
+
+class Derived(Base):
+    pass
+
+
+class Plain:
+    with_import: bool = False
+
+
+class Child(Plain):
+    def __init__(self) -> None:
+        self.models = [1]
+
+
+class Stored:
+    with_import: bool = False
+";
+
+const DYNAMIC: &str = "
+
+class Proxy:
+    def __getattr__(self, name: str) -> object:
+        return None
+
+
+class Restored:
+    with_import: bool = False
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class Computed:
+    with_import: bool = False
+
+    def __setstate__(self, state: dict) -> None:
+        for name in state:
+            setattr(self, name, None)
+
+
+class Slotted:
+    __slots__ = (\"models\",)
+";
+
+const DIAMOND: &str = "
+
+class Bare:
+    with_import: bool = False
+
+
+class Mixin:
+    models: list[int] = []
+
+
+class Mixed(Bare, Mixin):
+    pass
+";
+
+/// The `pkg.state` pattern with `classes` after `State` and `Snapshot`, every class of the
+/// module in the read universe: the targets of the reports of the read of `state.models`
+/// (line 15).
+fn models_reads(name: &str, classes: &str, universe: &[&str]) -> Vec<String> {
+    let p = project(name, "lambda-parameters = [\"Parser\", \"pkg.state.*\"]\n");
+    let universe: Vec<String> = (universe.iter())
+        .map(|c| format!("\"pkg.state.{c}.*\""))
+        .collect();
+    let config = config("lambda-parameters = [\"Parser\", \"pkg.state.*\"]\n").replace(
+        "\"pkg.state.State.*\", \"pkg.state.Snapshot.*\"",
+        &universe.join(", "),
+    );
+    p.write("pyproject.toml", &config)
+        .write("pkg/bases.py", BASES)
+        .write(
+            "pkg/state.py",
+            &format!("from pkg.bases import Base\n\n\n{STATE}{classes}"),
+        );
+    // Without `Stored` the store in `fill` is one through a receiver of no class heki knows,
+    // which may bind `models` on any class.
+    if classes.contains("class Stored") {
+        p.write("pkg/fill.py", FILL);
+    }
+    (reports(&p).into_iter())
+        .filter(|(line, _, _)| *line == 15)
+        .map(|(_, target, _)| target)
+        .collect()
+}
+
+/// A read through a parameter the pattern types with every class of the module is one of the
+/// classes that may have the name: `Finished` declares no `models`, `Derived` has it from a base
+/// in another file, `Plain` from a subclass an object typed with it may be (the pattern's
+/// classes hold `Child` through `Plain`), `Stored` from a store in another module.
+#[test]
+fn a_pattern_typed_read_is_one_of_the_classes_that_may_have_the_name() {
+    let found = models_reads(
+        "lambda_parameter_classes_inherited",
+        INHERITED,
+        &[
+            "State", "Snapshot", "Finished", "Derived", "Plain", "Child", "Stored",
+        ],
+    );
+    for class in ["State", "Snapshot", "Derived", "Plain", "Stored"] {
+        let target = format!("gate:reads:pkg.state.{class}.models");
+        assert!(found.contains(&target), "{class}: {found:?}");
+    }
+    assert!(!found.iter().any(|t| t.contains("Finished")), "{found:?}");
+}
+
+/// An object typed with `Bare` may be a `Mixed`, which has `models` from its other base (the
+/// pattern's classes hold `Mixed` through `Bare`).
+#[test]
+fn a_subclass_with_the_name_from_another_base() {
+    let found = models_reads(
+        "lambda_parameter_classes_diamond",
+        DIAMOND,
+        &["State", "Snapshot", "Bare", "Mixin", "Mixed"],
+    );
+    for class in ["Bare", "Mixin"] {
+        let target = format!("gate:reads:pkg.state.{class}.models");
+        assert!(found.contains(&target), "{class}: {found:?}");
+    }
+}
+
+/// `__getattr__`, `__slots__` (whose names heki does not read), and a `__setstate__` storing under names computed otherwise than from its
+/// state, give a class any name; a `__setstate__` restoring the namespace from its state puts
+/// back the attributes an instance had and gives it none.
+#[test]
+fn dynamic_attribute_sources_and_the_setstate_restore() {
+    let found = models_reads(
+        "lambda_parameter_classes_dynamic",
+        DYNAMIC,
+        &[
+            "State", "Snapshot", "Proxy", "Restored", "Computed", "Slotted",
+        ],
+    );
+    for class in ["State", "Snapshot", "Proxy", "Computed", "Slotted"] {
+        let target = format!("gate:reads:pkg.state.{class}.models");
+        assert!(found.contains(&target), "{class}: {found:?}");
+    }
+    assert!(!found.iter().any(|t| t.contains("Restored")), "{found:?}");
+}
+
+const OPENED: &str = "
+
+class Meta(type):
+    pass
+
+
+class Metaed(metaclass=Meta):
+    with_import: bool = False
+
+
+def factory() -> type:
+    return object
+
+
+class Opaque(factory()):
+    with_import: bool = False
+
+
+OPTIONS: dict = {}
+
+
+class Unpacked(**OPTIONS):
+    with_import: bool = False
+";
+
+const UNTYPED_STORE: &str = "
+
+class Finished:
+    with_import: bool = False
+
+
+def put(target) -> None:
+    target.models = []
+";
+
+/// A metaclass of the project, a base heki names no class for, and a class statement unpacking
+/// keywords may give a class any name; a store through a receiver of no class heki knows may
+/// bind the name on any class.
+#[test]
+fn metaclasses_keyword_unpacking_and_untyped_stores_keep_a_class() {
+    let found = models_reads(
+        "lambda_parameter_classes_opened",
+        OPENED,
+        &["State", "Snapshot", "Metaed", "Opaque", "Unpacked"],
+    );
+    for class in ["Metaed", "Opaque", "Unpacked"] {
+        let target = format!("gate:reads:pkg.state.{class}.models");
+        assert!(found.contains(&target), "{class}: {found:?}");
+    }
+    let found = models_reads(
+        "lambda_parameter_classes_untyped_store",
+        UNTYPED_STORE,
+        &["State", "Snapshot", "Finished"],
+    );
+    let target = "gate:reads:pkg.state.Finished.models".to_owned();
+    assert!(found.contains(&target), "{found:?}");
+}
+
+/// A read of a name no class the parameter may be can have is one heki cannot tie to a class,
+/// as through a parameter it gives no class.
+#[test]
+fn a_read_no_candidate_can_have_is_one_of_unknown_class() {
+    let p = project(
+        "lambda_parameter_classes_no_candidate",
+        "lambda-parameters = [\"Parser\", \"pkg.state.Finished\"]\n",
+    );
+    p.write(
+        "pkg/state.py",
+        &format!("{STATE}\n\nclass Finished:\n    with_import: bool = False\n"),
+    );
+    let found = reports(&p);
+    assert!(
+        found
+            .iter()
+            .any(|(l, t, _)| *l == 15 && !t.contains("Finished")),
+        "{found:?}"
+    );
+    assert!(
+        !found.iter().any(|(_, t, _)| t.contains("Finished.models")),
+        "{found:?}"
+    );
+}
+
+/// A dunder name is `object`'s or `type`'s on every class, so a read of one through the classes a
+/// pattern guessed keeps all of them, and the reports of the other reads do not change.
+#[test]
+fn a_dunder_read_through_guessed_classes_keeps_every_class() {
+    let p = project(
+        "lambda_parameter_classes_dunder",
+        "lambda-parameters = [\"Parser\", \"pkg.state.*\"]\n",
+    );
+    let tables = format!(
+        "{TABLES}EXTRA = PassSpec(\"dunder\", run_pass, when=lambda _, state: bool(state.__doc__))\n"
+    );
+    p.write("pkg/tables.py", &tables);
+    let found: Vec<_> = reports(&p).into_iter().filter(|r| r.0 <= 15).collect();
+    assert_eq!(
+        found,
+        vec![
+            read(13, "pkg.host.Parser.results", 3),
+            read(15, "pkg.state.Snapshot.models", 1),
+            read(15, "pkg.state.State.models", 1),
+        ]
+    );
+}

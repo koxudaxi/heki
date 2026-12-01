@@ -285,6 +285,10 @@ pub(crate) struct Inferred {
     value_of: FxHashMap<VarId, VarId>,
     /// The variables holding an instance of exactly their class ([`exact_instances`]).
     exact: FxHashSet<VarId>,
+    /// The variables holding the type heki guessed for a parameter (a `lambda-parameters`
+    /// pattern's classes, a registration context's), and the copies keeping that type: no
+    /// declaration states their classes. Sorted.
+    guessed: Box<[VarId]>,
 }
 
 /// A value no path binds (`None`) adds no item type.
@@ -377,6 +381,11 @@ impl Inferred {
             }
         }
         out
+    }
+
+    /// Whether heki guessed the classes `var` holds ([`Inferred::guessed`]).
+    pub(crate) fn holds_guess(&self, var: VarId) -> bool {
+        self.guessed.binary_search(&var).is_ok()
     }
 
     /// The values consumers see, by variable: an instance of exactly its class says so.
@@ -1518,6 +1527,8 @@ struct Engine<'e, 'a> {
     /// among the cell's variables.
     bound_at: FxHashMap<VarId, usize>,
     nested_read: bool,
+    /// The parameters typed with heki's guess at their classes ([`TypeCtx::seeded_param`]).
+    guessed_params: Vec<VarId>,
     changed: bool,
     /// A pass added items to a display.
     added_changed: bool,
@@ -1719,6 +1730,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             own_cells: FxHashMap::default(),
             bound_at: FxHashMap::default(),
             nested_read: false,
+            guessed_params: Vec::new(),
             changed: false,
             added_changed: false,
             cells_deferred: Cell::new(false),
@@ -1768,7 +1780,12 @@ impl<'e, 'a> Engine<'e, 'a> {
                 } else {
                     Ty::inst(owner.as_str())
                 }),
-                _ if seeded.is_some() => seeded.map_or(Fact::Unknown, Fact::Known),
+                _ if seeded.is_some() => seeded.map_or(Fact::Unknown, |(ty, guessed)| {
+                    if guessed {
+                        self.guessed_params.push(p.var);
+                    }
+                    Fact::Known(ty)
+                }),
                 _ => match p
                     .annotation
                     .as_deref()
@@ -2023,6 +2040,16 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
         }
         let exact = exact_instances(self.f, shape, &facts, self.cx);
+        let guessed = (0u32..)
+            .zip(&facts)
+            .map(|(i, _)| VarId(i))
+            .filter(|v| {
+                let root = shape.copy_root(*v);
+                !self.guessed_params.is_empty()
+                    && self.guessed_params.contains(&root)
+                    && facts[v.0 as usize] == facts[root.0 as usize]
+            })
+            .collect();
         Inferred {
             facts,
             declared: self.names,
@@ -2031,6 +2058,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             narrowed,
             value_of,
             exact,
+            guessed,
         }
     }
 

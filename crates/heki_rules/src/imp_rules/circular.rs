@@ -1,12 +1,16 @@
 //! `IMP102` circular imports that fail: each `from M import name` that raises `ImportError`
 //! when a module of its import cycle is the first of the cycle imported, reported once with the
 //! modules whose import does that. The statements and their chains come from
-//! `heki_effect::imports` ([`ImportGraph::circular_failures`]).
+//! `heki_effect::imports` ([`ImportGraph::circular_failures`]). A report is exact when every
+//! module it involves is package code, whose names are the ones an installation gives them
+//! (premise "Installed names"), and no code the package may run loads modules in ways the
+//! graph does not follow (premise "No dynamic loading").
 
 use super::{chosen_cut, cut_help, hop_text};
-use crate::CheckContext;
-use heki_diagnostics::Diagnostic;
+use crate::{CheckContext, premises};
+use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
+use heki_effect::code_kind::CodeKind;
 use heki_effect::imports::{CircularFailure, ImportGraph, ModuleRef, Timing};
 use heki_effect::resolver::ProjectDecls;
 use rustc_hash::FxHashSet;
@@ -42,8 +46,68 @@ pub(crate) fn imp102(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
             found.open_means(Vec::new()).into_iter().collect()
         })
     };
+    let tier = Tier::new(cx, &graph);
     for failure in failures {
-        report(cx, &graph, &group_cuts, &failure, out);
+        report(cx, &graph, &group_cuts, &tier, &failure, out);
+    }
+}
+
+/// What decides the tier of a report beyond the premises every report establishes: which
+/// modules are package code, and whether code the package may run loads modules dynamically,
+/// each found once per check.
+struct Tier<'t, 'c, 'i> {
+    cx: &'t CheckContext<'c>,
+    graph: &'t ImportGraph<'i>,
+    packaged: OnceCell<Vec<bool>>,
+    dynamic: OnceCell<bool>,
+}
+
+impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
+    fn new(cx: &'t CheckContext<'c>, graph: &'t ImportGraph<'i>) -> Self {
+        Self {
+            cx,
+            graph,
+            packaged: OnceCell::new(),
+            dynamic: OnceCell::new(),
+        }
+    }
+
+    /// By module id, whether the module is package code.
+    fn packaged(&self) -> &[bool] {
+        self.packaged.get_or_init(|| {
+            let graph = self.graph;
+            (0..graph.module_count())
+                .map(|m| {
+                    let name = graph.name(ModuleRef::Project(m));
+                    self.cx.code_kind(graph.path(m), name) == CodeKind::Package
+                })
+                .collect()
+        })
+    }
+
+    /// The premises `failure` leaves open: "Installed names" unless every module it involves
+    /// (its statement's, the one paused, its entries, and those of its chain) is package code;
+    /// "No dynamic loading" when code of the package may load modules dynamically.
+    fn open(&self, failure: &CircularFailure) -> Vec<&'static premises::OpenCause> {
+        let packaged = self.packaged();
+        let involved = [failure.module, failure.from]
+            .into_iter()
+            .chain(failure.entries.iter().copied())
+            .chain(failure.chain.iter().flat_map(|hop| [hop.from, hop.to]));
+        let mut open = Vec::new();
+        if !involved.into_iter().all(|m| packaged[m as usize]) {
+            open.push(&premises::NOT_INSTALLED_NAMES);
+        }
+        let dynamic = *self.dynamic.get_or_init(|| {
+            let package = (0..self.graph.module_count()).filter(|&m| packaged[m as usize]);
+            let budget = self.graph.budget("import_dynamic_loading");
+            // Past the budget, code of the package may load modules dynamically.
+            (self.graph.may_load_dynamically(package, &budget)).open_means(true)
+        });
+        if dynamic {
+            open.push(&premises::MAY_LOAD_DYNAMICALLY);
+        }
+        open
     }
 }
 
@@ -75,6 +139,7 @@ fn report<'c>(
     cx: &CheckContext<'_>,
     graph: &ImportGraph<'_>,
     group_cuts: &impl Fn(u32) -> &'c FxHashSet<(u32, usize)>,
+    tier: &Tier<'_, '_, '_>,
     failure: &CircularFailure,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -134,6 +199,14 @@ fn report<'c>(
         &[],
     ) {
         d.related = related;
+        let open = tier.open(failure);
+        let tier = premises::tier("IMP102", open.is_empty());
+        d.certainty = tier.at_most(d.certainty);
+        if cx.open_premises && tier == Certainty::Heuristic {
+            d.open_records = (open.iter())
+                .map(|cause| OpenRecord::from(cause.open_at(None, None)))
+                .collect();
+        }
     }
 }
 

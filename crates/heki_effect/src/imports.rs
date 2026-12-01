@@ -280,6 +280,15 @@ pub struct ModuleImports {
     /// ([`loading::LoadReads::names_read`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names_read: BTreeMap<String, ReadTime>,
+    /// Whether code of the module, anywhere in it, may load or replace modules in ways the
+    /// import graph does not follow: a use of a table of the import system (`sys.modules`,
+    /// `sys.path`, ...) that is not a read, which includes handing it to any code heki does not
+    /// know only reads it; the import function replaced or handed on; a loader of `importlib`
+    /// called or handed on; a patch of any of them; or a store of an object's `__class__`, which
+    /// gives a module object another class. An import may then find another module object than
+    /// the one heki names, or a name it binds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub loads_dynamically: bool,
 }
 
 /// The name of [`ModuleImports::names_read`] for any name of any module, private ones
@@ -308,6 +317,7 @@ impl ModuleImports {
             && self.any_bound_before == other.any_bound_before
             && self.code_before == other.code_before
             && self.names_read == other.names_read
+            && self.loads_dynamically == other.loads_dynamically
     }
 
     /// Whether the module may have bound `name` before its site `k` runs: it binds the name
@@ -779,6 +789,7 @@ pub(crate) fn module_imports(
     input: &ModuleInput<'_>,
     mut by_name: Vec<ImportSite>,
     calls: &[CallSite],
+    loads_dynamically: bool,
 ) -> Option<ModuleImports> {
     if is_stub(&input.path) {
         return None;
@@ -832,6 +843,7 @@ pub(crate) fn module_imports(
         code_before: order.code_before,
         sites,
         names_read,
+        loads_dynamically,
     })
 }
 

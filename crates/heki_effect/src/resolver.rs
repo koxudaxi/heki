@@ -3569,6 +3569,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::stored_attr_type`] so far, by class and attribute; cleared with
     /// the indexes.
     attr_joins: KeptAnswers<(String, String), Option<Ty>>,
+    /// The answers of [`Self::may_have_attr`] so far, by class and attribute; cleared with the
+    /// indexes.
+    attr_candidates: KeptAnswers<(String, String), bool>,
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
@@ -4029,6 +4032,7 @@ impl ProjectDecls {
             .clear();
         self.class_constants.clear();
         self.attr_joins.clear();
+        self.attr_candidates.clear();
         self.held_attrs.clear();
         self.constructed_values.clear();
         self.overriding.clear();
@@ -8976,14 +8980,23 @@ pub(crate) fn update_module_decls(
 }
 
 /// A module's completed declarations against pass 1 without updating it (a `.pyi` stub next to
-/// its `.py` implementation, whose declarations win), and what the completion read.
+/// its `.py` implementation, whose declarations win), and, with `track`, what the completion
+/// read.
 pub(crate) fn own_module_decls(
     input: &ModuleInput<'_>,
     kb: &EffectiveEcosystemKb,
     passes: &DeclPasses,
+    track: bool,
 ) -> (Arc<ModuleDecls>, DeclKeys) {
-    let (completed, reads) =
-        complete_against(input, structural_decls(input, kb), &passes.structural, kb);
+    let structural = structural_decls(input, kb);
+    let (completed, reads) = if track {
+        complete_against(input, structural, &passes.structural, kb)
+    } else {
+        // A recording turns on the one recorder of pass 1, and every thread reading pass 1
+        // then waits on its lock: modules completed side by side record nothing.
+        let completed = complete_decls(input, structural, &passes.structural, kb);
+        (completed, DeclKeys::default())
+    };
     (Arc::new(completed), reads)
 }
 
@@ -13146,8 +13159,9 @@ pub struct TypeCtx<'a> {
     /// (`fixtures::TypeCtx::loaded_plugins`).
     loaded_plugins: OnceCell<FxHashSet<String>>,
     /// The types of the parameters of the module's lambdas that a lambda scope selects, by
-    /// lambda and position ([`crate::lambdas::lambda_param_types`]).
-    pub(crate) lambda_params: FxHashMap<(heki_ir::FunctionId, usize), Ty>,
+    /// lambda and position ([`crate::lambdas::lambda_param_types`]), and whether heki guessed
+    /// the classes rather than read them from an annotation.
+    pub(crate) lambda_params: FxHashMap<(heki_ir::FunctionId, usize), (Ty, bool)>,
 }
 
 /// The parameter types one registration context assumes, by function qualname and position.
@@ -13278,12 +13292,13 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// The type a registration context gives parameter `i` of `f`, or a lambda scope a
-    /// parameter of a lambda.
-    pub(crate) fn seeded_param(&self, f: &IrFunction, i: usize) -> Option<Ty> {
+    /// parameter of a lambda, and whether its classes are heki's guess rather than an
+    /// annotation's: a registration context's and a `lambda-parameters` pattern's are.
+    pub(crate) fn seeded_param(&self, f: &IrFunction, i: usize) -> Option<(Ty, bool)> {
         if let Some(t) = self.lambda_params.get(&(f.id, i)) {
             return Some(t.clone());
         }
-        self.seeded?.get(&(f.qualname.clone(), i)).cloned()
+        Some((self.seeded?.get(&(f.qualname.clone(), i))?.clone(), true))
     }
 
     pub fn with_layer1(self, layer1: Option<&'a EffectiveSoundnessKb>) -> Self {

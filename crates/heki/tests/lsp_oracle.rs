@@ -4062,6 +4062,7 @@ fn gate_states(extra: &str) -> String {
 /// A boundary whose `lambda-parameters` types the second parameter of its lambdas by a pattern
 /// of the classes of another file: a class that file starts declaring joins the parameter's
 /// classes, so its read is reported in the lambda's file, and removing it takes the report away.
+/// A class without the read name takes no part in the read until its `__init__` stores it.
 fn steps_lambda_parameter_classes() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nlambda-parameters = [\"_\", \"pkg.gate_states.*\"]\nread-universe = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n"
@@ -4069,6 +4070,8 @@ fn steps_lambda_parameter_classes() -> Vec<Step> {
     let spec = "from collections.abc import Callable\nfrom dataclasses import dataclass\nfrom typing import Generic, TypeVar\n\nP = TypeVar(\"P\")\nS = TypeVar(\"S\")\n\n\n@dataclass(frozen=True)\nclass PassSpec(Generic[P, S]):\n    name: str\n    when: Callable[[P, S], bool] | None = None\n";
     let passes = "from pkg.pass_spec import PassSpec\n\nPASSES = (PassSpec(\"fact\", when=lambda _, state: bool(state.models)),)\n";
     let draft = "\n\nclass Draft:\n    models: list[int] = []\n";
+    let nameless = "\n\nclass Draft:\n    flag = True\n";
+    let storing = "\n\nclass Draft:\n    flag = True\n\n    def __init__(self) -> None:\n        self.models = [1]\n";
     vec![
         Step::new(
             "a boundary typing a lambda parameter by the classes of another file",
@@ -4083,6 +4086,16 @@ fn steps_lambda_parameter_classes() -> Vec<Step> {
         Step::new(
             "the other file declares another class the pattern matches",
             vec![save("pkg/gate_states.py", &gate_states(draft))],
+        )
+        .present(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the other class has no attribute of the read name",
+            vec![save("pkg/gate_states.py", &gate_states(nameless))],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "its `__init__` starts storing the read name",
+            vec![save("pkg/gate_states.py", &gate_states(storing))],
         )
         .present(&[("pkg/passes.py", "EFF201")]),
         Step::new(
@@ -12026,6 +12039,19 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
         .absent(&[("pkg/b.py", "IMP102")]),
         Step::new(
             "the function imports nothing again",
+            vec![save("pkg/loader.py", "def load():\n    pass\n")],
+        )
+        .present(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "the function stores an entry of `sys.modules`",
+            vec![save(
+                "pkg/loader.py",
+                "import sys\n\n\ndef load(module):\n    sys.modules[\"pkg.b\"] = module\n",
+            )],
+        )
+        .present(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "the function changes nothing again",
             vec![save("pkg/loader.py", "def load():\n    pass\n")],
         )
         .present(&[("pkg/b.py", "IMP102")]),

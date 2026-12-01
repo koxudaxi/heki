@@ -3774,7 +3774,7 @@ impl IndexFiles {
         soundness: Option<&EffectiveSoundnessKb>,
         decls: &DeclPasses,
     ) -> FileSummary {
-        let own = resolver::own_module_decls(input, kb, decls);
+        let own = resolver::own_module_decls(input, kb, decls, false);
         summary::summarize_module(
             input,
             decls.completed(),
@@ -4304,7 +4304,7 @@ impl ProjectIndex {
         let (changed, own) = if masked {
             (
                 DeclKeys::default(),
-                resolver::own_module_decls(input, kb, decls),
+                resolver::own_module_decls(input, kb, decls, true),
             )
         } else {
             let (changed, own, reads) = resolver::update_module_decls(input, kb, decls);

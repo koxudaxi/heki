@@ -247,6 +247,7 @@ fn extract_module(
     }
     let mut cell_aliases = CellAliases::default();
     let mut imported_by_name: Vec<ImportSite> = Vec::new();
+    let mut loads_dynamically = false;
     let scope_marks = (contracts.map(|c| c.exempt_decorators()))
         .filter(|listed| !listed.is_empty())
         .map(|listed| crate::exempt_marks::ScopeMarks::new(input.ir, cx.module, listed));
@@ -277,6 +278,7 @@ fn extract_module(
             mut blind,
             mut unbound,
             imports: by_name,
+            loads_dynamically: function_loads_dynamically,
             mut unawaited,
             fresh_return,
             mut class_runs,
@@ -293,6 +295,7 @@ fn extract_module(
         .run();
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
+        loads_dynamically |= function_loads_dynamically;
         if !marks.is_empty() {
             let slot = file.opt_in_tables_mut().exempt_marks.entry(key.clone());
             slot.or_default().extend(marks);
@@ -321,6 +324,7 @@ fn extract_module(
             blind.extend(facts.blind);
             unbound.extend(facts.unbound);
             imported_by_name.extend(facts.imports);
+            loads_dynamically |= facts.loads_dynamically;
             unawaited.extend(facts.unawaited);
             let in_function = |site: CallSite| CallSite {
                 flow: None,
@@ -419,7 +423,8 @@ fn extract_module(
         }
     }
     if opt_in.imports
-        && let Some(imports) = module_imports(input, imported_by_name, &file.call_sites)
+        && let Some(imports) =
+            module_imports(input, imported_by_name, &file.call_sites, loads_dynamically)
     {
         file.opt_in_tables_mut().imports = Some(Box::new(imports));
     }
@@ -783,6 +788,9 @@ struct Owner {
     /// Heki knows nothing of the object's class ([`Extractor::unknown_class`] of `var`): a write
     /// heki cannot name is unresolved.
     unknown_class: bool,
+    /// The object's classes are heki's guess at its type ([`Extractor::guessed_classes`]), not
+    /// what a declaration or a check states.
+    guessed: bool,
 }
 
 /// Which classes a write under a name heki cannot read may add an attribute to
@@ -937,6 +945,8 @@ struct Extracted {
     unbound: Vec<UnboundCall>,
     /// The calls importing a module by name ([`FileSummary::imports`]).
     imports: Vec<ImportSite>,
+    /// [`crate::imports::ModuleImports::loads_dynamically`], of the function's own body.
+    loads_dynamically: bool,
     /// [`FileSummary::unawaited_handoffs`].
     unawaited: Vec<UnawaitedHandoff>,
     /// The local fact of [`crate::OptInTables::fresh_returns`].
@@ -1206,6 +1216,8 @@ struct Extractor<'a> {
     unbound: Vec<UnboundCall>,
     /// The calls importing a module by name, with [`OptInFacts::imports`].
     imports: Vec<ImportSite>,
+    /// [`Extracted::loads_dynamically`], with [`OptInFacts::imports`].
+    loads_dynamically: bool,
     /// The failures of the by-name imports the function's handlers take, built on first use.
     import_handlers: OnceCell<crate::imports::ImportHandlers<'a, 'a>>,
     /// The project functions handed to a library call that calls them without awaiting what
@@ -1610,6 +1622,7 @@ impl<'a> Extractor<'a> {
             blind: Vec::new(),
             unbound: Vec::new(),
             imports: Vec::new(),
+            loads_dynamically: false,
             import_handlers: OnceCell::new(),
             unawaited: Vec::new(),
         };
@@ -3184,7 +3197,14 @@ impl<'a> Extractor<'a> {
             reach: self.reach_of(var),
             var: Some(var),
             unknown_class: self.unknown_class(var),
+            guessed: self.guessed_classes(var),
         }
+    }
+
+    /// Whether the classes of `var` are heki's guess ([`crate::infer::Inferred::holds_guess`]):
+    /// a check narrowing it to others states them.
+    fn guessed_classes(&self, var: VarId) -> bool {
+        self.inferred.holds_guess(var) && self.val(var) == self.types.get(&var)
     }
 
     /// [`ArgOrigin::held`] of `var`: of an instance of one class whose type carries what its
@@ -3540,8 +3560,11 @@ impl<'a> Extractor<'a> {
         self.construct_raised(raised);
         self.must_through_one_of();
         self.param_call_facts();
-        if self.contracts.is_some() {
+        if self.contracts.is_some() || self.opt_in.imports {
             self.decorator_patches();
+        }
+        if self.opt_in.imports {
+            self.loads_dynamically |= self.reaches_import_system();
         }
         if self.contracts.is_some_and(|c| c.import_probes()) {
             self.import_probes();
@@ -3655,6 +3678,7 @@ impl<'a> Extractor<'a> {
             blind: self.blind,
             unbound: self.unbound,
             imports: self.imports,
+            loads_dynamically: self.loads_dynamically,
             unawaited: self.unawaited,
             fresh_return,
             class_runs: self.class_runs,
@@ -7200,26 +7224,36 @@ impl<'a> Extractor<'a> {
     /// Read of attribute `attr` on the object `owner`, when it has a project class or is the
     /// class object of one (`Model.KIND`, `cls.KIND`, `kind.KIND` of a `kind: type[Model]`).
     fn typed_read(&mut self, owner: Owner, attr: &str, kind: ReadKind, span: Span) {
+        let project = self.cx.project;
+        // A read through classes heki guessed is one of those that may have the name; when none
+        // can, heki cannot tell the object's class. A declared class keeps the read: the
+        // declaration states what the object is.
+        let guessed = owner.guessed && !owner.typed_classes.is_empty();
+        let typed_classes: Vec<String> = (owner.typed_classes.into_iter())
+            .filter(|c| !guessed || project.may_have_attr(c, attr))
+            .collect();
+        let no_candidate = guessed && typed_classes.is_empty();
         if let Some(var) = owner.var {
-            self.unresolved_access(attr, Access::Read(kind), var, span);
+            if no_candidate || self.unknown_class(var) {
+                self.unresolved_access_site(attr, Access::Read(kind), var, span);
+            }
             if let Some((module, true)) = self.named_holder(var) {
                 let module = module.to_owned();
                 self.namespace_access(&module, attr, AccessKind::NamespaceRead(Some(kind)), span);
             }
         }
-        let val = owner.var.and_then(|v| self.val(v));
         // A read through a protocol declaring the attribute is one of every class implementing
         // it; the read contracts judge it by the protocol, the type the code reads it through.
         let protocol = (owner.var.and_then(|v| self.typed_protocol(v)))
             .filter(|p| self.cx.project.protocol_declares(p, attr));
-        let class_object = val
-            .and_then(|v| v.class_object(self.cx.project))
+        let class_object = (owner.var.and_then(|v| self.val(v)))
+            .and_then(|v| v.class_object(project))
             .map(str::to_owned);
         // A class object typed `type[P]` reads the attribute of the class implementing `P` it
         // is, judged by `P` as a read through an instance of `P` is (an instance's classes
         // hold `P` already).
         let implemented = (protocol.clone()).filter(|_| class_object.is_some());
-        let classes = owner.typed_classes.into_iter().map(|c| (c, false));
+        let classes = typed_classes.into_iter().map(|c| (c, false));
         let class_objects = class_object.into_iter().chain(implemented.clone());
         for (class, class_object) in classes.chain(class_objects.map(|c| (c, true))) {
             let through_protocol = protocol.as_ref().is_some_and(|p| *p != class);
@@ -7323,6 +7357,8 @@ impl<'a> Extractor<'a> {
             self.change_object(var, span);
             self.named_write(var, attr, kind, span);
         }
+        self.loads_dynamically |=
+            self.opt_in.imports && !owner.is_self && imports::module_store_reaches_imports(attr);
         let written = owner.written();
         if owner.is_self {
             self.summary.mutates_self_attrs.insert(AttrKeyPath {
@@ -7365,6 +7401,13 @@ impl<'a> Extractor<'a> {
     /// object `obj` holds, when a strict contract names it: the object counts as a parameter
     /// only when it is one on every path.
     fn unresolved_access(&mut self, name: &str, access: Access, obj: VarId, span: Span) {
+        if self.unknown_class(obj) {
+            self.unresolved_access_site(name, access, obj, span);
+        }
+    }
+
+    /// [`Self::unresolved_access`] on an object heki cannot tie to a class.
+    fn unresolved_access_site(&mut self, name: &str, access: Access, obj: VarId, span: Span) {
         let Some(c) = self.contracts else {
             return;
         };
@@ -7372,7 +7415,7 @@ impl<'a> Extractor<'a> {
             Access::Read(_) => c.unresolved_read(name),
             Access::Call => c.unresolved_call(name),
         };
-        if !named || !self.unknown_class(obj) {
+        if !named {
             return;
         }
         let obj_params = self.exact_param(obj);
@@ -7527,6 +7570,9 @@ impl<'a> Extractor<'a> {
         kind: WriteKind,
         span: Span,
     ) {
+        // A computed name may be one [`imports::module_store_reaches_imports`] names, or
+        // `modules` of `sys`.
+        self.loads_dynamically |= self.opt_in.imports && !owner.is_self;
         if let Some(var) = owner.var {
             self.change_object(var, span);
         }
@@ -7537,7 +7583,7 @@ impl<'a> Extractor<'a> {
             None => self.change_param_element(owner.var, owner.typed_classes.is_empty(), span),
         }
         for class in &owner.typed_classes {
-            let what = if adds.to(self.cx.project, class) {
+            let what = if adds.to(self.cx.project, class) && !self.restores_state(owner, class) {
                 Unresolved::Name(class.clone())
             } else {
                 Unresolved::Existing(class.clone())
@@ -7547,6 +7593,25 @@ impl<'a> Extractor<'a> {
         if owner.typed_classes.is_empty() && owner.unknown_class {
             self.unresolved_named(Unresolved::Anything, owner.var, (kind, span), name_param);
         }
+    }
+
+    /// Whether the function is the `__setstate__` of `class` storing into its own instance, and
+    /// every store under a name heki cannot read that the class's module makes is that method's
+    /// restore of what an instance held ([`resolver::ProjectDecls::restores_held_state`]): it puts back the
+    /// attributes an instance had when pickle or copy took the state, so it adds none.
+    fn restores_state(&self, owner: &Owner, class: &str) -> bool {
+        owner.is_self
+            && self
+                .key
+                .qualname
+                .strip_suffix(".__setstate__")
+                .is_some_and(|q| {
+                    class
+                        .strip_prefix(self.key.module.as_str())
+                        .and_then(|c| c.strip_prefix('.'))
+                        == Some(q)
+                })
+            && self.cx.project.restores_held_state(class)
     }
 
     /// The attribute of an object of unknown class whose container (or an entry of it, `true`)
@@ -8681,6 +8746,7 @@ impl<'a> Extractor<'a> {
             Callee::External(symbol) => {
                 if self.opt_in.imports {
                     self.import_by_name(bb, symbol, call);
+                    self.loads_dynamically |= imports::loads_dynamically(symbol);
                 }
                 if let Some(c) = self.contracts {
                     if c.external_call(symbol) {
@@ -10682,7 +10748,13 @@ impl<'a> Extractor<'a> {
                 } else {
                     WriteKind::SetAttr
                 };
-                self.named_patch(&holder, name.as_deref(), kind, self.f.span);
+                if self.contracts.is_some() {
+                    self.named_patch(&holder, name.as_deref(), kind, self.f.span);
+                } else if let (Holder::Dotted(text), Some(name)) = (&holder, &name) {
+                    // Without contracts only the imports' facts read a decorator's patches.
+                    let named = patches::named(self.cx.project, text);
+                    self.loads_dynamically |= imports::patch_reaches_imports(&named, name);
+                }
             }
         }
     }
@@ -10793,6 +10865,8 @@ impl<'a> Extractor<'a> {
         let Some(name) = name else {
             return self.unresolved(Unresolved::Anything, None, kind, span);
         };
+        self.loads_dynamically |=
+            self.opt_in.imports && imports::patch_reaches_imports(&named, name);
         match named {
             Named::Module(module) => {
                 let access = AccessKind::NamespaceWrite(Some(kind));
@@ -12130,6 +12204,8 @@ fn joined_owner<'m>(inputs: impl IntoIterator<Item = Option<&'m Owner>>) -> Opti
                     return None;
                 }
                 f.reach = f.reach.join(o.reach);
+                // One input of declared classes states them for the joined object.
+                f.guessed &= o.guessed;
             }
         }
     }
