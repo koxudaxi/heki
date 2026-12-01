@@ -28,6 +28,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -255,8 +256,9 @@ pub struct EditOutcome {
 /// What a check of one file finds ([`Workspace::checked`]).
 struct Checked {
     diags: Vec<Diagnostic>,
-    /// What the check read of the declarations.
-    reads: DeclKeys,
+    /// What the check read of the declarations, interned as soon as the check ends: checks
+    /// side by side would otherwise each hold their keys as strings until they are kept.
+    reads: KeySet,
 }
 
 /// A project file as a re-analysis finds it.
@@ -366,8 +368,8 @@ fn kept_values(selection: &RuleSelection) -> bool {
 /// keeps the ids its check read.
 #[derive(Debug, Default)]
 struct CheckReads {
-    /// Key ids, per `DeclKeys` field.
-    ids: [FxHashMap<String, u32>; DECL_KEY_KINDS],
+    /// Key ids, per `DeclKeys` field; checks running side by side intern into it.
+    ids: Mutex<[FxHashMap<String, u32>; DECL_KEY_KINDS]>,
     files: FxHashMap<PathBuf, KeySet>,
 }
 
@@ -406,19 +408,27 @@ impl CheckReads {
         ]
     }
 
-    fn insert(&mut self, path: PathBuf, keys: &DeclKeys) {
-        let mut next = self.ids.iter().map(FxHashMap::len).sum::<usize>() as u32;
+    /// The ids of `keys`, giving each key read for the first time the next id.
+    fn intern(&self, keys: &DeclKeys) -> KeySet {
         let mut read = Vec::new();
-        for (ids, field) in self.ids.iter_mut().zip(Self::fields(keys)) {
-            for key in field {
-                let id = *ids.entry(key.clone()).or_insert_with(|| {
-                    next += 1;
-                    next - 1
-                });
-                read.push(id);
+        {
+            let mut table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut next = table.iter().map(FxHashMap::len).sum::<usize>() as u32;
+            for (ids, field) in table.iter_mut().zip(Self::fields(keys)) {
+                for key in field {
+                    let id = *ids.entry(key.clone()).or_insert_with(|| {
+                        next += 1;
+                        next - 1
+                    });
+                    read.push(id);
+                }
             }
         }
-        self.files.insert(path, KeySet::new(read));
+        KeySet::new(read)
+    }
+
+    fn insert(&mut self, path: PathBuf, read: KeySet) {
+        self.files.insert(path, read);
     }
 
     fn remove(&mut self, path: &Path) {
@@ -432,8 +442,8 @@ impl CheckReads {
 
     /// The files whose latest check read a key of `change` (a key no check read has no id).
     fn reading<'a>(&'a self, change: &DeclKeys) -> impl Iterator<Item = &'a PathBuf> + 'a {
-        let changed: Vec<u32> = self
-            .ids
+        let table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed: Vec<u32> = table
             .iter()
             .zip(Self::fields(change))
             .flat_map(|(ids, field)| field.iter().filter_map(|key| ids.get(key).copied()))
@@ -809,7 +819,10 @@ impl Workspace {
             retain_unsuppressed(&mut diags, [parsed], &run);
             diags
         });
-        Checked { diags, reads }
+        Checked {
+            diags,
+            reads: self.check_reads.intern(&reads),
+        }
     }
 
     /// Keep what a check of the file at `path` (`rel` from the root) found, and give its
@@ -842,7 +855,7 @@ impl Workspace {
             .map(|r| r.path.clone())
             .collect();
         self.shown.insert(path.to_path_buf(), shown);
-        self.check_reads.insert(path.to_path_buf(), &reads);
+        self.check_reads.insert(path.to_path_buf(), reads);
         // Baseline keys name the file, so the counts of one file are the counts of its keys.
         if let Some((_, baseline)) = &self.baseline {
             baseline.keep_regressions(&mut diags, &|_| rel.to_owned());
@@ -1650,9 +1663,10 @@ impl Workspace {
         let paths: Vec<PathBuf> = self.files.keys().cloned().collect();
         // The first check judges the rules over the whole index if nothing did since it
         // changed (with the places its file shows, as before). The checks change only what
-        // they keep of their own file, so they all read one state: they run side by side and
-        // are kept in path order, twice as many files as threads at a time, since a check holds
-        // its reports (before the baseline and the suppressions) until it is kept.
+        // they keep of their own file (their reads are interned as each ends), so they all read
+        // one state: they run side by side and are kept in path order, twice as many files as
+        // threads at a time, since a check holds its reports (before the baseline and the
+        // suppressions) until it is kept.
         let batch = 2 * rayon::current_num_threads();
         let (first, rest) = paths.split_at(paths.len().min(1));
         for files in std::iter::once(first).chain(rest.chunks(batch)) {
