@@ -426,7 +426,8 @@ impl<'a> Extractor<'a> {
             |class: &str| ContainerFamily::of(class).is_some_and(|f| f.kind == ContainerKind::List);
         let iterates = |class: &String| {
             if project.is_project_class(class) {
-                (project.library_view(class, "__iter__")).is_some_and(|o| sequence(&o.class))
+                (project.library_view(class, "__iter__", self.cx.asker()))
+                    .is_some_and(|o| sequence(&o.class))
             } else {
                 sequence(class)
             }

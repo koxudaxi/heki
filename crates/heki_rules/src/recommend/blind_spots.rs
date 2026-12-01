@@ -750,7 +750,15 @@ fn python_files<'p>(project: &'p Project, left_out: &[PathBuf]) -> Vec<TreeFile<
         .collect();
     for path in left_out {
         let parsed = heki_ast::read_source(path).ok().and_then(|source| {
-            parse_source(path, &env.root, source, &env.layout, env.runtime).ok()
+            parse_source(
+                path,
+                &env.root,
+                source,
+                &env.layout,
+                env.runtime,
+                &env.cfg.test_files,
+            )
+            .ok()
         });
         match parsed {
             Some(f) => {

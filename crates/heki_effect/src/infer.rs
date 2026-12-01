@@ -197,7 +197,8 @@ fn exact_instances(
         _ => None,
     };
     let named_class = |read: &str, made: &str| {
-        project.canonical_value(read).as_deref() == Some(made) && project.constructs_exactly(made)
+        project.canonical_value(read).as_deref() == Some(made)
+            && project.constructs_exactly(made, cx.asker())
     };
     let module_named = |v: VarId| match fact(v) {
         Fact::Known(Ty::Ref(m)) if project.module(m).is_some() => Some(m.as_str()),
@@ -2434,7 +2435,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 return None;
             };
             let recv = Ty::Inst(o.clone());
-            let view = cx.project.library_view(&o.class, name);
+            let view = cx.project.library_view(&o.class, name, cx.asker());
             stub_types::method_result(
                 &LibraryTypes::of(cx.kb),
                 symbol,
@@ -3048,7 +3049,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let Some(fields) = self.cx.project.constructor_fields(fqn) else {
             return self.injected_fields(fqn, call);
         };
-        if !self.cx.project.holds_definition(fqn) || unpacks(&call) {
+        if !self.cx.project.holds_definition(fqn, self.cx.asker()) || unpacks(&call) {
             return None;
         }
         let positional: Vec<&str> = fields
@@ -3120,7 +3121,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let params = self.cx.project.injected_params(fqn);
         if params.is_empty()
             || call.unknown
-            || !self.cx.project.holds_definition(fqn)
+            || !self.cx.project.holds_definition(fqn, self.cx.asker())
             || unpacks(&call)
         {
             return None;
@@ -3401,7 +3402,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
         match cx
             .project
-            .class_object_attribute(fqn, attr, subclasses, cx.kb)
+            .class_object_attribute(fqn, attr, subclasses, cx.kb, cx.asker())
         {
             Some(class) => Ty::inst(class),
             None => cx.named(&format!("{fqn}.{attr}")),
@@ -3737,7 +3738,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         // A name of a class, or of its member, that may hold another object: the call may run
         // that object (R1, `ProjectDecls::name_holds`).
         let on_name = matches!(recv, Ty::Ref(_));
-        if on_name && !cx.project.holds_definition(class) {
+        if on_name && !cx.project.holds_definition(class, cx.asker()) {
             return None;
         }
         // A class body binding `method` to a name (`factory = Scope`): the call calls what it
@@ -3759,7 +3760,11 @@ impl<'e, 'a> Engine<'e, 'a> {
                 _ => None,
             };
         }
-        if on_name && !cx.project.holds_definition(&format!("{class}.{method}")) {
+        if on_name
+            && !cx
+                .project
+                .holds_definition(&format!("{class}.{method}"), cx.asker())
+        {
             return None;
         }
         if let Some(key) = cx.project.mro_definition(class, method, skip_self) {
@@ -3832,7 +3837,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     // An instance of a project class deriving from a library container: the
                     // library method gives what it gives on the instance the class is.
                     let view = (on_instance)
-                        .then(|| cx.project.library_view(class, method))
+                        .then(|| cx.project.library_view(class, method, cx.asker()))
                         .flatten();
                     if let Some(item) = view
                         .as_ref()

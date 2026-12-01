@@ -95,11 +95,11 @@ pub use readonly::{
 };
 pub use report::{BoundaryReport, boundary_reports, boundary_reports_in};
 pub use resolver::{
-    Callee, CapturedParams, ClassDecl, CopyMade, DeclKeys, DeclPasses, FamilyMembers, FamilyOpen,
-    ForwardedReturn, ForwardingCall, FunctionDecl, HeldSentinel, ModuleDecls, ModuleLayout,
-    NamedAttr, ProjectDecls, ReadOnlyAttr, ReadOnlyKind, StrConstant, StrValue, TypeCtx, Val,
-    aliases_of, detect_source_roots, func_qualname, is_source_dir, module_name_for_path,
-    module_prefix, resolve_relative_module, self_aliases,
+    Asker, Callee, CapturedParams, ClassDecl, CopyMade, DeclKeys, DeclPasses, FamilyMembers,
+    FamilyOpen, ForwardedReturn, ForwardingCall, FunctionDecl, HeldSentinel, ModuleDecls,
+    ModuleLayout, NamedAttr, ProjectDecls, ReadOnlyAttr, ReadOnlyKind, StrConstant, StrValue,
+    TypeCtx, Val, aliases_of, detect_source_roots, func_qualname, is_source_dir,
+    module_name_for_path, module_prefix, resolve_relative_module, self_aliases,
 };
 pub use summary::BLOCKING_EFFECTS;
 
@@ -3562,6 +3562,9 @@ pub struct ModuleInput<'a> {
     pub is_package: bool,
     /// [`ModuleLayout::root_is_package`] of the project.
     pub root_is_package: bool,
+    /// [`code_kind::is_test_module`] of the module's file: pytest runs it, production code
+    /// never imports it.
+    pub test_module: bool,
     pub content_hash: String,
     pub semantic: &'a SemanticModel,
     pub ir: &'a ModuleIr,

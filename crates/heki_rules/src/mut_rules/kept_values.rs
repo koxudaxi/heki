@@ -14,7 +14,7 @@
 use super::{Method, invalidates, stale_reads};
 use heki_ast::Span;
 use heki_effect::{
-    AttrKeyPath, CacheEvent, CacheFlow, FlowBlock, FuncKey, InPlaceChange, ProjectDecls,
+    Asker, AttrKeyPath, CacheEvent, CacheFlow, FlowBlock, FuncKey, InPlaceChange, ProjectDecls,
     ProjectIndex, SelfAttrWrite,
 };
 use heki_ir::BlockId;
@@ -70,7 +70,7 @@ pub(super) fn established(
         && kept.kept_to_return(w)
         && !setup_step(index, decls, writer, prop, &holders)
         && holders.iter().all(|class| {
-            cached_getter_reads(index, decls, class, prop, &read)
+            cached_getter_reads(index, decls, writer, class, prop, &read)
                 && plain_write(decls, kb, class, attr, w)
         })
 }
@@ -128,7 +128,7 @@ fn setup_step(
         && !invalidated_anywhere(index, name)
         && holders.iter().all(|class| {
             decls
-                .function_taken(class, prop)
+                .function_taken(class, prop, asker_of(decls, writer))
                 .and_then(|getter| index.summary(&getter))
                 .is_some_and(|s| s.must_read_self_attrs().iter().any(|r| r.attr == name))
         })
@@ -180,6 +180,11 @@ pub fn lazy_setup_files(index: &ProjectIndex, names: &BTreeSet<&str>) -> Vec<Pat
 /// along its MRO names it (in its body, or as an attribute its methods set), or a base heki does
 /// not know may. An instance of any other class holds no value of the property, so the claim
 /// says nothing of it; each project subclass that runs the writer is a class of its own.
+/// The code `writer` is in ([`Asker`]): the getter it leaves stale is read by that code.
+fn asker_of(decls: &ProjectDecls, writer: &FuncKey) -> Asker {
+    Asker::of(decls.module(&writer.module).is_some_and(|m| m.test_module))
+}
+
 fn may_hold(decls: &ProjectDecls, class: &str, prop: &str) -> bool {
     let read = decls.attr_read(class, prop);
     read.declared || !read.bases_known
@@ -198,12 +203,13 @@ fn may_hold(decls: &ProjectDecls, class: &str, prop: &str) -> bool {
 fn cached_getter_reads(
     index: &ProjectIndex,
     decls: &ProjectDecls,
+    writer: &FuncKey,
     class: &str,
     prop: &str,
     read: &AttrKeyPath,
 ) -> bool {
     let Some(s) = decls
-        .function_taken(class, prop)
+        .function_taken(class, prop, asker_of(decls, writer))
         .filter(|_| decls.names_property(prop))
         .and_then(|getter| index.summary(&getter))
     else {

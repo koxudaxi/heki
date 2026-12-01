@@ -9,9 +9,9 @@
 //! joined where the type is read ([`ModuleDecls::stores_elsewhere`], [`Elsewhere`]).
 
 use super::{
-    AttrStore, ClassBinding, ClassDecl, ModuleDecls, ProjectDecls, StoreDependency, StoreFallbacks,
-    StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, aliases_of,
-    is_any_callable, is_summarized_function, kept_in_declarations, note, of_any_class,
+    Asker, AttrStore, ClassBinding, ClassDecl, ModuleDecls, ProjectDecls, StoreDependency,
+    StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx,
+    aliases_of, is_any_callable, is_summarized_function, kept_in_declarations, note, of_any_class,
     self_aliases,
 };
 use crate::ModuleInput;
@@ -651,7 +651,7 @@ impl<'p> Unfixed<'p> {
             .map(|star| {
                 let exports = super::star_import_module(input, star).and_then(|module| {
                     let all = format!("{module}.__all__");
-                    let fixed = !project.grown_elsewhere(&all);
+                    let fixed = !project.grown_elsewhere(&all, Asker::of(input.test_module));
                     project
                         .module(&module)?
                         .exports
@@ -2165,7 +2165,11 @@ impl<'i> Iterated<'_, 'i> {
             Some(InstKind::AttrLoad { obj, attr, .. }) if attr == "__class__" => {
                 let classes = self.instances(*obj)?;
                 let kb = self.cx.kb;
-                (classes.iter().all(|c| project.reads_own_class(c, kb))).then_some(classes)
+                let asker = self.cx.asker();
+                (classes
+                    .iter()
+                    .all(|c| project.reads_own_class(c, kb, asker)))
+                .then_some(classes)
             }
             _ => self.instances(var),
         }
@@ -3864,6 +3868,9 @@ pub(super) struct Elsewhere {
     globals: FxHashMap<String, StoredElsewhere>,
     attrs: FxHashMap<String, FxHashMap<String, StoredElsewhere>>,
     unnamed: FxHashSet<String>,
+    /// The modules a test module stores into under a name heki cannot read: a rebinding for the
+    /// code of test modules alone ([`ProjectDecls::global_rebound_by_store`]).
+    unnamed_in_tests: FxHashSet<String>,
     held: FxHashMap<String, FxHashSet<StoreTarget>>,
     /// The attributes some module stores through a receiver of no class heki knows
     /// ([`StoresElsewhere::untyped_attrs`]).
@@ -3952,6 +3959,10 @@ impl Elsewhere {
             }
         }
         out.extend(self.unnamed.symmetric_difference(&after.unnamed).cloned());
+        let in_tests = self
+            .unnamed_in_tests
+            .symmetric_difference(&after.unnamed_in_tests);
+        out.extend(in_tests.cloned());
         let untyped = (self.untyped_attrs).symmetric_difference(&after.untyped_attrs);
         out.extend(untyped.map(|attr| untyped_key(attr)));
         if self.untyped_unnamed != after.untyped_unnamed {
@@ -4050,7 +4061,11 @@ impl ProjectDecls {
                     }
                 };
             }
-            for (fqn, t) in &stores.globals {
+            // A test module's stores into the globals of another module run only under the test
+            // runner, never in production: the code of test modules alone sees them, as
+            // rebindings (`ProjectDecls::rebound_in_tests`).
+            let globals = (!m.test_module).then_some(&stores.globals);
+            for (fqn, t) in globals.into_iter().flatten() {
                 let fqn = self.canonical(fqn);
                 let Some((module, rest)) = owner(&fqn, m) else {
                     continue;
@@ -4076,6 +4091,10 @@ impl ProjectDecls {
             for fqn in &stores.unnamed {
                 let fqn = self.canonical(fqn);
                 for (module, rest) in owner(&fqn, m).into_iter() {
+                    if rest == 0 && m.test_module {
+                        out.unnamed_in_tests.insert(fqn.clone());
+                        continue;
+                    }
                     let into = touched.entry(module).or_default();
                     if rest == 0 {
                         into.any_global = true;
@@ -4142,11 +4161,11 @@ impl ProjectDecls {
     /// The entries of the table the global `fqn` holds ([`ModuleDecls::tables`]), through
     /// re-exports, unless another module stores into the name or changes its object in place
     /// (`ModuleDecls::stores_elsewhere`), or rebinds it.
-    pub(crate) fn table(&self, fqn: &str) -> Option<&[(Box<str>, Option<Ty>)]> {
+    pub(crate) fn table(&self, fqn: &str, asker: Asker) -> Option<&[(Box<str>, Option<Ty>)]> {
         let fqn = self.canonical_value(fqn)?;
         let (m, name) = self.split_module(&fqn)?;
         let entries = m.tables.get(name)?;
-        let touched = self.global_stored_elsewhere(m, &fqn) || self.rebound_elsewhere(&fqn);
+        let touched = self.global_stored_elsewhere(m, &fqn) || self.rebound_elsewhere(&fqn, asker);
         (!touched).then_some(&**entries)
     }
 
@@ -4162,12 +4181,15 @@ impl ProjectDecls {
 
     /// [`Self::global_stored_elsewhere`] for a store binding the name to an object
     /// ([`StoredElsewhere::binds`]): a change in place of the object (`lib.Client.register(x)`)
-    /// leaves the name bound to it.
-    pub(super) fn global_rebound_by_store(&self, m: &ModuleDecls, fqn: &str) -> bool {
+    /// leaves the name bound to it. A test module's store under a name heki cannot read counts
+    /// only for the code of test modules.
+    pub(super) fn global_rebound_by_store(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
         self.read(|k| note(&mut k.grown_globals, fqn));
         self.read(|k| note(&mut k.grown_globals, &m.module_name));
         let bound = self.elsewhere.globals.get(fqn);
-        bound.is_some_and(StoredElsewhere::binds) || self.elsewhere.unnamed.contains(&m.module_name)
+        bound.is_some_and(StoredElsewhere::binds)
+            || self.elsewhere.unnamed.contains(&m.module_name)
+            || (asker == Asker::Tests && self.elsewhere.unnamed_in_tests.contains(&m.module_name))
     }
 
     /// Whether another module stores into `attr` of the instances of the canonical class

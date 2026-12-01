@@ -4,8 +4,8 @@
 //! `pkg.api`, and `monkeypatch.setenv("K", v)` the entry `K` of `os.environ`. The one reading of
 //! the rows, for the write sites of the contracts and for the types of what the call stores.
 
-use crate::resolver::{ProjectDecls, Symbol};
-use heki_kb::{Patch, PatchWrites};
+use crate::resolver::{self, ModuleDecls, ProjectDecls, Symbol};
+use heki_kb::{EffectiveEcosystemKb, Patch, PatchWrites};
 
 /// The object holding what a patch call replaces: an argument, or the object a dotted string
 /// names (the part before its last name).
@@ -204,4 +204,77 @@ pub(crate) fn named(project: &ProjectDecls, text: &str) -> Named {
         Symbol::External => Named::Outside(text.to_owned()),
         _ => Named::Unknown,
     }
+}
+
+/// One thing a patcher decorating a function replaces while the function runs
+/// (`@mock.patch("pkg.api.run")`, `@patch.object(api, "run")`), read from the decorator's text.
+pub(crate) struct DecoratorWrite<A> {
+    /// The holder: a dotted name, the object part of a string target or the name of an argument
+    /// the module binds, resolved at module scope; never an argument.
+    pub(crate) holder: Holder<A>,
+    pub(crate) name: Option<String>,
+    /// Items of the container `holder.name` holds or `holder` is, changed in place
+    /// ([`PatchWrite::Items`]).
+    pub(crate) items: bool,
+}
+
+/// What the patchers among `decorators` of a function of `module` replace: a target named by a
+/// string constant or by a name the module binds ([`ModuleDecls::resolve_dotted`]).
+pub(crate) fn decorator_writes<A: Copy>(
+    module: &ModuleDecls,
+    kb: &EffectiveEcosystemKb,
+    decorators: &[String],
+) -> Vec<DecoratorWrite<A>> {
+    let mut out = Vec::new();
+    for text in decorators {
+        let Some(patch) = (module.decorator_symbol(text))
+            .and_then(|s| kb.patch(&s))
+            .filter(|patch| patch.patcher)
+        else {
+            continue;
+        };
+        let (args, kwargs) = resolver::call_text_args(text);
+        let constant = |a: &str| resolver::string_literal(a).map(str::to_owned);
+        let string = |a: &str| constant(a).map(Some);
+        for write in patch_writes(patch, &args, &kwargs, string) {
+            let items = matches!(write, PatchWrite::Items { .. });
+            let (PatchWrite::Attr { holder, name, .. } | PatchWrite::Items { holder, name, .. }) =
+                write;
+            let name = match name {
+                Name::Arg(a) => constant(a),
+                name => name.named(),
+            };
+            let holder = match holder {
+                // A namespace (`vars(pkg.api)`, `pkg.api.__dict__`) whose names the decorator's
+                // text does not give: an unresolved write.
+                Holder::Arg(a) if items && namespace_text(a) => Holder::Unknown,
+                Holder::Arg(a) => {
+                    (module.resolve_dotted(a, false)).map_or(Holder::Unknown, Holder::Dotted)
+                }
+                Holder::Dotted(d) => Holder::Dotted(d),
+                Holder::Unknown => Holder::Unknown,
+            };
+            // The object `patch.dict(os.environ, ...)` is given is the container, which the
+            // string spelling names as its holder and its name.
+            let (holder, name) = match (&holder, items && name.is_none()) {
+                (Holder::Dotted(d), true) if let Some((holder, name)) = d.rsplit_once('.') => {
+                    (Holder::Dotted(holder.to_owned()), Some(name.to_owned()))
+                }
+                _ => (holder, name),
+            };
+            out.push(DecoratorWrite {
+                holder,
+                name,
+                items,
+            });
+        }
+    }
+    out
+}
+
+/// Whether the argument text `text` spells the namespace of an object (`vars(pkg.api)`,
+/// `pkg.api.__dict__`).
+fn namespace_text(text: &str) -> bool {
+    let text = text.trim();
+    text.ends_with(".__dict__") || text.starts_with("vars(") && text.ends_with(')')
 }
