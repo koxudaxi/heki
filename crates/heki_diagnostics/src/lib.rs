@@ -1663,6 +1663,28 @@ impl RatchetBaseline {
         out
     }
 
+    /// What each entry of this baseline allows the reports of its own code once the reports of
+    /// `current` of the other code of its family took their part ([`Self::family_moves`]).
+    pub fn left_to_own_code(
+        &self,
+        current: &BTreeMap<BaselineKey, Tally>,
+    ) -> BTreeMap<&BaselineKey, Tally> {
+        let mut left: BTreeMap<&BaselineKey, Tally> = self
+            .counts
+            .iter()
+            .map(|(key, &allowed)| (key, allowed))
+            .collect();
+        for (_, entry, moved) in self.family_moves(current) {
+            let tally = left.get_mut(&entry).expect("an entry of this baseline");
+            tally.count -= moved.count;
+            tally.heuristic = tally
+                .heuristic
+                .saturating_sub(moved.heuristic)
+                .min(tally.count);
+        }
+        left
+    }
+
     /// The regressions of [`Self::compare`]: the keys of `current` past their entries. Each key
     /// looks up its own entry, and a group the entries of its rule sharing a module with it.
     fn regressions(&self, current: &BTreeMap<BaselineKey, Tally>) -> Vec<Regression> {
