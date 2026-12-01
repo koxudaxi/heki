@@ -234,3 +234,52 @@ fn a_write_over_one_package_is_refused_while_it_imports_another_left_out() {
     );
     assert_eq!(mut103(&p), vec![]);
 }
+
+#[test]
+fn a_partial_write_drops_the_records_of_a_removed_function_in_a_module_named_with_a_colon() {
+    let p = Project::new("snapshot_colon_module");
+    p.write("orders/__init__.py", "")
+        .write("orders/a:b.py", "def cancel(xs):\n    xs.append(1)\n");
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    assert!(p.read(".heki-summary-snapshot.json").contains("a:b:cancel"));
+
+    p.write("orders/a:b.py", "def keep(xs):\n    xs.append(1)\n");
+    let (code, _, stderr) = p.heki(&["snapshot", "orders", "--write"]);
+    assert_eq!(code, 0, "{stderr}");
+    let written = p.read(".heki-summary-snapshot.json");
+    assert!(
+        written.contains("a:b:keep") && !written.contains("a:b:cancel"),
+        "{written}"
+    );
+}
+
+#[test]
+fn a_partial_write_is_refused_when_the_check_for_left_out_imports_cannot_finish() {
+    let p = Project::new("snapshot_census_stops");
+    p.write("billing/__init__.py", "")
+        .write(
+            "billing/charge.py",
+            "def charge(amounts):\n    amounts.append(0)\n",
+        )
+        .write("orders/__init__.py", "")
+        .write(
+            "orders/api.py",
+            "from billing.charge import charge\n\n\ndef place(items):\n    charge(items)\n",
+        );
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    let before = p.read(".heki-summary-snapshot.json");
+
+    // The walk stops in `aa_data/` after 10,000 entries, before it reaches `billing/`.
+    for i in 0..10_000 {
+        p.write(&format!("aa_data/f{i:05}.txt"), "");
+    }
+    let (code, _, stderr) = p.heki(&["snapshot", "orders", "--write"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("not written")
+            && stderr.contains("could not finish")
+            && stderr.contains("write from the project root"),
+        "{stderr}"
+    );
+    assert_eq!(p.read(".heki-summary-snapshot.json"), before);
+}

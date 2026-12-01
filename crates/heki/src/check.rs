@@ -1504,7 +1504,7 @@ fn note_imports_left_out(
     imports: &[[Option<String>; 2]],
     format: OutputFormat,
 ) -> Result<()> {
-    let left_out = imports_left_out(project, recommend::MAX_CENSUS_ENTRIES, imports)?;
+    let (left_out, _) = imports_left_out(project, recommend::MAX_CENSUS_ENTRIES, imports)?;
     if left_out.is_empty() {
         return Ok(());
     }
@@ -1584,7 +1584,21 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
             );
         }
         let imports = project.import_candidates();
-        let left_out = imports_left_out(&project, recommend::MAX_CENSUS_ENTRIES, &imports)?;
+        let (left_out, complete) =
+            imports_left_out(&project, recommend::MAX_CENSUS_ENTRIES, &imports)?;
+        if !complete {
+            return Err(Problem::new(format!(
+                "summary snapshot `{}` not written: the check for project modules that PATHS leave out could not finish (the project has more than {} entries below its root); the records could miss the effects reached through them",
+                path.display(),
+                recommend::MAX_CENSUS_ENTRIES
+            ))
+            .help(format!(
+                "name the directories the analyzed files import from too, or write from the project root `{}`",
+                shown_root(&project.env.root)
+            ))
+            .docs(Docs::Snapshots)
+            .into());
+        }
         if !left_out.is_empty() {
             return Err(Problem::new(format!(
                 "summary snapshot `{}` not written: the analyzed files import {} project module(s) that PATHS leave out: {}; the records would miss the effects reached through them",

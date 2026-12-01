@@ -821,15 +821,16 @@ pub struct LeftOutImport {
 /// `max_entries` entries of the walk), sorted by name: code the run's own files run and the run
 /// did not analyze. A run over a chosen set of files (`src` without `tests`) imports none of the
 /// others. The walk is of the files on disk now, so imports stored with a result still meet a
-/// file created since.
+/// file created since. Whether the walk saw every entry comes with them: a module past the
+/// first `max_entries` entries is not among them.
 pub fn imports_left_out<T, C>(
     project: &Project<T, C>,
     max_entries: usize,
     imports: &[[Option<String>; 2]],
-) -> Result<Vec<LeftOutImport>, ProjectError> {
-    let (left_out, _) = paths_leave_out(project, usize::MAX, max_entries)?;
+) -> Result<(Vec<LeftOutImport>, bool), ProjectError> {
+    let (left_out, complete) = paths_leave_out(project, usize::MAX, max_entries)?;
     if left_out.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), complete));
     }
     let env = &project.env;
     let left_out: FxHashMap<String, PathBuf> = left_out
@@ -860,13 +861,13 @@ pub fn imports_left_out<T, C>(
             found.entry(module).or_insert(path);
         }
     }
-    Ok(found
-        .into_iter()
+    let found = (found.into_iter())
         .map(|(module, path)| LeftOutImport {
             module: module.clone(),
             path: path.clone(),
         })
-        .collect())
+        .collect();
+    Ok((found, complete))
 }
 
 /// For each import of `file` that runs (not under `if TYPE_CHECKING:`), the modules it may
@@ -1515,12 +1516,16 @@ impl<T, C> Project<T, C> {
     pub fn covers_module(&self) -> impl Fn(&str) -> bool + '_ {
         let covered = self.covered();
         let whole = covered("");
+        let mut files_of: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
+        for f in &self.files {
+            files_of
+                .entry(f.module_name.as_str())
+                .or_default()
+                .push(f.rel.as_str());
+        }
         move |module| {
-            let files: Vec<&str> = (self.files.iter())
-                .filter(|f| f.module_name == module)
-                .map(|f| f.rel.as_str())
-                .collect();
-            (whole || !files.is_empty()) && files.into_iter().all(&covered)
+            let files = files_of.get(module).map_or(&[][..], Vec::as_slice);
+            (whole || !files.is_empty()) && files.iter().copied().all(&covered)
         }
     }
 
