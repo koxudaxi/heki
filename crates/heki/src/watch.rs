@@ -231,7 +231,7 @@ impl Watcher<'_> {
                 &failures,
                 crate::check::format_of(self.args.output_format, fail_on),
                 self.styles,
-                &heki_diagnostics::file_line
+                &|path: &std::path::Path, line| heki_diagnostics::file_line(&base.join(path), line)
             )
         );
         let errors = crate::failure::of_files(report.errors.values());

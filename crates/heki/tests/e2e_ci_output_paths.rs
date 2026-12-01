@@ -85,3 +85,36 @@ fn without_a_workspace_or_a_repository_the_working_directory_is_the_base() {
     let out = run(&p, "github", None);
     assert!(out.contains("::error file=api.py,"), "{out}");
 }
+
+#[test]
+fn a_file_outside_the_workspace_keeps_its_absolute_path() {
+    let p = monorepo();
+    p.write("services/other/keep.py", "x = 1\n");
+    let out = run(&p, "github", Some(&p.dir.join("services/other")));
+    assert!(out.contains("::error file=/"), "{out}");
+    assert!(out.contains("services/payments/api.py,"), "{out}");
+}
+
+/// `--watch` reads the source lines of the shown paths from the checkout root, so a SARIF column
+/// after a non-ASCII character is the one `heki check` writes.
+#[test]
+fn watch_sarif_columns_match_check_below_the_checkout_root() {
+    let p = Project::new("ci_output_paths_watch");
+    init_repository(&p.dir);
+    p.write(
+        "services/payments/api.py",
+        "import time\n\n\nasync def go():\n    s = \"\u{e9}\"; time.sleep(1)\n",
+    );
+    let dir = p.dir.join("services/payments");
+    let args = ["--output-format", "sarif", "--fail-on", "warning"];
+    let (_, check, _) = output(heki_command().arg("check").args(args).current_dir(&dir));
+    let (_, watch, _) = output(
+        heki_command()
+            .args(["check", "--watch"])
+            .args(args)
+            .current_dir(&dir)
+            .env("HEKI_WATCH_MAX_RUNS", "0"),
+    );
+    assert_eq!(watch, check);
+    assert!(check.contains("\"startColumn\""), "{check}");
+}

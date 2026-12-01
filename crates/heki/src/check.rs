@@ -348,7 +348,7 @@ pub(crate) fn shown_path(p: &Path) -> PathBuf {
 }
 
 /// [`shown_path`] relative to `base`: the working directory for most output, the checkout root
-/// for the CI formats ([`output_base`]).
+/// for the CI formats ([`output_base`]). A path outside `base` is printed absolute.
 pub(crate) fn shown_path_from(p: &Path, base: &Path) -> PathBuf {
     let in_cwd = base == std::env::current_dir().unwrap_or_default();
     if p.is_relative() && in_cwd {
@@ -367,7 +367,7 @@ pub(crate) fn shown_path_from(p: &Path, base: &Path) -> PathBuf {
             let rel = abs.strip_prefix(canonical(base).ok()?).ok()?;
             Some(rel.to_path_buf())
         })
-        .unwrap_or_else(|| p.to_path_buf())
+        .unwrap_or(abs)
 }
 
 /// A relative path made absolute against the working directory.
