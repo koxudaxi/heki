@@ -3691,7 +3691,8 @@ impl<'r> NamedMembers<'r> {
 /// The names a class body binds, each with its first binding or annotation: the attributes a
 /// class declares itself (`seed: int = 0`, `seed = 0`, `seed: int`, `seed = seed`), without the
 /// methods, nested classes, and imports (they bind their name to the function, class, or module
-/// they make) and the dunder names (`__slots__`, `__doc__`) the interpreter reads. The bindings
+/// they make), the names the body declares `global` or `nonlocal` (their assignments bind no
+/// class attribute), and the dunder names (`__slots__`, `__doc__`) the interpreter reads. The bindings
 /// are the class scope's: the IR holds no instruction for `seed = seed`, whose value already
 /// has the name it is bound to.
 fn class_body_names<'f>(f: &'f IrFunction, semantic: &'f SemanticModel) -> BTreeMap<&'f str, Span> {
@@ -3703,7 +3704,15 @@ fn class_body_names<'f>(f: &'f IrFunction, semantic: &'f SemanticModel) -> BTree
             || (semantic.imports.iter()).any(|i| i.scope == c.scope && i.bound_name == name)
     };
     let bound = (class.zip(scope).into_iter())
-        .flat_map(|(c, sc)| sc.bindings.iter().filter(move |b| !made(c, &b.name)))
+        .flat_map(|(c, sc)| {
+            let outside = move |name: &str| {
+                sc.global_decls
+                    .iter()
+                    .chain(&sc.nonlocal_decls)
+                    .any(|n| n == name)
+            };
+            (sc.bindings.iter()).filter(move |b| !made(c, &b.name) && !outside(&b.name))
+        })
         .map(|b| (b.name.as_str(), b.span));
     let annotated = (f.local_annotations.iter()).map(|a| (a.target.as_str(), a.span));
     let mut out: BTreeMap<&str, Span> = BTreeMap::new();

@@ -5437,6 +5437,30 @@ fn a_universe_reports_the_declarations_no_target_names() {
     );
 }
 
+/// A name a universe class's body declares `global` or `nonlocal` is assigned in the module or
+/// the enclosing function, so it is no attribute of the class and is not reported.
+#[test]
+fn a_universe_leaves_out_the_names_a_class_body_declares_global() {
+    let p = Project::new("universe_global_in_body");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"fields\"\nuniverse = [\"pkg.model.Field\"]\n\
+         unlisted-attributes = \"report\"\ntargets = [\"pkg.model.Field.listed\"]\n\
+         allowed-writers = [\"*\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "seed = 0\n\n\nclass Field:\n    global seed\n    seed = 1\n    listed = 2\n    own = 3\n",
+    );
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        found(&diags),
+        vec![d("pkg/model.py", 8, "MUT201", "Field", "Field.own")]
+    );
+}
+
 /// A target of a contract with a universe names an attribute of the classes of its family the
 /// universe holds: one naming only classes outside it matches nothing, as does an attribute no
 /// such class has; a property, a constant `setattr` name, a `ClassVar`, and an attribute a base
