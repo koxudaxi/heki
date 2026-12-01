@@ -2078,10 +2078,8 @@ impl Trial {
         };
         let original = original.expect("every project file is indexed");
         // An edited file that does not parse has none of the facts of its functions.
-        match &edited {
-            Some((summary, map)) => original.edit_changes(summary, &restated, map),
-            None => original.edit_changes(&Default::default(), &restated, &OffsetMap::default()),
-        }
+        let (edited, map) = edited.unwrap_or_default();
+        original.edit_changes(&edited, &restated, &map)
     }
 
     /// `f` mapped over `todo`, items of the trial's files, in parallel, the largest files first
