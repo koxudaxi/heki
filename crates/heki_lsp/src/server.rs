@@ -558,12 +558,18 @@ fn source_of(docs: &FxHashMap<PathBuf, Doc>, deleted: &FxHashSet<PathBuf>, path:
 const LOADED_WATCH_ID: &str = "heki-loaded-files";
 
 /// `path` as a glob that matches only that path: the glob metacharacters of a directory or file
-/// name are put in a character class, and `\\` becomes `/`.
+/// name are put in a character class. The LSP glob syntax (3.17, "Glob Pattern") has no escape
+/// character and uses `/` as its separator, so a `\` is a separator on Windows and becomes `/`,
+/// and elsewhere it is a file-name character, kept in a class like the metacharacters.
 fn literal_glob(path: &str) -> String {
+    literal_glob_for(path, cfg!(windows))
+}
+
+fn literal_glob_for(path: &str, backslash_separates: bool) -> String {
     path.chars()
         .map(|c| match c {
-            '\\' => "/".to_owned(),
-            '*' | '?' | '[' | '{' | '}' => format!("[{c}]"),
+            '\\' if backslash_separates => "/".to_owned(),
+            '\\' | '*' | '?' | '[' | '{' | '}' => format!("[{c}]"),
             c => c.to_string(),
         })
         .collect()
@@ -1096,4 +1102,30 @@ pub fn run_stdio(selectors: Selectors, thread_stack: Option<usize>) -> std::io::
     // Neither the blocking thread reading stdin nor an analysis in flight is waited for.
     runtime.shutdown_background();
     Ok(shut_down)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::literal_glob_for;
+
+    #[test]
+    fn literal_glob_keeps_a_backslash_where_it_is_a_name_character() {
+        for (path, want) in [
+            ("/p/a.toml", "/p/a.toml"),
+            ("/p/we\\ird.toml", "/p/we[\\]ird.toml"),
+            ("/p/a*b?[c]{d}", "/p/a[*]b[?][[]c][{]d[}]"),
+        ] {
+            assert_eq!(literal_glob_for(path, false), want);
+        }
+    }
+
+    #[test]
+    fn literal_glob_turns_a_backslash_into_a_separator_where_it_separates() {
+        for (path, want) in [
+            ("C:\\p\\a.toml", "C:/p/a.toml"),
+            ("C:\\p\\a*b.toml", "C:/p/a[*]b.toml"),
+        ] {
+            assert_eq!(literal_glob_for(path, true), want);
+        }
+    }
 }
