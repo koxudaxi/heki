@@ -1694,12 +1694,17 @@ impl Workspace {
         let mut wave = threads;
         let mut checks = true;
         while let Some(path) = queue.pop_first() {
-            if wave > 1 && !queue.is_empty() && !speculated.contains_key(&path) {
-                let next = (queue.iter())
+            // What a wave holds counts the files left of the waves before it.
+            if !speculated.contains_key(&path) {
+                let room = wave.saturating_sub(speculated.len() + 1);
+                let next: Vec<&PathBuf> = (queue.iter())
                     .filter(|p| !speculated.contains_key(*p))
-                    .take(wave - 1);
-                let files: Vec<PathBuf> = std::iter::once(&path).chain(next).cloned().collect();
-                speculated.extend(self.speculate(&files, checks, source_of));
+                    .take(room)
+                    .collect();
+                if !next.is_empty() {
+                    let files: Vec<PathBuf> = std::iter::once(&path).chain(next).cloned().collect();
+                    speculated.extend(self.speculate(&files, checks, source_of));
+                }
             }
             // A file the wave tried and could not parse is not tried again in it.
             let in_wave = speculated.remove(&path);
