@@ -16,12 +16,12 @@ use heki_rules::project::{
     unread_module,
 };
 use heki_rules::{
-    CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, MemberName, ProjectLayout,
-    ProjectShared, RuleSelection, SNAPSHOT_FILE, SelectionError, SentinelTestKey, SnapshotError,
-    StaleWriteKey, SummarySnapshot, chain_facts, check_project, circular_failure_files,
-    class_member_names, deep_copy_files, dependency_report_files, example_digest, family_readers,
-    import_cycle_files, kept_removals_in, lazy_setup_files, sentinel_tests_in,
-    stale_writes_by_file,
+    CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, MemberName, ModuleUnit,
+    ProjectLayout, ProjectShared, RuleSelection, SNAPSHOT_FILE, SelectionError, SentinelTestKey,
+    SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts, check_project,
+    circular_failure_files, class_member_names, deep_copy_files, dependency_report_files,
+    example_digest, family_readers, import_cycle_files, kept_removals_in, lazy_setup_files,
+    sentinel_tests_in, stale_writes_by_file,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
@@ -628,6 +628,7 @@ impl Workspace {
         // The options of the rules (contract targets and patterns) are read by every check, and
         // an invalid one fails them all: the workspace fails to load, as `heki check` fails
         // before it reports anything.
+        let project_shared = ProjectShared::default();
         let extras = CheckExtras {
             soundness_kb: &env.soundness_kb,
             snapshot: snapshot.as_ref(),
@@ -641,8 +642,10 @@ impl Workspace {
             },
             runtime: env.runtime,
             allowance_uses: None,
-            project_shared: None,
+            project_shared: Some(&project_shared),
         };
+        // The check over no file judges the rules over the whole index, which the first checks
+        // of files take.
         check_project(&[], &env.cfg, &env.kb, &index, &selection, &extras)
             .map_err(EngineError::Rules)?;
         let guarded = selection.is_enabled("EFF117").then(|| {
@@ -697,7 +700,7 @@ impl Workspace {
                 files,
                 index,
                 decls,
-                project_shared: ProjectShared::default(),
+                project_shared,
                 shown: FxHashMap::default(),
                 chain_reports: FxHashSet::default(),
                 example_owners,
@@ -767,7 +770,7 @@ impl Workspace {
     /// the check read of the declarations.
     fn check(&mut self, parsed: &ParsedFile) -> Vec<Diagnostic> {
         let unit = parsed.unit();
-        self.judge_shared();
+        self.judge_shared(std::slice::from_ref(&unit));
         let extras = self.check_extras();
         let (mut diags, reads) = self.decls.completed().record(|| {
             let mut diags = check_project(
@@ -841,18 +844,21 @@ impl Workspace {
     }
 
     /// Judge the rules over the whole index for its current state, once, before the checks take
-    /// their reports: the checks then record only what they read themselves.
-    fn judge_shared(&self) {
+    /// their reports: the checks then record only what they read themselves. The places the
+    /// reports show in the files of `units` take their lines from the text given there (an
+    /// edited document may not be saved).
+    fn judge_shared(&self, units: &[ModuleUnit<'_>]) {
         let extras = self.check_extras();
-        let env = &self.env;
-        (self.project_shared).judge(&env.cfg, &env.kb, &self.index, &self.selection, &extras);
+        let (env, index) = (&self.env, &self.index);
+        (self.project_shared).judge(units, &env.cfg, &env.kb, index, &self.selection, &extras);
     }
 
     /// Replace the judgments over the whole index after a change of the index, the declarations,
-    /// or the places the reports show: the files whose reports from them changed.
-    fn rejudge_shared(&mut self) -> Vec<PathBuf> {
+    /// or the places the reports show (in the files of `units`, as [`Self::judge_shared`]): the
+    /// files whose reports from them changed.
+    fn rejudge_shared(&mut self, units: &[ModuleUnit<'_>]) -> Vec<PathBuf> {
         let before = std::mem::take(&mut self.project_shared);
-        self.judge_shared();
+        self.judge_shared(units);
         self.project_shared.files_changed_from(&before)
     }
 
@@ -1221,7 +1227,7 @@ impl Workspace {
             || self.index.files.get(&parsed.path) != summary_before.as_ref();
         // Moved lines move the positions the reports of other files show in this one.
         let shared_changed = if index_changed || moved {
-            self.rejudge_shared()
+            self.rejudge_shared(std::slice::from_ref(&parsed.unit()))
         } else {
             Vec::new()
         };
@@ -1577,7 +1583,7 @@ impl Workspace {
             Some(owner) => self.decls.replace(owner),
             None => self.decls.remove(&module_name),
         };
-        let shared_changed = self.rejudge_shared();
+        let shared_changed = self.rejudge_shared(&[]);
         self.stats.indexed_files = self.index.files.len();
         let mut affected = self.affected_by(
             &update,

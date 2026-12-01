@@ -1470,9 +1470,12 @@ impl std::fmt::Debug for ProjectShared {
 }
 
 impl ProjectShared {
-    /// Judge the rules over the whole index of this state now, outside any check.
+    /// Judge the rules over the whole index of this state now, outside any check. The related
+    /// places of the reports in the files of `units` take their lines from their text there,
+    /// the others from the files' text.
     pub fn judge(
         &self,
+        units: &[ModuleUnit<'_>],
         config: &HekiConfig,
         kb: &EffectiveEcosystemKb,
         index: &ProjectIndex,
@@ -1488,7 +1491,7 @@ impl ProjectShared {
             }
         };
         self.of(&check_context(
-            &[],
+            units,
             config,
             kb,
             index,
@@ -1535,7 +1538,10 @@ impl ProjectShared {
 
 fn by_file(reports: Vec<Diagnostic>) -> FxHashMap<PathBuf, Vec<Diagnostic>> {
     let mut out: FxHashMap<PathBuf, Vec<Diagnostic>> = FxHashMap::default();
-    for d in reports {
+    for mut d in reports {
+        // The check of its file places it ([`shared_reports_in`]), whichever files were checked
+        // when it was judged.
+        (d.line, d.column) = (0, 0);
         out.entry(d.path.clone()).or_default().push(d);
     }
     out
