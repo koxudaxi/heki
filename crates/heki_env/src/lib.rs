@@ -1368,7 +1368,7 @@ impl ConfigLayout {
             Self::TopLevel => {
                 let cfg: HekiConfig = toml::from_str(text).map_err(toml_error)?;
                 let pyproject = root.join("pyproject.toml");
-                let project_metadata = project_pyproject(&pyproject);
+                let project_metadata = project_pyproject(&pyproject)?;
                 HekiConfig {
                     requires_python: (project_metadata.as_ref())
                         .and_then(|(wrapper, _)| wrapper.requires_python()),
@@ -1462,10 +1462,28 @@ impl WorkspaceMembers {
     }
 }
 
-/// The project's `pyproject.toml`, read as heki reads its own and as a table; any problem with that file only loses what heki infers from it.
-fn project_pyproject(pyproject: &Path) -> Option<(PyProjectWrapper, toml::Table)> {
-    let text = std::fs::read_to_string(pyproject).ok()?;
-    Some((toml::from_str(&text).ok()?, toml::from_str(&text).ok()?))
+/// The packaging metadata of the project's `pyproject.toml` and its tables as a whole, read
+/// without `[tool.heki]`: the file next to a `heki.toml` does not hold the settings, so
+/// nothing in its `[tool.heki]` (an unknown key, a wrong type) removes what the rest of the file
+/// declares. A missing file is no metadata; a file that is not TOML is an error, because every
+/// fact heki infers from it would otherwise vanish without a word. A malformed entry of the
+/// metadata itself only loses what heki infers from it.
+fn project_pyproject(
+    pyproject: &Path,
+) -> Result<Option<(PyProjectWrapper, toml::Table)>, ConfigError> {
+    let Ok(text) = std::fs::read_to_string(pyproject) else {
+        return Ok(None);
+    };
+    let mut table: toml::Table = toml::from_str(&text).map_err(|e| ConfigError::Syntax {
+        path: pyproject.to_path_buf(),
+        position: e.span().map(|s| problem::line_column(&text, s.start)),
+        message: e.message().trim().replace('\n', "; "),
+    })?;
+    if let Some(tool) = table.get_mut("tool").and_then(toml::Value::as_table_mut) {
+        tool.remove("heki");
+    }
+    let wrapper = table.clone().try_into().ok();
+    Ok(wrapper.map(|wrapper| (wrapper, table)))
 }
 
 /// The Python version a PEP 440 `requires-python` specifier selects: the oldest supported
