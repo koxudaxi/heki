@@ -136,6 +136,10 @@ pub struct LintConfig {
     /// `EFF101` / `EFF105` / `EFF106` context relaxation for test code (`test_*` functions, `conftest.py`, and files under
     /// `tests/`). Defaults to `true`; set `false` to check test files (e.g. rule fixtures).
     pub relax_async_in_tests: Option<bool>,
+    /// Whether the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the
+    /// `OPT` rules) skip test code, found as `relax-async-in-tests` finds it. Defaults to `true`;
+    /// set `false` to report slower code in tests too.
+    pub relax_slowdown_in_tests: Option<bool>,
     /// Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`,
     /// as the exact ones do (Ruff's `preview`). Defaults to `false`.
     pub heuristic: Option<bool>,

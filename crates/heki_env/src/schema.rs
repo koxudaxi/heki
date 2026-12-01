@@ -136,6 +136,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.severity.*", r#""error""#),
     ("lint.per-file-ignores.*", r#"["EFF"]"#),
     ("lint.relax-async-in-tests", "false"),
+    ("lint.relax-slowdown-in-tests", "false"),
     ("lint.heuristic", "true"),
     ("lint.fail-on", r#""warning""#),
     ("lint.fail", r#"["IMP101"]"#),
