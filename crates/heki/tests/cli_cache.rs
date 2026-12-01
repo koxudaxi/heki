@@ -1,6 +1,6 @@
-//! The cache of `heki check`: where it is, what turns it off, what a damaged or foreign pack
-//! does, how many packs stay, and `heki clean`. That a warm run prints what a cold run does is
-//! checked by every end-to-end test through `common::Project::heki`.
+//! The cache of `heki check` and `heki recommend`: where it is, what turns it off, what a damaged
+//! or foreign pack does, how many packs stay, and `heki clean`. That a warm run prints what a cold
+//! run does is checked by every end-to-end test through `common::Project::heki`.
 
 mod common;
 
@@ -230,4 +230,249 @@ fn a_fix_with_nothing_to_fix_writes_the_pack_a_later_check_takes() {
         Some(warm.2.as_str()),
         "{fixed:?}"
     );
+}
+
+/// A run of `heki recommend`: stdout as bytes, since a diff keeps each file's encoding.
+#[derive(PartialEq)]
+struct Run {
+    code: i32,
+    stdout: Vec<u8>,
+    stderr: String,
+}
+
+impl std::fmt::Debug for Run {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let stdout = String::from_utf8_lossy(&self.stdout);
+        write!(f, "exit {}\n{stdout}\n{}", self.code, self.stderr)
+    }
+}
+
+/// `heki recommend <args>` in `dir` with the cache on, and the environment `env`.
+fn recommend(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
+    let out = heki_command()
+        .arg("recommend")
+        .args(args)
+        .current_dir(dir)
+        .env_remove("HEKI_NO_CACHE")
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    Run {
+        code: out.status.code().unwrap(),
+        stdout: out.stdout,
+        stderr: String::from_utf8(out.stderr).unwrap(),
+    }
+}
+
+/// A project with a report, exact type suggestions, and a file in Latin-1 (PEP 263).
+fn advised() -> Project {
+    let p = project();
+    p.write(
+        "pkg/lookup.py",
+        "def lookup(table: dict[str, int]) -> int:\n    return table['a']\n\n\ndef run() -> int:\n    return lookup({'a': 1})\n",
+    );
+    let latin1 = b"# coding: latin-1\n# caf\xe9\ndef first(items: list[int]) -> int:\n    return items[0]\n\n\ndef go() -> int:\n    return first([1])\n";
+    std::fs::write(p.dir.join("pkg/legacy.py"), latin1).unwrap();
+    p
+}
+
+/// Set the time `packs` were written to long ago: a run that analyzes again writes its pack anew.
+fn age(packs: &[std::path::PathBuf]) -> std::time::SystemTime {
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
+    for pack in packs {
+        let file = std::fs::File::options().write(true).open(pack).unwrap();
+        file.set_modified(old).unwrap();
+    }
+    old
+}
+
+#[test]
+fn a_warm_recommend_prints_the_bytes_of_the_cold_one() {
+    let p = advised();
+    let cache = p.dir.join(".heki_cache");
+    let variants: [&[&str]; 5] = [
+        &[],
+        &["--all"],
+        &["--output-format", "json"],
+        &["--focus", "types"],
+        &["--focus", "types", "--diff"],
+    ];
+    for config in [None, Some("[lint]\nheuristic = true\n")] {
+        if let Some(text) = config {
+            p.write("heki.toml", text);
+            // A version folder keeps 8 packs.
+            std::fs::remove_dir_all(&cache).unwrap();
+        }
+        for args in variants {
+            let before = packs(&cache).len();
+            let cold = recommend(&p.dir, args, &[]);
+            assert_eq!(cold.code, 0, "{args:?} {cold:?}");
+            assert!(!cold.stdout.is_empty(), "{args:?} {cold:?}");
+            let written = packs(&cache);
+            assert_eq!(
+                written.len(),
+                before + 1,
+                "{args:?}: one pack per option set"
+            );
+            let old = age(&written);
+            let warm = recommend(&p.dir, args, &[]);
+            assert_eq!(warm, cold, "{config:?} {args:?}");
+            for pack in &written {
+                let modified = std::fs::metadata(pack).unwrap().modified().unwrap();
+                assert_eq!(
+                    modified, old,
+                    "{args:?} analyzed again instead of taking {pack:?}"
+                );
+            }
+            assert_eq!(warm, recommend(&p.dir, args, &[("HEKI_NO_CACHE", "true")]));
+        }
+    }
+    let diff = recommend(&p.dir, &["--focus", "types", "--diff"], &[]);
+    assert!(diff.stdout.windows(4).any(|w| w == b"caf\xe9"), "{diff:?}");
+}
+
+#[test]
+fn recommend_analyzes_again_after_a_change_of_what_its_report_reads() {
+    let p = advised();
+    let both = |args: &[&str]| {
+        let cached = recommend(&p.dir, args, &[]);
+        assert_eq!(cached, recommend(&p.dir, args, &[]), "{args:?}: warm");
+        let fresh = recommend(&p.dir, args, &[("HEKI_NO_CACHE", "true")]);
+        assert_eq!(cached, fresh, "{args:?}: the cache kept an older report");
+        cached
+    };
+    // Each change changes the report of `args`, and a run with the cache prints the new one.
+    let changes = |what: &str, args: &[&str], change: &dyn Fn()| {
+        let before = both(args);
+        change();
+        assert_ne!(both(args), before, "{what} changes the report");
+    };
+    let json = ["--output-format", "json"];
+    changes("a configuration file", &json, &|| {
+        p.write("heki.toml", "");
+    });
+    changes("a catalog entry of the configuration", &[], &|| {
+        p.write(
+            "heki.toml",
+            "[[ecosystem]]\nsymbol = \"time.sleep\"\nexcluded = true\n",
+        );
+    });
+    p.write("heki.toml", "");
+    let before = both(&[]);
+    assert_ne!(both(&["--select", "EFF101"]), before, "an option");
+    changes("a type checker's configuration", &json, &|| {
+        p.write("mypy.ini", "[mypy]\n");
+    });
+    changes("a Python file the paths leave out", &["pkg"], &|| {
+        p.write("other.py", "");
+    });
+    changes("a saved summary snapshot", &[], &|| {
+        let (code, _, err) = p.heki(&["snapshot", "--write"]);
+        assert_eq!(code, 0, "{err}");
+    });
+    changes("a file", &[], &|| {
+        p.write(
+            "pkg/mod.py",
+            "import time\n\n\ndef handler():\n    time.sleep(1)\n",
+        );
+    });
+    p.write("pkg/mod.py", BLOCKS);
+    let baseline = ["--baseline", "b.toml"];
+    let (code, _, err) = p.heki(&["check", "--update-baseline", "--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{err}");
+    changes("the baseline's entries", &baseline, &|| {
+        p.write("b.toml", &p.read("b.toml").replace("EFF101", "EFF102"));
+    });
+}
+
+/// What a left-out file imports decides whether a source root keeps every module it resolves, so
+/// the key holds the file's contents, not only its name.
+#[test]
+fn recommend_analyzes_again_after_an_edit_of_a_file_the_paths_leave_out() {
+    let p = Project::new("cache_left_out_contents");
+    p.write("backend/config/env.py", BLOCKS)
+        .write("backend/app.py", "import config.env\n")
+        .write("tools.py", "x = 1\n");
+    let args = ["backend", "--output-format", "json"];
+    let fresh = || recommend(&p.dir, &args, &[("HEKI_NO_CACHE", "true")]);
+    let before = recommend(&p.dir, &args, &[]);
+    assert_eq!(before, recommend(&p.dir, &args, &[]), "warm");
+    assert_eq!(before, fresh());
+    assert!(
+        String::from_utf8_lossy(&before.stdout).contains("\"backend\""),
+        "the source root is suggested: {before:?}"
+    );
+    p.write("tools.py", "import backend.config.env\n");
+    let after = recommend(&p.dir, &args, &[]);
+    assert_eq!(
+        after,
+        fresh(),
+        "the cache kept the report of the old tools.py"
+    );
+    assert_ne!(after, before, "the import changes the advice");
+}
+
+#[test]
+fn recommend_with_no_cache_reads_and_writes_none() {
+    let p = advised();
+    let cache = p.dir.join(".heki_cache");
+    for (args, env) in [
+        (&["--no-cache"][..], &[][..]),
+        (&["-n"][..], &[][..]),
+        (&[][..], &[("HEKI_NO_CACHE", "true")][..]),
+    ] {
+        let run = recommend(&p.dir, args, env);
+        assert_eq!(run.code, 0, "{run:?}");
+        assert!(!cache.exists(), "{args:?} {env:?}");
+    }
+    let cold = recommend(&p.dir, &[], &[]);
+    let written = packs(&cache);
+    let old = age(&written);
+    assert_eq!(recommend(&p.dir, &["-n"], &[]), cold);
+    assert_eq!(packs(&cache), written);
+    let modified = std::fs::metadata(&written[0]).unwrap().modified().unwrap();
+    assert_eq!(modified, old);
+}
+
+#[test]
+fn a_damaged_or_foreign_recommend_pack_is_ignored_and_written_again() {
+    let p = advised();
+    let cold = recommend(&p.dir, &[], &[]);
+    let pack = packs(&p.dir.join(".heki_cache")).remove(0);
+    let good = std::fs::read(&pack).unwrap();
+    // The body is still JSON, of another report: only the checksum tells.
+    let at = good.windows(10).position(|w| w == b"],\"stderr\"").unwrap() - 1;
+    let mut changed = good.clone();
+    changed[at] = if changed[at] == b'1' { b'2' } else { b'1' };
+    let mut foreign = good.clone();
+    foreign[..9].copy_from_slice(b"OTHERFILE");
+    let damaged: [&[u8]; 5] = [
+        &[],
+        &good[..20],
+        &good[..good.len() - 1],
+        &changed,
+        &foreign,
+    ];
+    for bytes in damaged {
+        std::fs::write(&pack, bytes).unwrap();
+        assert_eq!(recommend(&p.dir, &[], &[]), cold);
+        assert_eq!(std::fs::read(&pack).unwrap(), good);
+    }
+}
+
+#[test]
+fn check_and_recommend_keep_their_own_packs_in_one_folder() {
+    let p = advised();
+    let cache = p.dir.join(".heki_cache");
+    let checked = check(&p.dir, &[], &[]);
+    let advice = recommend(&p.dir, &[], &[]);
+    let written = packs(&cache);
+    assert_eq!(written.len(), 2, "{written:?}");
+    let old = age(&written);
+    assert_eq!(check(&p.dir, &[], &[]), checked);
+    assert_eq!(recommend(&p.dir, &[], &[]), advice);
+    for pack in &written {
+        let modified = std::fs::metadata(pack).unwrap().modified().unwrap();
+        assert_eq!(modified, old, "{pack:?} was written again");
+    }
 }

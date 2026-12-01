@@ -500,11 +500,13 @@ impl Cx<'_> {
 /// rule selected, the facts of [`crate::recommend_facts`]), ranked, after the annotation trial,
 /// which analyzes the files of the groups again and builds an index of its own from the
 /// discovery index's files: `indexed.index` is empty afterwards. `current` is the selection the
-/// guards' `runs` is relative to; `reports` are the discovery run's reports.
+/// guards' `runs` is relative to; `reports` are the discovery run's reports; `checker` is the
+/// type checker the project configures.
 pub fn suggest(
     indexed: &mut Indexed,
     current: &RuleSelection,
     reports: Vec<Diagnostic>,
+    checker: TypeChecker,
     shown: &dyn Fn(&Path) -> String,
 ) -> Result<Suggestions, RecommendError> {
     let mut found = {
@@ -523,7 +525,7 @@ pub fn suggest(
                 .collect(),
         };
         let mut found = groups(&cx, current);
-        found.type_checker = type_checker(&indexed.project.env.root, shown);
+        found.type_checker = checker;
         found.reader_sites = reader_sites(&cx);
         found
     };
@@ -1653,7 +1655,7 @@ fn says_generated(source: &str) -> bool {
 }
 
 /// The type checker configured in the project at `root`, if any (assumption T3).
-fn type_checker(root: &Path, shown: &dyn Fn(&Path) -> String) -> TypeChecker {
+pub(super) fn type_checker(root: &Path, shown: &dyn Fn(&Path) -> String) -> TypeChecker {
     for (name, file, configured) in TYPE_CHECKERS {
         let path = root.join(file);
         let Ok(text) = std::fs::read_to_string(&path) else {

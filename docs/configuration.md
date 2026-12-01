@@ -164,7 +164,7 @@ the same file is `services.api.app` and the import is not resolved. Put a `pypro
 | `include` | `[]` | Further TOML files of contract tables, their defaults tables, and groups, relative to this file. See [Several configuration files](contracts/governance.md#several-configuration-files). |
 | `groups` | none | Named lists of entries that a list uses as `@name`, each with an optional reason. See [Named groups](contracts/governance.md#named-groups). |
 | `baseline` | none | Ratchet baseline file, relative to the project root, used when `--baseline` is not given: by `heki check`, `--watch`, and the language server. See [Ratchet baselines](adoption.md#ratchet-baselines). |
-| `cache-dir` | `.heki_cache` | The folder of the cache of `heki check`, relative to the project root. `--cache-dir` and `HEKI_CACHE_DIR` override it. See [The cache](#the-cache). |
+| `cache-dir` | `.heki_cache` | The folder of the cache of `heki check` and `heki recommend`, relative to the project root. `--cache-dir` and `HEKI_CACHE_DIR` override it. See [The cache](#the-cache). |
 
 ### The default target version
 
@@ -261,6 +261,13 @@ again and replaces the result.
   and `--diff`. `--fix` analyzes the project each time to find fixes and stores the result of the
   files as they are, so a check after a `--fix` that fixed nothing prints it; a `--fix` that
   changes files reports and stores the result of the fixed files.
+
+`heki recommend` keeps the report it prints in the same folder, and takes `-n` and `--cache-dir`
+as `heki check` does. A run whose files, configuration, rule selection, PATHS, options, working
+directory, and heki build are those of a stored report, with the same baseline, the same
+type checker configuration, the same saved summary snapshot, and the same Python files left out
+of PATHS, prints that report byte for byte without analyzing the project. Each command reads
+only its own results.
 
 ## Rule selection: `[tool.heki.lint]`
 

@@ -4,7 +4,7 @@
 //! are reported), a baseline update refused, or pending `--diff` changes, 2 configuration / I/O /
 //! unknown rule / syntax errors.
 
-use crate::cache::{Cache, Findings, Key};
+use crate::cache::{Cache, Command, Findings, Key};
 use crate::failure;
 use crate::{AnalysisArgs, CheckArgs, ColorChoice, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
@@ -196,8 +196,14 @@ fn analyze(
     // writes nothing.
     let reportable = overrides.is_none_or(|o| o.is_empty() && !args.diff);
     let judges_unmatched = reportable && judges_unmatched(&project)?;
-    let cache = (reportable.then(|| Cache::of(args, &project.env)).flatten()).map(|cache| {
-        let key = Key::of(&project, &selection, snapshot.as_ref(), judges_unmatched);
+    // The runs that write what their analysis did keep no cache.
+    let cached_run = reportable && args.report_suppressed.is_none() && args.walk_steps.is_none();
+    let cache = (cached_run
+        .then(|| Cache::of(&args.cache, &project.env))
+        .flatten())
+    .map(|cache| {
+        let command = Command::Check { judges_unmatched };
+        let key = Key::of(&project, &selection, snapshot.as_ref(), &command);
         (cache, key)
     });
     let touched = Touched::of_run(args, paths, &project)?;

@@ -1,8 +1,9 @@
-//! The cache of `heki check`: what the analysis of a project found, before the baseline,
-//! `--touched`, and the output options act on it, kept in a pack on disk. A run whose key equals
-//! a pack's takes the findings from it instead of analyzing.
+//! The cache of `heki check` and `heki recommend`: what a run made of the analysis of a project
+//! (the findings of `heki check` before the baseline, `--touched`, and the output options act on
+//! them; the report `heki recommend` printed), kept in a pack on disk. A run whose key equals a
+//! pack's takes its result from it instead of analyzing.
 
-use crate::{CheckArgs, OutputFormat};
+use crate::{CacheArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::Diagnostic;
 use heki_rules::SummarySnapshot;
@@ -11,6 +12,7 @@ use heki_rules::exempted::DecoratorAt;
 use heki_rules::project::{Project, ProjectEnv};
 use heki_rules::selection::RuleSelection;
 use heki_rules::unmatched::UnmatchedEntry;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -21,7 +23,7 @@ use std::time::SystemTime;
 pub(crate) const CACHE_DIR_NAME: &str = ".heki_cache";
 
 /// The version of the pack format, and the name of the folder that holds its packs: raised
-/// whenever the header or [`Findings`] change.
+/// whenever the header, [`Findings`], or [`Printed`] change.
 const FORMAT_VERSION: u32 = 1;
 
 const MAGIC: &[u8] = b"HEKICACHE";
@@ -55,11 +57,38 @@ pub(crate) struct Findings {
     pub unmatched_entries: Option<Vec<UnmatchedEntry>>,
 }
 
-/// What a pack holds the findings of.
+/// What `heki recommend` printed, byte for byte, after the warnings of loading the project.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Printed {
+    /// Bytes: a diff keeps the encoding of each file.
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+/// What a run makes of the analysis: a pack holds the result of one command and its options.
+pub(crate) enum Command {
+    /// The findings of `heki check`, judging the contract entries that match nothing or not.
+    Check { judges_unmatched: bool },
+    /// The report of `heki recommend`, with what changes it besides the analysis: its options,
+    /// the baseline, and what it reads of the disk besides the project.
+    Recommend { varies: String },
+}
+
+impl Command {
+    /// The command's part of a key.
+    fn key(&self) -> String {
+        match self {
+            Self::Check { judges_unmatched } => format!("check|{judges_unmatched}"),
+            Self::Recommend { varies } => format!("recommend|{varies}"),
+        }
+    }
+}
+
+/// What a pack holds the result of.
 pub(crate) struct Key {
     /// The heki build, the effective configuration with the rule selection, the catalogs, the
-    /// Python version, the source roots, the summary snapshot, the working directory, and PATHS:
-    /// the pack's name.
+    /// Python version, the source roots, the summary snapshot, the working directory, PATHS, and
+    /// the command: the pack's name.
     run: blake3::Hash,
     /// Every analyzed file's path, module, and content, and the files heki could not read or
     /// parse.
@@ -67,13 +96,13 @@ pub(crate) struct Key {
 }
 
 impl Key {
-    /// The key of the analysis of `project` with `selection` and `snapshot`, judging the contract
-    /// entries that match nothing or not.
+    /// The key of what `command` makes of the analysis of `project` with `selection` and
+    /// `snapshot`.
     pub(crate) fn of(
         project: &Project,
         selection: &RuleSelection,
         snapshot: Option<&SummarySnapshot>,
-        judges_unmatched: bool,
+        command: &Command,
     ) -> Self {
         let env = &project.env;
         // Builds of one version (a local build, a branch's) differ: their executables tell them
@@ -82,7 +111,7 @@ impl Key {
             .and_then(std::fs::metadata)
             .map(|m| (m.len(), m.modified().ok()));
         let run = format!(
-            "{FORMAT_VERSION}|{}|{build:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{selection:?}|{snapshot:?}|{judges_unmatched}",
+            "{FORMAT_VERSION}|{}|{build:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{selection:?}|{snapshot:?}|{}",
             env!("CARGO_PKG_VERSION"),
             std::env::current_dir().ok(),
             project.paths,
@@ -92,6 +121,7 @@ impl Key {
             env.runtime,
             env.layout,
             env.kb.digest,
+            command.key(),
         );
         let mut files = blake3::Hasher::new();
         for f in &project.files {
@@ -131,12 +161,11 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
-    /// The cache `heki check` reads and writes: `--cache-dir` (or `HEKI_CACHE_DIR`), else
-    /// `cache-dir` of the configuration, relative to the project root, else `.heki_cache` in the
-    /// project root. None with `--no-cache` (or `HEKI_NO_CACHE`), and for the runs that write what
-    /// their analysis did (`--report-suppressed`, `--walk-steps`).
-    pub(crate) fn of(args: &CheckArgs, env: &ProjectEnv) -> Option<Self> {
-        let used = !args.no_cache && args.report_suppressed.is_none() && args.walk_steps.is_none();
+    /// The cache a run reads and writes: `--cache-dir` (or `HEKI_CACHE_DIR`), else `cache-dir`
+    /// of the configuration, relative to the project root, else `.heki_cache` in the project
+    /// root. None with `--no-cache` (or `HEKI_NO_CACHE`).
+    pub(crate) fn of(args: &CacheArgs, env: &ProjectEnv) -> Option<Self> {
+        let used = !args.no_cache;
         let root = (args.cache_dir.clone())
             .or_else(|| env.cfg.cache_dir.as_ref().map(|dir| env.root.join(dir)))
             .unwrap_or_else(|| env.root.join(CACHE_DIR_NAME));
@@ -151,9 +180,9 @@ impl Cache {
         self.folder().join(format!("{}.pack", key.run.to_hex()))
     }
 
-    /// The findings of the pack of `key`; none when there is none, or when it is truncated,
+    /// The result in the pack of `key`; none when there is none, or when it is truncated,
     /// changed, or of another key or format.
-    pub(crate) fn read(&self, key: &Key) -> Option<Findings> {
+    pub(crate) fn read<T: DeserializeOwned>(&self, key: &Key) -> Option<T> {
         let bytes = std::fs::read(self.pack(key)).ok()?;
         let rest = bytes.strip_prefix(key.header().as_slice())?;
         let (sum, body) = rest.split_first_chunk::<32>()?;
@@ -163,7 +192,7 @@ impl Cache {
 
     /// Write `found` as the pack of `key`, with one warning when it cannot be written: the run's
     /// output and exit code stay as they are.
-    pub(crate) fn write(&self, key: &Key, found: &Findings, format: OutputFormat) {
+    pub(crate) fn write(&self, key: &Key, found: &impl Serialize, format: OutputFormat) {
         if let Err(e) = self.try_write(key, found) {
             log!(
                 format,
@@ -173,7 +202,7 @@ impl Cache {
         }
     }
 
-    fn try_write(&self, key: &Key, found: &Findings) -> std::io::Result<()> {
+    fn try_write(&self, key: &Key, found: &impl Serialize) -> std::io::Result<()> {
         // The markers go only into a folder heki makes: in a folder that exists (the project
         // root, a build folder) they would hide its files from Git, heki, and backups.
         let made = !self.root.exists();

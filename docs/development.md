@@ -22,9 +22,9 @@ $ cargo fmt --all -- --check
   usual time without hanging.
 - The `--fix` tests run the original and the rewritten programs on CPython and require identical
   output. They use `python3.15`, or the interpreter in `HEKI_TEST_PYTHON`.
-- Every `heki check` of the end-to-end tests that can use the cache runs twice, cold and then
-  warm from a fresh cache folder, and the test fails unless the warm run takes the stored result
-  and prints the same bytes.
+- Every `heki check` and `heki recommend` of the end-to-end tests that can use the cache runs
+  twice, cold and then warm from a fresh cache folder, and the test fails unless the warm run
+  takes the stored result and prints the same bytes.
 
 ### Coverage
 
