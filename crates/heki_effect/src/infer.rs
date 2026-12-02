@@ -2466,6 +2466,9 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `for v in x`) hands no argument facts to the catalog's argument cases.
     fn dunder(&self, o: &Obj, name: &str, chosen: Overloads) -> Option<Ty> {
         let cx = self.cx;
+        if cx.project.member_rebound(&o.class, name, cx.asker()) {
+            return None;
+        }
         let targets = cx.project.method_targets(&o.class, name, false, cx.kb);
         cx.callee_result(&targets, |_, _| None).or_else(|| {
             let Callee::External(symbol) = &targets else {
@@ -3783,7 +3786,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         // A class body binding `method` to a name (`factory = Scope`): the call calls what it
         // names, a bound method returning what the function does. Bound to different objects on
         // different paths, the call gives what one of them returns, of no one type.
-        if !skip_self && let Some(alias) = cx.project.class_aliases(class, method) {
+        if !skip_self && let Some(alias) = cx.project.class_aliases(class, method, cx.asker()) {
             return match (&alias.names[..], alias.defined, alias.partial) {
                 ([(named, _)], None, None) => self.called(&cx.named(named), call),
                 // Whether it binds the instance or not, the partial object calls the callable it
@@ -3807,6 +3810,9 @@ impl<'e, 'a> Engine<'e, 'a> {
             return None;
         }
         if let Some(key) = cx.project.mro_definition(class, method, skip_self) {
+            if cx.project.member_rebound(class, method, cx.asker()) {
+                return None;
+            }
             let decl = cx.project.function_decl(&key)?;
             // Calling what a property returns is calling its value, not the getter; a class
             // object holds the property object itself, which raises when called.

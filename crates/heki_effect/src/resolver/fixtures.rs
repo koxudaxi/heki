@@ -831,7 +831,7 @@ impl ProjectDecls {
                 continue;
             }
             for (_, target) in bindings(m) {
-                let object = self.object_named(target);
+                let object = self.object_named(target, super::Asker::Production);
                 let Some(source) = module_prefix(&object, |s| self.module(s).is_some()) else {
                     continue;
                 };
@@ -1483,7 +1483,9 @@ impl TypeCtx<'_> {
             if !budget.take(1) {
                 return None;
             }
-            let entries = index.entry(self.project.object_named(target)).or_default();
+            let entries = index
+                .entry(self.project.object_named(target, super::Asker::Production))
+                .or_default();
             entries.push((at, bound.clone()));
         }
         Some(index)
@@ -1491,7 +1493,7 @@ impl TypeCtx<'_> {
 
     /// What a module-level name bound to `target` registers ([`Bound`]).
     fn bound_fixture(&self, target: &str) -> Bound {
-        let target = self.project.object_named(target);
+        let target = self.project.object_named(target, super::Asker::Production);
         let Some((source, source_decls)) = self.project_module_of(&target) else {
             return Bound::Unknown;
         };

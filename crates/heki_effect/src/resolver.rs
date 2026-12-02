@@ -1451,9 +1451,12 @@ impl FunctionDecl {
         let Some(fqn) = &self.returned_import else {
             return declared;
         };
-        let module = matches!(project.symbol(&project.object_named(fqn)), Symbol::Module);
+        let module = matches!(
+            project.symbol(&project.object_named(fqn, Asker::Production)),
+            Symbol::Module
+        );
         if module || self.annotation_names_no_object() {
-            Some(project.named_ty(fqn))
+            Some(project.named_ty(fqn, Asker::Production))
         } else {
             declared
         }
@@ -3915,8 +3918,9 @@ enum Chase {
     /// Through re-exports, `None` past one its module binds again
     /// ([`ProjectDecls::canonical_value`]).
     Values,
-    /// Through re-exports and the module aliases they name ([`ProjectDecls::object_named`]).
-    Objects,
+    /// Through re-exports and the module aliases they name ([`ProjectDecls::object_named`]), for
+    /// a read in the code the [`Asker`] names.
+    Objects(Asker),
     /// [`Self::Objects`] up to a name that names a type ([`ModuleDecls::type_names`]), which a
     /// type expression reads as that type, whatever object its module also binds to it
     /// ([`ProjectDecls::type_name`]).
@@ -3929,6 +3933,16 @@ enum Chase {
 }
 
 impl Chase {
+    /// The code a module alias on the way is rebound for ([`ProjectDecls::alias_rebound`]): that
+    /// of the read for a value ([`Self::Objects`]); a type, which type checkers read from the
+    /// declarations, asks as production code.
+    fn asker(self) -> Asker {
+        match self {
+            Chase::Objects(asker) => asker,
+            _ => Asker::Production,
+        }
+    }
+
     /// Whether the chase reads a name as a type checker does: past a module's `if
     /// TYPE_CHECKING:` import of a name it binds no other way
     /// ([`ModuleDecls::type_checking_binding`]), and past the class object of a class or a
@@ -4312,7 +4326,9 @@ impl ProjectDecls {
         // Last: what a name of another module is reads every index above.
         let mut aliased: FxHashMap<String, Vec<String>> = FxHashMap::default();
         for m in self.modules.values() {
-            for key in fixtures::aliased_parametrize(m, |callee| self.object_named(callee)) {
+            for key in fixtures::aliased_parametrize(m, |callee| {
+                self.object_named(callee, Asker::Production)
+            }) {
                 (aliased.entry(key).or_default()).push(m.module_name.clone());
             }
         }
@@ -4401,15 +4417,18 @@ impl ProjectDecls {
         self.rebound_elsewhere_canonical(&self.canonical(fqn), asker)
     }
 
-    /// Whether another project module may rebind the constant `fqn` of a module or a class:
-    /// it rebinds the name, which type checkers hold a constant declared `Final` to
-    /// (`rebindable`: not declared so), or calls the `__getattr__` of the constant's module,
-    /// which binds any global it is given ([`Self::rebound_by_getattr`]).
+    /// Whether another project module may rebind the constant `fqn` of a module or a class, for
+    /// a read in the code `asker` names: it rebinds the name, or calls the `__getattr__` of the
+    /// constant's module, which binds any global it is given ([`Self::rebound_by_getattr`]). Type
+    /// checkers keep production code from rebinding a constant declared `Final` (`rebindable`:
+    /// not declared so); a test module's store or patch of it still runs under the test runner,
+    /// so it rebinds the constant for the code of test modules.
     pub fn constant_rebound(&self, fqn: &str, rebindable: bool, asker: Asker) -> bool {
         if rebindable {
             return self.rebound_elsewhere(fqn, asker);
         }
-        self.rebound_by_getattr(&self.canonical(fqn))
+        let fqn = self.canonical(fqn);
+        self.rebound_by_tests(&fqn, asker) || self.rebound_by_getattr(&fqn)
     }
 
     /// Whether the global `fqn` (canonical) of a module may be bound by the module's
@@ -4446,8 +4465,15 @@ impl ProjectDecls {
     fn rebound_elsewhere_canonical(&self, fqn: &str, asker: Asker) -> bool {
         self.read(|k| note(&mut k.grown_globals, fqn));
         self.rebound_elsewhere.contains(fqn)
-            || (asker == Asker::Tests && self.rebound_in_tests.contains(fqn))
+            || self.rebound_by_tests(fqn, asker)
             || self.rebound_by_getattr(fqn)
+    }
+
+    /// Whether a test module rebinds or deletes `fqn` (canonical), which only the code of test
+    /// modules sees.
+    fn rebound_by_tests(&self, fqn: &str, asker: Asker) -> bool {
+        self.read(|k| note(&mut k.grown_globals, fqn));
+        asker == Asker::Tests && self.rebound_in_tests.contains(fqn)
     }
 
     /// Whether calling the object the project name `fqn` names (a module's function or class,
@@ -4539,7 +4565,7 @@ impl ProjectDecls {
             StarBinding::Open => Rebinding::Unknown,
             // A star import binding the name to the definition itself (a module importing it
             // from here) leaves it.
-            StarBinding::Bound { target, .. } => match self.object_named(&target) {
+            StarBinding::Bound { target, .. } => match self.object_named(&target, asker) {
                 object if object == fqn => Rebinding::None,
                 object => Rebinding::To(object),
             },
@@ -5172,7 +5198,7 @@ impl ProjectDecls {
     /// bound (`_orig = fetch`, then `fetch = _patched`), so a definition the module binds again
     /// stays that definition past it ([`Followed::definition`]).
     fn follow(&self, fqn: &str, how: Chase) -> Option<Followed> {
-        let aliases = matches!(how, Chase::Objects | Chase::Types | Chase::Declared);
+        let aliases = matches!(how, Chase::Objects(_) | Chase::Types | Chase::Declared);
         let values = how == Chase::Values;
         let mut cur = fqn.to_owned();
         let mut aliased_in: Option<String> = None;
@@ -5217,7 +5243,10 @@ impl ProjectDecls {
                         }
                     }
                     match m.aliases.get(first) {
-                        Some(target) if aliases && !self.alias_rebound(&m.module_name, first) => {
+                        Some(target)
+                            if aliases
+                                && !self.alias_rebound(&m.module_name, first, how.asker()) =>
+                        {
                             aliased_in = Some(m.module_name.clone());
                             target
                         }
@@ -5332,7 +5361,7 @@ impl ProjectDecls {
                 || self.rebound_by_getattr(fqn)
                 || self.call_rebound(fqn, Asker::Production)
                 || (self.split_module(fqn))
-                    .is_some_and(|(m, _)| self.global_stored_elsewhere(m, fqn))
+                    .is_some_and(|(m, _)| self.global_stored_elsewhere(m, fqn, Asker::Production))
         };
         // The hook's own name and the factories it calls are among its globals (another module
         // may replace their code), and a store under a name heki cannot read touches every
@@ -5351,18 +5380,18 @@ impl ProjectDecls {
     }
 
     /// Whether another module rebinds or deletes the module alias `name` of `module`
-    /// ([`ModuleDecls::aliases`]): it is then no longer the object its module binds.
-    fn alias_rebound(&self, module: &str, name: &str) -> bool {
-        let fqn = format!("{module}.{name}");
-        self.read(|k| note(&mut k.grown_globals, &fqn));
-        self.rebound_elsewhere.contains(&fqn) || self.rebound_by_getattr(&fqn)
+    /// ([`ModuleDecls::aliases`]), for a read in the code `asker` names: it is then no longer the
+    /// object its module binds.
+    fn alias_rebound(&self, module: &str, name: &str, asker: Asker) -> bool {
+        self.rebound_elsewhere_canonical(&format!("{module}.{name}"), asker)
     }
 
     /// The object the name `fqn` stands for: through re-exports, as [`Self::canonical`], and
     /// through the module aliases it names (`pkg.model._set` for `_set = object.__setattr__` in
-    /// `pkg.model`). The name itself stays the alias's: only values are the object.
-    pub fn object_named(&self, fqn: &str) -> String {
-        self.named_through(fqn, Chase::Objects)
+    /// `pkg.model`). The name itself stays the alias's: only values are the object. For a read in
+    /// the code `asker` names.
+    pub fn object_named(&self, fqn: &str, asker: Asker) -> String {
+        self.named_through(fqn, Chase::Objects(asker))
     }
 
     /// The class the name `fqn` names in an annotation: [`Self::object_named`], read as a type
@@ -5375,33 +5404,33 @@ impl ProjectDecls {
     /// name ([`Self::class_aliased`]).
     fn named_through(&self, fqn: &str, how: Chase) -> String {
         let named = self.chase(fqn, how);
-        self.class_aliased(&named)
+        self.class_aliased(&named, how.asker())
             .map_or(named, |target| self.chase(&target, how))
     }
 
     /// The name `Class.attr` stands for when the class body defining `attr` binds it last to one
     /// (`Holder.REQUIRE` of `REQUIRE = staticmethod(require)`, [`Self::class_alias`]); a `def`
     /// of the name before that binding no longer holds it.
-    fn class_aliased(&self, fqn: &str) -> Option<String> {
+    fn class_aliased(&self, fqn: &str, asker: Asker) -> Option<String> {
         let (class, attr) = fqn.rsplit_once('.')?;
         let (m, qualname) = self.split_module(class)?;
         if !m.classes.contains_key(qualname) {
             return None;
         }
-        self.class_alias(class, attr)
+        self.class_alias(class, attr, asker)
             .map(|(named, _)| named.to_owned())
     }
 
     /// The value the name `fqn` gives when its module or class body binds it last to different
     /// objects on different paths ([`ModuleDecls::alias_paths`], [`Self::class_aliases`]): one
     /// of them, each through [`Self::object_named`], a definition of the module or class as the
-    /// object its statement made.
-    pub(crate) fn named_on_paths(&self, fqn: &str) -> Option<Ty> {
+    /// object its statement made. For a read in the code `asker` names.
+    pub(crate) fn named_on_paths(&self, fqn: &str, asker: Asker) -> Option<Ty> {
         let Followed {
             name: named,
             definition,
             ..
-        } = self.follow(fqn, Chase::Objects)?;
+        } = self.follow(fqn, Chase::Objects(asker))?;
         if definition {
             return None;
         }
@@ -5415,36 +5444,51 @@ impl ProjectDecls {
                 if definition {
                     o.clone()
                 } else {
-                    self.object_named(o)
+                    self.object_named(o, asker)
                 }
             });
             // Another module storing the name may leave anything there.
-            return Ty::one_of(objects).filter(|_| !self.alias_rebound(&m.module_name, rest));
+            return Ty::one_of(objects)
+                .filter(|_| !self.alias_rebound(&m.module_name, rest, asker));
         }
         let (class, attr) = named.rsplit_once('.')?;
         if !self.is_project_class(class) {
             return None;
         }
-        let alias = self.class_aliases(class, attr)?;
+        let alias = self.class_aliases(class, attr, asker)?;
         if alias.defined.is_none() && alias.names.len() == 1 {
             return None;
         }
-        let names = alias.names.iter().map(|(name, _)| self.object_named(name));
+        let names = alias
+            .names
+            .iter()
+            .map(|(name, _)| self.object_named(name, asker));
         Ty::one_of(names.chain(alias.defined))
     }
 
     /// The value the name `fqn` gives: a project global holding an instance is that instance,
     /// a module alias the object it names, a name bound to different objects on different paths
-    /// one of them ([`Self::named_on_paths`]), anything else the object of that name.
-    pub(crate) fn named_ty(&self, fqn: &str) -> Ty {
-        if let Some(t) = self.named_on_paths(fqn) {
+    /// one of them ([`Self::named_on_paths`]), anything else the object of that name. For a read
+    /// in the code `asker` names.
+    pub(crate) fn named_ty(&self, fqn: &str, asker: Asker) -> Ty {
+        if let Some(t) = self.named_on_paths(fqn, asker) {
             return t;
         }
-        let fqn = self.object_named(fqn);
+        let fqn = self.object_named(fqn, asker);
         match self.symbol(&fqn) {
+            Symbol::Global(_) if self.global_changed_by_tests(&fqn, asker) => Ty::Ref(fqn),
             Symbol::Global(t) => self.declared_ty(&t).unwrap_or(Ty::Ref(fqn)),
             _ => Ty::Ref(fqn),
         }
+    }
+
+    /// Whether a test module rebinds the module global `fqn`, stores into it, or changes the
+    /// object it holds in place, for a read in the code `asker` names: the code of test modules
+    /// then reads there what no type of the declarations says.
+    pub(crate) fn global_changed_by_tests(&self, fqn: &str, asker: Asker) -> bool {
+        let fqn = self.canonical(fqn);
+        self.rebound_by_tests(&fqn, asker)
+            || (self.split_module(&fqn)).is_some_and(|(m, _)| self.stored_by_tests(m, &fqn, asker))
     }
 
     /// The value of the number or boolean constant `fqn` (`pkg.settings.PAUSE`), through
@@ -8432,6 +8476,14 @@ impl ProjectDecls {
         self.function_taken_along(&self.mro(class), name, asker)
     }
 
+    /// Whether a class along the MRO of `class` binds the member `name` again past its body
+    /// (`Pool.first = f`, a patch of it: [`Self::lookup_rebound`]), for a read in the code `asker`
+    /// names: reading it on an instance may then give another object than the definitions, and
+    /// calling it anything.
+    pub(crate) fn member_rebound(&self, class: &str, name: &str, asker: Asker) -> bool {
+        self.lookup_rebound(&self.mro(&self.canonical(class)), name, asker)
+    }
+
     /// Whether a class along the MRO of the project class `class` binds `name`, to whatever
     /// object: in its body or its methods (`ClassDecl::members`), or by a store elsewhere.
     /// `None` when a class on the way other than `object` is not a project class (heki does not
@@ -8451,9 +8503,15 @@ impl ProjectDecls {
 
     /// The name reading `attr` on the class `class` or on one of its instances finds, when the
     /// first class along the MRO defining it binds it last to one module-level name
-    /// ([`Self::class_aliases`]), with whether the body wraps it in `staticmethod`.
-    pub(crate) fn class_alias(&self, class: &str, attr: &str) -> Option<(&str, bool)> {
-        match self.class_aliases(class, attr)? {
+    /// ([`Self::class_aliases`]), with whether the body wraps it in `staticmethod`. For a read in
+    /// the code `asker` names.
+    pub(crate) fn class_alias(
+        &self,
+        class: &str,
+        attr: &str,
+        asker: Asker,
+    ) -> Option<(&str, bool)> {
+        match self.class_aliases(class, attr, asker)? {
             ClassAlias {
                 names,
                 defined: None,
@@ -8477,8 +8535,14 @@ impl ProjectDecls {
     /// of the module's code may store the attribute on the class or an instance (`rebound_attrs`,
     /// what `stores::record` decides, attributes stored under names heki cannot read), another
     /// module may rebind it, or a hook run on the read (`__getattribute__`, a metaclass heki
-    /// does not know); a field the class body annotates is the instance's own.
-    pub(crate) fn class_aliases(&self, class: &str, attr: &str) -> Option<ClassAlias<'_>> {
+    /// does not know); a field the class body annotates is the instance's own. For a read in the
+    /// code `asker` names.
+    pub(crate) fn class_aliases(
+        &self,
+        class: &str,
+        attr: &str,
+        asker: Asker,
+    ) -> Option<ClassAlias<'_>> {
         if !self.binds_alias(attr) {
             return None;
         }
@@ -8511,8 +8575,7 @@ impl ProjectDecls {
             if named.annotated || !named.held.is_empty() || stored {
                 return None;
             }
-            // Built once for every reader of the declarations: asks as production code.
-            if self.rebound_elsewhere(&format!("{c}.{attr}"), Asker::Production)
+            if self.rebound_elsewhere(&format!("{c}.{attr}"), asker)
                 || self.attr_read(&class, attr).runs_hook(false)
             {
                 return None;
@@ -8562,7 +8625,7 @@ impl ProjectDecls {
             let paths = (named.body_paths.iter()).map(|(name, is_static)| (name, *is_static));
             let mut objects = BTreeSet::new();
             for (name, is_static) in body.chain(paths) {
-                let object = self.object_named(name);
+                let object = self.object_named(name, Asker::Production);
                 if !is_static && !self.is_project_class(&object) {
                     return ClassBinding::Unknown;
                 }
@@ -10077,9 +10140,6 @@ fn foreign_grown_globals(
     let mut out = BTreeSet::new();
     let mut rebound = BTreeSet::new();
     let mut getattr_loads = BTreeSet::new();
-    if imports.globals.is_empty() && imports.statements.is_empty() {
-        return (out, rebound, getattr_loads);
-    }
     for f in &input.ir.functions {
         let ix = FnIndex::new(f, &input.ir.constants);
         let mut loads: Vec<(VarId, String)> = Vec::new();
@@ -13826,7 +13886,9 @@ impl<'a> TypeCtx<'a> {
             || m.classes.contains_key(name)
             || m.functions.contains_key(name)
             || (m.aliases.contains_key(name)
-                && !self.project.alias_rebound(self.module_name(), name));
+                && !self
+                    .project
+                    .alias_rebound(self.module_name(), name, self.asker()));
         if fixed {
             return None;
         }
@@ -13862,9 +13924,12 @@ impl<'a> TypeCtx<'a> {
             }
             return Ty::Ref(fqn);
         }
-        if let Some(t) = self
-            .project
-            .global_type(self.module, name)
+        let changed_by_tests = || {
+            (self.project)
+                .global_changed_by_tests(&format!("{}.{name}", self.module_name()), self.asker())
+        };
+        if let Some(t) = (self.project.global_type(self.module, name))
+            .filter(|_| !changed_by_tests())
             .and_then(|t| self.project.declared_ty(&t))
         {
             return t;
@@ -13872,7 +13937,9 @@ impl<'a> TypeCtx<'a> {
         // Through the name, not its target: past an alias naming a definition the module binds
         // again, the target is that definition ([`ProjectDecls::object_named`]).
         if self.module.aliases.contains_key(name)
-            && !self.project.alias_rebound(self.module_name(), name)
+            && !self
+                .project
+                .alias_rebound(self.module_name(), name, self.asker())
         {
             return self.named(&format!("{}.{name}", self.module_name()));
         }
@@ -13943,7 +14010,7 @@ impl<'a> TypeCtx<'a> {
     /// alias the object it names, and a name outside the project the object it is
     /// ([`Self::outside_object`]).
     pub(crate) fn named(&self, fqn: &str) -> Ty {
-        match self.project.named_ty(fqn) {
+        match self.project.named_ty(fqn, self.asker()) {
             Ty::Ref(name) => Ty::Ref(self.outside_object(name)),
             ty => ty,
         }
@@ -14324,7 +14391,9 @@ impl<'a> TypeCtx<'a> {
                     self.asker(),
                 ),
                 None => {
-                    let named = self.project.object_named(&format!("{owner}.{method}"));
+                    let named = self
+                        .project
+                        .object_named(&format!("{owner}.{method}"), self.asker());
                     self.name_targets_complete(&self.outside_object(named))
                 }
             },
@@ -14586,10 +14655,10 @@ impl<'a> TypeCtx<'a> {
                 // A module alias called through its module (`aliased.nap(1)`) is the object it
                 // names, as the name imported from the module is.
                 let name = format!("{fqn}.{method}");
-                if let Some(Ty::OneOf(objects)) = self.project.named_on_paths(&name) {
+                if let Some(Ty::OneOf(objects)) = self.project.named_on_paths(&name, self.asker()) {
                     return named_targets(&objects, |f| self.call_targets(Some(Recv::Ref(f))));
                 }
-                let target = self.outside_object(self.project.object_named(&name));
+                let target = self.outside_object(self.project.object_named(&name, self.asker()));
                 self.call_targets(Some(Recv::Ref(&target)))
             }
             Some(Recv::Class(class)) => {
@@ -14629,12 +14698,16 @@ impl<'a> TypeCtx<'a> {
         // the first class binding the name to a name decides, not what each one binds.
         if classes.len() > DISPATCH_CLASS_LIMIT {
             return (classes.iter())
-                .any(|c| self.project.class_aliases(c, method).is_some())
+                .any(|c| {
+                    self.project
+                        .class_aliases(c, method, self.asker())
+                        .is_some()
+                })
                 .then_some(Callee::TooMany(None));
         }
         let found: Vec<Option<ClassAlias<'_>>> = classes
             .iter()
-            .map(|c| self.project.class_aliases(c, method))
+            .map(|c| self.project.class_aliases(c, method, self.asker()))
             .collect();
         if found.iter().all(Option::is_none) {
             return None;
@@ -14647,7 +14720,7 @@ impl<'a> TypeCtx<'a> {
             found.iter().flatten().filter_map(|a| a.partial).collect();
         let names = found.into_iter().flatten().flat_map(|alias| alias.names);
         let named = names.map(|(named, is_static)| {
-            let named = self.project.object_named(named);
+            let named = self.project.object_named(named, self.asker());
             match self.called_symbol(&named) {
                 Symbol::Function(key, _) if on_instance && !is_static => {
                     Callee::Project(vec![key], true)
@@ -14702,7 +14775,8 @@ impl<'a> TypeCtx<'a> {
     /// a plain partial read on an instance, which Python 3.14 binds to the instance as its first
     /// argument and older versions do not.
     fn partial_attr_callable(&self, partial: &PartialAttr, on_instance: bool) -> Option<String> {
-        (partial.is_static || !on_instance).then(|| self.project.object_named(&partial.callable))
+        (partial.is_static || !on_instance)
+            .then(|| self.project.object_named(&partial.callable, self.asker()))
     }
 
     /// The keywords `recv.method(...)` passes besides those it writes: those of the
@@ -14722,12 +14796,12 @@ impl<'a> TypeCtx<'a> {
             let of_class = |c: &String| {
                 let Some(p) = self
                     .project
-                    .class_aliases(c, method)
+                    .class_aliases(c, method, self.asker())
                     .and_then(|a| a.partial)
                 else {
                     return HeldKeywords::default();
                 };
-                let callable = Val::Ref(self.project.object_named(&p.callable));
+                let callable = Val::Ref(self.project.object_named(&p.callable, self.asker()));
                 p.keywords.over(&self.called_keywords(Some(&callable)))
             };
             (classes.iter().map(of_class))
@@ -14741,7 +14815,9 @@ impl<'a> TypeCtx<'a> {
             None => match recv {
                 // A module global holding one (`helpers.MARK(f)`).
                 Some(Val::Ref(owner)) if !self.project.is_project_class(owner) => {
-                    let member = self.project.object_named(&format!("{owner}.{method}"));
+                    let member = self
+                        .project
+                        .object_named(&format!("{owner}.{method}"), self.asker());
                     self.called_keywords(Some(&Val::Ref(member)))
                 }
                 _ => recv
@@ -14780,7 +14856,7 @@ impl<'a> TypeCtx<'a> {
     fn exact_instance_alias(&self, class: &str, attr: &str) -> Option<Option<Ty>> {
         if let Some(partial) = self
             .project
-            .class_aliases(class, attr)
+            .class_aliases(class, attr, self.asker())
             .and_then(|a| a.partial)
         {
             let callable = self.partial_attr_callable(partial, true);
@@ -14792,8 +14868,8 @@ impl<'a> TypeCtx<'a> {
                 )
             }));
         }
-        let (named, is_static) = self.project.class_alias(class, attr)?;
-        let named = self.project.object_named(named);
+        let (named, is_static) = self.project.class_alias(class, attr, self.asker())?;
+        let named = self.project.object_named(named, self.asker());
         let binds = !is_static
             && matches!(
                 self.called_symbol(&named),

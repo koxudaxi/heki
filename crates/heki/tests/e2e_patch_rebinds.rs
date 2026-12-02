@@ -880,3 +880,240 @@ fn a_test_store_under_an_unreadable_name_opens_every_global_for_test_code_alone(
         assert_eq!(found(&project(name, "", test)), eff101(&opened), "{name}");
     }
 }
+
+/// One read of each kind past a call of the name: a module alias (`run`), a class body alias
+/// read as a value (`Holder.run`), a `Final` constant (`QUIET`, a sleep of zero seconds), a
+/// table (`HANDLERS`), the special methods of iteration and item access (`Rows`), and what a
+/// method returns (`Pool.first`). `handler` reads each in production code (lines 45-53), and
+/// `test_call` in `tests/test_api.py` reads each through the module (lines 15-23). `other`,
+/// `Holder.other`, `LOUD`, `OTHERS`, `Rows.__len__` and `Pool.second` are names no read reads.
+const READS: &str = r#"import time
+from collections.abc import Iterator
+from typing import Final
+
+
+def blocking():
+    time.sleep(1)
+
+
+class Conn:
+    def fetch(self):
+        time.sleep(1)
+
+
+class Holder:
+    run = staticmethod(blocking)
+    other = staticmethod(blocking)
+
+
+class Rows:
+    def __iter__(self) -> Iterator[Conn]:
+        return iter([Conn()])
+
+    def __getitem__(self, i: int) -> Conn:
+        return Conn()
+
+
+class Pool:
+    def first(self) -> Conn:
+        return Conn()
+
+    def second(self) -> Conn:
+        return Conn()
+
+
+run = blocking
+other = blocking
+QUIET: Final = 0
+LOUD: Final = 0
+HANDLERS = {"run": blocking}
+OTHERS = {"run": blocking}
+
+
+async def handler():
+    run()
+    f = Holder.run
+    f()
+    time.sleep(QUIET)
+    HANDLERS["run"]()
+    for c in Rows():
+        c.fetch()
+    Rows()[0].fetch()
+    Pool().first().fetch()
+"#;
+
+/// `tests/test_api.py`: `test_patch` runs `{patch}`, then `test_call` reads every name.
+const READ_IN_TESTS: &str = r#"import time
+
+from pkg import api
+
+
+def fake(*args):
+    pass
+
+
+def test_patch(monkeypatch, mocker):
+    {patch}
+
+
+async def test_call():
+    api.run()
+    f = api.Holder.run
+    f()
+    time.sleep(api.QUIET)
+    api.HANDLERS["run"]()
+    for c in api.Rows():
+        c.fetch()
+    api.Rows()[0].fetch()
+    api.Pool().first().fetch()
+"#;
+
+/// The reports of `handler` (line 45 on) and of `test_call` (line 15 on) with the reads of the
+/// lines `gone` (either file) unreported and the sleep of `test_call` (line 18) reported once a
+/// test may have changed `QUIET`.
+fn reads_found(gone: &[u64], test_sleep: bool) -> Vec<(String, u64, String, String)> {
+    let production = [45, 47, 49, 51, 52, 53].map(|l| ("pkg/api.py", l));
+    let tests = [15, 17, 19, 21, 22, 23].map(|l| ("tests/test_api.py", l));
+    let sleep = test_sleep.then_some(("tests/test_api.py", 18));
+    let lines: Vec<_> = (production.into_iter().chain(tests).chain(sleep))
+        .filter(|(file, l)| !(gone.contains(l) && (*l < 40) == file.starts_with("tests/")))
+        .map(|(file, l)| (file, l, "exact"))
+        .collect();
+    eff101(&lines)
+}
+
+fn rebound_reads_project(name: &str, patch: &str, more: &[(&str, &str)]) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"rebinds\"\nversion = \"0\"\ndependencies = [\"pytest\", \"pytest-mock\"]\n\n[tool.heki.lint]\nrelax-async-in-tests = false\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/api.py", READS)
+    .write("tests/__init__.py", "")
+    .write("tests/test_api.py", &READ_IN_TESTS.replace("{patch}", patch));
+    for (file, text) in more {
+        p.write(file, text);
+    }
+    p
+}
+
+/// A test's store or patch reaches the reads of test code past a call of the name: what a
+/// module alias or a class body alias holds, a `Final` constant, the items of a table, what a
+/// special method or a method gives. Production code keeps every report, and a patch of a name
+/// no read reads changes nothing.
+#[test]
+fn a_test_rebinding_reaches_every_read_of_test_code_alone() {
+    assert_eq!(
+        found(&rebound_reads_project("reads_kept", "pass", &[])),
+        reads_found(&[], false)
+    );
+    let cases: &[(&str, &str, &[u64], bool)] = &[
+        ("alias_store", "api.run = fake", &[15], false),
+        (
+            "alias_patch",
+            "monkeypatch.setattr(api, \"run\", fake)",
+            &[15],
+            false,
+        ),
+        ("alias_other", "api.other = fake", &[], false),
+        (
+            "class_alias_patch",
+            "monkeypatch.setattr(api.Holder, \"run\", fake)",
+            &[17],
+            false,
+        ),
+        ("class_alias_store", "api.Holder.run = fake", &[17], false),
+        (
+            "class_alias_other",
+            "monkeypatch.setattr(api.Holder, \"other\", fake)",
+            &[],
+            false,
+        ),
+        (
+            "final_patch",
+            "monkeypatch.setattr(api, \"QUIET\", 1)",
+            &[],
+            true,
+        ),
+        ("final_store", "api.QUIET = 1", &[], true),
+        (
+            "final_other",
+            "monkeypatch.setattr(api, \"LOUD\", 1)",
+            &[],
+            false,
+        ),
+        ("table_item", "api.HANDLERS[\"run\"] = fake", &[19], false),
+        (
+            "table_store",
+            "api.HANDLERS = {\"run\": fake}",
+            &[19],
+            false,
+        ),
+        ("table_other", "api.OTHERS[\"run\"] = fake", &[], false),
+        (
+            "iter_patch",
+            "monkeypatch.setattr(api.Rows, \"__iter__\", fake)",
+            &[21],
+            false,
+        ),
+        ("iter_store", "api.Rows.__iter__ = fake", &[21], false),
+        (
+            "getitem_patch",
+            "mocker.patch.object(api.Rows, \"__getitem__\", fake)",
+            &[22],
+            false,
+        ),
+        (
+            "special_other",
+            "monkeypatch.setattr(api.Rows, \"__len__\", fake)",
+            &[],
+            false,
+        ),
+        (
+            "method_patch",
+            "monkeypatch.setattr(api.Pool, \"first\", fake)",
+            &[23],
+            false,
+        ),
+        (
+            "method_other",
+            "monkeypatch.setattr(api.Pool, \"second\", fake)",
+            &[],
+            false,
+        ),
+    ];
+    for (name, patch, gone, test_sleep) in cases {
+        let p = rebound_reads_project(&format!("reads_{name}"), patch, &[]);
+        assert_eq!(found(&p), reads_found(gone, *test_sleep), "{name}");
+    }
+}
+
+/// A test module without imports patches by a dotted name, which needs none; a production
+/// module's store reaches production code too.
+#[test]
+fn a_dotted_patch_in_a_module_without_imports_rebinds_for_test_code() {
+    let cases: &[(&str, &str, &[u64])] = &[
+        ("mock_alias", "pkg.api.run", &[15]),
+        ("mock_method", "pkg.api.Pool.first", &[23]),
+        ("mock_other", "pkg.api.other", &[]),
+    ];
+    for (name, target, gone) in cases {
+        let mock = format!("def test_it(mocker):\n    mocker.patch(\"{target}\")\n");
+        let p = rebound_reads_project(
+            &format!("reads_{name}"),
+            "pass",
+            &[("tests/test_mock.py", &mock)],
+        );
+        assert_eq!(found(&p), reads_found(gone, false), "{name}");
+    }
+    let install = "from pkg import api\n\n\ndef fake(*args):\n    pass\n\n\ndef install():\n    api.Pool.first = fake\n";
+    let p = rebound_reads_project(
+        "reads_store_in_production",
+        "pass",
+        &[("pkg/patching.py", install)],
+    );
+    let mut kept = reads_found(&[23], false);
+    kept.retain(|(file, line, ..)| !(file == "pkg/api.py" && *line == 53));
+    assert_eq!(found(&p), kept);
+}

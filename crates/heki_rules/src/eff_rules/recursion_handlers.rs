@@ -432,7 +432,7 @@ pub(super) fn class_named(
     match defined(v)? {
         InstKind::AttrLoad { obj, attr, .. } => {
             let module = global(defined(*obj))?;
-            Some(decls.object_named(&format!("{module}.{attr}")))
+            Some(decls.object_named(&format!("{module}.{attr}"), tcx.asker()))
         }
         kind => global(Some(kind)),
     }
