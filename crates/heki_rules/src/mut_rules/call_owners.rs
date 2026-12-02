@@ -21,6 +21,7 @@ use crate::{
 };
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
+use heki_effect::Asker;
 use heki_effect::{
     AccessKind, ArgValue, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey, ProjectDecls,
     SiteRole, UnboundCall,
@@ -267,7 +268,7 @@ impl<'k> Families<'k> {
                         .flat_map(|&i| targets.patterns[i].family.iter().cloned())
                         .collect();
                     for class in &key.1 {
-                        family.extend(cx.decls.subclasses_of(class));
+                        family.extend(cx.decls.subclasses_of(class, Asker::Tests));
                         family.insert(class.clone());
                     }
                     (id, Rc::new(family), InsideAllowed::default())
@@ -956,7 +957,7 @@ pub(crate) fn parse_call_targets(
             continue;
         }
         let subclasses_of = match subclasses {
-            Subclasses::Covered => cx.decls.subclasses_of(&class.fqn),
+            Subclasses::Covered => cx.decls.subclasses_of(&class.fqn, Asker::Tests),
             Subclasses::Excluded => Vec::new(),
         };
         for i in naming {
@@ -975,7 +976,7 @@ pub(crate) fn parse_call_targets(
             if naming.is_empty() {
                 continue;
             }
-            for sub in cx.decls.subclasses_of(outside) {
+            for sub in cx.decls.subclasses_of(outside, Asker::Tests) {
                 outside_subclasses.entry(sub).or_default().extend(&naming);
             }
         }

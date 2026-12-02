@@ -78,6 +78,7 @@ pub(crate) use type_names::type_expression_text;
 /// The derived indexes of a [`ProjectDecls`] version (`ProjectDecls::index_changes`).
 struct Indexes {
     subclasses: FxHashMap<String, Vec<String>>,
+    production_subclasses: FxHashMap<String, Vec<String>>,
     property_names: FxHashSet<String>,
     returning_names: FxHashSet<String>,
     binding_names: FxHashSet<String>,
@@ -3606,6 +3607,10 @@ pub struct ProjectDecls {
     pytest_modules: FxHashMap<String, Vec<String>>,
     /// Class fqn -> direct project subclasses.
     subclasses: FxHashMap<String, Vec<String>>,
+    /// Class fqn -> its direct project subclasses of modules that are no test modules
+    /// ([`ModuleDecls::test_module`]), for each class a test module derives from directly. A
+    /// class without such an entry has no test subclass: [`Self::subclasses`] is its list.
+    production_subclasses: FxHashMap<String, Vec<String>>,
     /// Names of the property getters (`FunctionDecl::is_property`) of every class: an
     /// attribute read with another name runs no getter, without walking any class hierarchy.
     property_names: FxHashSet<String>,
@@ -3700,18 +3705,18 @@ pub struct ProjectDecls {
     /// The answers of [`Self::constructed_value`] so far, by class and attribute; cleared with
     /// the indexes.
     constructed_values: KeptAnswers<(String, String), Option<fields::ConstructedValue>>,
-    /// The answers of [`Self::overriding_definitions`] so far, by class and name; cleared with
-    /// the indexes.
-    overriding: KeptAnswers<(String, String), Arc<[FuncKey]>>,
+    /// The answers of [`Self::overriding_definitions`] so far, by class, name, and asker; cleared
+    /// with the indexes.
+    overriding: KeptAnswers<(String, String, Asker), Arc<[FuncKey]>>,
     /// The answers of [`Self::first_definition`] so far, by how the MRO chases bases, class,
     /// name, and whether the class itself is skipped; cleared with the indexes they read
     /// ([`Self::forget_class_reads`]).
     first_definitions: KeptAnswers<(Chase, String, String, bool), Option<FuncKey>>,
     /// The answers of [`Self::family_private`] so far, by class; cleared with the indexes.
     private_families: KeptAnswers<String, bool>,
-    /// The answers of [`Self::super_definitions`] so far, by owner and name; cleared with the
-    /// indexes.
-    super_runs: KeptAnswers<(String, String), Option<Vec<FuncKey>>>,
+    /// The answers of [`Self::super_definitions`] so far, by owner, name, and asker; cleared with
+    /// the indexes.
+    super_runs: KeptAnswers<(String, String, Asker), Option<Vec<FuncKey>>>,
     /// The answers of [`Self::copy_of`] so far, by class and depth; cleared with the indexes.
     copies: KeptAnswers<(String, CopyDepth), CopyMade>,
     /// The answers of [`Self::capacity`] so far; cleared with the indexes.
@@ -4096,7 +4101,9 @@ impl ProjectDecls {
     fn index_changes(&self, before: &Indexes) -> DeclKeys {
         let mut out = DeclKeys::default();
         for class in before.subclasses.keys().chain(self.subclasses.keys()) {
-            if before.subclasses.get(class) != self.subclasses.get(class) {
+            if before.subclasses.get(class) != self.subclasses.get(class)
+                || before.production_subclasses.get(class) != self.production_subclasses.get(class)
+            {
                 out.subclasses.insert(class.clone());
             }
         }
@@ -4175,6 +4182,7 @@ impl ProjectDecls {
     fn indexes(&self) -> Indexes {
         Indexes {
             subclasses: self.subclasses.clone(),
+            production_subclasses: self.production_subclasses.clone(),
             property_names: self.property_names.clone(),
             returning_names: self.returning_names.clone(),
             binding_names: self.binding_names.clone(),
@@ -4247,6 +4255,7 @@ impl ProjectDecls {
     fn build_indexes(&mut self) {
         let out = &*self;
         let mut subclasses: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        let mut in_tests = FxHashSet::default();
         let mut property_names = FxHashSet::default();
         let mut returning_names = FxHashSet::default();
         let mut binding_names = FxHashSet::default();
@@ -4262,6 +4271,9 @@ impl ProjectDecls {
             }
             for (qualname, class) in &m.classes {
                 let fqn = format!("{}.{qualname}", m.module_name);
+                if m.test_module {
+                    in_tests.insert(fqn.clone());
+                }
                 for (attr, named) in &class.named_attrs {
                     let binds = named.body.is_some()
                         || !named.body_paths.is_empty()
@@ -4301,6 +4313,13 @@ impl ProjectDecls {
             subs.sort();
             subs.dedup();
         }
+        self.production_subclasses = (subclasses.iter())
+            .filter(|(_, subs)| subs.iter().any(|c| in_tests.contains(c)))
+            .map(|(class, subs)| {
+                let production = subs.iter().filter(|c| !in_tests.contains(*c));
+                (class.clone(), production.cloned().collect())
+            })
+            .collect();
         self.subclasses = subclasses;
         self.pytest_modules = pytest_modules;
         self.property_names = property_names;
@@ -4312,7 +4331,7 @@ impl ProjectDecls {
         self.forget_class_reads();
         self.typed_dicts = TYPED_DICT_BASES
             .iter()
-            .flat_map(|b| self.subclasses_of(b))
+            .flat_map(|b| self.subclasses_of(b, Asker::Tests))
             .collect();
         (self.frozen, self.built) = self.transform_builds();
         self.protocol_classes = self.declared_protocols();
@@ -4857,14 +4876,14 @@ impl ProjectDecls {
             }
         }
         for (t, transform) in transforms {
-            let mut built_by = self.subclasses_of(&t);
+            let mut built_by = self.subclasses_of(&t, Asker::Tests);
             let users: Vec<String> = metaclass_users
                 .iter()
                 .filter(|(_, meta)| *meta == t || built_by.binary_search(meta).is_ok())
                 .map(|(fqn, _)| fqn.clone())
                 .collect();
             for u in users {
-                built_by.extend(self.subclasses_of(&u));
+                built_by.extend(self.subclasses_of(&u, Asker::Tests));
                 built_by.push(u);
             }
             for b in built_by {
@@ -5209,10 +5228,20 @@ impl ProjectDecls {
         holds
     }
 
-    /// The direct project subclasses of the canonical class `class`.
-    fn direct_subclasses(&self, class: &str) -> &[String] {
+    /// The direct project subclasses of the canonical class `class` whose instances the code
+    /// `asker` names may hold: production code runs without the tests, so a class only a test
+    /// module defines never reaches it through a base. A fact that production and test code read
+    /// alike, where one more class can only make the answer more cautious, asks for every
+    /// subclass ([`Asker::Tests`]).
+    fn direct_subclasses(&self, class: &str, asker: Asker) -> &[String] {
         self.read(|k| note(&mut k.subclasses, class));
-        self.subclasses.get(class).map_or(&[], Vec::as_slice)
+        let listed = match asker {
+            Asker::Production => {
+                (self.production_subclasses.get(class)).or_else(|| self.subclasses.get(class))
+            }
+            Asker::Tests => self.subclasses.get(class),
+        };
+        listed.map_or(&[], Vec::as_slice)
     }
 
     /// Chase re-exports (`pkg.Foo` where `pkg/__init__.py` does `from .sub import Foo`).
@@ -5773,7 +5802,7 @@ impl ProjectDecls {
     /// another module stores, adds an unknown capacity.
     pub(crate) fn stored_attr_capacities(&self, class: &str, attr: &str) -> Vec<CapacityOf> {
         let class = self.canonical(class);
-        let mut instances = self.subclasses_of(&class);
+        let mut instances = self.subclasses_of(&class, Asker::Tests);
         instances.push(class);
         let family: BTreeSet<String> = instances
             .iter()
@@ -5831,7 +5860,7 @@ impl ProjectDecls {
         }
         let mut family = vec![class.clone()];
         if read != ConstantRead::Class {
-            family.extend(self.subclasses_of(&class));
+            family.extend(self.subclasses_of(&class, asker));
         }
         for c in &family {
             let mro = self.mro(c);
@@ -6149,7 +6178,7 @@ impl ProjectDecls {
     /// that none of them grows (`ClassDecl::attr_displays`; the kinds and the longest one).
     pub fn small_attr(&self, class: &str, attr: &str) -> Option<SmallDisplay> {
         let class = self.canonical(class);
-        let mut family = self.subclasses_of(&class);
+        let mut family = self.subclasses_of(&class, Asker::Tests);
         family.push(class);
         let mut out: Option<SmallDisplay> = None;
         for c in &family {
@@ -6618,7 +6647,7 @@ impl ProjectDecls {
         for c in self.mro(&class).iter() {
             add(c.clone(), &mut seen);
         }
-        let subclasses = self.subclasses_of(&class);
+        let subclasses = self.subclasses_of(&class, Asker::Tests);
         for sub in &subclasses {
             add(sub.clone(), &mut seen);
         }
@@ -7350,13 +7379,14 @@ impl ProjectDecls {
             .map(String::as_str)
     }
 
-    /// Every project class that (transitively) inherits from `class`, sorted.
-    pub fn subclasses_of(&self, class: &str) -> Vec<String> {
+    /// Every project class that (transitively) inherits from `class` whose instances the code
+    /// `asker` names may hold ([`Self::direct_subclasses`]), sorted.
+    pub fn subclasses_of(&self, class: &str, asker: Asker) -> Vec<String> {
         let mut out = Vec::new();
         let mut seen = FxHashSet::default();
         let mut stack = vec![self.canonical(class)];
         while let Some(c) = stack.pop() {
-            for sub in self.direct_subclasses(&c) {
+            for sub in self.direct_subclasses(&c, asker) {
                 if seen.insert(sub.clone()) {
                     out.push(sub.clone());
                     stack.push(sub.clone());
@@ -7745,7 +7775,7 @@ impl ProjectDecls {
             let class = names[id].as_str();
             let mut next: Vec<(String, bool)> = Vec::new();
             if instance {
-                let subclasses = self.direct_subclasses(class).iter();
+                let subclasses = self.direct_subclasses(class, Asker::Tests).iter();
                 next.extend(subclasses.map(|c| (c.clone(), true)));
             }
             if let Some(decl) = self.class(class) {
@@ -8046,13 +8076,15 @@ impl ProjectDecls {
     /// The project functions `name` names on an instance of the canonical project class
     /// `class`: the first definition along the MRO (past `class` itself with `skip_self`, for
     /// `super()`) and, with `overrides`, the definitions of every overriding project subclass
-    /// (Priority 4 CHA), each one kept when `keep` accepts it (sorted, deduplicated).
+    /// whose instances the code it names may hold (Priority 4 CHA,
+    /// [`Self::overriding_definitions`]), each one kept when `keep` accepts it (sorted,
+    /// deduplicated).
     fn definitions(
         &self,
         class: &str,
         name: &str,
         skip_self: bool,
-        overrides: bool,
+        overrides: Option<Asker>,
         keep: impl Fn(&FuncKey) -> bool,
     ) -> Vec<FuncKey> {
         self.definitions_along(Chase::Reexports, class, name, skip_self, overrides, keep)
@@ -8065,7 +8097,7 @@ impl ProjectDecls {
         class: &str,
         name: &str,
         skip_self: bool,
-        overrides: bool,
+        overrides: Option<Asker>,
         keep: impl Fn(&FuncKey) -> bool,
     ) -> Vec<FuncKey> {
         let mut found = Vec::new();
@@ -8074,8 +8106,8 @@ impl ProjectDecls {
         {
             found.push(k);
         }
-        if overrides {
-            let overriding = self.overriding_definitions(class, name);
+        if let Some(asker) = overrides {
+            let overriding = self.overriding_definitions(class, name, asker);
             found.extend(overriding.iter().filter(|k| keep(k)).cloned());
         }
         found.sort();
@@ -8083,12 +8115,12 @@ impl ProjectDecls {
         found
     }
 
-    /// The definitions of `name` in the project subclasses of the canonical class `class`,
-    /// each once. The answer is kept for the life of the indexes, as
-    /// [`Self::class_str_constant`]'s: the call sites of a method of a class with many
-    /// subclasses walk them once.
-    fn overriding_definitions(&self, class: &str, name: &str) -> Arc<[FuncKey]> {
-        let key = (class.to_owned(), name.to_owned());
+    /// The definitions of `name` in the project subclasses of the canonical class `class` that
+    /// the code `asker` names may hold ([`Self::direct_subclasses`]), each once. The answer is
+    /// kept for the life of the indexes, as [`Self::class_str_constant`]'s: the call sites of a
+    /// method of a class with many subclasses walk them once.
+    fn overriding_definitions(&self, class: &str, name: &str, asker: Asker) -> Arc<[FuncKey]> {
+        let key = (class.to_owned(), name.to_owned(), asker);
         self.kept(&self.overriding, key, || {
             let budget = Budget::unmetered(DEFINITIONS_OWNER);
             let mut found = Vec::new();
@@ -8096,7 +8128,7 @@ impl ProjectDecls {
             let _ = reach(
                 &budget,
                 [class],
-                |c, out| out.extend(self.direct_subclasses(c).iter().map(String::as_str)),
+                |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
                 |c| {
                     if c != class
                         && let Some(k) = self.own_method(c, name)
@@ -8255,7 +8287,9 @@ impl ProjectDecls {
             || {
                 let along = |mro: &[String]| self.class_row_along(mro, attr, kb, asker);
                 match subclasses {
-                    true => self.row_of_every_value(&class, along).map(str::to_owned),
+                    true => self
+                        .row_of_every_value(&class, asker, along)
+                        .map(str::to_owned),
                     false => along(&mro).map(str::to_owned),
                 }
             },
@@ -8345,7 +8379,7 @@ impl ProjectDecls {
         attr: &str,
         kb: &'k EffectiveEcosystemKb,
     ) -> Option<&'k str> {
-        self.row_of_every_value(class, |mro| {
+        self.row_of_every_value(class, Asker::Tests, |mro| {
             self.row_along(mro, attr, |c| kb.attribute_type(c, attr), |_| None)
         })
     }
@@ -8365,7 +8399,7 @@ impl ProjectDecls {
         let decorated = |d: &ClassDecl| {
             (d.decorators.iter()).find_map(|dec| kb.decorator_fields(&dec.head, attr))
         };
-        self.row_of_every_value(&self.canonical(class), |mro| {
+        self.row_of_every_value(&self.canonical(class), Asker::Tests, |mro| {
             self.row_along(mro, attr, |c| kb.base_fields(c, attr), decorated)
         })
     }
@@ -8402,6 +8436,7 @@ impl ProjectDecls {
     fn row_of_every_value<R: Copy + PartialEq>(
         &self,
         class: &str,
+        asker: Asker,
         row_along: impl Fn(&[String]) -> Option<R>,
     ) -> Option<R> {
         let found = row_along(&self.mro(class))?;
@@ -8410,7 +8445,7 @@ impl ProjectDecls {
         let differs = reach(
             &budget,
             [class],
-            |c, out| out.extend(self.direct_subclasses(c).iter().map(String::as_str)),
+            |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
             |c| {
                 visited += 1;
                 if visited > DISPATCH_CLASS_LIMIT {
@@ -8744,15 +8779,16 @@ impl ProjectDecls {
         method: &str,
         skip_self: bool,
         kb: &EffectiveEcosystemKb,
+        asker: Asker,
     ) -> Callee {
         let class = self.canonical(class);
         if !self.is_project_class(&class) {
             return self.outside(format!("{class}.{method}"));
         }
         // `super()` runs the definition after the class, never a subclass's override.
-        let overrides = !skip_self;
-        let found =
-            self.definitions_along(Chase::Bases, &class, method, skip_self, overrides, |_| true);
+        let overrides = (!skip_self).then_some(asker);
+        let how = Chase::Bases;
+        let found = self.definitions_along(how, &class, method, skip_self, overrides, |_| true);
         if found.len() > CHA_CANDIDATE_LIMIT {
             return Callee::TooMany(Some(found.into()));
         }
@@ -8785,7 +8821,7 @@ impl ProjectDecls {
         let missing = reach(
             &budget,
             [class.as_str()],
-            |c, out| out.extend(self.direct_subclasses(c).iter().map(String::as_str)),
+            |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
             |c| {
                 visited += 1;
                 if visited > DISPATCH_CLASS_LIMIT
@@ -8854,7 +8890,7 @@ impl ProjectDecls {
         if exact {
             return taken(&class).is_some_and(|k| keys.contains(&k));
         }
-        self.every_class_finds(&class, keys, taken)
+        self.every_class_finds(&class, keys, asker, taken)
     }
 
     /// Whether reading `attr` through `super()` in the project class `owner` runs one of the
@@ -8870,7 +8906,7 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         let owner = self.canonical(owner);
-        self.every_class_finds(&owner, keys, |c| {
+        self.every_class_finds(&owner, keys, asker, |c| {
             let mro = self.mro(c);
             after_owner(&mro, &owner)
                 .and_then(|at| self.function_taken_along(&mro[at..], attr, asker))
@@ -8882,13 +8918,18 @@ impl ProjectDecls {
     /// owner, which in a diamond is a class the owner does not derive from (sorted, each once).
     /// `None` where a subclass's MRO does not have the owner ([`after_owner`]). The answer is
     /// kept for the life of the indexes, as [`Self::class_str_constant`]'s.
-    pub(crate) fn super_definitions(&self, owner: &str, name: &str) -> Option<Vec<FuncKey>> {
+    pub(crate) fn super_definitions(
+        &self,
+        owner: &str,
+        name: &str,
+        asker: Asker,
+    ) -> Option<Vec<FuncKey>> {
         let owner = self.canonical(owner);
-        let key = (owner.clone(), name.to_owned());
+        let key = (owner.clone(), name.to_owned(), asker);
         self.kept(&self.super_runs, key, || {
             // A class with one base finds what that base finds after the owner: only the owner
             // and the subclasses with more bases are looked up.
-            let mut classes = self.subclasses_of(&owner);
+            let mut classes = self.subclasses_of(&owner, asker);
             classes.retain(|c| {
                 self.read(|k| note(&mut k.class_facts, c));
                 self.class(c).is_none_or(|d| d.bases.len() > 1)
@@ -8912,6 +8953,7 @@ impl ProjectDecls {
         &self,
         class: &str,
         keys: &[FuncKey],
+        asker: Asker,
         find: impl Fn(&str) -> Option<FuncKey>,
     ) -> bool {
         let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::every_class_finds");
@@ -8919,7 +8961,7 @@ impl ProjectDecls {
         let missing = reach(
             &budget,
             [class],
-            |c, out| out.extend(self.direct_subclasses(c).iter().map(String::as_str)),
+            |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
             |c| {
                 visited += 1;
                 let runs = find(c).is_some_and(|k| keys.contains(&k));
@@ -9043,7 +9085,7 @@ impl ProjectDecls {
                         }
                     })
                 };
-                self.subclasses_of(base).iter().any(replaces)
+                self.subclasses_of(base, asker).iter().any(replaces)
             })
     }
 
@@ -9170,6 +9212,7 @@ impl ProjectDecls {
         attr: &str,
         skip_self: bool,
         exact: bool,
+        asker: Asker,
     ) -> Option<Callee> {
         self.read(|k| note(&mut k.property_names, attr));
         if !self.property_names.contains(attr) {
@@ -9180,7 +9223,7 @@ impl ProjectDecls {
             return None;
         }
         let is_getter = |k: &FuncKey| self.function_decl(k).is_some_and(|d| d.is_property);
-        let overrides = !skip_self && !exact;
+        let overrides = (!skip_self && !exact).then_some(asker);
         let found = self.definitions(&class, attr, skip_self, overrides, is_getter);
         match found.len() {
             0 => None,
@@ -14339,11 +14382,12 @@ impl<'a> TypeCtx<'a> {
                 self.project,
                 class,
                 self.project
-                    .method_targets(class, "__init__", false, self.kb),
+                    .method_targets(class, "__init__", false, self.kb, self.asker()),
             ),
-            Some(Recv::Inst(class)) => self
-                .project
-                .method_targets(class, "__call__", false, self.kb),
+            Some(Recv::Inst(class)) => {
+                self.project
+                    .method_targets(class, "__call__", false, self.kb, self.asker())
+            }
             Some(Recv::Exact(class)) => self.project.class_targets(class, "__call__", self.kb),
             Some(Recv::Super(_)) | None => Callee::Unresolved,
         }
@@ -14663,7 +14707,13 @@ impl<'a> TypeCtx<'a> {
                     .alias_call_targets(recv, method)
                     .unwrap_or_else(|| match recv {
                         Recv::Exact(class) => self.project.class_targets(class, method, self.kb),
-                        _ => self.project.method_targets(class, method, false, self.kb),
+                        _ => (self.project).method_targets(
+                            class,
+                            method,
+                            false,
+                            self.kb,
+                            self.asker(),
+                        ),
                     });
                 match callee {
                     Callee::Project(keys, binds) if !keys.is_empty() => {
@@ -14718,7 +14768,9 @@ impl<'a> TypeCtx<'a> {
                 self.call_targets(Some(Recv::Ref(&target)))
             }
             Some(Recv::Class(class)) => {
-                self.through_class(self.project.method_targets(class, method, false, self.kb))
+                let targets =
+                    (self.project).method_targets(class, method, false, self.kb, self.asker());
+                self.through_class(targets)
             }
             Some(recv @ (Recv::Inst(class) | Recv::Exact(class) | Recv::Super(class))) => {
                 // `obj.prop(...)` runs the getter as a read of `obj.prop` does (where the summary
@@ -14732,6 +14784,7 @@ impl<'a> TypeCtx<'a> {
                         method,
                         matches!(recv, Recv::Super(_)),
                         self.kb,
+                        self.asker(),
                     ),
                 }
             }
@@ -14820,7 +14873,7 @@ impl<'a> TypeCtx<'a> {
         }
         let mut classes = vec![self.project.canonical(class)];
         if family {
-            classes.extend(self.project.subclasses_of(class));
+            classes.extend(self.project.subclasses_of(class, self.asker()));
         }
         Some((classes, on_instance))
     }
@@ -14891,7 +14944,7 @@ impl<'a> TypeCtx<'a> {
     /// and past [`DISPATCH_CLASS_LIMIT`] classes. `None` when `class` binds no such name.
     pub(crate) fn instance_alias(&self, class: &str, attr: &str) -> Option<Option<Ty>> {
         let mut value = self.exact_instance_alias(class, attr)?;
-        let subclasses = self.project.subclasses_of(class);
+        let subclasses = self.project.subclasses_of(class, self.asker());
         if subclasses.len() >= DISPATCH_CLASS_LIMIT {
             return Some(None);
         }
@@ -15067,7 +15120,7 @@ impl<'a> TypeCtx<'a> {
             // A class whose read of `attr` runs no getter adds none.
             let getters = |c: &str| {
                 self.project
-                    .property_targets(c, attr, false, false)
+                    .property_targets(c, attr, false, false, self.asker())
                     .unwrap_or(Callee::Unresolved)
             };
             return match union_targets(classes, getters, |_| true) {
@@ -15076,8 +15129,12 @@ impl<'a> TypeCtx<'a> {
             };
         }
         match recv? {
-            Val::Inst(class, exact) => self.project.property_targets(class, attr, false, *exact),
-            Val::Super(class) => self.project.property_targets(class, attr, true, false),
+            Val::Inst(class, exact) => {
+                (self.project).property_targets(class, attr, false, *exact, self.asker())
+            }
+            Val::Super(class) => {
+                (self.project).property_targets(class, attr, true, false, self.asker())
+            }
             Val::Union(_) | Val::Ref(_) | Val::Class(_) | Val::OneOf(_) => None,
         }
     }

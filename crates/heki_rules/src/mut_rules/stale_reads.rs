@@ -13,6 +13,7 @@ use super::{StaleWrite, invalidates};
 use crate::{CheckContext, ModuleUnit};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
+use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, TypedFieldReadSite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -101,7 +102,9 @@ pub(super) fn classes_running(
         .map(|(owner, _)| format!("{}.{owner}", writer.module));
     class
         .into_iter()
-        .flat_map(|class| std::iter::once(class.clone()).chain(decls.subclasses_of(&class)))
+        .flat_map(|class| {
+            std::iter::once(class.clone()).chain(decls.subclasses_of(&class, Asker::Tests))
+        })
         .filter(|c| Lineage::of(decls, c).runs_stale(index, writer, prop))
         .collect()
 }
@@ -158,7 +161,9 @@ impl<'a> CachedReads<'a> {
         attr: &str,
     ) -> Vec<(String, FuncKey)> {
         let mut out = Vec::new();
-        for c in std::iter::once(class.to_owned()).chain(cx.decls.subclasses_of(class)) {
+        for c in
+            std::iter::once(class.to_owned()).chain(cx.decls.subclasses_of(class, Asker::Tests))
+        {
             let lineage = self
                 .lineages
                 .entry(c.clone())
@@ -186,7 +191,7 @@ impl<'a> CachedReads<'a> {
     ) -> bool {
         let class = &read.site.class_qualname;
         std::iter::once(class.clone())
-            .chain(cx.decls.subclasses_of(class))
+            .chain(cx.decls.subclasses_of(class, Asker::Tests))
             .all(|c| {
                 let Some((_, getter)) = read.props.iter().find(|(pc, _)| *pc == c) else {
                     return false;

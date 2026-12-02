@@ -19,6 +19,7 @@ use super::{CallInst, CallParts, ClassMethods, facts_run_at, mutable_builtin, si
 use crate::{CheckContext, FnSites, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
+use heki_effect::Asker;
 use heki_effect::cache_flow::is_memo_name;
 use heki_effect::ownership::{self, Holder, Place, Source};
 use heki_effect::{
@@ -1271,7 +1272,11 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             self.u.unit.input.module_name,
             self.f.owner_class_qualname.as_deref()?
         );
-        let mut related: FxHashSet<String> = cx.decls.subclasses_of(&class).into_iter().collect();
+        let mut related: FxHashSet<String> = cx
+            .decls
+            .subclasses_of(&class, Asker::Tests)
+            .into_iter()
+            .collect();
         related.extend(cx.decls.ancestors_of(&class));
         related.insert(class.clone());
         let in_place = |s: &EffectSummary| {

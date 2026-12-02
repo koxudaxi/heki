@@ -3414,7 +3414,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// The classes an instance a receiver of the canonical project class `class` holds may be
     /// of: it and its project subclasses.
     fn instance_classes(&self, class: &str) -> Vec<String> {
-        let mut out = self.cx.project.subclasses_of(class);
+        let mut out = self.cx.project.subclasses_of(class, Asker::Tests);
         out.push(class.to_owned());
         out
     }
