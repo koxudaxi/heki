@@ -110,6 +110,9 @@ pub struct Request<'a> {
     pub focus: Option<Focus>,
     /// Also apply the exact suggestion groups to the files' text ([`Advice::edited`]).
     pub diff: bool,
+    /// The suggestion groups the output lists and `diff` applies: the analysis is the whole
+    /// project's.
+    pub narrowing: types::Narrowing,
     /// What the advice reads of the disk besides the project.
     pub surroundings: Surroundings,
 }
@@ -384,6 +387,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         all,
         focus,
         diff,
+        narrowing,
         surroundings,
     } = request;
     let Surroundings {
@@ -469,7 +473,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     drop((tests, apart));
     // The annotation trial builds its index from the discovery index's files: the discovery
     // index is gone afterwards.
-    let suggestions = types::suggest(&mut discovery, &current, diags, type_checker, shown)?;
+    let mut suggestions = types::suggest(&mut discovery, &current, diags, type_checker, shown)?;
+    suggestions.narrow(&narrowing);
     if suggestions.tried {
         runs.push(Run {
             label: RunLabel::AnnotationTrial,

@@ -102,6 +102,53 @@ pub struct Section {
     /// `__annotations__`) outside test code: a function such code finds by scanning a module or
     /// a class is not known to heki (assumption T1).
     pub reader_sites: ReaderSites,
+    /// The groups `--only-path` and `--only-private` leave out of `groups` and `counts` (and of
+    /// `--diff`): the analysis is the whole project's.
+    pub narrowed_out: NarrowedOut,
+}
+
+/// How many groups a [`Narrowing`] left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct NarrowedOut {
+    pub exact: usize,
+    pub heuristic: usize,
+}
+
+/// What `heki recommend --only-path` and `--only-private` keep of the groups: the output and
+/// `--diff` narrow, the analysis does not.
+#[derive(Debug, Clone, Default)]
+pub struct Narrowing {
+    /// Each file a group edits matches one of these globs, or lies in a directory one matches,
+    /// as the output writes the path (none: every file).
+    pub paths: Vec<heki_env::glob::AnyGlob>,
+    /// No function of the group is public ([`is_public`]).
+    pub private_only: bool,
+}
+
+impl Narrowing {
+    fn keeps(&self, group: &Group) -> bool {
+        let matches = |path: &str| {
+            (Path::new(path).ancestors())
+                .filter_map(Path::to_str)
+                .filter(|p| !p.is_empty())
+                .any(|p| self.paths.iter().any(|glob| glob.is_match(p)))
+        };
+        let in_paths = self.paths.is_empty()
+            || (group.items.iter().map(|i| &i.path))
+                .chain(group.edits.iter().map(|e| &e.path))
+                .all(|path| matches(path));
+        in_paths && !(self.private_only && group.labels.iter().any(|l| l == "public"))
+    }
+}
+
+/// Whether a function is part of its module's public API: no name along its dotted name is
+/// private (a leading underscore; a special method such as `__init__` is as public as its
+/// class).
+fn is_public(fqn: &str) -> bool {
+    let special = |part: &str| part.len() > 4 && part.starts_with("__") && part.ends_with("__");
+    fqn.split('.')
+        .all(|part| !part.starts_with('_') || special(part))
 }
 
 impl Section {
@@ -151,7 +198,8 @@ pub struct Group {
     /// What reports a later change of the type it writes.
     pub guards: Vec<Guard>,
     pub leverage: Leverage,
-    /// `public` (no underscore along the dotted name), `list[str]` (a `Sequence[str]` also
+    /// `public` (no leading underscore along the dotted name but a special method's),
+    /// `list[str]` (a `Sequence[str]` also
     /// admits a plain `str`), `family` (an override family is in the group).
     pub labels: Vec<String>,
 }
@@ -335,6 +383,7 @@ pub struct Suggestions {
     pub reader_sites: ReaderSites,
     /// Whether an annotation trial ran.
     pub tried: bool,
+    pub narrowed_out: NarrowedOut,
 }
 
 /// Which groups the section lists.
@@ -350,6 +399,22 @@ pub enum Listing {
 }
 
 impl Suggestions {
+    /// Leave out the groups `narrowing` does not keep, counted in `narrowed_out`.
+    pub fn narrow(&mut self, narrowing: &Narrowing) {
+        let mut out = NarrowedOut::default();
+        self.groups.retain(|g| {
+            let keeps = narrowing.keeps(g);
+            if !keeps {
+                match g.certainty {
+                    SuggestionCertainty::Exact => out.exact += 1,
+                    SuggestionCertainty::Heuristic => out.heuristic += 1,
+                }
+            }
+            keeps
+        });
+        self.narrowed_out = out;
+    }
+
     /// The JSON section, with the groups `listing` lists.
     pub fn section(&self, listing: Listing) -> Section {
         let exact = self
@@ -377,6 +442,7 @@ impl Suggestions {
             left_out: self.left_out,
             by_premise: self.by_premise.clone(),
             reader_sites: self.reader_sites.clone(),
+            narrowed_out: self.narrowed_out,
         }
     }
 }
@@ -632,6 +698,7 @@ impl Found {
             type_checker: self.type_checker,
             reader_sites: self.reader_sites,
             tried: self.tried,
+            narrowed_out: NarrowedOut::default(),
         }
     }
 }
@@ -1393,10 +1460,7 @@ fn group(
     edits.sort();
     edits.dedup();
     let mut labels = Vec::new();
-    let public = members
-        .iter()
-        .any(|c| c.key.fqn().split('.').all(|part| !part.starts_with('_')));
-    if public {
+    if members.iter().any(|c| is_public(&c.key.fqn())) {
         labels.push("public".to_owned());
     }
     let str_items = members.iter().any(|c| c.lit.str_items);
@@ -2638,8 +2702,8 @@ fn edited_file(
 const LABELS: &[(&str, &str)] = &[
     (
         "public",
-        "a name without a leading underscore along it; callers, overriders, and implementers \
-         outside the checked files are not known",
+        "a name without a leading underscore along it (a special method is as public as its \
+         class); callers, overriders, and implementers outside the checked files are not known",
     ),
     (
         "family",
@@ -2659,8 +2723,21 @@ pub(super) fn render(
     let recommend = super::analysis_command(analyzed, "recommend");
     out.push_str("\nTypes the code already keeps\n");
     let (exact, heuristic) = section.totals();
+    let NarrowedOut {
+        exact: exact_out,
+        heuristic: heuristic_out,
+    } = section.narrowed_out;
+    if exact_out + heuristic_out > 0 {
+        let _ = writeln!(
+            out,
+            "  --only-path and --only-private leave out {exact_out} exact and {heuristic_out} \
+             heuristic group(s)"
+        );
+    }
     if exact + heuristic == 0 {
-        out.push_str("  No read-only parameter to suggest a type for here.\n");
+        if exact_out + heuristic_out == 0 {
+            out.push_str("  No read-only parameter to suggest a type for here.\n");
+        }
         return;
     }
     let listed_later = match listing {

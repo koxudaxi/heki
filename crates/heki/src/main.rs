@@ -418,6 +418,16 @@ struct RecommendArgs {
         conflicts_with_all = ["all", "output_format", "output_format_json_schema"]
     )]
     diff: bool,
+    /// List, and with `--diff` apply, only the suggestion groups whose every file matches this
+    /// glob or lies in a directory it matches, the path as the report writes it. Repeatable. The
+    /// analysis is still the whole project's.
+    #[arg(long, value_name = "GLOB", value_parser = recommend::only_path)]
+    only_path: Vec<heki_env::glob::AnyGlob>,
+    /// List, and with `--diff` apply, only the suggestion groups of private functions: a leading
+    /// underscore on the function, an enclosing class, or a module along its name (a special
+    /// method such as `__init__` is as public as its class).
+    #[arg(long)]
+    only_private: bool,
     #[command(flatten)]
     analysis: AnalysisArgs,
     #[command(flatten)]

@@ -18,6 +18,7 @@ use heki_env::{ConfigLayout, Docs, HekiConfig, Problem, PythonVersion};
 use heki_rules::project::{
     Facts, FileError, Indexed, Project, ProjectOptions, baseline_key, find_root, rel_posix,
 };
+use heki_rules::recommend::types::Narrowing;
 use heki_rules::recommend::{Advice, Request, Surroundings, block::Block, recommend};
 use heki_rules::{RuleSelection, Selectors};
 use std::cell::Cell;
@@ -867,6 +868,7 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
         all: false,
         focus: None,
         diff: false,
+        narrowing: Narrowing::default(),
         surroundings,
     })?)
 }

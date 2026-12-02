@@ -540,6 +540,12 @@ Options:
       --diff
           With `--focus types`, print the exact suggestion groups as one unified diff that `git apply` or `patch -p1` applies, in place of the report: annotations and the imports they need, nothing else. Writes no file
 
+      --only-path <GLOB>
+          List, and with `--diff` apply, only the suggestion groups whose every file matches this glob or lies in a directory it matches, the path as the report writes it. Repeatable. The analysis is still the whole project's
+
+      --only-private
+          List, and with `--diff` apply, only the suggestion groups of private functions: a leading underscore on the function, an enclosing class, or a module along its name (a special method such as `__init__` is as public as its class)
+
       --select <SELECT>
           Comma-separated rule codes, prefixes, or slugs to enable
 
