@@ -63,7 +63,7 @@ The fix is applied by `heki check --fix` only when heki proves it safe:
 - evaluating the right-hand side does not rebind or mutate the list;
 - no exception handler can observe an older binding of another name aliasing it.
 
-A `match` statement reads its subject: `case []:` on another name for the old list takes its
+A `match` statement reads its subject. `case []:` on another name for the old list takes its
 length, and a class pattern such as `case C():` hands the subject to the `__instancecheck__` of
 the class's metaclass, which may keep it. Both count as uses of the list.
 
