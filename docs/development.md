@@ -407,12 +407,19 @@ the call graph, or the class hierarchy goes through them:
   ten thousand levels. They run on threads whose stack holds such a chain, never on the main
   thread (1 MiB on Windows) or a thread of the default 2 MiB: `heki check`, `inspect`,
   `recommend`, `snapshot`, and the `--watch` engine run on one thread of
-  `heki::stack::ANALYSIS_STACK` (256 MiB), the thread pool of the parallel work and the
-  language server's threads get the same stack. A level takes under 2 KiB in a release build
-  (about 10 KiB in a debug build), so the stack holds several times the deepest chain CPython
-  compiles; the platforms map a thread's stack as it is used, so the size costs nothing until
-  a source needs it. A host that refuses the reservation (a limit on virtual memory) runs them
-  on the platform's default stack after one warning, and a command that reads no source
+  `heki::stack::ANALYSIS_STACK` (256 MiB), and the thread pool of the parallel work gets the
+  same stack. The language server runs on that thread too, and its analyses and code actions
+  run on the pool; the threads that handle the protocol keep the platform's default stack, so
+  a many-core host under a limit on virtual memory still starts them. A level takes under
+  2 KiB in a release build (about 10 KiB in a debug build), so the stack holds several times
+  the deepest chain CPython compiles; the platforms map a thread's stack as it is used, so the
+  size costs nothing until a source needs it. A limit on virtual memory (`ulimit -v`) counts
+  every reservation, though, so on Linux the analysis stacks reserve at most half of it: the
+  pool gets fewer threads where the limit holds fewer stacks, and the rest holds the heap, a
+  malloc arena of 64 MiB of address space for each thread, and the language server's protocol
+  threads. A host that refuses the reservation runs them on the platform's default stack after
+  one warning; a host that cannot create the pool's threads at all, or the server's protocol
+  threads, gets an error before the command starts. A command that reads no source
   (`rule`, `version`) starts neither the thread nor the pool. Dropping a parsed module does not
   recurse: the tree is taken apart a node at a time.
 - A `Budget` per owner (a rule run on one function, the summary of one function, the store

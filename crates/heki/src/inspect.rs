@@ -588,7 +588,9 @@ fn build<'p>(
     let contracts =
         heki_rules::contract_roles(cfg, kb, soundness, index, decls, &indexed.selection)?;
     let rel_of = |p: &Path| files.at(p).map_or_else(|| path_text(p), |f| f.rel.clone());
-    let text_of = |p: &Path| files.at(p).map(|f| f.source.clone());
+    let by_path = &files.by_path;
+    let text_of = |p: &Path| by_path.get(p).map(|f| f.source.clone());
+    let texts = heki_rules::RunTexts::new(&text_of);
     let root = canonical(&env.root).unwrap_or_else(|_| env.root.clone());
     let inputs = InspectInputs {
         index,
@@ -599,7 +601,7 @@ fn build<'p>(
         ownership: heki_rules::declares_ownership(&env.cfg),
         units: &units,
         rel_of: &rel_of,
-        text_of: &text_of,
+        texts: &texts,
         reports,
         contracts: &contracts,
         errors: errors.to_vec(),

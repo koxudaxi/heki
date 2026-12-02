@@ -566,3 +566,61 @@ fn files_with_cr_or_crlf_line_breaks_get_the_fixes_of_lf_files_in_their_own_line
         assert_eq!(run_python(&p.dir, file), before, "{file}");
     }
 }
+
+/// A file name with bytes outside UTF-8 is written in Git's quoted form with octal escapes, so
+/// that `git apply` edits that file and no other.
+#[cfg(target_os = "linux")]
+#[test]
+fn diff_header_quotes_a_name_that_is_not_utf8() {
+    use std::io::Write as _;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let p = Project::new("fix_diff_raw_name");
+    let name = std::ffi::OsStr::from_bytes(b"f\xff\xfe.py");
+    let src = "def f(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
+    std::fs::write(p.dir.join(name), src).unwrap();
+    // The name `U+FFFD` replacement characters would give: a different file.
+    let lossy = p.dir.join("f\u{fffd}\u{fffd}.py");
+    std::fs::write(&lossy, src).unwrap();
+    let out = common::heki_command()
+        .args(["check", "--diff", "--no-cache"])
+        .arg(name)
+        .current_dir(&p.dir)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let header = b"--- \"a/f\\377\\376.py\"\n+++ \"b/f\\377\\376.py\"\n";
+    assert!(
+        out.stdout.starts_with(header),
+        "{:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    for args in [&["apply", "--check", "-"][..], &["apply", "-"][..]] {
+        let mut git = std::process::Command::new("git")
+            .args(["-c", "core.autocrlf=false"])
+            .args(args)
+            .current_dir(&p.dir)
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        git.stdin.take().unwrap().write_all(&out.stdout).unwrap();
+        let done = git.wait_with_output().unwrap();
+        assert!(
+            done.status.success(),
+            "{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    }
+    assert!(
+        std::fs::read_to_string(p.dir.join(name))
+            .unwrap()
+            .contains("x.append(i)")
+    );
+    assert_eq!(std::fs::read_to_string(&lossy).unwrap(), src);
+}

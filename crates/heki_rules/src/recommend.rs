@@ -110,6 +110,9 @@ pub struct Request<'a> {
     pub focus: Option<Focus>,
     /// Also apply the exact suggestion groups to the files' text ([`Advice::edited`]).
     pub diff: bool,
+    /// The suggestion groups the output lists and `diff` applies: the analysis is the whole
+    /// project's.
+    pub narrowing: types::Narrowing,
     /// What the advice reads of the disk besides the project.
     pub surroundings: Surroundings,
 }
@@ -384,6 +387,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         all,
         focus,
         diff,
+        narrowing,
         surroundings,
     } = request;
     let Surroundings {
@@ -441,21 +445,15 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let env = &discovery.project.env;
     let declared = crate::declared_contracts(env, &discovery.index, &current)?;
     let unmatched_entries = crate::unmatched_entries(env, &discovery.index, &current)?;
-    // Test code as `relax-async-in-tests` finds it: a test file, or a `test_*` function in any
-    // file.
+    // Test code as `relax-async-in-tests` finds it: the test files.
     let tests: FxHashSet<&Path> = (discovery.project.files.iter())
-        .filter(|f| {
-            let qualnames = f.ir.functions.iter().map(|g| g.qualname.as_str());
-            std::iter::once("")
-                .chain(qualnames)
-                .any(|q| heki_effect::code_kind::is_test_code(q, &f.rel, &env.cfg.test_files))
-        })
+        .filter(|f| heki_effect::code_kind::is_test_module(&f.rel, &env.cfg.test_files))
         .map(|f| f.path.as_path())
         .collect();
     let apart: FxHashSet<&Path> = (discovery.project.files.iter())
         .filter(|f| {
             tests.contains(f.path.as_path())
-                || blind_spots::Code::of(&f.rel, "", &env.cfg.test_files) != blind_spots::Code::Own
+                || blind_spots::Code::of(&f.rel, &env.cfg.test_files) != blind_spots::Code::Own
         })
         .map(|f| f.path.as_path())
         .collect();
@@ -469,7 +467,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     drop((tests, apart));
     // The annotation trial builds its index from the discovery index's files: the discovery
     // index is gone afterwards.
-    let suggestions = types::suggest(&mut discovery, &current, diags, type_checker, shown)?;
+    let mut suggestions = types::suggest(&mut discovery, &current, diags, type_checker, shown)?;
+    suggestions.narrow(&narrowing);
     if suggestions.tried {
         runs.push(Run {
             label: RunLabel::AnnotationTrial,
@@ -675,6 +674,7 @@ fn selection_of(lint: &LintConfig, codes: Vec<String>) -> Result<RuleSelection, 
         extend_select: Vec::new(),
         ignore: Vec::new(),
         heuristic: Some(true),
+        preview: None,
         size_dependent_rewrites: false,
     };
     RuleSelection::resolve(&lint, &selectors)
