@@ -2781,21 +2781,15 @@ impl<'a> Extractor<'a> {
         if !self.cx.runs_on_every_class(self.val(value), name, &callee) {
             return None;
         }
-        // A keyword binds the parameter where no position does, if it names it in every callee
-        // (a `**` mapping could bind it only where no written keyword does).
-        let keyword = || {
-            kwargs.iter().find_map(|(name, v)| {
-                let name = name.as_deref()?;
-                (decls.iter())
-                    .all(|(decl, param)| decl.keyword_param(name) == Some(usize::from(*param)))
-                    .then_some(*v)
-            })
-        };
+        // A keyword binds the parameter if it names it in every callee.
         let holder = match position {
             None => recv?,
-            Some(i) if i < args.len() && star_from.is_none_or(|s| i < usize::from(s)) => args[i],
-            Some(_) if star_from.is_none() => keyword()?,
-            Some(_) => return None,
+            Some(i) => {
+                crate::infer::Passed::new(args, kwargs, star_from).bound_argument(i, |name| {
+                    (decls.iter())
+                        .all(|(decl, param)| decl.keyword_param(name) == Some(usize::from(*param)))
+                })?
+            }
         };
         Some((dst, holder, attr.map(str::to_owned)))
     }

@@ -7,7 +7,11 @@
 # and the reports whose call chain reaches them, and on every regression of a baseline. A
 # configuration file can change any report: the hook passes every TOML file, since a file the
 # configuration includes may have any name, and every stub; naming a configuration file shows every report, and
-# heki passes over the other TOML files. pre-commit appends the files after `args`, so
+# heki passes over the other TOML files. The ignore files (`.hekiignore`, `.gitignore`, `.ignore`,
+# at any directory level) change which files are analyzed, so the hook passes them too and heki
+# shows every report for them. pre-commit selects files by `files` AND `types_or` (see
+# https://pre-commit.com/#creating-new-hooks), and identify tags `.hekiignore` as plain `text`
+# only, so the pattern alone decides here. pre-commit appends the files after `args`, so
 # `--touched` stays the last of `args`.
 - id: heki
   name: heki
@@ -15,8 +19,7 @@
   entry: heki check
   args: [--touched]
   language: python
-  types_or: [python, pyi, toml]
-  files: '\.(py|pyi|toml)$'
+  files: '(\.(py|pyi|toml)|(^|/)\.(hekiignore|gitignore|ignore))$'
   pass_filenames: true
   require_serial: true
   # Warnings do not fail `heki check`, and pre-commit hides the output of a hook that passes.

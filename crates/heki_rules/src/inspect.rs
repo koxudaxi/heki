@@ -9,8 +9,8 @@ mod text;
 pub use text::render_text;
 
 use crate::eff_rules::effect_name;
-use crate::{ContractRoles, DottedPattern, ModuleUnit, has_glob_syntax};
-use heki_ast::{LineIndex, Span};
+use crate::{ContractRoles, DottedPattern, ModuleUnit, RunTexts, has_glob_syntax};
+use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::{
     AttrKeyPath, CallHop, CallSite, CallsByCaller, CellChange, EffectSummary, EntryKey, FuncKey,
@@ -835,8 +835,8 @@ pub struct InspectInputs<'a> {
     pub units: &'a [ModuleUnit<'a>],
     /// The project-relative path of a file.
     pub rel_of: &'a dyn Fn(&Path) -> String,
-    /// The text of a file, for the lines of hops in it.
-    pub text_of: &'a dyn Fn(&Path) -> Option<String>,
+    /// The texts of the files hops and sites are in, each read once.
+    pub texts: &'a RunTexts<'a>,
     /// The diagnostics `heki check` reports in the files of the functions inspected (and with
     /// `callers`, in their callers' files), in its order, each with its baseline status.
     pub reports: Vec<(Diagnostic, Option<&'static str>)>,
@@ -864,25 +864,8 @@ const TYPED_WRITES_NEED: &str =
 const OWNERSHIP_NEEDS: &str =
     "an ownership contract (write-owners, read-owners, effect-boundaries, invalidation)";
 
-/// The lines of the files hops and sites are in, each file's computed once.
-struct Lines<'a> {
-    text_of: &'a dyn Fn(&Path) -> Option<String>,
-    files: RefCell<BTreeMap<PathBuf, Option<LineIndex>>>,
-}
-
-impl Lines<'_> {
-    fn line_col(&self, path: &Path, offset: u32) -> (u32, u32) {
-        let mut files = self.files.borrow_mut();
-        let lines = files
-            .entry(path.to_path_buf())
-            .or_insert_with(|| (self.text_of)(path).map(|text| LineIndex::from_source(&text)));
-        lines.as_ref().map_or((0, 0), |l| l.line_col(offset))
-    }
-}
-
 struct Builder<'a, 'i> {
     inputs: &'a InspectInputs<'i>,
-    lines: Lines<'a>,
     calls: RefCell<CallsByCaller<'i>>,
     /// How many project functions each call site may run, by file, caller, and position,
     /// indexed one file at a time on the first hop into it.
@@ -908,7 +891,7 @@ impl<'i> Builder<'_, 'i> {
     }
 
     fn location(&self, path: &Path, span: Span) -> Location {
-        let (line, column) = self.lines.line_col(path, span.start);
+        let (line, column) = self.inputs.texts.line_col(path, span.start);
         Location {
             path: self.rel(path),
             line,
@@ -941,7 +924,7 @@ impl<'i> Builder<'_, 'i> {
         let candidates = self.candidates_at(&hop.path, &hop.caller, hop.span);
         Hop {
             path: self.rel(&hop.path),
-            line: self.lines.line_col(&hop.path, hop.span.start).0,
+            line: self.inputs.texts.line_col(&hop.path, hop.span.start).0,
             calls: hop.callee.clone(),
             candidates,
         }
@@ -1022,10 +1005,6 @@ impl<'a, 'i> Inspector<'a, 'i> {
         }
         Self(Builder {
             inputs,
-            lines: Lines {
-                text_of: inputs.text_of,
-                files: RefCell::default(),
-            },
             calls: RefCell::new(index.calls_by_caller()),
             candidates: RefCell::default(),
             units: inputs
@@ -1194,7 +1173,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
             ownership: inputs.ownership,
             units: inputs.units,
             rel_of: inputs.rel_of,
-            text_of: inputs.text_of,
+            texts: inputs.texts,
             reports: Vec::new(),
             contracts: inputs.contracts,
             errors: Vec::new(),
@@ -1749,7 +1728,7 @@ fn callers(b: &Builder<'_, '_>, key: &FuncKey, query: &InspectQuery<'_>) -> Foun
                 Some(_) => "through",
                 None => "call",
             };
-            let (line, _) = b.lines.line_col(c.path, call.span.start);
+            let (line, _) = b.inputs.texts.line_col(c.path, call.span.start);
             CallerEntry {
                 fqn: c.caller.fqn(),
                 depth: c.depth,

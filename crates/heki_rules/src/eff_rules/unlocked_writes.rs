@@ -169,7 +169,7 @@ impl GuardedView {
                     continue;
                 }
                 let rel_path = rel_path.get_or_insert_with(|| project::rel_posix(&file.path, root));
-                if code_kind::is_test_code(&key.qualname, rel_path, tests) {
+                if code_kind::is_test_module(rel_path, tests) {
                     continue;
                 }
                 for w in &facts.locked_writes {
@@ -336,7 +336,7 @@ pub(super) fn run(
         }
         let key = CheckContext::key(unit, f);
         if view.is_setup_only(&key)
-            || code_kind::is_test_code(&key.qualname, &unit.input.rel_path, &cx.config.test_files)
+            || code_kind::is_test_module(&unit.input.rel_path, &cx.config.test_files)
         {
             continue;
         }
