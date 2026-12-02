@@ -24,7 +24,7 @@ Commands:
   init         Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
   skill        Experimental: install heki's Agent Skill where a coding agent reads skills
   version      Print the version of this heki, and with `--changelog` what this release changed
-  clean        Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the current directory and below it
+  clean        Remove the cache of `heki check` and `heki recommend` that a run in the current directory uses: the files heki wrote in it, and the folder when nothing else is in it. A folder without heki's `CACHEDIR.TAG` is left as it is
   help         Print this message or the help of the given subcommand(s)
 
 Options:
@@ -713,12 +713,14 @@ Examples:
 ## `heki clean`
 
 ```text
-Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the current directory and below it
+Remove the cache of `heki check` and `heki recommend` that a run in the current directory uses: the files heki wrote in it, and the folder when nothing else is in it. A folder without heki's `CACHEDIR.TAG` is left as it is
 
-Usage: heki clean
+Usage: heki clean [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --config <CONFIG>        Explicit configuration file whose `cache-dir` names the folder: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
+      --cache-dir <CACHE_DIR>  The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the project root) [env: HEKI_CACHE_DIR=]
+  -h, --help                   Print help
 ```
 
 ## `heki skill install`

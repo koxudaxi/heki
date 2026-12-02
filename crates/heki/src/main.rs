@@ -166,9 +166,10 @@ enum Commands {
     /// Print the version of this heki, and with `--changelog` what this release changed.
     #[command(after_long_help = help::VERSION.render())]
     Version(VersionArgs),
-    /// Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the
-    /// current directory and below it.
-    Clean,
+    /// Remove the cache of `heki check` and `heki recommend` that a run in the current directory
+    /// uses: the files heki wrote in it, and the folder when nothing else is in it. A folder
+    /// without heki's `CACHEDIR.TAG` is left as it is.
+    Clean(CleanArgs),
     /// Internal/testing: dump `heki_semantic` scope tree as JSON for CPython `symtable` verification.
     #[command(hide = true)]
     DumpSemantic(DumpSemanticArgs),
@@ -351,10 +352,26 @@ struct CacheArgs {
     /// Read and write no cache: analyze the project again, and keep nothing of the run.
     #[arg(short = 'n', long, env = "HEKI_NO_CACHE")]
     no_cache: bool,
+    #[command(flatten)]
+    dir: CacheDirArgs,
+}
+
+#[derive(Debug, Args)]
+struct CacheDirArgs {
     /// The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the
     /// project root).
     #[arg(long, env = "HEKI_CACHE_DIR", value_name = "CACHE_DIR")]
     cache_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct CleanArgs {
+    /// Explicit configuration file whose `cache-dir` names the folder: a `pyproject.toml` (its
+    /// `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    #[command(flatten)]
+    dir: CacheDirArgs,
 }
 
 #[derive(Debug, Args)]
@@ -809,7 +826,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             command: SkillCommand::Install(args),
         }) => skill::install(&args),
         Commands::Version(args) => version::run(args.changelog),
-        Commands::Clean => cache::clean(),
+        Commands::Clean(args) => cache::clean(&args),
         Commands::DumpSemantic(args) => {
             let (src, parsed) = parse_file(&args.file)?;
             let ver = heki_env::PythonVersion::parse_tag(&args.target_version)

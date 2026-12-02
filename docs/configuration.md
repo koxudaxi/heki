@@ -259,9 +259,14 @@ file's size and time is analyzed. In a run over part of the project, the note na
 imported modules the paths leave out is made from the files on disk at each run.
 
 - `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
-- `heki clean` removes every `.heki_cache` folder in the current directory and below it.
+- `heki clean` removes the cache folder a run in the current directory uses (`--cache-dir`,
+  `HEKI_CACHE_DIR`, `cache-dir` of the configuration or `--config`, else `.heki_cache` in the
+  project root), and only when heki made it. It deletes the results heki wrote there, then the
+  folder when nothing else is in it; any other file stays and is named. A folder without heki's
+  `CACHEDIR.TAG` is left as it is, and no folder is found by its name.
 - A folder heki makes holds a `.gitignore` that ignores its contents and a `CACHEDIR.TAG` for
-  backup tools; a folder that already exists gets neither. Each result is written to a file aside and then renamed into place, so runs at the
+  backup tools that names heki; a folder that already exists gets neither, so `heki clean`
+  leaves it. Each result is written to a file aside and then renamed into place, so runs at the
   same time never read half a result; a damaged result, or one of another heki version, is
   ignored and written again. Each version folder keeps its 8 most recent results.
 - In CI, keep the folder between runs to reuse it, or leave it out: a run without it analyzes
