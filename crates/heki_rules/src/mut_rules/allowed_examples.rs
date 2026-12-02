@@ -15,6 +15,9 @@ use heki_diagnostics::AllowedExample;
 use heki_effect::{EffectSummary, FileSummary, FuncKey, ProjectIndex, SiteRole};
 use heki_env::HekiConfig;
 use heki_semantic::mangling::unmangled;
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -338,61 +341,78 @@ fn last_of(fqn: &str) -> &str {
 /// function with the writes it leaves unannounced. The language server checks the files with
 /// reports of [`EXAMPLE_RULES`] again when it changes.
 pub fn example_digest(owners: &ExampleOwners, index: &ProjectIndex, path: &Path) -> u64 {
-    (index.files.get(path)).map_or(0, |file| digest_of(owners, index, file))
+    (index.files.get(path)).map_or(0, |file| {
+        digest_of(owners, index, file, &mut NamedTargets::default())
+    })
 }
 
-fn digest_of(owners: &ExampleOwners, index: &ProjectIndex, file: &FileSummary) -> u64 {
+/// [`example_digest`] of every file of `index`, from one walk of it.
+pub fn example_digests<'a>(
+    owners: &ExampleOwners,
+    index: &'a ProjectIndex,
+) -> FxHashMap<&'a Path, u64> {
+    (index.files.par_iter())
+        .map_init(NamedTargets::default, |named, (path, file)| {
+            (path.as_path(), digest_of(owners, index, file, named))
+        })
+        .collect()
+}
+
+/// Whether the targets of each kind of owner contract name an attribute or a callee, by name:
+/// the sites of a project access the same names again and again, and a test runs every target
+/// pattern of every contract of its kind.
+#[derive(Default)]
+struct NamedTargets<'a> {
+    written: FxHashMap<&'a str, bool>,
+    read: FxHashMap<&'a str, bool>,
+    called: FxHashMap<&'a str, bool>,
+}
+
+fn named<'a>(seen: &mut FxHashMap<&'a str, bool>, owned: &OwnedNames, name: &'a str) -> bool {
+    *seen.entry(name).or_insert_with(|| owned.names(name))
+}
+
+fn digest_of<'a>(
+    owners: &ExampleOwners,
+    index: &ProjectIndex,
+    file: &'a FileSummary,
+    targets: &mut NamedTargets<'a>,
+) -> u64 {
     let path = file.path.as_path();
-    // A set: another access of one kind changes nothing a report names.
+    let public = |key: &FuncKey| index.file_of(key) == Some(path) && public_function(key);
+    // A set: another access of one kind changes nothing a report names, and the order of the
+    // sites nothing either.
     let mut facts: BTreeSet<u64> = BTreeSet::new();
-    let funcs = file.functions.iter();
-    for (key, s) in
-        funcs.filter(|(key, _)| index.file_of(key) == Some(path) && public_function(key))
-    {
-        let (exempt, writes) = (owners.exempt_writer(key), owners.writers.places(key));
+    for (key, s) in file.functions.iter().filter(|(key, _)| public(key)) {
+        // A place test runs the patterns of every contract of its kind: only for a function
+        // with a site a target names, and once.
+        let exempt = LazyCell::new(|| owners.exempt_writer(key));
+        let writes = LazyCell::new(|| owners.writers.places(key));
         let own_writes = s
             .typed_field_write_sites
             .iter()
             .filter(|w| w.via_chain.is_empty());
-        for w in own_writes.filter(|w| exempt || writes && owners.writers.names(&w.attr)) {
-            facts.insert(fingerprint((
-                key,
-                "write",
-                &w.class_qualname,
-                &w.attr,
-                &w.key,
-                &w.construction,
-            )));
-        }
-        let reads = owners.readers.places(key);
-        for r in s
-            .typed_field_read_sites
-            .iter()
-            .filter(|r| reads && owners.readers.names(&r.attr))
-        {
-            facts.insert(fingerprint((
-                key,
-                "read",
-                &r.class_qualname,
-                &r.attr,
-                r.counts_for_contracts(),
-            )));
-        }
-        let calls = owners.callers.places(key);
-        for site in file.call_sites.iter().filter(|c| calls && &c.caller == key) {
-            let callees = site.project_callees().iter().map(|bc| &bc.callee);
-            let callees: Vec<&FuncKey> = callees.chain(site.declared()).collect();
-            let mut names = callees.iter().map(|k| last_of(&k.qualname));
-            // A subclass of a target class is constructed under a name of its own.
-            if site.constructs.is_some() || names.any(|n| owners.callers.names(n)) {
-                let call = site.role == SiteRole::Call;
+        for w in own_writes {
+            if *exempt || named(&mut targets.written, &owners.writers, &w.attr) && *writes {
                 facts.insert(fingerprint((
                     key,
-                    "call",
-                    call,
-                    &site.constructs,
-                    &callees,
-                    &site.arguments,
+                    "write",
+                    &w.class_qualname,
+                    &w.attr,
+                    &w.key,
+                    &w.construction,
+                )));
+            }
+        }
+        let reads = LazyCell::new(|| owners.readers.places(key));
+        for r in &s.typed_field_read_sites {
+            if named(&mut targets.read, &owners.readers, &r.attr) && *reads {
+                facts.insert(fingerprint((
+                    key,
+                    "read",
+                    &r.class_qualname,
+                    &r.attr,
+                    r.counts_for_contracts(),
                 )));
             }
         }
@@ -416,6 +436,29 @@ fn digest_of(owners: &ExampleOwners, index: &ProjectIndex, file: &FileSummary) -
                 u.contract,
                 &u.class_qualname,
                 &u.attr,
+            )));
+        }
+    }
+    let mut calls: FxHashMap<&FuncKey, bool> = FxHashMap::default();
+    let callers = (file.call_sites.iter())
+        .filter(|c| file.functions.contains_key(&c.caller) && public(&c.caller));
+    for site in callers {
+        let callees = site.project_callees().iter().map(|bc| &bc.callee);
+        let callees: Vec<&FuncKey> = callees.chain(site.declared()).collect();
+        let mut names = callees.iter().map(|k| last_of(&k.qualname));
+        // A subclass of a target class is constructed under a name of its own.
+        if (site.constructs.is_some()
+            || names.any(|n| named(&mut targets.called, &owners.callers, n)))
+            && *(calls.entry(&site.caller)).or_insert_with(|| owners.callers.places(&site.caller))
+        {
+            let call = site.role == SiteRole::Call;
+            facts.insert(fingerprint((
+                &site.caller,
+                "call",
+                call,
+                &site.constructs,
+                &callees,
+                &site.arguments,
             )));
         }
     }

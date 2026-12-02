@@ -959,13 +959,9 @@ pub(crate) fn prepare_import_targets(cx: &CheckContext<'_>, kept: bool) {
         || walks_imports(cx.config, cx.selection)
     {
         (cx.shared_tables().import_targets).get_or_init(|| {
-            let resolve = || ImportGraph::build(cx.index.files.values(), cx.decls).targets();
-            let (targets, reads) = if kept {
-                cx.decls.record(resolve)
-            } else {
-                (resolve(), DeclKeys::default())
-            };
-            (targets, Arc::new(reads))
+            crate::recorded(cx.decls, kept, || {
+                ImportGraph::build(cx.index.files.values(), cx.decls).targets()
+            })
         });
     }
 }

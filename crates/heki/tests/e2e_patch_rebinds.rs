@@ -694,18 +694,23 @@ fn a_test_rebinding_of_a_manager_changes_it_for_test_code_alone() {
     let counted = "from app.models import Stream\n\n\nclass Counted:\n    def count(self) -> int:\n        return 0\n\n\n";
     let check = |name: &str, conftest: &str| {
         let p = Project::new(name);
-        p.write("app/__init__.py", "")
-            .write(
-                "app/models.py",
-                "from django.db import models\n\n\nclass Stream(models.Model):\n    pass\n",
-            )
-            .write("app/use.py", per_item)
-            .write("tests/__init__.py", "")
-            .write("tests/conftest.py", &format!("{counted}{conftest}"))
-            .write(
-                "tests/test_use.py",
-                &per_item.replace("def per_item", "def test_per_item"),
-            );
+        // The reports in the test file are what the test looks at: keep slowdown reports there.
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nrelax-slowdown-in-tests = false\n",
+        )
+        .write("app/__init__.py", "")
+        .write(
+            "app/models.py",
+            "from django.db import models\n\n\nclass Stream(models.Model):\n    pass\n",
+        )
+        .write("app/use.py", per_item)
+        .write("tests/__init__.py", "")
+        .write("tests/conftest.py", &format!("{counted}{conftest}"))
+        .write(
+            "tests/test_use.py",
+            &per_item.replace("def per_item", "def test_per_item"),
+        );
         found_with(&p, &["--select", "EFF103"])
     };
     let production = (

@@ -120,10 +120,12 @@ enum Fact {
 }
 
 impl Fact {
-    fn join(&self, other: &Fact) -> Fact {
+    /// The fact of a value that is either fact, the types joined as `cx` knows the project
+    /// ([`TypeCtx::join`]).
+    fn join(&self, other: &Fact, cx: &TypeCtx<'_>) -> Fact {
         match (self, other) {
             (Fact::Unset, f) | (f, Fact::Unset) => f.clone(),
-            (Fact::Known(a), Fact::Known(b)) => a.join(b).map_or(Fact::Unknown, Fact::Known),
+            (Fact::Known(a), Fact::Known(b)) => cx.join(a, b).map_or(Fact::Unknown, Fact::Known),
             _ => Fact::Unknown,
         }
     }
@@ -1274,7 +1276,7 @@ impl<'a> TypeCtx<'a> {
         let wanted: Vec<_> = (creator.into_iter())
             .flat_map(|creator| self.nesting().stored_for(id, creator))
             .collect();
-        let found = child_cell_stores(child, &inferred.facts, &wanted);
+        let found = child_cell_stores(child, &inferred.facts, &wanted, self);
         let stored = (wanted.iter())
             .map(|(name, (_, there))| {
                 let fact = (found.as_ref())
@@ -1300,6 +1302,7 @@ fn child_cell_stores<'a>(
     child: &'a IrFunction,
     facts: &[Fact],
     wanted: &[(&String, &CellKey)],
+    cx: &TypeCtx<'_>,
 ) -> Answer<FxHashMap<&'a str, Fact>> {
     if wanted.is_empty() {
         return Answer::Known(FxHashMap::default());
@@ -1313,7 +1316,7 @@ fn child_cell_stores<'a>(
                 && names.contains(name.as_str())
             {
                 let slot = joined.entry(name.as_str()).or_insert(Fact::Unset);
-                *slot = slot.join(&facts[value.0 as usize]);
+                *slot = slot.join(&facts[value.0 as usize], cx);
             }
         }
         joined
@@ -1588,14 +1591,14 @@ struct BoundFacts {
 }
 
 impl BoundFacts {
-    fn new(facts: Vec<Fact>) -> Self {
+    fn new(facts: Vec<Fact>, cx: &TypeCtx<'_>) -> Self {
         let width = facts.len().next_power_of_two();
         let unset = facts.iter().filter(|f| **f == Fact::Unset).count();
         let mut nodes = vec![Fact::Unset; width];
         nodes.extend(facts);
         nodes.resize(2 * width, Fact::Unset);
         for node in (1..width).rev() {
-            nodes[node] = nodes[2 * node].join(&nodes[2 * node + 1]);
+            nodes[node] = nodes[2 * node].join(&nodes[2 * node + 1], cx);
         }
         Self {
             nodes,
@@ -1605,7 +1608,7 @@ impl BoundFacts {
     }
 
     /// Replaces fact `i` with `fact`, which is set: a computed value never becomes unset again.
-    fn set(&mut self, i: usize, fact: Fact) {
+    fn set(&mut self, i: usize, fact: Fact, cx: &TypeCtx<'_>) {
         let mut node = self.width + i;
         if self.nodes[node] == Fact::Unset {
             self.unset -= 1;
@@ -1613,7 +1616,7 @@ impl BoundFacts {
         self.nodes[node] = fact;
         while node > 1 {
             node /= 2;
-            self.nodes[node] = self.nodes[2 * node].join(&self.nodes[2 * node + 1]);
+            self.nodes[node] = self.nodes[2 * node].join(&self.nodes[2 * node + 1], cx);
         }
     }
 
@@ -1639,6 +1642,7 @@ impl StoreCells {
         vars: FxHashMap<&str, Vec<VarId>>,
         budget: &Budget,
         fact: impl Fn(VarId) -> Fact,
+        cx: &TypeCtx<'_>,
     ) -> Self {
         // Past the budget the joined fact is what a read sees without a store of its own too.
         budget.take(vars.values().map(Vec::len).sum());
@@ -1648,7 +1652,8 @@ impl StoreCells {
                 out.at.entry(*v).or_default().push((name.to_owned(), i));
             }
             let facts = vars.iter().map(|v| fact(*v)).collect();
-            out.cells.insert(name.to_owned(), BoundFacts::new(facts));
+            out.cells
+                .insert(name.to_owned(), BoundFacts::new(facts, cx));
         }
         out
     }
@@ -1665,10 +1670,10 @@ impl StoreCells {
     }
 
     /// Hands the new fact of `var` to the cells it is stored in.
-    fn set_stored(&mut self, var: VarId, fact: &Fact) {
+    fn set_stored(&mut self, var: VarId, fact: &Fact, cx: &TypeCtx<'_>) {
         for (name, i) in self.at.get(&var).into_iter().flatten() {
             if let Some(cell) = self.cells.get_mut(name) {
-                cell.set(*i, fact.clone());
+                cell.set(*i, fact.clone(), cx);
             }
         }
     }
@@ -1889,7 +1894,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
             }
         }
-        let own_stores = StoreCells::new(store_vars, &budget, |v| self.bound_fact(v));
+        let own_stores = StoreCells::new(store_vars, &budget, |v| self.bound_fact(v), self.cx);
         self.own_stores = own_stores;
         let cell_vars = cell_bindings(f);
         if !cell_vars.is_empty() {
@@ -1899,7 +1904,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             self.bound_at
                 .extend(vars.iter().enumerate().map(|(i, v)| (*v, i)));
             let facts = vars.iter().map(|v| self.bound_fact(*v)).collect();
-            let bound = BoundFacts::new(facts);
+            let bound = BoundFacts::new(facts, self.cx);
             self.own_cells
                 .insert(name.to_owned(), OwnCell { vars, bound });
         }
@@ -1986,7 +1991,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         .incoming
                         .iter()
                         .filter(|(_, v)| *v != phi.dst)
-                        .fold(Fact::Unset, |acc, (_, v)| acc.join(&self.fact(*v)));
+                        .fold(Fact::Unset, |acc, (_, v)| acc.join(&self.fact(*v), self.cx));
                     self.update(phi.dst, fact);
                 }
                 for inst in &block.insts {
@@ -2019,10 +2024,9 @@ impl<'e, 'a> Engine<'e, 'a> {
             .own_cells
             .iter()
             .map(|(name, cell)| {
-                let fact = cell
-                    .vars
-                    .iter()
-                    .fold(Fact::Unset, |acc, v| acc.join(&facts[v.0 as usize]));
+                let fact = cell.vars.iter().fold(Fact::Unset, |acc, v| {
+                    acc.join(&facts[v.0 as usize], self.cx)
+                });
                 (name.clone(), fact)
             })
             .collect();
@@ -2096,7 +2100,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             let mut known = self.child_stored.borrow_mut();
             for (name, fact) in out.stored.iter() {
                 let slot = known.entry(name.clone()).or_insert(Fact::Unset);
-                let joined = slot.join(fact);
+                let joined = slot.join(fact, self.cx);
                 if joined != *slot {
                     *slot = joined;
                     self.child_stored_grew.set(true);
@@ -2146,14 +2150,15 @@ impl<'e, 'a> Engine<'e, 'a> {
             return;
         }
         let fact = self.bound_fact(var);
-        self.own_stores.set_stored(var, &fact);
+        let cx = self.cx;
+        self.own_stores.set_stored(var, &fact, cx);
         let Some(&i) = self.bound_at.get(&var) else {
             return;
         };
         let cell = self.f.var_name(var).and_then(|n| self.own_cells.get_mut(n));
         cell.expect("a variable binds the cell it is named after")
             .bound
-            .set(i, fact);
+            .set(i, fact, cx);
     }
 
     /// What `type(value)` returns for a value of type `t`: the class object of the instance's
@@ -2398,7 +2403,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         if *slot == fact {
             return;
         }
-        let joined = slot.join(&fact);
+        let joined = slot.join(&fact, self.cx);
         if joined != *slot {
             *slot = joined;
             self.changed = true;
@@ -2538,7 +2543,9 @@ impl<'e, 'a> Engine<'e, 'a> {
                     return Ok(self.need(*stored)?.cloned());
                 }
                 let outside = self.cells.get(name).cloned().unwrap_or(Fact::Unknown);
-                return outside.join(&self.own_stores.joined(name)).as_step();
+                return outside
+                    .join(&self.own_stores.joined(name), self.cx)
+                    .as_step();
             }
             InstKind::Import { .. } => cx.import_type(inst.span),
             InstKind::Copy { src, .. } => self.need(*src)?.cloned(),
