@@ -69,7 +69,10 @@ Its premises:
   that they keep nowhere, and the call or property read, and each one whose result those
   functions return, resolves to every function it can run.
   Open for a copy whose class only comes from the copied value's type (R2) when a project
-  subclass may replace the copy or the change, for the result of a function returning such a
+  subclass may replace the copy or the change or keep it (`__new__`, `__setstate__`), for a deep
+  copy (`copy.deepcopy`) of a value whose items heki does not establish as builtin values (a
+  string's, bytes', or a `bytearray`'s are), since a copy hook of an item may keep the copy it
+  finds in the deep copy's `memo`, for the result of a function returning such a
   copy, and when the call may run functions heki does not resolve.
 - **Unnamed**: the object is only the value of the changed expression; nothing reads it but the
   change and, for an augmented item assignment, the item load it starts with.

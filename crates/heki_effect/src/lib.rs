@@ -80,6 +80,7 @@ pub use invalidation::{
     builds_written_object, delegates_to_callers, initializes_own_self, is_initializer,
     reach_across,
 };
+pub use invokes::items_run_no_project_code;
 pub use iterations::{
     BetweenSteps, ContainerChange, ContainerIteration, IteratedContainer, IteratedResult,
     IterationFacts, ResultIteration,
