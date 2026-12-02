@@ -71,9 +71,9 @@ const LOG_LEVELS: &[&str] = &[
 /// Calls that report the exception being handled: its traceback, printed to `stderr`.
 const TRACEBACK_PRINTS: &[&str] = &["traceback.print_exc", "traceback.print_exception"];
 
-/// Whether an `except` clause takes a `RecursionError`.
+/// Whether an `except` clause takes the exception a rule asks about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Takes {
+pub(super) enum Takes {
     Yes,
     No,
     /// Its classes are not all known (a name bound to a tuple, a name from outside the project
@@ -244,7 +244,9 @@ impl<'f> Handlers<'f> {
                 let takes = if is_star_clause(source, clause.span) {
                     Takes::Unknown
                 } else {
-                    takes_recursion_error(shape, tcx, decls, clause)
+                    clause_takes(shape, tcx, decls, clause, |_, fqn| {
+                        fqn.map_or(Takes::Unknown, |fqn| class_takes(decls, fqn))
+                    })
                 };
                 match takes {
                     Takes::Yes => {
@@ -347,17 +349,21 @@ pub(super) fn is_star_clause(source: &str, span: Span) -> bool {
         .is_some_and(|rest| rest.trim_start().starts_with('*'))
 }
 
-/// Whether the clause takes a `RecursionError`: a bare `except`, or classes the module's names
-/// give (a tuple display of them included).
-fn takes_recursion_error(
+/// Whether the clause takes the exception a rule asks about: a bare `except` takes it, and
+/// otherwise the classes the clause names (a tuple display of them included) are asked one by one
+/// through `of_class`, given a class's value and the fqn it names ([`class_named`]). `Yes` for
+/// one class decides the clause; `Unknown` for one makes it unknown unless another takes it.
+pub(super) fn clause_takes(
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
     decls: &ProjectDecls,
     clause: &Clause<'_>,
+    of_class: impl Fn(VarId, Option<&str>) -> Takes,
 ) -> Takes {
     if clause.types.is_empty() {
         return Takes::Yes;
     }
+    // A name the clause reads without an instruction (a parameter) is of no class heki knows.
     let Some(root) = type_expression(shape.f, clause.test) else {
         return Takes::Unknown;
     };
@@ -372,10 +378,10 @@ fn takes_recursion_error(
     let mut takes = Takes::No;
     for class in classes {
         let fqn = class_named(shape, tcx, decls, clause.test, class);
-        match fqn.map(|fqn| class_takes(decls, &fqn)) {
-            Some(Takes::Yes) => return Takes::Yes,
-            Some(Takes::No) => {}
-            Some(Takes::Unknown) | None => takes = Takes::Unknown,
+        match of_class(class, fqn.as_deref()) {
+            Takes::Yes => return Takes::Yes,
+            Takes::No => {}
+            Takes::Unknown => takes = Takes::Unknown,
         }
     }
     takes

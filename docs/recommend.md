@@ -255,11 +255,13 @@ Candidates are drawn from what the code does, never from names:
   `__init__.py` yet. A scope has at least three functions. A package holding test code names its
   other modules one by one, not by a wildcard. A module each function of which reaches code heki
   does not see (a facade over a native extension, for one) does not qualify: nothing heki saw
-  would back the wall.
+  would back the wall. A boundary is proposed only around code an event loop runs: a scope none of
+  whose functions is an `async def`, or runs on the thread of one, gets no candidate, and the
+  output says how many modules were left out for that reason.
 
 No candidate is drawn from a module holding test code, as `relax-async-in-tests` finds it: a
 test file (Django's `tests.py` and the files the project's pytest `python_files` setting names
-included, below `testpaths` when it is set), or a file defining a `test_*` function or method, nor from examples and documentation code or vendored code (as "What heki
+included, below `testpaths` when it is set), nor from examples and documentation code or vendored code (as "What heki
 cannot see" finds them): none of them is the program's code. Its classes get no ownership
 contract and its functions no boundary. Nor
 is one drawn from a module whose name, taken from its path, has a character a pattern cannot
@@ -305,7 +307,8 @@ Every candidate carries the caveat that accesses inside code heki cannot follow 
 ### Blocks and class patterns
 
 The kept candidates of one kind whose entries set the same keys but `name` and `targets` (or
-`scopes`) are one block: its targets are theirs, and its trial their reports, each once. A
+`scopes`) are one block, whatever their confidence (the block sets `unresolved = "report"` only
+when every candidate in it does, and `"ignore"` otherwise): its targets are theirs, and its trial their reports, each once. A
 contract reports every access of one of its targets that it does not allow, whichever target it
 is, so the block reports what its candidates do. A block's confidence is the lowest of its
 candidates', and it is named after its one target or scope, or else after what accesses its
@@ -422,9 +425,8 @@ $ heki recommend app
 heki recommend (experimental) on .: 4 file(s), 13 function(s)
 
 1. Quickest safety win: fix EFF101 at app/api.py:5 (get_user), the one exact report of a bug shown now, through 4 place(s): heki check app (Reports now)
-2. Smallest wall for a coding agent: the effect-boundaries table "app.report without blocking calls" (medium): 3 function(s) of app.report reach no blocking call heki sees; with fail = true, heki check fails on an edit that makes one reach a blocking call (Contract candidates; the table is in the keys at the end)
-3. Types to apply: 2 exact group(s) of read-only parameters whose annotation can say so; heki recommend app --focus types --diff | git apply adds them (Types the code already keeps)
-4. Biggest blind spot: 1 call(s) of 1 library name(s) without a catalog entry, which heki takes to have no effect, such as stripe.Charge.create; an [[tool.heki.ecosystem]] entry for a name whose effects you know removes it (What heki cannot see)
+2. Types to apply: 2 exact group(s) of read-only parameters whose annotation can say so; heki recommend app --focus types --diff | git apply adds them (Types the code already keeps)
+3. Biggest blind spot: 1 call(s) of 1 library name(s) without a catalog entry, which heki takes to have no effect, such as stripe.Charge.create; an [[tool.heki.ecosystem]] entry for a name whose effects you know removes it (What heki cannot see)
 
 Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld, 4 heuristic rule(s) off
 
@@ -435,7 +437,7 @@ Types the code already keeps
     app/report.py:9  average(rows)          list[int] -> Sequence[int]  public
   Each group states that the parameter itself is never changed, in its function and in every function it is handed to, and that it does not leave them. The edits of a group go together; --output-format json has them.
   After the edit, a type checker reports a change of the parameter in the function and handing it to a `list`, `dict`, or `set` parameter; MUT110 (exact, on) reports handing it to a function without annotations that changes it.
-  public: a name without a leading underscore along it; callers, overriders, and implementers outside the checked files are not known
+  public: a name without a leading underscore along it (a special method is as public as its class); callers, overriders, and implementers outside the checked files are not known
   To apply the exact groups: heki recommend app --focus types --diff | git apply
 
 Rules worth enabling here
@@ -452,10 +454,7 @@ What heki cannot see (no report either way)
   if it waits, if it sends a query: what heki check would print if the call waited on the network or sent a database query; a trial, not a fact (Notes)
 
 Contract candidates
-  effect-boundaries  app.report  medium
-    3 function(s) in 1 module(s) reach no blocking call heki sees
-    trial: EFF201 0
-  For every block, accesses inside code heki cannot follow (unresolved calls, libraries without a catalog) are not seen.
+  None here.
 
 What keeps reports heuristic
   1 heuristic report(s) of exact claims: OPT110 1
@@ -472,16 +471,11 @@ Notes
   - 1 Python file(s) below the project root were not analyzed (tests/test_users.py): heki takes the analyzed files as the whole project, so what it says about callers, readers, and writers holds for those files only.
   - heki check fails on 1 report(s) shown now (exit code 1): a Ratchet baseline records them, so that it fails only on new ones (`heki check --baseline heki-baseline.toml --update-baseline`, then `baseline = "heki-baseline.toml"` in the configuration).
   - "if it waits" and "if it sends a query" come from a trial run that gives each library name tried a catalog entry with `effects = ["blocking_net", "db_query"]`: what `heki check` would print if the call waited on the network or sent a database query. heki cannot see what these calls do, so no entry for them is in the block; add one in `[[tool.heki.ecosystem]]` if you know.
-  - the contract candidates are invariants the code keeps today, not architectural intent: adopt only the boundaries you intend to keep, give each an actionable `message`, and set `fail = true` on each kept table so that its reports fail `heki check`; consider a CODEOWNERS-protected heki.toml, and put the legacy violations of a stricter wall in a Ratchet baseline, not in an `allowed-*` list.
+  - 1 module(s) reach no blocking call but no `async def` runs their code, so no effect-boundaries contract forbidding blocking calls is proposed for them
 
 pyproject.toml: keys to add or change
   [tool.heki.lint]
   extend-select = ["MUT106"]  # adds MUT106
-
-  [[tool.heki.effect-boundaries]]
-  name = "app.report without blocking calls"
-  scopes = ["app.report:*"]
-  forbid = ["blocking"]
 ```
 
 <!-- End of the generated report. -->
@@ -575,6 +569,13 @@ still writes nothing and exits with `0` (`2` when a file cannot be read or parse
 the groups goes to standard error. Run the project's formatter and type checker afterwards, as
 after any `heki check --fix`.
 
+`--only-path <glob>` (repeatable) and `--only-private` narrow what the section, the text, the
+JSON `suggestions.groups` and `--diff` show, while the analysis stays whole-project. A group
+stays when every file it edits matches a glob (the path as the report writes it, or any
+directory above it) and, with `--only-private`, when none of its labels is `public`. A
+special method of a public class, `__init__` for one, counts as public. The groups left out
+are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`).
+
 ## JSON output
 
 `--output-format json` prints one object, described by the JSON Schema at
@@ -597,7 +598,7 @@ changes meaning.
 | `contracts` | each block the configuration block declares, the first 3 of each kind (`--all`: every one): its kind, its targets (or the packages and modules of its scopes), the candidates it stands for, its entry, confidence, evidence, what the trial reported for its candidates, the class patterns tried with what the pattern trial reported and whether the block names them, and caveats |
 | `contracts_not_shown` | per kind, the blocks past the first 3 and the candidates they stand for |
 | `contract_blockers` | the sites of accesses heki cannot tie to a class that keep blocks at `unresolved = "ignore"`: how many, the first 5 (`--all`: 50) with the rule, path, line, function, the report as `heki check` writes it, and the candidates and blocks each holds back, and whether the list is cut |
-| `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
+| `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |
 | `contracts_not_tried` | per kind, the candidates past the trial's places (32 of each kind, the configuration's own `write-owners` contracts taking `write-owners` places), which no trial declared |
 | `unmatched_entries` | each entry of "Contract entries that match nothing": the contracts' kind, the key, the entry, the contracts holding it (a name, or `#` and its position), what it names none of, the existing names like it, the names a `{...}` group of it lists that name nothing (`alternatives`, when it lists several), and `named_at_run_time` when its class family gets attributes named at run time (only with `unmatched-contract-entries = "error"`) |

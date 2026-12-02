@@ -26,7 +26,7 @@ $ heki check --fix --unsafe-fixes                # also the unsafe fixes
 - `--include-size-dependent` runs the size-dependent rules with a rewrite (`OPT110`, `OPT111`,
   `OPT120`, `OPT121`, `OPT130`; not `OPT103`, which has no rewrite), as if `extend-select`
   named them. The flag alone changes no file: with `--fix` it applies their proven
-  rewrites in every function (with `--diff`, it shows them), also over a loop whose trip count
+  rewrites in every function outside test code, which `relax-slowdown-in-tests = false` includes (with `--diff`, it shows them), also over a loop whose trip count
   the data does not decide. After the fixes, the run lists their reports it could not rewrite, each with the obligation that
   blocks it.
 - An unsafe fix may change what the program does, and applies only with `--unsafe-fixes`. One
@@ -34,6 +34,10 @@ $ heki check --fix --unsafe-fixes                # also the unsafe fixes
   target replaces the `object()` sentinel with `sentinel("NAME")`, whose type, repr, and
   pickling differ ([Fix safety](rules/sentinel-lost-in-deepcopy.md#fix-safety)).
 - `--diff` takes the same flags as `--fix` and writes nothing.
+- With a [Ratchet baseline](adoption.md#ratchet-baselines), `--fix` and `--diff` work from the
+  reports `heki check` shows: a report the baseline holds is left as it is, and a regression has
+  its fix applied. A baseline that cannot be read stops the run (exit code 2) before any file is
+  written.
 - With `--touched`, or files given as paths, `--fix` and `--diff` rewrite only those files. A
   shown report in another file (one whose call chain reaches a touched file) keeps its fix, and
   the run says how many it left: a pre-commit hook never rewrites a file the commit left alone.

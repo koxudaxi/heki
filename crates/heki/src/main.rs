@@ -35,7 +35,7 @@ use heki_rules::experimental::{
 };
 use heki_rules::precision::{self, Certification, Measurement};
 use heki_rules::project::{FileError, Project, ProjectOptions};
-use heki_rules::{Activation, CORE_RULES, RuleMeta, find_rule};
+use heki_rules::{Activation, CORE_RULES, RuleMeta, Stage, find_rule};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -166,9 +166,10 @@ enum Commands {
     /// Print the version of this heki, and with `--changelog` what this release changed.
     #[command(after_long_help = help::VERSION.render())]
     Version(VersionArgs),
-    /// Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the
-    /// current directory and below it.
-    Clean,
+    /// Remove the cache of `heki check` and `heki recommend` that a run in the current directory
+    /// uses: the files heki wrote in it, and the folder when nothing else is in it. A folder
+    /// without heki's `CACHEDIR.TAG` is left as it is.
+    Clean(CleanArgs),
     /// Internal/testing: dump `heki_semantic` scope tree as JSON for CPython `symtable` verification.
     #[command(hide = true)]
     DumpSemantic(DumpSemanticArgs),
@@ -225,7 +226,7 @@ struct CheckArgs {
     /// before the option). With a baseline, every Ratchet regression is shown, wherever it is;
     /// without one, a note counts the diagnostics that would fail the run and are not shown. A
     /// configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the
-    /// baseline) shows every diagnostic. Another TOML file is passed over, and another path that
+    /// `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that
     /// is not an analyzed file is named in a warning (an error with `--unmatched-paths error`).
     #[arg(
         long,
@@ -242,8 +243,9 @@ struct CheckArgs {
     #[arg(long, value_enum)]
     fail_on: Option<SeverityArg>,
     /// What to do with a path given to report on (`--touched`, a file among PATHS) that names no
-    /// analyzed file: `warning` (the default) names it and goes on, `error` stops the run with
-    /// exit code 2 before it reports or rewrites anything (`lint.unmatched-paths`).
+    /// analyzed file, or a directory among PATHS with no analyzed file below it: `warning` (the
+    /// default) names it and goes on, `error` stops the run with exit code 2 before it reports or
+    /// rewrites anything (`lint.unmatched-paths`).
     #[arg(long, value_enum, value_name = "SEVERITY")]
     unmatched_paths: Option<SeverityArg>,
     /// Output format: `full`, or `github` in GitHub Actions (`GITHUB_ACTIONS=true`);
@@ -325,7 +327,7 @@ struct AnalysisArgs {
     #[arg(long, value_delimiter = ',')]
     ignore: Vec<String>,
     #[command(flatten)]
-    heuristic: HeuristicArgs,
+    modes: RuleModeArgs,
     /// Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file
     /// with the keys at its top level, like `heki.toml`.
     #[arg(long)]
@@ -350,10 +352,26 @@ struct CacheArgs {
     /// Read and write no cache: analyze the project again, and keep nothing of the run.
     #[arg(short = 'n', long, env = "HEKI_NO_CACHE")]
     no_cache: bool,
+    #[command(flatten)]
+    dir: CacheDirArgs,
+}
+
+#[derive(Debug, Args)]
+struct CacheDirArgs {
     /// The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the
     /// project root).
     #[arg(long, env = "HEKI_CACHE_DIR", value_name = "CACHE_DIR")]
     cache_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct CleanArgs {
+    /// Explicit configuration file whose `cache-dir` names the folder: a `pyproject.toml` (its
+    /// `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    #[command(flatten)]
+    dir: CacheDirArgs,
 }
 
 #[derive(Debug, Args)]
@@ -418,6 +436,16 @@ struct RecommendArgs {
         conflicts_with_all = ["all", "output_format", "output_format_json_schema"]
     )]
     diff: bool,
+    /// List, and with `--diff` apply, only the suggestion groups whose every file matches this
+    /// glob or lies in a directory it matches, the path as the report writes it. Repeatable. The
+    /// analysis is still the whole project's.
+    #[arg(long, value_name = "GLOB", value_parser = recommend::only_path)]
+    only_path: Vec<heki_env::glob::AnyGlob>,
+    /// List, and with `--diff` apply, only the suggestion groups of private functions: a leading
+    /// underscore on the function, an enclosing class, or a module along its name (a special
+    /// method such as `__init__` is as public as its class).
+    #[arg(long)]
+    only_private: bool,
     #[command(flatten)]
     analysis: AnalysisArgs,
     #[command(flatten)]
@@ -449,6 +477,11 @@ struct InitArgs {
     /// Do not write a baseline.
     #[arg(long, overrides_with = "baseline")]
     no_baseline: bool,
+    /// Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is
+    /// broken on purpose. Without it `heki init` lists them as files to repair and keeps checking
+    /// them; `heki check` then ends with exit code 2 until they are repaired or excluded.
+    #[arg(long)]
+    exclude_unparseable: bool,
     /// Install the Agent Skill into the project for this coding agent, as `heki skill install`
     /// does; give it twice for both.
     #[arg(long, value_enum, value_name = "AGENT")]
@@ -487,12 +520,13 @@ struct ServerArgs {
     #[arg(long, default_value_t = true)]
     stdio: bool,
     #[command(flatten)]
-    heuristic: HeuristicArgs,
+    modes: RuleModeArgs,
 }
 
-/// `--heuristic` / `--no-heuristic`, over `lint.heuristic`; the last one given wins.
+/// `--heuristic` / `--no-heuristic` over `lint.heuristic`, and `--preview` / `--no-preview` over
+/// `lint.preview`; of each pair, the last one given wins.
 #[derive(Debug, Args)]
-struct HeuristicArgs {
+struct RuleModeArgs {
     /// Also run the heuristic rules, whose reports can be wrong about the code, by default and
     /// for every prefix and `ALL` (`lint.heuristic = true`).
     #[arg(long, overrides_with = "no_heuristic")]
@@ -500,12 +534,33 @@ struct HeuristicArgs {
     /// Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`).
     #[arg(long, overrides_with = "heuristic")]
     no_heuristic: bool,
+    /// Also run the preview rules, candidates for the default set, as the rules on by default
+    /// run (`lint.preview = true`).
+    #[arg(long, overrides_with = "no_preview")]
+    preview: bool,
+    /// Run no preview rule, even when its code or name is selected (`lint.preview = false`).
+    #[arg(long, overrides_with = "preview")]
+    no_preview: bool,
 }
 
-impl HeuristicArgs {
-    /// `None`: the configuration decides.
-    fn value(&self) -> Option<bool> {
+impl RuleModeArgs {
+    /// `lint.heuristic` from the command line; `None`: the configuration decides.
+    fn heuristic(&self) -> Option<bool> {
         on_off(self.heuristic, self.no_heuristic)
+    }
+
+    /// `lint.preview` from the command line; `None`: the configuration decides.
+    fn preview(&self) -> Option<bool> {
+        on_off(self.preview, self.no_preview)
+    }
+
+    /// The options that give the same values again (`--heuristic`, `--no-preview`).
+    fn words(&self) -> impl Iterator<Item = String> {
+        [("heuristic", self.heuristic()), ("preview", self.preview())]
+            .into_iter()
+            .filter_map(|(name, on)| {
+                on.map(|on| format!("--{}{name}", if on { "" } else { "no-" }))
+            })
     }
 }
 
@@ -534,6 +589,9 @@ struct RuleRecord {
     rule: &'static RuleMeta,
     /// Whether the rule runs with no configuration.
     default_enabled: bool,
+    /// `stable`; `preview`, a candidate for the default set that runs only with `lint.preview`;
+    /// or `experimental`, whose behavior may still change.
+    stage: Stage,
     /// What a heuristic rule's reports mean and how the rule is selected; none for an exact
     /// rule.
     heuristic_note: Option<String>,
@@ -555,7 +613,8 @@ impl RuleRecord {
     fn new(rule: &'static RuleMeta) -> Self {
         Self {
             rule,
-            default_enabled: rule.runs_unnamed(false),
+            default_enabled: rule.runs_unnamed(false, false),
+            stage: rule.stage(),
             heuristic_note: rule.heuristic_note(),
             experimental: experimental_rule(rule.code),
             default_severity: rule.default_severity(),
@@ -570,10 +629,9 @@ impl RuleRecord {
 /// rule that would be on once exact.
 fn activation_word(rule: &RuleMeta) -> &'static str {
     match rule.activation {
-        Activation::Default if rule.runs_unnamed(false) => "on",
+        Activation::Default if rule.runs_unnamed(false, false) => "on",
         Activation::Default => "off",
-        Activation::OptIn => "opt-in",
-        Activation::Contract => "contract",
+        other => other.word(),
     }
 }
 
@@ -698,7 +756,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Check(args) => check::run(&args),
         Commands::Server(args) => {
             let selectors = heki_lsp::Selectors {
-                heuristic: args.heuristic.value(),
+                heuristic: args.modes.heuristic(),
+                preview: args.modes.preview(),
                 ..heki_lsp::Selectors::default()
             };
             Ok(if heki_lsp::run_stdio(selectors)? {
@@ -765,7 +824,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             command: SkillCommand::Install(args),
         }) => skill::install(&args),
         Commands::Version(args) => version::run(args.changelog),
-        Commands::Clean => cache::clean(),
+        Commands::Clean(args) => cache::clean(&args),
         Commands::DumpSemantic(args) => {
             let (src, parsed) = parse_file(&args.file)?;
             let ver = heki_env::PythonVersion::parse_tag(&args.target_version)
@@ -1063,6 +1122,7 @@ mod tests {
             (Certainty::Heuristic, Activation::Default, "off"),
             (Certainty::Heuristic, Activation::OptIn, "opt-in"),
             (Certainty::Heuristic, Activation::Contract, "contract"),
+            (Certainty::Exact, Activation::Preview, "preview"),
         ] {
             assert_eq!(activation_word(&rule(certainty, activation)), word);
         }
