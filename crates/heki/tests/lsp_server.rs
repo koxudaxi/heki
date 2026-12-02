@@ -7,6 +7,8 @@ mod common;
 use common::Project;
 use common::lsp::{Lsp, codes, uri, uri_in};
 use serde_json::{Value, json};
+use std::path::Path;
+use std::process::Command;
 
 const UTIL: &str = "def helper():\n    return 1\n";
 const API: &str = "from pkg.util import helper\n\n\nasync def handler():\n    helper()\n\n\ndef build(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
@@ -1128,29 +1130,57 @@ fn lsp_watches_the_included_files_wherever_they_are() {
 }
 
 #[test]
-fn lsp_warns_about_the_workspace_folders_it_does_not_check() {
+fn lsp_a_file_of_nested_workspace_folders_shows_the_inner_folders_diagnostics() {
     let p = Project::new("lsp_folders");
-    p.write("a.py", "x = 1\n");
+    let handler = "from util import helper\n\n\nasync def handler():\n    helper()\n";
+    // The outer project resolves `util` from the inner folder's module; the inner folder is a
+    // project of its own (its configuration file), where `util` is no module.
+    p.write("util.py", UTIL)
+        .write("inner/heki.toml", "")
+        .write("inner/m.py", handler);
+    let inner = p.dir.join("inner");
+    let m = uri(&inner.join("m.py"));
     let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
     lsp.request(
         "initialize",
         json!({
             "processId": null,
             "workspaceFolders": [
-                {"uri": uri(&p.dir), "name": "first"},
-                {"uri": uri(&p.dir), "name": "second"},
-                {"uri": uri(&p.dir), "name": "third"},
+                {"uri": uri(&p.dir), "name": "outer"},
+                {"uri": uri(&inner), "name": "inner"},
+                {"uri": uri(&p.dir), "name": "outer again"},
             ],
             "capabilities": {},
         }),
     );
     lsp.notify("initialized", json!({}));
-    let shown = lsp.wait("the warning about the folders", |m| {
-        m["method"] == "window/showMessage"
-    });
-    assert_eq!(shown["params"]["type"], 2);
-    let message = shown["params"]["message"].as_str().unwrap();
-    assert!(message.ends_with("second, third"), "{message}");
+    lsp.ready();
+    lsp.open(&m, handler);
+    lsp.diagnostics(&m, <[Value]>::is_empty);
+    // The helper starts blocking: the outer project re-analyzes the inner file, which still
+    // shows what the inner project finds.
+    let blocking = "import time\n\n\ndef helper():\n    time.sleep(1)\n";
+    p.write("util.py", blocking);
+    lsp.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri(&p.dir.join("util.py")), "type": 2}]}),
+    );
+    let stats = lsp.settle();
+    assert_eq!(stats["dependent_reanalyses"], 1, "{stats}");
+    assert_eq!(lsp.latest[&m], Vec::<Value>::new(), "{stats}");
+    let check = |dir: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_heki"))
+            .args(["check", "--output-format", "concise"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (out.status.code(), text(out.stdout), text(out.stderr))
+    };
+    let (code, out, err) = check(&p.dir);
+    assert!(code == Some(1) && out.contains("EFF101"), "{out}{err}");
+    let (code, out, err) = check(&inner);
+    assert!(code == Some(0) && !out.contains("EFF101"), "{out}{err}");
     lsp.stop(true);
 }
 
