@@ -139,8 +139,14 @@ impl Lsp {
         stdin.flush().unwrap();
     }
 
-    /// `shutdown` + `exit`; `close` also closes stdin like an editor does.
+    /// `shutdown` + `exit` once the server is idle ([`Lsp::settle`]); `close` also closes stdin
+    /// like an editor does.
     pub fn stop(mut self, close: bool) {
+        // The server exits without waiting for an analysis in flight, and an instrumented build
+        // writes its coverage counters at that moment, some of them already counting the
+        // analysis and some not yet. A line counted as the difference of two counters is then
+        // off by one in the merged profiles: a line one test reaches once can show as uncovered.
+        self.settle();
         assert_eq!(self.request("shutdown", Value::Null), Value::Null);
         self.notify("exit", Value::Null);
         if close {
