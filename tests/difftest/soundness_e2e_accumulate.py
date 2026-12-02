@@ -117,6 +117,15 @@ def merge_unknown_mapping(items, other):
 def merge_constant_keys(items):
     """Builtin keys, and the later entry reads a local name: `update` inserts them alike."""
     d = {}
+    for i in range(len(items)):
+        j = i + 1
+        d = {**d, "lo": i, "hi": j}
+    return d
+
+
+def merge_unknown_values(items):
+    """`update` releases the values it replaces in its own order, the copy in the old order."""
+    d = {}
     for i in items:
         j = -i
         d = {**d, "lo": i, "hi": j}
@@ -125,12 +134,20 @@ def merge_constant_keys(items):
 
 def key_not_simple_text(items):
     d = {}
-    for k in items:
+    for k in range(len(items)):
         d = {**d, (k): 1}
     return d
 
 
 def constant_key(items):
+    d = dict()
+    for v in items:
+        d = {**d, 0: v}
+    return d
+
+
+def none_key(items):
+    """`None` is no kind the analysis tracks: the copy may compare it with keys of any kind."""
     d = {}
     for v in items:
         d = {**d, None: v}
@@ -141,6 +158,95 @@ def parameter_key(items, key):
     d = {}
     for v in items:
         d = {**d, key: v}
+    return d
+
+
+def key_set_by_setdefault(items, key):
+    d = {}
+    d.setdefault(key, 0)
+    for v in items:
+        d = {**d, "k": v}
+    return d
+
+
+def keys_left_by_pop_and_clear(items):
+    """`.pop` and `.clear` only remove entries: the keys stay `int` values."""
+    d = {0: 0, 1: 1}
+    d.pop(1)
+    d.clear()
+    for k in range(len(items)):
+        d = {**d, k: 1}
+    return d
+
+
+def keys_copied_and_updated(items):
+    """`.copy()` and `.update` of an exact dict keep the `int` keys known."""
+    base = {0: 0}
+    d = base.copy()
+    d.update({1: 1})
+    for k in range(len(items)):
+        d = {**d, k: 1}
+    return d
+
+
+def key_copied_from_changed_dict(items, key):
+    base = {0: 0}
+    base[key] = 1
+    d = base.copy()
+    for k in range(len(items)):
+        d = {**d, k: 1}
+    return d
+
+
+def key_updated_from_dict(items, key):
+    d = {0: 0}
+    d.update({key: 1})
+    for k in range(len(items)):
+        d = {**d, k: 1}
+    return d
+
+
+def key_stored_through_alias(items, key):
+    d = {}
+    e = d
+    e[key] = 1
+    for v in items:
+        d = {**d, "k": v}
+    return d
+
+
+def key_merged_in_place(items, key):
+    d = {}
+    d |= {key: 1}
+    for v in items:
+        d = d | {"k": v}
+    return d
+
+
+def keys_of_merged_dict(items, key):
+    d = {}
+    other = {"a": 1}
+    other[key] = 2
+    for v in items:
+        d = {**d, **other}
+    return d
+
+
+def values_of_merged_dict(items):
+    d = {}
+    other = {"a": 1}
+    other["b"] = items
+    for v in items:
+        d = d | other
+    return d
+
+
+def scalar_values_of_merged_dict(items):
+    d = {}
+    other = {"a": 1}
+    other["b"] = 2.5
+    for v in items:
+        d = d | other
     return d
 
 
@@ -157,7 +263,7 @@ def conditional_key(items):
 
 def dict_or(items):
     d = {}
-    for k in items:
+    for k in range(len(items)):
         d = d | {k: 1}
     return d
 
@@ -170,9 +276,9 @@ def set_or_list(items):
     return s
 
 
-def set_or_parenthesized(items):
+def set_or_parenthesized(n):
     s = set()
-    for g in items:
+    for g in range(n):
         s = (s | {g})
     return len(s)
 
@@ -385,10 +491,10 @@ def local_holder(n):
     return holder.text
 
 
-def set_or_built(items):
+def set_or_built(n):
     """The right operand is built by a call: `|=` inserts its elements in the same order."""
     s = set()
-    for g in items:
+    for g in range(n):
         s = s | set([g, -g])
     return len(s), -1 in s
 
@@ -411,10 +517,10 @@ class Encoder:
 # OPT102 on a set: `s |= t` grows the set in place, `s | t` builds a new one, and
 # the two can iterate in different orders
 # ==============================================================================
-def set_only_tested(items):
+def set_only_tested(n):
     """`in`, `len`, truthiness, `==` with a set, and `del` never see the order."""
     s = set()
-    for g in items:
+    for g in range(n):
         s = s | {g}
     facts = (len(s), bool(s), not s, s == {0, 1}, s != {2})
     hits = 0
@@ -429,11 +535,11 @@ def set_only_tested(items):
     return facts, hits
 
 
-def set_tested_in_loop(items):
+def set_tested_in_loop(n):
     """A de-duplicating loop tests the set while it grows."""
     seen = set()
     out = []
-    for g in items:
+    for g in range(n):
         if g % 3 in seen:
             continue
         seen = seen | {g % 3}
@@ -441,10 +547,10 @@ def set_tested_in_loop(items):
     return out
 
 
-def set_two_writes(items):
+def set_two_writes(n):
     """Two accumulations and set operators on exact sets: every value is only tested."""
     s = set()
-    for g in items:
+    for g in range(n):
         if g % 2:
             s = s | {g}
         else:
@@ -453,6 +559,85 @@ def set_two_writes(items):
     both = s & {1, -2}
     return len(s), len(both), 1 in s
 
+
+
+def set_of_strings():
+    """`str` elements: comparing two runs no code."""
+    s = set()
+    for name in ("a", "b", "a"):
+        s = s | {name}
+    return len(s), "a" in s
+
+
+def set_of_parameter_elements(items):
+    """Elements of unknown kinds: `s | t` and `s |= t` probe different tables, so they can
+    compare different pairs with `__eq__`."""
+    s = set()
+    for g in items:
+        s = s | {g}
+    return len(s)
+
+
+def set_started_from_parameter(items, n):
+    """The loop adds `int` values to a set that starts with elements of unknown kinds."""
+    s = set(items)
+    for i in range(n):
+        s = s | {i}
+    return len(s)
+
+
+def set_given_object_by_add(obj, n):
+    """`.add` puts an element of unknown kind into the set before the loop."""
+    s = {0}
+    s.add(obj)
+    for i in range(n):
+        s = s | {i}
+    return len(s)
+
+
+def set_given_object_by_update(obj, n):
+    """`.update` with two iterables puts an element of unknown kind into the set."""
+    s = {0}
+    s.update([obj], [1])
+    for i in range(n):
+        s = s | {i}
+    return len(s)
+
+
+def set_updated_from_scalar_iterables(n):
+    """`.update` with two iterables of `str` and `int` elements: comparing two runs no code."""
+    s = {0}
+    s.update("ab", [1])
+    for i in range(n):
+        s = s | {i}
+    return len(s)
+
+
+def set_merged_with_changed_operand(obj, n):
+    """The right operand gets an element of unknown kind after it is built."""
+    t = {0}
+    t.add(obj)
+    s = set()
+    for _ in range(n):
+        s = s | t
+    return len(s)
+
+
+class Code(int):
+    """An `int` subclass whose `__eq__` runs code."""
+
+    def __eq__(self, other):
+        return int(self) == int(other)
+
+    __hash__ = int.__hash__
+
+
+def set_of_int_subclass(n):
+    """Elements built by a subclass of `int`."""
+    s = set()
+    for i in range(n):
+        s = s | {Code(i)}
+    return len(s)
 
 def set_returned(items):
     s = set()
@@ -626,15 +811,27 @@ def main() -> int:
             run(merge_with_comment, items),
             run(Collector().collect, n),
             run(local_holder, n),
-            run(set_or_built, items),
+            run(set_or_built, n),
             run(Encoder().encode, n),
             run(key_not_simple_text, items),
             run(constant_key, items),
+            run(none_key, items),
             run(parameter_key, items, "k"),
+            run(merge_unknown_values, items),
+            run(key_set_by_setdefault, items, "s"),
+            run(keys_left_by_pop_and_clear, items),
+            run(keys_copied_and_updated, items),
+            run(key_copied_from_changed_dict, items, "c"),
+            run(key_updated_from_dict, items, "u"),
+            run(key_stored_through_alias, items, "e"),
+            run(key_merged_in_place, items, "m"),
+            run(keys_of_merged_dict, items, "o"),
+            run(values_of_merged_dict, items),
+            run(scalar_values_of_merged_dict, items),
             run(conditional_key, items),
             run(dict_or, items),
             run(set_or_list, items),
-            run(set_or_parenthesized, items),
+            run(set_or_parenthesized, n),
             run(int_flags, items),
             run(int_or, n),
             run(merge_other_first, [{"k": i} for i in items]),
@@ -653,9 +850,17 @@ def main() -> int:
             run(Report().render, items),
             run(capped_by_test, [b"ab"] * n),
             run(element_attributes, items),
-            run(set_only_tested, items),
-            run(set_tested_in_loop, items),
-            run(set_two_writes, items),
+            run(set_only_tested, n),
+            run(set_tested_in_loop, n),
+            run(set_two_writes, n),
+            run(set_of_strings),
+            run(set_of_parameter_elements, items),
+            run(set_started_from_parameter, items, n),
+            run(set_given_object_by_add, object(), n),
+            run(set_given_object_by_update, object(), n),
+            run(set_updated_from_scalar_iterables, n),
+            run(set_merged_with_changed_operand, object(), n),
+            run(set_of_int_subclass, n),
             run(set_returned, items),
             run(set_sorted, items),
             run(set_iterated, items),

@@ -96,14 +96,16 @@ def pos_generator(items):
 
 def pos_dict_kv(items):
     d = {}
-    for k, v in items:
+    for k in range(len(items)):
+        v = items[k]
         d = {**d, k: v}
     return d
 
 
 def pos_dict_multi(items):
     d = {}
-    for k, v in items:
+    for k in range(len(items)):
+        v = k * 2
         d = {**d, "key": k, "value": v}
     return d
 
@@ -111,7 +113,7 @@ def pos_dict_multi(items):
 def pos_dict_merge(dicts):
     merged = {}
     for extra in dicts:
-        part = dict(extra)
+        part = {"size": len(extra)}
         merged = {**merged, **part}
     return merged
 
@@ -132,13 +134,13 @@ def val_of(v):
 def pos_dict_effects(items):
     d = {}
     for i in items:
-        d = {**d, key_of(i): val_of(i)}
+        d = {**d, len([key_of(i)]): val_of(i)}
     return d
 
 
 def pos_set_union(groups):
     seen = set()
-    for g in groups:
+    for g in range(len(groups)):
         seen = seen | {g}
     return len(seen), 3 in seen
 
@@ -256,14 +258,16 @@ def naive_s26():
 def cx_dcg(items):
     """dcg `_target_binding.py:465`: `{**site, **found}` keeps the earlier key."""
     found = {}
-    for site in items:
+    for i in range(len(items)):
+        site = {"k": i}
         found = {**site, **found}
     return found
 
 
 def naive_dcg(items):
     found = {}
-    for site in items:
+    for i in range(len(items)):
+        site = {"k": i}
         found.update(site)
     return found
 
@@ -424,7 +428,7 @@ def main() -> int:
             (sd_queue, (n,)),
             (sd_front_insert, (n,)),
             (cx_s24, (n,)),
-            (cx_dcg, ([{"k": i, f"x{i}": i} for i in range(n)],)),
+            (cx_dcg, (items,)),
             (cx_s9b, (items,)),
             (neg_alias_after, (items,)),
             (neg_prefix_snapshots, (items,)),
@@ -444,8 +448,7 @@ def main() -> int:
     assert run(cx_s23) != run(naive_s23)
     assert run(cx_s24, 2) != run(naive_s24, 2)
     assert run(cx_s26) != run(naive_s26)
-    dcg_items = [{"k": 1, "a": 10}, {"k": 2, "b": 20}]
-    assert run(cx_dcg, dcg_items) != run(naive_dcg, dcg_items)
+    assert run(cx_dcg, [0, 1]) != run(naive_dcg, [0, 1])
     assert run(cx_s27) != run(naive_s27)
     assert run(cx_s9b, [999]) != run(naive_s9b, [999])
     assert run(cx_s22) != run(naive_s22)

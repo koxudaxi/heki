@@ -585,7 +585,7 @@ pub const EXCLUSIVE_ACCESS_AT_WRITE: OpenCause = OpenCause {
 pub const EVAL_ORDER_PRESERVED: OpenCause = OpenCause {
     id: "eval-order-preserved",
     premise: &REWRITE_PROVEN_SAFE,
-    states: "the rewrite may evaluate the statement's parts in another order: the right-hand side changes the value before the original reads it, or an update evaluates every entry before inserting any",
+    states: "the rewrite may evaluate the statement's parts in another order: the right-hand side changes the value before the original reads it, an update evaluates every entry before inserting any, or copying a dict compares its keys and releases the values it replaced at other points",
     closer: Closer::Code,
 };
 

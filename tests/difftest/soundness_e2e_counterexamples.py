@@ -782,26 +782,204 @@ def old_entry_reads_what_eq_changes():
 
 
 # ------------------------------------------------------------------------------
+# OPT102 (default `--fix`): the copy compares the keys already there, and rebinding releases
+# the replaced values in the old dict's order
+# ------------------------------------------------------------------------------
+class CollidingKey:
+    """Keys of one hash whose `__eq__` raises once armed."""
+
+    armed = False
+
+    def __hash__(self):
+        return 7
+
+    def __eq__(self, other):
+        if CollidingKey.armed:
+            raise ValueError("compared")
+        return self is other
+
+
+class Released:
+    """A value that records its name when it is released."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __del__(self):
+        CALLS.append(self.name)
+
+
+def cx_copy_compares_existing_keys():
+    CollidingKey.armed = False
+    d = {}
+    for n in range(10):
+        d[CollidingKey()] = n
+    for k in list(d)[:7]:
+        del d[k]
+    CollidingKey.armed = True
+    for i in range(1):
+        d = {**d, 2: i}
+    return len(d)
+
+
+def old_copy_compares_existing_keys():
+    CollidingKey.armed = False
+    d = {}
+    for n in range(10):
+        d[CollidingKey()] = n
+    for k in list(d)[:7]:
+        del d[k]
+    CollidingKey.armed = True
+    for i in range(1):
+        d[2] = i
+    return len(d)
+
+
+def cx_or_compares_existing_keys():
+    CollidingKey.armed = False
+    d = {}
+    for n in range(10):
+        d[CollidingKey()] = n
+    for k in list(d)[:7]:
+        del d[k]
+    CollidingKey.armed = True
+    for i in range(1):
+        d = d | {2: i}
+    return len(d)
+
+
+def old_or_compares_existing_keys():
+    CollidingKey.armed = False
+    d = {}
+    for n in range(10):
+        d[CollidingKey()] = n
+    for k in list(d)[:7]:
+        del d[k]
+    CollidingKey.armed = True
+    for i in range(1):
+        d |= {2: i}
+    return len(d)
+
+
+def cx_replaced_values_released_in_old_order():
+    d = {"a": Released("a"), "b": Released("b")}
+    for i in range(1):
+        d = {**d, "b": i, "a": i}
+    return len(d)
+
+
+def old_replaced_values_released_in_old_order():
+    d = {"a": Released("a"), "b": Released("b")}
+    for i in range(1):
+        d.update({"b": i, "a": i})
+    return len(d)
+
+
+def cx_or_replaced_values_released_in_old_order():
+    d = {"a": Released("a"), "b": Released("b")}
+    for i in range(1):
+        d = d | {"b": i, "a": i}
+    return len(d)
+
+
+def old_or_replaced_values_released_in_old_order():
+    d = {"a": Released("a"), "b": Released("b")}
+    for i in range(1):
+        d |= {"b": i, "a": i}
+    return len(d)
+
+
+# ------------------------------------------------------------------------------
 # OPT102 (default `--fix`): `s |= t` grows the set's table in place, `s | t` copies it into a
 # new one, and the two can iterate in different orders (int hashes are not randomized)
 # ------------------------------------------------------------------------------
-SET_ORDER_ITEMS = [
-    255, 433, 481, 258, 201, 301, 436, 17, 245, 124, 380, 408, 206, 212, 340, 88, 187, 280, 451, 359
-]
-
-
-def cx_set_iterated_after_growth(xs):
+def cx_set_iterated_after_growth():
     s = set()
-    for x in xs:
+    for x in (255, 433, 481, 258, 201, 301, 436, 17, 245, 124, 380, 408, 206, 212, 340, 88, 187):
         s = s | {x}
     return [v for v in s]
 
 
-def old_set_iterated_after_growth(xs):
+def old_set_iterated_after_growth():
     s = set()
-    for x in xs:
+    for x in (255, 433, 481, 258, 201, 301, 436, 17, 245, 124, 380, 408, 206, 212, 340, 88, 187):
         s |= {x}
     return [v for v in s]
+
+
+# ------------------------------------------------------------------------------
+# OPT102 (default `--fix`): `s | t` inserts the elements of `t` into a copy of `s` without the
+# slot a removed element left, `s |= t` into `s` itself, and the two compare different pairs
+# ------------------------------------------------------------------------------
+def cx_set_copy_compares_other_elements():
+    CollidingKey.armed = False
+    items = [CollidingKey() for _ in range(5)]
+    s = set(items)
+    s.discard(items[0])
+    CollidingKey.armed = True
+    for _ in range(1):
+        s = s | {items[3]}
+    return len(s)
+
+
+def old_set_copy_compares_other_elements():
+    CollidingKey.armed = False
+    items = [CollidingKey() for _ in range(5)]
+    s = set(items)
+    s.discard(items[0])
+    CollidingKey.armed = True
+    for _ in range(1):
+        s |= {items[3]}
+    return len(s)
+
+
+class CountedKey:
+    """Keys of one hash whose `__eq__` records each comparison."""
+
+    def __hash__(self):
+        return 7
+
+    def __eq__(self, other):
+        CALLS.append("eq")
+        return self is other
+
+
+def cx_set_updated_from_two_iterables(keys):
+    s = {0}
+    s.update(keys, [1])
+    s.discard(keys[0])
+    for _ in range(1):
+        s = s | {7}
+    return len(s)
+
+
+def old_set_updated_from_two_iterables(keys):
+    s = {0}
+    s.update(keys, [1])
+    s.discard(keys[0])
+    for _ in range(1):
+        s |= {7}
+    return len(s)
+
+
+def cx_set_alias_updated_from_three_iterables(keys):
+    s = {0}
+    t = s
+    t.update([1], keys, [2])
+    t.discard(keys[0])
+    for _ in range(1):
+        s = s | {7}
+    return len(s)
+
+
+def old_set_alias_updated_from_three_iterables(keys):
+    s = {0}
+    t = s
+    t.update([1], keys, [2])
+    t.discard(keys[0])
+    for _ in range(1):
+        s |= {7}
+    return len(s)
 
 
 # ------------------------------------------------------------------------------
@@ -1243,10 +1421,37 @@ def main() -> int:
         ),
         (cx_later_entry_before_collision, old_later_entry_before_collision, lambda f: f()),
         (cx_entry_reads_what_eq_changes, old_entry_reads_what_eq_changes, lambda f: f()),
+        (cx_copy_compares_existing_keys, old_copy_compares_existing_keys, lambda f: f()),
+        (cx_or_compares_existing_keys, old_or_compares_existing_keys, lambda f: f()),
+        (
+            cx_replaced_values_released_in_old_order,
+            old_replaced_values_released_in_old_order,
+            lambda f: f(),
+        ),
+        (
+            cx_or_replaced_values_released_in_old_order,
+            old_or_replaced_values_released_in_old_order,
+            lambda f: f(),
+        ),
         (
             cx_set_iterated_after_growth,
             old_set_iterated_after_growth,
-            lambda f: f(SET_ORDER_ITEMS),
+            lambda f: f(),
+        ),
+        (
+            cx_set_copy_compares_other_elements,
+            old_set_copy_compares_other_elements,
+            lambda f: f(),
+        ),
+        (
+            cx_set_updated_from_two_iterables,
+            old_set_updated_from_two_iterables,
+            lambda f: f([CountedKey() for _ in range(5)]),
+        ),
+        (
+            cx_set_alias_updated_from_three_iterables,
+            old_set_alias_updated_from_three_iterables,
+            lambda f: f([CountedKey() for _ in range(5)]),
         ),
         (cx_rebuilt_container_changed, old_rebuilt_container_changed, lambda f: f(5)),
         (

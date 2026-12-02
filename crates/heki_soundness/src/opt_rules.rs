@@ -13,7 +13,7 @@ use crate::edits::{
 use crate::interpreter::{Analysis, BuiltinScope, FnCtx, UseSite};
 use crate::liveness::Liveness;
 use crate::obligations::{Checker, ObligationKind, ProofObligation, SafetyVerdict};
-use crate::{FrameState, KindMask, ObligationStatus, ProfitabilityTier, SafetyTier};
+use crate::{ElemKinds, FrameState, KindMask, ObligationStatus, ProfitabilityTier, SafetyTier};
 use heki_ast::{LineIndex, Span};
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, JoinMap, KeySet, Memo, Min};
 use heki_ir::{
@@ -1249,8 +1249,10 @@ impl<'a, 'c> Rules<'a, 'c> {
                 .exception_state_safe(&name, &st, acc, at.0, &name, &[dst]),
         );
         let added = &entries[1..];
+        let one_insertion = matches!(added, [DictEntry::KeyValue { .. }]);
         obs.push(self.insertion_order(&st, &name, added));
-        obs.push(self.partial_update(&name, at.0, matches!(added, [DictEntry::KeyValue { .. }])));
+        obs.push(self.partial_update(&name, at.0, one_insertion));
+        obs.extend(self.copy_and_release(&name, &after, dst, one_insertion));
         let stmt = self.assignment_span(copy, lit.span);
         let span = stmt.unwrap_or(lit.span);
         let mut edits = Vec::new();
@@ -1362,6 +1364,63 @@ impl<'a, 'c> Rules<'a, 'c> {
         self.ck.ob(K::ExceptionStateSafe, "update", status)
     }
 
+    /// `EvalOrderPreserved(copy)` and `EvalOrderPreserved(release)` of the dict forms:
+    /// rebinding the name releases the old dict and with it the values the new entries
+    /// replaced, in the old dict's order, while updating in place releases each replaced value
+    /// as it inserts the new one. Both release the same way unless a value is not a scalar and
+    /// the update inserts more than one entry.
+    fn copy_and_release(
+        &self,
+        name: &str,
+        after: &FrameState,
+        merged: VarId,
+        one_insertion: bool,
+    ) -> [ProofObligation; 2] {
+        let contents = self.cx().contents_of(after, merged);
+        let values = match contents {
+            ElemKinds::Entries { values, .. } => values,
+            _ => None,
+        };
+        let release = if one_insertion {
+            established("one insertion replaces at most one value")
+        } else if only_scalars(values) {
+            established(
+                "every value is an `int` / `str` / `bytes` / `bool` / `float`: releasing one runs no finalizer",
+            )
+        } else {
+            blocked(format!(
+                "updating `{name}` in place releases each replaced value as it inserts the new one, while rebinding `{name}` releases them in the old dict's order, and a value that is not an `int` / `str` / `bytes` / `bool` / `float` may run a finalizer"
+            ))
+        };
+        [
+            self.copy_compares_no_code(name, "key", contents),
+            self.ck.ob(K::EvalOrderPreserved, "release", release),
+        ]
+    }
+
+    /// `EvalOrderPreserved(copy)`: `x = x | ...` and `{**x, ...}` insert into a new table built
+    /// from `x`, without the slots its removed entries left, while updating `x` in place inserts
+    /// into the table `x` has. The two probe different slots, so they compare different pairs
+    /// of a dict's keys or a set's elements with `__eq__`, which runs no code only when every
+    /// one is a scalar. `merged` holds the result's contents, so it covers both operands.
+    fn copy_compares_no_code(&self, name: &str, item: &str, merged: ElemKinds) -> ProofObligation {
+        let compared = match merged {
+            ElemKinds::Known(elems) => Some(elems),
+            ElemKinds::Entries { keys, .. } => Some(keys),
+            ElemKinds::Unknown => None,
+        };
+        let status = if only_scalars(compared) {
+            established(&format!(
+                "every {item} is an `int` / `str` / `bytes` / `bool` / `float`: comparing two runs no code"
+            ))
+        } else {
+            blocked(format!(
+                "copying `{name}` and updating it in place may compare different pairs of {item}s with `__eq__`, and its {item}s are not known to be `int` / `str` / `bytes` / `bool` / `float` values"
+            ))
+        };
+        self.ck.ob(K::EvalOrderPreserved, "copy", status)
+    }
+
     /// Evaluating `v` runs no code and cannot raise: a constant, or a local name that is
     /// bound on every path and that no nested function can rebind.
     fn evaluates_no_code(&self, v: VarId) -> bool {
@@ -1430,10 +1489,17 @@ impl<'a, 'c> Rules<'a, 'c> {
             self.ck
                 .exception_state_safe(&name, &st, acc, at.0, &name, &[dst]),
         );
-        obs.push(self.partial_update(&name, at.0, self.single_item_display(rhs)));
-        // A dict iterates in insertion order, which updating it in place keeps.
-        if kind != Some(Dict) {
+        let one_insertion = self.single_item_display(rhs);
+        obs.push(self.partial_update(&name, at.0, one_insertion));
+        let after = self.state((at.0, at.1 + 1))?;
+        // A dict iterates in insertion order, which updating it in place keeps; adding an
+        // element equal to one already in a set keeps the element there either way.
+        if kind == Some(Dict) {
+            obs.extend(self.copy_and_release(&name, &after, dst, one_insertion));
+        } else {
             obs.push(self.set_order_unobserved(&name, kind, dst));
+            let merged = self.cx().contents_of(&after, dst);
+            obs.push(self.copy_compares_no_code(&name, "element", merged));
         }
         let stmt = self.assignment_span(copy, binop.span);
         let span = stmt.unwrap_or(binop.span);

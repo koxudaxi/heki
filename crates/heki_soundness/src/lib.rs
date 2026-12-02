@@ -167,17 +167,34 @@ impl KindMask {
     }
 }
 
-/// Element kinds of a tracked `list` / `tuple` / `set` allocation.
+/// Contents of a tracked allocation: the element kinds of a `list` / `tuple` / `set`, or the
+/// key kinds of a `dict` and its value kinds when they are known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElemKinds {
     Known(KindMask),
+    Entries {
+        keys: KindMask,
+        values: Option<KindMask>,
+    },
     Unknown,
 }
 
 impl ElemKinds {
+    /// No entries yet (`{}`, `dict()`).
+    pub const NO_ENTRIES: Self = Self::Entries {
+        keys: KindMask::EMPTY,
+        values: Some(KindMask::EMPTY),
+    };
+
     pub fn join(self, other: Self) -> Self {
         match (self, other) {
             (Self::Known(a), Self::Known(b)) => Self::Known(a.union(b)),
+            (Self::Entries { keys, values }, Self::Entries { keys: k, values: v }) => {
+                Self::Entries {
+                    keys: keys.union(k),
+                    values: values.zip(v).map(|(a, b)| a.union(b)),
+                }
+            }
             _ => Self::Unknown,
         }
     }
@@ -198,7 +215,7 @@ pub struct FrameState {
     /// Allocation sites a variable may refer to. Kept when the variable becomes `Shared`, so a
     /// mutation or escape through a shared alias still reaches every object it may name.
     pub points_to: FxHashMap<VarId, SmallVec<[AllocId; 2]>>,
-    /// Element kinds of each allocated `list` / `tuple` / `set` (absent: not allocated on
+    /// Contents of each allocated `list` / `tuple` / `set` / `dict` (absent: not allocated on
     /// every path reaching this point).
     pub alloc_elems: FxHashMap<AllocId, ElemKinds>,
     /// Variables that may hold an object no site of their `points_to` names: on some path
