@@ -15,7 +15,9 @@ use heki_diagnostics::{
     fix_python_source, github_escape, path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
-use heki_env::{Docs, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries};
+use heki_env::{
+    Docs, HekiConfig, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries,
+};
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedModule, Project, ProjectEnv,
     ProjectFile, ProjectOptions, ProjectSources, RulesRun, baseline_key, canonical,
@@ -140,6 +142,7 @@ pub(crate) fn read(
         overrides,
         ..ProjectOptions::default()
     })?;
+    warn_missing_source_roots(&project.env.cfg, &project.env.root, format);
     let selection = selection(selectors, &project)?;
     let snapshot = snapshot_for(
         &selection,
@@ -148,6 +151,21 @@ pub(crate) fn read(
         format,
     )?;
     Ok((project, selection, snapshot))
+}
+
+/// A warning for each `src` entry that names no path under `root`: module names are taken
+/// below the source roots, so a misspelled entry silently drops the links between files.
+fn warn_missing_source_roots(cfg: &HekiConfig, root: &Path, format: OutputFormat) {
+    for (entry, place) in cfg.src.iter().flatten().zip(&cfg.src_places) {
+        if !entry.is_empty() && !root.join(entry).exists() {
+            log!(
+                format,
+                "warning: `src` entry `{entry}` (from {}:{}) names no path under the project root",
+                place.file,
+                place.line
+            );
+        }
+    }
 }
 
 /// [`load`] with the index `heki check` builds for `analysis`, with `facts`.
