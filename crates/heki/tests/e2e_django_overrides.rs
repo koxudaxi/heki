@@ -460,3 +460,102 @@ fn a_star_import_may_bind_super() {
         )]
     );
 }
+
+const BRIDGED_DELEGATE: &str = r#"from django.db import models
+from app.bridge import QuerySet
+
+
+class CachedQuerySet(QuerySet):
+    def _fetch_all(self):
+        if self._result_cache is None:
+            self._result_cache = []
+
+
+class Item(models.Model):
+    name = models.CharField(max_length=10)
+
+
+def tp_lookup(groups: list[int]) -> None:
+    for g in groups:
+        Item.objects.filter(group=g).get(id=1)
+
+
+def tn_manager(groups: list[int]) -> None:
+    for g in groups:
+        Item.objects.get(id=g)
+"#;
+
+/// The `diagnostics` of `heki check --select EFF103` on a project whose `app/bridge.py` holds
+/// `bridge` and whose `app/models.py` holds [`BRIDGED_DELEGATE`].
+fn check_bridged(name: &str, bridge: &str) -> Vec<(u64, String, String, String)> {
+    let p = Project::new(name);
+    p.write("app/__init__.py", "");
+    p.write("app/bridge.py", bridge);
+    p.write("app/models.py", BRIDGED_DELEGATE);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", "EFF103"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    diags
+        .iter()
+        .map(|diag| {
+            let rule = diag["rule_code"].as_str().unwrap();
+            let rule = match diag["certainty"].as_str() {
+                Some("heuristic") => format!("{rule} [heuristic]"),
+                _ => rule.to_owned(),
+            };
+            d(
+                diag["line"].as_u64().unwrap(),
+                &rule,
+                diag["qualname"].as_str().unwrap(),
+                diag["target"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// A project module re-exporting the catalog's `QuerySet` under the name the catalog lists it by
+/// another name (`django.db.models.QuerySet`), or under the name it lists it by: the subclass
+/// that binds `_fetch_all` opens `get` in both, as it does when it imports the class directly.
+#[test]
+fn a_reexported_queryset_base_is_the_catalogs_class() {
+    let opened = vec![
+        d(17, "EFF103 [heuristic]", "tp_lookup", &format!("{QS}.get")),
+        d(22, "EFF103", "tn_manager", "django.db.models.Manager.get"),
+    ];
+    assert_eq!(
+        check_bridged(
+            "django_qs_bridge_alias",
+            "from django.db.models import QuerySet\n"
+        ),
+        opened
+    );
+    assert_eq!(
+        check_bridged(
+            "django_qs_bridge_listed",
+            "from django.db.models.query import QuerySet\n"
+        ),
+        opened
+    );
+}
+
+/// A re-exported name that is not the catalog's `QuerySet`: a project class of that name, and
+/// another library class re-exported under it. A subclass of either that binds `_fetch_all`
+/// derives from no catalog class, so the catalog's `get` stays exact.
+#[test]
+fn a_reexported_name_of_another_class_keeps_the_catalogs_rows() {
+    let exact = vec![
+        d(17, "EFF103", "tp_lookup", &format!("{QS}.get")),
+        d(22, "EFF103", "tn_manager", "django.db.models.Manager.get"),
+    ];
+    assert_eq!(
+        check_bridged("django_qs_bridge_own", "class QuerySet:\n    pass\n"),
+        exact
+    );
+    assert_eq!(
+        check_bridged(
+            "django_qs_bridge_raw",
+            "from django.db.models.query import RawQuerySet as QuerySet\n"
+        ),
+        exact
+    );
+}

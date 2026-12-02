@@ -77,3 +77,6 @@ def load(chunks: list[pd.DataFrame]) -> pd.DataFrame:
 
 ## Fix safety
 No automatic fix.
+
+## Options
+- `lint.relax-slowdown-in-tests` (default `true`): skip test code. Set it to `false` to report here too.

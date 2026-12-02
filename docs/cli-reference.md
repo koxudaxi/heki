@@ -4,7 +4,9 @@
 
 Exit codes: `0` no diagnostic that fails the run (warnings and heuristic reports are reported without failing it), `1` an exact `error` diagnostic, or any diagnostic with `--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is used (or a refused `--update-baseline`, or pending `--diff` changes), `2` configuration / I/O / syntax errors.
 
-A file that cannot be read or does not parse does not stop the run: `heki check` reports its error, checks and reports the other files, and exits with `2`, also when it reports diagnostics. A run over given files (file PATHS, or `--touched`) reports and fails on only the errors of those files, as it does with diagnostics, and names the other files it could not analyze in a note. A file that does not parse cannot run either, so nothing it would do is assumed; the names under its module resolve to nothing. SARIF output lists such files as `error` notifications of a run that did not execute successfully (`invocations[0].toolExecutionNotifications`, `executionSuccessful: false`); JSON output holds the diagnostics only.
+A file that cannot be read or does not parse does not stop the run: `heki check` reports its error, checks and reports the other files, and exits with `2`, also when it reports diagnostics. A run over given files (file PATHS, or `--touched`) reports and fails on only the errors of those files, as it does with diagnostics, and names the other files it could not analyze in a note. A file that does not parse cannot run either, so nothing it would do is assumed; the names under its module resolve to nothing. GitHub output writes such a file as an `error` annotation, and SARIF output lists it as an `error` notification of a run that did not execute successfully (`invocations[0].toolExecutionNotifications`, `executionSuccessful: false`).
+
+The configuration and baseline entries a setting judges (`unmatched-contract-entries`, `unused-allowances`, `report-unused-suppressions`, `baseline-exact`, `baseline-reasons`) are written to stderr in every format, as annotations at the entry in GitHub output, and as notifications in SARIF output (`invocations[0].toolConfigurationNotifications`, with the setting as `descriptor.id`). An `error` among them fails the run (exit code `1`), which then did not execute successfully. JSON output holds the diagnostics only.
 
 ## `heki`
 
@@ -22,9 +24,10 @@ Commands:
   inspect      Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
   recommend    Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
   init         Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+  baseline     Work on the Ratchet baseline
   skill        Experimental: install heki's Agent Skill where a coding agent reads skills
   version      Print the version of this heki, and with `--changelog` what this release changed
-  clean        Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the current directory and below it
+  clean        Remove the cache of `heki check` and `heki recommend` that a run in the current directory uses: the files heki wrote in it, and the folder when nothing else is in it. A folder without heki's `CACHEDIR.TAG` is left as it is
   help         Print this message or the help of the given subcommand(s)
 
 Options:
@@ -98,7 +101,7 @@ Options:
           Preview fixes as a unified diff without writing files
 
       --touched <FILE>...
-          Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the baseline) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
+          Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
 
       --select <SELECT>
           Comma-separated rule codes, prefixes, or slugs to enable
@@ -114,6 +117,12 @@ Options:
 
       --no-heuristic
           Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
+
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -133,7 +142,7 @@ Options:
           [possible values: error, warning]
 
       --unmatched-paths <SEVERITY>
-          What to do with a path given to report on (`--touched`, a file among PATHS) that names no analyzed file: `warning` (the default) names it and goes on, `error` stops the run with exit code 2 before it reports or rewrites anything (`lint.unmatched-paths`)
+          What to do with a path given to report on (`--touched`, a file among PATHS) that names no analyzed file, or a directory among PATHS with no analyzed file below it: `warning` (the default) names it and goes on, `error` stops the run with exit code 2 before it reports or rewrites anything (`lint.unmatched-paths`)
           
           [possible values: error, warning]
 
@@ -183,6 +192,8 @@ Options:
           - baseline-3:          A Ratchet baseline file, version 3 (counts sites and the heuristic ones)
           - baseline-4:          A Ratchet baseline file, version 4 (version 3 with groups that give entries a reason)
           - baseline-5:          A Ratchet baseline file, version 5 (version 4 written with one inline table per entry)
+          - baseline-6:          A Ratchet baseline file, version 6 (version 5 that names the heki release that wrote it)
+          - baseline-upgrade-1:  The output of `heki baseline upgrade --output-format json`
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
           - rule-1:              The output of `heki rule --output-format json`
@@ -246,6 +257,12 @@ Options:
 
       --no-heuristic
           Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
+
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -462,6 +479,12 @@ Options:
       --no-heuristic
           Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
 
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
 
@@ -540,6 +563,12 @@ Options:
       --diff
           With `--focus types`, print the exact suggestion groups as one unified diff that `git apply` or `patch -p1` applies, in place of the report: annotations and the imports they need, nothing else. Writes no file
 
+      --only-path <GLOB>
+          List, and with `--diff` apply, only the suggestion groups whose every file matches this glob or lies in a directory it matches, the path as the report writes it. Repeatable. The analysis is still the whole project's
+
+      --only-private
+          List, and with `--diff` apply, only the suggestion groups of private functions: a leading underscore on the function, an enclosing class, or a module along its name (a special method such as `__init__` is as public as its class)
+
       --select <SELECT>
           Comma-separated rule codes, prefixes, or slugs to enable
 
@@ -554,6 +583,12 @@ Options:
 
       --no-heuristic
           Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
+
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -637,6 +672,9 @@ Options:
       --no-baseline
           Do not write a baseline
 
+      --exclude-unparseable
+          Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is broken on purpose. Without it `heki init` lists them as files to repair and keeps checking them; `heki check` then ends with exit code 2 until they are repaired or excluded
+
       --skill <AGENT>
           Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both
           
@@ -680,12 +718,14 @@ Examples:
 ## `heki clean`
 
 ```text
-Remove the caches of `heki check` and `heki recommend` (`.heki_cache` folders) in the current directory and below it
+Remove the cache of `heki check` and `heki recommend` that a run in the current directory uses: the files heki wrote in it, and the folder when nothing else is in it. A folder without heki's `CACHEDIR.TAG` is left as it is
 
-Usage: heki clean
+Usage: heki clean [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --config <CONFIG>        Explicit configuration file whose `cache-dir` names the folder: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
+      --cache-dir <CACHE_DIR>  The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the project root) [env: HEKI_CACHE_DIR=]
+  -h, --help                   Print help
 ```
 
 ## `heki skill install`

@@ -189,6 +189,173 @@ fn http_clients_block_only_through_their_sync_apis() {
     );
 }
 
+const HTTPX_TRANSPORTS: &str = r#"import httpx
+import openai
+
+from app.clients import MOCKED
+
+
+def handler(request):
+    return httpx.Response(200)
+
+
+class Local(httpx.BaseTransport):
+    def handle_request(self, request):
+        return httpx.Response(200)
+
+
+async def default_transport(u):
+    client = httpx.Client()
+    client.get(u)
+
+
+async def http_transport(u):
+    httpx.Client(transport=httpx.HTTPTransport(retries=2)).get(u)
+
+
+async def mock(u):
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    client.get(u)
+    with client.stream("GET", u) as r:
+        r.read()
+
+
+async def wsgi(u, app):
+    with httpx.Client(transport=httpx.WSGITransport(app=app)) as client:
+        client.post(u)
+
+
+async def asgi(u, app):
+    httpx.Client(transport=httpx.ASGITransport(app=app)).get(u)
+
+
+async def custom(u):
+    httpx.Client(transport=Local()).get(u)
+
+
+async def branch(u, test):
+    t = httpx.MockTransport(handler) if test else httpx.HTTPTransport()
+    httpx.Client(transport=t).get(u)
+
+
+async def param(u, t):
+    httpx.Client(transport=t).get(u)
+
+
+async def mounted(u):
+    httpx.Client(mounts={"all://": httpx.MockTransport(handler)}).get(u)
+
+
+async def mounted_with_transport(u):
+    httpx.Client(transport=httpx.MockTransport(handler), mounts={"all://x": httpx.HTTPTransport()}).get(u)
+
+
+async def reassigned(u):
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    client = httpx.Client()
+    client.get(u)
+
+
+async def annotated(client: httpx.Client, u):
+    client.get(u)
+
+
+def fetch(client: httpx.Client, u):
+    return client.get(u)
+
+
+async def through_helper_default(u):
+    fetch(httpx.Client(), u)
+
+
+async def through_helper_mock(u):
+    fetch(httpx.Client(transport=httpx.MockTransport(handler)), u)
+
+
+async def imported(u):
+    MOCKED.get(u)
+
+
+class Api:
+    def __init__(self):
+        self.client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    async def call(self, u):
+        self.client.get(u)
+
+
+def shared_local(items):
+    for _ in items:
+        openai.OpenAI(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def shared_other(items, t):
+    for _ in items:
+        openai.OpenAI(http_client=httpx.Client(transport=t))
+"#;
+
+const HTTPX_SHARED_CLIENT: &str = r#"import httpx
+
+
+def handler(request):
+    return httpx.Response(200)
+
+
+MOCKED = httpx.Client(transport=httpx.MockTransport(handler))
+"#;
+
+/// A request through an `httpx.Client` waits on the network for certain only through the default
+/// transport: a client built with a WSGI, ASGI or mock transport hands it to the process, and
+/// one built with a transport heki cannot tell (a project class, a parameter, a join, `mounts`)
+/// may, so its requests support heuristic reports only. The client keeps its transport through
+/// `with`, `self`, a helper's parameter and an imported module variable, a client built anew
+/// replaces it, and either kind is still the `http_client` an SDK client shares; a constructor
+/// in a loop is reported whatever its transport.
+#[test]
+fn httpx_requests_wait_for_certain_through_the_default_transport_only() {
+    let p = Project::new("catalog_httpx_transports");
+    p.write("app/__init__.py", "");
+    p.write("app/clients.py", HTTPX_SHARED_CLIENT);
+    p.write("app/http.py", HTTPX_TRANSPORTS);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", "EFF101,EFF102"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let got: Vec<_> = diags
+        .iter()
+        .map(|x| {
+            assert_eq!(x["path"], "app/http.py", "{x:#}");
+            d(
+                x["line"].as_u64().unwrap(),
+                common::tiered_code(x),
+                x["qualname"].as_str().unwrap(),
+                x["target"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            d(18, "EFF101", "default_transport", "httpx.Client.get"),
+            d(22, "EFF101", "http_transport", "httpx.Client.get"),
+            d(42, "EFF101 [heuristic]", "custom", "httpx.Client.get"),
+            d(47, "EFF101 [heuristic]", "branch", "httpx.Client.get"),
+            d(51, "EFF101 [heuristic]", "param", "httpx.Client.get"),
+            d(55, "EFF101 [heuristic]", "mounted", "httpx.Client.get"),
+            d(
+                59,
+                "EFF101 [heuristic]",
+                "mounted_with_transport",
+                "httpx.Client.get"
+            ),
+            d(65, "EFF101", "reassigned", "httpx.Client.get"),
+            d(69, "EFF101", "annotated", "httpx.Client.get"),
+            d(77, "EFF101", "through_helper_default", "httpx.Client.get"),
+            d(98, "EFF102", "shared_local", "httpx.Client"),
+            d(103, "EFF102", "shared_other", "httpx.Client"),
+        ]
+    );
+}
+
 const OFFLOAD: &str = r#"import asyncio
 import functools
 
@@ -1649,7 +1816,15 @@ fn only_a_named_file_makes_a_sqlite_connection_wait() {
     let file = |line: u64| ("ondisk.py".to_owned(), line);
     assert_eq!(
         got,
-        vec![file(10), file(14), file(18), file(22), file(26), file(30)]
+        vec![
+            file(10),
+            file(14),
+            file(18),
+            file(22),
+            file(26),
+            file(30),
+            file(42)
+        ]
     );
 }
 
@@ -1820,6 +1995,206 @@ async def through_attribute_fstring() -> None:
     Data("x").read()
 "#;
 
+/// `sqlite3.connect` reads a `file:` name by SQLite's URI rules when `uri=True` (percent-decoding,
+/// the last `mode` option, `#` ending the URI, `vfs=memdb`, an authority SQLite rejects), and a
+/// name without `file:` as a plain file name. Without `uri=True` (or with a flag heki does not
+/// know) a `file:` name is a file only when its URI reading is one too, since a SQLite build may
+/// read URIs without the flag. A value built from parts names a file only when no part carries an
+/// in-memory form or query.
+#[test]
+fn sqlite_names_follow_the_uri_rules() {
+    let p = Project::new("cat_sqlite_uri_rules");
+    p.write("memory.py", URI_MEMORY_SHAPES);
+    p.write("disk.py", URI_DISK_SHAPES);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", "EFF101"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut got: Vec<(String, u64)> = diags
+        .iter()
+        .filter(|d| d["certainty"] == "exact")
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    got.dedup();
+    let disk = |line: u64| ("disk.py".to_owned(), line);
+    assert_eq!(
+        got,
+        [7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 51, 61]
+            .into_iter()
+            .map(disk)
+            .collect::<Vec<_>>()
+    );
+}
+
+const URI_MEMORY_SHAPES: &str = r#"import sqlite3
+
+BASE = "file:shared.db"
+
+
+async def tn_percent_decoded() -> None:
+    sqlite3.connect("file:db0?mode=%6demory", uri=True).execute("SELECT 1")
+
+
+async def tn_uri_flag_one() -> None:
+    sqlite3.connect("file:x.db?mode=memory", uri=1).execute("SELECT 1")
+
+
+async def tn_decoded_memory_path() -> None:
+    sqlite3.connect("file:%3Amemory%3A", uri=True).execute("SELECT 1")
+
+
+async def tn_memdb() -> None:
+    sqlite3.connect("file:x.db?vfs=memdb", uri=True).execute("SELECT 1")
+
+
+async def tn_last_mode_is_memory() -> None:
+    sqlite3.connect("file:x.db?mode=rwc&mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tn_null_ends_the_value() -> None:
+    sqlite3.connect("file:x.db?mode=memory%00junk", uri=True).execute("SELECT 1")
+
+
+async def tn_query_added_to_a_constant() -> None:
+    sqlite3.connect(BASE + "?mode=memory", uri=True).execute("SELECT 1")
+
+
+COMPOSED = "file:shared.db?"
+
+
+async def tn_composed_uri_with_a_mode() -> None:
+    sqlite3.connect(COMPOSED + "mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tn_fstring_uri_with_a_mode(name: str) -> None:
+    sqlite3.connect(f"file:{name}?mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tn_composed_uri_flag_unknown(flag: bool) -> None:
+    sqlite3.connect(COMPOSED + "mode=memory", uri=flag).execute("SELECT 1")
+
+
+async def tn_uri_without_the_flag() -> None:
+    sqlite3.connect("file::memory:").execute("SELECT 1")
+
+
+async def tn_uri_flag_unknown(flag: bool) -> None:
+    sqlite3.connect("file:x.db?mode=memory", uri=flag).execute("SELECT 1")
+
+
+async def tn_empty_name() -> None:
+    sqlite3.connect("", uri=True).execute("SELECT 1")
+
+
+async def tn_rejected_authority() -> None:
+    sqlite3.connect("file://other/x.db", uri=True).execute("SELECT 1")
+
+
+def run(name: str) -> None:
+    sqlite3.connect(name, uri=True).execute("SELECT 1")
+
+
+async def tn_through_a_parameter() -> None:
+    run("file:x.db?mode=memory")
+
+
+async def tn_empty_option_name() -> None:
+    sqlite3.connect("file:x.db?=junk&mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tn_option_without_a_value() -> None:
+    sqlite3.connect("file:x.db?nolock&mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tn_rejected_mode() -> None:
+    sqlite3.connect("file:x.db?mode=MEMORY", uri=True).execute("SELECT 1")
+
+
+async def tn_another_vfs() -> None:
+    sqlite3.connect("file:x.db?vfs=custom", uri=True).execute("SELECT 1")
+
+
+async def tn_temporary_uri() -> None:
+    sqlite3.connect("file:?cache=private", uri=True).execute("SELECT 1")
+
+QUERY_BASE = "file:shared.db?"
+
+
+def run_parts(name: str) -> None:
+    sqlite3.connect(name, uri=True).execute("SELECT 1")
+
+
+async def tn_composed_through_a_parameter() -> None:
+    run_parts(QUERY_BASE + "mode=memory")
+"#;
+
+const URI_DISK_SHAPES: &str = r#"import sqlite3
+
+URI = "file:normal.db?app_mode=memory"
+
+
+async def tp_unknown_option() -> None:
+    sqlite3.connect("file:normal.db?app_mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tp_plain_name_without_uri() -> None:
+    sqlite3.connect("mode=memory.sqlite3").execute("SELECT 1")
+
+
+async def tp_last_mode_is_a_file() -> None:
+    sqlite3.connect("file:x.db?mode=memory&mode=rwc", uri=True).execute("SELECT 1")
+
+
+async def tp_fragment() -> None:
+    sqlite3.connect("file:x.db#?mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tp_option_names_are_case_sensitive() -> None:
+    sqlite3.connect("file:x.db?MODE=memory", uri=True).execute("SELECT 1")
+
+
+async def tp_not_a_file_uri() -> None:
+    sqlite3.connect("x.db?mode=memory", uri=True).execute("SELECT 1")
+
+
+async def tp_decoded_equals_separates_nothing() -> None:
+    sqlite3.connect("file:x.db?mode%3Dmemory", uri=True).execute("SELECT 1")
+
+
+async def tp_constant() -> None:
+    sqlite3.connect(URI, uri=True).execute("SELECT 1")
+
+
+async def tp_uri_flag_unknown(flag: bool) -> None:
+    sqlite3.connect("file:normal.db?app_mode=memory", uri=flag).execute("SELECT 1")
+
+
+async def tp_keyword_and_localhost() -> None:
+    sqlite3.connect(database="file://localhost/tmp/x.db", uri=True).execute("SELECT 1")
+
+
+def run(name: str) -> None:
+    sqlite3.connect(name, uri=True).execute("SELECT 1")
+
+
+async def tp_through_a_parameter() -> None:
+    run("file:x.db?mode=rwc")
+
+DIRECTORY = "data/"
+
+
+def run_plain(name: str) -> None:
+    sqlite3.connect(name).execute("SELECT 1")
+
+
+async def tp_composed_through_a_parameter() -> None:
+    run_plain(DIRECTORY + "app.db")
+"#;
+
 const MEMORY_SHAPES_4: &str = r#"import sqlite3
 
 
@@ -1881,6 +2256,10 @@ def join(*parts: str) -> str:
 
 async def tn_project_function_named_like_a_path_function() -> None:
     sqlite3.connect(join("data", "app.db")).execute("SELECT 1")
+
+
+async def tp_composed_plain_path_without_uri() -> None:
+    sqlite3.connect(os.path.join(HERE, "data.db"), uri=False).execute("SELECT 1")
 
 
 async def tn_path_method_on_a_parameter(base: Path) -> None:
@@ -2283,6 +2662,82 @@ async def tp_fetch():
             d(28, "EFF101 [heuristic]", "tp_sleep", "time.sleep"),
             d(32, "EFF101", "tp_lookup", "socket.getaddrinfo"),
             d(36, "EFF101", "tp_fetch", "urllib.request.urlopen"),
+        ]
+    );
+}
+
+#[test]
+fn a_lookup_without_a_host_is_not_reported_and_a_zero_timeout_communicate_is_heuristic() {
+    // No host builds the wildcard or loopback address. A zero timeout may still block flushing a
+    // full stdin pipe, so it is a heuristic wait; a host that may be a name, no timeout, and a
+    // timeout with time left wait.
+    assert_eq!(
+        check(
+            "cat_no_host_and_zero_timeout",
+            "app.py",
+            r#"import socket
+import subprocess
+
+
+async def tn_no_host():
+    socket.getaddrinfo(None, 8080, socket.AF_INET, socket.SOCK_STREAM, 0, socket.AI_PASSIVE)
+    socket.getaddrinfo(host=None, port=80)
+    socket.getaddrinfo(None, "8080")
+    socket.getaddrinfo(None, None)
+
+
+async def tp_zero_timeout(child: subprocess.Popen):
+    child.communicate(timeout=0)
+
+
+async def tp_host(name):
+    socket.getaddrinfo(name, 80)
+
+
+async def tp_name():
+    socket.getaddrinfo("example.com", None)
+
+
+async def tp_no_timeout(child: subprocess.Popen):
+    child.communicate()
+
+
+async def tp_timeout(child: subprocess.Popen):
+    child.communicate(timeout=5)
+
+
+async def tp_service_name():
+    socket.getaddrinfo(None, "http")
+
+
+async def tp_unknown_port(port):
+    socket.getaddrinfo(None, port)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(
+                13,
+                "EFF101 [heuristic]",
+                "tp_zero_timeout",
+                "subprocess.Popen.communicate"
+            ),
+            d(17, "EFF101 [heuristic]", "tp_host", "socket.getaddrinfo"),
+            d(21, "EFF101", "tp_name", "socket.getaddrinfo"),
+            d(
+                25,
+                "EFF101",
+                "tp_no_timeout",
+                "subprocess.Popen.communicate"
+            ),
+            d(29, "EFF101", "tp_timeout", "subprocess.Popen.communicate"),
+            d(33, "EFF101", "tp_service_name", "socket.getaddrinfo"),
+            d(
+                37,
+                "EFF101 [heuristic]",
+                "tp_unknown_port",
+                "socket.getaddrinfo"
+            ),
         ]
     );
 }

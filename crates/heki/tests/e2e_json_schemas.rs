@@ -443,7 +443,7 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
             "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
         )],
     );
-    let schemas: Vec<Value> = (1..=5).map(|v| schema(&format!("baseline-{v}"))).collect();
+    let schemas: Vec<Value> = (1..=6).map(|v| schema(&format!("baseline-{v}"))).collect();
     for (v, schema) in schemas.iter().enumerate() {
         assert_closed_and_described(&format!("baseline-{}", v + 1), schema);
     }
@@ -454,8 +454,8 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
         0
     );
     let written = baseline_json(&p.read("b.toml"));
-    assert_eq!(written["version"], json!(5));
-    assert_valid(&schemas[4], &written);
+    assert_eq!(written["version"], json!(6));
+    assert_valid(&schemas[5], &written);
     // An empty baseline.
     p.write("empty.toml", "version = 3\nentries = []\n");
     assert_valid(&schemas[2], &baseline_json(&p.read("empty.toml")));

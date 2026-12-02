@@ -160,7 +160,7 @@ impl InlineIgnores {
 impl Suppression {
     /// The edit that leaves the codes at `unused` (indices into `codes`) out: the list without
     /// them, or, when none is left, the whole suppression with the blanks before it, and its line
-    /// when the comment is alone on it.
+    /// when the comment is alone on it (see [`Self::line_removal`]).
     pub fn without(&self, source: &str, unused: &[usize]) -> TextEdit {
         let kept: Vec<&str> = (0..self.codes.len())
             .filter(|i| !unused.contains(i))
@@ -182,25 +182,21 @@ impl Suppression {
         let (comment, own) = (self.comment, self.span);
         let (start, end) = (own.start as usize, own.end as usize);
         let rest = source.get(end..comment.end as usize).unwrap_or_default();
-        let removed = if own.start > comment.start {
-            blanks_before(start, comment.start as usize)..end
+        let (removed, replacement) = if own.start > comment.start {
+            (blanks_before(start, comment.start as usize)..end, "")
         } else if let Some(next) = rest.find('#') {
             // Another directive or note follows in the comment, and keeps its place.
-            start..end + next
+            (start..end + next, "")
         } else {
             let line_start = (0..start)
                 .rev()
                 .find(|&i| heki_ast::ends_line(bytes, i))
                 .map_or(0, |i| i + 1);
             let from = blanks_before(start, line_start);
-            let comment_end = comment.end as usize;
             if from == line_start {
-                let line_end = (comment_end..source.len())
-                    .find(|&i| heki_ast::ends_line(bytes, i))
-                    .map_or(source.len(), |i| i + 1);
-                line_start..line_end
+                self.line_removal(source, line_start)
             } else {
-                from..comment_end
+                (from..comment.end as usize, "")
             }
         };
         let span = |r: Range<usize>| Span {
@@ -209,8 +205,41 @@ impl Suppression {
         };
         TextEdit {
             span: span(removed),
-            replacement: String::new(),
+            replacement: replacement.to_owned(),
         }
+    }
+
+    /// The edit that takes away the line from `line_start`, which holds only this suppression's
+    /// comment: the line with its break, or only its text where the break must stay.
+    ///
+    /// CPython reads physical lines in two places a removed break would change. After a line
+    /// that ends with `\`, the break ends the statement the comment ended; without it the next
+    /// line joins that statement (`x = 1 \`, the comment, `+ 2` would compute 3, not 1). And an
+    /// encoding declaration is read from the first two lines only, so taking one of them away
+    /// can move a declaration below into them. The check reads text only: a comment that ends
+    /// with `\` keeps the next break too, which leaves the same program.
+    fn line_removal(&self, source: &str, line_start: usize) -> (Range<usize>, &'static str) {
+        let bytes = source.as_bytes();
+        let text_end = (self.comment.end as usize..bytes.len())
+            .find(|&i| matches!(bytes[i], b'\r' | b'\n'))
+            .unwrap_or(bytes.len());
+        let before = &source[..line_start];
+        let continued_break = ["\r\n", "\n", "\r"].into_iter().find(|brk| {
+            before
+                .strip_suffix(brk)
+                .is_some_and(|line| line.ends_with('\\'))
+        });
+        if continued_break.is_none() && self.line > 2 {
+            let line_end = (text_end..bytes.len())
+                .find(|&i| heki_ast::ends_line(bytes, i))
+                .map_or(bytes.len(), |i| i + 1);
+            return (line_start..line_end, "");
+        }
+        // The last line of the file has no break of its own; after `\` it gets one, since `\`
+        // right before the end of the file does not parse.
+        let ends_file = text_end == bytes.len();
+        let replacement = continued_break.filter(|_| ends_file).unwrap_or_default();
+        (line_start..text_end, replacement)
     }
 }
 
@@ -266,13 +295,50 @@ mod tests {
                 &[0],
                 "x = 1\n",
             ),
-            ("a = 1\n    # noqa: EFF101\nb = 2\n", &[0], "a = 1\nb = 2\n"),
+            (
+                "a = 1\nb = 2\n    # noqa: EFF101\nc = 3\n",
+                &[0],
+                "a = 1\nb = 2\nc = 3\n",
+            ),
             ("x = 1  # heki: ignore[EFF101]", &[0], "x = 1"),
             ("x = 1 # heki: ignore[EFF101]\r\n", &[0], "x = 1\r\n"),
         ] {
             let ignores = InlineIgnores::from_comments(src, &comments(src));
             assert_eq!(ignores.suppressions().len(), 1, "{src:?}");
             let edit = ignores.suppressions()[0].without(src, unused);
+            let mut out = src.to_owned();
+            out.replace_range(
+                edit.span.start as usize..edit.span.end as usize,
+                &edit.replacement,
+            );
+            assert_eq!(out, fixed, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn a_comment_line_keeps_its_break_after_a_continued_line_and_on_the_first_two_lines() {
+        for (src, fixed) in [
+            (
+                "x = 1 \\\n# heki: ignore[EFF101]\n+ 2\n",
+                "x = 1 \\\n\n+ 2\n",
+            ),
+            (
+                "x = 1 \\\r\n    # heki: ignore[EFF101]\r\n+ 2\r\n",
+                "x = 1 \\\r\n\r\n+ 2\r\n",
+            ),
+            ("x = 1 \\\n# heki: ignore[EFF101]\n", "x = 1 \\\n\n"),
+            ("x = 1 \\\n# heki: ignore[EFF101]", "x = 1 \\\n\n"),
+            ("x = 1 \\\r\n# heki: ignore[EFF101]", "x = 1 \\\r\n\r\n"),
+            (
+                "x = 1 \\\n\n# heki: ignore[EFF101]\n+ 2\n",
+                "x = 1 \\\n\n+ 2\n",
+            ),
+            ("# heki: ignore[EFF101]\nx = 1\n", "\nx = 1\n"),
+            ("#\n# heki: ignore[EFF101]\nx = 1\n", "#\n\nx = 1\n"),
+            ("# heki: ignore[EFF101]", ""),
+        ] {
+            let ignores = InlineIgnores::from_comments(src, &comments(src));
+            let edit = ignores.suppressions()[0].without(src, &[0]);
             let mut out = src.to_owned();
             out.replace_range(
                 edit.span.start as usize..edit.span.end as usize,

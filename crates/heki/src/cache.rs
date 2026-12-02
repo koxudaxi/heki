@@ -3,13 +3,16 @@
 //! them; the report `heki recommend` printed), kept in a pack on disk. A run whose key equals a
 //! pack's takes its result from it instead of analyzing.
 
-use crate::{CacheArgs, OutputFormat};
+use crate::{CacheArgs, CacheDirArgs, CleanArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::Diagnostic;
+use heki_env::HekiConfig;
 use heki_rules::SummarySnapshot;
 use heki_rules::allowance_uses::UnusedAllowance;
 use heki_rules::exempted::DecoratorAt;
-use heki_rules::project::{CatalogInputs, FileError, FileErrorKind, ProjectEnv, ProjectSources};
+use heki_rules::project::{
+    CatalogInputs, FileError, FileErrorKind, ProjectEnv, ProjectOptions, ProjectSources,
+};
 use heki_rules::selection::RuleSelection;
 use heki_rules::unmatched::UnmatchedEntry;
 use rayon::prelude::*;
@@ -20,7 +23,7 @@ use std::process::ExitCode;
 use std::time::SystemTime;
 
 /// The cache folder of a project unless `cache-dir`, `--cache-dir`, or `HEKI_CACHE_DIR` names
-/// another, and the name of the folders `heki clean` removes.
+/// another.
 pub(crate) const CACHE_DIR_NAME: &str = ".heki_cache";
 
 /// The version of the pack format, and the name of the folder that holds its packs: raised
@@ -34,8 +37,15 @@ const MAGIC: &[u8] = b"HEKICACHE";
 const MAX_PACKS: usize = 8;
 const MAX_BYTES: u64 = 512 << 20;
 
-/// Marks the folder as a cache for backup tools (<https://bford.info/cachedir/>), as Ruff does.
-const CACHEDIR_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+/// Marks the folder as a cache for backup tools (<https://bford.info/cachedir/>), and as one heki
+/// made for `heki clean`: the comment names heki and the layout of the folder (a folder per
+/// [`FORMAT_VERSION`] holding packs named by their key).
+const CACHEDIR_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55
+# This file is a cache directory tag created by heki (cache layout 1).
+# For information about cache directory tags, see https://bford.info/cachedir/
+";
+/// The tag of the caches heki made before its tag named heki: only its `.gitignore` names heki.
+const CACHEDIR_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 const GITIGNORE: &str = "# Automatically created by heki.\n*\n";
 
 /// What the analysis of a project found, before the baseline, `--touched`, and the output options
@@ -244,10 +254,16 @@ impl Cache {
     /// root. None with `--no-cache` (or `HEKI_NO_CACHE`).
     pub(crate) fn of(args: &CacheArgs, env: &ProjectEnv<CatalogInputs>) -> Option<Self> {
         let used = !args.no_cache;
-        let root = (args.cache_dir.clone())
-            .or_else(|| env.cfg.cache_dir.as_ref().map(|dir| env.root.join(dir)))
-            .unwrap_or_else(|| env.root.join(CACHE_DIR_NAME));
+        let root = Self::root_of(&args.dir, &env.root, &env.cfg);
         used.then_some(Self { root })
+    }
+
+    /// The cache folder of the project at `root` with the configuration `cfg`: the folder
+    /// `args` names, else `cache-dir` of `cfg` relative to `root`, else `.heki_cache` in `root`.
+    fn root_of(args: &CacheDirArgs, root: &Path, cfg: &HekiConfig) -> PathBuf {
+        (args.cache_dir.clone())
+            .or_else(|| cfg.cache_dir.as_ref().map(|dir| root.join(dir)))
+            .unwrap_or_else(|| root.join(CACHE_DIR_NAME))
     }
 
     fn folder(&self) -> PathBuf {
@@ -330,11 +346,7 @@ fn prune(folder: &Path) {
         .flatten()
         // Only heki's own packs, named by a key: a `cache-dir` naming a folder that exists may
         // hold other files.
-        .filter(|entry| {
-            let name = entry.file_name();
-            let key = name.to_str().and_then(|name| name.strip_suffix(".pack"));
-            key.is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
-        })
+        .filter(|entry| entry.file_name().to_str().is_some_and(is_pack))
         .filter_map(|entry| {
             let meta = entry.metadata().ok()?;
             Some((meta.modified().ok()?, meta.len(), entry.path()))
@@ -352,22 +364,127 @@ fn prune(folder: &Path) {
     }
 }
 
-/// `heki clean`: remove every `.heki_cache` folder in the working directory and below it, as
-/// `ruff clean` removes Ruff's.
-pub(crate) fn clean() -> Result<ExitCode> {
-    let cwd = std::env::current_dir()?;
-    let dirs = ignore::WalkBuilder::new(&cwd)
-        .standard_filters(false)
-        .filter_entry(|entry| entry.file_name() != CACHE_DIR_NAME)
-        .build()
-        .flatten()
-        .filter(|entry| entry.file_type().is_some_and(|t| t.is_dir()));
-    for dir in dirs {
-        let cache = dir.path().join(CACHE_DIR_NAME);
-        if cache.is_dir() {
-            eprintln!("Removing cache at: {}", crate::check::shown_text(&cache));
-            std::fs::remove_dir_all(&cache)?;
+/// Whether `name` is the name of a pack: its key in hexadecimal, then `.pack`.
+fn is_pack(name: &str) -> bool {
+    (name.strip_suffix(".pack"))
+        .is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Whether `name` is the name of a pack a run was writing aside: the pack's, `.<pid>.tmp`.
+fn is_pack_aside(name: &str) -> bool {
+    (name.strip_suffix(".tmp"))
+        .and_then(|name| name.rsplit_once('.'))
+        .is_some_and(|(pack, pid)| is_pack(pack) && is_number(pid))
+}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether heki made the folder `cache`: it holds the tag heki writes only into a folder it
+/// creates, or the bare signature with heki's `.gitignore`, the markers of the caches made
+/// before the tag named heki.
+fn made_by_heki(cache: &Path) -> bool {
+    let text = |name| std::fs::read_to_string(cache.join(name)).ok();
+    match text("CACHEDIR.TAG").as_deref() {
+        Some(CACHEDIR_TAG) => true,
+        Some(CACHEDIR_SIGNATURE) => text(".gitignore").as_deref() == Some(GITIGNORE),
+        _ => false,
+    }
+}
+
+/// Whether `entry` of a folder heki made is one of the markers heki wrote there.
+fn is_marker(entry: &std::fs::DirEntry) -> bool {
+    let name = entry.file_name();
+    name == "CACHEDIR.TAG"
+        || (name == ".gitignore"
+            && std::fs::read_to_string(entry.path()).is_ok_and(|text| text == GITIGNORE))
+}
+
+/// Remove the packs and the files written aside in the version folder `folder`, and the folder
+/// when nothing else is in it; the other entries, which heki did not write, are returned.
+fn remove_packs(folder: &Path) -> Result<Vec<PathBuf>> {
+    let mut kept = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let written = entry.file_type()?.is_file()
+            && name
+                .to_str()
+                .is_some_and(|n| is_pack(n) || is_pack_aside(n));
+        if written {
+            std::fs::remove_file(entry.path())?;
+        } else {
+            kept.push(entry.path());
         }
+    }
+    if kept.is_empty() {
+        std::fs::remove_dir(folder)?;
+    }
+    Ok(kept)
+}
+
+/// `heki clean`: remove what heki wrote in the cache folder of a run in the working directory
+/// ([`Cache::root_of`]), and the folder when nothing else is in it. A folder heki did not make
+/// ([`made_by_heki`]) is left as it is; in one it made, only the version folders' packs and the
+/// files written aside go, with the markers and the folder once nothing else is left.
+pub(crate) fn clean(args: &CleanArgs) -> Result<ExitCode> {
+    let options = ProjectOptions {
+        config: args.config.as_deref(),
+        ..ProjectOptions::default()
+    };
+    let (root, _, cfg) = options.settings()?;
+    let link = Cache::root_of(&args.dir, &root, &cfg);
+    let shown = |path: &Path| crate::check::shown_text(path);
+    if !link.is_dir() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    // A link to a cache moved elsewhere is followed once; the link is the user's and stays.
+    let cache = if link.is_symlink() {
+        std::fs::canonicalize(&link)?
+    } else {
+        link.clone()
+    };
+    if !made_by_heki(&cache) {
+        eprintln!(
+            "Not removing {}: heki did not make this folder (it has no CACHEDIR.TAG of heki)",
+            shown(&cache)
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cache == link {
+        eprintln!("Removing cache at: {}", shown(&cache));
+    } else {
+        eprintln!(
+            "Removing cache at: {} (linked from {})",
+            shown(&cache),
+            shown(&link)
+        );
+    }
+    let (mut kept, mut markers) = (Vec::new(), Vec::new());
+    for entry in std::fs::read_dir(&cache)? {
+        let entry = entry?;
+        let version_folder =
+            entry.file_type()?.is_dir() && entry.file_name().to_str().is_some_and(is_number);
+        if is_marker(&entry) {
+            markers.push(entry.path());
+        } else if version_folder {
+            kept.extend(remove_packs(&entry.path())?);
+        } else {
+            kept.push(entry.path());
+        }
+    }
+    // The markers stay with what heki did not write: the folder is still the cache of the
+    // project, and the next `heki check` writes into it without marking it again.
+    if kept.is_empty() {
+        for marker in markers {
+            std::fs::remove_file(marker)?;
+        }
+        std::fs::remove_dir(&cache)?;
+    }
+    kept.sort();
+    for path in kept {
+        eprintln!("Kept {}: heki did not write it", shown(&path));
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -324,6 +324,11 @@ fn working_tree_top(dir: &Path) -> Option<&Path> {
     dir.ancestors().find(|d| holds_repository(d))
 }
 
+/// [`working_tree_top`] of `dir`, as an owned path.
+pub fn working_tree_top_of(dir: &Path) -> Option<PathBuf> {
+    working_tree_top(dir).map(Path::to_path_buf)
+}
+
 fn locate_root(start: &Path, working_dir: &Path) -> FoundRoot {
     let start = canonical_or_given(start);
     let dir = if start.is_dir() {
@@ -1068,6 +1073,18 @@ impl ProjectOptions<'_> {
             .map(Path::to_path_buf)
             .or_else(|| HekiConfig::file_in(root))
     }
+
+    /// The project root, the file its configuration is read from, and the configuration.
+    pub fn settings(&self) -> Result<(PathBuf, Option<PathBuf>, HekiConfig), ProjectError> {
+        let root = self.root();
+        let config_file = self.config_file_at(&root);
+        let cfg = match (&config_file, self.config_text) {
+            (Some(path), Some(text)) => ConfigLayout::of(path).parse(path, text, &root)?,
+            (Some(path), None) => HekiConfig::load_from_file(path, &root)?,
+            (None, _) => HekiConfig::default(),
+        };
+        Ok((root, config_file, cfg))
+    }
 }
 
 /// Configuration and knowledge bases of a project root.
@@ -1139,13 +1156,7 @@ impl<C> ProjectEnv<C> {
 
 impl ProjectEnv<CatalogInputs> {
     fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
-        let root = opts.root();
-        let config_file = opts.config_file_at(&root);
-        let cfg = match (&config_file, opts.config_text) {
-            (Some(path), Some(text)) => ConfigLayout::of(path).parse(path, text, &root)?,
-            (Some(path), None) => HekiConfig::load_from_file(path, &root)?,
-            (None, _) => HekiConfig::default(),
-        };
+        let (root, config_file, cfg) = opts.settings()?;
         let cfg = HekiConfig {
             test_files: heki_env::TestFiles::read(&root),
             ..cfg
@@ -1871,6 +1882,7 @@ impl Indexed {
             .map(|f| (f.path.as_path(), f.source.as_str()))
             .collect();
         let text_of = |p: &Path| sources.get(p).map(|t| (*t).to_owned());
+        let texts = crate::RunTexts::new(&text_of);
         let extras = CheckExtras {
             soundness_kb: &env.soundness_kb,
             snapshot: self.snapshot.as_ref(),
@@ -1878,7 +1890,7 @@ impl Indexed {
             project_patches_builtins: Some(
                 self.project.files.iter().any(ParsedFile::patches_builtins),
             ),
-            text_of: Some(&text_of),
+            texts: Some(&texts),
             open_premises,
             layout: ProjectLayout {
                 root: &env.root,
@@ -1982,13 +1994,17 @@ impl RulesRun<'_> {
         }
     }
 
+    /// Whether the check ran the rule of the baseline entry `key` on every one of `files`, the
+    /// files of the entry ([`Project::entry_files`]).
+    pub fn runs_entry_rule(&self, key: &BaselineKey, files: &[&str]) -> bool {
+        files.iter().all(|f| self.reports(&key.rule_code, f))
+    }
+
     /// Whether the check judged the baseline entry `key`: its files were checked (`checked`
     /// holds the project-relative paths) and its rule ran there. `files` are the files of the
     /// entry ([`Project::entry_files`]): every one must be checked and run the rule.
     fn judges_entry(&self, key: &BaselineKey, files: &[&str], checked: &FxHashSet<&str>) -> bool {
-        files
-            .iter()
-            .all(|f| checked.contains(f) && self.reports(&key.rule_code, f))
+        files.iter().all(|f| checked.contains(f)) && self.runs_entry_rule(key, files)
     }
 
     /// Whether the baseline entry `key`, which `found` reports of this check matched (the
@@ -2103,8 +2119,9 @@ fn retain_unsuppressed_recording<'f>(
     }
     for (file, ign, suppressed) in ignores.values() {
         let lines = LineIndex::from_source(&file.source);
+        let functions = std::cell::LazyCell::new(|| FunctionLines::of(&file.ir, &lines));
         for (s, suppressed) in ign.suppressions().iter().zip(suppressed) {
-            if let Some(d) = suppression_report(file, &lines, s, suppressed, run) {
+            if let Some(d) = suppression_report(file, &lines, &functions, s, suppressed, run) {
                 diags.push(d);
             }
         }
@@ -2117,9 +2134,10 @@ fn retain_unsuppressed_recording<'f>(
 /// reports, or a `# heki: ignore` naming no rule. A bare `# noqa` belongs to Ruff as much as to
 /// heki, and a code that names no heki rule (`F401` in `# noqa: F401, EFF101`) is another
 /// tool's; neither is reported.
-fn suppression_report(
-    file: &ParsedFile,
+fn suppression_report<'f>(
+    file: &'f ParsedFile,
     lines: &LineIndex,
+    functions: &std::cell::LazyCell<FunctionLines<'f>, impl FnOnce() -> FunctionLines<'f>>,
     s: &Suppression,
     suppressed: &FxHashSet<String>,
     run: &RulesRun<'_>,
@@ -2179,7 +2197,7 @@ fn suppression_report(
         )
     };
     let line = lines.line_col(s.span.start).0;
-    let qualname = enclosing_function(&file.ir, lines, line);
+    let qualname = functions.innermost(line);
     let report = SuppressionReport {
         code,
         setting,
@@ -2271,6 +2289,7 @@ pub(crate) fn exemption_without_reason(
         .filter(|(_, _, e)| e.requires_reason())
         .map(|(_, _, e)| e.name.as_str())
         .collect();
+    let functions = FunctionLines::of(unit.input.ir, &unit.lines);
     for ((start, end), decorator) in reasonless {
         if !asking.contains(decorator) {
             continue;
@@ -2285,18 +2304,48 @@ pub(crate) fn exemption_without_reason(
             help: format!("pass the reason as its one argument: `@{decorator}(\"...\")`"),
             fix: None,
         };
-        let qualname = enclosing_function(unit.input.ir, &unit.lines, line);
+        let qualname = functions.innermost(line);
         out.push(report.at(&unit.input.path, &unit.lines, span, qualname));
     }
 }
 
-/// The qualified name of the innermost function of `ir` whose lines hold `line`.
-fn enclosing_function<'f>(ir: &'f ModuleIr, lines: &LineIndex, line: u32) -> &'f str {
-    ir.functions
-        .iter()
-        .filter(|f| (lines.line(f.span.start)..=lines.line(f.span.end)).contains(&line))
-        .min_by_key(|f| f.span.end - f.span.start)
-        .map_or("<module>", heki_effect::func_qualname)
+/// The qualified name of the innermost function of a module at a line, from one range per
+/// function built once per file. Of the functions whose lines hold a line, the one with the
+/// shortest span wins; the first listed wins a tie.
+struct FunctionLines<'f> {
+    ranges: Vec<FunctionRange<'f>>,
+}
+
+struct FunctionRange<'f> {
+    first: u32,
+    last: u32,
+    len: u32,
+    name: &'f str,
+}
+
+impl<'f> FunctionLines<'f> {
+    fn of(ir: &'f ModuleIr, lines: &LineIndex) -> Self {
+        let ranges = ir
+            .functions
+            .iter()
+            .map(|f| FunctionRange {
+                first: lines.line(f.span.start),
+                last: lines.line(f.span.end),
+                len: f.span.end - f.span.start,
+                name: heki_effect::func_qualname(f),
+            })
+            .collect();
+        Self { ranges }
+    }
+
+    fn innermost(&self, line: u32) -> &'f str {
+        // `min_by_key` keeps the first of equal keys.
+        self.ranges
+            .iter()
+            .filter(|r| r.first <= line && line <= r.last)
+            .min_by_key(|r| r.len)
+            .map_or("<module>", |r| r.name)
+    }
 }
 
 #[cfg(all(test, windows))]
