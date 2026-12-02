@@ -197,10 +197,13 @@ fn a_file_that_does_not_parse_is_an_annotation_in_github_output() {
     p.write("pkg/__init__.py", "")
         .write("pkg/bad.py", "def f(:\n    pass\n");
     let (code, stdout, stderr) = p.heki(&["check", "--output-format", "github"]);
-    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.starts_with("::error file=pkg/bad.py,line=1,col="),
         "{stdout}"
     );
-    assert!(stdout.contains(",title=heki::"), "{stdout}");
+    assert!(
+        stdout.contains(",title=heki invalid-syntax::syntax error"),
+        "{stdout}"
+    );
 }

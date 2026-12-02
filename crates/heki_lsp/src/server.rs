@@ -31,7 +31,7 @@ use heki_ast::LineIndex;
 use heki_diagnostics::Diagnostic;
 use heki_effect::ModuleLayout;
 use heki_env::Explain as _;
-use heki_rules::project::{Facts, IGNORE_FILES, ProjectOptions, canonical, find_root};
+use heki_rules::project::{Facts, FileError, IGNORE_FILES, ProjectOptions, canonical, find_root};
 use heki_rules::{FileText, RunTexts};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
@@ -394,13 +394,25 @@ impl State {
                     let read = run_reader(&self.docs, &self.deleted);
                     let texts = RunTexts::new(&read);
                     let ws = self.workspace.as_mut().expect("checked above");
+                    // A file that is not text in its encoding keeps its report, as in
+                    // `heki check`.
+                    let report = match &gone_or_unreadable {
+                        Source::Unreadable(cause) => {
+                            ws.file_report(&FileError::unreadable(&path, cause))
+                        }
+                        _ => Vec::new(),
+                    };
                     let affected = match gone_or_unreadable {
                         Source::Gone => ws.remove(&path, &texts),
                         _ => ws.unreadable(&path, &texts),
                     };
                     self.pending.extend(affected);
                     self.pending.remove(&path);
-                    pubs.extend(clear(&mut self.diags, &self.docs, &path));
+                    pubs.extend(if report.is_empty() {
+                        clear(&mut self.diags, &self.docs, &path)
+                    } else {
+                        publish(&mut self.diags, &self.docs, &texts, &path, report)
+                    });
                 }
             }
         }
@@ -454,7 +466,9 @@ impl State {
     /// When they differ (an unsaved edit was discarded), the index forgets the editor's text: the
     /// file is re-analyzed from the disk, stays a module heki knows nothing about when the disk
     /// text cannot be read, or leaves the project when it is not on the disk or a Deleted event
-    /// reported it, and so is everything that affects. The document's diagnostics leave with it.
+    /// reported it, and so is everything that affects. The document's diagnostics leave with it,
+    /// except the report of a disk text that is not text in its encoding, which `heki check`
+    /// shows too.
     fn closed(
         &mut self,
         path: &Path,
@@ -463,6 +477,12 @@ impl State {
     ) -> (Vec<Publish>, Vec<String>) {
         let mut pubs = Vec::new();
         let disk = self.source_of(path);
+        let report = match (&disk, &self.workspace) {
+            (Source::Unreadable(cause), Some(ws)) if ws.accepts(path) => {
+                ws.file_report(&FileError::unreadable(path, cause))
+            }
+            _ => Vec::new(),
+        };
         let differs = match &disk {
             Source::Text(on_disk) => text.as_ref() != Some(on_disk),
             Source::Unreadable(_) | Source::Gone => true,
@@ -494,12 +514,23 @@ impl State {
             pubs.extend(self.flush_pending());
         }
         self.diags.remove(path);
-        pubs.push(Publish {
-            path: path.to_path_buf(),
-            uri,
-            diagnostics: Vec::new(),
-            version: None,
-        });
+        if report.is_empty() {
+            pubs.push(Publish {
+                path: path.to_path_buf(),
+                uri,
+                diagnostics: Vec::new(),
+                version: None,
+            });
+        } else {
+            let read = run_reader(&self.docs, &self.deleted);
+            pubs.extend(publish(
+                &mut self.diags,
+                &self.docs,
+                &RunTexts::new(&read),
+                path,
+                report,
+            ));
+        }
         (pubs, Vec::new())
     }
 }
@@ -582,6 +613,19 @@ fn uri_of(docs: &FxHashMap<PathBuf, Doc>, path: &Path) -> Option<Url> {
 
 /// The diagnostics of `path` to publish, recorded in `published`; their positions are converted
 /// with the texts of the run that found them.
+/// The text of a file that is not text in its encoding, whose one report is at its start
+/// (`invalid-syntax`): empty, which places it. `None` for other reports, which need the text.
+fn without_text(diags: &[Diagnostic]) -> Option<Arc<FileText>> {
+    (diags.iter())
+        .all(|d| d.rule_code == heki_env::problem::INVALID_SYNTAX)
+        .then(|| {
+            Arc::new(FileText {
+                text: String::new(),
+                lines: LineIndex::from_source(""),
+            })
+        })
+}
+
 fn publish(
     published: &mut FxHashMap<PathBuf, Published>,
     docs: &FxHashMap<PathBuf, Doc>,
@@ -597,7 +641,7 @@ fn publish(
     let lsp = if diags.is_empty() {
         Vec::new()
     } else {
-        let own = texts.get(path)?;
+        let own = texts.get(path).or_else(|| without_text(&diags))?;
         (diags.iter())
             .map(|d| convert::diagnostic(d, &own, texts))
             .collect()

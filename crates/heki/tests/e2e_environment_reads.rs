@@ -785,7 +785,11 @@ fn a_package_heki_cannot_read_may_hold_modules_of_other_distributions() {
         "from importlib import import_module\n\n\ndef legacy(name: str) -> object:\n    return import_module(f\"pkg.legacy.{name}\")\n\n\ndef whole() -> object:\n    return import_module(\"pkg.legacy\")\n\n\ndef below() -> object:\n    return import_module(\"pkg.legacy.mod\")\n",
     );
     let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
-    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("pkg/legacy/__init__.py:1:1: invalid-syntax "),
+        "{stdout}"
+    );
     assert!(stdout.contains("pkg/generate.py:5:12: EFF201"), "{stdout}");
     assert!(!stdout.contains("pkg/generate.py:9:"), "{stdout}");
     // Its `__path__` may lead anywhere, also to another `mod`.
