@@ -71,3 +71,6 @@ annotations are never trusted.
 The fix rewrites a plain `x = x + [...]` statement. For other shapes of the same update (a
 parenthesized `x = (x + [i])` or `x = (x) + [i]`, an annotated `x: list = x + [i]`), the
 diagnostic says that the rewrite is proven safe and leaves it to be made by hand.
+
+## Options
+- `lint.relax-slowdown-in-tests` (default `true`): skip test code. Set it to `false` to report here too.

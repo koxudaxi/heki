@@ -1012,6 +1012,13 @@ const EXACT_MADE_ON_A_BRANCH: &str = "import os\nimport time\n\n\ndef _define():
 const EXACT_MADE_LOCAL: &str = "import time\n\n\ndef _define():\n    class Made:\n        def __init__(self):\n            time.sleep(1)\n\n\n_define()\n";
 const EXACT_MADE_USE: &str =
     "from pkg import exact_made\n\n\nasync def serve():\n    exact_made.Made()\n";
+// A value that is either a class object a parameter holds by its type or a read of the class's
+// name: the method called on what it makes is the class's while no module binds the name again.
+const EXACT_JOINED: &str =
+    "import time\n\n\nclass Base:\n    def method(self):\n        time.sleep(1)\n";
+const EXACT_JOINED_USE: &str = "from pkg.exact_joined import Base\n\n\nasync def serve(factory: type[Base] | None = None):\n    cls = factory or Base\n    cls().method()\n";
+const EXACT_JOINED_PATCH: &str = "def make():\n    return object\n";
+const EXACT_JOINED_PATCH_STORES: &str = "from pkg import exact_joined\n\n\ndef make():\n    return object\n\n\nexact_joined.Base = make()\n";
 // The base's method gets decorators: `typing.final` returns the method it is handed, and a
 // decorator outside the ones heki knows may replace it, also one named `final` that another
 // library defines.
@@ -1832,7 +1839,8 @@ fn steps_kept_values() -> Vec<Step> {
 /// (`EffectSummary::must_exec`, compared by Early Cutoff), and every binding of the name called
 /// that may be its last in the module or class body of another file, a star import after the
 /// definition included, which binds what the module it imports defines
-/// (`ProjectDecls::name_holds`), also for the class of an instance made through the name.
+/// (`ProjectDecls::name_holds`), also for the class of an instance made through the name and
+/// for a class object joined with a read of the class's name (`TypeCtx::join`).
 fn steps_exact_effects() -> Vec<Step> {
     vec![
         Step::new(
@@ -2106,6 +2114,28 @@ fn steps_exact_effects() -> Vec<Step> {
         )
         .present(&[("pkg/exact_use.py", "EFF101")])
         .absent(&[("pkg/exact_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a class object joined with a read of the class's name is called",
+            vec![
+                Action::Create("pkg/exact_joined.py", EXACT_JOINED.to_owned()),
+                Action::Create("pkg/exact_joined_use.py", EXACT_JOINED_USE.to_owned()),
+                Action::Create("pkg/exact_joined_patch.py", EXACT_JOINED_PATCH.to_owned()),
+            ],
+        )
+        .present(&[("pkg/exact_joined_use.py", "EFF101")]),
+        Step::new(
+            "another module binds the class's name again",
+            vec![save("pkg/exact_joined_patch.py", EXACT_JOINED_PATCH_STORES)],
+        )
+        .absent(&[
+            ("pkg/exact_joined_use.py", "EFF101"),
+            ("pkg/exact_joined_use.py", "EFF101 [heuristic]"),
+        ]),
+        Step::new(
+            "it stops binding the name",
+            vec![save("pkg/exact_joined_patch.py", EXACT_JOINED_PATCH)],
+        )
+        .present(&[("pkg/exact_joined_use.py", "EFF101")]),
     ]
 }
 
@@ -3508,6 +3538,9 @@ const XN_HUB: &str = "from pkg.xn_core import Notes, prepare\n";
 const XN_HUB_REBOUND: &str = "from pkg.xn_core import Notes, prepare\nfrom pkg.xn_gate import Gate\n\n\ndef use_gate() -> None:\n    global Notes\n    Notes = Gate\n";
 const XN_VIA: &str = "from pkg import xn_hub\n\n\nasync def via_hub() -> int:\n    return xn_hub.prepare(xn_hub.Notes())\n";
 const XN_PATCH: &str = "from pkg.xn_base import Root\n\n\ndef make(cls: type) -> object:\n    return object.__new__(cls)\n\n\nRoot.__new__ = staticmethod(make)\n";
+const XN_MODELS: &str = "from django.db import models\n\n\nclass Stream(models.Model):\n    pass\n";
+const XN_ROWS: &str = "from pkg.xn_models import Stream\n\n\ndef per_item(ids: list[int]) -> None:\n    for i in ids:\n        Stream.objects.count()\n";
+const XN_INSTALL: &str = "from pkg.xn_models import Stream\n\n\ndef install(name: str, value: object) -> None:\n    setattr(Stream, name, value)\n";
 
 /// A subclass in another module overriding a method a helper calls on its parameter: a caller
 /// passing an instance of exactly the base class runs only the base's implementation, a caller
@@ -3515,7 +3548,8 @@ const XN_PATCH: &str = "from pkg.xn_base import Root\n\n\ndef make(cls: type) ->
 /// (`EffectSummary::provided_effects`), as the subclass is added and removed. A `__new__` added
 /// to a base in a third module, in its body or by a store on the class object, makes the
 /// construction no exact instance, and so does a module the class is read through binding the
-/// name again.
+/// name again; a test module's store of `__new__` does so for test modules alone. A store under a
+/// name heki cannot read on a model's class object makes its manager's queries unknown.
 fn steps_exact_instances() -> Vec<Step> {
     vec![
         Step::new(
@@ -3567,6 +3601,42 @@ fn steps_exact_instances() -> Vec<Step> {
             vec![Action::Delete("pkg/xn_patch.py")],
         )
         .absent(&[("pkg/xn_exact.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a test module stores the `__new__` on the base",
+            vec![Action::Create("tests/xn_patch.py", XN_PATCH.to_owned())],
+        )
+        .absent(&[("pkg/xn_exact.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the test module storing the `__new__` is deleted",
+            vec![Action::Delete("tests/xn_patch.py")],
+        )
+        .absent(&[("pkg/xn_exact.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a model's manager is queried once per item",
+            vec![
+                Action::Create("pkg/xn_models.py", XN_MODELS.to_owned()),
+                Action::Create("pkg/xn_rows.py", XN_ROWS.to_owned()),
+            ],
+        )
+        .present(&[("pkg/xn_rows.py", "EFF103")]),
+        Step::new(
+            "another module stores on the model under a name heki cannot read",
+            vec![Action::Create("pkg/xn_install.py", XN_INSTALL.to_owned())],
+        )
+        .absent(&[("pkg/xn_rows.py", "EFF103")]),
+        Step::new(
+            "the store moves to a test module",
+            vec![
+                Action::Delete("pkg/xn_install.py"),
+                Action::Create("tests/xn_install.py", XN_INSTALL.to_owned()),
+            ],
+        )
+        .present(&[("pkg/xn_rows.py", "EFF103")]),
+        Step::new(
+            "the test module is deleted",
+            vec![Action::Delete("tests/xn_install.py")],
+        )
+        .present(&[("pkg/xn_rows.py", "EFF103")]),
         Step::new(
             "the class is constructed through a module re-exporting it",
             vec![
@@ -9291,6 +9361,11 @@ const STORE_MORE_SILENT: &str = "from pkg.ledger import Ledger\nfrom pkg.model i
 const SLIPS: &str = "from pkg.ledger import Receipt\n\n\nclass Slip(Receipt):\n    pass\n\n\ndef issue():\n    return Slip(1)\n";
 const STORE_ISSUING: &str = "from pkg.model import Registry, Vault\nfrom pkg.slips import Slip\n\n\nclass Store:\n    def put(self, r: Registry, x):\n        return x\n\n    def issue(self):\n        return Slip(2)\n";
 const STORE_NOT_ISSUING: &str = "from pkg.model import Registry, Vault\nfrom pkg.slips import Slip\n\n\nclass Store:\n    def put(self, r: Registry, x):\n        return x\n\n    def issue(self):\n        return 2 if Slip else 3\n";
+// A call of the call target `Ledger.post` outside the allowed callers, and the allowed `Store`
+// starting to call it by name.
+const PAYER: &str =
+    "from pkg.ledger import Ledger\n\n\ndef pay_out(l: Ledger):\n    return l.post(5)\n";
+const STORE_PAYING: &str = "from pkg.ledger import Ledger\nfrom pkg.model import Registry, Vault\nfrom pkg.slips import Slip\n\n\nclass Store:\n    def put(self, r: Registry, x):\n        return x\n\n    def issue(self):\n        return 2 if Slip else 3\n\n    def pay(self, l: Ledger):\n        return l.post(1)\n";
 // A write no path announces, whose help names `pkg.grow.grow`: its announcement comes from
 // `pkg.announce`.
 const CARELESS: &str =
@@ -9304,8 +9379,9 @@ const PURSE_READING: &str = "class Purse:\n    def __init__(self):\n        self
 const PURSE_USE: &str = "from pkg.purse import Purse\n\n\ndef poke(t: Purse):\n    t._Purse__count.append(1)\n\n\ndef peek(t: Purse):\n    return t._Purse__seal\n";
 
 /// The help of a contract report names the allowed functions of other files that do what it
-/// shows: a function starts and stops writing the target, a module with another one comes and
-/// goes, and a line added above one changes nothing the help names.
+/// shows: a function starts and stops writing the target, constructing a subclass of a call
+/// target, or calling a call target by name, a module with another one comes and goes, and a
+/// line added above one changes nothing the help names.
 fn steps_allowed_examples() -> Vec<Step> {
     vec![
         Step::new(
@@ -9364,6 +9440,21 @@ fn steps_allowed_examples() -> Vec<Step> {
             vec![save("pkg/store.py", STORE_NOT_ISSUING)],
         )
         .present(&[("pkg/slips.py", "MUT204")]),
+        Step::new(
+            "a module calls a call target outside the allowed callers",
+            vec![Action::Create("pkg/payer.py", PAYER.to_owned())],
+        )
+        .present(&[("pkg/payer.py", "MUT204")]),
+        Step::new(
+            "the allowed caller starts calling the target by name",
+            vec![save("pkg/store.py", STORE_PAYING)],
+        )
+        .present(&[("pkg/payer.py", "MUT204")]),
+        Step::new(
+            "the allowed caller stops calling it",
+            vec![save("pkg/store.py", STORE_NOT_ISSUING)],
+        )
+        .present(&[("pkg/payer.py", "MUT204")]),
         Step::new(
             "a module writes an invalidation target no path announces",
             vec![Action::Create("pkg/careless.py", CARELESS.to_owned())],
@@ -14743,18 +14834,22 @@ fn lsp_diagnostics_equal_a_full_check_for_model_managers_across_modules() {
 
 const OVERRIDE_MODELS: &str = "from django.db import models\n\n\nclass Stream(models.Model):\n    def save(self, *args, **kwargs):\n        self.touched = True\n        super().save(*args, **kwargs)\n";
 const OVERRIDE_QUERYSETS: &str = "from django.db import models\n\n\nclass StreamQuerySet(models.QuerySet):\n    def live(self):\n        return self.filter(live=True)\n";
+const BRIDGED_QUERYSETS: &str = "from pkg.bridge import QuerySet\n\n\nclass StreamQuerySet(QuerySet):\n    def _fetch_all(self):\n        return self.filter(live=True)\n";
+const BRIDGE_REEXPORT: &str = "from django.db.models import QuerySet\n";
 const OVERRIDE_USE: &str = "from pkg.models import Stream\n\n\ndef add(ids: list[int]) -> None:\n    for i in ids:\n        Stream.objects.create(id=i)\n\n\ndef fetch(ids: list[int]) -> None:\n    for i in ids:\n        Stream.objects.filter(id=i).get()\n";
 
 /// A model's `save` behind `QuerySet.create`, and a project `QuerySet` subclass, in other
 /// modules: the insert per item is heuristic while `save` may return without calling
 /// `super().save()`, the lookup per item while the subclass binds a name `get` looks up, and
-/// both come back.
+/// both come back. The subclass may name the catalog's class through a module re-exporting it,
+/// and derives from no catalog class while that module binds a class of its own by the name.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_for_django_overrides_across_modules() {
     let files = vec![
         ("pkg/__init__.py", String::new()),
         ("pkg/models.py", OVERRIDE_MODELS.to_owned()),
         ("pkg/querysets.py", OVERRIDE_QUERYSETS.to_owned()),
+        ("pkg/bridge.py", BRIDGE_REEXPORT.to_owned()),
         ("pkg/use.py", OVERRIDE_USE.to_owned()),
     ];
     let mut s = Session::start_with("lsp_oracle_django_overrides", MANAGER_CONFIG, files, false);
@@ -14791,6 +14886,21 @@ fn lsp_diagnostics_equal_a_full_check_for_django_overrides_across_modules() {
             vec![save("pkg/querysets.py", OVERRIDE_QUERYSETS)],
         )
         .reported("pkg/use.py", exact),
+        Step::new(
+            "a subclass of the re-exported class binds `_fetch_all`",
+            vec![save("pkg/querysets.py", BRIDGED_QUERYSETS)],
+        )
+        .reported("pkg/use.py", &[(6, "EFF103"), (11, "EFF103 [heuristic]")]),
+        Step::new(
+            "the re-exporting module binds a class of its own by the name",
+            vec![save("pkg/bridge.py", "class QuerySet:\n    pass\n")],
+        )
+        .reported("pkg/use.py", exact),
+        Step::new(
+            "it re-exports the catalog's class again",
+            vec![save("pkg/bridge.py", BRIDGE_REEXPORT)],
+        )
+        .reported("pkg/use.py", &[(6, "EFF103"), (11, "EFF103 [heuristic]")]),
     ];
     let mut failures = Vec::new();
     for step in &steps {

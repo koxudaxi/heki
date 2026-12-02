@@ -955,10 +955,15 @@ fn each_question_needs_an_answer_or_an_option() {
 #[test]
 fn a_module_heki_sees_none_of_gets_no_proposed_wall() {
     let p = Project::new("init_wall_basis");
+    // The first function of each module is a coroutine: a wall against blocking calls is proposed
+    // only around code an event loop runs.
     let three = |call: &str| -> String {
         ["a", "b", "c"]
             .iter()
-            .map(|f| format!("def {f}(x):\n    return {call}\n\n\n"))
+            .map(|f| {
+                let def = if *f == "a" { "async def" } else { "def" };
+                format!("{def} {f}(x):\n    return {call}\n\n\n")
+            })
             .collect()
     };
     p.write("app/__init__.py", "")
