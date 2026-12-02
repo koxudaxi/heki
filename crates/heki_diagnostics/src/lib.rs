@@ -1064,7 +1064,9 @@ pub fn sarif(
 /// Line-number-independent Ratchet baseline key (generalized from `dcg`'s `generation_store_allowlist.toml`).
 /// The key of a group report ([`Diagnostic::group`]) names no file or function (both are
 /// empty): its `target` lists the modules of the group.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
 pub struct BaselineKey {
     pub path: String,
     pub qualname: String,
@@ -1212,9 +1214,12 @@ pub enum BaselineVersion {
     /// keeps writing for a version 4 file with a group.
     V4,
     /// Version 4 with one inline table per entry and group, the keys that hold their default
-    /// (`count = 1`, `heuristic = 0`) left out: what this heki writes for a new baseline.
-    #[default]
+    /// (`count = 1`, `heuristic = 0`) left out.
     V5,
+    /// Version 5 that names the heki release that wrote it (`written-by`): what every write of
+    /// this heki gives.
+    #[default]
+    V6,
 }
 
 impl BaselineVersion {
@@ -1225,7 +1230,8 @@ impl BaselineVersion {
             Some(2) => Some(Self::V2),
             Some(3) => Some(Self::V3),
             Some(4) => Some(Self::V4),
-            Some(BASELINE_VERSION) => Some(Self::V5),
+            Some(5) => Some(Self::V5),
+            Some(BASELINE_VERSION) => Some(Self::V6),
             Some(_) => None,
         }
     }
@@ -1237,7 +1243,8 @@ impl BaselineVersion {
             Self::V2 => 2,
             Self::V3 => 3,
             Self::V4 => 4,
-            Self::V5 => BASELINE_VERSION,
+            Self::V5 => 5,
+            Self::V6 => BASELINE_VERSION,
         }
     }
 
@@ -1245,7 +1252,7 @@ impl BaselineVersion {
     pub fn unit(self) -> CountUnit {
         match self {
             Self::V1 => CountUnit::Diagnostics,
-            Self::V2 | Self::V3 | Self::V4 | Self::V5 => CountUnit::Sites,
+            Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 => CountUnit::Sites,
         }
     }
 
@@ -1268,12 +1275,59 @@ impl BaselineVersion {
 
     /// Whether the file has one inline table per entry, and leaves out a `count` of 1.
     fn is_inline(self) -> bool {
-        self == Self::V5
+        self >= Self::V5
+    }
+
+    /// Whether the file may name the heki release that wrote it.
+    fn names_writer(self) -> bool {
+        self >= Self::V6
     }
 }
 
-/// The newest baseline format this heki reads and writes ([`BaselineVersion::V5`]).
-pub const BASELINE_VERSION: u32 = 5;
+/// The first line of a baseline heki writes.
+const BASELINE_HEADER: &str =
+    "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\n";
+
+/// The newest baseline format this heki reads and writes ([`BaselineVersion::V6`]).
+pub const BASELINE_VERSION: u32 = 6;
+
+/// A heki release, `MAJOR.MINOR.PATCH`, as a baseline's `written-by` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Release([u64; 3]);
+
+/// The decimal number `$part`, in a constant: a part that is not one fails the build.
+macro_rules! decimal {
+    ($part:expr) => {
+        match u64::from_str_radix($part, 10) {
+            Ok(n) => n,
+            Err(_) => panic!("a part of the package version is a decimal number"),
+        }
+    };
+}
+
+impl Release {
+    /// This heki.
+    pub const RUNNING: Self = Self([
+        decimal!(env!("CARGO_PKG_VERSION_MAJOR")),
+        decimal!(env!("CARGO_PKG_VERSION_MINOR")),
+        decimal!(env!("CARGO_PKG_VERSION_PATCH")),
+    ]);
+
+    /// The release `text` names, if it is `MAJOR.MINOR.PATCH`.
+    fn parse(text: &str) -> Option<Self> {
+        let parts: Vec<u64> = (text.split('.'))
+            .map(|part| part.parse().ok())
+            .collect::<Option<_>>()?;
+        parts.try_into().ok().map(Self)
+    }
+}
+
+impl std::fmt::Display for Release {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [major, minor, patch] = self.0;
+        write!(f, "{major}.{minor}.{patch}")
+    }
+}
 
 /// The sites (or diagnostics) of a baseline key: an entry's allowance, or what a run found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1325,6 +1379,8 @@ impl std::iter::Sum for Tally {
 pub struct RatchetBaseline {
     pub counts: BTreeMap<BaselineKey, Tally>,
     pub version: BaselineVersion,
+    /// The heki release that wrote the file, when it names one (version 6).
+    pub written_by: Option<Release>,
     pub groups: BaselineGroups,
     /// The codes whose entries match each other's reports ([`Self::with_families`]); no part
     /// of the file.
@@ -1404,6 +1460,12 @@ pub enum BaselineError {
         path: PathBuf,
         key: Box<BaselineKey>,
     },
+    #[error(
+        "baseline {path} names the heki that wrote it, which version {version} does not; set `version = {BASELINE_VERSION}`"
+    )]
+    WriterBeforeV6 { path: PathBuf, version: u32 },
+    #[error("baseline {path} has `written-by = \"{text}\"`, which is no heki release")]
+    Writer { path: PathBuf, text: String },
     #[error("baseline {path} declares group `{name}` more than once")]
     DuplicateGroup { path: PathBuf, name: String },
     #[error("baseline {path} gives group `{name}` a blank reason")]
@@ -1454,12 +1516,24 @@ impl heki_env::Explain for BaselineError {
             Self::GroupsBeforeV4 { path, version } => (
                 path,
                 format!("the baseline has groups, which version {version} does not have"),
-                "set `version = 5`, or remove the groups",
+                "set `version = 6`, or remove the groups",
+            ),
+            Self::WriterBeforeV6 { path, version } => (
+                path,
+                format!(
+                    "the baseline names the heki that wrote it, which version {version} does not"
+                ),
+                "set `version = 6`, or remove `written-by`",
+            ),
+            Self::Writer { path, text } => (
+                path,
+                format!("the baseline has `written-by = \"{text}\"`, which is no heki release"),
+                "name the release as `MAJOR.MINOR.PATCH`, or remove `written-by`",
             ),
             Self::MissingCount { path, key } => (
                 path,
                 format!("the baseline lists {key} without a `count`"),
-                "set `count`, or `version = 5`, where a `count` of 1 may be left out",
+                "set `count`, or `version = 6`, where a `count` of 1 may be left out",
             ),
             Self::DuplicateGroup { path, name } => (
                 path,
@@ -1502,6 +1576,14 @@ struct BaselineFile {
     /// ([`BaselineVersion`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     version: Option<u32>,
+    /// The heki release that wrote the file, `MAJOR.MINOR.PATCH`; version 6 on.
+    #[serde(
+        default,
+        rename = "written-by",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
+    written_by: Option<String>,
     /// The groups entries can be in, each with the reason its entries are allowed, sorted by
     /// name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1584,6 +1666,10 @@ pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
             "5: version 4, written with one inline table per entry; a `count` of 1 and a `heuristic` of 0 are left out.",
             "How many violation sites the entry allows; 1 when left out.",
         ),
+        BaselineVersion::V6 => (
+            "6: version 5, with `written-by`, the heki release that wrote the file.",
+            "How many violation sites the entry allows; 1 when left out.",
+        ),
     };
     schema["properties"]["version"] = serde_json::json!({
         "description": version_note,
@@ -1592,6 +1678,11 @@ pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
     });
     if version != BaselineVersion::V1 {
         schema["required"] = serde_json::json!(["entries", "version"]);
+    }
+    if !version.names_writer() {
+        (schema["properties"].as_object_mut())
+            .expect("a file has properties")
+            .remove("written-by");
     }
     if !version.is_inline() {
         schema["$defs"]["BaselineEntry"]["required"]
@@ -1629,11 +1720,12 @@ fn is_zero(n: &u32) -> bool {
 
 impl RatchetBaseline {
     /// A baseline of site counts ([`baseline_counts`] of [`BaselineVersion::V3`]), in the format
-    /// this heki writes for a new file.
+    /// this heki writes, written by this heki.
     pub fn from_counts(counts: BTreeMap<BaselineKey, Tally>) -> Self {
         Self {
             counts: counts.into_iter().filter(|(_, c)| c.count > 0).collect(),
-            version: BaselineVersion::V5,
+            version: BaselineVersion::V6,
+            written_by: Some(Release::RUNNING),
             groups: BaselineGroups::default(),
             families: CodeFamilies::default(),
         }
@@ -1649,8 +1741,9 @@ impl RatchetBaseline {
     /// This baseline rewritten to allow `counts` ([`Self::from_counts`]), each entry in the group
     /// of the entry it comes from ([`Self::group_passed_to`]; `entries` from
     /// [`Self::entries_of`]): a new report is in no group. A group left without entries is
-    /// dropped. The file keeps its version, except that a file before version 3 becomes version 3
-    /// and a version 4 file has version 4 only while it has a group.
+    /// dropped. A file of one inline table per entry becomes version 6, which names this heki as
+    /// its writer (an upgrade compares with it); another keeps its layout: a file before version
+    /// 3 becomes version 3, and a version 4 file has version 4 only while it has a group.
     pub fn rewritten(
         &self,
         counts: BTreeMap<BaselineKey, Tally>,
@@ -1668,8 +1761,10 @@ impl RatchetBaseline {
         out.version = match self.version {
             BaselineVersion::V1 | BaselineVersion::V2 | BaselineVersion::V3 => BaselineVersion::V3,
             BaselineVersion::V4 if out.groups.reasons.is_empty() => BaselineVersion::V3,
-            version => version,
+            BaselineVersion::V4 => BaselineVersion::V4,
+            BaselineVersion::V5 | BaselineVersion::V6 => BaselineVersion::V6,
         };
+        out.written_by = out.version.names_writer().then_some(Release::RUNNING);
         out
     }
 
@@ -1912,10 +2007,31 @@ impl RatchetBaseline {
         diags: &[Diagnostic],
         key_path: &dyn Fn(&Path) -> String,
     ) -> BTreeMap<BaselineKey, BaselineKey> {
+        let supplier = self.suppliers(&self.counts_of(diags, key_path));
+        self.entries_supplied(diags, key_path, &supplier)
+    }
+
+    /// The entry of the other code of its family that supplies each report key of `current`
+    /// past its own entry ([`Self::family_moves`]).
+    fn suppliers(
+        &self,
+        current: &BTreeMap<BaselineKey, Tally>,
+    ) -> BTreeMap<BaselineKey, BaselineKey> {
         let mut supplier: BTreeMap<BaselineKey, BaselineKey> = BTreeMap::new();
-        for (report, entry, _) in self.family_moves(&self.counts_of(diags, key_path)) {
+        for (report, entry, _) in self.family_moves(current) {
             supplier.entry(report).or_insert(entry);
         }
+        supplier
+    }
+
+    /// [`Self::entries_of`], with the entry that supplies each report key of this baseline's
+    /// format that has no entry of its own given by `supplier`.
+    fn entries_supplied(
+        &self,
+        diags: &[Diagnostic],
+        key_path: &dyn Fn(&Path) -> String,
+        supplier: &BTreeMap<BaselineKey, BaselineKey>,
+    ) -> BTreeMap<BaselineKey, BaselineKey> {
         (diags.iter())
             .filter_map(|d| {
                 let path = key_path(&d.path);
@@ -2019,6 +2135,20 @@ impl RatchetBaseline {
             path: path.to_path_buf(),
             version: file.version.unwrap_or_default(),
         })?;
+        if file.written_by.is_some() && !version.names_writer() {
+            return Err(BaselineError::WriterBeforeV6 {
+                path: path.to_path_buf(),
+                version: version.number(),
+            });
+        }
+        let written_by = (file.written_by)
+            .map(|text| {
+                Release::parse(&text).ok_or_else(|| BaselineError::Writer {
+                    path: path.to_path_buf(),
+                    text,
+                })
+            })
+            .transpose()?;
         let groups_before_v4 =
             !file.groups.is_empty() || file.entries.iter().any(|e| e.group.is_some());
         if groups_before_v4 && !version.has_groups() {
@@ -2090,45 +2220,16 @@ impl RatchetBaseline {
         Ok(Self {
             counts,
             version,
+            written_by,
             groups,
             families: CodeFamilies::default(),
         })
     }
 
     pub fn to_toml_string(&self) -> String {
-        let header =
-            "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\n";
-        if self.version.is_inline() {
-            return format!("{header}{}", self.inline_body());
+        if !self.version.is_inline() {
+            return self.table_text();
         }
-        let file = BaselineFile {
-            version: Some(self.version.number()),
-            groups: (self.groups.reasons.iter())
-                .map(|(name, reason)| BaselineGroup {
-                    name: name.clone(),
-                    reason: reason.clone(),
-                })
-                .collect(),
-            entries: self
-                .counts
-                .iter()
-                .map(|(k, &Tally { count, heuristic })| BaselineEntry {
-                    path: k.path.clone(),
-                    qualname: k.qualname.clone(),
-                    rule_code: k.rule_code.clone(),
-                    target: k.target.clone(),
-                    count: Some(count),
-                    heuristic,
-                    group: self.groups.of.get(k).cloned(),
-                })
-                .collect(),
-        };
-        let body = toml::to_string(&file).unwrap_or_default();
-        format!("{header}{body}")
-    }
-
-    /// The body of a version 5 file: one inline table per group and per entry.
-    fn inline_body(&self) -> String {
         // A basic string on one line: the inline tables of a version 5 file do not span lines.
         let quote = |text: &str| {
             let mut out = String::from("\"");
@@ -2143,7 +2244,10 @@ impl RatchetBaseline {
             out.push('"');
             out
         };
-        let mut out = format!("version = {}\n", self.version.number());
+        let mut out = format!("{BASELINE_HEADER}version = {}\n", self.version.number());
+        if let Some(writer) = self.written_by {
+            out.push_str(&format!("written-by = {}\n", quote(&writer.to_string())));
+        }
         if !self.groups.reasons.is_empty() {
             out.push_str("groups = [\n");
             for (name, reason) in &self.groups.reasons {
@@ -2184,6 +2288,191 @@ impl RatchetBaseline {
         out
     }
 
+    /// Whether `heki baseline upgrade` may rewrite this baseline: an older heki wrote it, or it
+    /// does not say which.
+    pub fn upgradable(&self) -> bool {
+        self.written_by
+            .is_none_or(|writer| writer < Release::RUNNING)
+    }
+
+    /// This baseline upgraded to the reports `diags` of unchanged code, which this heki keys and
+    /// finds as its release does, and what changed. An entry that matched nothing takes the key
+    /// of the one report key without an allowance that differs from it in exactly one part, its
+    /// function or its target, in the same file ([`Self::upgrade_pairs`]); the entry keeps its
+    /// group. The codes of a family already match as [`Self::compare`] matches them. Every other
+    /// report past its allowance is recorded in the group `heki-<this release>`, and the entries
+    /// that allow more than they match shrink or go, as `--update-baseline` does.
+    pub fn upgraded(
+        &self,
+        diags: &[Diagnostic],
+        key_path: &dyn Fn(&Path) -> String,
+    ) -> (Self, BaselineUpgrade) {
+        let own = self.counts_of(diags, key_path);
+        let cmp = self.compare(&own);
+        let pairs = self.upgrade_pairs(&cmp);
+        let mut supplier = self.suppliers(&own);
+        supplier.extend(
+            pairs
+                .iter()
+                .map(|(report, entry)| (report.clone(), entry.clone())),
+        );
+        let entries = self.entries_supplied(diags, key_path, &supplier);
+        let mut out = self.rewritten(
+            baseline_counts(diags, key_path, BaselineVersion::V3),
+            &entries,
+        );
+        // Whatever its layout was, the upgraded file names its writer.
+        out.version = BaselineVersion::V6;
+        out.written_by = Some(Release::RUNNING);
+        let past: BTreeMap<&BaselineKey, UpgradeCause> = (cmp.regressions.iter())
+            .filter(|r| !pairs.contains_key(&r.key))
+            .map(|r| (&r.key, UpgradeCause::recording(r.allowed, r.found)))
+            .collect();
+        // The written keys of the reports past their allowance.
+        let added: BTreeMap<BaselineKey, UpgradeCause> = (diags.iter())
+            .filter(|d| !d.baseline_never)
+            .filter_map(|d| {
+                let path = key_path(&d.path);
+                let cause = *past.get(&self.key_of(d, path.clone()))?;
+                Some((baseline_key(d, path, BaselineVersion::V3), cause))
+            })
+            .collect();
+        let group = format!("heki-{}", Release::RUNNING);
+        let reason = match self.written_by {
+            Some(writer) => format!(
+                "recorded by the upgrade from heki {writer} to {}",
+                Release::RUNNING
+            ),
+            None => format!("recorded by the upgrade to heki {}", Release::RUNNING),
+        };
+        for key in added.keys() {
+            out.groups.of.insert(key.clone(), group.clone());
+        }
+        out.groups.reasons.entry(group.clone()).or_insert(reason);
+        let used: BTreeSet<String> = out.groups.of.values().cloned().collect();
+        out.groups.reasons.retain(|name, _| used.contains(name));
+        let changes = self.upgrade_changes(&out, &entries, &added);
+        let upgrade = BaselineUpgrade {
+            from: self.written_by.map(|writer| writer.to_string()),
+            to: Release::RUNNING.to_string(),
+            group,
+            changes,
+        };
+        (out, upgrade)
+    }
+
+    /// The report keys of `cmp` without an allowance, each with the entry that matched nothing
+    /// it takes the key of: the two are in the same file, of the same code, and differ in their
+    /// function or their target, not both; neither has another such counterpart, and the entry
+    /// allows every site of the report key and its exact ones. Two candidates are never decided
+    /// between: both sides keep their own keys.
+    fn upgrade_pairs(&self, cmp: &RatchetComparison) -> BTreeMap<BaselineKey, BaselineKey> {
+        let entries: Vec<&StaleEntry> = (cmp.stale_entries.iter())
+            .filter(|e| !e.key.is_group() && e.found.count == 0)
+            .collect();
+        let reports: Vec<&Regression> = (cmp.regressions.iter())
+            .filter(|r| !r.key.is_group() && r.allowed == Tally::default())
+            .collect();
+        let one_part_apart = |entry: &BaselineKey, report: &BaselineKey| {
+            entry.path == report.path
+                && entry.rule_code == report.rule_code
+                && ((entry.qualname == report.qualname) != (entry.target == report.target))
+        };
+        (entries.iter())
+            .filter_map(|entry| {
+                let candidates: Vec<&&Regression> = (reports.iter())
+                    .filter(|r| one_part_apart(&entry.key, &r.key))
+                    .collect();
+                let [report] = candidates[..] else {
+                    return None;
+                };
+                let rivals = (entries.iter()).filter(|e| one_part_apart(&e.key, &report.key));
+                let fits = !entry.allowed.exceeded_by(report.found);
+                (fits && rivals.count() == 1).then(|| (report.key.clone(), entry.key.clone()))
+            })
+            .collect()
+    }
+
+    /// What an upgrade to `out` changed of this baseline's entries, the written keys `entries`
+    /// supplies, and recorded the keys `added`.
+    fn upgrade_changes(
+        &self,
+        out: &Self,
+        entries: &BTreeMap<BaselineKey, BaselineKey>,
+        added: &BTreeMap<BaselineKey, UpgradeCause>,
+    ) -> Vec<UpgradeChange> {
+        let renamed = (entries.iter()).map(|(written, entry)| (entry, written));
+        // A group entry passes to the smaller groups of its modules it holds.
+        let split = (out.counts.keys().filter(|key| key.is_group())).flat_map(|group| {
+            (self.counts.keys())
+                .filter(|entry| entry.holds(group))
+                .map(move |entry| (entry, group))
+        });
+        let mut keys_of: BTreeMap<&BaselineKey, Vec<&BaselineKey>> = BTreeMap::new();
+        for (entry, key) in renamed.chain(split) {
+            let moved = !self.counts.contains_key(key) && !added.contains_key(key);
+            if moved && out.counts.contains_key(key) {
+                keys_of.entry(entry).or_default().push(key);
+            }
+        }
+        let mut changes = Vec::new();
+        for (entry, &allowed) in &self.counts {
+            let change = |cause, key: Option<&BaselineKey>| UpgradeChange {
+                cause,
+                rule_code: key.unwrap_or(entry).rule_code.clone(),
+                entry: Some(entry.clone()),
+                key: key.cloned(),
+            };
+            let kept = out.counts.get(entry);
+            if kept.is_some_and(|kept| *kept != allowed) && !added.contains_key(entry) {
+                changes.push(change(UpgradeCause::Recounted, Some(entry)));
+            }
+            let keys = keys_of.get(entry).map_or(&[][..], Vec::as_slice);
+            let rekeyed =
+                (keys.iter()).map(|key| change(UpgradeCause::rekeying(entry, key), Some(key)));
+            changes.extend(rekeyed);
+            if kept.is_none() && keys.is_empty() {
+                changes.push(change(UpgradeCause::Removed, None));
+            }
+        }
+        changes.extend(added.iter().map(|(key, &cause)| UpgradeChange {
+            cause,
+            rule_code: key.rule_code.clone(),
+            entry: self.counts.contains_key(key).then(|| key.clone()),
+            key: Some(key.clone()),
+        }));
+        changes
+    }
+
+    /// The file of a version before 5: tables with every key of every entry.
+    fn table_text(&self) -> String {
+        let file = BaselineFile {
+            version: Some(self.version.number()),
+            written_by: None,
+            groups: (self.groups.reasons.iter())
+                .map(|(name, reason)| BaselineGroup {
+                    name: name.clone(),
+                    reason: reason.clone(),
+                })
+                .collect(),
+            entries: self
+                .counts
+                .iter()
+                .map(|(k, &Tally { count, heuristic })| BaselineEntry {
+                    path: k.path.clone(),
+                    qualname: k.qualname.clone(),
+                    rule_code: k.rule_code.clone(),
+                    target: k.target.clone(),
+                    count: Some(count),
+                    heuristic,
+                    group: self.groups.of.get(k).cloned(),
+                })
+                .collect(),
+        };
+        let body = toml::to_string(&file).unwrap_or_default();
+        format!("{BASELINE_HEADER}{body}")
+    }
+
     /// [`Self::from_toml_str`] of the file at `path`.
     pub fn load(path: &Path, group_rule: fn(&str) -> bool) -> Result<Self, BaselineError> {
         let text = std::fs::read_to_string(path).map_err(|cause| BaselineError::Read {
@@ -2200,6 +2489,95 @@ impl RatchetBaseline {
                 cause,
             }
         })
+    }
+}
+
+/// What `heki baseline upgrade` did to a baseline ([`RatchetBaseline::upgraded`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct BaselineUpgrade {
+    /// The heki release that wrote the baseline; left out when it did not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// This heki release, which the upgraded baseline names as its writer.
+    pub to: String,
+    /// The group the recorded reports are in, `heki-<to>`.
+    pub group: String,
+    /// What changed, entry by entry, sorted by the entry before the upgrade, then the recorded
+    /// reports by key.
+    pub changes: Vec<UpgradeChange>,
+}
+
+/// One change of an upgrade.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct UpgradeChange {
+    pub cause: UpgradeCause,
+    /// The code of the entry after the change, or of the entry removed.
+    pub rule_code: String,
+    /// The entry before the upgrade; left out for a report no entry allowed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry: Option<BaselineKey>,
+    /// The entry after the upgrade; left out for a removed entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<BaselineKey>,
+}
+
+/// Why an upgrade changed an entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpgradeCause {
+    /// The entry takes the key of a report in another function.
+    RekeyedFunction,
+    /// The entry takes the key of a report with another target.
+    RekeyedTarget,
+    /// The entry takes the key of a report of the other code of its family.
+    RekeyedCode,
+    /// A report no entry allowed, recorded in the upgrade's group.
+    RecordedNew,
+    /// A report with more sites than its entry allowed, recorded in the upgrade's group.
+    RecordedMoreSites,
+    /// A report with more exact sites than its entry allowed, recorded in the upgrade's group.
+    RecordedExact,
+    /// The entry allows another count: fewer sites, or fewer exact ones.
+    Recounted,
+    /// The entry matched no report, and no report takes it over.
+    Removed,
+}
+
+impl UpgradeCause {
+    /// Why a report key `found` past its allowance `allowed` is recorded.
+    fn recording(allowed: Tally, found: Tally) -> Self {
+        if allowed.count == 0 {
+            Self::RecordedNew
+        } else if found.count > allowed.count {
+            Self::RecordedMoreSites
+        } else {
+            Self::RecordedExact
+        }
+    }
+
+    /// The part of `entry` that its new key `key` changes.
+    fn rekeying(entry: &BaselineKey, key: &BaselineKey) -> Self {
+        if entry.rule_code != key.rule_code {
+            Self::RekeyedCode
+        } else if entry.qualname != key.qualname {
+            Self::RekeyedFunction
+        } else {
+            Self::RekeyedTarget
+        }
+    }
+
+    /// The cause in the text report.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RekeyedFunction => "re-keyed, function changed",
+            Self::RekeyedTarget => "re-keyed, target changed",
+            Self::RekeyedCode => "re-keyed, code changed",
+            Self::RecordedNew => "recorded, new report",
+            Self::RecordedMoreSites => "recorded, more sites",
+            Self::RecordedExact => "recorded, more exact sites",
+            Self::Recounted => "count changed",
+            Self::Removed => "removed, matched no report",
+        }
     }
 }
 
@@ -2329,6 +2707,7 @@ mod tests {
         let baseline = RatchetBaseline {
             counts: BTreeMap::from([(k1.clone(), sites(1, 0)), (k2.clone(), sites(2, 0))]),
             version: BaselineVersion::V3,
+            written_by: None,
             groups: BaselineGroups::default(),
             families: CodeFamilies::default(),
         };
@@ -2361,6 +2740,7 @@ mod tests {
             let baseline = RatchetBaseline {
                 counts: BTreeMap::from([(k.clone(), allowed)]),
                 version,
+                written_by: None,
                 groups: BaselineGroups::default(),
                 families: CodeFamilies::default(),
             };
@@ -2493,7 +2873,7 @@ mod tests {
             .to_string();
         assert_eq!(
             err,
-            "baseline b.toml has version 7; this heki reads versions 1 to 5"
+            "baseline b.toml has version 7; this heki reads versions 1 to 6"
         );
     }
 

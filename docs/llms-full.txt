@@ -753,6 +753,47 @@ of the other code of a family, it keeps what the reports of the run did not take
 [`--fix` and `--diff`](https://heki.koxudaxi.dev/fixes/#fix-commands) rewrite only what a check shows: a report the
 baseline holds is not fixed.
 
+### After upgrading heki
+
+A release can key a report another way than the one before: a class statement's code is owned by
+the class, not by `<module>`, or a rule finds sites it did not find. The baseline then fails on
+code nobody touched. Right after raising the pinned heki version, on unchanged code, run once
+(after a minor release, for example):
+
+```console
+$ heki baseline upgrade
+Upgraded Ratchet baseline heki-baseline.toml to 0.14.2 (1516 entries).
+  re-keyed, function changed: MUT204 6
+  recorded, new report: MUT204 38
+  count changed: MUT204 1
+  removed, matched no report: MUT203 1, MUT204 10
+The recorded reports are in group `heki-0.14.2`: review them, and fix or keep them as other entries.
+```
+
+The command reads the baseline named by `baseline` (or `--baseline`), takes the analysis options
+of `heki check`, and covers the whole project: paths that leave out files are an error, because a
+run over part of the project would stamp the new release on entries it never saw. It does three
+things:
+
+- An entry that matched no report and one new report in the same file that differ in only one
+  part of the key (the function, or the target) are the same site: the entry is written under the
+  new key and keeps its group and reason. A pair that is not one entry for one report is not
+  paired.
+- The other new reports (a report with no entry, more sites than an entry allows, or an exact
+  report where the entry recorded a heuristic one) are recorded in the group `heki-<version>`,
+  with the reason `recorded by the upgrade from heki <old> to <new>` (`to heki <new>` when the
+  baseline names no writer). They are visible in review,
+  and they satisfy `baseline-reasons = "required"`.
+- An entry that matches no report is removed, and an entry that holds more than is found shrinks,
+  as `--update-baseline` does.
+
+`--output-format json` prints each change with its cause on stdout (schema
+[baseline-upgrade-1](https://heki.koxudaxi.dev/schemas/baseline-upgrade-1.json)). The baseline is written as version 6 with
+`written-by`. When the baseline was written by this heki or a newer one, the command refuses
+(exit code 2, `there is nothing to upgrade`): run it once per release, before the baseline is
+written again. To record new findings on purpose, delete the baseline and record it again with
+`--update-baseline`.
+
 ### Exact baselines
 
 By default an entry that allows more than the run found only gets a note, so a fixed finding
@@ -808,7 +849,7 @@ group = "legacy-sleeps"
   and of the [import cycle groups](https://heki.koxudaxi.dev/adoption/#import-cycle-groups) an entry shrinks or splits to (when all
   the entries holding one name the same group). It never puts a new entry in a group, and drops
   a group left without entries. A version 4 file stays version 4 only while it has a group, and
-  becomes version 3 otherwise; a version 5 file stays version 5.
+  becomes version 3 otherwise; a version 5 or 6 file is written as version 6.
 - With `baseline-reasons = "required"`, every entry in no group is an error (exit code 1):
 
   ```toml
@@ -862,9 +903,12 @@ heki 0.5.0 and earlier cannot read:
 
 A version 4 file is a version 3 file with [groups](https://heki.koxudaxi.dev/adoption/#reasons-for-entries). A version 5 file has the
 same contents as a version 4 file, written with one inline table per entry and group, and leaves
-out a `count` of 1 and a `heuristic` of 0, so a change of one site is one line in a diff. A new
-baseline has version 5; `--update-baseline` keeps the version of a file of version 3 to 5, and
-heki 0.14.1 and earlier cannot read version 5.
+out a `count` of 1 and a `heuristic` of 0, so a change of one site is one line in a diff. A version 6 file
+is a version 5 file with `written-by = "MAJOR.MINOR.PATCH"`, the heki release that wrote it. A new
+baseline has version 6, and so has a version 5 file that `--update-baseline` rewrites;
+`--update-baseline` keeps the layout of a file of version 3 or 4. heki 0.14.1 and earlier cannot
+read version 5, and heki 0.14.2 and earlier cannot read version 6 (`the baseline has version 6;
+this heki reads versions 1 to 5`).
 
 A version this heki does not know is an error, and so is a file listing one entry twice (a hand
 merge of two baselines).
@@ -6865,6 +6909,7 @@ Commands:
   inspect      Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
   recommend    Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
   init         Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+  baseline     Work on the Ratchet baseline
   skill        Experimental: install heki's Agent Skill where a coding agent reads skills
   version      Print the version of this heki, and with `--changelog` what this release changed
   clean        Remove the cache of `heki check` and `heki recommend` that a run in the current directory uses: the files heki wrote in it, and the folder when nothing else is in it. A folder without heki's `CACHEDIR.TAG` is left as it is
@@ -7032,6 +7077,8 @@ Options:
           - baseline-3:          A Ratchet baseline file, version 3 (counts sites and the heuristic ones)
           - baseline-4:          A Ratchet baseline file, version 4 (version 3 with groups that give entries a reason)
           - baseline-5:          A Ratchet baseline file, version 5 (version 4 written with one inline table per entry)
+          - baseline-6:          A Ratchet baseline file, version 6 (version 5 that names the heki release that wrote it)
+          - baseline-upgrade-1:  The output of `heki baseline upgrade --output-format json`
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
           - rule-1:              The output of `heki rule --output-format json`
@@ -7671,7 +7718,9 @@ and coding agents can check what they read. The schemas are in
 | Ratchet baseline, version 2 | files that count sites | [baseline-2](https://heki.koxudaxi.dev/schemas/baseline-2.json) |
 | Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline`, for a version 3 file | [baseline-3](https://heki.koxudaxi.dev/schemas/baseline-3.json) |
 | Ratchet baseline, version 4 | `heki check --baseline FILE --update-baseline`, for a version 4 file with [groups](https://heki.koxudaxi.dev/adoption/#reasons-for-entries) | [baseline-4](https://heki.koxudaxi.dev/schemas/baseline-4.json) |
-| Ratchet baseline, version 5 | `heki check --baseline FILE --update-baseline`, for a new file and a version 5 file | [baseline-5](https://heki.koxudaxi.dev/schemas/baseline-5.json) |
+| Ratchet baseline, version 5 | `heki check --baseline FILE --update-baseline`, for a version 5 file | [baseline-5](https://heki.koxudaxi.dev/schemas/baseline-5.json) |
+| Ratchet baseline, version 6 | `heki check --baseline FILE --update-baseline` and `heki baseline upgrade`, for a new file and a version 5 or 6 file | [baseline-6](https://heki.koxudaxi.dev/schemas/baseline-6.json) |
+| Baseline upgrade changes | `heki baseline upgrade --output-format json` | [baseline-upgrade-1](https://heki.koxudaxi.dev/schemas/baseline-upgrade-1.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](https://heki.koxudaxi.dev/schemas/inspect-1.json) |
 | Import facts | `heki inspect --imports MODULE --output-format json` | [inspect-imports-1](https://heki.koxudaxi.dev/schemas/inspect-imports-1.json) |
 | Rule metadata | `heki rule [CODE] --output-format json` | [rule-1](https://heki.koxudaxi.dev/schemas/rule-1.json) |

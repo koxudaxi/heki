@@ -10,9 +10,10 @@ use crate::{AnalysisArgs, CheckArgs, ColorChoice, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BaselineKey, BaselineVersion, CountUnit, Diagnostic, NoticeKind, RatchetBaseline,
-    RatchetComparison, Regression, RunNotice, StaleEntry, Stylesheet, Tally, TextEdit,
-    baseline_counts, fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
+    BaselineKey, BaselineUpgrade, BaselineVersion, CountUnit, Diagnostic, NoticeKind,
+    RatchetBaseline, RatchetComparison, Regression, Release, RunNotice, StaleEntry, Stylesheet,
+    Tally, TextEdit, UpgradeCause, baseline_counts, fix_python_source, github_escape, path_bytes,
+    path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
 use heki_env::{
@@ -1041,7 +1042,8 @@ pub(crate) fn command_paths(args: &CheckArgs) -> Result<CommandPaths> {
     let file = path_text(file);
     if args.update_baseline {
         return Err(Problem::new(format!(
-            "`--update-baseline` records the reports of directories, and `{file}` is a file"
+            "{} records the reports of directories, and `{file}` is a file",
+            recording(args)
         ))
         .help("record the project with `heki check --update-baseline`, or the entries of one directory with `heki check <dir> --update-baseline`: the entries of the other files stay as they are")
         .docs(Docs::Baselines)
@@ -1179,6 +1181,88 @@ fn regression_note(regression: &Regression, unit: CountUnit) -> String {
 
 /// The note of a run compared with a baseline written before version 3: what its entries allow
 /// that the current format does not, until `--update-baseline` rewrites it.
+/// How the run that records a baseline is named in messages.
+fn recording(args: &CheckArgs) -> &'static str {
+    if args.upgrade_baseline {
+        "`heki baseline upgrade`"
+    } else {
+        "`--update-baseline`"
+    }
+}
+
+/// Whether `heki baseline upgrade` may rewrite `baseline`, recorded at `path`, from the run over
+/// `project`: an older heki wrote it, or it does not say, and the run covers the whole project
+/// (the upgraded file names this heki as the writer of every entry).
+fn upgradable<T, C>(
+    path: &Path,
+    baseline: &RatchetBaseline,
+    project: &Project<T, C>,
+) -> Result<()> {
+    if let Some(writer) = baseline.written_by.filter(|_| !baseline.upgradable()) {
+        return Err(Problem::new(format!(
+            "baseline `{}` was written by heki {writer}, and this is heki {}: there is nothing to upgrade",
+            shown_text(path),
+            Release::RUNNING
+        ))
+        .help("run `heki baseline upgrade` once right after upgrading heki, before the baseline is written again; to record new findings on purpose, delete the baseline and record it again with `heki check --update-baseline`")
+        .docs(Docs::Baselines)
+        .into());
+    }
+    if !analyzes_whole_project(project)? {
+        return Err(Problem::new(
+            "`heki baseline upgrade` covers the whole project, and the paths of this run leave files out",
+        )
+        .help("run it from the project root without paths")
+        .docs(Docs::Baselines)
+        .into());
+    }
+    Ok(())
+}
+
+/// Print what `heki baseline upgrade` changed of the baseline at `path`: each change on stdout
+/// with `--output-format json`, else the changes counted by cause and rule.
+fn upgrade_report(
+    path: &Path,
+    upgraded: &RatchetBaseline,
+    upgrade: &BaselineUpgrade,
+    fmt: OutputFormat,
+) -> Result<()> {
+    if matches!(fmt, OutputFormat::Json) {
+        println!("{}", serde_json::to_string_pretty(upgrade)?);
+        return Ok(());
+    }
+    let from = (upgrade.from.as_deref()).map_or(String::new(), |from| format!(" from heki {from}"));
+    log!(
+        fmt,
+        "Upgraded Ratchet baseline {}{from} to {} ({} entries).",
+        shown_text(path),
+        upgrade.to,
+        upgraded.counts.len()
+    );
+    let mut by_cause: BTreeMap<UpgradeCause, BTreeMap<&str, usize>> = BTreeMap::new();
+    for change in &upgrade.changes {
+        *by_cause
+            .entry(change.cause)
+            .or_default()
+            .entry(&change.rule_code)
+            .or_default() += 1;
+    }
+    for (cause, rules) in by_cause {
+        let counts: Vec<String> = (rules.iter())
+            .map(|(code, n)| format!("{code} {n}"))
+            .collect();
+        log!(fmt, "  {}: {}", cause.label(), counts.join(", "));
+    }
+    if upgraded.groups.reasons.contains_key(&upgrade.group) {
+        log!(
+            fmt,
+            "The recorded reports are in group `{}`: review them, and fix or keep them as other entries.",
+            upgrade.group
+        );
+    }
+    Ok(())
+}
+
 fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputFormat) {
     let path = path.display();
     match version {
@@ -1192,7 +1276,7 @@ fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputForm
             "note: baseline {path} does not record which sites were heuristic (written before version {}), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them",
             BaselineVersion::V3.number()
         ),
-        BaselineVersion::V3 | BaselineVersion::V4 | BaselineVersion::V5 => {}
+        BaselineVersion::V3 | BaselineVersion::V4 | BaselineVersion::V5 | BaselineVersion::V6 => {}
     }
 }
 
@@ -1211,15 +1295,20 @@ impl RunBaseline {
     pub(crate) fn load<C>(args: &CheckArgs, env: &ProjectEnv<C>) -> Result<Self> {
         let path = baseline_path(&args.analysis, env);
         if args.update_baseline && path.is_none() {
-            return Err(Problem::new("`--update-baseline` needs a baseline file")
-                .help("name it with `--baseline <path>`, or set `baseline` in the configuration")
-                .docs(Docs::Baselines)
-                .into());
+            return Err(
+                Problem::new(format!("{} needs a baseline file", recording(args)))
+                    .help(
+                        "name it with `--baseline <path>`, or set `baseline` in the configuration",
+                    )
+                    .docs(Docs::Baselines)
+                    .into(),
+            );
         }
         // `--update-baseline` records the current findings into a missing baseline, and
-        // otherwise only lets it shrink: it compares like a check first.
+        // otherwise only lets it shrink: it compares like a check first. An upgrade needs the
+        // file.
         let recorded = match &path {
-            Some(bp) if !args.update_baseline || bp.exists() => {
+            Some(bp) if !args.update_baseline || args.upgrade_baseline || bp.exists() => {
                 Some(heki_rules::load_baseline(bp)?)
             }
             _ => None,
@@ -1315,6 +1404,17 @@ fn report(
     let not_shown = (touched)
         .filter(|_| recorded.is_none())
         .map_or(0, |t| t.failing_not_shown(&diags, fail_on));
+    let upgrade = match (&baseline_path, &recorded) {
+        (Some(bp), Some(recorded)) if args.upgrade_baseline => {
+            upgradable(bp, recorded, project)?;
+            // A report withheld because `lint.heuristic` is off still matches its entry.
+            let reports: Vec<Diagnostic> = (diags.iter().chain(&analyzed.found.withheld))
+                .cloned()
+                .collect();
+            Some(recorded.upgraded(&reports, &key_path))
+        }
+        _ => None,
+    };
     let left_out = diags.iter().filter(|d| d.baseline_never).count();
     let found = diags.len() - left_out;
     let mut regressions = 0;
@@ -1395,10 +1495,13 @@ fn report(
                 }
             }
         }
-        for regression in &cmp.regressions {
-            log!(fmt, "{}", regression_note(regression, unit));
+        // An upgrade records the regressions.
+        if upgrade.is_none() {
+            for regression in &cmp.regressions {
+                log!(fmt, "{}", regression_note(regression, unit));
+            }
+            regressions = cmp.regressions.len();
         }
-        regressions = cmp.regressions.len();
     }
     if let Some(bp) = baseline_path.as_ref().filter(|_| args.update_baseline) {
         if !project.errors.is_empty() {
@@ -1457,6 +1560,10 @@ fn report(
             .help(format!("update it once from the project root with `heki check --update-baseline`, which rewrites it to {rewrite}"))
             .docs(Docs::Baselines);
             refuse_update(fmt, &mut notices, bp, &refused);
+        } else if let Some((upgraded, changes)) = upgrade {
+            upgraded.save(bp)?;
+            upgrade_report(bp, &upgraded, &changes, fmt)?;
+            return finish(fmt, &[], ExitCode::SUCCESS);
         } else {
             let mut counts = current;
             // A run records every group it reports, and the entries of the files it covers.

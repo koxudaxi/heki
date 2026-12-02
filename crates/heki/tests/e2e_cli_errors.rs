@@ -473,7 +473,7 @@ fn file_errors_say_what_to_do_with_the_file() {
         &p,
         &["check", "--baseline", "b.toml"],
         &[
-            "error: b.toml: the baseline has version 9; this heki reads versions 1 to 5",
+            "error: b.toml: the baseline has version 9; this heki reads versions 1 to 6",
             rewrite,
             &baselines,
         ],
@@ -490,12 +490,12 @@ fn file_errors_say_what_to_do_with_the_file() {
         (
             format!("version = 3\n\n{group}"),
             "error: b.toml: the baseline has groups, which version 3 does not have",
-            "  = help: set `version = 5`, or remove the groups",
+            "  = help: set `version = 6`, or remove the groups",
         ),
         (
             format!("version = 3\n\n{}", entry("legacy")),
             "error: b.toml: the baseline has groups, which version 3 does not have",
-            "  = help: set `version = 5`, or remove the groups",
+            "  = help: set `version = 6`, or remove the groups",
         ),
         (
             format!("version = 4\n\n{group}{group}"),
