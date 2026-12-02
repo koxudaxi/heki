@@ -481,7 +481,7 @@ pub(crate) struct LoopHint {
     pub cap_tests: Vec<Span>,
     /// The loop does not step through items: a `while` loop, or a `for` loop whose body never
     /// reads its target (`for _ in range(30):`). When every iteration of such a loop waits, it
-    /// polls or retries.
+    /// polls or retries, and when every iteration enters an `except` clause, it retries.
     pub repeats: bool,
     /// `while True:`: a loop that waits on every iteration is a resident one, not a retry.
     pub forever: bool,
@@ -2665,8 +2665,56 @@ where
     'r: 'q,
     's: 'r,
 {
+    every_iteration_passes(
+        ix,
+        li,
+        lp,
+        |i| waits_for_time(&ix.shape, i),
+        Progress::Returned,
+        paths,
+    )
+}
+
+/// Whether every iteration of `f.loops[li]` that completes enters an `except` clause of the
+/// loop's body: the loop goes round again only after a statement raised, as a retry does, and
+/// its normal paths leave it (`return`, `break`). The data decides nothing about how often it
+/// runs.
+fn repeats_only_after_a_catch<'q, 'r, 's>(
+    ix: &FnIndex<'_>,
+    li: usize,
+    lp: &NaturalLoop,
+    paths: impl FnOnce() -> &'q Paths<'r, 's>,
+) -> bool
+where
+    'r: 'q,
+    's: 'r,
+{
+    every_iteration_passes(
+        ix,
+        li,
+        lp,
+        |i| matches!(i.kind, InstKind::CatchException { .. }),
+        Progress::Called,
+        paths,
+    )
+}
+
+/// Whether the body of `f.loops[li]` has an instruction `marks` picks and every iteration that
+/// completes passes one of them, to `progress` ([`Paths::on_every_iteration_passes_one_of`]).
+fn every_iteration_passes<'q, 'r, 's>(
+    ix: &FnIndex<'_>,
+    li: usize,
+    lp: &NaturalLoop,
+    marks: impl Fn(&Inst) -> bool,
+    progress: Progress,
+    paths: impl FnOnce() -> &'q Paths<'r, 's>,
+) -> bool
+where
+    'r: 'q,
+    's: 'r,
+{
     let f = ix.f;
-    let waits: Vec<(BlockId, usize)> = lp
+    let points: Vec<(BlockId, usize)> = lp
         .body
         .iter()
         .flat_map(|&b| {
@@ -2674,14 +2722,14 @@ where
                 .insts
                 .iter()
                 .enumerate()
-                .filter(|(_, i)| waits_for_time(&ix.shape, i))
+                .filter(|(_, i)| marks(i))
                 .map(move |(k, _)| (b, k))
         })
         .collect();
-    if waits.is_empty() {
+    if points.is_empty() {
         return false;
     }
-    paths().on_every_iteration_passes_one_of(li, &waits, Progress::Returned) == Answer::Known(true)
+    paths().on_every_iteration_passes_one_of(li, &points, progress) == Answer::Known(true)
 }
 
 /// A call that waits before the program goes on: a sleep of a duration other than a literal
@@ -3672,6 +3720,12 @@ fn refined_loops(
                     } else {
                         LoopBound::RetryPattern
                     }
+                } else if hint.repeats
+                    && repeats_only_after_a_catch(&ix, li, lp, || {
+                        paths.get_or_init(|| Paths::new(&ix, &PathReader::ir(), &budget))
+                    })
+                {
+                    LoopBound::RetryPattern
                 } else {
                     LoopBound::Unbounded
                 };

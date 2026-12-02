@@ -996,6 +996,98 @@ fn loops_that_wait_for_a_condition_or_count_attempts_are_not_data_sized() {
     );
 }
 
+const RETRIES_AFTER_A_CATCH: &str = r#"import sqlite3
+
+
+class Conflict(Exception):
+    pass
+
+
+def delete(conn: sqlite3.Connection, key: str) -> None:
+    while conn.execute("SELECT rev FROM t WHERE k = ?", (key,)).fetchone() is not None:
+        try:
+            conn.execute("DELETE FROM t WHERE k = ?", (key,))
+        except Conflict:
+            continue
+        return
+
+
+def insert_until_stored(conn: sqlite3.Connection, row: tuple[str, str]) -> None:
+    while True:
+        try:
+            conn.execute("INSERT INTO t VALUES (?, ?)", row)
+        except Conflict:
+            conn.execute("DELETE FROM t WHERE k = ?", (row[0],))
+        else:
+            break
+
+
+def update_with_attempts(conn: sqlite3.Connection, key: str, attempts: int) -> None:
+    for _ in range(attempts):
+        try:
+            conn.execute("UPDATE t SET n = n + 1 WHERE k = ?", (key,))
+            return
+        except Conflict:
+            pass
+
+
+def delete_each(conn: sqlite3.Connection, keys: list[str]) -> None:
+    for key in keys:
+        while True:
+            try:
+                conn.execute("DELETE FROM t WHERE k = ?", (key,))
+            except Conflict:
+                continue
+            break
+
+
+def first_stored(conn: sqlite3.Connection, rows: list[tuple[str, str]]) -> None:
+    for row in rows:
+        try:
+            conn.execute("INSERT INTO t VALUES (?, ?)", row)
+        except Conflict:
+            continue
+        return
+
+
+def delete_while_present(conn: sqlite3.Connection, key: str) -> None:
+    while conn.execute("SELECT rev FROM t WHERE k = ?", (key,)).fetchone() is not None:
+        try:
+            conn.execute("DELETE FROM t WHERE k = ?", (key,))
+        except Conflict:
+            continue
+
+
+def delete_until_gone(conn: sqlite3.Connection, key: str, gone) -> None:
+    while True:
+        try:
+            conn.execute("DELETE FROM t WHERE k = ?", (key,))
+        except Conflict:
+            continue
+        if gone(key):
+            return
+"#;
+
+#[test]
+fn loops_that_go_round_only_after_a_caught_exception_are_retries() {
+    // Not reported: a loop whose normal paths leave it and that goes round only from an
+    // `except` clause, also with the query in its test, in the clause, or over attempts.
+    // Reported: a loop over data around such a retry, a `for` loop over items that stops at
+    // its first success, and loops that also go round on a normal path.
+    assert_reports(
+        "reg_retries_after_a_catch",
+        RETRIES_AFTER_A_CATCH,
+        "EFF103",
+        &[
+            ("delete_each", "EFF103"),
+            ("first_stored", "EFF103"),
+            ("delete_while_present", "EFF103 [heuristic]"),
+            ("delete_while_present", "EFF103 [heuristic]"),
+            ("delete_until_gone", "EFF103 [heuristic]"),
+        ],
+    );
+}
+
 // ======================================================================== fix quality
 
 const R15_NO_IMPORT: &str = "\"\"\"A module without imports.\"\"\"\n\n\ndef bfs(start, children):\n    queue = [1]\n    order = []\n    while queue:\n        node = queue.pop(0)\n        order.append(node)\n        if node < 4:\n            queue.append(node + 1)\n    return order\n\n\nprint(bfs(1, lambda n: [n + 1] if n < 4 else []))\n";
@@ -1361,6 +1453,18 @@ fn loop_trip_counts_and_caps_the_code_fixes() {
         ("waits_for_tasks", unbounded.clone()),
         // A retry body over a target with an attempt in a tuple.
         ("attempt_in_a_tuple", serde_json::json!("retry_pattern")),
+        // A loop that goes round only after an `except` clause of its body took an exception
+        // retries: its normal paths leave it. A `for` loop reading its target steps through
+        // items, and a normal path back (a `continue` outside the clause, the end of the
+        // body) or a clause around the loop makes no retry.
+        ("retried_after_a_raise", serde_json::json!("retry_pattern")),
+        ("retried_forever", serde_json::json!("retry_pattern")),
+        ("retried_until_else", serde_json::json!("retry_pattern")),
+        ("retried_attempts", serde_json::json!("retry_pattern")),
+        ("first_success_over_items", unbounded.clone()),
+        ("continues_outside_a_handler", unbounded.clone()),
+        ("falls_through_after_a_handler", unbounded.clone()),
+        ("handler_around_the_loop", unbounded.clone()),
     ];
     let functions = ir["functions"].as_array().unwrap();
     let loop_of = |name: &str| -> &Value {
