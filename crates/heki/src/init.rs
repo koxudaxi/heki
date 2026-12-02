@@ -327,7 +327,7 @@ fn write(plan: &Plan, dry_run: bool) -> Result<()> {
             } else {
                 String::new()
             };
-            print_diff(&shown_text(&baseline.path), &old, &baseline.text, &styles)?;
+            print_diff(&shown_bytes(&baseline.path), &old, &baseline.text, &styles)?;
         }
         return Ok(());
     }
