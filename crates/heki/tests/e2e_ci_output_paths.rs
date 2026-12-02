@@ -142,3 +142,34 @@ fn watch_sarif_columns_match_check_below_the_checkout_root() {
     assert_eq!(watch, check);
     assert!(check.contains("\"startColumn\""), "{check}");
 }
+
+/// The notices of a run name their files from the checkout root too: here a group of the
+/// service's configuration that no contract uses.
+#[test]
+fn notices_name_their_files_from_the_checkout_root() {
+    let p = monorepo();
+    p.write(
+        "services/payments/pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"error\"\n\n[tool.heki.groups]\nunused = [\"x\"]\n",
+    );
+    let out = run(&p, "github", None);
+    assert!(
+        out.contains("::error file=services/payments/pyproject.toml,line=8,"),
+        "{out}"
+    );
+    let out = run(&p, "sarif", None);
+    let notice = &invocation_notices(&out)[0]["locations"][0]["physicalLocation"];
+    assert_eq!(
+        notice["artifactLocation"],
+        serde_json::json!({ "uri": "services/payments/pyproject.toml", "uriBaseId": "%SRCROOT%" }),
+        "{out}"
+    );
+}
+
+fn invocation_notices(sarif: &str) -> Vec<Value> {
+    let sarif: Value = serde_json::from_str(sarif).unwrap();
+    sarif["runs"][0]["invocations"][0]["toolConfigurationNotifications"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}

@@ -870,6 +870,8 @@ fn eff106_reports_awaits_and_network_io_while_a_lock_or_transaction_is_held() {
                 "EFF106",
                 "psycopg.Connection.transaction->requests.get"
             ),
+            // A `test_*` function outside a test file is production code.
+            d(l, 155, "EFF106", "threading.Lock->requests.get"),
         ]
     );
     assert_eq!(
@@ -918,7 +920,7 @@ fn eff106_reports_awaits_and_network_io_while_a_lock_or_transaction_is_held() {
         assert!(d["fix"].is_null(), "{d}");
     }
 
-    // Test code (a `tests/` file, a `test_*` function) is relaxed unless configured; CLI
+    // Test code (a `tests/` file) is relaxed unless configured; CLI
     // commands and ASGI lifespans stay relaxed.
     p.write(
         "pyproject.toml",

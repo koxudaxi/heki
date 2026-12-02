@@ -621,7 +621,9 @@ impl Ty {
     }
 
     /// The least type covering both: the instances of both (one class with joined arguments,
-    /// or a union of a few), or `None` when no tracked type does.
+    /// or a union of a few), or `None` when no tracked type does. A read of a class's name and
+    /// a class object of it have none here: the name may hold another object
+    /// (`resolver::TypeCtx::join` knows when it does not).
     pub fn join(&self, other: &Ty) -> Option<Ty> {
         if self == other {
             return Some(self.clone());
@@ -631,9 +633,6 @@ impl Ty {
                 class: a.class.clone(),
                 args: a.args.join(&b.args),
             })),
-            (Ty::Ref(a), Ty::Class(b)) | (Ty::Class(b), Ty::Ref(a)) if a == b => {
-                Some(Ty::Class(b.clone()))
-            }
             (Ty::Ref(_) | Ty::OneOf(_), Ty::Ref(_) | Ty::OneOf(_)) => {
                 Ty::one_of(self.named().iter().chain(other.named()).cloned())
             }

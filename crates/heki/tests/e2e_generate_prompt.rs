@@ -277,6 +277,7 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
                 "ignore": ["OPT110"],
                 "per_file_ignores": {"tests/*": ["EFF101"]},
                 "heuristic": false,
+                "preview": false,
                 "fail_on": "warning",
             },
             "baseline": null,
@@ -408,7 +409,7 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
             "/: no `guidance`",
             "/configuration: `extra` is not allowed",
             "/diagnostics/shown/0/line: \"9\" is not of type integer",
-            "/rules/0/activation: \"sometimes\" is not one of [\"default\",\"opt-in\",\"contract\"]",
+            "/rules/0/activation: \"sometimes\" is not one of [\"default\",\"opt-in\",\"contract\",\"preview\"]",
         ]
     );
 }

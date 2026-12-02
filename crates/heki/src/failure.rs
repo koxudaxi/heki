@@ -5,7 +5,7 @@
 //! them carry the same parts.
 
 use crate::check::shown_path;
-use crate::{Commands, OutputFormat, ReportFormat};
+use crate::{BaselineArgs, BaselineCommand, Commands, OutputFormat, ReportFormat};
 use heki_diagnostics::{Stylesheet, file_line, github_escape, path_text, render_problem};
 use heki_env::{ConfigError, Explain, Problem};
 use heki_rules::project::{FileError, ProjectError, ProjectOptions};
@@ -46,6 +46,12 @@ impl Failures {
                 project(&a.paths, a.analysis.config.as_ref()),
             ),
             Commands::Recommend(a) => (
+                report(a.output_format),
+                project(&a.paths, a.analysis.config.as_ref()),
+            ),
+            Commands::Baseline(BaselineArgs {
+                command: BaselineCommand::Upgrade(a),
+            }) => (
                 report(a.output_format),
                 project(&a.paths, a.analysis.config.as_ref()),
             ),

@@ -596,10 +596,10 @@ fn baseline_entries_keep_their_groups_through_an_update() {
     assert_eq!(code, 0, "{stderr}");
     let recorded = p.read("b.toml");
     let inline = format!(
-        "{HEADER}version = 5\nentries = [\n  {{ rule_code = \"EFF101\", path = \"a.py\", qualname = \"handler\", target = \"time.sleep\", count = 2 }},\n  {{ rule_code = \"EFF101\", path = \"a.py\", qualname = \"other\", target = \"time.sleep\" }},\n]\n"
+        "{HEADER}{WRITTEN}\nentries = [\n  {{ rule_code = \"EFF101\", path = \"a.py\", qualname = \"handler\", target = \"time.sleep\", count = 2 }},\n  {{ rule_code = \"EFF101\", path = \"a.py\", qualname = \"other\", target = \"time.sleep\" }},\n]\n"
     );
     assert_eq!(recorded, inline);
-    // A version 5 file is read and written as it is.
+    // A version 6 file is read and written as it is.
     assert_eq!(p.heki(&update).0, 0);
     assert_eq!(p.read("b.toml"), inline);
     // So is a version 3 file, with every key of every entry.
@@ -619,12 +619,15 @@ fn baseline_entries_keep_their_groups_through_an_update() {
     assert_eq!(p.read("b.toml"), inline.replace(", count = 2 }", " }"));
     p.write("a.py", BLOCKING);
     assert_eq!(p.heki(&["check", "--baseline", "b.toml"]).0, 1);
-    // A version 5 file with groups keeps its inline form.
+    // A version 5 file with groups keeps its inline form, as version 6.
     p.write(
         "b.toml",
         "version = 5\ngroups = [\n  { name = \"legacy\", reason = \"Predates the \\\"rule\\\" in a\\\\b.\" },\n]\nentries = [\n  { rule_code = \"EFF101\", path = \"a.py\", qualname = \"handler\", target = \"time.sleep\", count = 2, group = \"legacy\" },\n  { rule_code = \"EFF101\", path = \"a.py\", qualname = \"other\", target = \"time.sleep\" },\n]\n",
     );
-    let grouped_inline = format!("{HEADER}{}", p.read("b.toml"));
+    let grouped_inline = format!(
+        "{HEADER}{}",
+        p.read("b.toml").replace("version = 5", WRITTEN)
+    );
     assert_eq!(p.heki(&update).0, 0);
     assert_eq!(p.read("b.toml"), grouped_inline);
     // Only version 5 leaves a `count` out.
@@ -757,3 +760,10 @@ fn an_exact_baseline_judges_grouped_entries() {
     let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
     assert_eq!(code, 0, "{stderr}");
 }
+
+/// The first lines of a baseline this heki writes from scratch.
+const WRITTEN: &str = concat!(
+    "version = 6\nwritten-by = \"",
+    env!("CARGO_PKG_VERSION"),
+    "\""
+);

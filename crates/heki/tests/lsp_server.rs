@@ -160,7 +160,10 @@ fn lsp_session_publishes_fixes_and_cuts_off_unchanged_summaries() {
         "textDocument/didOpen",
         json!({"textDocument": {"uri": util, "languageId": "python", "version": 2, "text": blocking}}),
     );
-    let stats = lsp.request("heki/stats", Value::Null);
+    // The open is analyzed before the next edit is sent: an analysis reads the document as it
+    // is when it runs, so an edit sent sooner can be analyzed with the open, and the edit's own
+    // analysis then finds no declaration changed.
+    let stats = lsp.settle();
     assert!(
         stats["dependent_reanalyses"].as_u64().unwrap() >= 1,
         "{stats}"
@@ -996,6 +999,151 @@ fn lsp_reloads_when_a_file_the_configuration_includes_changes() {
         codes(&lsp.diagnostics(&a, |d| !d.is_empty())),
         vec!["MUT201"]
     );
+    lsp.stop(true);
+}
+
+#[test]
+fn lsp_watches_the_baseline_file_whatever_its_name() {
+    let p = Project::new("lsp_baseline_name");
+    let text = "import time\n\n\nasync def h():\n    time.sleep(1)\n";
+    let entry = |qualname: &str| {
+        format!(
+            "version = 2\n\n[[entries]]\npath = \"a.py\"\nqualname = \"{qualname}\"\nrule_code = \"EFF101\"\ntarget = \"time.sleep\"\ncount = 1\n"
+        )
+    };
+    p.write("a.py", text)
+        .write("heki.toml", "baseline = \"kept[1]/accepted.baseline\"\n")
+        .write("kept[1]/accepted.baseline", &entry("other"));
+    let a = uri(&p.dir.join("a.py"));
+    let baseline = uri(&p.dir.join("kept[1]/accepted.baseline"));
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": uri(&p.dir),
+            "capabilities": {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}},
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    let registration = lsp.wait("the registration of the baseline", |m| {
+        m["method"] == "client/registerCapability"
+            && m["params"]["registrations"][0]["id"] == "heki-loaded-files"
+    });
+    let glob =
+        registration["params"]["registrations"][0]["registerOptions"]["watchers"][0]["globPattern"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    assert!(glob.ends_with("/kept[[]1]/accepted.baseline"), "{glob}");
+    lsp.open(&a, text);
+    lsp.diagnostics(&a, |d| !d.is_empty());
+    p.write("kept[1]/accepted.baseline", &entry("h"));
+    lsp.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": baseline, "type": 2}]}),
+    );
+    lsp.diagnostics(&a, <[Value]>::is_empty);
+    lsp.stop(true);
+}
+
+#[test]
+fn lsp_watches_the_included_files_wherever_they_are() {
+    let p = Project::new("lsp_included_watch");
+    let text = "class Model:\n    def __init__(self) -> None:\n        self.fields: list[int] = []\n\n\ndef ok_write(m: Model) -> None:\n    m.fields = [1]\n\n\ndef bad_write(m: Model) -> None:\n    m.fields = [2]\n";
+    p.write("ws/pkg/__init__.py", "")
+        .write("ws/pkg/m.py", text)
+        .write(
+            "ws/heki.toml",
+            "include = [\"../policy/contracts.toml\", \"team.rules\"]\n",
+        )
+        .write("policy/contracts.toml", "")
+        .write("ws/team.rules", "");
+    let root = p.dir.join("ws");
+    let a = uri(&root.join("pkg/m.py"));
+    let policy = uri(&p.dir.join("policy/contracts.toml"));
+    let team = uri(&root.join("team.rules"));
+    let mut lsp = Lsp::start(&root, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": uri(&root),
+            "capabilities": {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}},
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    let registration = lsp.wait("the registration of the included files", |m| {
+        m["method"] == "client/registerCapability"
+            && m["params"]["registrations"][0]["id"] == "heki-loaded-files"
+    });
+    let globs: Vec<String> =
+        registration["params"]["registrations"][0]["registerOptions"]["watchers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["globPattern"].as_str().unwrap().to_owned())
+            .collect();
+    assert!(
+        globs.iter().any(|g| g.ends_with("/policy/contracts.toml")),
+        "{globs:?}"
+    );
+    assert!(
+        globs.iter().any(|g| g.ends_with("/ws/team.rules")),
+        "{globs:?}"
+    );
+    assert!(globs.iter().all(|g| !g.contains("..")), "{globs:?}");
+    lsp.open(&a, text);
+    lsp.settle();
+    assert_eq!(lsp.latest[&a], Vec::<Value>::new());
+    let changed = |uri: &str| json!({"changes": [{"uri": uri, "type": 2}]});
+    p.write(
+        "ws/team.rules",
+        "[groups]\nwriters = [\"pkg.m:ok_write\"]\n",
+    );
+    lsp.notify("workspace/didChangeWatchedFiles", changed(&team));
+    p.write(
+        "policy/contracts.toml",
+        "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m:Model.fields\"]\nallowed-writers = [\"@writers\"]\n",
+    );
+    lsp.notify("workspace/didChangeWatchedFiles", changed(&policy));
+    assert_eq!(
+        codes(&lsp.diagnostics(&a, |d| !d.is_empty())),
+        vec!["MUT201"]
+    );
+    p.write(
+        "ws/team.rules",
+        "[groups]\nwriters = [\"pkg.m:ok_write\", \"pkg.m:bad_write\"]\n",
+    );
+    lsp.notify("workspace/didChangeWatchedFiles", changed(&team));
+    lsp.diagnostics(&a, <[Value]>::is_empty);
+    lsp.stop(true);
+}
+
+#[test]
+fn lsp_warns_about_the_workspace_folders_it_does_not_check() {
+    let p = Project::new("lsp_folders");
+    p.write("a.py", "x = 1\n");
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "workspaceFolders": [
+                {"uri": uri(&p.dir), "name": "first"},
+                {"uri": uri(&p.dir), "name": "second"},
+                {"uri": uri(&p.dir), "name": "third"},
+            ],
+            "capabilities": {},
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    let shown = lsp.wait("the warning about the folders", |m| {
+        m["method"] == "window/showMessage"
+    });
+    assert_eq!(shown["params"]["type"], 2);
+    let message = shown["params"]["message"].as_str().unwrap();
+    assert!(message.ends_with("second, third"), "{message}");
     lsp.stop(true);
 }
 
