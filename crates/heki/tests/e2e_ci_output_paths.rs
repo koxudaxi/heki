@@ -101,6 +101,24 @@ fn a_file_outside_the_workspace_keeps_its_absolute_path() {
     assert!(out.contains("services/payments/api.py,"), "{out}");
 }
 
+/// SARIF names a file outside the workspace by its absolute uri, with no `uriBaseId`: the
+/// checkout root cannot resolve it.
+#[test]
+fn a_sarif_file_outside_the_workspace_has_no_base() {
+    let p = monorepo();
+    p.write("services/other/keep.py", "x = 1\n");
+    let out = run(&p, "sarif", Some(&p.dir.join("services/other")));
+    let sarif: Value = serde_json::from_str(&out).unwrap();
+    let place = &sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"];
+    let uri = place["artifactLocation"]["uri"].as_str().unwrap();
+    assert!(uri.ends_with("/services/payments/api.py"), "{out}");
+    assert!(!uri.starts_with("services/"), "{out}");
+    assert!(
+        place["artifactLocation"].get("uriBaseId").is_none(),
+        "{out}"
+    );
+}
+
 /// `--watch` reads the source lines of the shown paths from the checkout root, so a SARIF column
 /// after a non-ASCII character is the one `heki check` writes.
 #[test]
