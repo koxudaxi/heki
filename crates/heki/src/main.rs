@@ -7,6 +7,7 @@ macro_rules! log {
     };
 }
 
+mod baseline;
 mod cache;
 mod check;
 mod dump_facts;
@@ -100,9 +101,15 @@ enum JsonSchemaTarget {
     /// A Ratchet baseline file, version 6 (version 5 that names the heki release that wrote it).
     #[value(name = "baseline-6")]
     Baseline6,
+    /// A Ratchet baseline file, version 7 (version 6 that names the contracts of entries).
+    #[value(name = "baseline-7")]
+    Baseline7,
     /// The output of `heki baseline upgrade --output-format json`.
     #[value(name = "baseline-upgrade-1")]
     BaselineUpgrade1,
+    /// The output of `heki baseline summary --output-format json`.
+    #[value(name = "baseline-summary-1")]
+    BaselineSummary1,
     /// The output of `heki inspect --output-format json`.
     #[value(name = "inspect-1")]
     Inspect1,
@@ -362,11 +369,29 @@ struct BaselineArgs {
 
 #[derive(Debug, Subcommand)]
 enum BaselineCommand {
-    /// Right after upgrading heki, on unchanged code: give the entries the new release keys
-    /// another way their new keys, record its other new reports in a group `heki-<version>`, and
-    /// remove the entries that match nothing. Runs only on a baseline an older heki wrote (or one
+    /// Right after upgrading heki, on unchanged code: give each entry the key the new release gives
+    /// its reports, record the release's other new reports in a group `heki-<version>`, and remove
+    /// the entries that match nothing. Runs only on a baseline an older heki wrote (or one
     /// that does not say), over the whole project.
     Upgrade(BaselineUpgradeArgs),
+    /// Count what the baseline allows per rule and per contract, exact and heuristic sites apart,
+    /// from the file alone (no analysis).
+    Summary(BaselineSummaryArgs),
+}
+
+#[derive(Debug, Args)]
+struct BaselineSummaryArgs {
+    /// The baseline file (default: `baseline` of the configuration, relative to the project
+    /// root).
+    baseline: Option<PathBuf>,
+    /// Explicit configuration file whose `baseline` names the file: a `pyproject.toml` (its
+    /// `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// `text`, a table of the rules and one of the contracts, or `json`, one object (schema
+    /// `baseline-summary-1`).
+    #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
+    output_format: ReportFormat,
 }
 
 #[derive(Debug, Args)]
@@ -679,6 +704,9 @@ struct RuleRecord {
     /// The latest measurement of how often its reports are right about the code.
     #[schemars(with = "Option<heki_rules::precision::PublishedMeasurement>")]
     measurement: Option<Measurement>,
+    /// The configuration table of the contracts the rule reports for (`call-owners`), which a
+    /// baseline entry's `contracts` name; none for a rule that is no contract's.
+    contract_kind: Option<&'static str>,
 }
 
 impl RuleRecord {
@@ -693,6 +721,7 @@ impl RuleRecord {
             premises: heki_rules::premises::of_rule(rule.code),
             certification: precision::certification(rule.code),
             measurement: precision::measurement(rule.code),
+            contract_kind: heki_rules::contract_table_of_rule(rule.code),
         }
     }
 }
@@ -897,6 +926,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Baseline(BaselineArgs {
             command: BaselineCommand::Upgrade(args),
         }) => check::run(&CheckArgs::upgrading(args)),
+        Commands::Baseline(BaselineArgs {
+            command: BaselineCommand::Summary(args),
+        }) => baseline::run(&args),
         Commands::Skill(SkillArgs {
             command: SkillCommand::Install(args),
         }) => skill::install(&args),

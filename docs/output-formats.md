@@ -16,9 +16,11 @@ and coding agents can check what they read. The schemas are in
 | Ratchet baseline, version 2 | files that count sites | [baseline-2](schemas/baseline-2.json) |
 | Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline`, for a version 3 file | [baseline-3](schemas/baseline-3.json) |
 | Ratchet baseline, version 4 | `heki check --baseline FILE --update-baseline`, for a version 4 file with [groups](adoption.md#reasons-for-entries) | [baseline-4](schemas/baseline-4.json) |
-| Ratchet baseline, version 5 | `heki check --baseline FILE --update-baseline`, for a version 5 file | [baseline-5](schemas/baseline-5.json) |
-| Ratchet baseline, version 6 | `heki check --baseline FILE --update-baseline` and `heki baseline upgrade`, for a new file and a version 5 or 6 file | [baseline-6](schemas/baseline-6.json) |
+| Ratchet baseline, version 5 | files written with one inline table per entry | [baseline-5](schemas/baseline-5.json) |
+| Ratchet baseline, version 6 | files that name their writer | [baseline-6](schemas/baseline-6.json) |
+| Ratchet baseline, version 7 | `heki check --baseline FILE --update-baseline` and `heki baseline upgrade`, for a new file and a version 5, 6, or 7 file | [baseline-7](schemas/baseline-7.json) |
 | Baseline upgrade changes | `heki baseline upgrade --output-format json` | [baseline-upgrade-1](schemas/baseline-upgrade-1.json) |
+| Baseline counts per rule and contract | `heki baseline summary --output-format json` | [baseline-summary-1](schemas/baseline-summary-1.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](schemas/inspect-1.json) |
 | Import facts | `heki inspect --imports MODULE --output-format json` | [inspect-imports-1](schemas/inspect-imports-1.json) |
 | Rule metadata | `heki rule [CODE] --output-format json` | [rule-1](schemas/rule-1.json) |
@@ -112,7 +114,7 @@ names no site, and counts its sites.
 
 The version of a format is part of its schema name. A format with a `version` or
 `schema_version` field (the snapshot, the suppressed report, the baselines, `heki inspect`,
-`heki recommend`) writes the number its schema is named by; the others (the diagnostics, the rule
+`heki recommend`, `heki baseline summary`) writes the number its schema is named by; the others (the diagnostics, the rule
 metadata, the assumptions, the failure object) have no field and are known by the schema name.
 
 - A change that breaks a reader, such as a field that is removed, renamed, or changes meaning,
@@ -122,5 +124,6 @@ metadata, the assumptions, the failure object) have no field and are known by th
 - A field that is added is not breaking. The schema of the version gains the property, and the
   release notes list it. The schemas forbid properties they do not list, because they describe
   what this release writes; a reader should ignore fields it does not know.
-- A baseline is read in every version. `heki check --update-baseline` writes version 3, and a
-  file of an earlier version keeps its meaning until then.
+- A baseline is read in every version. `heki check --update-baseline` writes a new file, and a
+  version 5 or 6 file, as version 7, and a file before version 5 as version 3 or 4, in its table
+  layout; a file keeps the meaning of its version until then.

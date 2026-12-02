@@ -3,8 +3,8 @@
 //! its function or its target in the same file, and keeps its group; two candidates, another
 //! file, or a report with more sites never pair. The other reports the release adds are recorded
 //! in the group `heki-<version>`, and the entries that match nothing go. A plain `heki check`
-//! stays strict, the upgrade runs once per release, and baselines of versions 1 to 5 upgrade to
-//! version 6, which names its writer.
+//! stays strict, the upgrade runs once per release, and baselines of versions 1 to 6 upgrade to
+//! version 7, which names its writer and the contracts of the entries.
 
 mod common;
 
@@ -70,6 +70,16 @@ fn call(function: &str, method: &str, count: u32, group: &str) -> String {
     )
 }
 
+/// [`call`] as the upgrade writes it: the entry names its contract, `saves`.
+fn recorded_call(function: &str, method: &str, count: u32, group: &str) -> String {
+    call(
+        function,
+        method,
+        count,
+        &format!(", contracts = [\"saves\"]{group}"),
+    )
+}
+
 /// A baseline of `version` (and `written-by` line) with the group `legacy` and `entries`.
 fn baseline(header: &str, entries: &[String]) -> String {
     format!(
@@ -132,10 +142,10 @@ fn an_entry_takes_the_key_of_the_report_one_part_away_and_keeps_its_group() {
     );
     let written = p.read("base.toml");
     let expected = format!(
-        "version = 6\nwritten-by = \"{RUNNING}\"\ngroups = [\n  {{ name = \"legacy\", reason = \"known calls\" }},\n]\n\
+        "version = 7\nwritten-by = \"{RUNNING}\"\ngroups = [\n  {{ name = \"legacy\", reason = \"known calls\" }},\n]\n\
          entries = [\n{}{}]\n",
-        call("run", "save", 1, LEGACY),
-        call("walk", "load", 1, LEGACY)
+        recorded_call("run", "save", 1, LEGACY),
+        recorded_call("walk", "load", 1, LEGACY)
     );
     assert!(written.ends_with(&expected), "{written}");
     let (code, stderr) = check(&p);
@@ -214,10 +224,10 @@ def fresh(x: Store):
          {{ name = \"legacy\", reason = \"known calls\" }},\n]\nentries = [\n  \
          {{ rule_code = \"EFF101\", path = \"pkg/io.py\", qualname = \"handler\", target = \"time.sleep\"{group} }},\n\
          {}{}{}{}]\n",
-        call("fresh", "save", 1, &group),
-        call("run", "save", 2, &group),
-        call("stay", "load", 1, LEGACY),
-        call("walk", "load", 1, LEGACY),
+        recorded_call("fresh", "save", 1, &group),
+        recorded_call("run", "save", 2, &group),
+        recorded_call("stay", "load", 1, LEGACY),
+        recorded_call("walk", "load", 1, LEGACY),
     );
     let written = p.read("base.toml");
     assert!(written.ends_with(&expected), "{written}");
@@ -360,7 +370,7 @@ fn an_entry_of_the_other_code_of_a_family_passes_to_the_report_with_its_group() 
     );
     let written = p.read("base.toml");
     assert!(
-        written.contains(&call("run", "save", 1, LEGACY)),
+        written.contains(&recorded_call("run", "save", 1, LEGACY)),
         "{written}"
     );
 }
@@ -390,13 +400,14 @@ fn a_group_entry_passes_to_the_smaller_group_of_its_modules() {
 }
 
 #[test]
-fn baselines_of_versions_1_to_5_upgrade_to_version_6() {
+fn baselines_of_versions_1_to_6_upgrade_to_version_7() {
     for version in [
         "",
         "version = 2\n",
         "version = 3\n",
         "version = 4\n",
         "version = 5\n",
+        "version = 6\n",
     ] {
         let p = project("up_versions", USE, "");
         p.write(
@@ -416,9 +427,9 @@ fn baselines_of_versions_1_to_5_upgrade_to_version_6() {
         );
         let written = p.read("base.toml");
         let expected = format!(
-            "version = 6\nwritten-by = \"{RUNNING}\"\nentries = [\n{}{}]\n",
-            call("run", "save", 1, ""),
-            call("walk", "load", 1, "")
+            "version = 7\nwritten-by = \"{RUNNING}\"\nentries = [\n{}{}]\n",
+            recorded_call("run", "save", 1, ""),
+            recorded_call("walk", "load", 1, "")
         );
         assert!(written.ends_with(&expected), "{version}:\n{written}");
     }

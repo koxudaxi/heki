@@ -1120,8 +1120,8 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
 }
 
 /// The table of the contracts a report of the rule `code` is of, whose places in that table
-/// the report carries ([`Diagnostic::contracts`]).
-pub(crate) fn contract_table_of_rule(code: &str) -> Option<&'static str> {
+/// the report carries ([`Diagnostic::contracts`]); none for a rule that is no contract's.
+pub fn contract_table_of_rule(code: &str) -> Option<&'static str> {
     Some(match code {
         "MUT201" | "MUT205" => "write-owners",
         "MUT203" | "MUT206" => "read-owners",

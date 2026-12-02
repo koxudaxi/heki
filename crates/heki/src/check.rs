@@ -12,8 +12,8 @@ use heki_ast::LineIndex;
 use heki_diagnostics::{
     BaselineKey, BaselineUpgrade, BaselineVersion, CountUnit, Diagnostic, NoticeKind,
     RatchetBaseline, RatchetComparison, Regression, Release, RunNotice, StaleEntry, Stylesheet,
-    Tally, TextEdit, UpgradeCause, baseline_counts, fix_python_source, github_escape, path_bytes,
-    path_text, render, unified_diff,
+    Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts, fix_python_source,
+    github_escape, path_bytes, path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
 use heki_env::{
@@ -1310,7 +1310,11 @@ fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputForm
             "note: baseline {path} does not record which sites were heuristic (written before version {}), so a recorded heuristic report that is exact now is no regression; `--update-baseline` rewrites it to record them",
             BaselineVersion::V3.number()
         ),
-        BaselineVersion::V3 | BaselineVersion::V4 | BaselineVersion::V5 | BaselineVersion::V6 => {}
+        BaselineVersion::V3
+        | BaselineVersion::V4
+        | BaselineVersion::V5
+        | BaselineVersion::V6
+        | BaselineVersion::V7 => {}
     }
 }
 
@@ -1421,6 +1425,14 @@ fn report(
     let touched = Touched::selecting(analyzed.touched.as_ref());
     let fail_on = fail_on(args, &project.env.cfg.lint);
     let current = baseline_counts(&diags, &key_path, BaselineVersion::V3);
+    let contracts_of = heki_rules::entry_contracts(&project.env.cfg);
+    // The contracts each recorded entry names, of the reports before the check keeps only
+    // regressions.
+    let contracts = if args.update_baseline {
+        baseline_contracts(&diags, &key_path, &contracts_of)
+    } else {
+        BTreeMap::new()
+    };
     // What the rewrite takes from the reports before the check keeps only regressions: the
     // entries it takes groups from, and what each entry allows its own code once the reports of
     // the other code of its family took their part.
@@ -1445,7 +1457,7 @@ fn report(
             let reports: Vec<Diagnostic> = (diags.iter().chain(&analyzed.found.withheld))
                 .cloned()
                 .collect();
-            Some(recorded.upgraded(&reports, &key_path))
+            Some(recorded.upgraded(&reports, &key_path, &contracts_of))
         }
         _ => None,
     };
@@ -1610,8 +1622,8 @@ fn report(
             });
             counts.extend(kept.into_iter().map(|(key, count)| (key.clone(), count)));
             let baseline = match &recorded {
-                Some(recorded) => recorded.rewritten(counts, &entries_of),
-                None => RatchetBaseline::from_counts(counts),
+                Some(recorded) => recorded.rewritten(counts, &contracts, &entries_of),
+                None => RatchetBaseline::from_counts(counts, contracts),
             };
             baseline.save(bp)?;
             log!(

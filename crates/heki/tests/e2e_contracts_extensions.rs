@@ -1216,7 +1216,7 @@ fn baselines_count_violation_sites() {
     let (code, _, stderr) = p.check(&update);
     assert_eq!(code, 0, "{stderr}");
     let text = p.read("heki-baseline.toml");
-    assert!(text.contains("\nversion = 6\n"), "{text}");
+    assert!(text.contains("\nversion = 7\n"), "{text}");
     assert_eq!(p.check(&args).0, 0);
 
     // Every second violation is a regression, the one inside the private helper too (its report
@@ -1278,7 +1278,12 @@ fn baselines_without_a_version_keep_counting_diagnostics() {
     // A baseline written before baselines counted sites: no `version`.
     // The entries of such a file spell out their count.
     let old: String = (p.read("heki-baseline.toml").lines())
-        .filter(|line| *line != "version = 6" && !line.starts_with("written-by = "))
+        .filter(|line| *line != "version = 7" && !line.starts_with("written-by = "))
+        // Nor does such a file name the contracts of an entry.
+        .map(|line| match line.split_once(", contracts = ") {
+            Some((entry, _)) => format!("{entry} }},"),
+            None => line.to_owned(),
+        })
         .map(|line| {
             if line.starts_with("  {") && !line.contains("count = ") {
                 line.replace(" },", ", count = 1 },")
@@ -1330,12 +1335,12 @@ fn baselines_without_a_version_keep_counting_diagnostics() {
     assert_eq!(p.check(&update).0, 0);
     assert!(p.read("heki-baseline.toml").contains("\nversion = 3\n"));
     // A version this heki does not know is an error.
-    p.write("heki-baseline.toml", &format!("version = 7\n{old}"));
+    p.write("heki-baseline.toml", &format!("version = 8\n{old}"));
     let (code, _, stderr) = p.check(&args);
     assert_eq!(code, 2);
     assert!(
         stderr.contains(
-            "error: heki-baseline.toml: the baseline has version 7; this heki reads versions 1 to 6"
+            "error: heki-baseline.toml: the baseline has version 8; this heki reads versions 1 to 7"
         ),
         "{stderr}"
     );

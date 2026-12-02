@@ -19,7 +19,7 @@ use serde_json::Value;
 #[serde(untagged)]
 #[allow(dead_code)]
 enum RuleOutput {
-    One(RuleRecord),
+    One(Box<RuleRecord>),
     All(Vec<RuleRecord>),
 }
 
@@ -60,10 +60,12 @@ pub(crate) fn json_schema(target: JsonSchemaTarget) -> String {
         T::Baseline4 => heki_diagnostics::baseline_schema(BaselineVersion::V4),
         T::Baseline5 => heki_diagnostics::baseline_schema(BaselineVersion::V5),
         T::Baseline6 => heki_diagnostics::baseline_schema(BaselineVersion::V6),
+        T::Baseline7 => heki_diagnostics::baseline_schema(BaselineVersion::V7),
         T::BaselineUpgrade1 => published_schema::<heki_diagnostics::BaselineUpgrade>(
             "baseline-upgrade-1",
             "heki baseline upgrade --output-format json",
         ),
+        T::BaselineSummary1 => crate::baseline::schema(),
         T::Inspect1 => {
             published_schema::<InspectOutput>("inspect-1", "heki inspect --output-format json")
         }

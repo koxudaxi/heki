@@ -462,7 +462,7 @@ fn record(p: &Project) {
 /// report each).
 fn group_entries(targets: &[&str]) -> String {
     let mut text = format!(
-        "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\nversion = 6\nwritten-by = \"{}\"\n",
+        "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\nversion = 7\nwritten-by = \"{}\"\n",
         env!("CARGO_PKG_VERSION")
     );
     if targets.is_empty() {

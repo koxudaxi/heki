@@ -870,7 +870,7 @@ fn an_exact_baseline_judges_grouped_entries() {
 
 /// The first lines of a baseline this heki writes from scratch.
 const WRITTEN: &str = concat!(
-    "version = 6\nwritten-by = \"",
+    "version = 7\nwritten-by = \"",
     env!("CARGO_PKG_VERSION"),
     "\""
 );

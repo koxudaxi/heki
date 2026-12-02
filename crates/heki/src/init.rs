@@ -13,7 +13,9 @@ use crate::check::{
 };
 use crate::{ColorChoice, InitArgs, OutputFormat, SkillAgent, failure, on_off, skill};
 use anyhow::Result;
-use heki_diagnostics::{BaselineVersion, Diagnostic, RatchetBaseline, baseline_counts};
+use heki_diagnostics::{
+    BaselineVersion, Diagnostic, RatchetBaseline, baseline_contracts, baseline_counts,
+};
 use heki_env::{ConfigLayout, Docs, HekiConfig, Problem, PythonVersion};
 use heki_rules::project::{
     Facts, FileError, Indexed, Project, ProjectOptions, baseline_key, find_root, rel_posix,
@@ -743,8 +745,11 @@ struct NewBaseline {
 }
 
 fn new_baseline(path: PathBuf, diags: &[Diagnostic], project: &Project) -> NewBaseline {
-    let counts = baseline_counts(diags, &baseline_key(&project.files), BaselineVersion::V3);
-    let baseline = RatchetBaseline::from_counts(counts);
+    let key_path = baseline_key(&project.files);
+    let counts = baseline_counts(diags, &key_path, BaselineVersion::V3);
+    let contracts_of = heki_rules::entry_contracts(&project.env.cfg);
+    let contracts = baseline_contracts(diags, &key_path, &contracts_of);
+    let baseline = RatchetBaseline::from_counts(counts, contracts);
     NewBaseline {
         replaces: path.exists(),
         path,

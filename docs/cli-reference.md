@@ -193,7 +193,9 @@ Options:
           - baseline-4:          A Ratchet baseline file, version 4 (version 3 with groups that give entries a reason)
           - baseline-5:          A Ratchet baseline file, version 5 (version 4 written with one inline table per entry)
           - baseline-6:          A Ratchet baseline file, version 6 (version 5 that names the heki release that wrote it)
+          - baseline-7:          A Ratchet baseline file, version 7 (version 6 that names the contracts of entries)
           - baseline-upgrade-1:  The output of `heki baseline upgrade --output-format json`
+          - baseline-summary-1:  The output of `heki baseline summary --output-format json`
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
           - rule-1:              The output of `heki rule --output-format json`
@@ -713,6 +715,65 @@ Examples:
       show what the default answers would write, and write nothing
   heki init --yes --skill claude-code --agents-md
       the default answers, the Agent Skill for Claude Code, and a heki section in AGENTS.md
+```
+
+## `heki baseline upgrade`
+
+```text
+Right after upgrading heki, on unchanged code: give each entry the key the new release gives its reports, record the release's other new reports in a group `heki-<version>`, and remove the entries that match nothing. Runs only on a baseline an older heki wrote (or one that does not say), over the whole project
+
+Usage: heki baseline upgrade [OPTIONS] [PATHS]...
+
+Arguments:
+  [PATHS]...  The directories of the project, which the upgrade covers whole [default: .]
+
+Options:
+      --select <SELECT>
+          Comma-separated rule codes, prefixes, or slugs to enable
+      --extend-select <EXTEND_SELECT>
+          Additional rules to enable on top of defaults/config
+      --ignore <IGNORE>
+          Comma-separated rule codes or slugs to ignore
+      --heuristic
+          Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`)
+      --no-heuristic
+          Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+      --config <CONFIG>
+          Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
+      --target-version <TARGET_VERSION>
+          Target Python version (`py311`, `py312`, `py313`, `py314`, `py315`)
+      --baseline <BASELINE>
+          Ratchet baseline TOML file (line-number-independent)
+      --snapshot <PATH>
+          Summary snapshot (`heki snapshot` output) that `MUT103` compares with, in place of `.heki-summary-snapshot.json` at the project root. A file that is missing, unreadable, malformed or of an unsupported version is an error (exit code 2), and so is a run in which `MUT103` is not enabled
+      --output-format <OUTPUT_FORMAT>
+          `text`, the changes counted by cause and rule on stderr, or `json` with each change on stdout [default: text] [possible values: text, json]
+  -n, --no-cache
+          Read and write no cache: analyze the project again, and keep nothing of the run [env: HEKI_NO_CACHE=]
+      --cache-dir <CACHE_DIR>
+          The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the project root) [env: HEKI_CACHE_DIR=]
+  -h, --help
+          Print help
+```
+
+## `heki baseline summary`
+
+```text
+Count what the baseline allows per rule and per contract, exact and heuristic sites apart, from the file alone (no analysis)
+
+Usage: heki baseline summary [OPTIONS] [BASELINE]
+
+Arguments:
+  [BASELINE]  The baseline file (default: `baseline` of the configuration, relative to the project root)
+
+Options:
+      --config <CONFIG>                Explicit configuration file whose `baseline` names the file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
+      --output-format <OUTPUT_FORMAT>  `text`, a table of the rules and one of the contracts, or `json`, one object (schema `baseline-summary-1`) [default: text] [possible values: text, json]
+  -h, --help                           Print help
 ```
 
 ## `heki clean`

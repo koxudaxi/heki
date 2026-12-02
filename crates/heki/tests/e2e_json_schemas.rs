@@ -443,7 +443,7 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
             "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
         )],
     );
-    let schemas: Vec<Value> = (1..=6).map(|v| schema(&format!("baseline-{v}"))).collect();
+    let schemas: Vec<Value> = (1..=7).map(|v| schema(&format!("baseline-{v}"))).collect();
     for (v, schema) in schemas.iter().enumerate() {
         assert_closed_and_described(&format!("baseline-{}", v + 1), schema);
     }
@@ -454,8 +454,22 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
         0
     );
     let written = baseline_json(&p.read("b.toml"));
-    assert_eq!(written["version"], json!(6));
-    assert_valid(&schemas[5], &written);
+    assert_eq!(written["version"], json!(7));
+    assert_valid(&schemas[6], &written);
+    // Version 7 names the contracts of an entry, by name or by position; version 6 does not.
+    let mut named = baseline_json(V4);
+    named["version"] = json!(7);
+    named["written-by"] = json!("0.15.0");
+    named["entries"][0]["contracts"] = json!(["fields", 2]);
+    assert_valid(&schemas[6], &named);
+    for def in ["BaselineEntry", "BaselineGroup"] {
+        assert_all_used(&schemas[6], std::slice::from_ref(&named), def, &[]);
+    }
+    named["version"] = json!(6);
+    assert!(!errors(&schemas[5], &named).is_empty());
+    named["version"] = json!(7);
+    named["entries"][0]["contracts"] = json!([0]);
+    assert!(!errors(&schemas[6], &named).is_empty());
     // An empty baseline.
     p.write("empty.toml", "version = 3\nentries = []\n");
     assert_valid(&schemas[2], &baseline_json(&p.read("empty.toml")));
@@ -503,6 +517,32 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
     let mut one = baseline_json(V1);
     one["version"] = json!(1);
     assert_valid(&schemas[0], &one);
+}
+
+#[test]
+fn the_baseline_summary_meets_its_schema() {
+    let schema = schema("baseline-summary-1");
+    assert_closed_and_described("baseline-summary-1", &schema);
+    let p = project("schema_baseline_summary", "", &[]);
+    // An entry of no contract, one of a named contract and of one by position, and one of a
+    // contract rule that names none.
+    p.write(
+        "b.toml",
+        "version = 7\nwritten-by = \"0.15.0\"\nentries = [\n  \
+         { rule_code = \"EFF101\", path = \"a.py\", qualname = \"f\", target = \"time.sleep\", count = 2, heuristic = 1 },\n  \
+         { rule_code = \"MUT204\", path = \"a.py\", qualname = \"g\", target = \"m.save\", contracts = [\"saves\", 2] },\n  \
+         { rule_code = \"MUT201\", path = \"a.py\", qualname = \"h\", target = \"M.f\" },\n]\n",
+    );
+    let (code, out, err) = p.heki(&["baseline", "summary", "b.toml", "--output-format", "json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let summary: Value = serde_json::from_str(&out).unwrap();
+    assert_valid(&schema, &summary);
+    for def in ["Count", "RuleCount", "ContractCount"] {
+        assert_all_used(&schema, std::slice::from_ref(&summary), def, &[]);
+    }
+    let top: BTreeSet<&String> = schema["properties"].as_object().unwrap().keys().collect();
+    let written: BTreeSet<&String> = summary.as_object().unwrap().keys().collect();
+    assert_eq!(top, written);
 }
 
 // ------------------------------------------------------------------------------ inspect
