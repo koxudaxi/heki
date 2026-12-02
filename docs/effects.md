@@ -152,7 +152,7 @@ heki reports: `FrameClient.read_frames` starts a task for every item, each using
 
 ### A lock taken again while it is held
 
-`threading.Lock` and `asyncio.Lock` are not reentrant. A method that holds the lock and calls another method that takes it waits for itself. `EFF109` reports the second take, directly or through a call. Tier: exact, default; its heuristic reports, where a helper takes the lock on some paths only, appear with `--heuristic` ([`EFF109`](rules/lock-reacquired-while-held.md)).
+`threading.Lock` and `asyncio.Lock` are not reentrant. A method that holds the lock and calls another method that takes it waits for itself. `EFF109` reports the second take, directly or through a call. A sync `acquire()` counts when it waits without limit (`acquire()`, `acquire(True)`, `acquire(timeout=-1)`, `acquire(True, -1)`); `blocking=False`, a timeout of 0 or more, and non-literal, starred or unknown arguments are not judged. Tier: exact, default; its heuristic reports, where a helper takes the lock on some paths only, appear with `--heuristic` ([`EFF109`](rules/lock-reacquired-while-held.md)).
 
 ```python
 # app/m.py
