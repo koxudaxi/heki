@@ -469,7 +469,7 @@ fn a_loop_over_the_receiver_is_not_over_the_data() {
 #[test]
 fn a_loop_over_a_project_function_result_is_not_over_the_data() {
     let open = db(
-        "def load(items):\n    return [i for i in items if i]\n\n\ndef process(db: sqlite3.Cursor, items: list[str]):\n    for x in load(items):\n        db.execute(SQL, (x,))\n",
+        "def load(items):\n    if items:\n        return list(items)\n    return [1, 2]\n\n\ndef process(db: sqlite3.Cursor, items: list[str]):\n    for x in load(items):\n        db.execute(SQL, (x,))\n",
     );
     heuristic(
         "op_project_items",

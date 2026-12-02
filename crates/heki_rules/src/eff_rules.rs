@@ -20,7 +20,7 @@ use heki_diagnostics::{
     UnresolvedRead, UnresolvedSite, UnresolvedWrite,
 };
 use heki_effect::guards::{loop_bit, per_item_bit};
-use heki_effect::resolver::NoItems;
+use heki_effect::resolver::{NoItems, PassedArgument};
 use heki_effect::with_paths;
 use heki_effect::{
     Access, AccessKind, BLOCKING_EFFECTS, BoundCallee, BoundaryReport, CallHop, CallSite,
@@ -670,20 +670,10 @@ impl DataOrigins {
         let Answer::Known(found) = origins.of_loop(budget, f, li) else {
             return Err(&premises::NO_ITEMS_FOLLOWED);
         };
-        Self::of(tcx, tcx.ir(), &found)
-    }
-
-    /// The origins of every item of `found`, or why the first one that is not the data's is not
-    /// (a cause of "Origin").
-    fn of(
-        tcx: &TypeCtx<'_>,
-        ir: &heki_ir::ModuleIr,
-        found: &std::collections::BTreeSet<ItemOrigin>,
-    ) -> Result<Self, &'static OpenCause> {
-        let named = found
-            .iter()
-            .map(|o| data_origin(tcx, ir, *o))
-            .collect::<Result<Vec<(String, bool)>, _>>()?;
+        let mut named = Vec::new();
+        for o in found {
+            data_origin(tcx, (origins, budget), o, MAX_PASSED_CALLS, &mut named)?;
+        }
         let counts_only = named.iter().any(|(_, counted)| *counted);
         let mut names: Vec<String> = Vec::new();
         for (name, _) in named {
@@ -882,21 +872,30 @@ fn loop_chain_open_premises(
     chain_open_premises(cx, q.claim.conditional, &q.chain, &gaps)
 }
 
+/// The most project calls returning items of the argument they are passed
+/// ([`heki_effect::resolver::PassedItems`]) that one origin is followed through
+/// (`unique(ordered(ids))`); a value fed back through such a call (`xs = unique(xs)` in a loop)
+/// meets the bound.
+const MAX_PASSED_CALLS: usize = 4;
+
 /// How a report names `origin` when the data decides the number of its items, and whether only
-/// their count follows it: a parameter or a part of one, or a call whose result's items the
-/// data decides ([`TypeCtx::call_items`]: a catalog call sizing its result,
+/// their count follows it, added to `named`: a parameter or a part of one, or a call whose
+/// result's items the data decides ([`TypeCtx::call_items`]: a catalog call sizing its result,
 /// `heki_kb::EcosystemEntry::items`, a project function returning such items, or a call handing
 /// back what one of them returns), in the function the origin names (a generator expression's
-/// loop reads its creator's iterable). Otherwise why the data does not (a cause of "Origin"): a
-/// fixed collection, a method's receiver or a call heki does not follow to such items, or a
-/// library call the catalog does not size.
+/// loop reads its creator's iterable). A project function returning items of the argument it is
+/// passed gives that argument's origins ([`passed_origins`], through at most `hops` such calls).
+/// Otherwise why the data does not (a cause of "Origin"): a fixed collection, a method's receiver
+/// or a call heki does not follow to such items, or a library call the catalog does not size.
 pub(crate) fn data_origin(
     tcx: &TypeCtx<'_>,
-    ir: &heki_ir::ModuleIr,
+    walk: (&ItemOrigins<'_>, &Budget),
     origin: ItemOrigin,
-) -> Result<(String, bool), &'static OpenCause> {
+    hops: usize,
+    named: &mut Vec<(String, bool)>,
+) -> Result<(), &'static OpenCause> {
     let not_the_data = &premises::ITEMS_NOT_FROM_THE_DATA;
-    let f = ir.function(origin.function);
+    let f = tcx.ir().function(origin.function);
     let param = |p: u8| {
         f.params
             .get(usize::from(p))
@@ -904,7 +903,7 @@ pub(crate) fn data_origin(
             .ok_or(not_the_data)
     };
     let counted = origin.carries == Carries::Count;
-    let named = match origin.source {
+    let name = match origin.source {
         ItemSource::Param(p) => format!("parameter `{}`", param(p)?),
         ItemSource::ParamPart(p) => format!("a part of parameter `{}`", param(p)?),
         ItemSource::Call { block, index } => {
@@ -915,12 +914,14 @@ pub(crate) fn data_origin(
             let types = tcx.infer(f);
             let shape = FnShape::new(f);
             let unsized_call = &premises::LIBRARY_CALL_WITHOUT_ITEMS;
-            let called = tcx
-                .call_items_by_declarations(&types, &|v| shape.inst(v), inst)
-                .map_err(|e| match e {
-                    NoItems::NotFollowed => not_the_data,
-                    NoItems::Unsized => unsized_call,
-                })?;
+            let called = match tcx.call_items_by_declarations(&types, &|v| shape.inst(v), inst) {
+                Ok(called) => called,
+                Err(NoItems::Passed(passed)) => {
+                    return passed_origins(tcx, walk, origin, passed, hops, named);
+                }
+                Err(NoItems::NotFollowed) => return Err(not_the_data),
+                Err(NoItems::Unsized) => return Err(unsized_call),
+            };
             let items = called
                 .items
                 .read_through(origin.text, origin.dropped, counted)
@@ -930,15 +931,66 @@ pub(crate) fn data_origin(
                 .through
                 .map(|key| format!(" that `{}` returns", key.fqn()))
                 .unwrap_or_default();
-            return Ok((
+            named.push((
                 format!("{what} of `{}`{returned}", items.api),
                 items.counted,
             ));
+            return Ok(());
         }
         ItemSource::Receiver => return Err(not_the_data),
         ItemSource::Fixed => return Err(&premises::FIXED_BY_THE_CODE),
     };
-    Ok((named, counted))
+    named.push((name, counted));
+    Ok(())
+}
+
+/// The origins of the argument a project call returns items of (`for i in unique(ids)`), read
+/// as the callee reads them and as the loop reads the call's result ([`data_origin`]), through at
+/// most `hops` such calls. Pieces of pieces, and a count of items some of which may be left out,
+/// name nothing.
+fn passed_origins(
+    tcx: &TypeCtx<'_>,
+    walk: (&ItemOrigins<'_>, &Budget),
+    call: ItemOrigin,
+    passed: PassedArgument,
+    hops: usize,
+    named: &mut Vec<(String, bool)>,
+) -> Result<(), &'static OpenCause> {
+    let not_the_data = &premises::ITEMS_NOT_FROM_THE_DATA;
+    let hops = hops.checked_sub(1).ok_or(not_the_data)?;
+    let (origins, budget) = walk;
+    let Answer::Known(found) = origins.of_value(budget, call.function, passed.argument) else {
+        return Err(&premises::NO_ITEMS_FOLLOWED);
+    };
+    // Each origin read through a call is a step of the loop's walk.
+    (budget.take(found.len()))
+        .then_some(())
+        .ok_or(&premises::NO_ITEMS_FOLLOWED)?;
+    let read = passed.items;
+    for o in found {
+        let counted = [
+            o.carries == Carries::Count,
+            read.counted,
+            call.carries == Carries::Count,
+        ];
+        let dropped = o.dropped || read.dropped || call.dropped;
+        let counted = counted.contains(&true);
+        if (o.text && call.text) || (dropped && counted) {
+            return Err(not_the_data);
+        }
+        let read_through = ItemOrigin {
+            carries: if counted {
+                Carries::Count
+            } else {
+                Carries::Items
+            },
+            text: o.text || call.text,
+            dropped,
+            ..o
+        };
+        data_origin(tcx, walk, read_through, hops, named)?;
+    }
+    Ok(())
 }
 
 /// The advice of an `EFF102` report, which its message leaves out.
