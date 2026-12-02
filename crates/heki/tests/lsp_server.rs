@@ -206,9 +206,42 @@ fn lsp_alias_and_files_outside_the_project() {
         "textDocument/didOpen",
         json!({"textDocument": {"uri": a, "languageId": "python", "version": 1, "text": p.read("a.py")}}),
     );
+    // A document that does not parse, opened before indexing, shows its report once it is ready;
+    // a file that cannot be read at all is logged.
+    p.write("b.py", "def g(:\n");
+    let b = uri(&p.dir.join("b.py"));
+    lsp.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": b, "languageId": "python", "version": 1, "text": "def g(:\n"}}),
+    );
+    #[cfg(unix)]
+    let locked = {
+        use std::os::unix::fs::PermissionsExt;
+        p.write("c.py", "z = 3\n");
+        let c = p.dir.join("c.py");
+        std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // A process that reads every file anyway (root) logs nothing.
+        std::fs::read(&c).is_err()
+    };
     lsp.notify("initialized", json!({}));
     let diags = lsp.diagnostics(&a, |d| !d.is_empty());
     assert_eq!(codes(&diags), vec!["OPT101"]);
+    lsp.diagnostics(&b, |d| codes(d) == ["invalid-syntax"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if locked {
+            let log = lsp.log("c.py");
+            assert!(
+                log["params"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("c.py: Permission denied")),
+                "{log}"
+            );
+        }
+        let c = p.dir.join("c.py");
+        std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
     // A syntax error replaces the diagnostics with its own report, as `heki check` shows it.
     lsp.notify(
         "textDocument/didChange",

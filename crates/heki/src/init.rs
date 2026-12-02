@@ -910,7 +910,7 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
         "Analyzing {} for heki recommend",
         counted(analysis.project.files.len(), "file")
     ));
-    Ok(recommend(Request {
+    recommend(Request {
         project: analysis.project,
         root: shown_dir(root),
         current: analysis.selection,
@@ -927,7 +927,8 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
         narrowing: Narrowing::default(),
         surroundings,
         phase: &|phase| spinner.phase(phase),
-    })?)
+    })
+    .map_err(Into::into)
 }
 
 /// What the summary says of the advice: where its keys are, and the exact type suggestions,

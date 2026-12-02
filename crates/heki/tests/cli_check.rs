@@ -180,6 +180,26 @@ fn exit_codes_and_clean_runs() {
                 stderr.contains("error: pkg/broken.py: cannot read the file: "),
                 "{stderr}"
             );
+            // GitHub output carries it as a notification of the run.
+            let (code, stdout, stderr) = p.heki(&["--no-cache", "--output-format", "github"]);
+            assert_eq!(code, 2, "{stderr}");
+            assert!(
+                stdout.contains("::error file=pkg/broken.py,title=heki::Permission denied"),
+                "{stdout}"
+            );
+            assert!(
+                stderr.contains("error: pkg/broken.py: cannot read the file: "),
+                "{stderr}"
+            );
+            // A baseline is not written without the reports of a file it cannot read.
+            let (code, _, stderr) =
+                p.heki(&["--no-cache", "--baseline", "b.toml", "--update-baseline"]);
+            assert_eq!(code, 2, "{stderr}");
+            assert!(
+                stderr.contains("baseline `b.toml` not written: 1 file(s) could not be analyzed"),
+                "{stderr}"
+            );
+            assert!(!p.dir.join("b.toml").exists());
         }
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
     }

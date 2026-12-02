@@ -729,6 +729,38 @@ fn watch_compares_the_reports_of_files_that_do_not_parse_with_the_baseline() {
     assert!(stdout.starts_with("a.py:1:7: invalid-syntax "), "{stdout}");
 }
 
+/// The note on the heuristic reports a watch withholds counts them as `--heuristic` prints them,
+/// across the files: the call sites of one root cause past the folding threshold are one report.
+#[test]
+fn watch_counts_withheld_reports_as_they_fold() {
+    let p = Project::new("watch_withheld_folded");
+    let calls = "    maybe_wait(flag)\n".repeat(6);
+    p.write("app/__init__.py", "")
+        .write(
+            "app/net.py",
+            "import time\n\n\ndef wait(seconds: float) -> None:\n    time.sleep(seconds)\n\n\ndef maybe_wait(flag: bool) -> None:\n    if flag:\n        wait(1.0)\n",
+        )
+        .write(
+            "app/a.py",
+            &format!("from app.net import maybe_wait\n\n\nasync def h(flag: bool) -> None:\n{calls}"),
+        )
+        .write(
+            "app/b.py",
+            &format!("from app.net import maybe_wait\n\n\nasync def k(flag: bool) -> None:\n{calls}"),
+        );
+    let out = common::heki_command()
+        .args(["check", "--watch", "--output-format", "concise"])
+        .current_dir(&p.dir)
+        .env("HEKI_WATCH_MAX_RUNS", "0")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("and 1 heuristic report(s) are not shown;"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn watch_keeps_reporting_unchanged_files_that_do_not_parse() {
     let p = Project::new("watch_persistent_errors");
