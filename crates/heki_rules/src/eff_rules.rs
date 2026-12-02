@@ -2229,14 +2229,9 @@ enum ListedWhat {
 
 /// The sites `found` lists, ordered by place ([`Diagnostic::unresolved_sites`]).
 fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
-    let mut lines: FxHashMap<&Path, Option<std::borrow::Cow<'_, heki_ast::LineIndex>>> =
-        FxHashMap::default();
     let mut out: Vec<UnresolvedSite> = (found.listed.values())
         .map(|l| {
-            let (line, column) = (lines.entry(&l.path))
-                .or_insert_with(|| cx.lines_of(&l.path))
-                .as_ref()
-                .map_or((0, 0), |index| index.line_col(l.span.start));
+            let (line, column) = cx.line_col(&l.path, l.span.start);
             let (path, function) = (l.path.clone(), l.function.clone());
             match &l.what {
                 ListedWhat::Call {

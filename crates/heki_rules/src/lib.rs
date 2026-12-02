@@ -32,6 +32,7 @@ pub mod precision;
 pub mod premises;
 pub mod project;
 pub mod recommend;
+mod run_texts;
 pub mod selection;
 pub mod snapshot;
 pub mod unmatched;
@@ -52,6 +53,7 @@ pub use mut_rules::{
     example_digests, family_readers, kept_removals_in, lazy_setup_files, reads_class_members,
     sentinel_tests_in, stale_writes_by_file,
 };
+pub use run_texts::{FileText, RunTexts};
 pub use selection::{
     EffectiveSelectors, RECOMMEND_HINT, RuleSelection, SelectionError, Selectors, heuristic_hint,
     not_failing_note,
@@ -1372,9 +1374,9 @@ pub struct CheckExtras<'a> {
     /// [`project::ParsedFile::patches_builtins`]), when the caller knows it for files it does
     /// not check (the LSP engine checks one); otherwise decided from the checked files.
     pub project_patches_builtins: Option<bool>,
-    /// The text of a file that is not checked, for the positions of the call-chain hops in it
+    /// The texts of files that are not checked, for the positions of the call-chain hops in them
     /// (the LSP engine checks one file).
-    pub text_of: Option<&'a TextOf<'a>>,
+    pub texts: Option<&'a RunTexts<'a>>,
     /// Record on each heuristic report of a claim with a premise row which premises it left
     /// open and why (`Diagnostic::open_records`, [`premises::OpenCause`]), and which conditions
     /// of the exact tier that are no premise ([`premises::ConditionCause`]). Off, nothing more
@@ -1470,7 +1472,7 @@ pub(crate) struct CheckContext<'a> {
     pub units: &'a [ModuleUnit<'a>],
     pub selection: &'a RuleSelection,
     unit_by_path: FxHashMap<&'a Path, usize>,
-    text_of: Option<&'a TextOf<'a>>,
+    texts: Option<&'a RunTexts<'a>>,
     /// [`CheckExtras::open_premises`].
     pub open_premises: bool,
     /// Why must-facts do not hold, shared by the rules that record open premises (built only
@@ -1778,7 +1780,7 @@ fn check_context<'a>(
             .enumerate()
             .map(|(i, u)| (u.input.path.as_path(), i))
             .collect(),
-        text_of: extras.text_of,
+        texts: extras.texts,
         open_premises: extras.open_premises,
         must_explainer: extras
             .open_premises
@@ -2000,7 +2002,7 @@ impl<'a> CheckContext<'a> {
             units: &[],
             selection,
             unit_by_path: FxHashMap::default(),
-            text_of: None,
+            texts: None,
             open_premises: false,
             must_explainer: None,
             layout: None,
@@ -2208,21 +2210,20 @@ impl<'a> CheckContext<'a> {
         )
     }
 
-    /// The lines of `path`: a checked file's, or, for a file that is not checked, built from its
-    /// text. `None` when its text cannot be read; positions in it are then `(0, 0)`.
-    pub fn lines_of(&self, path: &Path) -> Option<Cow<'a, LineIndex>> {
-        if let Some(u) = self.unit(path) {
-            return Some(Cow::Borrowed(&u.lines));
+    /// The 1-based line and column of `offset` in `path`: in a checked file's lines, or in the
+    /// text the run reads of a file that is not checked; `(0, 0)` when that cannot be read.
+    pub fn line_col(&self, path: &Path, offset: u32) -> (u32, u32) {
+        match self.unit(path) {
+            Some(u) => u.lines.line_col(offset),
+            None => self
+                .texts
+                .map_or((0, 0), |texts| texts.line_col(path, offset)),
         }
-        let text = (self.text_of?)(path)?;
-        Some(Cow::Owned(LineIndex::from_source(&text)))
     }
 
     /// A related location at `span` of `path`.
     pub fn related_at(&self, path: &Path, span: Span, message: String) -> RelatedLocation {
-        let (line, column) = self
-            .lines_of(path)
-            .map_or((0, 0), |lines| lines.line_col(span.start));
+        let (line, column) = self.line_col(path, span.start);
         RelatedLocation {
             path: path.to_path_buf(),
             line,
