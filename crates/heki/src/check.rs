@@ -899,7 +899,8 @@ pub(crate) fn recording_steps(
     heki_ir::walk::record_steps();
     let code = run()?;
     let steps = serde_json::to_string_pretty(&heki_ir::walk::recorded_steps())?;
-    std::fs::write(path, steps + "\n").map_err(|e| failure::unwritable(path, &e))?;
+    heki_ast::write_atomically(path, (steps + "\n").as_bytes())
+        .map_err(|e| failure::unwritable(path, &e))?;
     Ok(code)
 }
 
