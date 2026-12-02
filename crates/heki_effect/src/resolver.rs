@@ -4734,17 +4734,22 @@ impl ProjectDecls {
                     .get(c)
                     .is_some_and(|m| required.iter().all(|n| m.contains(n)))
             };
-            let mut found: Vec<String> = classes
-                .iter()
-                .filter(|c| satisfies(c))
-                .filter(|c| self.mro(c).iter().skip(1).all(|b| b == p || !satisfies(b)))
-                .cloned()
-                .collect();
-            found.sort();
-            let production: Vec<String> = (found.iter())
-                .filter(|c| !in_tests.contains(*c))
-                .cloned()
-                .collect();
+            // The implementers that no other implementer the code sees covers. Production code
+            // sees no test class, so a production class under a test base that implements the
+            // protocol too is a root of its own there.
+            let roots = |seen: &dyn Fn(&str) -> bool| -> Vec<String> {
+                let mut roots: Vec<String> = (classes.iter())
+                    .filter(|c| seen(c) && satisfies(c))
+                    .filter(|c| {
+                        (self.mro(c).iter().skip(1)).all(|b| b == p || !seen(b) || !satisfies(b))
+                    })
+                    .cloned()
+                    .collect();
+                roots.sort();
+                roots
+            };
+            let found = roots(&|_| true);
+            let production = roots(&|c| !in_tests.contains(c));
             let listed = |found: Vec<String>| (found.len() <= CHA_CANDIDATE_LIMIT).then_some(found);
             let entry = ImplementedBy {
                 every: listed(found),
