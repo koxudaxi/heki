@@ -17,8 +17,8 @@ use heki_rules::project::{
 };
 use heki_rules::{
     CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, MemberName, ModuleUnit,
-    ProjectLayout, ProjectShared, RuleSelection, SNAPSHOT_FILE, SelectionError, SentinelTestKey,
-    SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts, check_project,
+    ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SelectionError,
+    SentinelTestKey, SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts, check_project,
     circular_failure_files, class_member_names, deep_copy_files, dependency_report_files,
     example_digest, example_digests, family_readers, import_cycle_files, kept_removals_in,
     lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
@@ -143,11 +143,6 @@ enum ShownAt {
 
 /// The files the selected import rules that read every module's imports report in: `IMP101`'s,
 /// `IMP102`'s, `IMP301`'s, and `IMP302`'s, sorted.
-/// The text of a project file as the checks read the files they do not check.
-fn read_text(path: &Path) -> Option<String> {
-    heki_ast::read_source(path).ok()
-}
-
 fn import_report_files(
     env: &ProjectEnv,
     selection: &RuleSelection,
@@ -347,6 +342,19 @@ impl Source {
             Ok(text) => Self::Text(text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::Gone,
             Err(e) => Self::Unreadable(e),
+        }
+    }
+
+    /// The text of the file on the disk; `None` when it cannot be read or is gone.
+    pub fn read_text(path: &Path) -> Option<String> {
+        Self::read(path).text()
+    }
+
+    /// Its text; `None` for a file that cannot be read or is gone.
+    pub fn text(self) -> Option<String> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Unreadable(_) | Self::Gone => None,
         }
     }
 }
@@ -608,6 +616,7 @@ impl Workspace {
         selectors: &Selectors,
         baseline: Option<&Path>,
         facts: Facts,
+        texts: &RunTexts<'_>,
     ) -> Result<(Self, Vec<FileError>), EngineError> {
         let project = Project::load(opts).map_err(EngineError::Project)?;
         let env_cfg = &project.env.cfg;
@@ -717,7 +726,7 @@ impl Workspace {
             snapshot: snapshot.as_ref(),
             decls: Some(decls.completed()),
             project_patches_builtins: Some(false),
-            text_of: Some(&read_text),
+            texts: Some(texts),
             open_premises: false,
             layout: ProjectLayout {
                 root: &env.root,
@@ -849,17 +858,17 @@ impl Workspace {
     /// Diagnostics of one parsed file against the current index and, as `heki check` reports
     /// them, against the Ratchet baseline; records which other files they point into and what
     /// the check read of the declarations.
-    fn check(&mut self, parsed: &ParsedFile) -> Vec<Diagnostic> {
-        let checked = self.checked(parsed);
+    fn check(&mut self, parsed: &ParsedFile, texts: &RunTexts<'_>) -> Vec<Diagnostic> {
+        let checked = self.checked(parsed, texts);
         self.take_check(&parsed.path, checked)
     }
 
     /// What [`Self::check`] finds against the current state, without changing it: files are
     /// checked side by side.
-    fn checked(&self, parsed: &ParsedFile) -> Checked {
+    fn checked(&self, parsed: &ParsedFile, texts: &RunTexts<'_>) -> Checked {
         let unit = parsed.unit();
-        self.judge_shared(std::slice::from_ref(&unit));
-        let extras = self.check_extras();
+        self.judge_shared(std::slice::from_ref(&unit), texts);
+        let extras = self.check_extras(texts);
         let (mut diags, reads) = self.decls.completed().record(|| {
             let mut diags = check_project(
                 std::slice::from_ref(&unit),
@@ -934,13 +943,13 @@ impl Workspace {
     }
 
     /// What the checks of files against the current index are given besides it.
-    fn check_extras(&self) -> CheckExtras<'_> {
+    fn check_extras<'s>(&'s self, texts: &'s RunTexts<'_>) -> CheckExtras<'s> {
         CheckExtras {
             soundness_kb: &self.env.soundness_kb,
             snapshot: self.snapshot.as_ref(),
             decls: Some(self.decls.completed()),
             project_patches_builtins: Some(!self.patching_builtins.is_empty()),
-            text_of: Some(&read_text),
+            texts: Some(texts),
             open_premises: false,
             layout: ProjectLayout {
                 root: &self.env.root,
@@ -956,8 +965,8 @@ impl Workspace {
     /// their reports: the checks then record only what they read themselves. The places the
     /// reports show in the files of `units` take their lines from the text given there (an
     /// edited document may not be saved).
-    fn judge_shared(&self, units: &[ModuleUnit<'_>]) {
-        let extras = self.check_extras();
+    fn judge_shared(&self, units: &[ModuleUnit<'_>], texts: &RunTexts<'_>) {
+        let extras = self.check_extras(texts);
         let (env, index) = (&self.env, &self.index);
         (self.project_shared).judge(units, &env.cfg, &env.kb, index, &self.selection, &extras);
     }
@@ -967,9 +976,9 @@ impl Workspace {
     /// files whose reports from them changed, or every file when the contracts every check takes
     /// parse differently, and the files `EFF117` may report in differently
     /// ([`Self::note_guarded`]).
-    fn rejudge_shared(&mut self, units: &[ModuleUnit<'_>]) -> Vec<PathBuf> {
+    fn rejudge_shared(&mut self, units: &[ModuleUnit<'_>], texts: &RunTexts<'_>) -> Vec<PathBuf> {
         let before = std::mem::take(&mut self.project_shared);
-        self.judge_shared(units);
+        self.judge_shared(units, texts);
         let mut changed = if self.project_shared.contracts_differ_from(&before) {
             self.files.keys().cloned().collect()
         } else {
@@ -984,9 +993,14 @@ impl Workspace {
     }
 
     /// Diagnostics of `text` as `path` against the current index (the summaries are unchanged).
-    pub fn diagnose(&mut self, path: &Path, text: &str) -> Result<Vec<Diagnostic>, FileError> {
+    pub fn diagnose(
+        &mut self,
+        path: &Path,
+        text: &str,
+        texts: &RunTexts<'_>,
+    ) -> Result<Vec<Diagnostic>, FileError> {
         let parsed = self.parse(path, text)?;
-        Ok(self.check(&parsed))
+        Ok(self.check(&parsed, texts))
     }
 
     /// Files other than `path` whose latest diagnostics point into `path`.
@@ -1296,7 +1310,12 @@ impl Workspace {
     /// help of contract reports can name of it changed since its latest analysis
     /// (`heki_rules::example_digest`). `held` is the file's summary computed while the passes
     /// held its declarations ([`ProjectIndex::summarize_held`]): the passes stay as they are.
-    fn summarize(&mut self, parsed: &ParsedFile, held: Option<FileSummary>) -> Summarized {
+    fn summarize(
+        &mut self,
+        parsed: &ParsedFile,
+        held: Option<FileSummary>,
+        texts: &RunTexts<'_>,
+    ) -> Summarized {
         let summary_before = self.index.files.get(&parsed.path).cloned();
         let decls_kept = held.is_some() && summary_before.is_some();
         let out = match held {
@@ -1338,7 +1357,7 @@ impl Workspace {
             || self.index.files.get(&parsed.path) != summary_before.as_ref();
         // Moved lines move the positions the reports of other files show in this one.
         let shared_changed = if index_changed || moved {
-            self.rejudge_shared(std::slice::from_ref(&parsed.unit()))
+            self.rejudge_shared(std::slice::from_ref(&parsed.unit()), texts)
         } else {
             Vec::new()
         };
@@ -1539,8 +1558,8 @@ impl Workspace {
 
     /// Re-analyze an edited file: update its summary (Early Cutoff when no fact changed) and
     /// return its diagnostics plus the other files that need re-analysis.
-    pub fn edit(&mut self, path: &Path, text: &str) -> EditOutcome {
-        let (outcome, update) = self.analyze(path, text);
+    pub fn edit(&mut self, path: &Path, text: &str, texts: &RunTexts<'_>) -> EditOutcome {
+        let (outcome, update) = self.analyze(path, text, texts);
         if let Some(update) = update {
             self.stats.edited_reanalyses += 1;
             self.stats.last_summary_changed = update.summary_changed;
@@ -1560,14 +1579,16 @@ impl Workspace {
         path: &Path,
         text: &str,
         speculated: Option<Speculated>,
+        texts: &RunTexts<'_>,
     ) -> (EditOutcome, Option<Reanalyzed>) {
         let (outcome, update) = match speculated {
             Some(s) => {
                 let (summary, checked) = s.held.unzip();
-                let (outcome, update) = self.analyze_parsed(&s.parsed, summary, checked.flatten());
+                let (outcome, update) =
+                    self.analyze_parsed(&s.parsed, summary, checked.flatten(), texts);
                 (outcome, Some(update))
             }
-            None => self.analyze(path, text),
+            None => self.analyze(path, text, texts),
         };
         if update.is_some() {
             self.stats.dependent_reanalyses += 1;
@@ -1578,19 +1599,24 @@ impl Workspace {
     /// Re-summarize one file and check it. The second value is what changed, or `None` when
     /// the file does not parse: it then stays in the index as a module heki knows nothing about
     /// ([`Self::unreadable`]).
-    fn analyze(&mut self, path: &Path, text: &str) -> (EditOutcome, Option<Reanalyzed>) {
+    fn analyze(
+        &mut self,
+        path: &Path,
+        text: &str,
+        texts: &RunTexts<'_>,
+    ) -> (EditOutcome, Option<Reanalyzed>) {
         let parsed = match self.parse(path, text) {
             Ok(parsed) => parsed,
             Err(e) => {
                 let outcome = EditOutcome {
                     diagnostics: Vec::new(),
-                    affected: self.unreadable(path),
+                    affected: self.unreadable(path, texts),
                     error: Some(e),
                 };
                 return (outcome, None);
             }
         };
-        let (outcome, update) = self.analyze_parsed(&parsed, None, None);
+        let (outcome, update) = self.analyze_parsed(&parsed, None, None, texts);
         (outcome, Some(update))
     }
 
@@ -1602,11 +1628,12 @@ impl Workspace {
         parsed: &ParsedFile,
         summary: Option<FileSummary>,
         checked: Option<Checked>,
+        texts: &RunTexts<'_>,
     ) -> (EditOutcome, Reanalyzed) {
         let callers_before = self.caller_view(&parsed.path);
         let chains_before = chain_facts(&self.index, &parsed.path);
         let ecosystem_before = self.ecosystem_view(&parsed.path);
-        let summarized = self.summarize(parsed, summary);
+        let summarized = self.summarize(parsed, summary, texts);
         let callers_after = self.caller_view(&parsed.path);
         let chains_after = chain_facts(&self.index, &parsed.path);
         let ecosystem_after = self.ecosystem_view(&parsed.path);
@@ -1646,7 +1673,7 @@ impl Workspace {
         affected.sort();
         let diagnostics = match checked.filter(|_| quiet) {
             Some(checked) => self.take_check(&parsed.path, checked),
-            None => self.check(parsed),
+            None => self.check(parsed, texts),
         };
         let outcome = EditOutcome {
             diagnostics,
@@ -1675,6 +1702,7 @@ impl Workspace {
         &mut self,
         queued: impl IntoIterator<Item = PathBuf>,
         source_of: &dyn Fn(&Path) -> Source,
+        texts: &RunTexts<'_>,
     ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
         let mut queue: BTreeSet<PathBuf> = queued.into_iter().collect();
         let mut out = BTreeMap::new();
@@ -1707,7 +1735,7 @@ impl Workspace {
                     .collect();
                 if !next.is_empty() {
                     let files: Vec<PathBuf> = std::iter::once(&path).chain(next).cloned().collect();
-                    speculated.extend(self.speculate(&files, checks, source_of));
+                    speculated.extend(self.speculate(&files, checks, source_of, texts));
                 }
             }
             // A file the wave tried and could not parse is not tried again in it.
@@ -1715,7 +1743,7 @@ impl Workspace {
             let outcome = match source_of(&path) {
                 Source::Text(text) => {
                     let in_wave = in_wave.flatten().filter(|s| s.parsed.source == text);
-                    let (outcome, update) = self.refresh(&path, &text, in_wave);
+                    let (outcome, update) = self.refresh(&path, &text, in_wave, texts);
                     let (decls_kept, quiet) =
                         update.map_or((false, false), |u| (u.decls_kept, u.quiet));
                     checks = quiet;
@@ -1742,13 +1770,13 @@ impl Workspace {
                 Source::Unreadable(_) => {
                     speculated.clear();
                     wave = restart;
-                    queue.extend(self.unreadable(&path));
+                    queue.extend(self.unreadable(&path, texts));
                     None
                 }
                 Source::Gone => {
                     speculated.clear();
                     wave = restart;
-                    queue.extend(self.remove(&path));
+                    queue.extend(self.remove(&path, texts));
                     None
                 }
             };
@@ -1765,21 +1793,22 @@ impl Workspace {
         files: &[PathBuf],
         checks: bool,
         source_of: &dyn Fn(&Path) -> Source,
+        texts: &RunTexts<'_>,
     ) -> FxHashMap<PathBuf, Option<Speculated>> {
-        let mut texts = Vec::new();
+        let mut sources = Vec::new();
         for path in files {
             if let Source::Text(text) = source_of(path) {
-                texts.push((path, text));
+                sources.push((path, text));
             }
         }
-        let parsed: Vec<(&PathBuf, Option<ParsedFile>)> = (texts.into_par_iter())
+        let parsed: Vec<(&PathBuf, Option<ParsedFile>)> = (sources.into_par_iter())
             .map(|(path, text)| (path, self.parse(path, &text).ok()))
             .collect();
         // The first check judges the rules over the whole index if nothing did since it
         // changed, with the places the file shows: the wave's first file, as one at a time.
         if let Some((_, Some(first))) = (parsed.first()).filter(|(p, _)| checks && **p == files[0])
         {
-            self.judge_shared(std::slice::from_ref(&first.unit()));
+            self.judge_shared(std::slice::from_ref(&first.unit()), texts);
         }
         let mut speculated: FxHashMap<PathBuf, Option<Speculated>> = (parsed.into_par_iter())
             .map(|(path, parsed)| {
@@ -1787,8 +1816,8 @@ impl Workspace {
                     let (kb, soundness) = (&self.env.kb, Some(&self.env.soundness_kb));
                     let summary =
                         (self.index).summarize_held(&parsed.input(), kb, soundness, &self.decls);
-                    let held =
-                        summary.map(|summary| (summary, checks.then(|| self.checked(&parsed))));
+                    let held = summary
+                        .map(|summary| (summary, checks.then(|| self.checked(&parsed, texts))));
                     Speculated { parsed, held }
                 });
                 (path.clone(), speculated)
@@ -1801,21 +1830,26 @@ impl Workspace {
     }
 
     /// Drop a deleted file; returns the files it affects.
-    pub fn remove(&mut self, path: &Path) -> Vec<PathBuf> {
-        self.replace_file(path, None)
+    pub fn remove(&mut self, path: &Path, texts: &RunTexts<'_>) -> Vec<PathBuf> {
+        self.replace_file(path, None, texts)
     }
 
     /// Keep a file of the project that heki cannot read or parse as a module it knows nothing
     /// about, as `heki check` does: a name under it resolves to nothing, not to the catalog.
     /// Returns the files it affects.
-    pub fn unreadable(&mut self, path: &Path) -> Vec<PathBuf> {
+    pub fn unreadable(&mut self, path: &Path, texts: &RunTexts<'_>) -> Vec<PathBuf> {
         let module = unread_module(path, &self.env.root, &self.env.layout);
-        self.replace_file(path, Some(module))
+        self.replace_file(path, Some(module), texts)
     }
 
     /// Take the facts of `path` out of the index, leaving the module heki could not read in
     /// their place (`unread`) or nothing; returns the files that affects.
-    fn replace_file(&mut self, path: &Path, unread: Option<UnreadModule>) -> Vec<PathBuf> {
+    fn replace_file(
+        &mut self,
+        path: &Path,
+        unread: Option<UnreadModule>,
+        texts: &RunTexts<'_>,
+    ) -> Vec<PathBuf> {
         self.shown.remove(path);
         self.chain_reports.remove(path);
         self.example_reports.remove(path);
@@ -1848,7 +1882,7 @@ impl Workspace {
             Some(owner) => self.decls.replace(owner),
             None => self.decls.remove(&module_name),
         };
-        let shared_changed = self.rejudge_shared(&[]);
+        let shared_changed = self.rejudge_shared(&[], texts);
         self.stats.indexed_files = self.index.files.len();
         let mut affected = self.affected_by(
             &update,
@@ -1873,7 +1907,10 @@ impl Workspace {
     }
 
     /// Diagnostics of every indexed file, read from the disk.
-    pub fn diagnose_all(&mut self) -> (BTreeMap<PathBuf, Vec<Diagnostic>>, Vec<FileError>) {
+    pub fn diagnose_all(
+        &mut self,
+        texts: &RunTexts<'_>,
+    ) -> (BTreeMap<PathBuf, Vec<Diagnostic>>, Vec<FileError>) {
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
         let paths: Vec<PathBuf> = self.files.keys().cloned().collect();
@@ -1890,7 +1927,7 @@ impl Workspace {
                     let text =
                         heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
                     let f = self.parse(path, &text)?;
-                    Ok::<_, FileError>((self.checked(&f), f.path))
+                    Ok::<_, FileError>((self.checked(&f, texts), f.path))
                 })
                 .collect();
             for checked in checked {
@@ -1981,14 +2018,20 @@ mod tests {
             paths: &paths,
             ..ProjectOptions::default()
         };
-        let (mut ws, errors) =
-            Workspace::load(&opts, &Selectors::default(), None, Facts::Check).unwrap();
+        let (mut ws, errors) = Workspace::load(
+            &opts,
+            &Selectors::default(),
+            None,
+            Facts::Check,
+            &RunTexts::new(&Source::read_text),
+        )
+        .unwrap();
         assert!(errors.is_empty(), "{errors:?}");
         // After indexing (a race a process cannot set up portably), `b.py` stops being UTF-8
         // and `c.py` stops parsing: both errors are reported, `a.py` is still checked.
         std::fs::write(dir.join("b.py"), b"\xff\xfe").unwrap();
         std::fs::write(dir.join("c.py"), "def f(:\n").unwrap();
-        let (diags, errors) = ws.diagnose_all();
+        let (diags, errors) = ws.diagnose_all(&RunTexts::new(&Source::read_text));
         assert_eq!(
             diags.keys().cloned().collect::<Vec<_>>(),
             vec![dir.join("a.py")]
@@ -2047,8 +2090,14 @@ mod tests {
             ..ProjectOptions::default()
         };
         let load = || {
-            let (ws, errors) =
-                Workspace::load(&opts, &Selectors::default(), None, Facts::Inspect).unwrap();
+            let (ws, errors) = Workspace::load(
+                &opts,
+                &Selectors::default(),
+                None,
+                Facts::Inspect,
+                &RunTexts::new(&Source::read_text),
+            )
+            .unwrap();
             assert!(errors.is_empty(), "{errors:?}");
             ws
         };
@@ -2074,8 +2123,9 @@ mod tests {
         ];
         for edits in steps {
             for (path, text) in write(edits) {
-                let outcome = live.edit(&path, &text);
-                live.refresh_all(outcome.affected, &Source::read);
+                let texts = RunTexts::new(&Source::read_text);
+                let outcome = live.edit(&path, &text, &texts);
+                live.refresh_all(outcome.affected, &Source::read, &texts);
             }
             assert!(facts(&live) == facts(&load()), "{edits:?}");
         }

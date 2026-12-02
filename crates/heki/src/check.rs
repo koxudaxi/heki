@@ -15,7 +15,9 @@ use heki_diagnostics::{
     fix_python_source, github_escape, path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
-use heki_env::{Docs, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries};
+use heki_env::{
+    Docs, HekiConfig, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries,
+};
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedModule, Project, ProjectEnv,
     ProjectFile, ProjectOptions, ProjectSources, RulesRun, baseline_key, canonical,
@@ -37,7 +39,8 @@ pub(crate) fn selectors(args: &AnalysisArgs) -> Selectors {
         select: args.select.clone(),
         extend_select: args.extend_select.clone(),
         ignore: args.ignore.clone(),
-        heuristic: args.heuristic.value(),
+        heuristic: args.modes.heuristic(),
+        preview: args.modes.preview(),
         size_dependent_rewrites: false,
     }
 }
@@ -140,7 +143,9 @@ pub(crate) fn read(
         overrides,
         ..ProjectOptions::default()
     })?;
+    warn_missing_source_roots(&project.env.cfg, &project.env.root, format);
     let selection = selection(selectors, &project)?;
+    warn_each(format, selection.warnings());
     let snapshot = snapshot_for(
         &selection,
         &project.env.root,
@@ -148,6 +153,21 @@ pub(crate) fn read(
         format,
     )?;
     Ok((project, selection, snapshot))
+}
+
+/// A warning for each `src` entry that names no path under `root`: module names are taken
+/// below the source roots, so a misspelled entry silently drops the links between files.
+fn warn_missing_source_roots(cfg: &HekiConfig, root: &Path, format: OutputFormat) {
+    for (entry, place) in cfg.src.iter().flatten().zip(&cfg.src_places) {
+        if !entry.is_empty() && !root.join(entry).exists() {
+            log!(
+                format,
+                "warning: `src` entry `{entry}` (from {}:{}) names no path under the project root",
+                place.file,
+                place.line
+            );
+        }
+    }
 }
 
 /// [`load`] with the index `heki check` builds for `analysis`, with `facts`.
@@ -687,9 +707,14 @@ impl Touched {
 
     /// Warn once about the given paths that name no analyzed file.
     pub(crate) fn warn(&self, format: OutputFormat) {
-        for sentence in self.unmatched() {
-            log!(format, "warning: {sentence}");
-        }
+        warn_each(format, self.unmatched());
+    }
+}
+
+/// Print each of `sentences` as a warning of a run in `format`.
+pub(crate) fn warn_each(format: OutputFormat, sentences: Vec<String>) {
+    for sentence in sentences {
+        log!(format, "warning: {sentence}");
     }
 }
 
@@ -1519,7 +1544,7 @@ fn unparsable_note(errors: &[&FileError], fmt: OutputFormat) {
     if count > 0 {
         log!(
             fmt,
-            "{count} file(s) could not be parsed or decoded; run `heki init` to exclude them in a project without a configuration, or add them to `extend-exclude`"
+            "{count} file(s) could not be parsed or decoded; repair them, run `heki init --exclude-unparseable` to exclude them in a project without a configuration, or add them to `extend-exclude`"
         );
     }
 }
