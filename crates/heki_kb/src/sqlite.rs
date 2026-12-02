@@ -51,7 +51,8 @@ pub fn part_names_file(text: &str) -> bool {
 }
 
 /// What a call's `uri` argument says about reading `file:` names as URIs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum UriFlag {
     /// Absent, or a false literal.
     Off,

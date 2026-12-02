@@ -1046,6 +1046,19 @@ impl std::hash::Hash for LiteralValue {
 }
 
 impl ArgCase {
+    /// What the call passing `arg` says about reading `file:` names as URIs, by the keyword
+    /// the case names.
+    pub fn uri_flag(
+        &self,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+    ) -> sqlite::UriFlag {
+        let fact = self
+            .uri
+            .as_deref()
+            .and_then(|keyword| arg(None, Some(keyword)));
+        sqlite::uri_flag(fact.as_ref())
+    }
+
     /// Whether an argument `fact` describes passes every test the case sets, on a call whose
     /// `uri` argument is `uri`.
     pub fn holds(&self, fact: &ArgFact, uri: sqlite::UriFlag) -> bool {
@@ -1122,13 +1135,8 @@ impl EcosystemEntry {
         mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<&ArgCase> {
         self.cases.iter().find(|case| {
-            arg(case.arg, case.param.as_deref()).is_some_and(|fact| {
-                let uri = case
-                    .uri
-                    .as_deref()
-                    .and_then(|keyword| arg(None, Some(keyword)));
-                case.holds(&fact, sqlite::uri_flag(uri.as_ref()))
-            })
+            arg(case.arg, case.param.as_deref())
+                .is_some_and(|fact| case.holds(&fact, case.uri_flag(&mut arg)))
         })
     }
 
@@ -7963,6 +7971,12 @@ mod tests {
             effects: Some(Vec::new()),
             ..ArgCase::default()
         };
+        let marked = ArgCase {
+            arg: Some(0),
+            contains: s(&["mode=memory"]),
+            effects: Some(Vec::new()),
+            ..ArgCase::default()
+        };
         let address = ArgCase {
             arg: Some(0),
             numeric_address: true,
@@ -7974,6 +7988,9 @@ mod tests {
             (&local, text("localhost"), true),
             (&local, text("localhost.example.com"), false),
             (&local, inst("builtins.str"), false),
+            (&marked, text("x.db?mode=memory"), true),
+            (&marked, text("x.db"), false),
+            (&marked, inst("builtins.str"), false),
             (&address, text("127.0.0.1"), true),
             (&address, text("::1"), true),
             (&address, text("2001:db8::8a2e:370:7334"), true),

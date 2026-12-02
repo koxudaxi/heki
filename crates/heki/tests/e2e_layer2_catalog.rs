@@ -1856,7 +1856,7 @@ fn sqlite_names_follow_the_uri_rules() {
     let disk = |line: u64| ("disk.py".to_owned(), line);
     assert_eq!(
         got,
-        [7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 51]
+        [7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 51, 61]
             .into_iter()
             .map(disk)
             .collect::<Vec<_>>()
@@ -1953,6 +1953,16 @@ async def tn_another_vfs() -> None:
 
 async def tn_temporary_uri() -> None:
     sqlite3.connect("file:?cache=private", uri=True).execute("SELECT 1")
+
+QUERY_BASE = "file:shared.db?"
+
+
+def run_parts(name: str) -> None:
+    sqlite3.connect(name, uri=True).execute("SELECT 1")
+
+
+async def tn_composed_through_a_parameter() -> None:
+    run_parts(QUERY_BASE + "mode=memory")
 "#;
 
 const URI_DISK_SHAPES: &str = r#"import sqlite3
@@ -2006,6 +2016,16 @@ def run(name: str) -> None:
 
 async def tp_through_a_parameter() -> None:
     run("file:x.db?mode=rwc")
+
+DIRECTORY = "data/"
+
+
+def run_plain(name: str) -> None:
+    sqlite3.connect(name).execute("SELECT 1")
+
+
+async def tp_composed_through_a_parameter() -> None:
+    run_plain(DIRECTORY + "app.db")
 "#;
 
 const MEMORY_SHAPES_4: &str = r#"import sqlite3
