@@ -80,6 +80,7 @@ pub use invalidation::{
     builds_written_object, delegates_to_callers, initializes_own_self, is_initializer,
     reach_across,
 };
+pub use invokes::items_run_no_project_code;
 pub use iterations::{
     BetweenSteps, ContainerChange, ContainerIteration, IteratedContainer, IteratedResult,
     IterationFacts, ResultIteration,
@@ -1784,9 +1785,10 @@ pub struct InstanceTest {
 #[serde(rename_all = "snake_case")]
 pub enum ValueTest {
     /// The value is the argument the call's cases test: the first case it passes gives the
-    /// outcome, `otherwise` when it passes none. The cases keep only their tests.
+    /// outcome, `otherwise` when it passes none. The cases keep only their tests, and what the
+    /// call making them passes as `uri` (a call heki cannot read it from passes an unknown one).
     Cases {
-        cases: Vec<(heki_kb::ArgCase, bool)>,
+        cases: Vec<(heki_kb::ArgCase, heki_kb::sqlite::UriFlag, bool)>,
         otherwise: bool,
     },
     /// The value is the call's receiver, or the object the receiver was returned from by calls
@@ -3887,6 +3889,9 @@ pub struct OptInFacts {
     /// [`OptInTables::class_owners`], which the contracts naming owners and `heki recommend`'s
     /// contract candidates read.
     pub class_owners: bool,
+    /// The calls a statement runs through the special methods of a project class (the
+    /// `__enter__` and `__exit__` of a `with` block), which `EFF101` follows.
+    pub special_methods: bool,
 }
 
 impl OptInFacts {
@@ -3913,6 +3918,7 @@ impl OptInFacts {
         suggestions: false,
         dispatch: false,
         class_owners: false,
+        special_methods: true,
     };
 
     /// Whether the call sites carry [`CallSite::complete`] and [`CallSite::on_every_return`]

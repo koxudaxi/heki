@@ -175,7 +175,7 @@ pub(crate) fn literal_fact(literal: &ConstLiteral) -> Option<ArgFact> {
     let c = ConstArg::of_literal(literal)?;
     Some(ArgFact {
         literal: crate::resolver::literal_value(literal),
-        names_file: matches!(literal, ConstLiteral::Str(text) if !crate::resolver::in_memory_name(text)),
+        names_file: matches!(literal, ConstLiteral::Str(text) if heki_kb::sqlite::part_names_file(text)),
         class: Some(c.class.name().to_owned()),
         exact: true,
         truthy: c.truthy,
@@ -192,7 +192,7 @@ pub(crate) fn fact_outcome(fact: &ArgFact, test: &GuardTest, of_param: bool) -> 
         GuardTest::Value(t)
             if of_param
                 && matches!(&**t, ValueTest::Cases { cases, .. }
-                    if !cases.iter().any(|(case, _)| case.holds(fact))) =>
+                    if !cases.iter().any(|(case, uri, _)| case.holds(fact, *uri))) =>
         {
             None
         }
@@ -238,8 +238,8 @@ impl ValueTest {
             Self::Cases { cases, otherwise } => Some(
                 cases
                     .iter()
-                    .find(|(case, _)| heki_kb::ArgCase::holds(case, fact))
-                    .map_or(*otherwise, |(_, outcome)| *outcome),
+                    .find(|(case, uri, _)| case.holds(fact, *uri))
+                    .map_or(*otherwise, |(_, _, outcome)| *outcome),
             ),
             Self::States(states) => {
                 let class = fact.class.as_deref()?;

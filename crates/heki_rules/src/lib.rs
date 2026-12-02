@@ -32,6 +32,7 @@ pub mod precision;
 pub mod premises;
 pub mod project;
 pub mod recommend;
+mod run_texts;
 pub mod selection;
 pub mod snapshot;
 pub mod unmatched;
@@ -49,9 +50,10 @@ pub use imp_rules::{
 pub use mut_rules::{
     CHAIN_RULES, ChainFacts, EXAMPLE_RULES, ExampleOwners, MemberName, SentinelTestKey,
     StaleWriteKey, chain_facts, class_member_names, deep_copy_files, example_digest,
-    family_readers, kept_removals_in, lazy_setup_files, reads_class_members, sentinel_tests_in,
-    stale_writes_by_file,
+    example_digests, family_readers, kept_removals_in, lazy_setup_files, reads_class_members,
+    sentinel_tests_in, stale_writes_by_file,
 };
+pub use run_texts::{FileText, RunTexts};
 pub use selection::{
     EffectiveSelectors, RECOMMEND_HINT, RuleSelection, SelectionError, Selectors, heuristic_hint,
     not_failing_note,
@@ -122,6 +124,9 @@ pub enum Activation {
     /// Selected as an exact `Default` rule is, whatever its certainty: it reports only what a
     /// declared contract asks for, so declaring the contract is what selects it.
     Contract,
+    /// A candidate for the default set: with `lint.preview` it is selected as a `Default` rule
+    /// is, and without it not at all, not even by its exact code or name.
+    Preview,
 }
 
 impl Activation {
@@ -131,8 +136,22 @@ impl Activation {
             Self::Default => "default",
             Self::OptIn => "opt-in",
             Self::Contract => "contract",
+            Self::Preview => "preview",
         }
     }
+}
+
+/// How settled a rule is, as `heki rule --output-format json` writes it (`stage`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Stage {
+    /// Its behavior is settled.
+    Stable,
+    /// Its behavior is settled, and it is a candidate for the default set
+    /// ([`Activation::Preview`]).
+    Preview,
+    /// Its behavior may still change ([`experimental`]).
+    Experimental,
 }
 
 /// What `heki rule` knows about a rule.
@@ -170,12 +189,31 @@ pub struct RuleMeta {
 
 impl RuleMeta {
     /// Whether the rule runs without being named: in the default selection and for a prefix or
-    /// `ALL`. `heuristic` is `lint.heuristic`.
-    pub const fn runs_unnamed(&self, heuristic: bool) -> bool {
+    /// `ALL`. `heuristic` is `lint.heuristic` and `preview` is `lint.preview`.
+    pub const fn runs_unnamed(&self, heuristic: bool, preview: bool) -> bool {
+        let default = heuristic || matches!(self.certainty, Certainty::Exact);
         match self.activation {
-            Activation::Default => heuristic || matches!(self.certainty, Certainty::Exact),
+            Activation::Default => default,
+            Activation::Preview => preview && default,
             Activation::Contract => true,
             Activation::OptIn => false,
+        }
+    }
+
+    /// Whether the rule runs when `select` or `extend-select` names its code or name: a preview
+    /// rule only with `lint.preview` (`preview`).
+    pub const fn runs_named(&self, preview: bool) -> bool {
+        preview || !matches!(self.activation, Activation::Preview)
+    }
+
+    /// The rule's stage: experimental while the registry lists it ([`experimental`]).
+    pub fn stage(&self) -> Stage {
+        if experimental::experimental_rule(self.code).is_some() {
+            Stage::Experimental
+        } else if self.activation == Activation::Preview {
+            Stage::Preview
+        } else {
+            Stage::Stable
         }
     }
 
@@ -185,7 +223,7 @@ impl RuleMeta {
     /// `select` / `extend-select` names its code or name (`named`), or for a contract rule.
     pub const fn shows_heuristic_reports(&self, named: bool, heuristic: bool) -> bool {
         match self.activation {
-            Activation::Default => {
+            Activation::Default | Activation::Preview => {
                 heuristic || named || matches!(self.certainty, Certainty::Heuristic)
             }
             Activation::OptIn | Activation::Contract => true,
@@ -208,6 +246,11 @@ impl RuleMeta {
                 "It runs only when `select` or `extend-select` names its code or name."
             }
             Activation::Contract => "It runs when its contract is declared.",
+            Activation::Preview => {
+                "It runs only with `lint.preview = true` (`--preview`): then when `select` or \
+                 `extend-select` names its code or name, and with `lint.heuristic = true` \
+                 (`--heuristic`) also by default and for its prefixes and `ALL`."
+            }
         };
         Some(format!(
             "This rule is heuristic: a premise of its claim can be open (\"What a report \
@@ -236,7 +279,7 @@ impl RuleMeta {
 /// together. Only `OPT101` and `OPT102`, whose rewrite is faster for every input, run by default.
 const PROVEN_OPT_TIER: Certainty = Certainty::Exact;
 
-/// Core v1.0 rule catalog (empirically validated in Stage 0-A + `dcg` study).
+/// Core v1.0 rule catalog (empirically validated on a measurement corpus and a `dcg` study).
 pub const CORE_RULES: &[RuleMeta] = &[
     RuleMeta {
         code: "MUT101",
@@ -1372,9 +1415,9 @@ pub struct CheckExtras<'a> {
     /// [`project::ParsedFile::patches_builtins`]), when the caller knows it for files it does
     /// not check (the LSP engine checks one); otherwise decided from the checked files.
     pub project_patches_builtins: Option<bool>,
-    /// The text of a file that is not checked, for the positions of the call-chain hops in it
+    /// The texts of files that are not checked, for the positions of the call-chain hops in them
     /// (the LSP engine checks one file).
-    pub text_of: Option<&'a TextOf<'a>>,
+    pub texts: Option<&'a RunTexts<'a>>,
     /// Record on each heuristic report of a claim with a premise row which premises it left
     /// open and why (`Diagnostic::open_records`, [`premises::OpenCause`]), and which conditions
     /// of the exact tier that are no premise ([`premises::ConditionCause`]). Off, nothing more
@@ -1470,7 +1513,7 @@ pub(crate) struct CheckContext<'a> {
     pub units: &'a [ModuleUnit<'a>],
     pub selection: &'a RuleSelection,
     unit_by_path: FxHashMap<&'a Path, usize>,
-    text_of: Option<&'a TextOf<'a>>,
+    texts: Option<&'a RunTexts<'a>>,
     /// [`CheckExtras::open_premises`].
     pub open_premises: bool,
     /// Why must-facts do not hold, shared by the rules that record open premises (built only
@@ -1527,6 +1570,12 @@ struct Judged {
     /// the declarations in a kept state: each check counts those reads as its own, so it records
     /// what it would record had it built the view itself.
     guarded: Option<(GuardedView, Arc<DeclKeys>)>,
+    /// What `MUT202` reads besides the function it checks, with what building it read of the
+    /// declarations in a kept state, counted as each check's own as `guarded`'s.
+    readonly: (
+        Result<mut_rules::ReadOnlyReturns, RuleConfigError>,
+        Arc<DeclKeys>,
+    ),
 }
 
 /// What the checks of one state of the index and the declarations share: the reports of the
@@ -1623,7 +1672,7 @@ impl ProjectShared {
 
     /// Judge this state for the project at `root` ([`GuardedView::of`]), once. `kept`: a caller
     /// keeps the state for checks that record what they read (the LSP engine's), so what
-    /// building the view reads is recorded for them.
+    /// building the view and `MUT202`'s table reads is recorded for them.
     fn of(&self, cx: &CheckContext<'_>, root: &Path, kept: bool) -> &Judged {
         self.kept.get_or_init(|| {
             let (owners, boundaries, imports) = (
@@ -1642,18 +1691,31 @@ impl ProjectShared {
             // its file checks, so no recording (one log of reads) is running here.
             rayon::join(owners, || rayon::join(boundaries, imports));
             let guarded = cx.selection.is_enabled("EFF117").then(|| {
-                let view = || GuardedView::of(cx.index, cx.decls, root, &cx.config.test_files);
-                let (view, reads) = if kept {
-                    cx.decls.record(view)
-                } else {
-                    (view(), DeclKeys::default())
-                };
-                (view, Arc::new(reads))
+                recorded(cx.decls, kept, || {
+                    GuardedView::of(cx.index, cx.decls, root, &cx.config.test_files)
+                })
             });
+            let readonly = recorded(cx.decls, kept, || mut_rules::ReadOnlyReturns::new(cx));
             let reports = PROJECT_RULES.par_iter().filter_map(judge).collect();
-            Judged { reports, guarded }
+            Judged {
+                reports,
+                guarded,
+                readonly,
+            }
         })
     }
+}
+
+/// What `build` makes of one state of the index and the declarations, with what it read of
+/// `decls` when the state is `kept` ([`ProjectShared`]): each check taking it replays those reads
+/// as its own.
+fn recorded<T>(decls: &ProjectDecls, kept: bool, build: impl FnOnce() -> T) -> (T, Arc<DeclKeys>) {
+    let (built, reads) = if kept {
+        decls.record(build)
+    } else {
+        (build(), DeclKeys::default())
+    };
+    (built, Arc::new(reads))
 }
 
 fn by_file(reports: Vec<Diagnostic>) -> FxHashMap<PathBuf, Vec<Diagnostic>> {
@@ -1759,7 +1821,7 @@ fn check_context<'a>(
             .enumerate()
             .map(|(i, u)| (u.input.path.as_path(), i))
             .collect(),
-        text_of: extras.text_of,
+        texts: extras.texts,
         open_premises: extras.open_premises,
         must_explainer: extras
             .open_premises
@@ -1835,7 +1897,9 @@ pub fn check_project(
     if let Some(snap) = extras.snapshot {
         snapshot::mut103(&cx, snap, &mut out);
     }
-    let readonly = mut_rules::ReadOnlyReturns::new(&cx)?;
+    let (readonly, reads) = &judged.readonly;
+    ReadLog::replay(cx.decls, Arc::clone(reads));
+    let readonly = readonly.as_ref().map_err(Clone::clone)?;
     let path_boundaries = eff_rules::PathBoundaries::new(&cx)?;
     // Assumption A1(b) is project-wide: one module patching `builtins` taints them all.
     let opt_opts = heki_soundness::AnalysisOptions {
@@ -1858,7 +1922,7 @@ pub fn check_project(
         eff_rules::eff118(&cx, u, &mut d);
         project::exemption_without_reason(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
-        mut_rules::mut202(&cx, u, &readonly, &mut d);
+        mut_rules::mut202(&cx, u, readonly, &mut d);
         mut_rules::mut119(&cx, u, &mut d);
         eff_rules::eff102_103(&cx, u, &mut d);
         eff_rules::eff106(&cx, u, &mut d);
@@ -1903,8 +1967,23 @@ pub fn check_project(
         }
         same
     });
+    if let Some(tests) = cx.relax_slowdown_tests() {
+        out.retain(|d| !slowdown_in_test_code(&cx, d, tests));
+    }
     gates::add_contract_facts(config, selection, &mut out);
     Ok(out)
+}
+
+/// Whether `d` reports slower code in test code, which `relax-slowdown-in-tests` leaves out.
+fn slowdown_in_test_code(
+    cx: &CheckContext<'_>,
+    d: &Diagnostic,
+    tests: &heki_env::TestFiles,
+) -> bool {
+    find_rule(&d.rule_code).is_some_and(|r| r.consequence == Consequence::Slowdown)
+        && cx
+            .unit(&d.path)
+            .is_some_and(|u| heki_effect::code_kind::is_test_module(&u.input.rel_path, tests))
 }
 
 /// The matchers of the contracts of `config`, for the roles functions have in them and in the
@@ -1960,6 +2039,14 @@ impl<'a> CheckContext<'a> {
             .then_some(&self.config.test_files)
     }
 
+    /// The project's test files when `relax-slowdown-in-tests` (on by default) leaves the rules
+    /// that report slower code out of test code.
+    fn relax_slowdown_tests(&self) -> Option<&'a heki_env::TestFiles> {
+        (self.config.lint.relax_slowdown_in_tests)
+            .unwrap_or(true)
+            .then_some(&self.config.test_files)
+    }
+
     /// A context over the project's declarations and summaries, with no unit to check: what the
     /// rules' matchers compile from the configuration.
     fn of_declarations(
@@ -1979,7 +2066,7 @@ impl<'a> CheckContext<'a> {
             units: &[],
             selection,
             unit_by_path: FxHashMap::default(),
-            text_of: None,
+            texts: None,
             open_premises: false,
             must_explainer: None,
             layout: None,
@@ -2187,21 +2274,20 @@ impl<'a> CheckContext<'a> {
         )
     }
 
-    /// The lines of `path`: a checked file's, or, for a file that is not checked, built from its
-    /// text. `None` when its text cannot be read; positions in it are then `(0, 0)`.
-    pub fn lines_of(&self, path: &Path) -> Option<Cow<'a, LineIndex>> {
-        if let Some(u) = self.unit(path) {
-            return Some(Cow::Borrowed(&u.lines));
+    /// The 1-based line and column of `offset` in `path`: in a checked file's lines, or in the
+    /// text the run reads of a file that is not checked; `(0, 0)` when that cannot be read.
+    pub fn line_col(&self, path: &Path, offset: u32) -> (u32, u32) {
+        match self.unit(path) {
+            Some(u) => u.lines.line_col(offset),
+            None => self
+                .texts
+                .map_or((0, 0), |texts| texts.line_col(path, offset)),
         }
-        let text = (self.text_of?)(path)?;
-        Some(Cow::Owned(LineIndex::from_source(&text)))
     }
 
     /// A related location at `span` of `path`.
     pub fn related_at(&self, path: &Path, span: Span, message: String) -> RelatedLocation {
-        let (line, column) = self
-            .lines_of(path)
-            .map_or((0, 0), |lines| lines.line_col(span.start));
+        let (line, column) = self.line_col(path, span.start);
         RelatedLocation {
             path: path.to_path_buf(),
             line,
@@ -2638,7 +2724,7 @@ mod registry_tests {
             activation,
             ..*find_rule("EFF102").unwrap()
         };
-        use Activation::{Contract, OptIn};
+        use Activation::{Contract, OptIn, Preview};
         use Certainty::{Exact, Heuristic};
         let on = Activation::Default;
         // Whether it runs without being named, and whether it shows its heuristic reports when
@@ -2650,11 +2736,38 @@ mod registry_tests {
             (Heuristic, Contract, true, true, true),
             (Exact, OptIn, false, false, true),
             (Heuristic, OptIn, false, false, true),
+            (Exact, Preview, true, true, false),
+            (Heuristic, Preview, false, true, true),
         ] {
             let r = rule(certainty, activation);
+            // A preview rule runs as a default one with `lint.preview`, and never without it.
+            let preview = activation == Preview;
             assert_eq!(
-                (r.runs_unnamed(false), r.runs_unnamed(true)),
+                (r.runs_unnamed(false, true), r.runs_unnamed(true, true)),
                 (plain, with_heuristic),
+                "{certainty:?} {activation:?}"
+            );
+            assert_eq!(
+                (r.runs_unnamed(false, false), r.runs_unnamed(true, false)),
+                if preview {
+                    (false, false)
+                } else {
+                    (plain, with_heuristic)
+                },
+                "{certainty:?} {activation:?}"
+            );
+            assert_eq!(
+                (r.runs_named(false), r.runs_named(true)),
+                (!preview, true),
+                "{certainty:?} {activation:?}"
+            );
+            assert_eq!(
+                r.stage(),
+                if preview {
+                    Stage::Preview
+                } else {
+                    Stage::Stable
+                },
                 "{certainty:?} {activation:?}"
             );
             assert_eq!(
@@ -2670,6 +2783,18 @@ mod registry_tests {
                 r.heuristic_note().is_some(),
                 certainty == Heuristic,
                 "{certainty:?} {activation:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_preview_rule_is_not_experimental() {
+        // Preview says the behavior is settled; experimental says it may still change.
+        for r in CORE_RULES {
+            assert!(
+                r.activation != Activation::Preview || r.stage() == Stage::Preview,
+                "{} is preview and experimental",
+                r.code
             );
         }
     }

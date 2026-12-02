@@ -209,6 +209,13 @@ Exact claims hold in every run consistent with eight assumptions:
   connection waits only when heki establishes that it was opened on a file. So is loguru's
   `logger.add`: a sink opens a file on every call only when heki establishes a path (a string or
   a path object), as a function, a lambda, or a stream of a class heki does not know opens none.
+  So are the calls that take a path or a file object (`zipfile.ZipFile`, `torch.load`,
+  `torch.save`, `pandas.read_sas`): they touch the file system on every call only when heki
+  establishes a path, as a file object of a class heki does not know may be a buffer in memory;
+  `pandas.read_sas` also reads URLs, so of strings only a file name establishes a path.
+  The member calls an archive answers from its file (`read`, `open`, `writestr`, `testzip`) do
+  only on an archive opened on a path; extracting members and `write(filename)` touch it on any
+  archive.
   In the same way, an
   argument selects none of the cases of its call's catalog entry unless heki establishes
   otherwise, so the call has the entry's own effects: `open(name)` opens a path, not a file
@@ -352,7 +359,7 @@ is not exempt.
 
 A certified rule has a row here: the release that certified it, and the reports of its census
 and of its holdout run with the false claims among them. The census of the proven `OPT` tier
-checked by hand every exact report on the Stage 0-A corpus with the build of 2026-11-21 (one
+checked by hand every exact report on the measurement corpus with the build of 2026-11-21 (one
 report, whose rewrite needed the set-order obligation, left the tier); the holdout run checked
 every exact report of one run on the 100 packages of the frozen holdout corpus. `OPT113`'s
 census reports are those of its exact tier with the plain-key premise, all among the reports
@@ -441,7 +448,7 @@ across one vendored library.
 
 ## Measurements
 
-Round 3 sampled up to 50 reports per rule on the Stage 0-A corpus, with the build of 2026-11-21.
+Round 3 sampled up to 50 reports per rule on the measurement corpus, with the build of 2026-11-21.
 These are measurements of the rules as they were then, all heuristic, not certifications;
 the Certainty column gives each rule's certainty now. Its reviewers also counted as
 wrong a bound past 16 that the code states and an exclusion a rule page documents but heki does

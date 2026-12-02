@@ -25,7 +25,7 @@ opaque_to_layer3 = true
 
 # --- Subprocess ---
 # `subprocess.Popen` itself spawns without blocking and is deliberately NOT registered;
-# only `.wait()` / `.communicate()` block (Stage 0-A finding).
+# only `.wait()` / `.communicate()` block (a corpus measurement).
 
 [[entries]]
 symbol = "subprocess.run"
@@ -65,6 +65,14 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "subprocess.Popen.communicate"
 effects = ["blocking_subprocess"]
+# A zero timeout returns or raises `TimeoutExpired` at once when the child has no data to send,
+# but not always: on POSIX `_communicate` calls `self.stdin.flush()` before it checks the
+# deadline (CPython Lib/subprocess.py, `Popen._communicate`), and that flush blocks while the
+# child's stdin pipe is full. heki keeps no fact about a pipe, so the zero-timeout call is a
+# heuristic wait: `emits = "unless-configured-otherwise"` allows heuristic reports only.
+cases = [
+    { arg = 1, param = "timeout", equals = 0, emits = "unless-configured-otherwise" },
+]
 opaque_to_layer3 = true
 
 # --- Blocking filesystem (EFF105, opt-in) ---
@@ -981,17 +989,23 @@ opaque_to_layer3 = true
 
 # --- Zip archives (EFF105, opt-in) ---
 # `zipfile.ZipFile(file, mode)` opens a path and reads its directory there (or, to write, creates
-# the file), and a read of a member reads the archive. An archive over an `io.BytesIO` buffer is
-# in memory: neither its construction nor a read or a write of a member touches the file system,
-# a class of its own here (`zipfile.ZipFile(io.BytesIO)`). Extracting members writes files, and
-# `write(filename)` reads one, over any archive. A file object heki cannot type is one that may be
-# a file on disk (R6).
+# the file), and a read of a member reads the archive: an archive over a path heki establishes (a
+# string or a path object) is a class of its own here (`zipfile.ZipFile(path)`). An archive over
+# an `io.BytesIO` buffer is in memory: neither its construction nor a read or a write of a member
+# touches the file system, also a class of its own (`zipfile.ZipFile(io.BytesIO)`). Any other
+# file object may be a buffer in memory, so its archive, and an archive heki cannot place (a
+# parameter annotated `zipfile.ZipFile`), only may touch the file system
+# (`emits = "may-avoid-the-file-system"`). Extracting members writes files, and
+# `write(filename)` reads one, over any archive.
 
 [[entries]]
 symbol = "zipfile.ZipFile"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 cases = [
     { arg = 0, param = "file", instance_of = ["io.BytesIO"], effects = [], return_type = "zipfile.ZipFile(io.BytesIO)" },
+    { arg = 0, param = "file", names_file = true, emits = "always", return_type = "zipfile.ZipFile(path)" },
+    { arg = 0, param = "file", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], emits = "always", return_type = "zipfile.ZipFile(path)" },
 ]
 exit_suppresses = false
 opaque_to_layer3 = true
@@ -999,22 +1013,26 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "zipfile.ZipFile.read"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 return_type = "builtins.bytes"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "zipfile.ZipFile.open"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "zipfile.ZipFile.writestr"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "zipfile.ZipFile.testzip"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1029,6 +1047,49 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "zipfile.ZipFile.write"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(path).read"
+api = "zipfile.ZipFile.read"
+effects = ["blocking_fs"]
+return_type = "builtins.bytes"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(path).open"
+api = "zipfile.ZipFile.open"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(path).writestr"
+api = "zipfile.ZipFile.writestr"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(path).testzip"
+api = "zipfile.ZipFile.testzip"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(path).extract"
+api = "zipfile.ZipFile.extract"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(path).extractall"
+api = "zipfile.ZipFile.extractall"
+effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile(path).write"
+api = "zipfile.ZipFile.write"
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
@@ -1932,6 +1993,12 @@ effects = ["blocking_net"]
 cases = [
     { arg = 0, param = "host", numeric_address = true, effects = [] },
     { arg = 0, param = "host", one_of = ["localhost"], effects = [] },
+    # No host and a port that is a number or `None`: `getaddrinfo` builds the wildcard
+    # (`AI_PASSIVE`) or loopback address without asking a resolver (RFC 3493 section 6.1; CPython
+    # `socket_getaddrinfo` passes a NULL node). A service name goes through `getservbyname`, which
+    # can be a network lookup (NIS, LDAP), so a name or an unknown port keeps the wait.
+    { arg = 0, param = "host", instance_of = ["builtins.NoneType"], also = { arg = 1, param = "port", numeric = true }, effects = [] },
+    { arg = 0, param = "host", instance_of = ["builtins.NoneType"], also = { arg = 1, param = "port", instance_of = ["builtins.NoneType"] }, effects = [] },
     { arg = 5, param = "flags", flag = ["socket.AI_NUMERICHOST", "socket.AddressInfo.AI_NUMERICHOST"], effects = [] },
 ]
 opaque_to_layer3 = true
@@ -2925,17 +2992,16 @@ opaque_to_layer3 = true
 symbol = "sqlite3.connect"
 effects = ["blocking_db", "unpooled_client_alloc"]
 # A connection waits on a file only when heki establishes that the argument names one (a
-# literal or a constant without an in-memory form, or a path built from such parts); an
+# literal or a constant SQLite opens as a file, by its URI rules when `uri=True` or the name
+# is a `file:` URI, or a path built from parts that name files by themselves); an
 # in-memory database is opened without I/O, and its statements run without waiting. Any other
 # argument (a parameter, an f-string, an environment lookup) may be in memory: such a
 # connection, like one only an annotation names (`sqlite3.Connection`), may not wait.
 return_type = "sqlite3.Connection"
 emits = "if-on-disk"
 cases = [
-    { arg = 0, param = "database", one_of = [":memory:"], effects = ["unpooled_client_alloc"], return_type = 'sqlite3.connect(":memory:")' },
-    { arg = 0, param = "database", prefix = ["file::memory:"], effects = ["unpooled_client_alloc"], return_type = 'sqlite3.connect(":memory:")' },
-    { arg = 0, param = "database", contains = ["mode=memory"], effects = ["unpooled_client_alloc"], return_type = 'sqlite3.connect(":memory:")' },
-    { arg = 0, param = "database", names_file = true, return_type = "sqlite3.connect(file)", emits = "always" },
+    { arg = 0, param = "database", sqlite_database = "memory", uri = "uri", effects = ["unpooled_client_alloc"], return_type = 'sqlite3.connect(":memory:")' },
+    { arg = 0, param = "database", sqlite_database = "disk", uri = "uri", return_type = "sqlite3.connect(file)", emits = "always" },
 ]
 exit_suppresses = false
 opaque_to_layer3 = true

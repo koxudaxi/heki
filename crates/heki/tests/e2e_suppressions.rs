@@ -115,6 +115,44 @@ fn codes_that_suppressed_nothing_are_reported_only_when_asked() {
     );
 }
 
+/// A suppression comment is reported in the innermost function whose lines hold it, whether the
+/// definitions nest or share a line, and at module level when none does.
+#[test]
+fn an_unused_suppression_is_reported_in_the_innermost_function() {
+    let source = "\
+x = 1  # heki: ignore[EFF101]
+def outer():
+    a = 1  # heki: ignore[EFF101]
+    def inner():
+        b = 2  # heki: ignore[EFF101]
+        def innermost():
+            c = 3  # heki: ignore[EFF101]
+    d = 4  # heki: ignore[EFF101]
+class K:
+    def m(self):
+        e = 5  # heki: ignore[EFF101]
+";
+    let p = project("unused_nested", UNUSED, source);
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    let reports = json_reports(&stdout);
+    let owners: Vec<(u64, &str)> = (reports.iter())
+        .map(|d| (d["line"].as_u64().unwrap(), d["qualname"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        owners,
+        [
+            (1, "<module>"),
+            (3, "outer"),
+            (5, "outer.<locals>.inner"),
+            (7, "outer.<locals>.inner.<locals>.innermost"),
+            (8, "outer"),
+            (11, "K.m"),
+        ],
+        "{stdout}"
+    );
+}
+
 #[test]
 fn only_codes_of_rules_that_ran_on_the_file_are_judged() {
     // `--select` leaves `EFF101` off; `per-file-ignores` turns it off in `a.py`; a heuristic
@@ -173,12 +211,41 @@ fn fix_removes_unused_codes_only_when_asked() {
 fn removing_a_standalone_suppression_takes_only_its_line_whatever_the_line_ending() {
     for (name, eol) in [("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r")] {
         let source = format!(
-            "# heki: ignore[async-blocking-call]{eol}x = 1{eol}# heki: ignore[async-blocking-call]{eol}"
+            "x = 1{eol}y = 2{eol}# heki: ignore[async-blocking-call]{eol}z = 3{eol}# heki: ignore[async-blocking-call]{eol}"
         );
         let p = project(&format!("unused_fix_eol_{name}"), UNUSED, &source);
         let (code, _, stderr) = p.heki(&["check", "--fix"]);
         assert_eq!(code, 0, "{name}: {stderr}");
-        assert_eq!(p.read("a.py"), format!("x = 1{eol}"), "{name}");
+        assert_eq!(
+            p.read("a.py"),
+            format!("x = 1{eol}y = 2{eol}z = 3{eol}"),
+            "{name}"
+        );
+    }
+}
+
+/// The shapes `tests/difftest/suppression_fix_counterexamples.py` runs on CPython, where taking a
+/// comment line away with its break would change the program (a line that ends with `\` before
+/// it, the first two lines): `--fix` gives each one's `fixed` text, which runs as the source does.
+#[test]
+fn removing_a_standalone_suppression_keeps_the_program() {
+    let shapes: Vec<Value> = serde_json::from_str(
+        &std::fs::read_to_string(
+            common::repo_root().join("tests/difftest/suppression_fix_shapes.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    for (n, shape) in shapes.iter().enumerate() {
+        let name = shape["name"].as_str().unwrap();
+        let p = project(
+            &format!("unused_fix_shape_{n}"),
+            UNUSED,
+            shape["source"].as_str().unwrap(),
+        );
+        let (code, _, stderr) = p.heki(&["check", "--fix"]);
+        assert_eq!(code, 0, "{name}: {stderr}");
+        assert_eq!(p.read("a.py"), shape["fixed"].as_str().unwrap(), "{name}");
     }
 }
 
@@ -436,6 +503,35 @@ fn the_server_reports_unused_codes_and_removes_them() {
     lsp.stop(true);
 }
 
+/// The server's quick fix is the same edit: after a line that ends with `\`, the comment line
+/// keeps its break, so `+ 2` stays a statement of its own.
+#[test]
+fn the_server_removes_a_comment_line_after_a_continued_line_keeping_its_break() {
+    let source = "x = 1 \\\n# heki: ignore[EFF101]\n+ 2\nprint(x)\n";
+    let p = project("unused_lsp_continued", UNUSED, source);
+    let a = uri(&p.dir.join("a.py"));
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+    lsp.open(&a, source);
+    let diags = lsp.diagnostics(&a, |d| d.len() == 1);
+    let actions = lsp.code_actions(&a, &diags[0]["range"], &diags[0..1]);
+    assert_eq!(actions[0]["title"], "Remove the suppression");
+    assert_eq!(actions[0]["isPreferred"], true);
+    assert_eq!(
+        actions[0]["edit"]["changes"][&a][0],
+        json!({
+            "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 22}},
+            "newText": ""
+        })
+    );
+    lsp.stop(true);
+}
+
 #[test]
 fn baseline_entries_of_reports_on_comments_are_judged_by_their_settings() {
     let both =
@@ -500,10 +596,10 @@ fn baseline_entries_keep_their_groups_through_an_update() {
     assert_eq!(code, 0, "{stderr}");
     let recorded = p.read("b.toml");
     let inline = format!(
-        "{HEADER}version = 5\nentries = [\n  {{ rule_code = \"EFF101\", path = \"a.py\", qualname = \"handler\", target = \"time.sleep\", count = 2 }},\n  {{ rule_code = \"EFF101\", path = \"a.py\", qualname = \"other\", target = \"time.sleep\" }},\n]\n"
+        "{HEADER}{WRITTEN}\nentries = [\n  {{ rule_code = \"EFF101\", path = \"a.py\", qualname = \"handler\", target = \"time.sleep\", count = 2 }},\n  {{ rule_code = \"EFF101\", path = \"a.py\", qualname = \"other\", target = \"time.sleep\" }},\n]\n"
     );
     assert_eq!(recorded, inline);
-    // A version 5 file is read and written as it is.
+    // A version 6 file is read and written as it is.
     assert_eq!(p.heki(&update).0, 0);
     assert_eq!(p.read("b.toml"), inline);
     // So is a version 3 file, with every key of every entry.
@@ -523,12 +619,15 @@ fn baseline_entries_keep_their_groups_through_an_update() {
     assert_eq!(p.read("b.toml"), inline.replace(", count = 2 }", " }"));
     p.write("a.py", BLOCKING);
     assert_eq!(p.heki(&["check", "--baseline", "b.toml"]).0, 1);
-    // A version 5 file with groups keeps its inline form.
+    // A version 5 file with groups keeps its inline form, as version 6.
     p.write(
         "b.toml",
         "version = 5\ngroups = [\n  { name = \"legacy\", reason = \"Predates the \\\"rule\\\" in a\\\\b.\" },\n]\nentries = [\n  { rule_code = \"EFF101\", path = \"a.py\", qualname = \"handler\", target = \"time.sleep\", count = 2, group = \"legacy\" },\n  { rule_code = \"EFF101\", path = \"a.py\", qualname = \"other\", target = \"time.sleep\" },\n]\n",
     );
-    let grouped_inline = format!("{HEADER}{}", p.read("b.toml"));
+    let grouped_inline = format!(
+        "{HEADER}{}",
+        p.read("b.toml").replace("version = 5", WRITTEN)
+    );
     assert_eq!(p.heki(&update).0, 0);
     assert_eq!(p.read("b.toml"), grouped_inline);
     // Only version 5 leaves a `count` out.
@@ -661,3 +760,10 @@ fn an_exact_baseline_judges_grouped_entries() {
     let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
     assert_eq!(code, 0, "{stderr}");
 }
+
+/// The first lines of a baseline this heki writes from scratch.
+const WRITTEN: &str = concat!(
+    "version = 6\nwritten-by = \"",
+    env!("CARGO_PKG_VERSION"),
+    "\""
+);

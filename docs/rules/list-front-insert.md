@@ -67,4 +67,6 @@ def reverse(items: list[int]) -> list[int]:
 ```
 
 ## Fix safety
+The rewrite also needs the release order proven: a `list` releases the items it still holds from the last to the first and a `collections.deque` from the first to the last, so every item the queue may hold must be an `int`, `str`, `bytes`, `bool`, or `float` that heki can see (a literal, or a builtin operator on such values). An item that is a parameter, or of another kind, may run a finalizer: the report stays and gets no fix.
+
 The same obligations as `OPT120`, and the same rewrite of annotations and imports.

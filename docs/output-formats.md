@@ -16,7 +16,9 @@ and coding agents can check what they read. The schemas are in
 | Ratchet baseline, version 2 | files that count sites | [baseline-2](schemas/baseline-2.json) |
 | Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline`, for a version 3 file | [baseline-3](schemas/baseline-3.json) |
 | Ratchet baseline, version 4 | `heki check --baseline FILE --update-baseline`, for a version 4 file with [groups](adoption.md#reasons-for-entries) | [baseline-4](schemas/baseline-4.json) |
-| Ratchet baseline, version 5 | `heki check --baseline FILE --update-baseline`, for a new file and a version 5 file | [baseline-5](schemas/baseline-5.json) |
+| Ratchet baseline, version 5 | `heki check --baseline FILE --update-baseline`, for a version 5 file | [baseline-5](schemas/baseline-5.json) |
+| Ratchet baseline, version 6 | `heki check --baseline FILE --update-baseline` and `heki baseline upgrade`, for a new file and a version 5 or 6 file | [baseline-6](schemas/baseline-6.json) |
+| Baseline upgrade changes | `heki baseline upgrade --output-format json` | [baseline-upgrade-1](schemas/baseline-upgrade-1.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](schemas/inspect-1.json) |
 | Import facts | `heki inspect --imports MODULE --output-format json` | [inspect-imports-1](schemas/inspect-imports-1.json) |
 | Rule metadata | `heki rule [CODE] --output-format json` | [rule-1](schemas/rule-1.json) |
@@ -30,6 +32,13 @@ values as JSON, which is what a TOML parser gives. Validate a baseline by parsin
 SARIF output (`--output-format sarif`) follows the public
 [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) schema, which
 heki does not copy.
+
+The `github` and `sarif` formats print paths from the root of the checkout, because GitHub
+resolves annotations and Code Scanning locations from it: `GITHUB_WORKSPACE` when it is set, else
+the top of the Git working tree, else the working directory. Run from `services/payments`, they
+print `services/payments/api.py`, not `api.py`. A SARIF location is a relative `uri` with
+`uriBaseId` set to `%SRCROOT%`; a file outside the root keeps its absolute `uri`. Every other
+format prints paths relative to the working directory.
 
 ## Where a contract report points
 

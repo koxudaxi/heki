@@ -469,7 +469,7 @@ fn a_loop_over_the_receiver_is_not_over_the_data() {
 #[test]
 fn a_loop_over_a_project_function_result_is_not_over_the_data() {
     let open = db(
-        "def load(items):\n    return [i for i in items if i]\n\n\ndef process(db: sqlite3.Cursor, items: list[str]):\n    for x in load(items):\n        db.execute(SQL, (x,))\n",
+        "def load(items):\n    if items:\n        return list(items)\n    return [1, 2]\n\n\ndef process(db: sqlite3.Cursor, items: list[str]):\n    for x in load(items):\n        db.execute(SQL, (x,))\n",
     );
     heuristic(
         "op_project_items",
@@ -1506,11 +1506,11 @@ const TRIP_SHAPES: [(&str, &str); 6] = [
     ),
     (
         "OPT120",
-        "def drain(SIG):\n    q = [0, 1, 2, *items]\n    out = []\n    for _ in ITER:\n        out.append(q.pop(0))\n    return out\n",
+        "def drain(SIG):\n    q = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]\n    out = []\n    for _ in ITER:\n        out.append(q.pop(0))\n    return out\n",
     ),
     (
         "OPT121",
-        "def front(SIG):\n    q = []\n    for i in ITER:\n        q.insert(0, i)\n    return list(q)\n",
+        "def front(SIG):\n    q = []\n    for i in ITER:\n        q.insert(0, 1)\n    return list(q)\n",
     ),
     (
         "OPT130",
@@ -1651,7 +1651,7 @@ fn a_rewrite_over_the_program_structure_leaves_the_trip_count_open() {
 /// heuristic, and the same removals in a loop over a parameter are exact.
 #[test]
 fn front_removals_in_a_while_loop_leave_the_trip_count_open() {
-    let open = "def drain(items):\n    q = list(items)\n    out = []\n    while q:\n        out.append(q.pop(0))\n    return out\n";
+    let open = "def drain(items):\n    q = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]\n    out = []\n    while q:\n        out.append(q.pop(0))\n    return out\n";
     let found = reports("cond_while_opt120", OPT, open);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(found[0]["rule"], "OPT120");

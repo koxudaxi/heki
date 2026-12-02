@@ -5,11 +5,13 @@
 //! All downstream crates consume `heki_ast`'s stable span, AST, and PEP 810
 //! lazy-import abstractions.
 
+mod save;
 mod source;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use save::write_atomically;
 pub use source::{
     SourceEncoding, SourceError, decode_source, encode_like, encode_source, read_source,
     source_encoding, write_source,

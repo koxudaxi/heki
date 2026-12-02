@@ -335,7 +335,7 @@ def public_runner():
 #[test]
 fn awaited_filter_keeps_loop_effects_and_sync_driven_only_relaxes() {
     let index = project(&[("af.py", ASYNC_FILTERS_PY)]);
-    // Stage 0-A filter: awaited calls drop blocking effects ...
+    // Awaited calls drop blocking effects ...
     assert!(
         summary(&index, "af", "awaited_sync_api")
             .direct_exec_effects

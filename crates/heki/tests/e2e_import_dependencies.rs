@@ -1071,3 +1071,135 @@ fn a_per_file_ignore_silences_the_report_of_that_file_only() {
     );
     assert_eq!(reports(&p), ["src/acme/loud.py:1 IMP104 [tests.helpers]"]);
 }
+
+/// A runtime dependency whose environment marker is false on every Python `requires-python`
+/// admits installs nothing there, so the development copy is all that declares it. A marker
+/// that holds on some supported Python, or that depends on anything but the Python version,
+/// keeps it declared.
+#[test]
+fn a_dependency_whose_marker_never_holds_is_not_declared() {
+    let report = |dependency: &str| {
+        let p = project(
+            "marker",
+            &format!(
+                "[project]\nname = \"acme\"\nrequires-python = \">=3.12\"\ndependencies = [\"{dependency}\"]\n\n[dependency-groups]\ndev = [\"typing-extensions\"]\n"
+            ),
+            &[("src/acme/__init__.py", "import typing_extensions\n")],
+        );
+        reports(&p)
+    };
+    assert_eq!(
+        report("typing-extensions; python_version < '3.12'"),
+        ["src/acme/__init__.py:1 IMP301 [typing-extensions]"]
+    );
+    for dropped in [
+        "typing-extensions @ https://example.com/t.whl ; python_version < '3.12'",
+        "typing-extensions @ https://example.com/t.whl\\t; python_version < '3.12'",
+    ] {
+        assert_eq!(
+            report(dropped),
+            ["src/acme/__init__.py:1 IMP301 [typing-extensions]"],
+            "{dropped}"
+        );
+    }
+    for kept in [
+        "typing-extensions",
+        "typing-extensions; python_version < '3.13'",
+        "typing-extensions; sys_platform == 'win32'",
+        "typing-extensions; python_version < '3.12' or sys_platform == 'win32'",
+    ] {
+        assert_eq!(report(kept), Vec::<String>::new(), "{kept}");
+    }
+}
+
+/// A marker is dropped only when no release `requires-python` admits can satisfy it: a release
+/// between the patch levels it names counts, and a clause with a pre-release or local suffix, or
+/// a release that is not well formed, leaves the marker undecided. A pre-release interpreter
+/// (`3.13.0rc1`) passes `requires-python` on its release segments.
+#[test]
+fn a_marker_is_dropped_only_when_no_supported_release_satisfies_it() {
+    let report = |requires_python: &str, marker: &str| {
+        let p = project(
+            "marker_range",
+            &format!(
+                "[project]\nname = \"acme\"\nrequires-python = \"{requires_python}\"\ndependencies = [\"typing-extensions; {marker}\"]\n\n[dependency-groups]\ndev = [\"typing-extensions\"]\n"
+            ),
+            &[("src/acme/__init__.py", "import typing_extensions\n")],
+        );
+        reports(&p)
+    };
+    for (requires_python, marker) in [
+        (">=3.10", "python_version < '3.8'"),
+        (">=3.9,<3.10", "python_full_version >= '3.10'"),
+        (">=3.12", "python_version == '3.11.*'"),
+    ] {
+        assert_eq!(
+            report(requires_python, marker),
+            ["src/acme/__init__.py:1 IMP301 [typing-extensions]"],
+            "{requires_python} {marker}"
+        );
+    }
+    for (requires_python, marker) in [
+        (">=3.9,<3.10", "python_full_version > '3.9.20'"),
+        (">=3.12,<3.13", "python_full_version != '3.12.0rc1'"),
+        (">=3.12,<3.13", "python_version < '3.12.'"),
+        (
+            ">=3.12,!=3.12.0rc1,<3.13",
+            "python_full_version == '3.12.0'",
+        ),
+        (">=3.12.,<3.13", "python_version < '3.12'"),
+        (">=3.12,!=3.13.0", "python_full_version == '3.13.0'"),
+        ("==3.12.4", "python_full_version != '3.12.4'"),
+    ] {
+        assert_eq!(
+            report(requires_python, marker),
+            Vec::<String>::new(),
+            "{requires_python} {marker}"
+        );
+    }
+}
+
+/// The settings are in `heki.toml`: an unknown key in the unused `[tool.heki]` of the project's
+/// `pyproject.toml` does not remove its packaging metadata, so `IMP301` still reports.
+#[test]
+fn an_unused_tool_heki_table_never_removes_the_packaging_metadata() {
+    let pyproject = "[project]\nname = \"acme\"\ndependencies = []\n\n[dependency-groups]\ntest \
+                     = [\"freezegun\"]\n";
+    let files: &[(&str, &str)] = &[
+        ("heki.toml", "[lint]\nselect = [\"IMP301\"]\n"),
+        ("src/acme/__init__.py", "import freezegun\n"),
+    ];
+    let clean = project("import_dependencies_unused_clean", pyproject, files);
+    let expected = ["src/acme/__init__.py:1 IMP301 [freezegun]"];
+    assert_eq!(reports(&clean), expected);
+    for (name, table) in [
+        ("unknown", "[tool.heki.lint]\nno-such-key = 1\n"),
+        ("wrong_type", "[tool.heki]\nexclude = 3\n"),
+    ] {
+        let p = project(
+            &format!("import_dependencies_unused_{name}"),
+            &format!("{pyproject}\n{table}"),
+            files,
+        );
+        assert_eq!(reports(&p), expected, "{table}");
+    }
+}
+
+/// A `pyproject.toml` that is not TOML is reported, also when the settings are in `heki.toml`.
+#[test]
+fn a_pyproject_that_is_not_toml_is_reported_beside_a_heki_toml() {
+    let p = project(
+        "import_dependencies_broken_pyproject",
+        "[project\nname = \"acme\"\n",
+        &[
+            ("heki.toml", "[lint]\nselect = [\"IMP301\"]\n"),
+            ("src/acme/__init__.py", "import freezegun\n"),
+        ],
+    );
+    let (code, stdout, stderr) = p.check(&["--select", RULES]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("pyproject.toml:1:") && stderr.contains("not valid TOML"),
+        "{stderr}"
+    );
+}

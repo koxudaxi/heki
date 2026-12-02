@@ -16,16 +16,14 @@ pub(super) struct MemberLayout {
     pub packages: Vec<String>,
 }
 
-/// The layout of the workspace members below `root`. A member is a directory a `members` glob
-/// names, no `exclude` glob of the same table matches, and that holds a `pyproject.toml` (uv and
-/// PDM require one). Its source roots are the ones the project root would have
-/// ([`source_roots`]) with the member's directory name as the project name; without any, its
-/// top-level packages are named below it.
-pub(super) fn member_layout(
+/// The project-relative directories of the workspace members below `root`: a directory a
+/// `members` glob names, no `exclude` glob of the same table matches, and that holds a
+/// `pyproject.toml` (uv and PDM require one).
+pub(super) fn member_dirs(
     root: &Path,
     workspaces: &[WorkspaceMembers],
     is_file: &dyn Fn(&Path) -> bool,
-) -> MemberLayout {
+) -> BTreeSet<String> {
     let mut members: BTreeSet<String> = BTreeSet::new();
     for workspace in workspaces {
         let exclude: Vec<GlobMatcher> = workspace
@@ -41,6 +39,18 @@ pub(super) fn member_layout(
             }));
         }
     }
+    members
+}
+
+/// The layout of the workspace members below `root` ([`member_dirs`]). Its source roots are the
+/// ones the project root would have ([`source_roots`]) with the member's directory name as the
+/// project name; without any, its top-level packages are named below it.
+pub(super) fn member_layout(
+    root: &Path,
+    workspaces: &[WorkspaceMembers],
+    is_file: &dyn Fn(&Path) -> bool,
+) -> MemberLayout {
+    let members = member_dirs(root, workspaces, is_file);
     let mut layout = MemberLayout::default();
     let mut holders: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for member in &members {

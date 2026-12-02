@@ -256,6 +256,54 @@ they are, since the run did not analyze them. A baseline written before version 
 whole first. `--update-baseline` takes directories: a file given to `heki check` selects what is
 shown, and a baseline records every report of what a run covers.
 
+A run that leaves a rule off (not selected, a heuristic rule without `--heuristic`,
+`per-file-ignores`) updates only the entries of the rules it ran:
+`heki check --select OPT101 --update-baseline` keeps the `EFF101` entries as they are. Of an entry
+of the other code of a family, it keeps what the reports of the run did not take.
+[`--fix` and `--diff`](fixes.md#fix-commands) rewrite only what a check shows: a report the
+baseline holds is not fixed.
+
+### After upgrading heki
+
+A release can key a report another way than the one before: a class statement's code is owned by
+the class, not by `<module>`, or a rule finds sites it did not find. The baseline then fails on
+code nobody touched. Right after raising the pinned heki version, on unchanged code, run once
+(after a minor release, for example):
+
+```console
+$ heki baseline upgrade
+Upgraded Ratchet baseline heki-baseline.toml to 0.14.2 (1516 entries).
+  re-keyed, function changed: MUT204 6
+  recorded, new report: MUT204 38
+  count changed: MUT204 1
+  removed, matched no report: MUT203 1, MUT204 10
+The recorded reports are in group `heki-0.14.2`: review them, and fix or keep them as other entries.
+```
+
+The command reads the baseline named by `baseline` (or `--baseline`), takes the analysis options
+of `heki check`, and covers the whole project: paths that leave out files are an error, because a
+run over part of the project would stamp the new release on entries it never saw. It does three
+things:
+
+- An entry that matched no report and one new report in the same file that differ in only one
+  part of the key (the function, or the target) are the same site: the entry is written under the
+  new key and keeps its group and reason. A pair that is not one entry for one report is not
+  paired.
+- The other new reports (a report with no entry, more sites than an entry allows, or an exact
+  report where the entry recorded a heuristic one) are recorded in the group `heki-<version>`,
+  with the reason `recorded by the upgrade from heki <old> to <new>` (`to heki <new>` when the
+  baseline names no writer). They are visible in review,
+  and they satisfy `baseline-reasons = "required"`.
+- An entry that matches no report is removed, and an entry that holds more than is found shrinks,
+  as `--update-baseline` does.
+
+`--output-format json` prints each change with its cause on stdout (schema
+[baseline-upgrade-1](schemas/baseline-upgrade-1.json)). The baseline is written as version 6 with
+`written-by`. When the baseline was written by this heki or a newer one, the command refuses
+(exit code 2, `there is nothing to upgrade`): run it once per release, before the baseline is
+written again. To record new findings on purpose, delete the baseline and record it again with
+`--update-baseline`.
+
 ### Exact baselines
 
 By default an entry that allows more than the run found only gets a note, so a fixed finding
@@ -311,7 +359,7 @@ group = "legacy-sleeps"
   and of the [import cycle groups](#import-cycle-groups) an entry shrinks or splits to (when all
   the entries holding one name the same group). It never puts a new entry in a group, and drops
   a group left without entries. A version 4 file stays version 4 only while it has a group, and
-  becomes version 3 otherwise; a version 5 file stays version 5.
+  becomes version 3 otherwise; a version 5 or 6 file is written as version 6.
 - With `baseline-reasons = "required"`, every entry in no group is an error (exit code 1):
 
   ```toml
@@ -365,9 +413,12 @@ heki 0.5.0 and earlier cannot read:
 
 A version 4 file is a version 3 file with [groups](#reasons-for-entries). A version 5 file has the
 same contents as a version 4 file, written with one inline table per entry and group, and leaves
-out a `count` of 1 and a `heuristic` of 0, so a change of one site is one line in a diff. A new
-baseline has version 5; `--update-baseline` keeps the version of a file of version 3 to 5, and
-heki 0.14.1 and earlier cannot read version 5.
+out a `count` of 1 and a `heuristic` of 0, so a change of one site is one line in a diff. A version 6 file
+is a version 5 file with `written-by = "MAJOR.MINOR.PATCH"`, the heki release that wrote it. A new
+baseline has version 6, and so has a version 5 file that `--update-baseline` rewrites;
+`--update-baseline` keeps the layout of a file of version 3 or 4. heki 0.14.1 and earlier cannot
+read version 5, and heki 0.14.2 and earlier cannot read version 6 (`the baseline has version 6;
+this heki reads versions 1 to 5`).
 
 A version this heki does not know is an error, and so is a file listing one entry twice (a hand
 merge of two baselines).
@@ -417,7 +468,7 @@ the baseline must be newer than 0.4.0 before a rewritten baseline is committed.
 
 ## pre-commit
 
-The hook passes the staged Python, stub (`.pyi`), and TOML files to `heki check --touched`, which passes over a
+The hook passes the staged Python, stub (`.pyi`), TOML, and ignore files (`.hekiignore`, `.gitignore`, `.ignore`) to `heki check --touched`, which passes over a
 TOML file that is not part of the configuration. heki follows calls across files, so it still
 analyzes the whole project, but it shows and fails on only the reports in those files and the
 reports whose call chain reaches one of them: after a change to `app/users.py`, the `EFF101` in
@@ -435,9 +486,12 @@ report cannot be told from the code after it, so:
 - With a baseline, every regression is shown and fails the run, wherever it is (see below).
 - A configuration file can change any report, so naming one (`pyproject.toml`, `heki.toml`,
   `.heki.toml`, or `hatch.toml` at the root, a file the configuration
-  [includes](contracts/governance.md#several-configuration-files), the summary snapshot, the baseline)
+  [includes](contracts/governance.md#several-configuration-files), the `pyproject.toml` of a workspace member, the summary snapshot, the baseline)
   shows every report, as a run without `--touched` does: a contract added to `heki.toml` is checked in the
   whole project.
+- An ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any directory level) decides which files
+  are analyzed, so naming one shows every report too: removing an exclusion from `.hekiignore` shows
+  the reports of the file it includes.
 
 pre-commit passes only the files a commit leaves in place, so a commit that deletes a configuration
 file, a stub, or a module does not run the hook for it: the whole-project run in continuous
@@ -546,8 +600,9 @@ the run now.
 
     ```yaml
     # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.14.2 check --output-format sarif > heki.sarif || test "$?" -eq 1
+    - run: uvx heki==0.14.2 check --output-format sarif > heki.sarif
     - uses: github/codeql-action/upload-sarif@v4
+      if: always()
       with:
         sarif_file: heki.sarif
     ```
@@ -555,6 +610,9 @@ the run now.
 Each annotation is one workflow command at the reported location: its title names the rule
 (`heki EFF101`, `heki EFF101 (heuristic)` for a heuristic report), and its body is the message followed by one
 `related: <path>:<line>:<col>: <message>` line per related location (the hops of a call chain, in order).
+A configuration or baseline entry a setting judges is an annotation at the entry, titled by the
+setting (`heki unmatched-contract-entries`), and a file heki could not read or parse is an `error`
+annotation titled `heki`.
 
 The level of an annotation says whether its report fails the run. A report that fails it keeps
 its severity, `error` or `warning`; one that does not is a `warning`, so an annotation reads as
@@ -570,21 +628,20 @@ In GitHub Actions (`GITHUB_ACTIONS=true`), `heki check` writes these annotations
 `--output-format github`. To keep the text output there, pass `--output-format full`, or set
 `HEKI_OUTPUT_FORMAT` (any format) in the job's `env`: it applies whenever the option is not given.
 
-One run is enough: the annotations step fails the job on what fails the run. A run prints one
-output format, so a job that also keeps code-scanning alerts runs heki twice: the annotations
-step is the one that fails the job, and the SARIF step, which keeps the step green on findings,
-uploads them.
+One run is enough with either format: the heki step fails the job on what fails the run. With
+SARIF, the upload step runs after a failed heki step too (`if: always()`), so the alerts of a
+failing run are uploaded as well.
 
 On a pull request, a project with old findings can report only what the change touches, as the
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.2 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.14.2 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
 
-`'*.toml'` takes in every configuration file, also one listed in
+The ignore-file pathspecs take in an ignore file at any level; `'*.toml'` takes in every configuration file, also one listed in
 [`include`](contracts/governance.md#several-configuration-files) under another name; heki passes over a
 TOML file that is not part of its configuration. `--diff-filter=d` leaves out deleted files, and
 `xargs -r` skips the run when no Python, stub, or TOML file changed. A path that names no
@@ -592,7 +649,8 @@ analyzed file (a typo, a file outside the analyzed directories, an excluded one)
 warning, and the run goes on with the others. With `--unmatched-paths error` (or
 [`unmatched-paths = "error"`](configuration.md#rule-selection-toolhekilint) in `[tool.heki.lint]`),
 it stops the run with exit code 2 instead, so a wrong path fails the job rather than passing it on
-nothing.
+nothing. A directory given as a path that holds no analyzed file (every Python file in it is
+excluded, or it has none) is named and stopped the same way.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
@@ -602,11 +660,11 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 
 ```yaml
 - run: |
-    deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml')
+    deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore')
     if [ -n "$deleted" ]; then
       uvx heki==0.14.2 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.2 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.14.2 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -614,12 +672,17 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 
 With SARIF:
 
-- findings become code-scanning alerts, warnings included, and keep the step green (exit code
-  `1` when one fails the run);
+- findings become code-scanning alerts, warnings included; one that fails the run (exit code
+  `1`) fails the step, and the upload still runs;
 - a configuration, read, or syntax error (exit code `2`) still fails the step; a file heki could
   not read or parse is an `error` notification of the run
   (`invocations[0].toolExecutionNotifications`, with `executionSuccessful: false`), and the
   results of the other files are kept;
+- a configuration or baseline entry a setting judges (an unmatched contract entry under
+  `unmatched-contract-entries`, an unused allowance, a baseline entry that matched no report) is a
+  notification of the run at the entry (`invocations[0].toolConfigurationNotifications`, the
+  setting as `descriptor.id`); an `error` one fails the step (exit code `1`), and the run reads
+  `executionSuccessful: false`;
 - results carry the message, the location, the call chain (`relatedLocations`), and the help
   (`properties.help`; SARIF's `rules[].help` is one text per rule, and a report's help can name
   the object it is about).
@@ -786,6 +849,16 @@ $ heki check --extend-select MUT103            # reports functions that gained e
 A run that cannot analyze every file (a syntax error, an unreadable file) does not write the
 snapshot: it reports the errors and exits with code 2, so the entries of those files are not
 lost.
+
+`heki snapshot --write` with directories below the project root (`heki snapshot orders --write`)
+updates part of the snapshot. Each record is keyed by `module:qualname`: the run rewrites the
+records of the modules it analyzes, so a function removed from one of them loses its record, and
+keeps every other record as it is. A module deleted from those directories keeps its records
+until a write over the whole project (`heki snapshot --write` from the root, or with a file
+argument, which names its project), which rebuilds the file from the code alone. When the
+analyzed files import project modules the directories leave out, the run exits with code 2 and
+writes nothing: without their code the records would miss the effects reached through them. Name
+those directories too, or write from the root.
 
 ### Comparing with the protected base
 

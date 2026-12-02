@@ -19,8 +19,8 @@ use crate::{CheckContext, ModuleUnit, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::{Diagnostic, OpenPremise, OpenRecord, RelatedLocation};
 use heki_effect::{
-    BoundCallee, CallHop, CallSite, CallsByCaller, EffectSummary, FuncKey, FunctionDecl,
-    ParamChange, ProjectIndex, ReadOnlyAttr, ReadOnlyKind, SiteRole, Slot, WriteKind,
+    BoundCallee, CallHop, CallSite, CallsByCaller, EffectSummary, FileSummary, FuncKey,
+    FunctionDecl, ParamChange, ProjectIndex, ReadOnlyAttr, ReadOnlyKind, SiteRole, Slot, WriteKind,
 };
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,13 +66,13 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         seen: FxHashSet::default(),
         none: Allowance::default(),
     };
-    let mut paths: Vec<&Path> = cx.index.files.keys().map(|p| p.as_path()).collect();
-    paths.sort();
-    for path in paths {
-        let Some(unit) = cx.unit(path) else {
-            continue;
-        };
-        let file = &cx.index.files[path];
+    // The checked files the index has, in path order: a check reads no other file here.
+    let mut checked: Vec<(&ModuleUnit<'_>, &FileSummary)> = (cx.units.iter())
+        .filter_map(|u| Some((u, cx.index.files.get(&u.input.path)?)))
+        .collect();
+    checked.sort_by(|a, b| a.0.input.path.cmp(&b.0.input.path));
+    for (unit, file) in checked {
+        let path = unit.input.path.as_path();
         let mut funcs: Vec<(&FuncKey, &EffectSummary)> = file
             .functions
             .iter()

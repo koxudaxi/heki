@@ -283,6 +283,40 @@ fn accumulator_after(lines: usize) -> String {
     out.join("\n") + "\n"
 }
 
+/// A popped item added to itself `doublings` times, then queued: every step reads one value
+/// twice.
+fn doubled_popped_item(doublings: usize) -> String {
+    let mut out = vec![
+        "def drain(n):".to_owned(),
+        "    src = [1, 2]".to_owned(),
+        "    a0 = src.pop()".to_owned(),
+    ];
+    for i in 1..=doublings {
+        out.push(format!("    a{i} = a{p} + a{p}", p = i - 1));
+    }
+    out.push("    q = [1, 2]".to_owned());
+    out.push("    for i in range(n):".to_owned());
+    out.push(format!("        q.append(a{doublings})"));
+    out.push("        q.pop(0)".to_owned());
+    out.push("    q.clear()".to_owned());
+    out.join("\n") + "\n"
+}
+
+/// The kind of a value built by a chain of expressions that each read one operand twice is
+/// answered once per value: a chain of 40 finishes at once and gets the verdict of a chain of 2.
+#[test]
+fn doubled_operands_are_walked_once_per_value() {
+    let opt120 = |doublings: usize| {
+        let p = Project::new(&format!("bounds_doubled_{doublings}"));
+        p.write("m.py", &doubled_popped_item(doublings));
+        check(&p)
+            .iter()
+            .filter(|d| d["rule_code"] == "OPT120")
+            .count()
+    };
+    assert_eq!(opt120(40), opt120(2));
+}
+
 /// The proof state holds a fact per variable per block: a function whose state would pass its
 /// budget gets no `OPT` finding, and a small one keeps its finding.
 #[test]
@@ -1636,6 +1670,44 @@ fn returned_phis_of_calls_on_the_previous_value_are_walked_once() {
             .collect::<Vec<_>>(),
         vec!["use"]
     );
+}
+
+/// A loop over the end of a long chain of values each fed through a project function returning
+/// its argument's items (`x1000 = same(x999) if flag else x999`): reading each call's argument
+/// charges the loop's budget and goes at most four such calls deep, so the origins of the loop
+/// pass the budget instead of reading the arguments of every call before each link again.
+#[test]
+fn origins_through_calls_returning_their_argument_pass_the_budget() {
+    let owners = [
+        "consumption::IterFlow",
+        "heki_rules::eff_rules::established_loop_calls",
+    ];
+    let found = check_past_budgets(1_000, &owners, |links| {
+        let mut lines = vec![
+            "import sqlite3".to_owned(),
+            String::new(),
+            String::new(),
+            "def same(xs):".to_owned(),
+            "    return list(xs)".to_owned(),
+            String::new(),
+            String::new(),
+            "def chain(conn: sqlite3.Connection, x0, flag):".to_owned(),
+        ];
+        for i in 1..=links {
+            let prev = i - 1;
+            lines.push(format!("    x{i} = same(x{prev}) if flag else x{prev}"));
+        }
+        lines.push(format!("    for i in x{links}:"));
+        lines.push("        conn.execute(\"SELECT ?\", (i,))".to_owned());
+        let p = Project::new(&format!("bounds_passed_items_chain_{links}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let certainties: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF103")
+        .map(|d| d["certainty"].as_str().unwrap())
+        .collect();
+    assert_eq!(certainties, vec!["heuristic"]);
 }
 
 /// One returned call handed the last 256 of a long chain of item reads (`z2000 = z1999[0]`) as
@@ -8039,8 +8111,13 @@ fn boundary_candidates_of_thousands_of_modules_are_one_pass_over_their_names() {
         "app/net.py",
         "import requests\n\n\ndef get(u):\n    return requests.get(u, timeout=5)\n",
     );
+    // The first function of each module is a coroutine: a wall against blocking calls is proposed
+    // only around code an event loop runs.
     let body: String = (0..3)
-        .map(|j| format!("def f{j}(x):\n    return x + {j}\n\n\n"))
+        .map(|j| {
+            let def = if j == 0 { "async def" } else { "def" };
+            format!("{def} f{j}(x):\n    return x + {j}\n\n\n")
+        })
         .collect();
     for i in 0..modules {
         p.write(&format!("app/p{}/__init__.py", i % packages), "")
@@ -8073,7 +8150,7 @@ fn front_inserts_then_rebindings(inserts: usize) -> String {
     let mut lines = vec![
         "def fill(items):".to_owned(),
         "    q = []".to_owned(),
-        "    for x in items:".to_owned(),
+        "    for x in range(items):".to_owned(),
     ];
     lines.extend((0..inserts).map(|_| "        q.insert(0, x)".to_owned()));
     for _ in 0..16 * inserts {

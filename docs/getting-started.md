@@ -103,8 +103,10 @@ questions, analyzes the project as `heki check` and `heki recommend` do, and wri
   from `requires-python` and the keys `heki recommend` proposes (experimental), commented
   out: `heki check` reports what it reported before until you remove the `#` of a key.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
-  only new reports fail. A file that does not parse or decode is named in `extend-exclude`, so that the
-  baseline is written and `heki check` passes over it; the summary lists these files.
+  only new reports fail. A file that does not parse or decode is listed in the summary as one to repair and
+  stays checked: the baseline is written without it, and `heki check` exits with 2 until the file is
+  repaired. With `--exclude-unparseable` (or `y` at the question), `heki init` names these files in
+  `extend-exclude` instead, for data that is broken on purpose.
 - When you set up the coding agents, the [Agent Skill](coding-agents.md#agent-skill-experimental)
   (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
   `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
@@ -129,7 +131,7 @@ It runs and imports no project code and changes no Python file: when `heki recom
 exact type suggestions, the summary names `heki recommend --focus types --diff`, which prints
 them as a patch. A file it would replace (a heki configuration, `heki-baseline.toml`, an
 installed skill, a heki section) stops it with exit code 2, before it writes anything, unless
-`--force` is given. `--dry-run` prints the text files as diffs and writes nothing.
+`--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output gives a project where `heki check` passes.
 
 An option answers each question, and `--yes` takes the default answer of the others; the coding
 agents are set up with `--yes` only as `--skill` and `--agents-md` say:
@@ -304,4 +306,4 @@ writes to stderr are not colored.
 | ---- | ------- |
 | `0` | no diagnostics, or only warnings and heuristic reports (they are printed) |
 | `1` | an exact error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used; also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](configuration.md#unused-suppressions), or `--diff` would change files |
-| `2` | configuration error, unknown rule, or a file that cannot be read or has a syntax error; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note; a plain `heki check` run (no `--diff`, no baseline update) over every file prints the reports of the others first, then ends with a line that counts the files with a syntax error or that cannot be decoded and names `heki init` and `extend-exclude` as the way out (on stderr, also with `--output-format json`) |
+| `2` | configuration error, unknown rule, or a file that cannot be read or has a syntax error; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note; a plain `heki check` run (no `--diff`, no baseline update) over every file prints the reports of the others first, then ends with a line that counts the files with a syntax error or that cannot be decoded and names `heki init --exclude-unparseable` and `extend-exclude` as the way out (on stderr, also with `--output-format json`) |

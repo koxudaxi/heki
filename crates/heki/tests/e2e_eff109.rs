@@ -405,6 +405,102 @@ fn eff109_reports_direct_retakes_recursion_and_closures() {
     );
 }
 
+/// `Lock.acquire(blocking=True, timeout=-1)` waits without limit when `blocking` is true and
+/// `timeout` is -1, each positional, keyword or defaulted; `blocking=False`, a timeout of zero
+/// or more and an argument that is not a literal can return, so they are not reported.
+const ACQUIRE_ARGUMENTS: &str = r#"import threading
+
+
+class Plain:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def default_timeout(self) -> None:
+        with self._lock:
+            self._lock.acquire(timeout=-1)
+
+    def positional(self) -> None:
+        with self._lock:
+            self._lock.acquire(True, -1)
+
+    def blocking_keyword(self) -> None:
+        with self._lock:
+            self._lock.acquire(blocking=True, timeout=-1)
+
+    def timeout_only_positional(self) -> None:
+        with self._lock:
+            self._lock.acquire(True)
+
+    def float_timeout(self) -> None:
+        with self._lock:
+            self._lock.acquire(timeout=-1.0)
+
+    def not_blocking(self) -> None:
+        with self._lock:
+            self._lock.acquire(False, -1)
+
+    def timed(self) -> None:
+        with self._lock:
+            self._lock.acquire(timeout=0)
+
+    def timed_positional(self) -> None:
+        with self._lock:
+            self._lock.acquire(True, 5)
+
+    def unknown_timeout(self, t: float) -> None:
+        with self._lock:
+            self._lock.acquire(timeout=t)
+
+    def unknown_keyword(self) -> None:
+        with self._lock:
+            self._lock.acquire(wait=True)
+
+    def too_many(self) -> None:
+        with self._lock:
+            self._lock.acquire(True, -1, 3)
+
+    def given_twice(self) -> None:
+        with self._lock:
+            self._lock.acquire(True, blocking=True)
+
+    def starred(self, args: list) -> None:
+        with self._lock:
+            self._lock.acquire(*args)
+
+    def starred_after_blocking(self, rest: list) -> None:
+        with self._lock:
+            self._lock.acquire(True, *rest)
+
+    def variable_blocking(self, wait: bool) -> None:
+        with self._lock:
+            self._lock.acquire(wait)
+
+    def negated_variable_timeout(self, t: float) -> None:
+        with self._lock:
+            self._lock.acquire(timeout=-t)
+"#;
+
+#[test]
+fn eff109_normalizes_the_arguments_of_acquire() {
+    let p = Project::new("eff109_acquire_arguments");
+    p.write("acq.py", ACQUIRE_ARGUMENTS);
+    assert_eq!(
+        found(&diagnostics(&p, SELECT)),
+        vec![
+            d("acq.py", 10, "Plain.default_timeout", "self._lock->again"),
+            d("acq.py", 14, "Plain.positional", "self._lock->again"),
+            d("acq.py", 18, "Plain.blocking_keyword", "self._lock->again"),
+            d(
+                "acq.py",
+                22,
+                "Plain.timeout_only_positional",
+                "self._lock->again"
+            ),
+            d("acq.py", 26, "Plain.float_timeout", "self._lock->again"),
+        ]
+    );
+}
+
 /// None of these takes a held lock again: reentrant and semaphore locks, calls after the lock is
 /// released, coroutines and generators created but not run there, functions run on another
 /// thread, locks of other objects, non-blocking or timed acquisitions, and closures only made.

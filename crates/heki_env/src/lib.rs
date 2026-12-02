@@ -4,6 +4,7 @@ mod declared;
 mod defaults;
 mod fold;
 pub mod glob;
+mod markers;
 pub mod problem;
 mod published;
 mod pytest_settings;
@@ -133,12 +134,19 @@ pub struct LintConfig {
     pub ignore: Vec<String>,
     pub severity: BTreeMap<String, Severity>,
     pub per_file_ignores: BTreeMap<String, Vec<String>>,
-    /// `EFF101` / `EFF105` / `EFF106` context relaxation for test code (`test_*` functions, `conftest.py`, and files under
+    /// `EFF101` / `EFF105` / `EFF106` context relaxation for test code (`test_*.py` and `*_test.py` files, `conftest.py`, and files under
     /// `tests/`). Defaults to `true`; set `false` to check test files (e.g. rule fixtures).
     pub relax_async_in_tests: Option<bool>,
+    /// Whether the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the
+    /// `OPT` rules) skip test code, found as `relax-async-in-tests` finds it. Defaults to `true`;
+    /// set `false` to report slower code in tests too.
+    pub relax_slowdown_in_tests: Option<bool>,
     /// Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`,
-    /// as the exact ones do (Ruff's `preview`). Defaults to `false`.
+    /// as the exact ones do. Defaults to `false`.
     pub heuristic: Option<bool>,
+    /// Whether the preview rules run: then as the rules on by default do, and otherwise not even
+    /// by their code or name, as Ruff's `lint.preview`. Defaults to `false`.
+    pub preview: Option<bool>,
     /// The least severity whose reports make `heki check` fail (exit code 1). Defaults to
     /// `error`: warnings, and heuristic reports, which count as warnings, are reported without
     /// failing the run.
@@ -153,8 +161,9 @@ pub struct LintConfig {
     /// Report `# heki: ignore` comments that name no rule. Defaults to `false`.
     pub require_suppression_codes: Option<bool>,
     /// What `heki check` does with a path it is given to report on (`--touched`, a file among
-    /// PATHS) that names no analyzed file: `warning` (the default) names it and goes on, `error`
-    /// stops the run with exit code 2 before it reports.
+    /// PATHS) that names no analyzed file, or a directory among PATHS with no analyzed file below
+    /// it: `warning` (the default) names it and goes on, `error` stops the run with exit code 2
+    /// before it reports.
     pub unmatched_paths: Option<Severity>,
     /// What `heki check` does with a contract entry that matches nothing in the analyzed files.
     /// Unset, a run over the whole project warns about them.
@@ -1034,6 +1043,10 @@ pub struct HekiConfig {
     /// Source roots ([`source_root`]): project-relative directories whose files are named
     /// relative to them. `None` detects them (`heki_effect::ModuleLayout::detect`).
     pub src: Option<Vec<String>>,
+    /// Where the configuration writes each `src` entry, in the order of `src`, so a message
+    /// about an entry points at it. Empty when the places are not known.
+    #[serde(skip)]
+    pub src_places: Vec<EntryPlace>,
     pub baseline: Option<PathBuf>,
     /// The cache folder of `heki check`, relative to the project root (`.heki_cache` when
     /// unset); `--cache-dir` and `HEKI_CACHE_DIR` override it.
@@ -1351,7 +1364,7 @@ impl ConfigLayout {
                 message: cause.message().to_owned(),
             }
         };
-        match self {
+        let config = match self {
             Self::PyProject => {
                 let wrapper: PyProjectWrapper = toml::from_str(text).map_err(toml_error)?;
                 let workspaces = wrapper.workspaces(path);
@@ -1368,7 +1381,7 @@ impl ConfigLayout {
             Self::TopLevel => {
                 let cfg: HekiConfig = toml::from_str(text).map_err(toml_error)?;
                 let pyproject = root.join("pyproject.toml");
-                let project_metadata = project_pyproject(&pyproject);
+                let project_metadata = project_pyproject(&pyproject)?;
                 HekiConfig {
                     requires_python: (project_metadata.as_ref())
                         .and_then(|(wrapper, _)| wrapper.requires_python()),
@@ -1386,7 +1399,38 @@ impl ConfigLayout {
                 }
                 .with_source_roots(path)
             }
-        }
+        }?;
+        let place = |line| EntryPlace {
+            file: path
+                .strip_prefix(root)
+                .unwrap_or(path)
+                .display()
+                .to_string(),
+            line,
+            group: None,
+            reason: None,
+        };
+        Ok(HekiConfig {
+            src_places: self.src_lines(&doc, text).into_iter().map(place).collect(),
+            ..config
+        })
+    }
+
+    /// The line of each entry of the `src` setting in `text`.
+    fn src_lines(self, doc: &toml_edit::Document<&str>, text: &str) -> Vec<u32> {
+        let table = match self.table_prefix() {
+            Some(prefix) => prefix
+                .split('.')
+                .try_fold(doc.as_table(), |t, key| t.get(key)?.as_table()),
+            None => Some(doc.as_table()),
+        };
+        let entries = table.and_then(|t| t.get("src")?.as_array());
+        entries
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.span())
+            .map(|s| problem::line_column(text, s.start).0)
+            .collect()
     }
 }
 
@@ -1462,10 +1506,28 @@ impl WorkspaceMembers {
     }
 }
 
-/// The project's `pyproject.toml`, read as heki reads its own and as a table; any problem with that file only loses what heki infers from it.
-fn project_pyproject(pyproject: &Path) -> Option<(PyProjectWrapper, toml::Table)> {
-    let text = std::fs::read_to_string(pyproject).ok()?;
-    Some((toml::from_str(&text).ok()?, toml::from_str(&text).ok()?))
+/// The packaging metadata of the project's `pyproject.toml` and its tables as a whole, read
+/// without `[tool.heki]`: the file next to a `heki.toml` does not hold the settings, so
+/// nothing in its `[tool.heki]` (an unknown key, a wrong type) removes what the rest of the file
+/// declares. A missing file is no metadata; a file that is not TOML is an error, because every
+/// fact heki infers from it would otherwise vanish without a word. A malformed entry of the
+/// metadata itself only loses what heki infers from it.
+fn project_pyproject(
+    pyproject: &Path,
+) -> Result<Option<(PyProjectWrapper, toml::Table)>, ConfigError> {
+    let Ok(text) = std::fs::read_to_string(pyproject) else {
+        return Ok(None);
+    };
+    let mut table: toml::Table = toml::from_str(&text).map_err(|e| ConfigError::Syntax {
+        path: pyproject.to_path_buf(),
+        position: e.span().map(|s| problem::line_column(&text, s.start)),
+        message: e.message().trim().replace('\n', "; "),
+    })?;
+    if let Some(tool) = table.get_mut("tool").and_then(toml::Value::as_table_mut) {
+        tool.remove("heki");
+    }
+    let wrapper = table.clone().try_into().ok();
+    Ok(wrapper.map(|wrapper| (wrapper, table)))
 }
 
 /// The Python version a PEP 440 `requires-python` specifier selects: the oldest supported
@@ -1530,22 +1592,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// digits and dots (`==1.2.*` allowed): a pre-, post-, or development-release suffix or trailing
 /// text is refused, since the comparison would silently drop it.
 pub fn version_satisfies(spec: &str, version: &str) -> Option<bool> {
-    let is_release_only = |clause: &str| {
-        let release = clause
-            .trim()
-            .trim_start_matches(['=', '!', '~', '<', '>'])
-            .trim();
-        let release = release.strip_suffix(".*").unwrap_or(release);
-        release
-            .split('.')
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-    };
-    if !spec.split(',').all(is_release_only) {
-        return None;
-    }
     let clauses = spec
         .split(',')
-        .map(VersionClause::parse)
+        .map(VersionClause::parse_release)
         .collect::<Option<Vec<_>>>()?;
     let release = VersionClause::parse(&format!("=={version}"))?.release;
     Some(clauses.iter().all(|c| c.admits(&release)))
@@ -1610,6 +1659,20 @@ impl VersionClause {
             release,
             wildcard,
         })
+    }
+
+    /// A clause whose version is a release and nothing else (`>= 3.12`, `== 3.12.*`): `None` for
+    /// a pre-, post-, development-release or local suffix and for a malformed release (`3.12.`),
+    /// which `parse` would read as another release.
+    fn parse_release(clause: &str) -> Option<Self> {
+        let parsed = Self::parse(clause)?;
+        let version = (clause.trim())
+            .trim_start_matches(['=', '!', '~', '<', '>'])
+            .trim();
+        let release = version.strip_suffix(".*").unwrap_or(version);
+        (release.split('.'))
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(parsed)
     }
 
     fn admits(&self, version: &[u32]) -> bool {
@@ -2174,6 +2237,7 @@ writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
             exclude: Some(Vec::new()),
             extend_exclude: Vec::new(),
             src: Some(Vec::new()),
+            src_places: Vec::new(),
             baseline: Some(PathBuf::new()),
             lint: LintConfig::default(),
             write_owners: Vec::new(),
