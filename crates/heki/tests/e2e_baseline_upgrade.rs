@@ -524,6 +524,78 @@ fn an_upgrade_is_refused_where_it_cannot_tell() {
 }
 
 #[test]
+fn an_upgrade_is_refused_while_a_file_with_entries_does_not_parse() {
+    let p = project("up_unparsed", "def f(:\n", "");
+    let file = baseline(
+        "version = 5",
+        &[
+            call("run", "save", 1, LEGACY),
+            call("walk", "load", 1, LEGACY),
+        ],
+    );
+    p.write("base.toml", &file);
+    // Upgraded without a read of the file, its entries would carry this heki as their writer
+    // and keep the keys of the heki that wrote them.
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "baseline `base.toml` has entries in 1 file(s) that do not parse or decode: `pkg/use.py`"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(p.read("base.toml"), file);
+    p.write("pkg/use.py", USE);
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let (code, stderr) = check(&p);
+    assert_eq!(code, 0, "{stderr}");
+
+    // A group entry holds the reports of each of its modules.
+    let p = project("up_unparsed_group", "", "");
+    p.write("pkg/a.py", "from pkg import b\n")
+        .write("pkg/b.py", "def f(:\n");
+    let file = "version = 5\nentries = [\n  { rule_code = \"IMP101\", target = \"pkg.a, pkg.b\", heuristic = 1 },\n  \
+                { rule_code = \"invalid-syntax\", path = \"pkg/b.py\", target = \"\" },\n]\n";
+    p.write("base.toml", file);
+    let (code, stdout, stderr) = upgrade(&p, &["--heuristic"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "baseline `base.toml` has entries in 1 file(s) that do not parse or decode: `pkg/b.py`"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(p.read("base.toml"), file);
+
+    // A file kept broken on purpose has no entry but its own report: the upgrade runs.
+    let p = project("up_broken_data", USE, "");
+    p.write("pkg/data.py", "def f(:\n").write(
+        "base.toml",
+        &baseline(
+            "version = 5",
+            &[
+                call("run", "save", 1, LEGACY),
+                call("walk", "load", 1, LEGACY),
+                "  { rule_code = \"invalid-syntax\", path = \"pkg/data.py\", target = \"\", group = \"legacy\" },\n".to_owned(),
+            ],
+        ),
+    );
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(!stderr.contains("removed"), "{stderr}");
+    assert!(
+        p.read("base.toml").contains(
+            "  { rule_code = \"invalid-syntax\", path = \"pkg/data.py\", target = \"\", group = \"legacy\" },\n"
+        ),
+        "{}",
+        p.read("base.toml")
+    );
+    let (code, stderr) = check(&p);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
 fn an_entry_of_a_report_withheld_by_the_heuristic_setting_stays() {
     // A heuristic `EFF101` report at the call in `handler`, which a run without
     // `lint.heuristic` withholds.

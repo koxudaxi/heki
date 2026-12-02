@@ -307,11 +307,8 @@ pub const ROOT_CAUSE_GROUP_THRESHOLD: usize = 10;
 pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
     let mut groups: BTreeMap<(&str, &str, &str), Vec<usize>> = BTreeMap::new();
     for (i, d) in diags.iter().enumerate() {
-        if let Some(key) = &d.fold_key {
-            groups
-                .entry((&d.rule_code, d.certainty.word(), key))
-                .or_default()
-                .push(i);
+        if let Some(group) = fold_group(d) {
+            groups.entry(group).or_default().push(i);
         }
     }
     let mut folded: FxHashMap<usize, usize> = FxHashMap::default();
@@ -348,6 +345,56 @@ pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
         .filter(|(i, _)| !dropped.contains(i))
         .map(|(_, d)| d)
         .collect();
+}
+
+/// The group output may fold `d` into ([`fold_root_causes`]): its rule, its certainty, and its
+/// [`Diagnostic::fold_key`].
+fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &str)> {
+    let key = d.fold_key.as_deref()?;
+    Some((&d.rule_code, d.certainty.word(), key))
+}
+
+/// Reports counted as output shows them once [`fold_root_causes`] folds them: a group of more
+/// than [`ROOT_CAUSE_GROUP_THRESHOLD`] counts once. The counts of parts of the reports (the
+/// files of a watch) add up ([`Self::add`]) before they are folded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FoldedCount {
+    /// The reports of no group.
+    single: usize,
+    groups: BTreeMap<(String, &'static str, String), usize>,
+}
+
+impl FoldedCount {
+    pub fn of<'d>(reports: impl IntoIterator<Item = &'d Diagnostic>) -> Self {
+        let mut count = Self::default();
+        for d in reports {
+            match fold_group(d) {
+                Some((rule, certainty, key)) => {
+                    let group = (rule.to_owned(), certainty, key.to_owned());
+                    *count.groups.entry(group).or_default() += 1;
+                }
+                None => count.single += 1,
+            }
+        }
+        count
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.single += other.single;
+        for (group, n) in &other.groups {
+            *self.groups.entry(group.clone()).or_default() += n;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.single == 0 && self.groups.is_empty()
+    }
+
+    /// How many reports output shows.
+    pub fn shown(&self) -> usize {
+        let folded = |n: usize| if n > ROOT_CAUSE_GROUP_THRESHOLD { 1 } else { n };
+        self.single + self.groups.values().map(|&n| folded(n)).sum::<usize>()
+    }
 }
 
 /// What keeps the event loop running instead of a blocking call of effect `e`.

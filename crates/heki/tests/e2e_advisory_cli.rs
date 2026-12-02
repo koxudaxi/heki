@@ -528,19 +528,25 @@ fn an_unreadable_directory_is_an_io_error() {
 }
 
 #[test]
-fn a_source_that_is_not_utf8_is_a_read_error() {
+fn a_source_that_is_not_utf8_is_a_report_of_its_own() {
     let p = Project::new("source_not_utf8");
     p.write("a.py", BLOCKING);
     std::fs::write(p.dir.join("latin1.py"), b"s = '\xe9'\n").unwrap();
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
-    // The other files are still checked; the run fails after the report.
-    assert_eq!(code, 2, "{stderr}");
-    assert_eq!(hits(&stdout), vec![hit("a.py", 5, "EFF101")]);
-    assert!(
-        stderr
-            .contains("error: latin1.py: cannot read the file: stream did not contain valid UTF-8"),
-        "{stderr}"
+    // The other files are still checked; as Python, heki takes the file for a syntax error.
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        hits(&stdout),
+        vec![
+            hit("a.py", 5, "EFF101"),
+            hit("latin1.py", 1, "invalid-syntax")
+        ]
     );
+    assert!(
+        stdout.contains("the file is not text in its encoding: stream did not contain valid UTF-8"),
+        "{stdout}"
+    );
+    assert!(!stderr.contains("error:"), "{stderr}");
 }
 
 #[test]

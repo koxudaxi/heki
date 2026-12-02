@@ -15,6 +15,9 @@ pub struct Additions {
     pub src: Option<Vec<String>>,
     /// Rules to add to `lint.extend-select`.
     pub extend_select: Vec<String>,
+    /// Rules that run already, to add to `lint.extend-select` for their heuristic reports, which
+    /// a run withholds unless the rule is named.
+    pub heuristic_of: Vec<String>,
     pub write_owners: Vec<WriteOwnerRule>,
     pub read_owners: Vec<ReadOwnerRule>,
     pub effect_boundaries: Vec<EffectBoundaryRule>,
@@ -73,22 +76,38 @@ pub fn render(additions: &Additions, current: &HekiConfig, layout: ConfigLayout)
         let _ = writeln!(settings, "src = {}", array(src));
         config.insert("src".to_owned(), json(src));
     }
-    if !additions.extend_select.is_empty() {
+    if !additions.extend_select.is_empty() || !additions.heuristic_of.is_empty() {
         let mut whole = current.lint.extend_select.clone();
-        let added: Vec<&String> = additions
-            .extend_select
-            .iter()
-            .filter(|code| !whole.contains(code))
-            .collect();
-        whole.extend(added.iter().map(|code| (*code).clone()));
-        let names: Vec<&str> = added.iter().map(|code| code.as_str()).collect();
+        let new = |codes: &[String]| -> Vec<String> {
+            (codes.iter())
+                .filter(|code| !whole.contains(code))
+                .cloned()
+                .collect()
+        };
+        let (added, heuristic) = (new(&additions.extend_select), new(&additions.heuristic_of));
+        let mut named: Vec<&String> = added.iter().chain(&heuristic).collect();
+        named.sort();
+        whole.extend(named.into_iter().cloned());
+        // Naming a rule that runs already adds only its heuristic reports: the comment says so,
+        // so that the line does not read as turning the rule on.
+        let what = match (added.as_slice(), heuristic.as_slice()) {
+            (added, []) => added.join(", "),
+            ([], heuristic) => format!(
+                "the heuristic reports of {} (on already)",
+                heuristic.join(", ")
+            ),
+            (added, heuristic) => format!(
+                "{}, and the heuristic reports of {} (on already)",
+                added.join(", "),
+                heuristic.join(", ")
+            ),
+        };
         separate(&mut tables);
         let _ = writeln!(
             tables,
-            "{}\nextend-select = {}  # adds {}",
+            "{}\nextend-select = {}  # adds {what}",
             header("lint"),
             array(&whole),
-            names.join(", ")
         );
         let mut lint = serde_json::Map::new();
         lint.insert("extend-select".to_owned(), json(&whole));
@@ -160,6 +179,7 @@ mod tests {
         Additions {
             src: Some(vec!["backend".into(), String::new()]),
             extend_select: vec!["EFF105".into(), "EFF106".into()],
+            heuristic_of: Vec::new(),
             write_owners: vec![WriteOwnerRule {
                 name: "Order.items writers".into(),
                 targets: vec!["app.models:Order.items".into()],
@@ -298,6 +318,33 @@ mod tests {
         assert_eq!(
             render(&only_rules, &current, ConfigLayout::PyProject).toml,
             "[tool.heki.lint]\nextend-select = [\"EFF105\", \"EFF106\"]  # adds EFF106\n"
+        );
+        // A rule that runs already is named for its heuristic reports, and the comment says so.
+        for (heuristic_of, expected) in [
+            (
+                vec![],
+                "[lint]\nextend-select = [\"EFF106\"]  # adds EFF106\n",
+            ),
+            (
+                vec!["EFF101".to_owned()],
+                "[lint]\nextend-select = [\"EFF101\", \"EFF106\"]  # adds EFF106, and the heuristic reports of EFF101 (on already)\n",
+            ),
+        ] {
+            let named = Additions {
+                extend_select: vec!["EFF106".into()],
+                heuristic_of,
+                ..Additions::default()
+            };
+            let block = render(&named, &HekiConfig::default(), ConfigLayout::TopLevel);
+            assert_eq!(block.toml, expected);
+        }
+        let on_already = Additions {
+            heuristic_of: vec!["EFF101".into(), "EFF103".into()],
+            ..Additions::default()
+        };
+        assert_eq!(
+            render(&on_already, &HekiConfig::default(), ConfigLayout::TopLevel).toml,
+            "[lint]\nextend-select = [\"EFF101\", \"EFF103\"]  # adds the heuristic reports of EFF101, EFF103 (on already)\n"
         );
         let block = render(&additions(), &HekiConfig::default(), ConfigLayout::TopLevel).toml;
         assert!(

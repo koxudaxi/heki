@@ -208,15 +208,52 @@ fn lsp_alias_and_files_outside_the_project() {
         "textDocument/didOpen",
         json!({"textDocument": {"uri": a, "languageId": "python", "version": 1, "text": p.read("a.py")}}),
     );
+    // A document that does not parse, opened before indexing, shows its report once it is ready;
+    // a file that cannot be read at all is logged.
+    p.write("b.py", "def g(:\n");
+    let b = uri(&p.dir.join("b.py"));
+    lsp.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": b, "languageId": "python", "version": 1, "text": "def g(:\n"}}),
+    );
+    #[cfg(unix)]
+    let locked = {
+        use std::os::unix::fs::PermissionsExt;
+        p.write("c.py", "z = 3\n");
+        let c = p.dir.join("c.py");
+        std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // A process that reads every file anyway (root) logs nothing.
+        std::fs::read(&c).is_err()
+    };
     lsp.notify("initialized", json!({}));
     let diags = lsp.diagnostics(&a, |d| !d.is_empty());
     assert_eq!(codes(&diags), vec!["OPT101"]);
-    // A syntax error clears the diagnostics instead of keeping stale ones.
+    lsp.diagnostics(&b, |d| codes(d) == ["invalid-syntax"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if locked {
+            let log = lsp.log("c.py");
+            assert!(
+                log["params"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("c.py: Permission denied")),
+                "{log}"
+            );
+        }
+        let c = p.dir.join("c.py");
+        std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    // A syntax error replaces the diagnostics with its own report, as `heki check` shows it.
     lsp.notify(
         "textDocument/didChange",
         json!({"textDocument": {"uri": a, "version": 2}, "contentChanges": [{"text": "def f(:\n"}]}),
     );
-    lsp.diagnostics(&a, <[Value]>::is_empty);
+    let diags = lsp.diagnostics(&a, |d| codes(d) == ["invalid-syntax"]);
+    assert_eq!(
+        diags[0]["range"]["start"],
+        json!({"line": 0, "character": 6})
+    );
     // Code actions on an unknown document.
     let none = lsp.request(
         "textDocument/codeAction",
@@ -225,6 +262,41 @@ fn lsp_alias_and_files_outside_the_project() {
     assert_eq!(none, Value::Null);
     // A client that keeps stdin open after `exit`: the server still ends.
     lsp.stop(false);
+}
+
+#[test]
+fn lsp_first_load_publishes_files_that_do_not_parse_or_decode() {
+    let p = Project::new("lsp_first_load_reports");
+    p.write("pyproject.toml", "[tool.heki]\nbaseline = \"base.toml\"\n")
+        .write("a.py", "def f(:\n")
+        .write("held.py", "def g(:\n")
+        .write(
+            "base.toml",
+            "version = 5\nentries = [\n  { rule_code = \"invalid-syntax\", path = \"held.py\", target = \"\" },\n]\n",
+        );
+    std::fs::write(p.dir.join("b.py"), b"x = '\xff'\n").unwrap();
+    let mut lsp = Lsp::start(&p.dir, &["lsp"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    // No document is open: the reports come from the first load, against the baseline, which
+    // holds the one of `held.py`.
+    lsp.diagnostics(&uri(&p.dir.join("a.py")), |d| {
+        codes(d) == ["invalid-syntax"]
+    });
+    let diags = lsp.diagnostics(&uri(&p.dir.join("b.py")), |d| {
+        codes(d) == ["invalid-syntax"]
+    });
+    assert!(
+        diags[0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("not text in its encoding")),
+        "{diags:?}"
+    );
+    lsp.diagnostics(&uri(&p.dir.join("held.py")), <[Value]>::is_empty);
+    lsp.stop(true);
 }
 
 const UNSAVED: &str = "from functools import cached_property\n\n\nclass Box:\n    def __init__(self):\n        self.items = []\n        self._setup()\n\n    def _setup(self):\n        self.items.append(0)\n\n    @cached_property\n    def total(self):\n        return len(self.items)\n\n    def add(self, x):\n        self.items.append(x)\n\n\ndef build(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
@@ -431,14 +503,12 @@ fn lsp_debounce_close_and_pending_refresh_of_unopened_files() {
     let related = diags[0]["relatedInformation"].as_array().unwrap();
     assert_eq!(related[0]["location"]["uri"], api);
     assert_eq!(related[1]["location"]["uri"], util);
-    let log = lsp.log("syntax error");
-    assert_eq!(log["params"]["type"], 2);
-    assert!(
-        log["params"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("pkg/bad.py:1:13"),
-        "{log}"
+    // The caller that stops parsing is a report of its own, as `heki check` shows it.
+    let bad = uri(&p.dir.join("pkg/bad.py"));
+    let diags = lsp.diagnostics(&bad, |d| codes(d) == ["invalid-syntax"]);
+    assert_eq!(
+        diags[0]["range"]["start"],
+        json!({"line": 0, "character": 12})
     );
     // Closing a document inside the debounce drops its pending analysis. The index took the
     // blocking text, the disk still holds the first one: the file is analyzed from the disk, and

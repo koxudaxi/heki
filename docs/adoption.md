@@ -244,7 +244,8 @@ The recorded set can only shrink:
 | A finding was fixed | a note that the entry can shrink; with [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1); with [`baseline-exact`](#exact-baselines), every entry that can shrink is | records the smaller entry |
 | An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an exact error, and for a warning or a heuristic report with [`fail-on = "warning"`](configuration.md#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1) |
 | A recorded exact report is heuristic now | a note that the entry can shrink; an error with [`baseline-exact`](#exact-baselines) | records it as heuristic |
-| A file could not be analyzed (a syntax error, an unreadable file) | reports the error and the other files' findings (exit code 2); a run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
+| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
+| A file cannot be read | reports the error and the other files' findings (exit code 2); a run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 To record new findings on purpose, delete the baseline and record it again.
 
@@ -293,8 +294,10 @@ The recorded reports are in group `heki-0.14.2`: review them, and fix or keep th
 
 The command reads the baseline named by `baseline` (or `--baseline`), takes the analysis options
 of `heki check`, and covers the whole project: paths that leave out files are an error, because a
-run over part of the project would stamp the new release on entries it never saw. It does three
-things:
+run over part of the project would stamp the new release on entries it never saw. For the same
+reason, an entry that holds reports of a file that does not parse or decode is an error: an entry
+of that file other than the one of its `invalid-syntax` report, or a group with its module.
+Repair the file, then run the upgrade. It does three things:
 
 - An entry that matched no report and one new report in the same file that differ in only one
   part of the key (the function, or the target) are the same site: the entry is written under the
@@ -736,10 +739,10 @@ With SARIF:
 
 - findings become code-scanning alerts, warnings included; one that fails the run (exit code
   `1`) fails the step, and the upload still runs;
-- a configuration, read, or syntax error (exit code `2`) still fails the step; a file heki could
-  not read or parse is an `error` notification of the run
-  (`invocations[0].toolExecutionNotifications`, with `executionSuccessful: false`), and the
-  results of the other files are kept;
+- a configuration or read error (exit code `2`) still fails the step; a file heki could not read
+  is an `error` notification of the run (`invocations[0].toolExecutionNotifications`, with
+  `executionSuccessful: false`), and the results of the other files are kept; a file that does
+  not parse or decode is a result of its own (`invalid-syntax`);
 - a configuration or baseline entry a setting judges (an unmatched contract entry under
   `unmatched-contract-entries`, an unused allowance, a baseline entry that matched no report) is a
   notification of the run at the entry (`invocations[0].toolConfigurationNotifications`, the

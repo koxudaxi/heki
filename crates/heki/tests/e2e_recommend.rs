@@ -207,7 +207,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \n\
          pyproject.toml: keys to add or change\n\
          \x20 [tool.heki.lint]\n\
-         \x20 extend-select = [\"EFF101\"]  # adds EFF101\n\
+         \x20 extend-select = [\"EFF101\"]  # adds the heuristic reports of EFF101 (on already)\n\
          \n\
          \x20 [[tool.heki.effect-boundaries]]\n\
          \x20 name = \"app.lists without blocking calls\"\n\
@@ -329,7 +329,7 @@ fn the_json_object_names_the_project_and_its_run() {
                     "effect-boundaries": [{"name": "app.lists without blocking calls",
                                            "scopes": ["app.lists:*"], "forbid": ["blocking"]}]}),
             &json!(
-                "[tool.heki.lint]\nextend-select = [\"EFF101\"]  # adds EFF101\n\n\
+                "[tool.heki.lint]\nextend-select = [\"EFF101\"]  # adds the heuristic reports of EFF101 (on already)\n\n\
                  [[tool.heki.effect-boundaries]]\nname = \"app.lists without blocking calls\"\n\
                  scopes = [\"app.lists:*\"]\nforbid = [\"blocking\"]\n"
             )
@@ -772,7 +772,7 @@ fn rules_worth_enabling_follow_the_policy() {
     assert!(
         out.contains(
             "\npyproject.toml: keys to add or change\n  [tool.heki.lint]\n  extend-select = \
-             [\"EFF101\", \"EFF107\", \"MUT106\"]  # adds EFF101, EFF107, MUT106\n"
+             [\"EFF101\", \"EFF107\", \"MUT106\"]  # adds EFF107, MUT106, and the heuristic reports of EFF101 (on already)\n"
         ),
         "{out}"
     );

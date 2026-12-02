@@ -1209,13 +1209,17 @@ impl ProjectEnv {
     }
 }
 
-/// A file that could not be read or parsed (the CLI exits with 2 after its report).
+/// A file that could not be read or parsed. One that does not parse or decode is a report of
+/// its own ([`Self::diagnostic`]); the others fail the run (the CLI exits with 2 after its
+/// report).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileError {
     /// Keyed like [`ParsedFile::path`].
     pub path: PathBuf,
     /// The 1-based line and column of a syntax error.
     pub position: Option<(u32, u32)>,
+    /// The byte span of a syntax error.
+    pub span: Option<Span>,
     pub message: String,
     pub kind: FileErrorKind,
 }
@@ -1231,9 +1235,11 @@ pub enum FileErrorKind {
 }
 
 impl FileErrorKind {
-    /// Files `heki init` excludes: heki cannot analyze them, and no setting of the machine
-    /// changes that. An unreadable file may be readable on the next run.
-    pub fn is_excluded_by_init(self) -> bool {
+    /// A file that does not parse or decode: heki cannot analyze it, and no setting of the
+    /// machine changes that, so it is a report of its own ([`FileError::diagnostic`]), and
+    /// `heki init` may exclude it. An unreadable file may be readable on the next run: the run
+    /// failed there.
+    pub fn is_report(self) -> bool {
         matches!(self, Self::Syntax | Self::Undecodable)
     }
 }
@@ -1250,6 +1256,7 @@ impl FileError {
         Self {
             path: display_path(path),
             position: None,
+            span: None,
             message: cause.to_string(),
             kind,
         }
@@ -1261,6 +1268,7 @@ impl FileError {
         Self {
             path: display_path(path),
             position: Some(LineIndex::from_source(source).line_col(first.span.start)),
+            span: Some(first.span),
             message: format!("syntax error: {} ({} error(s))", first.message, errs.len()),
             kind: FileErrorKind::Syntax,
         }
@@ -1271,10 +1279,69 @@ impl FileError {
         Self {
             path: path.to_path_buf(),
             position: None,
+            span: None,
             message: "changed on disk while heki was fixing it; its fixes were not written"
                 .to_owned(),
             kind: FileErrorKind::ChangedWhileFixing,
         }
+    }
+
+    /// The report of a file that does not parse or decode: an exact error of no rule
+    /// ([`heki_env::problem::INVALID_SYNTAX`]), at the first syntax error, or at the start of a
+    /// file that is not text in its encoding, as Python sees both. A Ratchet baseline records it
+    /// by the file, so data kept broken on purpose can be recorded and a module that breaks
+    /// later is a new report. `None` for a file that cannot be read or changed while fixing:
+    /// the run failed there.
+    pub fn diagnostic(&self) -> Option<Diagnostic> {
+        let help = match self.kind {
+            FileErrorKind::Syntax => {
+                "fix the syntax error, or exclude the file with `extend-exclude`"
+            }
+            // Saved as UTF-8, a file still decodes as its encoding declaration says.
+            FileErrorKind::Undecodable => {
+                "save the file as UTF-8 text and change or remove an encoding declaration (`# -*- coding: ... -*-`) that names another encoding, or exclude the file with `extend-exclude`"
+            }
+            FileErrorKind::Unreadable | FileErrorKind::ChangedWhileFixing => return None,
+        };
+        let message = match self.kind {
+            FileErrorKind::Undecodable => {
+                format!("the file is not text in its encoding: {}", self.message)
+            }
+            _ => self.message.clone(),
+        };
+        let (line, column) = self.position.unwrap_or((1, 1));
+        let name = heki_env::problem::INVALID_SYNTAX;
+        Some(Diagnostic {
+            path: self.path.clone(),
+            line,
+            column,
+            span: self.span.unwrap_or(Span { start: 0, end: 0 }),
+            qualname: String::new(),
+            rule_code: name.to_owned(),
+            rule_slug: name.to_owned(),
+            target: String::new(),
+            severity: Severity::Error,
+            certainty: Certainty::Exact,
+            message,
+            help: Some(help.to_owned()),
+            evidence: None,
+            blocker: None,
+            related: Vec::new(),
+            contract_locations: Vec::new(),
+            fix: None,
+            sites: 1,
+            unresolved_sites: Vec::new(),
+            fold_key: None,
+            open_records: Vec::new(),
+            contracts: Vec::new(),
+            contract_entries: Vec::new(),
+            allowed_examples: Vec::new(),
+            group: false,
+            key_target: None,
+            key_module: None,
+            fails_run_by_config: false,
+            baseline_never: false,
+        })
     }
 
     /// `path:line:col: message` (`path: message` without a position), with the path written as
@@ -1506,6 +1573,16 @@ impl<T, C> Project<T, C> {
             let file = self.env.root.join(rel);
             walked.iter().any(|p| file.starts_with(p))
         }
+    }
+
+    /// The path a Ratchet baseline keys a report by ([`baseline_key`]): project-relative, for
+    /// the reports of the files that do not parse or decode too ([`FileError::diagnostic`]).
+    pub fn baseline_key(&self) -> impl Fn(&Path) -> String + '_ {
+        let files = baseline_key(&self.files);
+        let unparsed: FxHashMap<&Path, String> = (self.errors.iter())
+            .map(|e| (e.path.as_path(), rel_posix(&e.path, &self.env.root)))
+            .collect();
+        move |p: &Path| unparsed.get(p).cloned().unwrap_or_else(|| files(p))
     }
 
     /// The analyzed files a baseline entry or report is about: the file of a key, and for a
@@ -2025,6 +2102,8 @@ impl RulesRun<'_> {
             SUPPRESSION_WITHOUT_CODE => self.codes_required(),
             // Reported wherever a contract lists the decorator, whatever the rules that run.
             EXEMPTION_WITHOUT_REASON => true,
+            // Reported for every file the run reads, whatever the rules that run.
+            heki_env::problem::INVALID_SYNTAX => true,
             _ => find_rule(code)
                 .is_some_and(|r| crate::runs_on(self.selection, self.snapshot, r.code, rel_path)),
         }

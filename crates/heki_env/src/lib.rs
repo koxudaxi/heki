@@ -1088,7 +1088,7 @@ pub struct HekiConfig {
     /// ([`requires_python_lower_bound`]): the `target-version` default (read by the loaders,
     /// not a `[tool.heki]` key).
     #[serde(skip)]
-    pub requires_python: Option<PythonVersion>,
+    pub requires_python: Option<RequiresPython>,
     /// `project.name` of the project's `pyproject.toml` (read by the loaders, not a
     /// `[tool.heki]` key): the `<project-name>` source root of the detected layout.
     #[serde(skip)]
@@ -1451,7 +1451,7 @@ struct ProjectSection {
 }
 
 impl PyProjectWrapper {
-    fn requires_python(&self) -> Option<PythonVersion> {
+    fn requires_python(&self) -> Option<RequiresPython> {
         let spec = self.project.requires_python.as_ref()?.as_str()?;
         requires_python_lower_bound(spec)
     }
@@ -1530,13 +1530,34 @@ fn project_pyproject(
     Ok(wrapper.map(|wrapper| (wrapper, table)))
 }
 
+/// The Python version a `requires-python` specifier selects as the `target-version` default,
+/// and how it relates to the versions the specifier allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequiresPython {
+    pub version: PythonVersion,
+    pub fit: RequiresPythonFit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequiresPythonFit {
+    /// `version` is the oldest minor version the specifier allows.
+    Oldest,
+    /// The specifier allows older minor versions, which heki does not support, from the one
+    /// given (`None` when it sets no lower bound): `version` is the oldest supported one it
+    /// allows.
+    OlderUnsupported(Option<PythonVersion>),
+    /// The specifier allows no supported minor version: `version` is the supported one nearest
+    /// to those it allows.
+    Nearest,
+}
+
 /// The Python version a PEP 440 `requires-python` specifier selects: the oldest supported
 /// minor version (3.11–3.15) one of whose releases satisfies every clause (exclusions and
 /// patch-level bounds included: `>=3.11, !=3.11.*` selects 3.12). A specifier admitting only
 /// older or newer releases selects the nearest end (`>=3.9, <3.11` → 3.11, `>=3.16` → 3.15).
 /// `None` (the default version) when it cannot be parsed, admits nothing, or sets no lower
 /// bound and admits the default 3.12 (`<4`).
-pub fn requires_python_lower_bound(spec: &str) -> Option<PythonVersion> {
+pub fn requires_python_lower_bound(spec: &str) -> Option<RequiresPython> {
     let clauses = spec
         .split(',')
         .map(VersionClause::parse)
@@ -1568,19 +1589,29 @@ pub fn requires_python_lower_bound(spec: &str) -> Option<PythonVersion> {
     if !has_lower_bound && admits_minor(3, 12) {
         return None;
     }
-    if let Some(v) = supported
+    let (major, minor) = (2..=4u8)
+        .flat_map(|major| (0..=40u8).map(move |minor| (major, minor)))
+        .find(|&(major, minor)| admits_minor(major, minor))?;
+    let oldest = PythonVersion { major, minor };
+    if let Some(version) = supported
         .into_iter()
         .find(|v| admits_minor(v.major, v.minor))
     {
-        return Some(v);
+        let fit = if version == oldest {
+            RequiresPythonFit::Oldest
+        } else {
+            RequiresPythonFit::OlderUnsupported(has_lower_bound.then_some(oldest))
+        };
+        return Some(RequiresPython { version, fit });
     }
-    let oldest = (2..=4u8)
-        .flat_map(|major| (0..=40u8).map(move |minor| (major, minor)))
-        .find(|&(major, minor)| admits_minor(major, minor))?;
-    Some(if oldest < (3, 11) {
+    let version = if (major, minor) < (3, 11) {
         PythonVersion::PY311
     } else {
         PythonVersion::PY315
+    };
+    Some(RequiresPython {
+        version,
+        fit: RequiresPythonFit::Nearest,
     })
 }
 
@@ -1814,7 +1845,7 @@ impl HekiConfig {
             .target_version
             .as_deref()
             .and_then(PythonVersion::parse_tag)
-            .or(self.requires_python)
+            .or(self.requires_python.map(|r| r.version))
             .unwrap_or(PythonVersion::PY312);
         RuntimeProfile::from(ver)
     }
@@ -2084,7 +2115,35 @@ import-probes = "report"
             ("~=3", None),
             ("3.11", None),
         ] {
-            assert_eq!(requires_python_lower_bound(spec), expected, "{spec:?}");
+            assert_eq!(
+                requires_python_lower_bound(spec).map(|r| r.version),
+                expected,
+                "{spec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn requires_python_says_how_the_selected_version_fits() {
+        let v = |minor| PythonVersion { major: 3, minor };
+        for (spec, expected) in [
+            (">=3.11", RequiresPythonFit::Oldest),
+            (">=3.11, !=3.11.*", RequiresPythonFit::Oldest),
+            (">=3.10", RequiresPythonFit::OlderUnsupported(Some(v(10)))),
+            (">3.9.5", RequiresPythonFit::OlderUnsupported(Some(v(9)))),
+            (
+                ">=3.10, !=3.11.*",
+                RequiresPythonFit::OlderUnsupported(Some(v(10))),
+            ),
+            ("<3.12", RequiresPythonFit::OlderUnsupported(None)),
+            (">=3.9, <3.11", RequiresPythonFit::Nearest),
+            (">=3.16", RequiresPythonFit::Nearest),
+        ] {
+            assert_eq!(
+                requires_python_lower_bound(spec).map(|r| r.fit),
+                Some(expected),
+                "{spec:?}"
+            );
         }
     }
 

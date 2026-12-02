@@ -291,7 +291,8 @@ Two more cases stay quiet by design:
   path, every path known. A `put` on a queue heki cannot follow to where it is built is not
   reported.
 
-A file that cannot be read or does not parse is reported (exit code 2), and every other file is
+A file that does not parse or decode is reported (`invalid-syntax`, an exact error of no rule, as
+in Ruff), a file that cannot be read is an error of the run (exit code 2), and every other file is
 checked as usual. A file that does not parse cannot run either, so heki assumes nothing it would
 do: it calls nothing, defines no subclass, and patches no `builtins`. Its module still owns its
 name: `import requests` reaches a project's own `requests.py`, and while that file does not

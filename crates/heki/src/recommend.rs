@@ -9,6 +9,7 @@ use crate::check::{
     baseline_path, finish, read, selectors, shown_dir, shown_errors, shown_text,
     warn_files_not_analyzed,
 };
+use crate::progress::{Spinner, counted};
 use crate::{AnalysisArgs, OutputFormat, RecommendArgs, RecommendFocus, ReportFormat};
 use anyhow::Result;
 use heki_diagnostics::{RatchetBaseline, Stylesheet, unified_diff};
@@ -98,6 +99,10 @@ fn advise(args: &RecommendArgs, paths: &CommandPaths, analysis: Analysis) -> Res
     } = analysis;
     let errors = shown_errors(&project.errors);
     let root = shown_dir(&project.env.root);
+    let spinner = Spinner::start(format!(
+        "Analyzing {}",
+        counted(project.files.len(), "file")
+    ));
     let request = Request {
         root,
         project,
@@ -117,8 +122,10 @@ fn advise(args: &RecommendArgs, paths: &CommandPaths, analysis: Analysis) -> Res
             private_only: args.only_private,
         },
         surroundings,
+        phase: &|phase| spinner.phase(phase),
     };
     let Advice { report, edited, .. } = recommend(request)?;
+    drop(spinner);
     if args.diff {
         // A patch tool reads stdout: no color, and the summary on stderr.
         let stdout = (edited.iter())

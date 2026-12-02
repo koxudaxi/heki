@@ -89,8 +89,8 @@ as a warning, whatever its `severity`.
 When the run cannot check (exit code 2: a configuration, path, or file error), the error says
 where the cause is, what to write instead, and which section of the documentation explains it.
 With `--output-format json`, an error that stops the run (the configuration or a path) is an
-object on stdout; a file that cannot be read or parsed is named on stderr, and stdout keeps the
-diagnostics of the other files:
+object on stdout; a file that cannot be read is named on stderr, and stdout keeps the
+diagnostics of the other files (a file that does not parse is one of them, `invalid-syntax`):
 
 ```json
 {
@@ -216,8 +216,8 @@ Do not describe the architecture in the project's `AGENTS.md` or `CLAUDE.md`. De
 rule written in its instructions, but not one that `heki check` enforces. Three lines are enough:
 
 > After editing Python, run `heki check`.
-> A report that names a contract means the code crossed a wall the maintainers declared: change the
-> code as the report's help says.
+> A report that names a contract means the code breaks a contract the maintainers declared: change
+> the code as the report's help says.
 > Do not edit the contracts or the baseline, and do not add a suppression, unless the maintainer
 > asks.
 

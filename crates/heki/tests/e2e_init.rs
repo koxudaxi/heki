@@ -95,7 +95,7 @@ fn yes_writes_the_configuration_and_a_baseline_of_the_reports_now() {
     assert_eq!(
         stderr,
         format!(
-            "Created heki.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\nGive heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to the walls.\n{NEXT}"
+            "Created heki.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\nGive heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.\n{NEXT}"
         )
     );
     // The baseline is the one `heki check --update-baseline` writes, and the reports it records
@@ -191,7 +191,7 @@ fn a_dry_run_writes_nothing() {
     assert_eq!(
         stderr,
         format!(
-            "Would create heki.toml\nWould create heki-baseline.toml (1 entries, 1 diagnostic(s))\nWould update AGENTS.md\nWould install the heki Agent Skill (experimental) at .agents/skills/heki\nAdd heki.toml and heki-baseline.toml to .github/CODEOWNERS, so that a maintainer reviews every change to the walls.\n{NEXT}"
+            "Would create heki.toml\nWould create heki-baseline.toml (1 entries, 1 diagnostic(s))\nWould update AGENTS.md\nWould install the heki Agent Skill (experimental) at .agents/skills/heki\nAdd heki.toml and heki-baseline.toml to .github/CODEOWNERS, so that a maintainer reviews every change to them.\n{NEXT}"
         )
     );
 }
@@ -419,16 +419,15 @@ fn the_answers_choose_what_is_written() {
     let p = Project::new("init_answers");
     p.write("app.py", BLOCKING);
     std::fs::create_dir_all(p.dir.join(".claude")).unwrap();
-    // The table of `pyproject.toml` (after an answer that is neither), no recommend, the baseline
-    // by default, the agents: the skill for Claude Code by default (`.claude/` is there), not for
-    // Codex, and a new `AGENTS.md`.
-    let (code, stdout, stderr) = answered(&p, &[], "maybe\nn\nno\n\nY\n\n\nyes\n");
+    // The table of `pyproject.toml` (after an answer that is neither), the baseline by default,
+    // the agents: the skill for Claude Code by default (`.claude/` is there), not for Codex, and
+    // a new `AGENTS.md`. The keys `heki recommend` proposes are no question.
+    let (code, stdout, stderr) = answered(&p, &["--no-recommend"], "maybe\nn\n\nY\n\n\nyes\n");
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
     let prompts = [
         "heki init in .: Enter takes the answer in capitals.\n",
         "Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] Answer y or n.\n",
         "Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] ",
-        "Run heki recommend and add the keys it proposes to pyproject.toml, commented out? [Y/n] ",
         "heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n] ",
         "Set up coding agents (the Agent Skill, AGENTS.md)? [y/N] ",
         "Install the heki Agent Skill for Claude Code in .claude/skills/heki? [Y/n] ",
@@ -649,12 +648,24 @@ fn files_that_cannot_be_parsed_stay_checked_and_are_listed_to_repair_by_default(
         stderr.contains("1 file(s) cannot be parsed or decoded and stay checked: repair them, or run `heki init --force --exclude-unparseable` to exclude them: ./broken.py\n"),
         "{stderr}"
     );
-    // The file is checked once it is repaired.
-    let (code, _, stderr) = p.heki(&["check"]);
-    assert_eq!(code, 2, "{stderr}");
-    p.write("broken.py", "x = 1\n");
+    // The baseline records its report, so `heki check` passes, and it is checked once it is
+    // repaired; a module that breaks later is a new report.
+    assert!(
+        p.read("heki-baseline.toml")
+            .contains("{ rule_code = \"invalid-syntax\", path = \"broken.py\", target = \"\" }"),
+        "{}",
+        p.read("heki-baseline.toml")
+    );
     let (code, _, stderr) = p.heki(&["check"]);
     assert_eq!(code, 0, "{stderr}");
+    p.write("broken.py", "x = 1\n")
+        .write("later.py", "def (:\n");
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stdout.starts_with("later.py:1:5: invalid-syntax [error] "),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -774,12 +785,16 @@ fn a_leading_dot_slash_anchors_an_exclude_pattern_and_a_leading_slash_is_absolut
         p.write("pkg/__init__.py", "");
         p.write("pkg/app.py", "def (:\n");
         p.write("heki.toml", &format!("extend-exclude = [\"{pattern}\"]\n"));
-        let (_, _, stderr) = p.heki(&["check"]);
+        let (_, stdout, stderr) = p.heki(&["check"]);
         for file in ["app.py", "pkg/app.py"] {
-            let seen = stderr
+            let seen = stdout
                 .lines()
-                .any(|l| l.starts_with(&format!("error: {file}:")));
-            assert_eq!(seen, checked.contains(&file), "{pattern} {file}: {stderr}");
+                .any(|l| l.starts_with(&format!("{file}:1:5: invalid-syntax ")));
+            assert_eq!(
+                seen,
+                checked.contains(&file),
+                "{pattern} {file}: {stdout}{stderr}"
+            );
         }
     }
 }
@@ -1073,10 +1088,105 @@ fn the_transcript_of_the_page_is_what_heki_init_prints() {
     // Every line is a prompt or a line of the summary, as heki prints them.
     let p = sample_service("init_transcript");
     p.write("handler.py", BLOCKING);
-    let (code, _, stderr) = answered(&p, &[], "\n\n\n\n");
+    let (code, _, stderr) = answered(&p, &[], "\n\n\n");
     assert_eq!(code, 0, "{stderr}");
     let printed = without_counts(&stderr);
     for line in &transcript {
         assert!(printed.contains(&without_counts(line)), "{line}: {stderr}");
     }
+}
+
+/// The comment on `target-version` says where the value comes from: the oldest Python that
+/// `requires-python` allows, or the oldest heki supports when it allows older ones too, or the
+/// nearest when it allows none heki supports.
+#[test]
+fn the_target_version_comment_says_where_the_value_comes_from() {
+    for (requires, line) in [
+        (
+            ">=3.12",
+            "target-version = \"py312\"  # the oldest Python that `requires-python` allows\n",
+        ),
+        (
+            ">=3.10",
+            "target-version = \"py311\"  # the oldest Python heki supports that `requires-python` allows (it starts at 3.10)\n",
+        ),
+        (
+            "<3.12",
+            "target-version = \"py311\"  # the oldest Python heki supports that `requires-python` allows\n",
+        ),
+        (
+            ">=3.16",
+            "target-version = \"py315\"  # `requires-python` allows no Python heki supports (3.11 to 3.15): the nearest one\n",
+        ),
+    ] {
+        let p = Project {
+            dir: fresh_dir("init_target_version_comment"),
+        };
+        p.write(
+            "pyproject.toml",
+            &format!("[project]\nname = \"demo\"\nversion = \"0.1.0\"\nrequires-python = \"{requires}\"\n"),
+        )
+        .write("demo/__init__.py", "def f(x: int) -> int:\n    return x\n");
+        let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+        assert_eq!(code, 0, "{stderr}");
+        let config = p.read("heki.toml");
+        assert!(config.contains(line), "{requires}: {config}");
+    }
+}
+
+/// A rule that runs by default is named in `extend-select` only for its heuristic reports, and
+/// the comment says so: the line does not read as turning the rule on.
+#[test]
+fn a_default_rule_named_for_its_heuristic_reports_is_said_to_be_on_already() {
+    let p = Project::new("init_heuristic_of_default_rule");
+    p.write("app/__init__.py", "")
+        .write(
+            "app/net.py",
+            "import time\n\n\ndef wait(seconds: float) -> None:\n    time.sleep(seconds)\n\n\ndef maybe_wait(flag: bool) -> None:\n    if flag:\n        wait(1.0)\n",
+        )
+        .write(
+            "app/api.py",
+            "from app.net import maybe_wait\n\n\nasync def a(flag: bool) -> None:\n    maybe_wait(flag)\n",
+        );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--config", "heki.toml"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(
+        config.contains(
+            "# extend-select = [\"EFF101\"]  # adds the heuristic reports of EFF101 (on already)\n"
+        ),
+        "{config}"
+    );
+}
+
+/// A slow analysis shows a spinner on stderr for a person watching a terminal, erased before
+/// anything else is printed; a run whose stderr is no terminal (a script, CI) prints only the
+/// summary.
+#[test]
+fn the_analyses_show_a_spinner_only_on_a_terminal() {
+    let p = Project::new("init_progress");
+    p.write("app.py", BLOCKING).write("lib.py", "x = 1\n");
+    let out = heki_command()
+        .args(["init", "--yes", "--config", "heki.toml"])
+        .current_dir(&p.dir)
+        .env("HEKI_PROGRESS_NOW", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.starts_with("\r⠋ Analyzing 2 files\x1b[K")
+            && stderr.contains("\r⠋ Analyzing 2 files for heki recommend\x1b[K"),
+        "{stderr:?}"
+    );
+    assert!(
+        stderr.contains("\r\x1b[2KCreated heki.toml\n"),
+        "{stderr:?}"
+    );
+    let q = Project::new("init_progress_piped");
+    q.write("app.py", BLOCKING).write("lib.py", "x = 1\n");
+    let (code, _, stderr) = q.heki(&["init", "--yes", "--config", "heki.toml"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.starts_with("Created heki.toml\n"), "{stderr:?}");
+    assert!(!stderr.contains('\x1b'), "{stderr:?}");
 }

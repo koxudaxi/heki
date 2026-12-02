@@ -17,6 +17,7 @@ mod help;
 mod init;
 mod inspect;
 mod open_premises;
+mod progress;
 mod prompt;
 mod recommend;
 mod schemas;
@@ -552,19 +553,20 @@ struct RecommendArgs {
 #[derive(Debug, Args)]
 struct InitArgs {
     /// Take the default answer of every question the options leave open, without asking:
-    /// `heki.toml`, the keys `heki recommend` proposes commented out, and a baseline when `heki
-    /// check` reports something; the coding agents only as `--skill` and `--agents-md` say.
+    /// `heki.toml` and a baseline when `heki check` reports something; the coding agents only
+    /// as `--skill` and `--agents-md` say.
     #[arg(short, long)]
     yes: bool,
     /// Where the configuration goes: `heki.toml`, or the `[tool.heki]` table of `pyproject.toml`
     /// (the default when the project has that table).
     #[arg(long, value_name = "FILE", value_parser = [init::CONFIG_FILE, init::PYPROJECT])]
     config: Option<String>,
-    /// Run `heki recommend` and add the keys it proposes to the configuration, commented out:
-    /// `heki check` reports what it did before until you remove the `#` of a key.
+    /// Run `heki recommend` and add the keys it proposes to the configuration, commented out
+    /// (the default): `heki check` reports what it did before until you remove the `#` of a
+    /// key.
     #[arg(long, overrides_with = "no_recommend")]
     recommend: bool,
-    /// Do not run `heki recommend`.
+    /// Do not run `heki recommend`, which takes longer than `heki check` on a large project.
     #[arg(long, overrides_with = "recommend")]
     no_recommend: bool,
     /// When `heki check` reports something now, record it in the Ratchet baseline
@@ -576,7 +578,7 @@ struct InitArgs {
     no_baseline: bool,
     /// Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is
     /// broken on purpose. Without it `heki init` lists them as files to repair and keeps checking
-    /// them; `heki check` then ends with exit code 2 until they are repaired or excluded.
+    /// them: `heki check` reports each (`invalid-syntax`), and the baseline records the reports.
     #[arg(long)]
     exclude_unparseable: bool,
     /// Install the Agent Skill into the project for this coding agent, as `heki skill install`

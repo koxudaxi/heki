@@ -156,11 +156,53 @@ fn exit_codes_and_clean_runs() {
     assert_eq!(code, 0);
     assert!(stderr.contains("All checks passed"), "{stderr}");
 
+    // A file that does not parse is a report of its own, as in Ruff: it fails the run with 1.
     p.write("pkg/broken.py", "def f(:\n");
-    let (code, _, stderr) = p.heki(&[]);
-    assert_eq!(code, 2);
-    // Errors print the paths diagnostics print.
-    assert!(stderr.contains("error: pkg/broken.py:1:7: "), "{stderr}");
+    let (code, stdout, stderr) = p.heki(&[]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stdout.contains("pkg/broken.py:1:7: invalid-syntax [error] syntax error: "),
+        "{stdout}"
+    );
+    assert!(!stderr.contains("error:"), "{stderr}");
+    // A file that cannot be read fails the run itself.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        p.write("pkg/broken.py", "x = 1\n");
+        let locked = p.dir.join("pkg/broken.py");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // A process that reads every file anyway (root) cannot see the failure.
+        if std::fs::read(&locked).is_err() {
+            let (code, _, stderr) = p.heki(&["--no-cache"]);
+            assert_eq!(code, 2, "{stderr}");
+            assert!(
+                stderr.contains("error: pkg/broken.py: cannot read the file: "),
+                "{stderr}"
+            );
+            // GitHub output carries it as a notification of the run.
+            let (code, stdout, stderr) = p.heki(&["--no-cache", "--output-format", "github"]);
+            assert_eq!(code, 2, "{stderr}");
+            assert!(
+                stdout.contains("::error file=pkg/broken.py,title=heki::Permission denied"),
+                "{stdout}"
+            );
+            assert!(
+                stderr.contains("error: pkg/broken.py: cannot read the file: "),
+                "{stderr}"
+            );
+            // A baseline is not written without the reports of a file it cannot read.
+            let (code, _, stderr) =
+                p.heki(&["--no-cache", "--baseline", "b.toml", "--update-baseline"]);
+            assert_eq!(code, 2, "{stderr}");
+            assert!(
+                stderr.contains("baseline `b.toml` not written: 1 file(s) could not be analyzed"),
+                "{stderr}"
+            );
+            assert!(!p.dir.join("b.toml").exists());
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
 }
 
 /// Only a certain bug that can be critical stops a run by default: an exact report of an
@@ -667,19 +709,19 @@ fn github_output_never_lets_project_text_start_a_log_line() {
     );
     p.write("bad\n::error file=a.py::forged.py", "def f(:\n");
     let (code, stdout, stderr) = p.heki(&["--baseline", "b.toml", "--output-format", "github"]);
-    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(code, 1, "{stderr}");
     // The syntax error is one annotation, with the forged text of its path escaped inside it.
     assert_eq!(stdout.lines().count(), 1, "{stdout}");
     assert!(
-        stdout.starts_with(
-            "::error file=bad%0A%3A%3Aerror file=a.py%3A%3Aforged.py,line=1,col=7,title=heki::syntax error"
-        ),
+        stdout.starts_with("::error file=bad%0A%3A%3Aerror file=a.py%3A%3Aforged.py,line=1,col=7,")
+            && stdout.contains("::syntax error"),
         "{stdout}"
     );
-    // The stale entry's note and the syntax error's header both stay on one line each.
+    // The stale entry's note and the regression's note both stay on one line each.
     assert!(stderr.lines().all(|l| !l.starts_with("::")), "{stderr}");
     assert!(
-        stderr.contains("\nerror: bad%0A::error file=a.py::forged.py:1:7: syntax error"),
+        stderr
+            .contains("\nnote: baseline entry bad%0A::error file=a.py::forged.py:: invalid-syntax"),
         "{stderr}"
     );
     assert!(
@@ -983,14 +1025,39 @@ fn baselines_and_snapshots_are_kept_when_a_file_fails_to_parse() {
     assert!(snapshot(&["--write"]).status.success());
     let read = |f: &str| std::fs::read_to_string(p.dir.join(f)).unwrap();
     let (baseline, snap) = (read("b.toml"), read(".heki-summary-snapshot.json"));
-    // A syntax error drops both files from the run: writing the rest would forget them.
+    // A syntax error drops both files from the analysis. Their reports are new: the baseline,
+    // which only shrinks, refuses them and stays as it is. The snapshot is not written, since
+    // writing the rest would forget them.
     p.write("a.py", "def f(:\n").write("b.py", "def f(:\n");
     let (code, _, stderr) = p.heki(&update);
-    assert_eq!(code, 2);
+    assert_eq!(code, 1, "{stderr}");
     assert!(
-        stderr.contains("error: baseline `b.toml` not written: 2 file(s) could not be analyzed"),
+        stderr.contains("not updated: 2 entry(ies) grew"),
         "{stderr}"
     );
+    assert_eq!(read("b.toml"), baseline);
+    // With an entry that holds the report of a file that does not parse, an update keeps the
+    // file's other entries: a run that reads the file decides them.
+    let with_report = baseline.replace(
+        "entries = [\n",
+        "entries = [\n  { rule_code = \"invalid-syntax\", path = \"a.py\", target = \"\" },\n",
+    );
+    p.write("b.py", "def f(x):\n    x.append(1)\n")
+        .write("b.toml", &with_report);
+    let (code, _, stderr) = p.heki(&["--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("can shrink"), "{stderr}");
+    let (code, _, stderr) = p.heki(&update);
+    assert_eq!(code, 0, "{stderr}");
+    let rewritten = read("b.toml");
+    for line in with_report.lines().filter(|l| l.starts_with("  {")) {
+        assert!(rewritten.contains(line), "{line}\n{rewritten}");
+    }
+    p.write("a.py", BLOCKING);
+    assert_eq!(p.heki(&["--baseline", "b.toml"]).0, 0);
+    p.write("b.toml", &baseline)
+        .write("a.py", "def f(:\n")
+        .write("b.py", "def f(:\n");
     let out = snapshot(&["--write"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
@@ -1001,6 +1068,50 @@ fn baselines_and_snapshots_are_kept_when_a_file_fails_to_parse() {
         (read("b.toml"), read(".heki-summary-snapshot.json")),
         (baseline, snap)
     );
+}
+
+#[test]
+fn a_group_entry_waits_for_a_module_that_does_not_parse() {
+    let p = Project::new("keep_group_on_errors");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP101\"]\nreport-unused-suppressions = true\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/a.py", "from pkg import b\n")
+    .write("pkg/b.py", "from pkg import a\n");
+    let check = ["--baseline", "b.toml"];
+    let update = ["--baseline", "b.toml", "--update-baseline"];
+    let (code, _, stderr) = p.heki(&update);
+    assert_eq!(code, 0, "{stderr}");
+    let read = || std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
+    let group = "  { rule_code = \"IMP101\", target = \"pkg.a, pkg.b\", heuristic = 1 },\n";
+    assert!(read().contains(group), "{}", read());
+    // With `pkg/b.py` broken the run sees no cycle. An entry holds the file's report, and the
+    // group entry waits for a run that reads the file: no note, no unused entry, and an update
+    // keeps it.
+    let with_report = read().replace(
+        "entries = [\n",
+        "entries = [\n  { rule_code = \"invalid-syntax\", path = \"pkg/b.py\", target = \"\" },\n",
+    );
+    p.write("b.toml", &with_report)
+        .write("pkg/b.py", "def f(:\n");
+    let (code, _, stderr) = p.heki(&check);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("baseline entry"), "{stderr}");
+    let (code, _, stderr) = p.heki(&update);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(read().contains(group), "{}", read());
+    // Repaired, the cycle is the entry's again, and only the entry of the report goes.
+    p.write("pkg/b.py", "from pkg import a\n");
+    let (code, _, stderr) = p.heki(&update);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        read().contains(group) && !read().contains("invalid-syntax"),
+        "{}",
+        read()
+    );
+    assert_eq!(p.heki(&check).0, 0);
 }
 
 /// An `async def` with `n` blocking calls on lines of their own (from line 4).
@@ -1466,16 +1577,12 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
         "{stderr}"
     );
     assert!(stderr.contains(not_shown), "{stderr}");
-    // A touched file that does not parse is analyzed: its error is reported, and fails the run.
+    // A touched file that does not parse is reported, and the report fails the run.
     p.write("app/broken.py", "def f(:\n");
     let (code, shown, stderr) = concise(&["app/broken.py"]);
-    assert_eq!((code, shown.as_str()), (2, ""), "{stderr}");
+    assert_eq!((code, shown.as_str()), (1, "app/broken.py:1:7"), "{stderr}");
     assert!(
-        stderr.contains("app/broken.py:1:7: syntax error"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("Found 0 diagnostic(s) for 1 touched file(s) (4 file(s) analyzed); 1 file(s) could not be analyzed."),
+        stderr.contains("Found 1 diagnostic(s) for 1 touched file(s) (4 file(s) analyzed)."),
         "{stderr}"
     );
     assert!(!stderr.contains("warning:"), "{stderr}");
@@ -2046,12 +2153,12 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
     assert!(stderr.contains(note), "{stderr}");
     assert!(!stderr.contains("error:"), "{stderr}");
-    // A given file that does not parse fails the run; the other one is a note.
-    let (code, _, stderr) = p.heki(&["src/p/a.py", "tests/data/bad1.py"]);
-    assert_eq!(code, 2, "{stderr}");
+    // A given file that does not parse is reported, and fails the run; the other one is a note.
+    let (code, stdout, stderr) = p.heki(&["src/p/a.py", "tests/data/bad1.py"]);
+    assert_eq!(code, 1, "{stderr}");
     assert!(
-        stderr.contains("error: tests/data/bad1.py:1:7: syntax error"),
-        "{stderr}"
+        stdout.contains("tests/data/bad1.py:1:7: invalid-syntax [error] syntax error"),
+        "{stdout}"
     );
     assert!(
         stderr.contains(
@@ -2060,23 +2167,23 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("Found 0 diagnostic(s) for 2 touched file(s) (2 file(s) analyzed); 1 file(s) could not be analyzed."),
+        stderr.contains("Found 1 diagnostic(s) for 2 touched file(s) (2 file(s) analyzed)."),
         "{stderr}"
     );
     // Directories: every file below them is asked for.
     for dirs in [&["."][..], &["src", "tests"]] {
-        let (code, _, stderr) = p.heki(dirs);
-        assert_eq!(code, 2, "{dirs:?}: {stderr}");
+        let (code, stdout, stderr) = p.heki(dirs);
+        assert_eq!(code, 1, "{dirs:?}: {stderr}");
         assert!(!stderr.contains("All checks passed"), "{dirs:?}: {stderr}");
         assert!(!stderr.contains("note: 2 file(s)"), "{dirs:?}: {stderr}");
         assert!(
-            stderr.contains("Found 0 diagnostic(s) in 2 file(s); 2 file(s) could not be analyzed."),
+            stderr.contains("Found 2 diagnostic(s) in 4 file(s)."),
             "{dirs:?}: {stderr}"
         );
         assert_eq!(
-            stderr.matches("error: tests/data/").count(),
+            stdout.matches(": invalid-syntax [error] ").count(),
             2,
-            "{dirs:?}: {stderr}"
+            "{dirs:?}: {stdout}"
         );
     }
     let (code, _, stderr) = p.heki(&["src"]);
@@ -2098,42 +2205,68 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
     );
 }
 
+/// A file that does not parse or decode is a report of its own in every format (`invalid-syntax`,
+/// an exact error of no rule, as Ruff and ty name it): the other files are checked, and the run
+/// fails with 1, as for any exact error.
 #[test]
-fn a_run_of_everything_ends_with_the_way_out_of_files_that_do_not_parse() {
-    let p = Project::new("fixture_errors_way_out");
+fn files_that_do_not_parse_or_decode_are_reports_in_every_format() {
+    let p = Project::new("fixture_errors_reports");
     p.write("src/p/__init__.py", "")
         .write("src/p/a.py", "def f():\n    return 1\n")
-        .write("tests/data/bad1.py", "def f(:\n")
-        .write("tests/data/bad2.py", "x = = 1\n");
-    let line = "2 file(s) could not be parsed or decoded; repair them, run `heki init --exclude-unparseable` to exclude them in a project without a configuration, or add them to `extend-exclude`";
-    for format in ["full", "concise", "json"] {
+        .write("tests/data/bad1.py", "def f(:\n");
+    std::fs::write(p.dir.join("tests/data/bad2.py"), b"x = '\xff'\n").unwrap();
+    for format in ["full", "concise", "json", "github", "sarif"] {
         let (code, stdout, stderr) = p.heki(&["--output-format", format]);
-        assert_eq!(code, 2, "{format}: {stderr}");
-        assert_eq!(stderr.lines().last(), Some(line), "{format}: {stderr}");
-        assert!(stderr.contains("error: tests/data/bad1.py:1:7"), "{stderr}");
-        if format == "json" {
-            assert_eq!(stdout.trim(), "[]", "{stdout}");
-        }
-    }
-    // A run over named files, and `--touched`, keep their own behaviour.
-    for args in [&["src/p/a.py"][..], &["--touched", "src/p/a.py"]] {
-        let (_, _, stderr) = p.heki(args);
+        assert_eq!(code, 1, "{format}: {stderr}");
+        assert!(!stderr.contains("error:"), "{format}: {stderr}");
+        assert!(stdout.contains("invalid-syntax"), "{format}: {stdout}");
+        assert!(stdout.contains("tests/data/bad2.py"), "{format}: {stdout}");
+        assert!(stdout.contains("tests/data/bad1.py"), "{format}: {stdout}");
         assert!(
-            !stderr.contains("could not be parsed or decoded"),
-            "{args:?}: {stderr}"
+            stdout.contains("not text in its encoding"),
+            "{format}: {stdout}"
         );
     }
-    // A file that does not decode is counted with them.
-    let q = Project::new("fixture_errors_way_out_undecodable");
-    q.write("a.py", "x = 1\n").write("bad.py", "def f(:\n");
-    std::fs::write(q.dir.join("b.py"), b"x = '\xff'\n").unwrap();
-    let (code, _, stderr) = q.heki(&[]);
-    assert_eq!(code, 2, "{stderr}");
+    let (_, _, stderr) = p.heki(&[]);
     assert!(
-        stderr.contains("error: b.py: cannot read the file"),
+        stderr.contains("Found 2 diagnostic(s) in 4 file(s)."),
         "{stderr}"
     );
-    assert_eq!(stderr.lines().last(), Some(line), "{stderr}");
+    // No rule makes it: its page is the one on the files heki checks.
+    assert!(
+        stderr.contains(
+            "invalid-syntax: https://heki.koxudaxi.dev/configuration/#which-files-are-checked"
+        ),
+        "{stderr}"
+    );
+    let (_, sarif, _) = p.heki(&["--output-format", "sarif"]);
+    assert!(
+        sarif.contains(
+            "\"helpUri\": \"https://heki.koxudaxi.dev/configuration/#which-files-are-checked\""
+        ),
+        "{sarif}"
+    );
+    // `--diff` has no fix for them: it tells of them, and fails no preview.
+    let (code, diff, stderr) = p.heki(&["--diff"]);
+    assert_eq!((code, diff.as_str()), (0, ""), "{stderr}");
+    assert!(
+        stderr.contains("error: tests/data/bad1.py:1:7: syntax error"),
+        "{stderr}"
+    );
+    // A per-file ignore of every rule leaves them: no rule reports them.
+    p.write(
+        "heki.toml",
+        "[lint.per-file-ignores]\n\"tests/**\" = [\"ALL\"]\n",
+    );
+    assert_eq!(p.heki(&[]).0, 1);
+    // Excluded, they are not checked.
+    p.write("heki.toml", "extend-exclude = [\"tests/data\"]\n");
+    let (code, _, stderr) = p.heki(&[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("All checks passed (2 file(s))."),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -2245,3 +2378,70 @@ const WRITTEN: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "\""
 );
+
+/// The note on the heuristic reports a run withholds counts them as `--heuristic` prints them:
+/// the call sites of one blocking root cause past the folding threshold are one report.
+#[test]
+fn the_withheld_count_is_what_the_heuristic_run_prints() {
+    let p = Project::new("withheld_folded");
+    let calls = "    maybe_wait(flag)\n".repeat(12);
+    p.write("app/__init__.py", "")
+        .write(
+            "app/net.py",
+            "import time\n\n\ndef wait(seconds: float) -> None:\n    time.sleep(seconds)\n\n\ndef maybe_wait(flag: bool) -> None:\n    if flag:\n        wait(1.0)\n",
+        )
+        .write(
+            "app/api.py",
+            &format!("from app.net import maybe_wait\n\n\nasync def h(flag: bool) -> None:\n{calls}"),
+        );
+    let (code, _, stderr) = p.plain(&[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("and 1 heuristic report(s) are not shown;"),
+        "{stderr}"
+    );
+    let (_, stdout, stderr) = p.heki(&[]);
+    assert!(
+        stderr.contains("Found 1 diagnostic(s) in 3 file(s)."),
+        "{stderr}"
+    );
+    assert!(stdout.contains("(+11 more async call sites"), "{stdout}");
+}
+
+/// A slow analysis shows a spinner on stderr for a person watching a terminal, erased before the
+/// report's summary; stdout, which other tools read, never holds it, and a run whose stderr is no
+/// terminal shows none.
+#[test]
+fn a_spinner_shows_only_on_stderr_and_only_on_a_terminal() {
+    let p = Project::new("spinner");
+    p.write("a.py", "x = 1\n").write("b.py", "y = 2\n");
+    let mut cmd = common::heki_command();
+    cmd.args(["check", "--no-cache", "--output-format", "json"])
+        .current_dir(&p.dir)
+        .env("HEKI_PROGRESS_NOW", "1");
+    let (code, stdout, stderr) = outcome(cmd);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout.trim(), "[]");
+    assert!(
+        stderr.starts_with("\r⠋ Analyzing 2 files\x1b[K"),
+        "{stderr:?}"
+    );
+    let (_, stdout, stderr) = p.plain(&["--no-cache", "--output-format", "json"]);
+    assert_eq!(stdout.trim(), "[]");
+    assert!(!stderr.contains('\x1b'), "{stderr:?}");
+    // `heki snapshot` and `heki recommend` show one too.
+    for args in [&["snapshot"][..], &["recommend"]] {
+        let out = common::heki_command()
+            .args(args)
+            .current_dir(&p.dir)
+            .env("HEKI_PROGRESS_NOW", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.starts_with("\r⠋ Analyzing 2 files\x1b[K"),
+            "{args:?}: {stderr:?}"
+        );
+        assert!(stderr.contains("\r\x1b[2K"), "{args:?}: {stderr:?}");
+    }
+}

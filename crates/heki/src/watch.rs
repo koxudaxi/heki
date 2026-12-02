@@ -282,14 +282,17 @@ struct Report {
 impl Report {
     /// Everything a freshly loaded workspace reports.
     fn of(ws: &mut Workspace, errors: Vec<FileError>) -> Self {
-        let (diags, more) = ws.diagnose_all(&RunTexts::new(&Source::read_text));
+        let (mut diags, more) = ws.diagnose_all(&RunTexts::new(&Source::read_text));
+        // A file that does not parse or decode is a report of its own, as for `heki check`.
+        let (reports, errors): (Vec<FileError>, Vec<FileError>) = (errors.into_iter())
+            .chain(more)
+            .partition(|e| e.kind.is_report());
+        for e in reports {
+            diags.insert(e.path.clone(), ws.file_report(&e));
+        }
         Self {
             diags,
-            errors: errors
-                .into_iter()
-                .chain(more)
-                .map(|e| (e.path.clone(), e))
-                .collect(),
+            errors: errors.into_iter().map(|e| (e.path.clone(), e)).collect(),
             failure: None,
         }
     }
@@ -301,25 +304,30 @@ impl Report {
         }
     }
 
-    /// Keep the latest result of one re-analyzed file: its diagnostics, or none when it does
-    /// not parse or check (the error is reported) or left the project (`None`).
+    /// Keep the latest result of one re-analyzed file: its diagnostics (the report of a file
+    /// that does not parse among them), or none when it left the project (`None`).
     fn record(&mut self, path: &Path, outcome: Option<EditOutcome>) {
         self.errors.remove(path);
         match outcome {
-            Some(EditOutcome {
-                diagnostics,
-                error: None,
-                ..
-            }) => {
-                self.diags.insert(path.to_path_buf(), diagnostics);
-            }
-            Some(EditOutcome { error: Some(e), .. }) => {
-                self.diags.remove(path);
-                self.errors.insert(path.to_path_buf(), e);
+            Some(outcome) => {
+                self.diags.insert(path.to_path_buf(), outcome.diagnostics);
             }
             None => {
                 self.diags.remove(path);
             }
+        }
+    }
+
+    /// Keep what a file that could not be read gives: the report of one that is not text in its
+    /// encoding, as `heki check` shows it, or the error of the read.
+    fn record_unreadable(&mut self, ws: &Workspace, path: &Path, error: &FileError) {
+        if error.kind.is_report() {
+            // The file reads now: an earlier failure to read it is over.
+            self.errors.remove(path);
+            self.diags.insert(path.to_path_buf(), ws.file_report(error));
+        } else {
+            self.diags.remove(path);
+            self.errors.insert(path.to_path_buf(), error.clone());
         }
     }
 
@@ -361,8 +369,7 @@ impl Report {
                 // re-analyzed.
                 affected.remove(p);
                 affected.extend(ws.unreadable(p, &texts));
-                self.diags.remove(p);
-                self.errors.insert(p.clone(), FileError::unreadable(p, &e));
+                self.record_unreadable(ws, p, &FileError::unreadable(p, &e));
             }
         }
         for (p, out) in ws.refresh_all(affected, &Source::read, &texts) {

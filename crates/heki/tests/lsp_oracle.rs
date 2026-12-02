@@ -15256,25 +15256,62 @@ fn each_workspace_folder_shows_what_heki_check_finds_there() {
         lsp.latest[&format!("{a_root}pkg/api.py")],
         Vec::<Value>::new()
     );
+    // A module that does not parse, and one in an encoding heki does not read, are reports of
+    // their own in the folder that has them.
+    let broken = "def helper(:\n";
+    a.write("pkg/util.py", broken);
+    let u = format!("{a_root}pkg/util.py");
+    lsp.change(&u, 3, broken);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": u}, "text": broken}),
+    );
+    let (b, b_root) = &folders[1];
+    b.write("pkg/legacy.py", "# -*- coding: cp1252 -*-\nx = 1\n");
+    lsp.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": format!("{b_root}pkg/legacy.py"), "type": 1}]}),
+    );
+    out.extend(folder_differences(
+        &mut lsp,
+        &folders,
+        "a module of each folder cannot be analyzed",
+    ));
+    let codes = |lsp: &Lsp, file: String| -> Vec<Value> {
+        lsp.latest[&file]
+            .iter()
+            .map(|d| d["code"].clone())
+            .collect()
+    };
+    assert_eq!(
+        codes(&lsp, format!("{a_root}pkg/util.py")),
+        ["invalid-syntax"]
+    );
+    assert_eq!(
+        codes(&lsp, format!("{b_root}pkg/legacy.py")),
+        ["invalid-syntax"]
+    );
     // Without its folder, a file belongs to no project and shows nothing; back, it shows what
     // `heki check` finds again.
-    let (b, b_root) = &folders[1];
     let folder_b = json!([{"uri": uri(&b.dir), "name": "b"}]);
     lsp.notify(
         "workspace/didChangeWorkspaceFolders",
         json!({"event": {"added": [], "removed": folder_b}}),
     );
     lsp.settle();
-    assert_eq!(
-        lsp.latest[&format!("{b_root}pkg/api.py")],
-        Vec::<Value>::new()
-    );
+    for file in ["pkg/api.py", "pkg/legacy.py"] {
+        assert_eq!(lsp.latest[&format!("{b_root}{file}")], Vec::<Value>::new());
+    }
     lsp.notify(
         "workspace/didChangeWorkspaceFolders",
         json!({"event": {"added": folder_b, "removed": []}}),
     );
     out.extend(folder_differences(&mut lsp, &folders, "folder 1 is back"));
     assert!(!lsp.latest[&format!("{b_root}pkg/api.py")].is_empty());
+    assert_eq!(
+        codes(&lsp, format!("{b_root}pkg/legacy.py")),
+        ["invalid-syntax"]
+    );
     lsp.stop(true);
     assert!(out.is_empty(), "{}", out.join("\n"));
 }

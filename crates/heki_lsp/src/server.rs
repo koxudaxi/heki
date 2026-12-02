@@ -31,7 +31,7 @@ use heki_ast::LineIndex;
 use heki_diagnostics::Diagnostic;
 use heki_effect::ModuleLayout;
 use heki_env::Explain as _;
-use heki_rules::project::{Facts, IGNORE_FILES, ProjectOptions, canonical, find_root};
+use heki_rules::project::{Facts, FileError, IGNORE_FILES, ProjectOptions, canonical, find_root};
 use heki_rules::{FileText, RunTexts};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
@@ -300,9 +300,9 @@ impl State {
 
     /// Index folder `i` (again, when its configuration or an ignore file changed), then publish
     /// the diagnostics of the files it showed or has now: open documents, files published
-    /// before, and, when it is indexed again, every file that entered its project (as a created
-    /// file's are). Returns the number of indexed files (`None`: the configuration is invalid;
-    /// nothing in the folder is analyzed).
+    /// before, the files that do not parse or decode, and, when it is indexed again, every file
+    /// that entered its project (as a created file's are). Returns the number of indexed files
+    /// (`None`: the configuration is invalid; nothing in the folder is analyzed).
     fn load(&mut self, i: usize) -> (Vec<Publish>, Vec<String>, Option<usize>) {
         let shown_before: BTreeSet<PathBuf> = (self.shown_files())
             .filter(|p| owner(&self.folders, p) == Some(i))
@@ -342,10 +342,20 @@ impl State {
         let folder = &mut self.folders[i];
         folder.included = folder.included_config_files();
         folder.pending.clear();
-        let (workspace, errors) = match loaded {
+        let (workspace, errors, reported) = match loaded {
             Ok((ws, errors)) => {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
-                (Some(ws), errors.iter().map(ToString::to_string).collect())
+                // A file that does not parse or decode is a report of its own
+                // (`Workspace::diagnose`), published with the others: only a failed read is
+                // logged.
+                let (reported, failed): (Vec<FileError>, Vec<FileError>) =
+                    errors.into_iter().partition(|e| e.kind.is_report());
+                let reported = reported.into_iter().map(|e| e.path).collect();
+                (
+                    Some(ws),
+                    failed.iter().map(ToString::to_string).collect(),
+                    reported,
+                )
             }
             Err(e) => {
                 folder.baseline = e.baseline_path();
@@ -356,7 +366,7 @@ impl State {
                     &heki_diagnostics::Stylesheet::plain(),
                     &heki_diagnostics::file_line,
                 );
-                (None, vec![text.trim_end().to_owned()])
+                (None, vec![text.trim_end().to_owned()], Vec::new())
             }
         };
         let indexed = workspace.as_ref().map(|ws| ws.stats().indexed_files);
@@ -370,6 +380,10 @@ impl State {
         self.folders[i].workspace = workspace;
         let mut files = shown_before;
         files.extend(entered);
+        let reported: Vec<PathBuf> = (reported.into_iter())
+            .filter(|p| owner(&self.folders, p) == Some(i))
+            .collect();
+        files.extend(reported);
         let now_shown: Vec<PathBuf> = (self.shown_files())
             .filter(|p| owner(&self.folders, p).is_none_or(|o| o == i))
             .cloned()
@@ -379,16 +393,19 @@ impl State {
     }
 
     /// Publish the diagnostics of `files` from the folder each shows ([`owner`]), checked
-    /// against its index as it is; a file no folder has shows none.
+    /// against its index as it is (a file that is not text in its encoding has its report); a
+    /// file no folder has shows none.
     fn republish(&mut self, files: BTreeSet<PathBuf>) -> Vec<Publish> {
         let read = run_reader(&self.docs, &self.deleted);
         let texts = RunTexts::new(&read);
         let mut pubs = Vec::new();
         for p in files {
             let ws = owner(&self.folders, &p).and_then(|o| self.folders[o].workspace.as_mut());
-            let diags = (ws.zip(texts.get(&p)))
-                .map(|(ws, file)| ws.diagnose(&p, &file.text, &texts).unwrap_or_default())
-                .unwrap_or_default();
+            let diags = match (ws, texts.get(&p)) {
+                (Some(ws), Some(file)) => ws.diagnose(&p, &file.text, &texts),
+                (Some(ws), None) => file_report(ws, &p, &source_of(&self.docs, &self.deleted, &p)),
+                (None, _) => Vec::new(),
+            };
             pubs.extend(publish(&mut self.diags, &self.docs, &texts, &p, diags));
         }
         pubs
@@ -396,18 +413,13 @@ impl State {
 
     /// Re-analyze one document (or saved file) in every folder whose project has it, and queue
     /// the files it affects there.
-    fn reanalyze(&mut self, path: &Path, text: &str) -> (Option<Publish>, Option<String>) {
+    fn reanalyze(&mut self, path: &Path, text: &str) -> Option<Publish> {
         self.reanalyze_except(path, text, &[])
     }
 
     /// [`Self::reanalyze`] in the folders other than `loaded`, which were just loaded with the
     /// text and showed it.
-    fn reanalyze_except(
-        &mut self,
-        path: &Path,
-        text: &str,
-        loaded: &[usize],
-    ) -> (Option<Publish>, Option<String>) {
+    fn reanalyze_except(&mut self, path: &Path, text: &str, loaded: &[usize]) -> Option<Publish> {
         let read = run_reader(&self.docs, &self.deleted);
         let texts = RunTexts::new(&read);
         let shows = owner(&self.folders, path);
@@ -424,28 +436,24 @@ impl State {
             folder.pending.remove(path);
             folder.pending.extend(outcome.affected);
             if shows == Some(i) {
-                shown = Some((outcome.diagnostics, outcome.error));
+                shown = Some(outcome.diagnostics);
             }
         }
         match shown {
-            Some((diags, error)) => (
-                publish(&mut self.diags, &self.docs, &texts, path, diags),
-                error.as_ref().map(ToString::to_string),
-            ),
+            Some(diags) => publish(&mut self.diags, &self.docs, &texts, path, diags),
             // No folder has the file: once one is loaded, it shows nothing.
-            None if shows.is_none() && self.folders.iter().any(|f| f.workspace.is_some()) => (
-                publish(&mut self.diags, &self.docs, &texts, path, Vec::new()),
-                None,
-            ),
-            None => (None, None),
+            None if shows.is_none() && self.folders.iter().any(|f| f.workspace.is_some()) => {
+                publish(&mut self.diags, &self.docs, &texts, path, Vec::new())
+            }
+            None => None,
         }
     }
 
     /// Re-analyze every queued file and, in turn, what those re-analyses affect, in each
     /// folder; a queued file that is neither open nor readable has no diagnostics
     /// (`State::source_of`). A file shows what the folder it belongs to found ([`owner`]).
-    fn flush_pending(&mut self) -> (Vec<Publish>, Vec<String>) {
-        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+    fn flush_pending(&mut self) -> Vec<Publish> {
+        let mut pubs = Vec::new();
         let (docs, deleted) = (&self.docs, &self.deleted);
         let read = run_reader(docs, deleted);
         let texts = RunTexts::new(&read);
@@ -463,7 +471,6 @@ impl State {
                 }
                 match outcome {
                     Some(outcome) => {
-                        errors.extend(outcome.error.as_ref().map(ToString::to_string));
                         pubs.extend(publish(
                             &mut self.diags,
                             docs,
@@ -476,7 +483,7 @@ impl State {
                 }
             }
         }
-        (pubs, errors)
+        pubs
     }
 
     /// A document was saved: the folders whose module layout the save switched are loaded
@@ -494,12 +501,8 @@ impl State {
         let Some(text) = self.text_of(path) else {
             return (pubs, errors);
         };
-        let (p, e) = self.reanalyze_except(path, &text, &loaded);
-        pubs.extend(p);
-        errors.extend(e);
-        let (more, more_errors) = self.flush_pending();
-        pubs.extend(more);
-        errors.extend(more_errors);
+        pubs.extend(self.reanalyze_except(path, &text, &loaded));
+        pubs.extend(self.flush_pending());
         (pubs, errors)
     }
 
@@ -549,14 +552,16 @@ impl State {
                 continue;
             }
             match self.source_of(&path) {
-                Source::Text(text) => {
-                    let (p, e) = self.reanalyze_except(&path, &text, &loaded);
-                    pubs.extend(p);
-                    errors.extend(e);
-                }
+                Source::Text(text) => pubs.extend(self.reanalyze_except(&path, &text, &loaded)),
                 gone_or_unreadable => {
                     let read = run_reader(&self.docs, &self.deleted);
                     let texts = RunTexts::new(&read);
+                    // A file that is not text in its encoding keeps its report, as in
+                    // `heki check`, from the folder that shows it.
+                    let report = (owner(&self.folders, &path))
+                        .and_then(|o| self.folders[o].workspace.as_ref())
+                        .map(|ws| file_report(ws, &path, &gone_or_unreadable))
+                        .unwrap_or_default();
                     for i in folders {
                         let folder = &mut self.folders[i];
                         let ws = folder.workspace.as_mut().expect("it accepts the file");
@@ -568,13 +573,15 @@ impl State {
                         folder.pending.extend(affected);
                         folder.pending.remove(&path);
                     }
-                    pubs.extend(clear(&mut self.diags, &self.docs, &path));
+                    pubs.extend(if report.is_empty() {
+                        clear(&mut self.diags, &self.docs, &path)
+                    } else {
+                        publish(&mut self.diags, &self.docs, &texts, &path, report)
+                    });
                 }
             }
         }
-        let (more, more_errors) = self.flush_pending();
-        pubs.extend(more);
-        errors.extend(more_errors);
+        pubs.extend(self.flush_pending());
         (pubs, errors)
     }
 
@@ -649,16 +656,20 @@ impl State {
     /// still waiting for its debounced analysis), the index forgets it: the file is re-analyzed
     /// from the disk, stays a module heki knows nothing about when the disk text cannot be
     /// read, or leaves the project when it is not on the disk or a Deleted event reported it,
-    /// and so is everything that affects. The document's diagnostics leave with it.
-    fn closed(&mut self, path: &Path, uri: Url, was_open: bool) -> (Vec<Publish>, Vec<String>) {
-        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+    /// and so is everything that affects. The document's diagnostics leave with it, except the
+    /// report of a disk text that is not text in its encoding, which `heki check` shows too.
+    fn closed(&mut self, path: &Path, uri: Url, was_open: bool) -> Vec<Publish> {
+        let mut pubs = Vec::new();
         let disk = self.source_of(path);
-        let shows = owner(&self.folders, path);
+        let report = (owner(&self.folders, path))
+            .and_then(|o| self.folders[o].workspace.as_ref())
+            .map(|ws| file_report(ws, path, &disk))
+            .unwrap_or_default();
         let mut queued = false;
         {
             let read = run_reader(&self.docs, &self.deleted);
             let texts = RunTexts::new(&read);
-            for (i, folder) in self.folders.iter_mut().enumerate() {
+            for folder in &mut self.folders {
                 let Some(ws) = (folder.workspace.as_mut()).filter(|ws| {
                     was_open
                         && ws.accepts(path)
@@ -673,9 +684,6 @@ impl State {
                         let outcome = ws.edit(path, on_disk, &texts);
                         folder.pending.remove(path);
                         folder.pending.extend(outcome.affected);
-                        if shows == Some(i) {
-                            errors.extend(outcome.error.as_ref().map(ToString::to_string));
-                        }
                     }
                     Source::Unreadable(_) => {
                         let affected = ws.unreadable(path, &texts);
@@ -690,18 +698,27 @@ impl State {
             }
         }
         if queued {
-            let (more, more_errors) = self.flush_pending();
-            pubs.extend(more);
-            errors.extend(more_errors);
+            pubs.extend(self.flush_pending());
         }
         self.diags.remove(path);
-        pubs.push(Publish {
-            path: path.to_path_buf(),
-            uri,
-            diagnostics: Vec::new(),
-            version: None,
-        });
-        (pubs, errors)
+        if report.is_empty() {
+            pubs.push(Publish {
+                path: path.to_path_buf(),
+                uri,
+                diagnostics: Vec::new(),
+                version: None,
+            });
+        } else {
+            let read = run_reader(&self.docs, &self.deleted);
+            pubs.extend(publish(
+                &mut self.diags,
+                &self.docs,
+                &RunTexts::new(&read),
+                path,
+                report,
+            ));
+        }
+        pubs
     }
 }
 
@@ -722,6 +739,16 @@ fn source_of(docs: &FxHashMap<PathBuf, Doc>, deleted: &FxHashSet<PathBuf>, path:
         Some(d) => Source::Text(d.text.clone()),
         None if deleted.contains(path) => Source::Gone,
         None => Source::read(path),
+    }
+}
+
+/// The report of `path` that `ws` shows when `source` is not text in its encoding
+/// ([`Workspace::file_report`]); none for a file with a text, one that cannot be read, or one
+/// that is gone.
+fn file_report(ws: &Workspace, path: &Path, source: &Source) -> Vec<Diagnostic> {
+    match source {
+        Source::Unreadable(cause) => ws.file_report(&FileError::unreadable(path, cause)),
+        Source::Text(_) | Source::Gone => Vec::new(),
     }
 }
 
@@ -781,6 +808,19 @@ fn uri_of(docs: &FxHashMap<PathBuf, Doc>, path: &Path) -> Option<Url> {
     }
 }
 
+/// The text of a file that is not text in its encoding, whose one report is at its start
+/// (`invalid-syntax`): empty, which places it. `None` for other reports, which need the text.
+fn without_text(diags: &[Diagnostic]) -> Option<Arc<FileText>> {
+    (diags.iter())
+        .all(|d| d.rule_code == heki_env::problem::INVALID_SYNTAX)
+        .then(|| {
+            Arc::new(FileText {
+                text: String::new(),
+                lines: LineIndex::from_source(""),
+            })
+        })
+}
+
 /// The diagnostics of `path` to publish, recorded in `published`; their positions are converted
 /// with the texts of the run that found them.
 fn publish(
@@ -798,7 +838,7 @@ fn publish(
     let lsp = if diags.is_empty() {
         Vec::new()
     } else {
-        let own = texts.get(path)?;
+        let own = texts.get(path).or_else(|| without_text(&diags))?;
         (diags.iter())
             .map(|d| convert::diagnostic(d, &own, texts))
             .collect()
@@ -1106,10 +1146,8 @@ impl LanguageServer for Backend {
         );
         let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
             let text = st.docs.get(&path).map(|d| d.text.clone());
-            let (p, e) = text
-                .map(|text| st.reanalyze(&path, &text))
-                .unwrap_or_default();
-            (p.into_iter().collect(), e.into_iter().collect())
+            let p = text.and_then(|text| st.reanalyze(&path, &text));
+            (p.into_iter().collect(), Vec::new())
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
@@ -1147,8 +1185,8 @@ impl LanguageServer for Backend {
                 let Some(text) = st.docs.get(&path).map(|d| d.text.clone()) else {
                     return (Vec::new(), Vec::new());
                 };
-                let (p, e) = st.reanalyze(&path, &text);
-                (p.into_iter().collect(), e.into_iter().collect())
+                let p = st.reanalyze(&path, &text);
+                (p.into_iter().collect(), Vec::new())
             })
             .await;
             Self::send(&work, &client, gate, pubs, errors).await;
@@ -1203,7 +1241,7 @@ impl LanguageServer for Backend {
         let was_open = lock(&self.state).docs.remove(&path).is_some();
         let uri = params.text_document.uri;
         let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
-            st.closed(&path, uri, was_open)
+            (st.closed(&path, uri, was_open), Vec::new())
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;

@@ -113,7 +113,12 @@ fn syntax_and_decoding_errors_survive_a_hit_and_a_repaired_file_is_checked() {
         .write("z.py", "def broken(:\n");
     std::fs::write(p.dir.join("m.py"), [0xff]).unwrap();
     let cold = check(&p.dir, &["--output-format", "sarif"], &[]);
-    assert_eq!(cold.0, 2);
+    assert_eq!(cold.0, 1);
+    assert_eq!(
+        cold.1.matches("\"ruleId\": \"invalid-syntax\"").count(),
+        3,
+        "{cold:?}"
+    );
     assert_eq!(check(&p.dir, &["--output-format", "sarif"], &[]), cold);
     p.write("a.py", BLOCKS).write("m.py", "");
     let args = ["--touched", "a.py", "--output-format", "json"];
@@ -131,22 +136,25 @@ fn a_syntax_error_in_a_file_whose_name_is_not_unicode_is_stored() {
     let name = std::ffi::OsStr::from_bytes(b"bad\xff.py");
     std::fs::write(p.dir.join(name), "def bad(:\n").unwrap();
     let cold = check(&p.dir, &[], &[]);
-    assert_eq!(cold.0, 2, "{cold:?}");
+    assert_eq!(cold.0, 1, "{cold:?}");
+    assert!(cold.1.contains("invalid-syntax"), "{cold:?}");
     assert_eq!(packs(&p.dir.join(".heki_cache")).len(), 1, "{cold:?}");
     assert_eq!(check(&p.dir, &[], &[]), cold);
     assert_eq!(cold, check(&p.dir, &["--no-cache"], &[]));
 }
 
 #[test]
-fn syntax_and_read_errors_keep_the_discovery_order_of_the_original_path_spellings() {
+fn syntax_and_decoding_errors_of_the_original_path_spellings_are_reported_alike_on_a_hit() {
     let p = project();
     p.write("z/broken.py", "def (:\n").write("a/odd.py", "");
     std::fs::write(p.dir.join("a/odd.py"), [0xff]).unwrap();
     let args = ["./z", "a"];
     let cold = check(&p.dir, &args, &[]);
-    assert_eq!(cold.0, 2);
+    assert_eq!(cold.0, 1);
+    // Reports in report order, by path.
     assert!(
-        cold.2.find("error: z/broken.py").unwrap() < cold.2.find("error: a/odd.py").unwrap(),
+        cold.1.find("a/odd.py:1:1: invalid-syntax").unwrap()
+            < cold.1.find("z/broken.py:1:5: invalid-syntax").unwrap(),
         "{cold:?}"
     );
     assert_eq!(check(&p.dir, &args, &[]), cold);

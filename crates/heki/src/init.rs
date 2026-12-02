@@ -8,17 +8,18 @@
 //! `--dry-run`), 2 refused, or a file that cannot be read, analyzed, or written.
 
 use crate::check::{
-    finish, not_written, print_diff, selection, shown_bytes, shown_dir, shown_errors, shown_path,
-    shown_text, stdout_styles,
+    add_file_reports, finish, not_written, print_diff, selection, shown_bytes, shown_dir,
+    shown_errors, shown_path, shown_text, stdout_styles,
 };
+use crate::progress::{Spinner, counted};
 use crate::{ColorChoice, InitArgs, OutputFormat, SkillAgent, failure, on_off, skill};
 use anyhow::Result;
 use heki_diagnostics::{
     BaselineVersion, Diagnostic, RatchetBaseline, baseline_contracts, baseline_counts,
 };
-use heki_env::{ConfigLayout, Docs, HekiConfig, Problem, PythonVersion};
+use heki_env::{ConfigLayout, Docs, HekiConfig, Problem, RequiresPython, RequiresPythonFit};
 use heki_rules::project::{
-    Facts, FileError, Indexed, Project, ProjectOptions, baseline_key, find_root, rel_posix,
+    Facts, FileError, Indexed, Project, ProjectOptions, find_root, rel_posix,
 };
 use heki_rules::recommend::types::Narrowing;
 use heki_rules::recommend::{Advice, Request, Surroundings, block::Block, recommend};
@@ -57,8 +58,8 @@ const SECTION: &str = "<!-- heki:begin -->
 - Then write a test that keeps the fixed behaviour.
 - When what a function does is in question, `heki inspect <function> --callers` shows who calls
   it, what it changes, and the effects it reaches.
-- A report that names a contract means the code crossed a wall the maintainers declared: change
-  the code as its help says.
+- A report that names a contract means the code breaks a contract the maintainers declared:
+  change the code as its help says.
 - Do not silence a report with `# heki: ignore` or `# noqa`, and do not edit the contracts or the
   baseline, unless the maintainer asks.
 <!-- heki:end -->";
@@ -66,8 +67,8 @@ const SECTION: &str = "<!-- heki:begin -->
 /// What goes above the keys `heki recommend` proposes.
 const PROPOSED: &str = "\
 # The keys `heki recommend` proposes, commented out. A contract candidate is an invariant the
-# code keeps today, not a decision: keep the walls you intend to keep, give each a `message` and
-# `fail = true`, and remove the `#` of its lines. `heki recommend` shows the evidence of each.
+# code keeps today, not a decision: keep the contracts you intend to keep, give each a `message`
+# and `fail = true`, and remove the `#` of its lines. `heki recommend` shows the evidence of each.
 ";
 
 pub(crate) fn run(args: &InitArgs) -> Result<ExitCode> {
@@ -116,17 +117,8 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     }
     let file = config_file(args, &asker, &root, pyproject.as_ref(), &existing)?;
     let config_path = root.join(file);
-    let run_recommend = match on_off(args.recommend, args.no_recommend) {
-        Some(given) => given,
-        None => asker.ask(
-            &format!(
-                "Run heki recommend and add the keys it proposes to {}, commented out?",
-                shown_text(&config_path)
-            ),
-            true,
-            "`--recommend` or `--no-recommend`",
-        )?,
-    };
+    // The keys go in commented out, so they change nothing until a `#` is removed: no question.
+    let run_recommend = on_off(args.recommend, args.no_recommend).unwrap_or(true);
     let before = match (&pyproject, file) {
         (Some(pyproject), PYPROJECT) => pyproject.without_settings(),
         _ => String::new(),
@@ -249,7 +241,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
 /// The errors of files that could not be read, which stay reported: only a file that does not
 /// parse or decode is a reason to exclude it.
 fn unread(errors: &[FileError]) -> impl Iterator<Item = &FileError> {
-    errors.iter().filter(|e| !e.kind.is_excluded_by_init())
+    errors.iter().filter(|e| !e.kind.is_report())
 }
 
 /// The project-relative paths of the files that do not parse or decode, sorted, as the glob patterns that
@@ -258,7 +250,7 @@ fn unread(errors: &[FileError]) -> impl Iterator<Item = &FileError> {
 fn unparsable(root: &Path, errors: &[FileError]) -> Vec<String> {
     let names: std::collections::BTreeSet<String> = errors
         .iter()
-        .filter(|e| e.kind.is_excluded_by_init())
+        .filter(|e| e.kind.is_report())
         .map(|e| {
             let rel = rel_posix(&e.path, root);
             let mut pattern = String::from("./");
@@ -281,8 +273,8 @@ fn unparsable(root: &Path, errors: &[FileError]) -> Vec<String> {
 }
 
 /// The baseline of the reports of `analysis`, when it has some: as `choice` says, else the
-/// answer to the third question. The files that cannot be analyzed are excluded by the
-/// configuration, so they leave no entry out.
+/// answer to the question. The reports of the files that do not parse or decode are among them;
+/// a file that cannot be read would leave its reports out, so it leaves no baseline.
 fn baseline(
     root: &Path,
     analysis: &Analysis,
@@ -643,7 +635,7 @@ struct Config<'a> {
     layout: ConfigLayout,
     /// What the file holds before the settings: the rest of a `pyproject.toml`.
     before: &'a str,
-    target_version: Option<PythonVersion>,
+    target_version: Option<RequiresPython>,
     baseline: bool,
     /// The files that cannot be analyzed, as glob patterns.
     excluded: &'a [String],
@@ -661,12 +653,24 @@ impl Config<'_> {
         if let Some(prefix) = self.layout.table_prefix() {
             let _ = writeln!(out, "[{prefix}]");
         }
-        if let Some(version) = self.target_version {
-            let _ = writeln!(
-                out,
-                "target-version = \"{}\"  # the oldest Python that `requires-python` allows",
-                version.tag()
-            );
+        if let Some(RequiresPython { version, fit }) = self.target_version {
+            let why = match fit {
+                RequiresPythonFit::Oldest => {
+                    "the oldest Python that `requires-python` allows".to_owned()
+                }
+                RequiresPythonFit::OlderUnsupported(Some(oldest)) => format!(
+                    "the oldest Python heki supports that `requires-python` allows (it starts at {}.{})",
+                    oldest.major, oldest.minor
+                ),
+                RequiresPythonFit::OlderUnsupported(None) => {
+                    "the oldest Python heki supports that `requires-python` allows".to_owned()
+                }
+                RequiresPythonFit::Nearest => {
+                    "`requires-python` allows no Python heki supports (3.11 to 3.15): the nearest one"
+                        .to_owned()
+                }
+            };
+            let _ = writeln!(out, "target-version = \"{}\"  # {why}", version.tag());
         }
         if self.baseline {
             let _ = writeln!(out, "baseline = \"{BASELINE_FILE}\"");
@@ -717,9 +721,15 @@ fn analyze(root: &Path, config: &Path, text: &str) -> Result<Analysis> {
         config_text: Some(text),
         ..ProjectOptions::default()
     })?;
+    let spinner = Spinner::start(format!(
+        "Analyzing {}",
+        counted(project.files.len(), "file")
+    ));
     let selection = selection(&Selectors::default(), &project)?;
     let indexed = Indexed::build(project, selection, None, Facts::Check)?;
-    let (diags, _) = indexed.diagnose()?;
+    let (mut diags, _) = indexed.diagnose()?;
+    drop(spinner);
+    add_file_reports(&mut diags, &indexed.project.errors);
     let Indexed {
         project,
         index,
@@ -745,7 +755,7 @@ struct NewBaseline {
 }
 
 fn new_baseline(path: PathBuf, diags: &[Diagnostic], project: &Project) -> NewBaseline {
-    let key_path = baseline_key(&project.files);
+    let key_path = project.baseline_key();
     let counts = baseline_counts(diags, &key_path, BaselineVersion::V3);
     let contracts_of = heki_rules::entry_contracts(&project.env.cfg);
     let contracts = baseline_contracts(diags, &key_path, &contracts_of);
@@ -896,7 +906,11 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
     let paths = [root.to_path_buf()];
     let errors = shown_errors(&analysis.project.errors);
     let surroundings = Surroundings::read(&analysis.project, &shown_text)?;
-    Ok(recommend(Request {
+    let spinner = Spinner::start(format!(
+        "Analyzing {} for heki recommend",
+        counted(analysis.project.files.len(), "file")
+    ));
+    recommend(Request {
         project: analysis.project,
         root: shown_dir(root),
         current: analysis.selection,
@@ -912,7 +926,9 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
         diff: false,
         narrowing: Narrowing::default(),
         surroundings,
-    })?)
+        phase: &|phase| spinner.phase(phase),
+    })
+    .map_err(Into::into)
 }
 
 /// What the summary says of the advice: where its keys are, and the exact type suggestions,
@@ -939,7 +955,8 @@ fn advice_lines(shown_config: &str, advice: &Advice) -> Vec<String> {
 /// The line on giving the heki files `owned` (relative to the root) an owner: the code owners
 /// file of the project when it has one and does not name them yet.
 fn codeowners_line(root: &Path, owned: &[&str]) -> String {
-    let reason = "so that a maintainer reviews every change to the walls";
+    let them = if owned.len() == 1 { "it" } else { "them" };
+    let reason = format!("so that a maintainer reviews every change to {them}");
     let Some(path) = CODEOWNERS
         .iter()
         .map(|n| root.join(n))

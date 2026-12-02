@@ -495,19 +495,33 @@ fn declared_source_encodings_are_read_and_fixes_keep_them() {
         String::from_utf8_lossy(&out.stdout)
     );
 
+    // A file that is not text in its declared encoding is a report of its own. Saving it as
+    // UTF-8 leaves the declaration, which still names `cp1252`.
     std::fs::write(p.dir.join("legacy.py"), b"# coding: cp1252\nx = '\x80'\n").unwrap();
-    let (code, _, stderr) = p.check(&[]);
-    assert_eq!(code, 2);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 1, "{stderr}");
     assert!(
-        stderr.contains("legacy.py: cannot read the file: source declares encoding `cp1252`"),
-        "{stderr}"
+        stdout.contains(
+            "legacy.py:1:1: invalid-syntax [error] the file is not text in its encoding: source declares encoding `cp1252`"
+        ) && stdout.contains("change or remove an encoding declaration (`# -*- coding: ... -*-`) that names another encoding"),
+        "{stdout}"
+    );
+    std::fs::write(
+        p.dir.join("legacy.py"),
+        "# coding: cp1252\nx = '\u{20ac}'\n",
+    )
+    .unwrap();
+    let (_, stdout, _) = p.check(&[]);
+    assert!(
+        stdout.contains("legacy.py:1:1: invalid-syntax [error] the file is not text in its encoding: source declares encoding `cp1252`"),
+        "{stdout}"
     );
     std::fs::write(p.dir.join("legacy.py"), b"x = '\xe9'\n").unwrap();
-    let (code, _, stderr) = p.check(&[]);
-    assert_eq!(code, 2);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 1, "{stderr}");
     assert!(
-        stderr.contains("stream did not contain valid UTF-8"),
-        "{stderr}"
+        stdout.contains("stream did not contain valid UTF-8"),
+        "{stdout}"
     );
 }
 

@@ -64,22 +64,25 @@ fn watch_rechecks_changed_files_and_affected_callers() {
     wait_for(&rx, "[heki watch] 1 diagnostic(s) in 3 file(s)");
     std::fs::remove_file(p.dir.join("pkg/api.py")).unwrap();
     wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
+    // A syntax error is a report of its own, as in `heki check`.
     p.write("pkg/util.py", "def helper(:\n");
-    wait_for(&rx, "syntax error");
-    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 1 file(s)");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 2 file(s)");
     // A new configuration file reloads the workspace; the syntax error is still reported.
     p.write("heki.toml", "[lint]\nignore = [\"EFF101\"]\n");
-    let lines = wait_for(&rx, "[heki watch]");
-    assert!(
-        lines.iter().any(|l| l.contains("syntax error")),
-        "{lines:#?}"
-    );
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 2 file(s)");
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(1));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
         stdout.contains("pkg/api.py:5:5: EFF101 "),
         "the re-check printed the caller's diagnostic:\n{stdout}"
+    );
+    assert_eq!(
+        stdout
+            .matches("pkg/util.py:1:12: invalid-syntax syntax error")
+            .count(),
+        2,
+        "{stdout}"
     );
 }
 
@@ -285,8 +288,7 @@ fn watch_notices_replacements_that_keep_the_modification_time() {
         .write("pkg/api2.py", caller)
         .write("pkg/broken.py", "def f(:\n");
     let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "4");
-    wait_for(&rx, "syntax error");
-    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 4 file(s)");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 5 file(s)");
     // The file with the syntax error is a module heki knows nothing about; deleting it changes
     // nothing else.
     std::fs::remove_file(p.dir.join("pkg/broken.py")).unwrap();
@@ -301,24 +303,18 @@ fn watch_notices_replacements_that_keep_the_modification_time() {
     // reported, as `heki check` reports them. One replacement per re-check: two quick
     // replacements may land in one re-check or in two.
     replace_keeping_mtime(&p.dir.join("pkg/api.py"), b"\xff\xfe");
-    let lines = wait_for(&rx, "[heki watch] 1 diagnostic(s) in 3 file(s)");
-    assert!(
-        lines
-            .iter()
-            .any(|l| l
-                == "error: pkg/api.py: cannot read the file: stream did not contain valid UTF-8"),
-        "{lines:#?}"
-    );
+    wait_for(&rx, "[heki watch] 2 diagnostic(s) in 4 file(s)");
     replace_keeping_mtime(&p.dir.join("pkg/api2.py"), b"def handler(:\n");
-    let lines = wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("error: pkg/api2.py:1:13: syntax error")),
-        "{lines:#?}"
-    );
+    wait_for(&rx, "[heki watch] 2 diagnostic(s) in 4 file(s)");
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains(
+            "pkg/api.py:1:1: invalid-syntax the file is not text in its encoding: stream did not contain valid UTF-8"
+        ) && stdout.contains("pkg/api2.py:1:13: invalid-syntax syntax error"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -356,18 +352,11 @@ fn watch_follows_stubs_deleted_callees_and_files_that_stop_being_utf8() {
     // Deleting the callee re-checks its callers: `handler` no longer blocks.
     std::fs::remove_file(p.dir.join("pkg/util.py")).unwrap();
     wait_for(&rx, "[heki watch] 0 diagnostic(s) in 3 file(s)");
-    // A changed file that is no longer UTF-8 is a read error.
+    // A changed file that is no longer UTF-8 is a report of its own.
     std::fs::write(p.dir.join("pkg/api.py"), b"\xff\xfe").unwrap();
-    let lines = wait_for(&rx, "[heki watch]");
-    assert!(
-        lines
-            .iter()
-            .any(|l| l
-                == "error: pkg/api.py: cannot read the file: stream did not contain valid UTF-8"),
-        "{lines:#?}"
-    );
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 3 file(s)");
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(out.stdout)
             .unwrap()
@@ -686,8 +675,129 @@ fn watch_resumes_when_the_baseline_the_configuration_names_is_created() {
     assert_eq!(out.status.code(), Some(1));
 }
 
+/// A file that cannot be read fails the run, unlike one that does not parse, which is a report.
+#[cfg(unix)]
 #[test]
-fn watch_keeps_reporting_errors_of_unchanged_files_and_forgets_unreadable_ones() {
+fn watch_fails_on_a_file_that_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new("watch_unreadable_file");
+    p.write("a.py", "x = 1\n").write("b.py", "y = 2\n");
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "1");
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
+    let (tmp, b) = (p.dir.join("b.tmp"), p.dir.join("b.py"));
+    std::fs::write(&tmp, "y = 3\n").unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A process that reads every file anyway (root) cannot see the failure.
+    let readable = std::fs::read(&tmp).is_ok();
+    std::fs::rename(&tmp, &b).unwrap();
+    let files = if readable { 2 } else { 1 };
+    let lines = wait_for(
+        &rx,
+        &format!("[heki watch] 0 diagnostic(s) in {files} file(s)"),
+    );
+    let out = child.wait_with_output().unwrap();
+    std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o644)).unwrap();
+    if !readable {
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("error: b.py: cannot read the file: ")),
+            "{lines:#?}"
+        );
+        assert_eq!(out.status.code(), Some(2));
+    }
+}
+
+/// A file that could not be read and then reads, but is not text in its encoding, is a report of
+/// its own: the earlier failure to read it is over and no longer fails the run.
+#[cfg(unix)]
+#[test]
+fn watch_drops_a_read_failure_once_the_file_reads_as_a_report() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new("watch_unreadable_then_undecodable");
+    p.write("a.py", "x = 1\n").write("b.py", "y = 2\n");
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
+    let (tmp, b) = (p.dir.join("b.tmp"), p.dir.join("b.py"));
+    std::fs::write(&tmp, "y = 3\n").unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A process that reads every file anyway (root) cannot see the failure.
+    let readable = std::fs::read(&tmp).is_ok();
+    std::fs::rename(&tmp, &b).unwrap();
+    let files = if readable { 2 } else { 1 };
+    wait_for(
+        &rx,
+        &format!("[heki watch] 0 diagnostic(s) in {files} file(s)"),
+    );
+    let undecodable = p.dir.join("b.tmp2");
+    std::fs::write(&undecodable, b"y = '\xff'\n").unwrap();
+    std::fs::rename(&undecodable, &b).unwrap();
+    let lines = wait_for(&rx, "[heki watch] 1 diagnostic(s)");
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        !lines.iter().any(|l| l.contains("cannot read the file")),
+        "{lines:#?}"
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("invalid-syntax"), "{stdout}");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+/// A Ratchet baseline holds the report of a file that does not parse, as for `heki check`: a
+/// file that breaks later is a new report.
+#[test]
+fn watch_compares_the_reports_of_files_that_do_not_parse_with_the_baseline() {
+    let p = Project::new("watch_baseline_syntax");
+    p.write("a.py", "x = 1\n").write("broken.py", "def f(:\n");
+    assert_eq!(p.check(&["--baseline", "b.toml", "--update-baseline"]).0, 0);
+    let (child, rx) = spawn_watch(
+        &p,
+        &["--baseline", "b.toml", "--output-format", "concise"],
+        "1",
+    );
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
+    p.write("a.py", "def g(:\n");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 2 file(s)");
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.starts_with("a.py:1:7: invalid-syntax "), "{stdout}");
+}
+
+/// The note on the heuristic reports a watch withholds counts them as `--heuristic` prints them,
+/// across the files: the call sites of one root cause past the folding threshold are one report.
+#[test]
+fn watch_counts_withheld_reports_as_they_fold() {
+    let p = Project::new("watch_withheld_folded");
+    let calls = "    maybe_wait(flag)\n".repeat(6);
+    p.write("app/__init__.py", "")
+        .write(
+            "app/net.py",
+            "import time\n\n\ndef wait(seconds: float) -> None:\n    time.sleep(seconds)\n\n\ndef maybe_wait(flag: bool) -> None:\n    if flag:\n        wait(1.0)\n",
+        )
+        .write(
+            "app/a.py",
+            &format!("from app.net import maybe_wait\n\n\nasync def h(flag: bool) -> None:\n{calls}"),
+        )
+        .write(
+            "app/b.py",
+            &format!("from app.net import maybe_wait\n\n\nasync def k(flag: bool) -> None:\n{calls}"),
+        );
+    let out = common::heki_command()
+        .args(["check", "--watch", "--output-format", "concise"])
+        .current_dir(&p.dir)
+        .env("HEKI_WATCH_MAX_RUNS", "0")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("and 1 heuristic report(s) are not shown;"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn watch_keeps_reporting_unchanged_files_that_do_not_parse() {
     let p = Project::new("watch_persistent_errors");
     p.write("pkg/__init__.py", "")
         .write("pkg/bad.py", "def f(:\n")
@@ -700,36 +810,23 @@ fn watch_keeps_reporting_errors_of_unchanged_files_and_forgets_unreadable_ones()
             "from pkg.util import helper\n\n\nasync def handler():\n    helper()\n",
         );
     let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
-    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 3 file(s)");
+    wait_for(&rx, "[heki watch] 2 diagnostic(s) in 4 file(s)");
     // Another file changes: the syntax error of the unchanged one is still there.
     p.write(
         "pkg/api.py",
         "from pkg.util import helper\n\n\nasync def handler():\n    helper()\n    helper()\n",
     );
-    let lines = wait_for(&rx, "[heki watch] 2 diagnostic(s) in 3 file(s)");
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("error: pkg/bad.py:1:7: syntax error")),
-        "{lines:#?}"
-    );
-    // The helper can no longer be read: like `heki check`, the project goes on with a module it
+    wait_for(&rx, "[heki watch] 3 diagnostic(s) in 4 file(s)");
+    // The helper is no longer UTF-8: like `heki check`, the project goes on with a module it
     // knows nothing about in its place, and the caller no longer reaches the blocking call.
     std::fs::write(p.dir.join("pkg/util.py"), b"\xff\xfe").unwrap();
-    let lines = wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
-    assert!(
-        lines.iter().any(|l| l.starts_with("error: pkg/util.py: ")),
-        "{lines:#?}"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("error: pkg/bad.py:1:7: syntax error")),
-        "{lines:#?}"
-    );
+    wait_for(&rx, "[heki watch] 2 diagnostic(s) in 4 file(s)");
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(p.check(&["--output-format", "concise"]).1, "");
+    assert_eq!(out.status.code(), Some(1));
+    let last = String::from_utf8(out.stdout).unwrap();
+    let check = p.check(&["--output-format", "concise"]).1;
+    assert_eq!(check.lines().count(), 2, "{check}");
+    assert!(last.ends_with(&check), "{last}\n{check}");
 }
 
 #[test]

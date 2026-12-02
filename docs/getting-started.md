@@ -97,16 +97,18 @@ start from the [starter recipes](adoption.md#starter-recipes).
 ## Set up a repository: `heki init`
 
 `heki check` needs no configuration. To set heki up in a repository, `heki init` asks up to four
-questions, analyzes the project as `heki check` and `heki recommend` do, and writes:
+questions, analyzes the project as `heki check` and `heki recommend` do (on a terminal, a spinner
+names what it analyzes when that takes more than a second), and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
   from `requires-python` and the keys `heki recommend` proposes (experimental), commented
   out: `heki check` reports what it reported before until you remove the `#` of a key.
+  `--no-recommend` leaves them out, and skips `heki recommend`, the slower analysis.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
-  only new reports fail. A file that does not parse or decode is listed in the summary as one to repair and
-  stays checked: the baseline is written without it, and `heki check` exits with 2 until the file is
-  repaired. With `--exclude-unparseable` (or `y` at the question), `heki init` names these files in
-  `extend-exclude` instead, for data that is broken on purpose.
+  only new reports fail. A file that does not parse or decode is listed in the summary as one to
+  repair and stays checked: `heki check` reports it (`invalid-syntax`), and the baseline records
+  that report. With `--exclude-unparseable` (or `y` at the question), `heki init` names these
+  files in `extend-exclude` instead, for data that is broken on purpose.
 - When you set up the coding agents, the [Agent Skill](coding-agents.md#agent-skill-experimental)
   (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
   `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
@@ -117,13 +119,12 @@ questions, analyzes the project as `heki check` and `heki recommend` do, and wri
 $ heki init
 heki init in .: Enter takes the answer in capitals.
 Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
-Run heki recommend and add the keys it proposes to heki.toml, commented out? [Y/n]
 heki check reports 3 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
 Set up coding agents (the Agent Skill, AGENTS.md)? [y/N]
 Created heki.toml
 Created heki-baseline.toml (3 entries, 3 diagnostic(s))
 heki.toml holds the keys heki recommend proposes, commented out: review them (`heki recommend` shows the evidence of each) and remove the `#` of those you keep.
-Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to the walls.
+Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
 Next: `heki check`, and `heki recommend` for what else fits the project.
 ```
 
@@ -305,5 +306,5 @@ writes to stderr are not colored.
 | Code | Meaning |
 | ---- | ------- |
 | `0` | no diagnostics, or only warnings and heuristic reports (they are printed) |
-| `1` | an exact error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used; also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](configuration.md#unused-suppressions), or `--diff` would change files |
-| `2` | configuration error, unknown rule, or a file that cannot be read or has a syntax error; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note; a plain `heki check` run (no `--diff`, no baseline update) over every file prints the reports of the others first, then ends with a line that counts the files with a syntax error or that cannot be decoded and names `heki init --exclude-unparseable` and `extend-exclude` as the way out (on stderr, also with `--output-format json`) |
+| `1` | an exact error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used; also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](configuration.md#unused-suppressions), or `--diff` would change files. A file that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
+| `2` | configuration error, unknown rule, or a file that cannot be read; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note |
