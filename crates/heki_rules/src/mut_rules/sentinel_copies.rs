@@ -12,7 +12,7 @@ use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, TextEdit};
 use heki_effect::resolver::object_sentinel_calls;
 use heki_effect::{
-    CopyMade, DeepCopySite, FuncKey, HeldSentinel, ProjectDecls, ProjectIndex, SentinelTest,
+    Asker, CopyMade, DeepCopySite, FuncKey, HeldSentinel, ProjectDecls, ProjectIndex, SentinelTest,
 };
 use heki_env::RuntimeProfile;
 use heki_ir::walk::{Answer, Budget, Closure, Join};
@@ -255,7 +255,9 @@ impl<'c, 't> Facts<'c, 't> {
         let decls = self.cx.decls;
         self.in_attributes
             .entry(class.to_owned())
-            .or_insert_with(|| decls.classes_in_attributes(class))
+            // Kept per class for the deep copies of production and test code alike, as the
+            // subclasses are: every implementation of a protocol counts.
+            .or_insert_with(|| decls.classes_in_attributes(class, Asker::Tests))
             .clone()
     }
 

@@ -14,8 +14,8 @@ use heki_effect::readonly::{
     self, Derivation, ItemPath, ProtectedReturn, ReturnOrigin, ReturnedItems,
 };
 use heki_effect::{
-    AccessKind, ArgOrigin, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop, CallSite,
-    CallTarget, Callee, Construction, ContractClass, ContractSharing, DeclKeys, Delivery,
+    AccessKind, ArgOrigin, Asker, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop,
+    CallSite, CallTarget, Callee, Construction, ContractClass, ContractSharing, DeclKeys, Delivery,
     ELEMENTS_PATH, EffectSummary, ExternalAccess, Facts, FuncKey, ITEMS_ATTR, ProjectDecls,
     ProjectIndex, ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx,
     TypedFieldReadSite, TypedFieldWriteSite, Unresolved, Val, WriteKind, attr_writes,
@@ -1121,14 +1121,16 @@ fn key_matches(pattern: &str, key: &str) -> bool {
 /// a type the family shares with them, as a base class is, and one without an implementation
 /// in the project is no type of the family's. The lookup is one of the declarations' recorded
 /// reads, so the language server checks the access again when a class starts or stops
-/// implementing the protocol.
+/// implementing the protocol. Every implementing class counts, those of test modules too
+/// ([`Asker::Tests`]): a contract target is matched once for the accesses of production and
+/// test code alike.
 pub(crate) fn implemented_within(
     decls: &ProjectDecls,
     protocol: &str,
     family: &FxHashSet<String>,
 ) -> bool {
     decls
-        .protocol_implementers(protocol)
+        .protocol_implementers(protocol, Asker::Tests)
         .is_some_and(|found| !found.is_empty() && found.iter().all(|c| family.contains(c)))
 }
 

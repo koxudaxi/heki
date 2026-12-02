@@ -2237,7 +2237,7 @@ impl<'a> Extractor<'a> {
                 let mut out = vec![c.clone()];
                 out.extend(
                     project
-                        .protocol_implementers(c)
+                        .protocol_implementers(c, self.cx.asker())
                         .into_iter()
                         .flatten()
                         .cloned(),
@@ -3348,7 +3348,7 @@ impl<'a> Extractor<'a> {
             .as_deref()
             .filter(|_| self.contracts.is_some())
             .and_then(|class| self.cx.project.protocol(class))
-            .map(|listed| match listed {
+            .map(|implemented| match implemented.listed(self.cx.asker()) {
                 Some(classes) => Implementers::Listed(classes.to_vec()),
                 None => Implementers::Unlisted,
             });
@@ -7558,15 +7558,19 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// Whether `class` is a project protocol whose implementations heki cannot list for the
+    /// code of the function ([`resolver::ImplementedBy::listed`]).
+    fn unlisted_protocol(&self, class: &str) -> bool {
+        (self.cx.project.protocol(class)).is_some_and(|i| i.listed(self.cx.asker()).is_none())
+    }
+
     /// Whether heki knows nothing of the class of `var`'s object here: no inferred value, an
     /// annotation that says nothing (`Any`, `object`) that no `isinstance` test narrows, or a
     /// project protocol whose implementations heki cannot list.
     fn unknown_class(&self, var: VarId) -> bool {
         match self.val(var) {
             None => true,
-            Some(Val::Inst(c, _)) => {
-                resolver::of_any_class(c) || self.cx.project.protocol(c) == Some(None)
-            }
+            Some(Val::Inst(c, _)) => resolver::of_any_class(c) || self.unlisted_protocol(c),
             Some(_) => false,
         }
     }
@@ -7611,7 +7615,7 @@ impl<'a> Extractor<'a> {
     /// ([`Self::protocol_type_of`]), or a place annotated so ([`ProjectDecls::protocol_class`]).
     fn unknown_protocol(&self, var: VarId) -> Option<String> {
         match self.val(var) {
-            Some(Val::Inst(c, _)) if self.cx.project.protocol(c) == Some(None) => Some(c.clone()),
+            Some(Val::Inst(c, _)) if self.unlisted_protocol(c) => Some(c.clone()),
             Some(_) => None,
             None => (self.protocol_type_of(var))
                 .or_else(|| self.cx.project.protocol_class(&self.declared_type(var)?)),
@@ -8846,7 +8850,7 @@ impl<'a> Extractor<'a> {
             return reason;
         }
         match self.val(subject) {
-            Some(Val::Inst(c, _)) if self.cx.project.protocol(c) == Some(None) => {
+            Some(Val::Inst(c, _)) if self.unlisted_protocol(c) => {
                 UnresolvedReason::UnlistedProtocol
             }
             Some(_) => UnresolvedReason::UnknownMember,

@@ -86,7 +86,7 @@ struct Indexes {
     built: FxHashMap<String, Built>,
     typed_dicts: FxHashSet<String>,
     protocol_classes: FxHashSet<String>,
-    protocols: FxHashMap<String, Option<Vec<String>>>,
+    protocols: FxHashMap<String, ImplementedBy>,
     grown_elsewhere: FxHashSet<String>,
     rebound_elsewhere: FxHashSet<String>,
     rebound_in_tests: FxHashSet<String>,
@@ -3631,8 +3631,8 @@ pub struct ProjectDecls {
     /// Every project protocol ([`Self::is_protocol`]).
     protocol_classes: FxHashSet<String>,
     /// Every project protocol with the project classes implementing it structurally
-    /// (`Self::protocol_implementations`), `None` past `CHA_CANDIDATE_LIMIT`.
-    protocols: FxHashMap<String, Option<Vec<String>>>,
+    /// (`Self::protocol_implementations`).
+    protocols: FxHashMap<String, ImplementedBy>,
     /// Canonical fqns of module globals another project module may grow or rebinds
     /// (`ModuleDecls::grown_globals`).
     grown_elsewhere: FxHashSet<String>,
@@ -3851,6 +3851,29 @@ impl Asker {
             Self::Tests
         } else {
             Self::Production
+        }
+    }
+}
+
+/// The project classes implementing a project protocol structurally
+/// ([`ProjectDecls::protocol_implementations`]), each list `None` past [`CHA_CANDIDATE_LIMIT`]
+/// (or for a protocol without members).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImplementedBy {
+    /// Every implementing class: test code runs with the production and the test modules.
+    every: Option<Vec<String>>,
+    /// Those of modules that are no test modules ([`ModuleDecls::test_module`]): production
+    /// code runs without the tests, so an instance of a class only test code defines never
+    /// reaches it through the protocol.
+    production: Option<Vec<String>>,
+}
+
+impl ImplementedBy {
+    /// The implementing classes whose instances the code `asker` names may hold.
+    pub(crate) fn listed(&self, asker: Asker) -> Option<&[String]> {
+        match asker {
+            Asker::Production => self.production.as_deref(),
+            Asker::Tests => self.every.as_deref(),
         }
     }
 }
@@ -4638,17 +4661,20 @@ impl ProjectDecls {
     /// For every project protocol, the project classes implementing it structurally: those
     /// whose members (along their project MRO) include every member the protocol and its
     /// protocol bases define, without a project base that implements it too (CHA reaches the
-    /// subclasses from there). An explicit subclass is one of them. `None` for more than
-    /// `CHA_CANDIDATE_LIMIT` (or a protocol without members).
-    fn protocol_implementations(&self) -> FxHashMap<String, Option<Vec<String>>> {
+    /// subclasses from there). An explicit subclass is one of them.
+    fn protocol_implementations(&self) -> FxHashMap<String, ImplementedBy> {
         let mut protocols = Vec::new();
         let mut classes = Vec::new();
+        let mut in_tests = FxHashSet::default();
         for m in self.modules.values() {
             for q in m.classes.keys() {
                 let fqn = format!("{}.{q}", m.module_name);
                 if self.protocol_classes.contains(&fqn) {
                     protocols.push(fqn);
                 } else {
+                    if m.test_module {
+                        in_tests.insert(fqn.clone());
+                    }
                     classes.push(fqn);
                 }
             }
@@ -4677,7 +4703,11 @@ impl ProjectDecls {
             let mut required = closure(p, true);
             required.retain(|n| !IMPLICIT_MEMBERS.contains(n));
             if required.is_empty() {
-                out.insert(p.clone(), None);
+                let unlisted = ImplementedBy {
+                    every: None,
+                    production: None,
+                };
+                out.insert(p.clone(), unlisted);
                 continue;
             }
             let satisfies = |c: &str| {
@@ -4692,16 +4722,25 @@ impl ProjectDecls {
                 .cloned()
                 .collect();
             found.sort();
-            let entry = (found.len() <= CHA_CANDIDATE_LIMIT).then_some(found);
+            let production: Vec<String> = (found.iter())
+                .filter(|c| !in_tests.contains(*c))
+                .cloned()
+                .collect();
+            let listed = |found: Vec<String>| (found.len() <= CHA_CANDIDATE_LIMIT).then_some(found);
+            let entry = ImplementedBy {
+                every: listed(found),
+                production: listed(production),
+            };
             out.insert(p.clone(), entry);
         }
         out
     }
 
-    /// The project classes implementing the project protocol `class` structurally
-    /// (`Self::protocol_implementations`); `None` when `class` is no protocol or too many do.
-    pub fn protocol_implementers(&self, class: &str) -> Option<&[String]> {
-        self.protocol(class).flatten()
+    /// The project classes implementing the project protocol `class` structurally whose
+    /// instances the code `asker` names may hold (`Self::protocol_implementations`); `None`
+    /// when `class` is no protocol or too many do.
+    pub fn protocol_implementers(&self, class: &str, asker: Asker) -> Option<&[String]> {
+        self.protocol(class)?.listed(asker)
     }
 
     /// Whether `class` is a project protocol that declares the member `name` itself or through
@@ -4743,11 +4782,11 @@ impl ProjectDecls {
     }
 
     /// `Some` when the project class `class` is a protocol: with the project classes
-    /// implementing it structurally, or `None` inside when heki cannot list them (too many, a
-    /// protocol without members).
-    pub(crate) fn protocol(&self, class: &str) -> Option<Option<&[String]>> {
+    /// implementing it structurally, which [`ImplementedBy::listed`] gives for the code that
+    /// asks.
+    pub(crate) fn protocol(&self, class: &str) -> Option<&ImplementedBy> {
         self.read(|k| note(&mut k.protocols, class));
-        self.protocols.get(class).map(Option::as_deref)
+        self.protocols.get(class)
     }
 
     /// The frozen project classes, and the project classes a PEP 681 `dataclass_transform`
@@ -5814,7 +5853,7 @@ impl ProjectDecls {
             let same = |i: &String| {
                 self.class_str_constant(i, attr, read, asker).as_deref() == Some(value)
             };
-            if !implementers?.iter().all(same) {
+            if !implementers.listed(asker)?.iter().all(same) {
                 return None;
             }
         }
@@ -7002,8 +7041,9 @@ impl ProjectDecls {
     /// implementations of a protocol), each once with the first attribute that holds it. A class
     /// whose own copy is decided otherwise ([`Self::copy_decided_by_class`]) is left out: what a
     /// deep copy makes of it is not its attributes' copies. A walk below several levels of
-    /// attributes reads this once per class it reaches.
-    pub fn classes_in_attributes(&self, class: &str) -> Vec<(String, String)> {
+    /// attributes reads this once per class it reaches. For the code `asker` names, which
+    /// decides the implementations of a protocol ([`ImplementedBy::listed`]).
+    pub fn classes_in_attributes(&self, class: &str, asker: Asker) -> Vec<(String, String)> {
         let mut seen = FxHashSet::from_iter([self.canonical(class)]);
         let mut out: Vec<(String, String)> = Vec::new();
         let mro = self.mro(class);
@@ -7014,7 +7054,7 @@ impl ProjectDecls {
             let mut held: Vec<String> = Vec::new();
             for t in found.iter().map(|t| self.canonical(t)) {
                 held.extend(
-                    self.protocol_implementers(&t)
+                    self.protocol_implementers(&t, asker)
                         .into_iter()
                         .flatten()
                         .cloned(),
@@ -14196,7 +14236,7 @@ impl<'a> TypeCtx<'a> {
     fn dispatch_classes<'v>(&'v self, value: Option<&'v Val>) -> Option<&'v [String]> {
         match value? {
             Val::Union(classes) => Some(classes),
-            Val::Inst(class, _) => self.project.protocol_implementers(class),
+            Val::Inst(class, _) => self.project.protocol_implementers(class, self.asker()),
             Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) => None,
         }
     }
@@ -14996,7 +15036,7 @@ impl<'a> TypeCtx<'a> {
             Some(Val::Union(classes)) => classes.as_slice(),
             Some(Val::Inst(class, _)) => self
                 .project
-                .protocol_implementers(class)
+                .protocol_implementers(class, self.asker())
                 .unwrap_or(std::slice::from_ref(class)),
             Some(Val::Ref(_)) if name == "__call__" => {
                 return self.call_targets_complete(recv, callee);

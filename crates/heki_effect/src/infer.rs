@@ -2204,7 +2204,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let project = self.cx.project;
         let mut classes: Vec<&str> = Vec::new();
         for o in t.members() {
-            match project.protocol_implementers(&o.class) {
+            match project.protocol_implementers(&o.class, self.cx.asker()) {
                 Some([]) => return None,
                 Some(found) => classes.extend(found.iter().map(String::as_str)),
                 None => classes.push(&o.class),
@@ -3462,7 +3462,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let runs_code = recv.members().iter().any(|o| {
             // A protocol's value is an instance of an implementation, which may bind the name
             // to a property, or supply it from a hook the protocol does not declare.
-            let implementers = project.protocol_implementers(&o.class);
+            let implementers = project.protocol_implementers(&o.class, self.cx.asker());
             let classes = implementers.unwrap_or(std::slice::from_ref(&o.class));
             classes.is_empty()
                 || classes.iter().any(|class| {
