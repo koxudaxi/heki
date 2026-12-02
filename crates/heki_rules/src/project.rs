@@ -2122,7 +2122,9 @@ fn retain_unsuppressed_recording<'f>(
     let mut ignores: FxHashMap<&Path, (&ParsedFile, InlineIgnores, Vec<FxHashSet<String>>)> = files
         .into_iter()
         .map(|p| {
-            let ignores = InlineIgnores::from_comments(&p.source, &p.comments);
+            let ignores = InlineIgnores::from_comments(&p.source, &p.comments, |word| {
+                find_rule(word).is_some()
+            });
             let suppressed = vec![FxHashSet::default(); ignores.suppressions().len()];
             (p.path.as_path(), (p, ignores, suppressed))
         })

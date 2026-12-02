@@ -6717,6 +6717,9 @@ w = load()            # noqa: EFF101
 
 - A suppression applies to the line of the diagnostic.
 - Codes and rule names are accepted.
+- A `# noqa:` list ends at the first word that is not a code, `*`, or a rule name, as in Ruff, and
+  the words after it are a note. `# noqa: F401 re-export` names `F401` only, and a rule named in
+  the note (`# noqa: E501 see EFF101`) suppresses nothing.
 - A comment without codes (`# heki: ignore`, `# noqa`) silences every rule on that line.
 - A bracketed list that is not closed or names no rule (`# heki: ignore[`, `# heki: ignore[]`)
   silences nothing.
@@ -6754,7 +6757,10 @@ a.py:6:12: unused-suppression No `EFF101` report on this line to suppress
 - `heki check --fix` (and `--diff`) removes the unused codes, and the language server offers the
   same edit as a quick fix. The other codes stay; a suppression left without codes goes, with
   the blanks before it, and so does its line when the comment is alone on it. Other text of the
-  comment stays (`# type: ignore`). Without the setting, `--fix` leaves suppressions as they are.
+  comment stays (`# type: ignore`), and so does the note after the codes of a `# noqa:` list while
+  a code stays: `# noqa: F401, EFF101 kept` becomes `# noqa: F401 kept`. The note goes with the last
+  code, as the text after `# heki: ignore[EFF101]` does. Without the setting, `--fix` leaves
+  suppressions as they are.
 - The reports are errors, so they fail `heki check`. A suppression comment does not suppress
   them: the setting turns them off. A baseline records them as it records other reports.
 - With a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines), `heki check` also reports an entry that
