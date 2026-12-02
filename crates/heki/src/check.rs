@@ -12,7 +12,7 @@ use heki_ast::LineIndex;
 use heki_diagnostics::{
     BaselineKey, BaselineVersion, CountUnit, Diagnostic, NoticeKind, RatchetBaseline,
     RatchetComparison, Regression, RunNotice, StaleEntry, Stylesheet, Tally, TextEdit,
-    baseline_counts, fix_python_source, github_escape, path_text, render, unified_diff,
+    baseline_counts, fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
 use heki_env::{
@@ -382,6 +382,11 @@ pub(crate) fn shown_path(p: &Path) -> PathBuf {
 /// [`shown_path`] as reports write it.
 pub(crate) fn shown_text(p: &Path) -> String {
     path_text(&shown_path(p))
+}
+
+/// [`shown_path`] as the bytes of the name, for a patch header.
+pub(crate) fn shown_bytes(p: &Path) -> Vec<u8> {
+    path_bytes(&shown_path(p))
 }
 
 /// [`shown_text`] of a directory: `.` for the working directory itself.
@@ -909,7 +914,7 @@ fn fixes_to_apply<'d>(
 
 /// Print the [`unified_diff`] of a file's text and its new text, `path` as the header names it:
 /// as bytes, so that a patch tool reads the lines in the file's own encoding.
-pub(crate) fn print_diff(path: &str, old: &str, new: &str, styles: &Stylesheet) -> Result<()> {
+pub(crate) fn print_diff(path: &[u8], old: &str, new: &str, styles: &Stylesheet) -> Result<()> {
     std::io::stdout().write_all(&unified_diff(path, old, new, styles))?;
     Ok(())
 }
@@ -968,7 +973,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
             touched.warn(args.output_format);
         }
         for f in &run.files {
-            print_diff(&shown_text(&f.path), &f.original, &f.fixed, &styles)?;
+            print_diff(&shown_bytes(&f.path), &f.original, &f.fixed, &styles)?;
         }
         eprintln!(
             "Would fix {} issue(s) in {} file(s).",

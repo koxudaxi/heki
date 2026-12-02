@@ -8,8 +8,8 @@
 //! `--dry-run`), 2 refused, or a file that cannot be read, analyzed, or written.
 
 use crate::check::{
-    finish, not_written, print_diff, selection, shown_dir, shown_errors, shown_path, shown_text,
-    stdout_styles,
+    finish, not_written, print_diff, selection, shown_bytes, shown_dir, shown_errors, shown_path,
+    shown_text, stdout_styles,
 };
 use crate::{ColorChoice, InitArgs, OutputFormat, SkillAgent, failure, on_off, skill};
 use anyhow::Result;
@@ -319,7 +319,7 @@ fn write(plan: &Plan, dry_run: bool) -> Result<()> {
         let styles = stdout_styles(ColorChoice::Auto);
         for f in &plan.texts {
             let old = f.old.as_deref().unwrap_or_default();
-            print_diff(&shown_text(&f.path), old, &f.new, &styles)?;
+            print_diff(&shown_bytes(&f.path), old, &f.new, &styles)?;
         }
         if let Some(baseline) = &plan.baseline {
             let old = if baseline.replaces {
@@ -327,7 +327,7 @@ fn write(plan: &Plan, dry_run: bool) -> Result<()> {
             } else {
                 String::new()
             };
-            print_diff(&shown_text(&baseline.path), &old, &baseline.text, &styles)?;
+            print_diff(&shown_bytes(&baseline.path), &old, &baseline.text, &styles)?;
         }
         return Ok(());
     }

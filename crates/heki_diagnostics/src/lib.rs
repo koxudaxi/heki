@@ -520,6 +520,17 @@ pub fn path_text(p: &Path) -> String {
     text.into_owned()
 }
 
+/// [`path_text`] as the bytes of the name, whatever they are: a name that is not UTF-8 stays as
+/// it is, for the places that write it back to a tool that reads names (a patch header).
+pub fn path_bytes(p: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).to_vec()
+    }
+    #[cfg(not(unix))]
+    path_text(p).into_bytes()
+}
+
 /// `path` as a relative URI reference (SARIF `artifactLocation.uri`): every byte but the
 /// unreserved characters and `/` percent-encoded, so `#`, `?`, `%`, and spaces stay part of
 /// the path.
