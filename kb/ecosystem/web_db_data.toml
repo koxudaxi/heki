@@ -523,7 +523,9 @@ opaque_to_layer3 = true
 # reach the network: a request whose URL matches a mount uses that mount's transport and the
 # rest use `transport` (https://www.python-httpx.org/advanced/transports/#mounting-transports),
 # so `mounts` comes first and decides the class whatever `transport` is: a class of its own (`httpx.Client(other transport)`) whose requests wait
-# unless configured otherwise.
+# unless configured otherwise. A `proxy` makes the client build a proxy transport that takes the requests
+# instead of `transport` (`_init_proxy_transport`, `_transport_for_url`), so a local transport with a
+# string `proxy` is the default class, and one with a `proxy` heki cannot read is `other transport`.
 
 [[entries]]
 symbol = "httpx.get"
@@ -576,6 +578,8 @@ effects = ["unpooled_client_alloc"]
 cases = [
     { param = "mounts", passed = true, return_type = "httpx.Client(other transport)" },
     { param = "transport", instance_of = ["httpx.HTTPTransport"], return_type = "httpx.Client" },
+    { param = "proxy", nonempty = true, also = { param = "transport", instance_of = ["httpx.WSGITransport", "httpx.ASGITransport", "httpx.MockTransport"] }, return_type = "httpx.Client" },
+    { param = "proxy", passed = true, also = { param = "transport", instance_of = ["httpx.WSGITransport", "httpx.ASGITransport", "httpx.MockTransport"] }, return_type = "httpx.Client(other transport)" },
     { param = "transport", instance_of = ["httpx.WSGITransport", "httpx.ASGITransport", "httpx.MockTransport"], return_type = "httpx.Client(local transport)" },
     { param = "transport", passed = true, return_type = "httpx.Client(other transport)" },
 ]
