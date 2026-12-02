@@ -306,7 +306,7 @@ It runs and imports no project code and changes no Python file: when `heki recom
 exact type suggestions, the summary names `heki recommend --focus types --diff`, which prints
 them as a patch. A file it would replace (a heki configuration, `heki-baseline.toml`, an
 installed skill, a heki section) stops it with exit code 2, before it writes anything, unless
-`--force` is given. `--dry-run` prints the text files as diffs and writes nothing.
+`--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output gives a project where `heki check` passes.
 
 An option answers each question, and `--yes` takes the default answer of the others; the coding
 agents are set up with `--yes` only as `--skill` and `--agents-md` say:
@@ -5477,16 +5477,18 @@ adds the import:
 $ heki check --diff --include-size-dependent jobs.py
 --- a/jobs.py
 +++ b/jobs.py
-@@ -1,11 +1,12 @@
+@@ -1,13 +1,14 @@
  """Job queue."""
  
 +import collections
  import os
  
  
- def drain(jobs: list[int]) -> int:
--    queue: list[int] = list(jobs)
-+    queue: collections.deque[int] = collections.deque(list(jobs))
+ def drain(count: int) -> int:
+-    queue: list[int] = []
++    queue: collections.deque[int] = collections.deque([])
+     for _ in range(count):
+         queue.append(1)
      total = 0
      while queue:
 -        total += queue.pop(0)
@@ -5495,6 +5497,11 @@ $ heki check --diff --include-size-dependent jobs.py
 Would fix 1 issue(s) in 1 file(s).
 ```
 
+- Every item the list holds must be of a kind heki knows: an `int`, `str`, `bytes`, `bool`, or
+  `float` from a literal or a builtin operator on such values. A list and a deque release the
+  items they still hold in opposite orders, and an item of another kind may run a finalizer. A
+  queue filled from a parameter (`queue = list(jobs)`, or `queue.append(job)` for a parameter's
+  item) keeps its report and gets no fix: annotations such as `list[int]` are not trusted.
 - An annotation the fix cannot rewrite (`Sequence[int]`, a union), or another annotated
   declaration of the variable, blocks the fix.
 - So does a variable the list reaches that is also bound to another object (`s = [...]` before
@@ -6190,7 +6197,11 @@ The file's name decides, as Ruff reads `pyproject.toml` and `ruff.toml`:
   holds the same keys at its top level, without the `tool.heki` prefix (`[lint]`,
   `[[ecosystem]]`).
 
-heki never ignores a setting. These are configuration errors (exit code 2):
+heki never ignores a setting of the file it reads. A `[tool.heki]` table in the project's
+`pyproject.toml` is not read when the settings come from `heki.toml`, `.heki.toml`, or a `--config`
+file, so nothing in it is checked, but the rest of that `pyproject.toml` still gives the default
+target version and the source roots; a `pyproject.toml` that is not valid TOML is a configuration
+error (exit code 2) in that case too. These are configuration errors (exit code 2):
 
 - an unknown key in any of heki's tables;
 - a `[tool.heki]` table in a file that is not named `pyproject.toml`;
