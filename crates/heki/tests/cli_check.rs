@@ -89,7 +89,7 @@ fn semantic_fixtures_gate_json() {
     let fixtures = std::fs::read_to_string(repo_root().join("tests/semantic/fixtures.py")).unwrap();
     p.write("tests/semantic/fixtures.py", &fixtures).write(
         "heki.toml",
-        "[lint]\nrelax-async-in-tests = false\nextend-select = [\"MUT101\"]\n\n[[write-owners]]\nname = \"store\"\ntargets = [\"Model.fields\"]\nallowed-writers = [\"Store.*\"]\n",
+        "[lint]\nrelax-async-in-tests = false\nrelax-slowdown-in-tests = false\nextend-select = [\"MUT101\"]\n\n[[write-owners]]\nname = \"store\"\ntargets = [\"Model.fields\"]\nallowed-writers = [\"Store.*\"]\n",
     );
     let (code, stdout, _) = p.heki(&["--output-format", "json"]);
     assert_eq!(code, 1);
@@ -667,7 +667,14 @@ fn github_output_never_lets_project_text_start_a_log_line() {
     p.write("bad\n::error file=a.py::forged.py", "def f(:\n");
     let (code, stdout, stderr) = p.heki(&["--baseline", "b.toml", "--output-format", "github"]);
     assert_eq!(code, 2, "{stderr}");
-    assert!(stdout.is_empty(), "{stdout}");
+    // The syntax error is one annotation, with the forged text of its path escaped inside it.
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(
+        stdout.starts_with(
+            "::error file=bad%0A%3A%3Aerror file=a.py%3A%3Aforged.py,line=1,col=7,title=heki::syntax error"
+        ),
+        "{stdout}"
+    );
     // The stale entry's note and the syntax error's header both stay on one line each.
     assert!(stderr.lines().all(|l| !l.starts_with("::")), "{stderr}");
     assert!(
@@ -1554,6 +1561,102 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
 }
 
 #[test]
+fn touching_an_ignore_file_reports_the_files_it_newly_includes() {
+    // `.gitignore` is read in a Git working tree only; the others at every directory level.
+    for (ignore, pattern) in [
+        (".hekiignore", "app/jobs.py"),
+        (".gitignore", "app/jobs.py"),
+        (".ignore", "app/jobs.py"),
+        ("app/.hekiignore", "jobs.py"),
+    ] {
+        let p = touched_project("touched_ignore_file");
+        let init = std::process::Command::new("git")
+            .arg("init")
+            .arg("--quiet")
+            .current_dir(&p.dir)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let concise =
+            |extra: &[&str]| p.heki(&[&["--output-format", "concise"][..], extra].concat());
+        p.write(ignore, &format!("{pattern}\n"));
+        let (_, stdout, stderr) = concise(&[]);
+        assert!(!stdout.contains("jobs.py"), "{ignore}: {stdout}{stderr}");
+        // The exclusion is removed: the file is analyzed and its report shows.
+        p.write(ignore, "");
+        let (code, stdout, stderr) = concise(&["--touched", ignore]);
+        assert_eq!(code, 1, "{ignore}: {stdout}{stderr}");
+        assert!(
+            stdout.contains("app/jobs.py:4:5: EFF101 "),
+            "{ignore}: {stdout}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unmatched_paths_counts_a_file_symlinked_from_outside_the_directory() {
+    let p = Project::new("unmatched_symlinked_files");
+    p.write("shared/a.py", BLOCKING).write("src/.keep", "");
+    std::os::unix::fs::symlink(p.dir.join("shared/a.py"), p.dir.join("src/a.py")).unwrap();
+    let (code, _, stderr) = p.heki(&[
+        "--output-format",
+        "concise",
+        "src",
+        "--unmatched-paths",
+        "error",
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(!stderr.contains("director(ies)"), "{stderr}");
+}
+
+#[test]
+fn unmatched_paths_covers_a_directory_with_no_analyzed_file() {
+    let p = touched_project("unmatched_directory");
+    p.write("generated/g.py", BLOCKING)
+        .write("docs/notes.txt", "notes\n")
+        .write("heki.toml", "extend-exclude = [\"generated\"]\n");
+    let concise = |args: &[&str]| p.heki(&[&["--output-format", "concise"][..], args].concat());
+    let named = |dirs: &str, count: usize| {
+        format!(
+            "PATHS name {count} director(ies) with no analyzed file below them (no Python file, or every one excluded): {dirs}"
+        )
+    };
+    // A directory whose files are all excluded, and one with no Python file, check nothing: the
+    // run names them in a warning and passes, as it does for a file it does not analyze.
+    for dirs in [&["generated"][..], &["generated", "docs"][..]] {
+        let (code, stdout, stderr) = concise(dirs);
+        assert_eq!((code, stdout.as_str()), (0, ""), "{dirs:?}: {stderr}");
+        let listed: Vec<String> = dirs.iter().map(|d| format!("`{d}`")).collect();
+        let warning = format!("warning: {}\n", named(&listed.join(", "), dirs.len()));
+        assert!(stderr.contains(&warning), "{dirs:?}: {stderr}");
+        // `error` fails the run before it reports.
+        let (code, stdout, stderr) = concise(&[dirs, &["--unmatched-paths", "error"]].concat());
+        assert_eq!((code, stdout.as_str()), (2, ""), "{dirs:?}: {stderr}");
+        assert!(
+            stderr.starts_with(&format!(
+                "error: {}\n",
+                named(&listed.join(", "), dirs.len())
+            )),
+            "{stderr}"
+        );
+    }
+    // A directory that holds an analyzed file next to an empty one names only the empty one.
+    let (code, _, stderr) = concise(&["app", "generated", "--unmatched-paths", "error"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.starts_with(&format!("error: {}\n", named("`generated`", 1))),
+        "{stderr}"
+    );
+    // Directories that hold files, and a run without PATHS, are no error.
+    let (code, _, stderr) = concise(&["app", "--unmatched-paths", "error"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(!stderr.contains("director(ies)"), "{stderr}");
+    let (code, _, stderr) = concise(&["--unmatched-paths", "error"]);
+    assert_eq!(code, 1, "{stderr}");
+}
+
+#[test]
 fn unmatched_paths_error_stops_a_run_given_a_path_it_does_not_analyze() {
     let p = touched_project("unmatched_paths");
     p.write("generated/g.py", BLOCKING)
@@ -2001,7 +2104,7 @@ fn a_run_of_everything_ends_with_the_way_out_of_files_that_do_not_parse() {
         .write("src/p/a.py", "def f():\n    return 1\n")
         .write("tests/data/bad1.py", "def f(:\n")
         .write("tests/data/bad2.py", "x = = 1\n");
-    let line = "2 file(s) could not be parsed or decoded; run `heki init` to exclude them in a project without a configuration, or add them to `extend-exclude`";
+    let line = "2 file(s) could not be parsed or decoded; repair them, run `heki init --exclude-unparseable` to exclude them in a project without a configuration, or add them to `extend-exclude`";
     for format in ["full", "concise", "json"] {
         let (code, stdout, stderr) = p.heki(&["--output-format", format]);
         assert_eq!(code, 2, "{format}: {stderr}");

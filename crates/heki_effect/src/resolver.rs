@@ -69,7 +69,7 @@ pub use fields::{
 pub use forwarded::{ForwardedReturn, ForwardingCall};
 pub use handed::{CalledItem, CalledMember, HandingCall};
 pub(crate) use handed::{own_params, sole_param};
-pub use returns::{CallItems, NoItems, ReturnFact, ReturnedItems};
+pub use returns::{CallItems, NoItems, PassedArgument, PassedItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
 pub use sym_paths::{MAX_PATH_SEGMENTS, PathBase, PathReads, PathSegment, SymPath, SymPaths};
 pub(crate) use type_names::type_expression_text;
@@ -324,6 +324,15 @@ pub struct ModuleLayout {
 }
 
 impl ModuleLayout {
+    /// The `pyproject.toml` of every workspace member of the project at `root`: the files that
+    /// decide which packages the layout holds ([`Self::detect`]), besides the root's own.
+    pub fn member_manifests(root: &Path, cfg: &HekiConfig) -> Vec<PathBuf> {
+        let is_file = |p: &Path| p.is_file();
+        (workspace::member_dirs(root, &cfg.workspaces, &is_file).into_iter())
+            .map(|member| root.join(member).join("pyproject.toml"))
+            .collect()
+    }
+
     /// The layout of the project at `root`: the `src` setting's directories, else the ones ty
     /// detects ([`detect_source_roots`]) and those of the members of the project's uv, Hatch,
     /// and PDM workspaces (`HekiConfig::workspaces`).
@@ -672,6 +681,12 @@ pub struct StoresElsewhere {
     /// is not listed (R1: a special method is installed under its own name).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub on_classes: BTreeSet<StoredName>,
+    /// The project classes, by fqn, whose class object it stores into or deletes from under a
+    /// name heki cannot read, here or in its own module (`setattr(Stream, name, v)`,
+    /// `setattr(cls, key, v)` in a class method): such a store may bind any attribute the class
+    /// object holds ([`ProjectDecls::bound_on_class`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unnamed_on_classes: BTreeSet<String>,
 }
 
 /// A name a store binds ([`StoresElsewhere::on_classes`]), as far as heki reads it.
@@ -3810,6 +3825,10 @@ pub(crate) enum StarBinding {
     Open,
 }
 
+/// The asker of the readers of what a class binds after its body that take none: the code of
+/// test modules, which sees every store ([`ProjectDecls::bound_after_body`]).
+const EVERY_STORE: Asker = Asker::Tests;
+
 /// The code that asks what a project name holds (R1). A test module's stores and patches
 /// ([`ModuleDecls::test_module`]) run only while the test runner runs the tests, never in
 /// production, so they bind the name again for the code of test modules alone.
@@ -4552,11 +4571,7 @@ impl ProjectDecls {
                 continue;
             };
             let elsewhere = recording || self.rebound_owners.contains(c);
-            let stored = |attr: &str| {
-                decl.rebound_attrs.contains(attr)
-                    || (elsewhere
-                        && self.rebound_elsewhere_canonical(&format!("{c}.{attr}"), asker))
-            };
+            let stored = |attr: &str| self.bound_on_class(c, attr, asker);
             let rebinds_name = || {
                 stored(name)
                     || (!m.rebound_definitions.is_empty()
@@ -6173,7 +6188,8 @@ impl ProjectDecls {
             return true;
         }
         let mut carries_transform = false;
-        for c in self.mro(&self.canonical(meta)).iter() {
+        let mro = self.mro(&self.canonical(meta));
+        for c in mro.iter() {
             self.read(|k| note(&mut k.class_facts, c));
             let Some(d) = self.class(c) else {
                 let plain = [
@@ -6188,19 +6204,15 @@ impl ProjectDecls {
                 }
                 return true;
             };
-            // Built once for every reader of the declarations: asks as production code.
-            if d.custom_metaclass
-                || d.members.contains("__call__")
-                || d.rebound_attrs.contains("__call__")
-                || self.rebound_elsewhere(&format!("{c}.__call__"), Asker::Production)
-            {
+            if d.custom_metaclass || d.members.contains("__call__") {
                 return true;
             }
             carries_transform |= d.transform.is_some();
         }
-        // A store on a class object elsewhere (`cls.__call__ = hook` in a helper handed the
-        // metaclass) replaces the construction like a `__call__` the body defines.
-        !carries_transform || self.bound_after_body(&["__call__"])
+        // A store on a class object after its body (`cls.__call__ = hook` in a helper handed
+        // the metaclass) replaces the construction like a `__call__` the body defines. Built
+        // once for every reader of the declarations: asks as production code.
+        !carries_transform || self.bound_after_body(&mro, "__call__", Asker::Production)
     }
 
     /// Whether storing or deleting `attr` on an instance of the project class `class` may run
@@ -6215,31 +6227,15 @@ impl ProjectDecls {
             || self.mro(class).iter().any(|c| {
                 self.read(|k| note(&mut k.class_facts, c));
                 self.class(c).is_some_and(|decl| {
+                    let one = std::slice::from_ref(c);
                     decl.properties.contains(attr)
                         || decl.members.contains("__setattr__")
                         || decl.members.contains("__delattr__")
-                        || self.bound_after_body(&names)
+                        || names
+                            .iter()
+                            .any(|n| self.bound_after_body(one, n, EVERY_STORE))
                 })
             })
-    }
-
-    /// Whether one of `names` may be bound on a class object once its body has run, otherwise
-    /// than the body binds it: a store heki reads, wherever it is, may bind one when its name may
-    /// be that one and its receiver may be a class object ([`Self::bound_on_classes`]), also one
-    /// in a class decorator or an `__init_subclass__` storing on the class it is handed. A
-    /// constant name decides, and a name built at run time is ruled out when the constant text at
-    /// its ends already differs (`f"__attr_{name}"` is never `__setattr__`). A name of unknown
-    /// value (a parameter, a key of `vars()` or of a mapping, a value read from data) binds none
-    /// of `names`: R1 takes a special method to be installed under its own name, which gives up
-    /// `setattr(cls, computed, hook)` installing `__setattr__`. A receiver heki establishes as an
-    /// instance (`self`, what a class call makes, a parameter annotated with a class other than
-    /// `type`) binds nothing Python looks a special method up on, and any other may be the class
-    /// (`Child.__setattr__ = hook`, `setattr(cls, "__setattr__", hook)` in a function the class is
-    /// handed to). Code heki does not read is taken to bind none (R1): a class decorator outside
-    /// the project, and a call or a closure the class reaches, bind on it only what the stores
-    /// heki reads bind.
-    fn bound_after_body(&self, names: &[&str]) -> bool {
-        names.iter().any(|n| self.bound_on_classes(n))
     }
 
     /// Whether `class` is a project class and every class a value of it may be under R2
@@ -6262,9 +6258,12 @@ impl ProjectDecls {
             && self.value_classes(&class).iter().all(|c| {
                 self.read(|k| note(&mut k.class_facts, c));
                 self.class(c).is_some_and(|d| {
+                    let one = std::slice::from_ref(c);
                     !d.custom_metaclass
                         && names.iter().all(|n| !d.members.contains(*n))
-                        && !self.bound_after_body(names)
+                        && !names
+                            .iter()
+                            .any(|n| self.bound_after_body(one, n, EVERY_STORE))
                         && d.bases.iter().all(|b| {
                             let base = self.canonical(b);
                             self.is_project_class(&base) || known(&base)
@@ -6614,7 +6613,9 @@ impl ProjectDecls {
                 })
             })
         };
-        if self.value_classes(&class).iter().any(binds) || self.bound_after_body(&names) {
+        let classes = self.value_classes(&class);
+        let after_body = |n: &&str| self.bound_after_body(&classes, n, asker);
+        if classes.iter().any(binds) || names.iter().any(after_body) {
             return None;
         }
         self.declared_ty(&Ty::Inst(base.clone()))?.obj().cloned()
@@ -6798,7 +6799,11 @@ impl ProjectDecls {
                 !self.is_protocol(&class)
                     && read.binders.is_empty()
                     && !read.runs_hook(false)
-                    && !self.bound_after_body(&["__getattribute__"])
+                    && !self.bound_after_body(
+                        &self.value_classes(&class),
+                        "__getattribute__",
+                        EVERY_STORE,
+                    )
                     && (read.bases_known || self.binds_none_of(&class, &[], known_base))
             })
     }
@@ -7448,8 +7453,8 @@ impl ProjectDecls {
             ENUMS.contains(&c.as_str())
                 || self.own_method(c, "__new__").is_some()
                 || (self.class(c)).is_some_and(|decl| decl.members.contains("__new__"))
-        }) || self.lookup_rebound(&mro, "__new__", asker)
-            || self.bound_after_body(&["__new__"])
+        }) || self.bound_after_body(&mro, "__new__", asker)
+            || self.lookup_rebound(&mro, "__new__", asker)
     }
 
     /// The type of the value of a member of the project enumeration `class` (`value`,
@@ -8409,7 +8414,11 @@ impl ProjectDecls {
             && !read.declared
             && read.binders.is_empty()
             && !read.runs_hook(true)
-            && !self.bound_after_body(&[attr, "__getattr__", "__getattribute__"])
+            && ![attr, "__getattr__", "__getattribute__"].iter().any(|n| {
+                let mut classes = self.mro(&class).to_vec();
+                classes.extend(self.value_classes(&class));
+                self.bound_after_body(&classes, n, EVERY_STORE)
+            })
     }
 
     /// The function an instance of the project class `class` takes `name` from: along its MRO,
@@ -13956,6 +13965,21 @@ impl<'a> TypeCtx<'a> {
         match self.project.symbol(fqn) {
             Symbol::Unknown if self.kb.declared(fqn).is_some() => Symbol::External,
             symbol => symbol,
+        }
+    }
+
+    /// The least type covering `a` and `b` ([`Ty::join`]). A read of a class's name joined with
+    /// a class object of that class (`factory or Base`) is the class object only while the name
+    /// holds the class ([`ProjectDecls::holds_definition`]): the class object covers neither an
+    /// object another binding puts in the name nor one heki cannot name.
+    pub(crate) fn join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        match (a, b) {
+            (Ty::Ref(name), Ty::Class(class)) | (Ty::Class(class), Ty::Ref(name))
+                if name == class && self.project.holds_definition(name, self.asker()) =>
+            {
+                Some(Ty::Class(class.clone()))
+            }
+            _ => a.join(b),
         }
     }
 

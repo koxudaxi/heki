@@ -546,22 +546,53 @@ fn path_uri(path: &Path) -> String {
     out
 }
 
-/// A file the run could not check: it could not be read or parsed. SARIF carries it as a tool
-/// execution notification; the other formats leave it to the error lines the caller writes.
+/// What a [`RunNotice`] is about, as SARIF 2.1.0 tells conditions of a run apart: a condition
+/// met while running (3.20.21, `toolExecutionNotifications`), or one of the tool's
+/// configuration (3.20.22, `toolConfigurationNotifications`), which is meant for whoever
+/// configures heki rather than for the developers of the analyzed code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// A file the run could not read or parse, or a baseline update it refused.
+    Execution,
+    /// An entry of the configuration or of the baseline that a setting judges, named by the
+    /// setting (`unmatched-contract-entries`).
+    Configuration(&'static str),
+}
+
+/// A condition of the run rather than a report on the analyzed code. An `error` fails the run:
+/// GitHub output writes it as an annotation, SARIF as a notification of the run's invocation,
+/// which then did not execute successfully; the other formats leave it to the lines the caller
+/// writes to stderr ([`RunNotice::line`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileFailure {
-    pub path: PathBuf,
-    /// The 1-based line and byte column of a syntax error.
+pub struct RunNotice {
+    pub kind: NoticeKind,
+    pub level: Severity,
+    /// The file the condition is in, when it has one: the analyzed file, or the configuration or
+    /// baseline file that holds the entry.
+    pub path: Option<PathBuf>,
+    /// The 1-based line and byte column in `path`, when the condition has one.
     pub position: Option<(u32, u32)>,
     pub message: String,
 }
 
-/// Render diagnostics, and in SARIF the `failures` of the run. `source_line(path, line)` returns
+impl RunNotice {
+    /// The notice as one line of the log, `error: <message>`.
+    pub fn line(&self) -> String {
+        format!("{}: {}", self.level.word(), self.message)
+    }
+
+    /// Whether the notice fails the run.
+    pub fn fails(&self) -> bool {
+        self.level == Severity::Error
+    }
+}
+
+/// Render diagnostics, and in GitHub and SARIF output the `notices` of the run. `source_line(path, line)` returns
 /// the 1-based source line for `full`. Only the text formats (`full` and `concise`) take
 /// `styles`; the others are read by programs and never hold escape codes.
 pub fn render(
     diags: &[Diagnostic],
-    failures: &[FileFailure],
+    notices: &[RunNotice],
     format: OutputFormat,
     styles: &Stylesheet,
     source_line: &dyn Fn(&Path, u32) -> Option<String>,
@@ -575,9 +606,9 @@ pub fn render(
             s.push('\n');
             s
         }
-        OutputFormat::Github { fail_on } => render_github(diags, fail_on),
+        OutputFormat::Github { fail_on } => render_github(diags, notices, fail_on),
         OutputFormat::Sarif => {
-            let mut s = serde_json::to_string_pretty(&sarif(diags, failures, source_line))
+            let mut s = serde_json::to_string_pretty(&sarif(diags, notices, source_line))
                 .expect("a `serde_json::Value` always serializes");
             s.push('\n');
             s
@@ -838,8 +869,9 @@ fn gh_escape(s: &str, property: bool) -> String {
 
 /// One workflow command per report. Its level is the report's severity when the report fails the
 /// run at `fail_on` ([`Diagnostic::fails_run`]), and `warning` when it does not: GitHub shows an
-/// `error` annotation as a failure, which such a report does not cause.
-fn render_github(diags: &[Diagnostic], fail_on: Severity) -> String {
+/// `error` annotation as a failure, which such a report does not cause. Then one per notice at
+/// its level, titled by the setting that judged it.
+fn render_github(diags: &[Diagnostic], notices: &[RunNotice], fail_on: Severity) -> String {
     let mut out = String::new();
     for d in diags {
         let level = if d.fails_run(fail_on) {
@@ -873,6 +905,25 @@ fn render_github(diags: &[Diagnostic], fail_on: Severity) -> String {
             gh_escape(&body, false)
         );
     }
+    for n in notices {
+        let title = match n.kind {
+            NoticeKind::Execution => "heki".to_owned(),
+            NoticeKind::Configuration(setting) => format!("heki {setting}"),
+        };
+        let mut params: Vec<String> = (n.path.iter())
+            .map(|p| format!("file={}", gh_escape(&path_text(p), true)))
+            .collect();
+        params
+            .extend((n.position.iter()).map(|(line, column)| format!("line={line},col={column}")));
+        params.push(format!("title={}", gh_escape(&title, true)));
+        let _ = writeln!(
+            out,
+            "::{} {}::{}",
+            n.level.word(),
+            params.join(","),
+            gh_escape(&n.message, false)
+        );
+    }
     out
 }
 
@@ -883,11 +934,12 @@ fn render_github(diags: &[Diagnostic], fail_on: Severity) -> String {
 /// the reported object, and a result has no help property of its own. Certainty goes into the
 /// property bags as GitHub code scanning reads them: a rule descriptor's `precision` is that of
 /// the rule's least certain report, and a heuristic descriptor and a heuristic result get the
-/// tag `heuristic`. The run's one invocation lists each file it could not check as an `error`
-/// notification, and then did not execute successfully.
+/// tag `heuristic`. The run's one invocation lists the notices (3.20.21, 3.20.22), each with the
+/// setting that judged it as its `descriptor`, and did not execute successfully when one of them
+/// is an `error` (3.20.14).
 pub fn sarif(
     diags: &[Diagnostic],
-    failures: &[FileFailure],
+    notices: &[RunNotice],
     source_line: &dyn Fn(&Path, u32) -> Option<String>,
 ) -> serde_json::Value {
     use serde_json::json;
@@ -945,22 +997,40 @@ pub fn sarif(
             result
         })
         .collect();
-    let notifications: Vec<serde_json::Value> = failures
-        .iter()
-        .map(|f| {
-            let location = match f.position {
-                Some((line, column)) => location(&f.path, line, column),
+    let notification = |n: &RunNotice| {
+        let mut notification = json!({
+            "level": n.level.word(),
+            "message": { "text": n.message },
+        });
+        let located = n.path.iter().map(|path| {
+            let place = match n.position {
+                Some((line, column)) => location(path, line, column),
                 None => json!({
-                    "physicalLocation": { "artifactLocation": { "uri": path_uri(&f.path) } }
+                    "physicalLocation": { "artifactLocation": { "uri": path_uri(path) } }
                 }),
             };
-            json!({
-                "level": "error",
-                "message": { "text": f.message },
-                "locations": [location],
-            })
-        })
+            ("locations".to_owned(), json!([place]))
+        });
+        notification.as_object_mut().unwrap().extend(located);
+        if let NoticeKind::Configuration(setting) = n.kind {
+            notification["descriptor"] = json!({ "id": setting });
+        }
+        notification
+    };
+    let mut invocation = json!({
+        "executionSuccessful": !notices.iter().any(RunNotice::fails),
+        "toolExecutionNotifications": (notices.iter())
+            .filter(|n| n.kind == NoticeKind::Execution)
+            .map(notification)
+            .collect::<Vec<_>>(),
+    });
+    let configuration: Vec<serde_json::Value> = (notices.iter())
+        .filter(|n| n.kind != NoticeKind::Execution)
+        .map(notification)
         .collect();
+    if !configuration.is_empty() {
+        invocation["toolConfigurationNotifications"] = json!(configuration);
+    }
     json!({
         "version": "2.1.0",
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
@@ -983,10 +1053,7 @@ pub fn sarif(
                     }).collect::<Vec<_>>()
                 }
             },
-            "invocations": [{
-                "executionSuccessful": failures.is_empty(),
-                "toolExecutionNotifications": notifications,
-            }],
+            "invocations": [invocation],
             "results": results
         }]
     })

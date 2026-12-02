@@ -14,6 +14,7 @@ use anyhow::Result;
 use heki_diagnostics::{RatchetBaseline, Stylesheet, unified_diff};
 use heki_rules::SummarySnapshot;
 use heki_rules::project::{CommandPaths, Project};
+use heki_rules::recommend::types::Narrowing;
 use heki_rules::recommend::{Advice, Focus, Request, Surroundings, recommend};
 use heki_rules::selection::RuleSelection;
 use std::io::Write;
@@ -111,6 +112,10 @@ fn advise(args: &RecommendArgs, paths: &CommandPaths, analysis: Analysis) -> Res
         all: args.all,
         focus: args.focus.map(|RecommendFocus::Types| Focus::Types),
         diff: args.diff,
+        narrowing: Narrowing {
+            paths: args.only_path.clone(),
+            private_only: args.only_private,
+        },
         surroundings,
     };
     let Advice { report, edited, .. } = recommend(request)?;
@@ -127,8 +132,12 @@ fn advise(args: &RecommendArgs, paths: &CommandPaths, analysis: Analysis) -> Res
                 heki_rules::recommend::analysis_command(&report.analyzed, "recommend")
             ),
         };
+        let narrowed = match report.suggestions.narrowed_out.exact {
+            0 => String::new(),
+            n => format!("; --only-path and --only-private leave out {n} more"),
+        };
         let stderr = format!(
-            "The diff holds {exact} exact suggestion group(s) in {} file(s){left_out}.\n",
+            "The diff holds {exact} exact suggestion group(s) in {} file(s){narrowed}{left_out}.\n",
             edited.len()
         );
         return Ok(Printed { stdout, stderr });
@@ -158,12 +167,23 @@ fn varies(
         all,
         focus,
         diff,
+        only_path,
+        only_private,
         analysis,
         cache: _,
     } = args;
+    let only_path: Vec<String> = (only_path.iter())
+        .flat_map(|glob| glob.globs().map(|g| g.glob().to_owned()))
+        .collect();
     format!(
-        "{paths:?}|{output_format:?}|{all}|{focus:?}|{diff}|{analysis:?}|{baseline:?}|{surroundings:?}"
+        "{paths:?}|{output_format:?}|{all}|{focus:?}|{diff}|{only_path:?}|{only_private}|\
+         {analysis:?}|{baseline:?}|{surroundings:?}"
     )
+}
+
+/// The glob of `--only-path`, compiled as a configured pattern is.
+pub(crate) fn only_path(pattern: &str) -> Result<heki_env::glob::AnyGlob, String> {
+    heki_env::glob::AnyGlob::new(pattern).map_err(|e| e.to_string())
 }
 
 /// The options of `heki check` that make it analyze and select as this run did, as the words of
@@ -195,10 +215,6 @@ fn check_options(args: &AnalysisArgs) -> Vec<String> {
     if let Some(version) = &args.target_version {
         option("--target-version", version.clone());
     }
-    match args.heuristic.value() {
-        Some(true) => words.push("--heuristic".to_owned()),
-        Some(false) => words.push("--no-heuristic".to_owned()),
-        None => {}
-    }
+    words.extend(args.modes.words());
     words
 }

@@ -375,10 +375,17 @@ def cli_page(heki: Path) -> str:
         "only the errors of those files, as it does with diagnostics, and names the other files "
         "it could not analyze in a note. A file that does not parse cannot run either, so nothing "
         "it would do is "
-        "assumed; the names under its module resolve to nothing. SARIF output lists such files as "
-        "`error` notifications of a run that did not execute successfully "
-        "(`invocations[0].toolExecutionNotifications`, `executionSuccessful: false`); JSON output "
-        "holds the diagnostics only.",
+        "assumed; the names under its module resolve to nothing. GitHub output writes such a file "
+        "as an `error` annotation, and SARIF output lists it as an `error` notification of a run "
+        "that did not execute successfully (`invocations[0].toolExecutionNotifications`, "
+        "`executionSuccessful: false`).",
+        "",
+        "The configuration and baseline entries a setting judges (`unmatched-contract-entries`, "
+        "`unused-allowances`, `report-unused-suppressions`, `baseline-exact`, `baseline-reasons`) "
+        "are written to stderr in every format, as annotations at the entry in GitHub output, and "
+        "as notifications in SARIF output (`invocations[0].toolConfigurationNotifications`, with "
+        "the setting as `descriptor.id`). An `error` among them fails the run (exit code `1`), "
+        "which then did not execute successfully. JSON output holds the diagnostics only.",
         "",
     ]
     for args, title in CLI_COMMANDS:
