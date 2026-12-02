@@ -513,6 +513,19 @@ opaque_to_layer3 = true
 
 # --- HTTP: httpx ---
 # `stream` returns a context manager that sends the request when it is entered.
+# A `Client` sends its requests through its transport
+# (https://www.python-httpx.org/advanced/transports/): the default `httpx.HTTPTransport` opens
+# connections; a `WSGITransport` or a `MockTransport` hands each request to an app or a handler
+# in the process, without the network, and an `ASGITransport` serves only the async client (a
+# request of the sync client through it fails before any I/O). A client built with one of those
+# is a class of its own here (`httpx.Client(local transport)`) whose requests do no I/O. One
+# built with another transport, or with `mounts` (transports chosen by URL), may or may not
+# reach the network: a request whose URL matches a mount uses that mount's transport and the
+# rest use `transport` (https://www.python-httpx.org/advanced/transports/#mounting-transports),
+# so `mounts` comes first and decides the class whatever `transport` is: a class of its own (`httpx.Client(other transport)`) whose requests wait
+# unless configured otherwise. A `proxy` makes the client build a proxy transport that takes the requests
+# instead of `transport` (`_init_proxy_transport`, `_transport_for_url`), so a local transport with a
+# string `proxy` is the default class, and one with a `proxy` heki cannot read is `other transport`.
 
 [[entries]]
 symbol = "httpx.get"
@@ -562,6 +575,14 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "httpx.Client"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { param = "mounts", passed = true, return_type = "httpx.Client(other transport)" },
+    { param = "transport", instance_of = ["httpx.HTTPTransport"], return_type = "httpx.Client" },
+    { param = "proxy", nonempty = true, also = { param = "transport", instance_of = ["httpx.WSGITransport", "httpx.ASGITransport", "httpx.MockTransport"] }, return_type = "httpx.Client" },
+    { param = "proxy", passed = true, also = { param = "transport", instance_of = ["httpx.WSGITransport", "httpx.ASGITransport", "httpx.MockTransport"] }, return_type = "httpx.Client(other transport)" },
+    { param = "transport", instance_of = ["httpx.WSGITransport", "httpx.ASGITransport", "httpx.MockTransport"], return_type = "httpx.Client(local transport)" },
+    { param = "transport", passed = true, return_type = "httpx.Client(other transport)" },
+]
 exit_suppresses = false
 opaque_to_layer3 = true
 
@@ -613,6 +634,126 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "httpx.Client.stream"
 effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(local transport).get"
+api = "httpx.Client.get"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(local transport).post"
+api = "httpx.Client.post"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(local transport).put"
+api = "httpx.Client.put"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(local transport).delete"
+api = "httpx.Client.delete"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(local transport).patch"
+api = "httpx.Client.patch"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(local transport).head"
+api = "httpx.Client.head"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(local transport).options"
+api = "httpx.Client.options"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(local transport).request"
+api = "httpx.Client.request"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(local transport).send"
+api = "httpx.Client.send"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(local transport).stream"
+api = "httpx.Client.stream"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(other transport).get"
+api = "httpx.Client.get"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(other transport).post"
+api = "httpx.Client.post"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(other transport).put"
+api = "httpx.Client.put"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(other transport).delete"
+api = "httpx.Client.delete"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(other transport).patch"
+api = "httpx.Client.patch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(other transport).head"
+api = "httpx.Client.head"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(other transport).options"
+api = "httpx.Client.options"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(other transport).request"
+api = "httpx.Client.request"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(other transport).send"
+api = "httpx.Client.send"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx.Client(other transport).stream"
+api = "httpx.Client.stream"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -8051,7 +8192,7 @@ opaque_to_layer3 = true
 symbol = "openai.OpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
 ]
 opaque_to_layer3 = true
 
@@ -8059,7 +8200,7 @@ opaque_to_layer3 = true
 symbol = "openai.AzureOpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
 ]
 opaque_to_layer3 = true
 
@@ -8067,7 +8208,7 @@ opaque_to_layer3 = true
 symbol = "openai.AsyncOpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
 ]
 async_safe = true
 opaque_to_layer3 = true
@@ -8076,7 +8217,7 @@ opaque_to_layer3 = true
 symbol = "openai.AsyncAzureOpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
 ]
 async_safe = true
 opaque_to_layer3 = true
@@ -8085,7 +8226,7 @@ opaque_to_layer3 = true
 symbol = "anthropic.Anthropic"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
 ]
 opaque_to_layer3 = true
 
@@ -8093,7 +8234,7 @@ opaque_to_layer3 = true
 symbol = "anthropic.AsyncAnthropic"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
 ]
 async_safe = true
 opaque_to_layer3 = true

@@ -189,6 +189,190 @@ fn http_clients_block_only_through_their_sync_apis() {
     );
 }
 
+const HTTPX_TRANSPORTS: &str = r#"import httpx
+import openai
+
+from app.clients import MOCKED
+
+
+def handler(request):
+    return httpx.Response(200)
+
+
+class Local(httpx.BaseTransport):
+    def handle_request(self, request):
+        return httpx.Response(200)
+
+
+async def default_transport(u):
+    client = httpx.Client()
+    client.get(u)
+
+
+async def http_transport(u):
+    httpx.Client(transport=httpx.HTTPTransport(retries=2)).get(u)
+
+
+async def mock(u):
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    client.get(u)
+    with client.stream("GET", u) as r:
+        r.read()
+
+
+async def wsgi(u, app):
+    with httpx.Client(transport=httpx.WSGITransport(app=app)) as client:
+        client.post(u)
+
+
+async def asgi(u, app):
+    httpx.Client(transport=httpx.ASGITransport(app=app)).get(u)
+
+
+async def custom(u):
+    httpx.Client(transport=Local()).get(u)
+
+
+async def branch(u, test):
+    t = httpx.MockTransport(handler) if test else httpx.HTTPTransport()
+    httpx.Client(transport=t).get(u)
+
+
+async def param(u, t):
+    httpx.Client(transport=t).get(u)
+
+
+async def mounted(u):
+    httpx.Client(mounts={"all://": httpx.MockTransport(handler)}).get(u)
+
+
+async def mounted_with_transport(u):
+    httpx.Client(transport=httpx.MockTransport(handler), mounts={"all://x": httpx.HTTPTransport()}).get(u)
+
+
+async def proxied(u):
+    httpx.Client(transport=httpx.MockTransport(handler), proxy="http://127.0.0.1:8080").get(u)
+
+
+async def proxy_unknown(u, p):
+    httpx.Client(transport=httpx.MockTransport(handler), proxy=p).get(u)
+
+
+
+async def reassigned(u):
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    client = httpx.Client()
+    client.get(u)
+
+
+async def annotated(client: httpx.Client, u):
+    client.get(u)
+
+
+def fetch(client: httpx.Client, u):
+    return client.get(u)
+
+
+async def through_helper_default(u):
+    fetch(httpx.Client(), u)
+
+
+async def through_helper_mock(u):
+    fetch(httpx.Client(transport=httpx.MockTransport(handler)), u)
+
+
+async def imported(u):
+    MOCKED.get(u)
+
+
+class Api:
+    def __init__(self):
+        self.client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    async def call(self, u):
+        self.client.get(u)
+
+
+def shared_local(items):
+    for _ in items:
+        openai.OpenAI(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def shared_other(items, t):
+    for _ in items:
+        openai.OpenAI(http_client=httpx.Client(transport=t))
+"#;
+
+const HTTPX_SHARED_CLIENT: &str = r#"import httpx
+
+
+def handler(request):
+    return httpx.Response(200)
+
+
+MOCKED = httpx.Client(transport=httpx.MockTransport(handler))
+"#;
+
+/// A request through an `httpx.Client` waits on the network for certain only through the default
+/// transport: a client built with a WSGI, ASGI or mock transport hands it to the process, and
+/// a `proxy` string takes the requests from a local transport (HTTPX builds a proxy transport for it), one that heki cannot read is heuristic, and
+/// one built with a transport heki cannot tell (a project class, a parameter, a join, `mounts`)
+/// may, so its requests support heuristic reports only. The client keeps its transport through
+/// `with`, `self`, a helper's parameter and an imported module variable, a client built anew
+/// replaces it, and either kind is still the `http_client` an SDK client shares; a constructor
+/// in a loop is reported whatever its transport.
+#[test]
+fn httpx_requests_wait_for_certain_through_the_default_transport_only() {
+    let p = Project::new("catalog_httpx_transports");
+    p.write("app/__init__.py", "");
+    p.write("app/clients.py", HTTPX_SHARED_CLIENT);
+    p.write("app/http.py", HTTPX_TRANSPORTS);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", "EFF101,EFF102"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let got: Vec<_> = diags
+        .iter()
+        .map(|x| {
+            assert_eq!(x["path"], "app/http.py", "{x:#}");
+            d(
+                x["line"].as_u64().unwrap(),
+                common::tiered_code(x),
+                x["qualname"].as_str().unwrap(),
+                x["target"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            d(18, "EFF101", "default_transport", "httpx.Client.get"),
+            d(22, "EFF101", "http_transport", "httpx.Client.get"),
+            d(42, "EFF101 [heuristic]", "custom", "httpx.Client.get"),
+            d(47, "EFF101 [heuristic]", "branch", "httpx.Client.get"),
+            d(51, "EFF101 [heuristic]", "param", "httpx.Client.get"),
+            d(55, "EFF101 [heuristic]", "mounted", "httpx.Client.get"),
+            d(
+                59,
+                "EFF101 [heuristic]",
+                "mounted_with_transport",
+                "httpx.Client.get"
+            ),
+            d(63, "EFF101", "proxied", "httpx.Client.get"),
+            d(
+                67,
+                "EFF101 [heuristic]",
+                "proxy_unknown",
+                "httpx.Client.get"
+            ),
+            d(74, "EFF101", "reassigned", "httpx.Client.get"),
+            d(78, "EFF101", "annotated", "httpx.Client.get"),
+            d(86, "EFF101", "through_helper_default", "httpx.Client.get"),
+            d(107, "EFF102", "shared_local", "httpx.Client"),
+            d(112, "EFF102", "shared_other", "httpx.Client"),
+        ]
+    );
+}
+
 const OFFLOAD: &str = r#"import asyncio
 import functools
 
